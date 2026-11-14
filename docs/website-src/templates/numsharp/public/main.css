@@ -160,8 +160,10 @@ body[data-layout="landing"] > main:has(.ns-home) {
   overflow: visible;
 }
 
+/* 1320px of content: wide enough for the editor's two panes to show the
+   ladder's densest lines (about 75 characters) at a readable size. */
 .ns-wrap {
-  max-width: 1188px;
+  max-width: 1368px;
   margin-inline: auto;
   padding-inline: 24px;
 }
@@ -412,24 +414,33 @@ body[data-layout="landing"] > main:has(.ns-home) {
   background: var(--ns-row-hover);
 }
 
+/* home.js sizes the code so its longest line fits; a line that still cannot
+   fit at the smallest size (a narrow window) wraps under itself instead of
+   growing a scrollbar, and the hanging indent (the gutter's 3.2ch pulled back
+   by text-indent) keeps every continuation clear of the line number. */
 .ns-ed-row code {
   display: block;
   min-width: 0;
   padding-right: 16px;
+  padding-left: 3.2ch;
   color: var(--bs-emphasis-color);
-  white-space: pre;
-  overflow-x: auto;
+  text-indent: -3.2ch;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
-/* The gutter is 3ch plus a 1.2ch gap: home.js counts those 4.2 characters
-   when it fits the font (GUTTER_CH), so change both together. */
+/* The gutter is 2ch (two-digit line numbers: a rung has at most ten lines)
+   plus a 1.2ch gap: home.js counts those 3.2 characters when it fits the font
+   (GUTTER_CH), so change both together. text-indent is reset because the
+   inline-block would otherwise inherit the cell's negative indent. */
 .ns-ed-row code::before {
   content: counter(ns-py);
   display: inline-block;
-  width: 3ch;
+  width: 2ch;
   margin-right: 1.2ch;
   color: var(--ns-gutter);
   text-align: right;
+  text-indent: 0;
 }
 
 .ns-ed-row code:last-child::before {
@@ -456,14 +467,16 @@ body[data-layout="landing"] > main:has(.ns-home) {
 }
 
 /* home.js sizes the printed result on its own (--ns-ed-out-font, never above
-   the code's size), so one wide result line does not shrink the code. */
+   the code's size), so one wide result line does not shrink the code. A line
+   too wide even at the smallest size wraps, as a terminal would, instead of
+   scrolling. */
 .ns-ed-run pre {
   color: #ffffff;
   font-size: var(--ns-ed-out-font, 1em);
   font-weight: 700;
   line-height: 1.5;
-  white-space: pre;
-  overflow-x: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .ns-tok-k { color: var(--ns-tok-keyword); }
@@ -840,7 +853,13 @@ body[data-layout="landing"] > main:has(.ns-home) {
     grid-template-columns: 1fr;
     gap: 28px;
   }
+}
 
+/* The editor stacks earlier than the rest of the page: the ladder's densest
+   lines (about 75 characters) fit side by side only from about 1200px, and
+   below that two whole-width programs read better than wrapped lines at the
+   smallest size. */
+@media (max-width: 1199.98px) {
   /* The panes stack as two whole programs: the Python tab, its lines and its
      output, then the same for C#. The rows hold one line of each language, so
      the tabs, body, rows and run strip dissolve (display:contents) and every

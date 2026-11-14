@@ -9,8 +9,9 @@
 //   1. The Copy button next to `dotnet add package NumSharp`.
 //   2. The split editor: syntax colors for both languages, a font size that
 //      fits the longest line of the shown pair, and the "Crazier" button that
-//      steps through ten wilder pairs (each verified to print exactly what
-//      NumPy prints) and back to the first.
+//      steps through ten wilder pairs and back to the first. The pairs are
+//      written into the page by tools/gen_home_examples.py, whose --verify
+//      runs both sides of each and requires byte-identical output.
 //   3. Nothing for the integrations picture: its link layer is plain HTML and
 //      CSS written by tools/gen_integrations_diagram.py.
 
@@ -42,19 +43,29 @@ const TOKEN_CLASSES = ['', 'c', 's', 'n', 'k']
 
 /**
  * The editor never sets code smaller or larger than these sizes, in px. Below
- * the minimum a long line scrolls inside its pane instead of shrinking into
- * illegibility; above the maximum the code would outgrow the hero's type.
+ * the minimum a long line wraps under itself (the stylesheet's hanging indent)
+ * instead of shrinking into illegibility; above the maximum the code would
+ * outgrow the hero's type.
  * @type {{min: number, max: number}}
  */
 const EDITOR_FONT_PX = { min: 11.5, max: 16 }
 
 /**
  * Line-number gutter width plus the gap after it, in character widths. It must
- * match the stylesheet's `.ns-ed-row code::before` (3ch wide, 1.2ch margin),
- * because the font fitting counts it as part of every line.
+ * match the stylesheet's `.ns-ed-row code` (a 3.2ch hanging indent: a 2ch
+ * number and a 1.2ch gap), because the font fitting counts it as part of
+ * every line.
  * @type {number}
  */
-const GUTTER_CH = 4.2
+const GUTTER_CH = 3.2
+
+/**
+ * How many times {@link fitSize} may step the size down before it settles; each
+ * step scales by the measured overshoot, so two usually suffice and the cap
+ * only bounds a pathological font.
+ * @type {number}
+ */
+const FIT_STEPS = 6
 
 /**
  * How long the Copy button says "Copied" (or "Press Ctrl+C") before it says
@@ -156,15 +167,70 @@ function installCopyButton(button) {
 }
 
 /**
+ * The widest of some lines as the browser renders them in a host element's
+ * font, at a given size.
+ *
+ * Measuring the rendered text, not a character count times a measured
+ * advance, is what keeps a fitted line inside its pane: at some sizes a
+ * browser rounds each glyph's advance to a whole pixel, and sixty glyphs then
+ * outgrow the arithmetic by several pixels (a scrollbar under the line).
+ * @param {HTMLElement} host the element whose font family and weight the text
+ *   takes (a code cell, or an output block for the bold result).
+ * @param {string[]} lines the lines to measure.
+ * @param {number} px the font size to measure at.
+ * @returns {number} the widest line's width in px.
+ */
+function widestLine(host, lines, px) {
+  const probe = document.createElement('span')
+  probe.textContent = lines.join('\n')
+  // Absolutely positioned, the probe sizes to its widest line; text-indent is
+  // reset because a code cell's negative hanging indent would be inherited.
+  probe.style.cssText = `position:absolute;left:0;top:0;visibility:hidden;white-space:pre;text-indent:0;font-size:${px}px`
+  host.appendChild(probe)
+  const width = probe.getBoundingClientRect().width
+  probe.remove()
+  return width
+}
+
+/**
+ * The largest size, within {@link EDITOR_FONT_PX}, at which the widest of some
+ * lines (plus a gutter) fits a width.
+ *
+ * Starts at the maximum and scales down by the measured overshoot, measuring
+ * again after each step, so the result is checked against the real rendering
+ * rather than predicted. At the minimum it stops even if the lines still do
+ * not fit: the stylesheet wraps them there.
+ * @param {HTMLElement} host the element whose font the lines take.
+ * @param {string[]} lines the lines that must fit.
+ * @param {number} gutterCh extra width before every line, in character widths
+ *   (the line-number gutter for code, 0 for output).
+ * @param {number} available the width the widest line plus its gutter may use, in px.
+ * @returns {number} the size to apply, in px, rounded down to a tenth.
+ */
+function fitSize(host, lines, gutterCh, available) {
+  let size = EDITOR_FONT_PX.max
+  for (let step = 0; step < FIT_STEPS; step++) {
+    const charWidth = widestLine(host, ['0000000000'], size) / 10
+    const needed = widestLine(host, lines, size) + gutterCh * charWidth
+    if (needed <= available || size <= EDITOR_FONT_PX.min) break
+    // Scale by the overshoot, but always move by at least a tenth so a width
+    // that rounds the same way twice cannot stall the loop.
+    const scaled = Math.floor(size * (available / needed) * 10) / 10
+    size = Math.max(EDITOR_FONT_PX.min, Math.min(scaled, Math.round((size - 0.1) * 10) / 10))
+  }
+  return size
+}
+
+/**
  * Size the editor's code so the longest line of the shown pair fits its pane,
  * and the printed result so its longest line fits its terminal.
  *
  * One code size serves both panes, so a line and its translation always share
  * a size. The result gets its own size (`--ns-ed-out-font`), never larger than
- * the code's, because a wide printed array (FizzBuzz's 73 characters) would
- * otherwise shrink programs whose lines are short. The character width is
- * measured in the font the browser actually picked from the monospace stack,
- * because the fallbacks differ (Consolas is narrower than JetBrains Mono).
+ * the code's, because a wide printed array would otherwise shrink programs
+ * whose lines are short. Every width is measured in the font the browser
+ * actually picked from the monospace stack, because the fallbacks differ
+ * (Consolas is narrower than JetBrains Mono).
  * @param {HTMLElement} frame the `.ns-ed-frame` element.
  * @returns {void}
  */
@@ -173,42 +239,27 @@ function fitEditorFont(frame) {
   const output = frame.querySelector('[data-ns-out]')
   if (!cell || !output) return
 
-  // Measure one character at a known size; a fixed-pitch font makes ten
-  // identical glyphs exactly ten advances wide.
-  const probe = document.createElement('span')
-  probe.textContent = '0000000000'
-  probe.style.cssText = 'position:absolute;visibility:hidden;white-space:pre;font-size:100px'
-  cell.appendChild(probe)
-  const charPerPx = probe.getBoundingClientRect().width / 10 / 100
-  probe.remove()
-  if (!(charPerPx > 0)) return
+  const codeLines = Array.from(frame.querySelectorAll('.ns-ed-row code'), code => code.textContent)
+  const outLines = Array.from(frame.querySelectorAll('[data-ns-out]'), pre => pre.textContent.split('\n')).flat()
 
-  let codeChars = 0
-  for (const code of frame.querySelectorAll('.ns-ed-row code')) {
-    codeChars = Math.max(codeChars, code.textContent.length)
-  }
-  let outputChars = 0
-  for (const pre of frame.querySelectorAll('[data-ns-out]')) {
-    for (const line of pre.textContent.split('\n')) outputChars = Math.max(outputChars, line.length)
-  }
+  // The code's first line starts at the cell's left edge (its gutter hangs in
+  // the left padding), so it may use the cell's width minus the right padding;
+  // the output block has no padding of its own. The two panes are not equally
+  // wide (the grid splits an odd width and the divider takes a pixel from the
+  // right one), so the narrowest cell decides, and one pixel more absorbs
+  // subpixel rounding: fitting the wider pane let the C# twin of a line wrap.
+  const right = parseFloat(getComputedStyle(cell).paddingRight)
+  const codeWidth = Math.min(...Array.from(frame.querySelectorAll('.ns-ed-row code'), c => c.clientWidth)) - right - 1
+  const outWidth = Math.min(...Array.from(frame.querySelectorAll('[data-ns-out]'), pre => pre.clientWidth)) - 1
+  const codeSize = fitSize(cell, codeLines, GUTTER_CH, codeWidth)
+  const outSize = Math.min(codeSize, fitSize(output, outLines, 0, outWidth))
 
-  // Available text width: the cell's content box (padding excluded) for code,
-  // the output block's content box for the printed result.
-  const style = getComputedStyle(cell)
-  const codeWidth = cell.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
-  const outStyle = getComputedStyle(output)
-  const outWidth = output.clientWidth - parseFloat(outStyle.paddingLeft) - parseFloat(outStyle.paddingRight)
-  /**
-   * Keep a fitted size within {@link EDITOR_FONT_PX} and round it down to a
-   * tenth of a pixel, so a fit never overshoots its pane by a rounding error.
-   * @param {number} px the size that would exactly fit, in px.
-   * @returns {number} the size to apply, in px.
-   */
-  const clamp = px => Math.floor(Math.max(EDITOR_FONT_PX.min, Math.min(EDITOR_FONT_PX.max, px)) * 10) / 10
-  const codeSize = clamp(codeWidth / ((codeChars + GUTTER_CH) * charPerPx))
-  const outSize = outputChars > 0 ? clamp(Math.min(codeSize, outWidth / (outputChars * charPerPx))) : codeSize
-  frame.style.setProperty('--ns-ed-font', `${codeSize}px`)
-  frame.style.setProperty('--ns-ed-out-font', `${outSize}px`)
+  // Setting an unchanged value would still notify the ResizeObserver through
+  // the reflow it starts; skipping it ends the observe-fit-observe cycle.
+  const code = `${codeSize}px`
+  const out = `${outSize}px`
+  if (frame.style.getPropertyValue('--ns-ed-font') !== code) frame.style.setProperty('--ns-ed-font', code)
+  if (frame.style.getPropertyValue('--ns-ed-out-font') !== out) frame.style.setProperty('--ns-ed-out-font', out)
 }
 
 /**
