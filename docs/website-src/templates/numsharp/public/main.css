@@ -107,18 +107,25 @@ body[data-layout="landing"] > main:has(.ns-home) {
   padding: 0;
 }
 
-.ns-home {
+/* The tokens the interactive integrations picture needs, on the home page and
+   on any other page that embeds the picture's container (.ns-picture, which
+   the Interoperability page uses without the rest of the home page). */
+.ns-home,
+.ns-picture {
   --ns-mono: 'JetBrains Mono', 'Cascadia Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace;
+  --ns-night-deep: #07051a;
+  --ns-pale: #d8c2ff;
+}
+
+.ns-home {
   /* The logo's three colors. */
   --ns-plum: #661f76;
   --ns-lavender: #865fc5;
   --ns-cyan: #3fc6ee;
   /* The picture's ground and its NumSharp purple. */
   --ns-night: #0b0720;
-  --ns-night-deep: #07051a;
   --ns-cell: #2b1f5c;
   --ns-neon: #b47cff;
-  --ns-pale: #d8c2ff;
   --ns-mist: #f1e9ff;
   --ns-mist-muted: #c3b6ec;
   /* Theme-following surfaces of the editor and the install box. */
@@ -608,9 +615,15 @@ body[data-layout="landing"] > main:has(.ns-home) {
 }
 
 /* The link layer is positioned in percentages of this box, so the box must be
-   exactly the picture: no padding, and the side margins come from its width. */
+   exactly the picture: no padding, and any side margins come from its width.
+   On a docs page it fills the article column; the home page's band sizes it
+   below. */
 .ns-picture {
   position: relative;
+  margin: 1.5rem 0;
+}
+
+.ns-band .ns-picture {
   width: calc(100% - 48px);
   max-width: 1324px;
   margin: 40px auto 0;
@@ -634,7 +647,8 @@ body[data-layout="landing"] > main:has(.ns-home) {
 
 /* Written by tools/gen_integrations_diagram.py: one .ns-hot per octagon, in
    percentages of the picture. The layer lets clicks between octagons through
-   to the picture's own link (the Interoperability guide). */
+   to the picture's own link (the Interoperability guide on the home page, the
+   full-size picture on the guide itself). */
 .ns-hot-layer {
   position: absolute;
   inset: 0;
@@ -733,7 +747,7 @@ body[data-layout="landing"] > main:has(.ns-home) {
    ecosystem's color on the night fill. The stroke is the button's own
    background showing around an inset layer, because clip-path would cut a real
    border off at the chamfers. */
-.ns-home .ns-hot-btn {
+.ns-picture .ns-hot-btn {
   position: relative;
   display: inline-flex;
   align-items: center;
@@ -748,7 +762,7 @@ body[data-layout="landing"] > main:has(.ns-home) {
                      calc(100% - 7px) 100%, 7px 100%, 0 calc(100% - 7px), 0 7px);
 }
 
-.ns-home .ns-hot-btn::before {
+.ns-picture .ns-hot-btn::before {
   content: "";
   position: absolute;
   inset: 1.5px;
@@ -759,16 +773,16 @@ body[data-layout="landing"] > main:has(.ns-home) {
 
 /* The label, and DocFX's external-link mark (a.external::after on "Open
    Library"), paint above the inset fill only when positioned. */
-.ns-home .ns-hot-btn > span,
-.ns-home .ns-hot-btn::after {
+.ns-picture .ns-hot-btn > span,
+.ns-picture .ns-hot-btn::after {
   position: relative;
 }
 
-.ns-home .ns-hot-btn:hover::before {
+.ns-picture .ns-hot-btn:hover::before {
   background: #1d1145;
 }
 
-.ns-home .ns-hot-btn:focus-visible {
+.ns-picture .ns-hot-btn:focus-visible {
   outline: none;
   background: #ffffff;
 }
