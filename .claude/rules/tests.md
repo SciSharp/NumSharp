@@ -139,7 +139,8 @@ mapped memory ends. Two tools make it fail:
   memory order, and the result LAYOUT: NumPy's transposed MapIter view for an index behind a slice, the index arrays'
   order for a lone index or arrays on every axis, the source's order for the other axes of a non-C source, including
   `Generator.permutation` of a non-C 3-D source), `OpenBugs.EmptyStrides.cs` (a slice keeps its parent's strides on an
-  extent-0 axis; the allocation half, all-zero strides for a zero-size array NumPy allocates, is fixed and pinned in
+  extent-0 axis, and a reshape to an empty shape fills its strides skipping the zero extents, `(3, 0)` → `(8, 8)`; the
+  allocation half, all-zero strides for a zero-size array NumPy allocates, is fixed and pinned in
   `View/Shape.ForFreshAllocation.Tests.cs`), `OpenBugs.PolynomialNaN.cs` (the
   polynomial step-table integral kernels keep the wrong NaN per statement: `lagint` float16 overflow, `hermeint` float16
   NaN in `k`, `lagint` float64 `scl=+inf`; raw-bit asserts, win-amd64), `OpenBugs.SortUniqueNaN.cs` (regression pins
@@ -174,6 +175,22 @@ mapped memory ends. Two tools make it fail:
   3.3-3.5; about 18 ns per row through `ForEach`'s per-row inner-loop calls against NumPy's 8), and `out=` costs
   1.84-2.19 times the fresh call (NumPy 1.02-1.04) because `ReduceIntoOut` computes a fresh result and copies it; that
   one is calibrated for Release only (a Debug build measured 1.05-1.90).
+  `OpenBugs.SessionAudit.cs` holds what the 2026-11-19 audit of the month's session transcripts found reported and never
+  pinned, each re-checked on journey5 `76d80d36` and asserted with NumPy 2.5.4's printed answers: `np.dot` of an N-D
+  array by a vector (NumPy's dotfunc tail, one `?dot` per output; the N-D by 2-D route is exact); the single-kth
+  `partition` / `argpartition` tie arrangement (bool / int8 / uint8 / int16 / complex128 run `introselect_` on every
+  host; an int32 / int64 / float64 line of 17 comes back sorted from x86-simd-sort, its ties in the AVX2 network's
+  order); a non-native byte order dropped by every allocator and `astype`; `StringDType()` ordering's TypeError;
+  `np.vectorize` / `np.frompyfunc` over text; `np.array` of a `DateTime[]` / `Guid[]` / `TimeSpan[]`
+  (`ArgumentNullException('descr')` instead of the object-array refusal); a fractional `ddof` / `correction`; the
+  no-loop text naming a C# int literal `int32` (NumPy's Python int is `int64`); `GetData<T>()` writing through a
+  read-only array; the `ToMuliDimArray` name (#428); the README example against its Python twin (#580); the
+  missing-backend text denying the managed LU; and `np.array(T[][])`'s `Debug.Assert` on an empty level (fails in
+  Debug only, like NL8). The same audit added `NDDotTests.NaNPriority_ConvolveComplex128PlainLoop_IsNumPysInEveryBuild`
+  (complex128 `np.convolve` 'same' with a one-term kernel keeps another NaN in a Debug build and on arm64) and
+  `SessionAuditOpenBugsTests` in `NumSharp.Tests.Build.Analyzer` (the gate lets a holder escape inside a tuple or an
+  `out` parameter, whose arrays come back disposed; NDW012 on an `out=` call's result; the weave target's Inputs
+  without the weaver; no `buildTransitive/` asset for transitive consumers; the interop packages without NDW020).
 - The LIFETIME OpenBugs (lost GC anchors) live in the Oracle project, because the bug exists only in optimized code and
   needs the lifetime child process (`oracle.md`): none is open; a new open gap gets a `Lifetime_LT<nn>_*` test beside the
   aggregate `Lifetime_KnownGaps` (and `LifetimeOracleTests.Scaled.cs`'s `LifetimeScaled_KnownGaps`).

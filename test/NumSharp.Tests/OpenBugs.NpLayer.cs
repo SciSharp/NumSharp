@@ -238,10 +238,12 @@ namespace NumSharp.Tests
         ///     (<c>kernels.md</c>: encode NaN priority explicitly). A Debug build of NumSharp.Core compiles the step without
         ///     optimization, loads <c>s</c> first and keeps the pairwise sum's NaN (payloads 2 and 4); a Release build
         ///     happens to keep the accumulator in its register, NumPy's order, so this test FAILS in a Debug build and
-        ///     passes in Release, and so do <c>NDEvaluateStreamingTests.ShortRows_SeveralNaNs_KeepTheRunningSumsNaN</c> and
-        ///     <c>NpTrapezoidTest.Trapezoid_NaNSpacing_IsTheProductsFirstOperand</c> (np.trapezoid's final sum), which
-        ///     stay unmarked so CI's Release run keeps guarding NumPy's answer. The fix chooses the accumulator's NaN
-        ///     explicitly in both steps (and in any other <c>acc + s</c> combine the reductions write in C#).
+        ///     passes in Release, and so do <c>NDEvaluateStreamingTests.ShortRows_SeveralNaNs_KeepTheRunningSumsNaN</c>,
+        ///     <c>NpTrapezoidTest.Trapezoid_NaNSpacing_IsTheProductsFirstOperand</c> (np.trapezoid's final sum) and the
+        ///     <c>np.sum(..., where=)</c> lines of <c>ReductionKeywordsNumPyPortTests.SumProd_NaNPayloads_AreNumPys</c>
+        ///     (re-run in Debug by the 2026-11-19 transcript audit), which stay unmarked so CI's Release run keeps guarding
+        ///     NumPy's answer. The fix chooses the accumulator's NaN explicitly in both steps (and in any other
+        ///     <c>acc + s</c> combine the reductions write in C#).
         /// </remarks>
         [TestMethod, OpenBugs(IssueUrl = "np-layer-NL8")]
         public void NpLayer_Sum_RunOfNaNs_ShouldKeepTheAccumulatorsNaN_InEveryBuild()

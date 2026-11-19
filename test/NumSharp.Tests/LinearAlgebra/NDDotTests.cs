@@ -2463,6 +2463,25 @@ namespace NumSharp.Tests.LinearAlgebra
         }
 
         /// <summary>
+        ///     OPEN BUG (pinned by the 2026-11-19 transcript audit): complex128 <c>np.convolve(..., 'same')</c> with a
+        ///     one-term kernel runs the plain loop, which leaves which NaN survives to the JIT's operand order, so the
+        ///     <see cref="NaNPriority_MatchesNumPyBits"/> row <c>("conv", "complex128", "complex128", "same", 12, 1, 42918)</c>
+        ///     holds in an x86 Release build only: an x86 Debug build (no JIT optimization) and arm64 keep other NaN payloads.
+        ///     NumPy's bits are the row's (NumPy 2.4.2 win-amd64, unchanged in 2.5.4). The data row stays unmarked so CI's
+        ///     Release run keeps guarding NumPy's answer; this copy carries <c>[OpenBugs]</c> until the plain loop chooses its
+        ///     NaN explicitly (kernels.md: encode NaN priority explicitly), as D23's models do elsewhere.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception in a build or on a host whose JIT keeps
+        ///     another operand's NaN.</exception>
+        [TestMethod, OpenBugs(IssueUrl = "session-audit-2026-11-19-conv-complex-nan-jit")]
+        public void NaNPriority_ConvolveComplex128PlainLoop_IsNumPysInEveryBuild()
+        {
+            var (a, b) = NaNOperands("conv", "complex128", "complex128", "same", 12, 1, 42918UL);
+            AssertNumPyBits(np.convolve(a, b, "same"), "complex128", "sha:d045618cb13d34197a767c6fe18838b4",
+                "conv complex128.complex128 same n=12 m=1 (every build, every host)");
+        }
+
+        /// <summary>
         ///     The two places that keep RyuJIT's NaN order, where a NaN check measured slower (D23 keeps their code):
         ///     np.vecdot's complex128 vector walker for a core of one element beside more than one output (0.84x with a
         ///     check), and np.correlate / np.convolve's float32 / float64 kernels (whose long-kernel values are bounded,
