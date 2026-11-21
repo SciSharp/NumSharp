@@ -475,7 +475,14 @@ namespace NumSharp.Backends
                              | NDIterGlobalFlags.DELAY_BUFALLOC;
                 casting = NPY_CASTING.NPY_UNSAFE_CASTING;
                 opDtypes = new NPTypeCode[nOps];
-                Array.Copy(program.InputTypes, opDtypes, nData);
+                // Each ITERATOR operand keeps its own dtype (the kernel reads it as such; only the output is cast).
+                // These are the inputs minus the hoisted 0-d parameters, so the program's InputTypes, which list the
+                // parameters too, line up with them only when no parameter precedes an array: copying the first nData
+                // of those named an array with a parameter's dtype, the buffered iterator cast the array to it, and
+                // the kernel read the cast bytes as the array's own dtype (k * x with a 0-d int64 k and a float32 x,
+                // dtype=float32, gave [3e-45, 6e-45, ...]).
+                for (int i = 0; i < nData; i++)
+                    opDtypes[i] = ops[i].typecode;
                 opDtypes[nData] = resolvedType;
                 if (masked)
                     opDtypes[nData + 1] = NPTypeCode.Empty; // the mask is never cast (bool → nonzero test)
@@ -840,23 +847,143 @@ namespace NumSharp.Backends
 
         /// <summary>
         /// Validate a caller <c>out=</c> for a FLAT reduction: it must be 0-d without keepdims, or exactly
-        /// (1,)*<paramref name="childNdim"/> (one element, <paramref name="childNdim"/> axes) with it.
-        /// Raises NumPy's "wrong number of dimensions" message — the same text every reduce path used for
-        /// the 0-d-only check before M5.
+        /// (1,)*ndim of the child with it — NumPy's reduction checks over every axis
+        /// (<see cref="ReductionArguments.ValidateOperands(long[], bool[], bool, NDArray, NDArray, string)"/>, the
+        /// <c>PyUFunc_ReduceWrapper</c> port np.sum uses), with their texts.
         /// </summary>
         /// <param name="out">The caller-supplied output array.</param>
-        /// <param name="childNdim">The reduced expression's rank (the keepdims out rank).</param>
+        /// <param name="childDims">The reduced expression's (broadcast) dimensions.</param>
         /// <param name="keepdims">Whether the reduction keeps every axis as size 1.</param>
-        /// <param name="ufuncName">The reduce ufunc name, for the message.</param>
-        /// <exception cref="ArgumentException">The out rank (or, under keepdims, its element count) does not match the flat result.</exception>
-        private static void ValidateFlatReduceOut(NDArray @out, int childNdim, bool keepdims, string ufuncName)
+        /// <param name="ufuncName">The ufunc NumPy's text names (<see cref="ReduceOutUfuncName"/> for a fused kind).</param>
+        /// <exception cref="ValueError">The out's rank differs (<c>output parameter for reduction operation add has the
+        ///     wrong number of dimensions: Found 1 but expected 0</c>, with NumPy's <c>(must match the operand's when
+        ///     keepdims=True)</c> under keepdims), or under keepdims one of its axes fails NumPy's other reduction checks
+        ///     (the texts <see cref="ReductionArguments.ValidateOperands(long[], bool[], bool, NDArray, NDArray, string)"/>
+        ///     documents).</exception>
+        /// <exception cref="IncorrectShapeException">Under keepdims, an axis of the out longer than 1 that does not
+        ///     broadcast with the input (NumPy's "remapped shapes" text).</exception>
+        /// <remarks>
+        ///     The rank check alone used to raise a bare <see cref="ArgumentException"/>, without the keepdims suffix, and
+        ///     named the fused kind (<c>mean</c>, <c>ptp</c>, <c>nanmax</c>, <c>var</c>) where NumPy names the ufunc it
+        ///     reduces through (<c>add</c>, <c>maximum</c>, <c>fmax</c>, <c>add</c>); a keepdims out of the right rank and
+        ///     another size got the rank text.
+        /// </remarks>
+        private static void ValidateFlatReduceOut(NDArray @out, long[] childDims, bool keepdims, string ufuncName)
         {
-            int expected = keepdims ? childNdim : 0;
-            if (@out.ndim != expected || (keepdims && @out.size != 1))
-                throw new ArgumentException(
-                    string.Create(CultureInfo.InvariantCulture, $"output parameter for reduction operation {ufuncName} " +
-                    $"has the wrong number of dimensions: Found {@out.ndim} but expected {expected}"));
+            var axisFlags = new bool[childDims.Length];
+            Array.Fill(axisFlags, true);
+            ReductionArguments.ValidateOperands(childDims, axisFlags, keepdims, @out, null, ufuncName);
         }
+
+        /// <summary>
+        ///     <see cref="ValidateFlatReduceOut"/> for a fused reduction kind: NumPy's reduction checks under the ufunc the
+        ///     kind reduces through, or for <c>ArgMax</c> / <c>ArgMin</c> np.argmax's exact-shape check (<c>output array
+        ///     does not match result of np.argmax.</c>).
+        /// </summary>
+        /// <param name="out">The caller-supplied output array.</param>
+        /// <param name="childDims">The reduced child's (broadcast) dimensions.</param>
+        /// <param name="keepdims">Whether the reduction keeps every axis as size 1.</param>
+        /// <param name="kind">The reduction kind.</param>
+        /// <exception cref="ValueError">The out's shape is not the flat result's (NumPy's texts).</exception>
+        /// <exception cref="IncorrectShapeException">Under keepdims, an out axis that does not broadcast with the input.</exception>
+        private static void ValidateFlatReduceOut(NDArray @out, long[] childDims, bool keepdims, NDExprReduceKind kind)
+        {
+            if (kind is NDExprReduceKind.ArgMax or NDExprReduceKind.ArgMin)
+            {
+                var resultDims = new long[keepdims ? childDims.Length : 0];
+                Array.Fill(resultDims, 1L);
+                ValidateArgOutShape(@out, resultDims, kind == NDExprReduceKind.ArgMax ? "argmax" : "argmin");
+                return;
+            }
+
+            ValidateFlatReduceOut(@out, childDims, keepdims, ReduceOutUfuncName(kind));
+        }
+
+        /// <summary>
+        ///     Validates a caller <c>out=</c> of an AXIS reduction against the result's shape before anything is computed,
+        ///     with NumPy's checks and texts: <c>PyUFunc_ReduceWrapper</c>'s (<see cref="ReductionArguments.ValidateOperands(long[], bool[], bool, NDArray, NDArray, string)"/>)
+        ///     for the ufunc kinds, <c>np.argmax</c>'s exact-shape check for the index kinds.
+        /// </summary>
+        /// <param name="out">The caller's output array.</param>
+        /// <param name="childDims">The reduced child's (broadcast) dimensions.</param>
+        /// <param name="axis">The reduced axis as given (negative counts from the end).</param>
+        /// <param name="keepdims">Whether the reduced axis stays as length 1.</param>
+        /// <param name="kind">The reduction kind; null for the weighted average.</param>
+        /// <exception cref="ValueError"><paramref name="out"/> has the wrong rank (<c>output parameter for reduction
+        ///     operation add has the wrong number of dimensions: Found 2 but expected 1</c>), a length-1 axis where the
+        ///     result is longer, or (an index kind) another shape (<c>output array does not match result of
+        ///     np.argmax.</c>).</exception>
+        /// <exception cref="IncorrectShapeException">The out's shape does not broadcast with the reduction (NumPy's
+        ///     "remapped shapes" text).</exception>
+        /// <remarks>
+        ///     <para>
+        ///     The final copy into <paramref name="out"/> is a broadcasting <c>np.copyto</c>, which used to be the only
+        ///     check: <c>Sum(a, 0)</c> of a (3, 4) array into a (2, 4) out wrote the four sums twice.
+        ///     </para>
+        ///     <para>
+        ///     Nothing is checked where the route raises first: an axis out of the child's range (the route's own
+        ///     AxisError; a 0-d child's axis 0 / -1 is the flat reduction, which <see cref="ValidateFlatReduceOut"/>
+        ///     checks), and an index kind's empty axis (NumPy's <c>attempt to get argmax of an empty sequence</c> comes
+        ///     before its out check).
+        ///     </para>
+        /// </remarks>
+        private static void ValidateAxisReduceOut(NDArray @out, long[] childDims, int axis, bool keepdims, NDExprReduceKind? kind)
+        {
+            int nd = childDims.Length;
+            if (axis < -nd || axis >= nd)
+                return;
+            int ax = axis < 0 ? axis + nd : axis;
+
+            if (kind is NDExprReduceKind.ArgMax or NDExprReduceKind.ArgMin)
+            {
+                if (childDims[ax] == 0)
+                    return;
+                var resultDims = new long[keepdims ? nd : nd - 1];
+                for (int d = 0, k = 0; d < nd; d++)
+                {
+                    if (d == ax)
+                    {
+                        if (keepdims)
+                            resultDims[k++] = 1;
+                        continue;
+                    }
+                    resultDims[k++] = childDims[d];
+                }
+                ValidateArgOutShape(@out, resultDims, kind == NDExprReduceKind.ArgMax ? "argmax" : "argmin");
+                return;
+            }
+
+            var axisFlags = new bool[nd];
+            axisFlags[ax] = true;
+            ReductionArguments.ValidateOperands(childDims, axisFlags, keepdims, @out, null,
+                kind is NDExprReduceKind k2 ? ReduceOutUfuncName(k2) : "average");
+        }
+
+        /// <summary>
+        ///     The ufunc whose reduction raises a reduction kind's <c>out=</c> errors in NumPy, as its text names it:
+        ///     <c>np.mean</c>, <c>np.var</c>, <c>np.std</c> and <c>np.nanmean</c> sum through <c>add.reduce</c>,
+        ///     <c>np.ptp</c> writes through <c>maximum.reduce</c>, <c>np.nanmax</c> / <c>np.nanmin</c> are
+        ///     <c>fmax.reduce</c> / <c>fmin.reduce</c>.
+        /// </summary>
+        /// <param name="kind">A ufunc-backed reduction kind (not an index kind).</param>
+        /// <returns>The ufunc's name.</returns>
+        /// <exception cref="ArgumentOutOfRangeException">An index kind (its texts name <c>np.argmax</c>, not a
+        ///     ufunc).</exception>
+        /// <remarks>Not <see cref="ReduceUfuncName"/>, which names the zero-size errors and the routes' own texts
+        ///     (<c>mean</c>, <c>ptp</c>, <c>nanmax</c>, …).</remarks>
+        private static string ReduceOutUfuncName(NDExprReduceKind kind) => kind switch
+        {
+            NDExprReduceKind.Sum or NDExprReduceKind.Mean or NDExprReduceKind.NanMean
+                or NDExprReduceKind.Var or NDExprReduceKind.Std => "add",
+            NDExprReduceKind.Prod => "multiply",
+            NDExprReduceKind.Min => "minimum",
+            NDExprReduceKind.Max or NDExprReduceKind.Ptp => "maximum",
+            NDExprReduceKind.Any => "logical_or",
+            NDExprReduceKind.All => "logical_and",
+            NDExprReduceKind.NanMin => "fmin",
+            NDExprReduceKind.NanMax => "fmax",
+            _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "an index reduction's out= texts name np.argmax / np.argmin"),
+        };
 
         /// <summary>
         ///     Whether an axis reduction over a 0-d child is NumPy's FLAT reduction: PyUFunc_GenericReduction's integer-axis
@@ -1054,10 +1181,12 @@ namespace NumSharp.Backends
             // and the result allocation, not only for the reduction loop.
             long n;
             int childNdim;
+            long[] childDims;   // the out= check needs the extents, not only the rank
             if (AllSameDims(ops))
             {
                 n = ops[0].size;
                 childNdim = ops[0].ndim;
+                childDims = ops[0].Shape.dimensions;
             }
             else
             {
@@ -1066,12 +1195,13 @@ namespace NumSharp.Backends
                 foreach (var d in bdims)
                     n *= d;
                 childNdim = bdims.Length;
+                childDims = bdims;
             }
 
             if (@out is not null)
             {
                 ValidateOutCast(resultType, @out.typecode, "evaluate", options.Casting);
-                ValidateFlatReduceOut(@out, childNdim, reduce.Keepdims, ReduceUfuncName(reduce.Kind));
+                ValidateFlatReduceOut(@out, childDims, reduce.Keepdims, reduce.Kind);
             }
 
             // -------------------------------------------------------------------------------------
@@ -1320,8 +1450,11 @@ namespace NumSharp.Backends
         /// reduction rejects a zero-size input with NumPy's text — <c>zero-size array to reduction operation maximum which has
         /// no identity</c> for Ptp (its max half runs first) and complex Max (<c>… minimum …</c> for Min),
         /// <c>… fmax …</c> / <c>… fmin …</c> for NanMax / NanMin,
-        /// <c>attempt to get argmax of an empty sequence</c> (argmin likewise) for the index kinds; or an out shape mismatch,
-        /// or an out dtype not reachable under <see cref="NDEvaluateOptions.Casting"/>.</exception>
+        /// <c>attempt to get argmax of an empty sequence</c> (argmin likewise) for the index kinds; or an axis reduction's
+        /// out of another shape (NumPy's <see cref="ValueError"/> texts, checked before computing), or an out dtype not
+        /// reachable under <see cref="NDEvaluateOptions.Casting"/>.</exception>
+        /// <exception cref="IncorrectShapeException">An axis reduction's out does not broadcast with the reduction (NumPy's
+        /// "remapped shapes" text).</exception>
         /// <exception cref="NotSupportedException">The dispatcher routed a non-delegating kind here — an internal bug.</exception>
         private unsafe NDArray EvaluateDelegatingReduce(NDExprProgram program, NDArray[] inputs, NDArray @out, in NDEvaluateOptions options = default)
         {
@@ -1330,9 +1463,14 @@ namespace NumSharp.Backends
 
             // Validate the out cast up front (same order as the fold paths: the cast rule is checked
             // before any compute), so an illegal out dtype fails with evaluate's message, not the
-            // engine reduction's.
+            // engine reduction's. An axis reduction's out shape is checked here too (the final copy broadcasts).
             if (@out is not null)
+            {
                 ValidateOutCast(resultType, @out.typecode, "evaluate", options.Casting);
+                if (reduce.Axis is int outAxis)
+                    ValidateAxisReduceOut(@out, BroadcastInputDims(program.IteratorOperands(inputs)), outAxis,
+                        reduce.Keepdims, reduce.Kind);
+            }
 
             // ArgMax / ArgMin stream the child instead of materializing it (DefaultEngine.Evaluate.ArgStream.cs): a bare
             // leaf goes straight to the engine argmax, a computed child over all-C operands is produced block by block
@@ -1397,15 +1535,15 @@ namespace NumSharp.Backends
             if (@out is null)
                 return computed;
 
-            // A flat reduction's out must be 0-d (or (1,)*childNdim under keepdims); NumPy rejects a
-            // wrong-rank out with this message (the fold path raises the identical text — see
-            // EvaluateReduce). The axis case's out shape is checked by np.copyto below.
+            // A flat reduction's out must be 0-d (or (1,)*childNdim under keepdims); NumPy rejects any other with its
+            // reduction texts (the fold path raises the identical ones — see EvaluateReduce), checked after the compute
+            // here as np.argmax checks after its empty test. The axis case's out shape was checked before computing.
             if (reduce.Axis is null)
-                ValidateFlatReduceOut(@out, childNdim, reduce.Keepdims, ReduceUfuncName(reduce.Kind));
+                ValidateFlatReduceOut(@out, BroadcastInputDims(program.IteratorOperands(inputs)), reduce.Keepdims, reduce.Kind);
 
-            // copyto applies the (already-validated) same_kind cast and shape-checks the axis case,
-            // matching the axis fold path's `np.copyto(@out, reduced)` tail.
-            UnmanagedStorage.Copyto(@out, computed, NPY_CASTING.NPY_SAME_KIND_CASTING);
+            // The cast was validated under the caller's casting= before computing, so the copy itself is unchecked
+            // (a fixed same_kind here refused what casting='unsafe' had allowed), matching the axis fold path's tail.
+            UnmanagedStorage.Copyto(@out, computed, NPY_CASTING.NPY_UNSAFE_CASTING);
             return @out;
         }
 
@@ -1448,14 +1586,35 @@ namespace NumSharp.Backends
         // (the "Half not diverted" gap M1/M2 share) and Decimal has neither a NumPy analog nor a
         // pairwise kernel here. Bit-exact vs NumPy 2.4.2 for the other 13 dtypes; NO excuse.
         // =====================================================================================
+        /// <summary>
+        ///     The host route of <c>NanMean</c>, <c>Var</c> and <c>Std</c> (see the block above): the child materialized once,
+        ///     then NumPy's own algorithm over the pairwise sum, flat or along one axis.
+        /// </summary>
+        /// <param name="program">The compiled reduction program; its <c>Reduce</c> carries the kind, axis, keepdims and ddof.</param>
+        /// <param name="inputs">The call's operand arrays.</param>
+        /// <param name="out">Optional destination: 0-d (or <c>(1,)*ndim</c> under keepdims) for a flat reduction, the
+        ///     reduced shape for an axis one; null allocates a fresh result.</param>
+        /// <param name="options">The call's options; only <see cref="NDEvaluateOptions.Casting"/> is read (the rule the
+        ///     out's dtype is checked against before computing).</param>
+        /// <returns>The reduced array, or <paramref name="out"/> itself when supplied.</returns>
+        /// <exception cref="ArgumentException">An out of the wrong shape (NumPy's <see cref="ValueError"/> texts) or of a
+        ///     dtype the casting rule refuses.</exception>
+        /// <exception cref="IncorrectShapeException">An axis reduction's out does not broadcast with the reduction.</exception>
+        /// <exception cref="NotSupportedException">A float16 or decimal child (no bit-exact pairwise sum for them).</exception>
         private unsafe NDArray EvaluateStatReduce(NDExprProgram program, NDArray[] inputs, NDArray @out, in NDEvaluateOptions options = default)
         {
             var reduce = program.Reduce;
             var resultType = program.ResultType;
 
-            // Validate the out cast up front (same order as every reduce path).
+            // Validate the out cast up front (same order as every reduce path), and an axis reduction's out shape: the
+            // final copy broadcasts.
             if (@out is not null)
+            {
                 ValidateOutCast(resultType, @out.typecode, "evaluate", options.Casting);
+                if (reduce.Axis is int outAxis)
+                    ValidateAxisReduceOut(@out, BroadcastInputDims(program.IteratorOperands(inputs)), outAxis,
+                        reduce.Keepdims, reduce.Kind);
+            }
 
             using var materialized = EvaluateCore(program.ChildElementwiseProgram, inputs, null);
             NPTypeCode ct = materialized.typecode;
@@ -1490,13 +1649,13 @@ namespace NumSharp.Backends
             if (@out is null)
                 return computed;
 
-            // A flat reduction's out must be 0-d (or (1,)*childNdim under keepdims); NumPy rejects a
-            // wrong-rank out with this message (same shape as the fold / delegating paths). The axis
-            // out shape is checked by np.copyto below.
+            // A flat reduction's out must be 0-d (or (1,)*childNdim under keepdims); NumPy rejects any other with its
+            // reduction texts (the same as the fold / delegating paths). The axis out shape was checked before computing.
             if (axis is null)
-                ValidateFlatReduceOut(@out, materialized.ndim, reduce.Keepdims, ReduceUfuncName(reduce.Kind));
+                ValidateFlatReduceOut(@out, materialized.Shape.dimensions, reduce.Keepdims, reduce.Kind);
 
-            UnmanagedStorage.Copyto(@out, computed, NPY_CASTING.NPY_SAME_KIND_CASTING);
+            // The cast was validated under the caller's casting= up front: the copy itself is unchecked.
+            UnmanagedStorage.Copyto(@out, computed, NPY_CASTING.NPY_UNSAFE_CASTING);
             return @out;
         }
 
@@ -1519,15 +1678,40 @@ namespace NumSharp.Backends
         // kernel — the gap M1/M2/M4c-summation share). Bit-exact vs NumPy 2.4.2 for Single/Double/
         // Complex; NO MisalignedRegistry excuse.
         // =====================================================================================
+        /// <summary>
+        ///     The weighted average's host route (see the block above): <c>Σ(v·w) / Σ(w)</c> at the result dtype, both sums
+        ///     NumPy's pairwise <c>add.reduce</c>, streamed when the operands allow and materialized otherwise.
+        /// </summary>
+        /// <param name="program">The weighted-average program (its <c>Average</c> carries the axis and keepdims).</param>
+        /// <param name="inputs">The call's operand arrays (both sub-trees read from this one list).</param>
+        /// <param name="out">Optional destination: 0-d (or <c>(1,)*ndim</c> under keepdims) for a flat average, the reduced
+        ///     shape for an axis one; null allocates a fresh result.</param>
+        /// <param name="options">The call's options; only <see cref="NDEvaluateOptions.Casting"/> is read.</param>
+        /// <returns>The average, or <paramref name="out"/> itself when supplied.</returns>
+        /// <exception cref="ArgumentException">An out of the wrong shape (<see cref="ValueError"/>, the reduction texts
+        ///     naming <c>average</c>: np.average itself has no out=) or of a dtype the casting rule refuses.</exception>
+        /// <exception cref="IncorrectShapeException">An axis average's out does not broadcast with the reduction.</exception>
+        /// <exception cref="AxisError">The axis is out of range for the broadcast values' rank.</exception>
+        /// <exception cref="ZeroDivisionError">A total weight is exactly zero (<c>Weights sum to zero, can't be
+        ///     normalized</c>).</exception>
+        /// <exception cref="NotSupportedException">A float16 or decimal result dtype.</exception>
         private unsafe NDArray EvaluateWeightedAverage(NDExprProgram program, NDArray[] inputs, NDArray @out, in NDEvaluateOptions options = default)
         {
             var avg = program.Average;
             NPTypeCode rt = program.ResultType;   // Single / Double / Complex (Half / Decimal rejected below)
 
             // Validate the out cast up front (same order as every reduce path: the cast rule is checked
-            // before any compute), so an illegal out dtype fails with evaluate's message.
+            // before any compute), so an illegal out dtype fails with evaluate's message; an axis average's out
+            // shape too, over the broadcast of both sub-trees' operands (the final copy broadcasts).
             if (@out is not null)
+            {
                 ValidateOutCast(rt, @out.typecode, "evaluate", options.Casting);
+                if (avg.Axis is int outAxis)
+                    ValidateAxisReduceOut(@out,
+                        BroadcastInputDims(Concat(program.AvgValuesProgram.IteratorOperands(inputs),
+                                                  program.AvgWeightsProgram.IteratorOperands(inputs))),
+                        outAxis, avg.Keepdims, null);
+            }
 
             // A bit-exact float16 / decimal average needs a pairwise sum kernel that dtype lacks (the
             // "Half not diverted" gap M1/M2/M4c-summation share). Reject with a directed message rather
@@ -1625,13 +1809,17 @@ namespace NumSharp.Backends
             if (@out is null)
                 return computed;
 
-            // A flat average's out must be 0-d (or (1,)*avgChildNdim under keepdims); NumPy rejects a
-            // wrong-rank out here (same message shape as the fold / delegating / stat paths). The axis
-            // out shape is checked by np.copyto below.
+            // A flat average's out must be 0-d (or (1,)*avgChildNdim under keepdims), checked with the reduction texts
+            // of the fold / delegating / stat paths over the broadcast of both sub-trees' operands (np.average has no
+            // out=, so the text names "average"). The axis out shape was checked before computing.
             if (avg.Axis is null)
-                ValidateFlatReduceOut(@out, avgChildNdim, avg.Keepdims, "average");
+                ValidateFlatReduceOut(@out,
+                    BroadcastInputDims(Concat(program.AvgValuesProgram.IteratorOperands(inputs),
+                                              program.AvgWeightsProgram.IteratorOperands(inputs))),
+                    avg.Keepdims, "average");
 
-            UnmanagedStorage.Copyto(@out, computed, NPY_CASTING.NPY_SAME_KIND_CASTING);
+            // The cast was validated under the caller's casting= up front: the copy itself is unchecked.
+            UnmanagedStorage.Copyto(@out, computed, NPY_CASTING.NPY_UNSAFE_CASTING);
             return @out;
         }
 
@@ -2109,6 +2297,24 @@ namespace NumSharp.Backends
 
         // Axis-aware fused reduction: one pass over the inputs, accumulating into a per-output
         // operand under a REDUCE iterator. evaluate(Sum(a*b, axis:k)) never materializes a*b.
+        /// <summary>
+        ///     The axis form of <c>Sum</c>, <c>Prod</c>, <c>Mean</c>, real <c>Min</c> / <c>Max</c>, <c>Any</c> and <c>All</c>:
+        ///     NumPy's exact schedules where they exist (the pairwise / sequential diverts, the exact min / max, the bool
+        ///     folds), the seeded fused fold otherwise.
+        /// </summary>
+        /// <param name="program">The compiled reduction program.</param>
+        /// <param name="inputs">The call's operand arrays.</param>
+        /// <param name="out">Optional destination of the reduced shape (keepdims included); null allocates.</param>
+        /// <param name="axis">The reduced axis (negative counts from the end of the child's broadcast rank).</param>
+        /// <param name="options">The call's options; only <see cref="NDEvaluateOptions.Casting"/> is read.</param>
+        /// <returns>The reduced array, or <paramref name="out"/> itself when supplied.</returns>
+        /// <exception cref="AxisError"><paramref name="axis"/> is out of range for the child's rank.</exception>
+        /// <exception cref="ArgumentException">The out's dtype is refused by the casting rule, or its shape is not the
+        ///     result's (NumPy's <see cref="ValueError"/> texts); a <c>Min</c> / <c>Max</c> along an empty axis
+        ///     (<see cref="ValueError"/>: <c>zero-size array to reduction operation maximum which has no identity</c>).</exception>
+        /// <exception cref="IncorrectShapeException">The out does not broadcast with the reduction.</exception>
+        /// <remarks><c>Mean</c> along an empty axis is NaN in the result dtype (NumPy's 0 / 0), and <c>Sum</c> / <c>Prod</c> /
+        ///     <c>Any</c> / <c>All</c> return their identity, as NumPy's do.</remarks>
         private unsafe NDArray EvaluateAxisReduce(NDExprProgram program, NDArray[] inputs, NDArray @out, int axis, in NDEvaluateOptions options = default)
         {
             var reduce = program.Reduce;
@@ -2123,13 +2329,24 @@ namespace NumSharp.Backends
             var resultType = program.ResultType;
 
             if (@out is not null)
+            {
                 ValidateOutCast(resultType, @out.typecode, "evaluate", options.Casting);
+                ValidateAxisReduceOut(@out, inputShape.dimensions, axis, reduce.Keepdims, reduce.Kind);
+            }
 
             // Output (reduced) shape = input shape with `axis` removed; reduce-all on 1-D → scalar.
             long axisSize = inputShape[axis];
             var reducedDims = new long[ndim - 1];
             for (int d = 0, rd = 0; d < ndim; d++) if (d != axis) reducedDims[rd++] = inputShape[d];
             Shape reducedShape = reducedDims.Length > 0 ? new Shape(reducedDims, copy: false) : Shape.NewScalar();
+
+            // NumPy's reductions without an identity refuse an empty reduced axis, even when the result itself is empty
+            // (PyArray_CopyInitialReduceValues raises before any element is read). The fold below seeds every slot with
+            // the kind's start value and skips an empty axis, so the seed came back as the answer: -inf / +inf, or an
+            // integer dtype's extreme.
+            if (axisSize == 0 && reduce.Kind is NDExprReduceKind.Min or NDExprReduceKind.Max)
+                throw new ValueError(
+                    $"zero-size array to reduction operation {ReduceUfuncName(reduce.Kind)} which has no identity");
 
             // -------------------------------------------------------------------------------------
             // Plan P2 M2 — axis Sum/Mean/Prod at NumPy-EXACT precision (mirrors the flat M1 divert).
@@ -2292,7 +2509,18 @@ namespace NumSharp.Backends
             // on a NaN slice). Shared by both paths.
             if (reduce.Kind == NDExprReduceKind.Mean && outAcc.size != 0)
             {
-                if (redType == NPTypeCode.Complex)
+                if (axisSize == 0)
+                {
+                    // np.mean of an empty slice is the sum 0 divided by the count 0: NaN (nan+nanj for complex), with a
+                    // RuntimeWarning NumSharp has no channel for. The divide below skips a zero count, so the seed 0 was
+                    // the answer. The slot dtypes are the fold's (Double, Complex, Decimal: an empty axis never takes the
+                    // divert path), the ones the flat empty Mean writes.
+                    int elementSize = redType.SizeOf();
+                    byte* acc = (byte*)outAcc.Address + outAcc.Shape.offset * elementSize;
+                    for (long i = 0, n = outAcc.size; i < n; i++)
+                        WriteMeanOfEmpty(acc + i * elementSize, redType);
+                }
+                else if (redType == NPTypeCode.Complex)
                 {
                     // np.mean divides the complex sum by the count through the COMPLEX true_divide
                     // loop, not component-wise — see ComplexDivideByCountLikeNumPy. outAcc is a fresh
@@ -2332,7 +2560,10 @@ namespace NumSharp.Backends
                 reduced = RelabelOrReshape(reduced, new Shape(kd, copy: false));
             }
 
-            if (@out is not null) { UnmanagedStorage.Copyto(@out, reduced, NPY_CASTING.NPY_SAME_KIND_CASTING); return @out; }
+            // The out's shape and the cast to its dtype were validated before computing (the cast under the caller's
+            // casting=), so the copy itself is unchecked, as NumPy's iterator writes it. Copying under a fixed
+            // same_kind refused the float -> int write casting='unsafe' had just allowed.
+            if (@out is not null) { UnmanagedStorage.Copyto(@out, reduced, NPY_CASTING.NPY_UNSAFE_CASTING); return @out; }
             return reduced;
         }
 

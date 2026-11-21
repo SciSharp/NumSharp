@@ -35,7 +35,11 @@ Dtypes follow NumPy's result_type per node (`NDExpr.Typing.cs`): NEP 50 strong-s
 crossing (`i4+f4 → f8`); weak Python-scalar literals (`i4+2 → i4`, `f2+2.5 → f2`, `bool+2 → i64`, out of range →
 OverflowError); `true_divide` of ints → f64; `arctan2` tier floats; `power`/`remainder`/`floor_divide` bool → i8; the
 unary math tiers (bool/i8 → f16, i16 → f32, i32+ → f64); comparisons → bool. `(i4*i4)+f8` wraps the multiply in int32
-before promoting, as NumPy's unfused sequence does.
+before promoting, as NumPy's unfused sequence does. A node NumPy has no loop for raises NumPy's plain `TypeError` at
+typing, with its coercion text (bitwise / invert / bitwise_count of floats; fabs / spacing / signbit / floor / ceil /
+trunc / floor_divide / remainder of complex; isposinf / isneginf of complex its ambiguity text). `Real` / `Imag` of a weak
+literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, as `np.real(7)` is the Python int 7:
+`np.real(7) + uint8` is uint8); of a strong literal (float16, decimal, char) it stays a node.
 
 ## Text operands (plan `docs/plans/evaluate-text.md`)
 
@@ -148,6 +152,14 @@ before promoting, as NumPy's unfused sequence does.
 - `axis=None` + `keepdims` exists for every reduction kind: each flat factory has a `keepdims` overload (a REQUIRED
   `bool`, so `Sum(x)` stays 0-d and `Sum(x, keepdims: true)` is `(1,)*ndim`), relabelling the 0-d result (it keeps
   owning its buffer; a 0-d child stays 0-d; a direct `out=` is validated for the keepdims shape).
+- An AXIS reduction's `out=` is checked before computing with NumPy's reduction checks and texts
+  (`ValidateAxisReduceOut` → `ReductionArguments.ValidateOperands`, naming the ufunc each kind reduces through: `add` for
+  Mean / Var / Std / NanMean, `maximum` for Ptp, `fmax` / `fmin` for NanMax / NanMin; np.argmax's exact-shape text for
+  the index kinds, after their empty-axis check as in NumPy), then written without a rule of its own once `casting=`
+  passed. A FLAT reduction's `out=` gets the same checks over every axis (`ValidateFlatReduceOut`: NumPy's
+  `ValueError`, the reducing ufunc's name, the `(must match the operand's when keepdims=True)` suffix; np.argmax's text
+  for the index kinds). `Min` / `Max` along an empty axis raise NumPy's zero-size `ValueError` even when the result is
+  empty; `Mean` along one is NaN.
 - A tuple `axis` is not supported (every NumSharp reduction is single-axis).
 - Flat `Any`/`All`/`CountNonzero` stream rather than fold (`DefaultEngine.TryStreamBoolFold`): the bool child is
   evaluated block by block into L1 scratch and folded with vectorized span scans (`IndexOfAnyExcept`/`IndexOf`/`Count`);
@@ -250,7 +262,12 @@ before promoting, as NumPy's unfused sequence does.
   COPY_IF_OVERLAP gives it). When every input is 0-d nothing is hoisted (a 0-d result, the iterator path). The mask is
   part of the program identity and re-validated per call (`ndarray.resize` of a 0-d array re-resolves; a `Compile()`d
   handle refuses with a clear message); a dtype-pinned positional `Compile(types)` handle knows no shapes and streams
-  everything.
+  everything. A program over a call's whole input list can hold a parameter it does not read (an `Average`'s values and
+  weights trees are two programs over the same inputs): its prologue builds no vector for it, since the vector plan
+  vets only the dtypes the tree reads.
+- One binding style per tree: embedded arrays beside an operand list, and `Input(i)` leaves without one, both raise
+  `ArgumentException` (the embedded form numbers its arrays from 0, so `Input(0)` would read the first; the structural
+  walk records a positional leaf, `NDExprOperandScratch.SawPositionalLeaf`).
 - Prefer a 0-d array over a literal for any scalar that varies at run time: a literal is baked into the IL and compiles
   one kernel per value (a JIT each and a kernel-cache entry each; the structural cache clears at 4096).
 - A literal's kernel is keyed by the literal's BITS (`ConstNode.AppendSignature`): the kernel bakes the literal into its
@@ -266,7 +283,11 @@ before promoting, as NumPy's unfused sequence does.
 - The inputs' broadcast is one N-ary single-allocation pass (`BroadcastInputDims`) whose mismatch lists every operand
   shape like NumPy (`operands could not be broadcast together with shapes (2,3) (2,3) (4,) `, as
   `IncorrectShapeException`); `out=` joins through `ResolveUfuncIterationShape`.
-- `Call` nodes: the delegate/target SLOT is part of the kernel identity (two closures over one lambda body get separate
+- `Call` nodes: a static method with no bound argument compiles to a direct `call`, identified by the method (a generic
+  method's type arguments included: `F<int>` and `F<long>` are two kernels); any other delegate (a closure, an instance
+  method, an `Expression.Compile()` lambda, a DynamicMethod bound to its `Closure`, an interpreted lambda) is called
+  through its slot and typed by its delegate type's `Invoke`, the signature its callers see. The delegate/target SLOT is
+  part of the kernel identity (two closures over one lambda body get separate
   kernels), and `DelegateSlots` deduplicates registration by delegate identity (target reference + method) / target
   reference, so a delegate held in a field and rebuilt into the tree per call keeps one slot and one kernel. A closure
   allocated per call is a new identity (a new slot and a new kernel JIT): hold delegates in fields.

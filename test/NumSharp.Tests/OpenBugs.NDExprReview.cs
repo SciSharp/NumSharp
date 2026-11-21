@@ -9,13 +9,22 @@ using NumSharp.Backends.Iteration;
 namespace NumSharp.Tests
 {
     /// <summary>
-    ///     Open bugs found by the 2026-11-21 review of <c>NDExpr</c> / <c>np.evaluate</c> on journey5 <c>bb8593f8</c>: a
+    ///     The bugs found by the 2026-11-21 review of <c>NDExpr</c> / <c>np.evaluate</c> on journey5 <c>bb8593f8</c>: a
     ///     differential fuzz of 64,000 random expression trees against NumPy 2.5.4 (every tree replayed through the default,
     ///     forced-scalar, no-trivial-loop, no-streaming, no-direct-op, positional and compiled routes), plus a read of the
     ///     binding, typing, program-cache and host code. Every expected value, dtype and text below was printed by NumPy
     ///     2.5.4 (the oracle pin) the same day, and every test was run and seen to fail before it was committed.
     /// </summary>
     /// <remarks>
+    ///     <para>
+    ///     Twelve were fixed the same day and are regression pins now (no <c>[OpenBugs]</c> tag, a "FIXED" header): the
+    ///     0-d-parameter cast, generic Call kernels, the binding check without an operand list, Average's unread 0-d
+    ///     operand and its axis rank, Min / Max / Mean along an empty axis, the axis reductions' out= shape and
+    ///     casting=, the no-loop TypeErrors, compiled-expression delegates, and np.real / np.imag of a literal, with
+    ///     <see cref="FixedReview_EdgeCases_AreNumPys"/> holding their corners and
+    ///     <see cref="FlatReduction_OutOfAnotherRank_IsNumPys"/> the flat out= texts found while fixing the axis ones.
+    ///     The tagged tests are still open.
+    ///     </para>
     ///     <para>
     ///     The two-process hazards first: a kernel is cached per STRUCTURE (the program cache and the kernel cache are
     ///     process-wide), so a test whose defect depends on which spelling of a structure compiled first uses literal values
@@ -89,28 +98,26 @@ namespace NumSharp.Tests
         }
 
         // ============================================================================
-        //  BUG: a 0-d operand bound BEFORE an array operand of another dtype makes a cast result garbage.
+        //  FIXED 2026-11-21 (regression pin): a 0-d operand bound BEFORE an array operand of another dtype made a cast
+        //  result garbage.
         //
         //  A 0-d input is hoisted into the kernel as a parameter and leaves the iterator's operand list
         //  (NDExprProgram.IteratorOperands). When the result needs a cast (dtype=, or an out= of another dtype) the host
-        //  hands NDIter the operand dtypes with `Array.Copy(program.InputTypes, opDtypes, nData)`
-        //  (DefaultEngine.Evaluate.cs, EvaluateCore): the first nData INPUT dtypes, parameters included, instead of the
-        //  dtypes of the nData iterator operands. With the parameter first, the array operand is named with the
-        //  parameter's dtype, the buffered iterator casts it to that dtype, and the kernel reads the cast bytes as the
-        //  array's own dtype: `k * x` (k a 0-d int64, x float32) with dtype=float32 gives [3e-45, 6e-45, 8e-45, 1.1e-44].
-        //  A narrower parameter dtype makes the kernel read past the cast buffer. The other operand order (`x * k`), the
-        //  uncast call and `.astype` are right; a text tree's numeric remainder (`k * StrLen(names)`) and a decimal
-        //  operand (an OverflowException there) take the same path. Found before, by the 2026-10-05 combinations fuzzer,
-        //  and never pinned.
+        //  handed NDIter the operand dtypes with `Array.Copy(program.InputTypes, opDtypes, nData)`: the first nData INPUT
+        //  dtypes, parameters included, instead of the dtypes of the nData iterator operands. With the parameter first,
+        //  the array operand was named with the parameter's dtype, the buffered iterator cast it to that dtype, and the
+        //  kernel read the cast bytes as the array's own dtype: `k * x` (k a 0-d int64, x float32) with dtype=float32 gave
+        //  [3e-45, 6e-45, 8e-45, 1.1e-44]. EvaluateCore now names each iterator operand with its own dtype.
         // ============================================================================
 
         /// <summary>
-        ///     <c>np.evaluate(k * x, dtype: X)</c> and <c>np.evaluate(k * x, out: o)</c> with a 0-d <c>k</c> are the uncast
-        ///     result cast to the target, as <c>(k * x).astype(X)</c> is in NumPy 2.5.4: [3, 5, 7, 9] and [2, 4, 6, 8].
+        ///     Guards the iterator operands' dtypes on the cast route: <c>np.evaluate(k * x, dtype: X)</c> and
+        ///     <c>np.evaluate(k * x, out: o)</c> with a 0-d <c>k</c> bound first are the uncast result cast to the target, as
+        ///     <c>(k * x).astype(X)</c> is in NumPy 2.5.4: [3, 5, 7, 9] and [2, 4, 6, 8].
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while the iterator is told the
-        ///     parameter's dtype for the array operand.</exception>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-review-2026-11-21-param-before-array-cast")]
+        /// <exception cref="Exception">The assertion framework's failure exception when an iterator operand is named with
+        ///     a parameter's dtype again.</exception>
+        [TestMethod]
         public void ZeroDimOperandBeforeAnArray_WithACastResult_IsTheUncastResultCast()
         {
             using var k = NDArray.Scalar(2L);
@@ -182,22 +189,23 @@ namespace NumSharp.Tests
         }
 
         // ============================================================================
-        //  BUG: two instantiations of one generic method passed to NDExpr.Call share a kernel.
+        //  FIXED 2026-11-21 (regression pin): two instantiations of one generic method passed to NDExpr.Call shared a
+        //  kernel.
         //
-        //  A static method compiles to a direct `call`, and the kernel's identity carries the method as
-        //  DeclaringType.FullName + Name + MetadataToken + the module's MVID (CallNode.BuildMethodSignatureId), which is
-        //  the same for every instantiation of a generic METHOD (a generic TYPE's arguments are in FullName). So the
-        //  second instantiation is served the first one's kernel and calls the first one's code: silently the wrong
-        //  function. CallNode.StructureEquals compares the same signature text, so the program cache agrees.
+        //  A static method compiles to a direct `call`, and the kernel's identity carried the method as
+        //  DeclaringType.FullName + Name + MetadataToken + the module's MVID (CallNode.BuildMethodSignatureId), the same
+        //  for every instantiation of a generic METHOD (a generic TYPE's arguments are in FullName). So the second
+        //  instantiation was served the first one's kernel and called the first one's code. The id now carries the
+        //  method's type arguments (CallNode.StructureEquals compares the same text, so the program cache follows).
         // ============================================================================
 
         /// <summary>
-        ///     <c>NDExpr.Call(TimesSizeOf&lt;int&gt;, x)</c> and <c>NDExpr.Call(TimesSizeOf&lt;long&gt;, x)</c> are two functions:
-        ///     x times 4 and x times 8.
+        ///     Guards the Call node's method identity: <c>NDExpr.Call(TimesSizeOf&lt;int&gt;, x)</c> and
+        ///     <c>NDExpr.Call(TimesSizeOf&lt;long&gt;, x)</c> are two functions, x times 4 and x times 8.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while the second instantiation runs the
-        ///     first one's kernel.</exception>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-review-2026-11-21-call-generic-method-kernel")]
+        /// <exception cref="Exception">The assertion framework's failure exception when the second instantiation runs the
+        ///     first one's kernel again.</exception>
+        [TestMethod]
         public void Call_GenericMethodInstantiations_AreSeparateKernels()
         {
             using var x = np.array(new double[] { 1, 2, 3 });
@@ -212,22 +220,24 @@ namespace NumSharp.Tests
         }
 
         // ============================================================================
-        //  BUG: a positional leaf in a tree evaluated WITHOUT an operand list binds to an embedded array.
+        //  FIXED 2026-11-21 (regression pin): a positional leaf in a tree evaluated WITHOUT an operand list bound to an
+        //  embedded array.
         //
         //  With an operand list, a tree that mixes NDExpr.Input(i) and embedded arrays is refused ("expression mixes
         //  embedded array leaves with a positional operand list - use one binding style"). Without one, binding numbers
-        //  the embedded arrays 0, 1, ... and an Input(i) leaf already carries a number, so Input(0) silently reads the
-        //  first embedded array: `Input(0) + Arr(a)` is a + a, and `Arr(a) * Arr(b) + Input(1)` is a * b + b.
-        //  NDExpr.ResolveSlow checks the mix only for `positional is not null`.
+        //  the embedded arrays 0, 1, ... and an Input(i) leaf already carries a number, so Input(0) silently read the
+        //  first embedded array: `Input(0) + Arr(a)` was a + a, and `Arr(a) * Arr(b) + Input(1)` was a * b + b.
+        //  NDExpr.ResolveSlow checked the mix only for `positional is not null`; the structural walk now records a
+        //  positional leaf and the embedded form refuses it.
         // ============================================================================
 
         /// <summary>
-        ///     <c>np.evaluate(NDExpr.Input(0) + NDExpr.Arr(a))</c> has no operand for its positional leaf and is refused, as
-        ///     the same tree is when an operand list is given.
+        ///     Guards the binding check in both directions: <c>np.evaluate(NDExpr.Input(0) + NDExpr.Arr(a))</c> has no operand
+        ///     for its positional leaf and is refused, as the same tree is when an operand list is given.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while the positional leaf reads the
-        ///     first embedded array.</exception>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-review-2026-11-21-mixed-binding-without-operands")]
+        /// <exception cref="Exception">The assertion framework's failure exception when the positional leaf reads the
+        ///     first embedded array again.</exception>
+        [TestMethod]
         public void PositionalLeafWithoutAnOperandList_IsRefused()
         {
             using var a = np.array(new double[] { 1, 2, 3 });
@@ -239,26 +249,27 @@ namespace NumSharp.Tests
         // ============================================================================
         //  BUG: an operand the tree (or one sub-program) does not read still takes part in it.
         //
-        //  (1) Every array of a positional operand list joins the iterator, read or not: an unread operand stretches the
-        //      result's shape, and a reduction then counts the stretched elements (np.evaluate(Sum(Input(0)), [a, a2])
-        //      with a of shape (3,) and a2 of shape (2, 3) is 12, not np.sum(a) = 6).
-        //  (2) A 0-d operand is hoisted as a kernel parameter whether the tree reads it or not, and the vector prologue
-        //      broadcasts it at "its own dtype's container": VectorBits * sizeof(param) / sizeof(lane)
+        //  (1) OPEN. Every array of a positional operand list joins the iterator, read or not: an unread operand
+        //      stretches the result's shape, and a reduction then counts the stretched elements
+        //      (np.evaluate(Sum(Input(0)), [a, a2]) with a of shape (3,) and a2 of shape (2, 3) is 12, not np.sum(a) = 6).
+        //  (2) FIXED 2026-11-21. A 0-d operand is hoisted as a kernel parameter whether the tree reads it or not, and the
+        //      vector prologue broadcast it at "its own dtype's container": VectorBits * sizeof(param) / sizeof(lane)
         //      (NDExprParamPlan.EmitPrologue). The mixed-width plan only admits NODE dtypes of half the lane, so an
-        //      unread parameter of another ratio asks for a 64-, 1024- or 2048-bit vector and the kernel build throws
-        //      NotSupportedException("SIMD width 1024 not supported").
-        //  (2) is what NDExpr.Average hits without any positional list: its values and weights trees are built as two
+        //      unread parameter of another ratio asked for a 64-, 1024- or 2048-bit vector and the kernel build threw
+        //      NotSupportedException("SIMD width 1024 not supported"). The prologue now builds no vector for a parameter
+        //      the tree does not read (the typing pass's node table names the read inputs).
+        //  (2) is what NDExpr.Average hit without any positional list: its values and weights trees are built as two
         //  programs over the call's WHOLE input list (NDExprProgram.AvgValuesProgram / AvgWeightsProgram), so a 0-d
         //  operand read by only one of them is an unread parameter of the other.
         // ============================================================================
 
         /// <summary>
-        ///     <c>NDExpr.Average(x, k * x)</c> with a 0-d <c>k</c> computes: NumPy 2.5.4's
-        ///     <c>np.average(int16[1..17], weights=np.array(3, uint64) * x)</c> is 11.666666666666666.
+        ///     Regression pin of (2): <c>NDExpr.Average(x, k * x)</c> with a 0-d <c>k</c> computes, NumPy 2.5.4's
+        ///     <c>np.average(int16[1..17], weights=np.array(3, uint64) * x)</c> being 11.666666666666666.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while the values program fails to build
-        ///     its unread parameter's vector.</exception>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-review-2026-11-21-unread-operand")]
+        /// <exception cref="Exception">The assertion framework's failure exception when the values program fails to build
+        ///     its unread parameter's vector again.</exception>
+        [TestMethod]
         public void Average_ZeroDimOperandInOneOfItsTrees_Computes()
         {
             using var x = np.array(Enumerable.Range(1, 17).Select(v => (short)v).ToArray());
@@ -273,10 +284,11 @@ namespace NumSharp.Tests
 
         /// <summary>
         ///     A positional operand the tree does not read changes neither the result's shape nor a reduction's value, and
-        ///     does not make the kernel build fail: the unfused statement over the operands the tree names.
+        ///     does not make the kernel build fail: the unfused statement over the operands the tree names. Open for (1);
+        ///     its last assertion, the unread 0-d operand, passes since (2) was fixed.
         /// </summary>
         /// <exception cref="Exception">The assertion framework's failure exception while every listed operand joins the
-        ///     iterator and the parameter prologue.</exception>
+        ///     iterator.</exception>
         [TestMethod, OpenBugs(IssueUrl = "ndexpr-review-2026-11-21-unread-operand")]
         public void PositionalOperandTheTreeDoesNotRead_DoesNotTakePart()
         {
@@ -299,22 +311,23 @@ namespace NumSharp.Tests
         }
 
         // ============================================================================
-        //  BUG: NDExpr.Average checks its axis against the rank of the first operand bound, not of the values.
+        //  FIXED 2026-11-21 (regression pin): NDExpr.Average checked its axis against the rank of the first operand bound,
+        //  not of the values.
         //
-        //  A valid axis raises AxisError("axis 1 is out of bounds for array of dimension 1") when the first array the
-        //  tree mentions has a lower rank than the broadcast values (a (4,) row against a (2, 3, 4) block). The same
-        //  trees in the other operand order compute, and Sum / Mean / Var / ArgMax / Ptp / Any / NanMean normalize
-        //  against the broadcast rank.
+        //  A valid axis raised AxisError("axis 1 is out of bounds for array of dimension 1") when the first array the
+        //  tree mentions has a lower rank than the broadcast values (a (4,) row against a (2, 3, 4) block). The streamed
+        //  route (TryStreamWeightedAverage) normalized the axis against ops[0]'s rank before declining operands of
+        //  different dims; it now declines them first, and the materialize route checks the axis in the broadcast rank.
         // ============================================================================
 
         /// <summary>
-        ///     <c>NDExpr.Average(values, weights, axis)</c> takes its axis in the broadcast values' rank: NumPy 2.5.4's
-        ///     <c>np.average(w1 * 0 + v, weights=v + 1, axis=1)</c> for a (4,) <c>w1</c> and a (2, 3, 4) <c>v</c>, and the
-        ///     same for <c>axis=-2</c>.
+        ///     Guards the average's axis rank: <c>NDExpr.Average(values, weights, axis)</c> takes its axis in the broadcast
+        ///     values' rank, NumPy 2.5.4's <c>np.average(w1 * 0 + v, weights=v + 1, axis=1)</c> for a (4,) <c>w1</c> and a
+        ///     (2, 3, 4) <c>v</c>, and the same for <c>axis=-2</c>.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while the axis is checked against the
-        ///     first operand's rank.</exception>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-review-2026-11-21-average-axis-rank")]
+        /// <exception cref="Exception">The assertion framework's failure exception when the axis is checked against the
+        ///     first operand's rank again.</exception>
+        [TestMethod]
         public void Average_AxisIsTakenInTheBroadcastRank()
         {
             const string NumPyBytes =
@@ -336,23 +349,22 @@ namespace NumSharp.Tests
         }
 
         // ============================================================================
-        //  BUG: an axis reduction over an EMPTY axis returns its seed.
+        //  FIXED 2026-11-21 (regression pins): an axis reduction over an EMPTY axis returned its seed.
         //
         //  DefaultEngine.EvaluateAxisReduce seeds the accumulator with the reduction's identity and skips the fold when
         //  the reduced axis has no elements. Sum, Prod, Any and All have an identity and NumPy returns it. Max and Min
-        //  have none (NumPy: ValueError "zero-size array to reduction operation maximum which has no identity"), and
-        //  the seed comes back as the answer: -inf / +inf for floats, the dtype's extremes for integers. Mean returns
-        //  the seed 0 where NumPy divides 0 by 0 (NaN, with a RuntimeWarning); only a complex Mean is NaN. The flat
-        //  forms, the library's own np.max / np.min / np.mean, and Ptp / ArgMax / NanMin / Var / Std / NanMean along
-        //  an empty axis are all NumPy's.
+        //  have none (NumPy: ValueError "zero-size array to reduction operation maximum which has no identity", raised
+        //  even when the result itself is empty), and the seed came back as the answer: -inf / +inf for floats, the
+        //  dtype's extremes for integers. Mean returned the seed 0 where NumPy divides 0 by 0 (NaN, with a
+        //  RuntimeWarning). The route now raises NumPy's error for Min / Max and writes NaN for Mean.
         // ============================================================================
 
         /// <summary>
-        ///     <c>Min</c> / <c>Max</c> along an empty axis raise NumPy's <c>ValueError</c> (a bare leaf and a computed
-        ///     child), and an axis whose RESULT is empty still reduces to the empty array.
+        ///     Guards the no-identity rule: <c>Min</c> / <c>Max</c> along an empty axis raise NumPy's <c>ValueError</c> (a
+        ///     bare leaf and a computed child), and an axis whose RESULT is empty still reduces to the empty array.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while the seed is returned.</exception>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-review-2026-11-21-empty-axis-reduction")]
+        /// <exception cref="Exception">The assertion framework's failure exception when the seed is returned again.</exception>
+        [TestMethod]
         public void MinMax_AlongAnEmptyAxis_RaiseNumPysValueError()
         {
             using var empty = np.zeros(new Shape(0), NPTypeCode.Double);
@@ -379,11 +391,11 @@ namespace NumSharp.Tests
         }
 
         /// <summary>
-        ///     <c>Mean</c> along an empty axis is NaN in the result dtype for float64, float32, float16 and integer
-        ///     children, as <c>np.mean(np.zeros((0, 2), dtype), axis=0)</c> is.
+        ///     Guards the empty mean: <c>Mean</c> along an empty axis is NaN in the result dtype for float64, float32,
+        ///     float16 and integer children, as <c>np.mean(np.zeros((0, 2), dtype), axis=0)</c> is.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while the zero seed is returned.</exception>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-review-2026-11-21-empty-axis-reduction")]
+        /// <exception cref="Exception">The assertion framework's failure exception when the zero seed is returned again.</exception>
+        [TestMethod]
         public void Mean_AlongAnEmptyAxis_IsNaN()
         {
             using (new AssertionScope())
@@ -405,28 +417,29 @@ namespace NumSharp.Tests
         }
 
         // ============================================================================
-        //  BUG: an axis reduction's out= is checked for its dtype only.
+        //  FIXED 2026-11-21 (regression pins): an axis reduction's out= was checked for its dtype only.
         //
-        //  The flat reductions validate out= (ValidateFlatReduceOut); the axis forms end in
-        //  `UnmanagedStorage.Copyto(@out, reduced, NPY_SAME_KIND_CASTING)` (EvaluateAxisReduce, and the delegating and
-        //  stat routes), a broadcasting copy with a fixed rule. So:
-        //    - an out= of another rank is filled by BROADCASTING the result into it (Sum(a, 0) of a (3, 4) array into a
-        //      (2, 4) out writes the four sums twice), where NumPy raises "output parameter for reduction operation add
-        //      has the wrong number of dimensions: Found 2 but expected 1"; a keepdims result goes into a (4,) out,
+        //  The flat reductions validate out= (ValidateFlatReduceOut); the axis forms ended in
+        //  `UnmanagedStorage.Copyto(@out, reduced, NPY_SAME_KIND_CASTING)` (EvaluateAxisReduce, and the delegating, stat
+        //  and average routes), a broadcasting copy with a fixed rule. So:
+        //    - an out= of another rank was filled by BROADCASTING the result into it (Sum(a, 0) of a (3, 4) array into a
+        //      (2, 4) out wrote the four sums twice), where NumPy raises "output parameter for reduction operation add
+        //      has the wrong number of dimensions: Found 2 but expected 1"; a keepdims result went into a (4,) out,
         //      where NumPy says "Found 1 but expected 2 (must match the operand's when keepdims=True)";
-        //    - casting='unsafe' passes the keyword check and then the copy raises InvalidCastException("... according
-        //      to the rule 'same_kind'"), while the flat form of the same reduction writes the cast value.
-        //  Every kind takes the route: Sum, Max, Mean, Any, Ptp, NanMax, Var, NanMean, ArgMax (NumPy: "output array
-        //  does not match result of np.argmax."), and Average (which has no out= in NumPy).
+        //    - casting='unsafe' passed the keyword check and then the copy raised InvalidCastException("... according
+        //      to the rule 'same_kind'"), while the flat form of the same reduction wrote the cast value.
+        //  Every axis route now checks out='s shape before computing with NumPy's reduction checks
+        //  (ReductionArguments.ValidateOperands, the ufunc each kind reduces through; np.argmax's own text for the index
+        //  kinds), and copies without a rule of its own once the cast was validated under casting=.
         // ============================================================================
 
         /// <summary>
-        ///     An axis reduction refuses an <c>out=</c> of another rank with NumPy's <c>ValueError</c> instead of
-        ///     broadcasting its result into it (texts of NumPy 2.5.4).
+        ///     Guards the axis out= shape check: an axis reduction refuses an <c>out=</c> of another rank with NumPy's
+        ///     <c>ValueError</c> instead of broadcasting its result into it (texts of NumPy 2.5.4).
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while the result is broadcast into the
-        ///     out array.</exception>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-review-2026-11-21-axis-reduction-out")]
+        /// <exception cref="Exception">The assertion framework's failure exception when the result is broadcast into the
+        ///     out array again.</exception>
+        [TestMethod]
         public void AxisReduction_OutOfAnotherRank_IsRefused()
         {
             using var a = np.arange(12).reshape(3, 4).astype(NPTypeCode.Double);
@@ -463,12 +476,57 @@ namespace NumSharp.Tests
         }
 
         /// <summary>
-        ///     <c>casting: "unsafe"</c> lets an axis reduction write a float result into an integer <c>out=</c>, as it lets
-        ///     the flat reduction: [12, 15, 18, 21] and [8, 9, 10, 11].
+        ///     Guards the FLAT twin of the out= checks, found while fixing the axis form: a flat reduction's out of another
+        ///     rank is NumPy's <see cref="ValueError"/>, naming the ufunc the kind reduces through (np.mean / np.var
+        ///     through <c>add</c>, np.ptp through <c>maximum</c>, np.nanmax through <c>fmax</c>; the route used to name
+        ///     <c>mean</c>, <c>var</c>, <c>ptp</c>, <c>nanmax</c> and raise a bare <see cref="ArgumentException"/>), with
+        ///     the keepdims suffix, and np.argmax's own text (texts of NumPy 2.5.4).
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while the final copy applies
-        ///     <c>same_kind</c> whatever the keyword says.</exception>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-review-2026-11-21-axis-reduction-out")]
+        /// <exception cref="Exception">The assertion framework's failure exception when a flat out= text regresses.</exception>
+        [TestMethod]
+        public void FlatReduction_OutOfAnotherRank_IsNumPys()
+        {
+            using var a = np.arange(12).reshape(3, 4).astype(NPTypeCode.Double);
+            NDExpr leaf = NDExpr.Arr(a);
+            const string Rank = " has the wrong number of dimensions: Found 1 but expected 0";
+            var reductions = new (string Call, Func<NDExpr> Tree, string Text)[]
+            {
+                ("np.mean(a, out=np.zeros(2))", () => NDExpr.Mean(leaf), "output parameter for reduction operation add" + Rank),
+                ("np.var(a, out=np.zeros(2))", () => NDExpr.Var(leaf), "output parameter for reduction operation add" + Rank),
+                ("np.ptp(a, out=np.zeros(2))", () => NDExpr.Ptp(leaf), "output parameter for reduction operation maximum" + Rank),
+                ("np.nanmax(a, out=np.zeros(2))", () => NDExpr.NanMax(leaf), "output parameter for reduction operation fmax" + Rank),
+                ("np.prod(a, out=np.zeros(2))", () => NDExpr.Prod(leaf), "output parameter for reduction operation multiply" + Rank),
+            };
+
+            using (new AssertionScope())
+            {
+                foreach (var (call, tree, text) in reductions)
+                {
+                    using var two = np.zeros(new Shape(2));
+                    Action evaluate = () => np.evaluate(tree(), @out: two);
+                    evaluate.Should().Throw<ValueError>(call).WithMessage(text);
+                }
+
+                using var threeAxes = np.zeros(new Shape(1, 1, 1));
+                Action keepdims = () => np.evaluate(NDExpr.Sum(leaf, keepdims: true), @out: threeAxes);
+                keepdims.Should().Throw<ValueError>("np.sum(a, keepdims=True, out=np.zeros((1, 1, 1)))")
+                    .WithMessage("output parameter for reduction operation add has the wrong number of dimensions: Found 3 " +
+                                 "but expected 2 (must match the operand's when keepdims=True)");
+
+                using var indices = np.zeros(new Shape(2), NPTypeCode.Int64);
+                Action argmax = () => np.evaluate(NDExpr.ArgMax(leaf), @out: indices);
+                argmax.Should().Throw<ValueError>("np.argmax(a, out=np.zeros(2, intp))")
+                    .WithMessage("output array does not match result of np.argmax.");
+            }
+        }
+
+        /// <summary>
+        ///     Guards the axis out= cast: <c>casting: "unsafe"</c> lets an axis reduction write a float result into an
+        ///     integer <c>out=</c>, as it lets the flat reduction: [12, 15, 18, 21] and [8, 9, 10, 11].
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception when the final copy applies
+        ///     <c>same_kind</c> whatever the keyword says again.</exception>
+        [TestMethod]
         public void AxisReduction_UnsafeCasting_WritesTheCastResult()
         {
             using var a = np.arange(12).reshape(3, 4).astype(NPTypeCode.Double);
@@ -622,24 +680,24 @@ namespace NumSharp.Tests
         }
 
         // ============================================================================
-        //  BUG: eleven fused nodes raise NotSupportedException where NumPy and NumSharp's own function raise TypeError.
+        //  FIXED 2026-11-21 (regression pin): eleven fused nodes raised NotSupportedException where NumPy and NumSharp's
+        //  own function raise TypeError.
         //
-        //  The typing pass (NDExpr.Typing.cs) raises TypeError for the shifts, copysign / nextafter / heaviside / fmod
-        //  and the bool rules, and UFuncNoLoopError for gcd / lcm / sign / positive, but still raises
-        //  NotSupportedException for: the three bitwise ufuncs and invert of floats, fabs / spacing / signbit /
-        //  isposinf / isneginf of complex and bitwise_count of floats (each with NumPy's text). floor / ceil / trunc,
-        //  floor_divide and remainder of complex get past typing and fail in the emitter with its own text ("Unary
-        //  operation Floor not supported for Complex", "Operation FloorDivide not supported for Complex"). The library's
-        //  np.* functions raise NumPy's TypeError with NumPy's text for all of them.
+        //  The typing pass (NDExpr.Typing.cs) raised TypeError for the shifts, copysign / nextafter / heaviside / fmod
+        //  and the bool rules, and UFuncNoLoopError for gcd / lcm / sign / positive, but NotSupportedException for: the
+        //  three bitwise ufuncs and invert of floats, fabs / spacing / signbit / isposinf / isneginf of complex and
+        //  bitwise_count of floats (each with NumPy's text). floor / ceil / trunc, floor_divide and remainder of complex
+        //  got past typing and failed in the emitter with its own text ("Unary operation Floor not supported for
+        //  Complex"). Every one now raises NumPy's plain TypeError with NumPy's text, at typing.
         // ============================================================================
 
         /// <summary>
-        ///     A fused node NumPy has no loop for raises <see cref="TypeError"/>, as the node's own <c>np.*</c> function
-        ///     does; the three that fail in the emitter carry NumPy's text too.
+        ///     Guards the no-loop error class: a fused node NumPy has no loop for raises <see cref="TypeError"/>, as the
+        ///     node's own <c>np.*</c> function does, and the five that failed in the emitter carry NumPy's text.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while these nodes raise
-        ///     <see cref="NotSupportedException"/>.</exception>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-review-2026-11-21-no-loop-error-types")]
+        /// <exception cref="Exception">The assertion framework's failure exception when one of these nodes raises
+        ///     <see cref="NotSupportedException"/> again.</exception>
+        [TestMethod]
         public void NodeWithoutANumPyLoop_RaisesTypeError()
         {
             const string Tail = " not supported for the input types, and the inputs could not be safely coerced to any " +
@@ -687,20 +745,23 @@ namespace NumSharp.Tests
         }
 
         // ============================================================================
-        //  BUG: NDExpr.Call counts a compiled expression tree's hidden closure parameter.
+        //  FIXED 2026-11-21 (regression pin): NDExpr.Call counted a compiled expression tree's hidden closure parameter.
         //
-        //  CallNode reads the callee's signature from `func.Method.GetParameters()`. A delegate compiled from a LINQ
+        //  CallNode read the callee's signature from `func.Method.GetParameters()`. A delegate compiled from a LINQ
         //  expression tree (Expression<T>.Compile()) is bound to a DynamicMethod whose first parameter is the runtime's
-        //  Closure object, so a Func<double, double> reports two parameters and is refused: "Delegate lambda_method1
-        //  expects 2 arg(s), got 1." The delegate's own Invoke signature has the one parameter the caller sees.
+        //  Closure object, so a Func<double, double> reported two parameters and was refused: "Delegate lambda_method1
+        //  expects 2 arg(s), got 1." (an interpreted compile's closed static delegate the same). A delegate called
+        //  through its slot now takes its parameters from its own Invoke, and a DynamicMethod (no metadata token to name
+        //  it) always goes through the slot.
         // ============================================================================
 
         /// <summary>
-        ///     <c>NDExpr.Call</c> accepts a delegate compiled from an expression tree: x times 7.
+        ///     Guards the Call node's signature source: <c>NDExpr.Call</c> accepts a delegate compiled from an expression
+        ///     tree, x times 7.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while the closure parameter is counted
-        ///     as an argument.</exception>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-review-2026-11-21-call-compiled-expression-delegate")]
+        /// <exception cref="Exception">The assertion framework's failure exception when the closure parameter is counted
+        ///     as an argument again.</exception>
+        [TestMethod]
         public void Call_DelegateCompiledFromAnExpressionTree_IsAccepted()
         {
             System.Linq.Expressions.Expression<Func<double, double>> timesSeven = v => v * 7;
@@ -738,22 +799,23 @@ namespace NumSharp.Tests
         }
 
         // ============================================================================
-        //  BUG: np.real / np.imag of a literal make it a strong scalar.
+        //  FIXED 2026-11-21 (regression pin): np.real / np.imag of a literal made it a strong scalar.
         //
         //  np.real and np.imag are functions, not ufuncs: for a Python scalar they return the Python scalar
-        //  (type(np.real(7)) is int, np.imag(7.5) is the float 0.0), which stays WEAK in the next statement. NDExpr types
+        //  (type(np.real(7)) is int, np.imag(7.5) is the float 0.0), which stays WEAK in the next statement. NDExpr typed
         //  every unary node of a literal as its default dtype (UnaryNode.InferType resolves a weak child to
-        //  DefaultCode), so Real(7) + uint8 is int64 and Imag(7.5) + float32 is float64. Found by the 2026-10-05
-        //  combinations fuzzer and never pinned; every other unary node of a literal is a NumPy ufunc call and strong
-        //  in NumPy too.
+        //  DefaultCode), so Real(7) + uint8 was int64 and Imag(7.5) + float32 float64. NDExpr.Real / NDExpr.Imag of a
+        //  weak literal now return the literal of its part, as np.real returns the scalar's .real; every other unary node
+        //  of a literal is a NumPy ufunc call and strong in NumPy too.
         // ============================================================================
 
         /// <summary>
-        ///     <c>np.real(7) + uint8</c> stays uint8 and <c>np.imag(7.5) + float32</c> stays float32 (NumPy 2.5.4).
+        ///     Guards the weak parts: <c>np.real(7) + uint8</c> stays uint8 and <c>np.imag(7.5) + float32</c> stays float32
+        ///     (NumPy 2.5.4).
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while the node resolves its literal to
-        ///     the default dtype.</exception>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-review-2026-11-21-real-imag-of-a-literal")]
+        /// <exception cref="Exception">The assertion framework's failure exception when the part of a literal turns strong
+        ///     again.</exception>
+        [TestMethod]
         public void RealAndImagOfALiteral_StayWeak()
         {
             using var bytes = np.array(new byte[] { 1, 2, 3 });
@@ -831,6 +893,108 @@ namespace NumSharp.Tests
             {
                 r.Shape.IsContiguous.Should().BeTrue("NumPy's (a * 2) is a C-ordered array, and C wins its conflict with b");
                 r.Shape.IsFContiguous.Should().BeFalse("the result is C-ordered in NumPy");
+            }
+        }
+
+        // ============================================================================
+        //  Regression: the corners around the 2026-11-21 fixes that no pin above reaches, each printed by NumPy 2.5.4
+        //  the same day — an empty axis whose RESULT is empty too, keepdims and complex empty means, the out= checks
+        //  NumPy runs before its zero-size check (and np.argmax's that run after it), the parts of a complex / bool /
+        //  out-of-range literal, the 0-d-parameter cast beside a where= mask and a third dtype, an Average whose
+        //  unread operand is STREAMED (the 0-d one is pinned above), an interpreted lambda, and the binding check's
+        //  second shape.
+        // ============================================================================
+
+        /// <summary>
+        ///     Guards the edges of the twelve fixes above against NumPy 2.5.4's answers (see the block comment).
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception when one of the edges regresses.</exception>
+        [TestMethod]
+        public void FixedReview_EdgeCases_AreNumPys()
+        {
+            using var a = np.arange(12).reshape(3, 4).astype(NPTypeCode.Double);
+            using var singles = np.array(new float[] { 1, 2 });
+            using var signedZeros = np.array(new float[] { -0.0f, 2 });
+            using var bytes = np.array(new byte[] { 1, 2 });
+            using var complexes = np.array(new[] { new Complex(1, 2) });
+            using var x16 = np.array(Enumerable.Range(1, 17).Select(v => (short)v).ToArray());
+            using var threes = np.array(Enumerable.Repeat(3UL, 17).ToArray());
+            using var k = NDArray.Scalar(2L);
+            using var x = np.array(new float[] { 1.5f, 2.5f, 3.5f, 4.5f });
+
+            using (new AssertionScope())
+            {
+                // Min / Max refuse an empty axis even when the result is empty too (PyArray_CopyInitialReduceValues).
+                using var emptySquare = np.zeros(new Shape(0, 0));
+                Action emptyResult = () => np.evaluate(NDExpr.Max(NDExpr.Arr(emptySquare), 1, false)).Dispose();
+                emptyResult.Should().Throw<ValueError>("np.max(np.zeros((0, 0)), axis=1)")
+                    .WithMessage("zero-size array to reduction operation maximum which has no identity");
+                using var emptyInts = np.zeros(new Shape(2, 0), NPTypeCode.Int32);
+                Action intMin = () => np.evaluate(NDExpr.Min(NDExpr.Arr(emptyInts), 1, false)).Dispose();
+                intMin.Should().Throw<ValueError>("np.min(np.zeros((2, 0), int32), axis=1)")
+                    .WithMessage("zero-size array to reduction operation minimum which has no identity");
+
+                using var emptyRows = np.zeros(new Shape(2, 0));
+                using var keptMean = np.evaluate(NDExpr.Mean(NDExpr.Arr(emptyRows), 1, true));
+                keptMean.shape.Should().Equal(new long[] { 2, 1 }, "np.mean(np.zeros((2, 0)), axis=1, keepdims=True)");
+                BitsShouldBe(keptMean, "000000000000f8ff000000000000f8ff", "np.mean(np.zeros((2, 0)), axis=1, keepdims=True)");
+                using var emptyComplex = np.zeros(new Shape(0, 2), NPTypeCode.Complex);
+                using var complexMean = np.evaluate(NDExpr.Mean(NDExpr.Arr(emptyComplex), 0, false));
+                BitsShouldBe(complexMean, "000000000000f8ff000000000000f8ff000000000000f8ff000000000000f8ff",
+                    "np.mean(np.zeros((0, 2), complex128), axis=0)");
+
+                // out= checks: a length-1 axis where the result is longer; np.argmax's empty check comes first.
+                using var one = np.zeros(new Shape(1));
+                Action lengthOne = () => np.evaluate(NDExpr.Sum(NDExpr.Arr(a), 0, false), @out: one);
+                lengthOne.Should().Throw<ValueError>("np.sum(a, axis=0, out=np.zeros(1))")
+                    .WithMessage("output operand requires a reduction along dimension 0, but the reduction is not enabled. " +
+                                 "The dimension size of 1 does not match the expected output shape.");
+                using var five = np.zeros(new Shape(5), NPTypeCode.Int64);
+                Action argmaxEmpty = () => np.evaluate(NDExpr.ArgMax(NDExpr.Arr(emptyRows), 1, false), @out: five);
+                argmaxEmpty.Should().Throw<ValueError>("np.argmax(np.zeros((2, 0)), axis=1, out=np.zeros(5, intp))")
+                    .WithMessage("attempt to get argmax of an empty sequence");
+                using var variances = np.zeros(new Shape(4), NPTypeCode.Int32);
+                np.evaluate(NDExpr.Var(NDExpr.Arr(a), 0, false, 0), @out: variances, casting: "unsafe");
+                variances.ToArray<int>().Should().Equal(new[] { 10, 10, 10, 10 }, "np.var(a, axis=0, out=int32)");
+
+                // The parts of literals NDExpr.Real / NDExpr.Imag fold: weak, value and sign kept.
+                using var realOfComplex = np.evaluate(NDExpr.Real(NDExpr.Const(new Complex(1, 2))) + NDExpr.Arr(singles));
+                BitsShouldBe(realOfComplex, "0000004000004040", "np.real(1+2j) + float32[1, 2]");
+                using var imagSignedZero = np.evaluate(NDExpr.Imag(NDExpr.Const(new Complex(1, -0.0))) + NDExpr.Arr(signedZeros));
+                BitsShouldBe(imagSignedZero, "0000008000000040", "np.imag(complex(1, -0.0)) + float32[-0.0, 2]");
+                using var realOfBool = np.evaluate(NDExpr.Real(NDExpr.Const(true)) + NDExpr.Arr(bytes));
+                realOfBool.typecode.Should().Be(NPTypeCode.Byte, "np.real(True) + uint8 is uint8");
+                realOfBool.ToArray<byte>().Should().Equal(new byte[] { 2, 3 }, "np.real(True) + uint8[1, 2]");
+                Action outOfRange = () => np.evaluate(NDExpr.Real(NDExpr.Const(300)) + NDExpr.Arr(bytes)).Dispose();
+                outOfRange.Should().Throw<OverflowError>("np.real(300) + uint8").WithMessage("Python integer 300 out of bounds for uint8");
+
+                Action complexFloorDivide = () => np.evaluate(NDExpr.FloorDivide(NDExpr.Arr(complexes), 2)).Dispose();
+                complexFloorDivide.Should().Throw<TypeError>("complex128 // 2").WithMessage(
+                    "ufunc 'floor_divide' not supported for the input types, and the inputs could not be safely coerced to " +
+                    "any supported types according to the casting rule ''safe''");
+
+                // The 0-d parameter bound first, under a where= mask and beside a third dtype.
+                using var masked = np.zeros(new Shape(4), NPTypeCode.Single);
+                using var mask = np.array(new[] { true, false, true, false });
+                np.evaluate(NDExpr.Arr(k) * NDExpr.Arr(x), @out: masked, where: mask);
+                masked.ToArray<float>().Should().Equal(new[] { 3f, 0f, 7f, 0f }, "np.multiply(np.array(2), x, out=float32, where=m)");
+                using var shorts = np.array(new short[] { 1, 2, 3, 4 });
+                using var threeDtypes = np.evaluate(NDExpr.Arr(k) * NDExpr.Arr(x) * NDExpr.Arr(shorts), dtype: np.float32);
+                threeDtypes.ToArray<float>().Should().Equal(new[] { 3f, 10f, 21f, 36f }, "(np.array(2) * x * int16[1..4]).astype(float32)");
+
+                // An Average whose weights read a streamed uint64 array the values program does not read.
+                using var average = np.evaluate(NDExpr.Average(NDExpr.Arr(x16), NDExpr.Arr(threes) * NDExpr.Arr(x16)));
+                BitsShouldBe(average, "5555555555552740", "np.average(x, weights=np.full(17, 3, np.uint64) * x)");
+
+                // A lambda compiled for the interpreter is a closed static delegate: its Invoke has one parameter.
+                System.Linq.Expressions.Expression<Func<double, double>> timesSeven = v => v * 7;
+                using var interpreted = np.evaluate(NDExpr.Call(timesSeven.Compile(preferInterpretation: true), NDExpr.Arr(a)));
+                interpreted.GetDouble(2, 3).Should().Be(77.0, "a[2, 3] * 7");
+
+                // The binding check's other shape: a positional leaf AFTER the embedded arrays.
+                Action positionalLast = () => np.evaluate(NDExpr.Arr(a) * NDExpr.Arr(a) + NDExpr.Input(1)).Dispose();
+                positionalLast.Should().Throw<ArgumentException>("Input(1) names an operand list the call does not have")
+                    .WithMessage("*mixes embedded array leaves with a positional operand list*");
             }
         }
 

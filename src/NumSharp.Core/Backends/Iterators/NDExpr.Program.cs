@@ -723,6 +723,13 @@ namespace NumSharp.Backends.Iteration
         /// the tree once to hash its structure and collect its arrays, consult the global cache, build on
         /// a miss, and publish the resolution on the root.
         /// </summary>
+        /// <param name="positional">The positional operands, or null for the embedded-array form.</param>
+        /// <param name="forceScalar">Whether the <see cref="ForceScalar"/> test hook is on (its own program).</param>
+        /// <param name="inputs">Receives the input list the program evaluates against.</param>
+        /// <returns>The program serving this root for these inputs.</returns>
+        /// <exception cref="ArgumentException">The embedded form references no arrays, or the tree mixes binding
+        ///     styles: embedded arrays with an operand list, or <see cref="Input"/> leaves without one.</exception>
+        /// <exception cref="NotSupportedException">A reduction sits below the root, or nests another.</exception>
         private NDExprProgram ResolveSlow(NDArray[] positional, bool forceScalar, out NDArray[] inputs)
         {
             var scratch = Scratch;
@@ -734,7 +741,10 @@ namespace NumSharp.Backends.Iteration
                 bool embedded = positional is null;
                 if (embedded && scratch.Count == 0)
                     throw new ArgumentException(NoArraysMessage, "expr");
-                if (!embedded && scratch.Count != 0)
+                // Both directions of the mix: embedded arrays beside an operand list, and positional leaves without
+                // one. The embedded form numbers its arrays 0, 1, ... and an Input(i) leaf already carries a number,
+                // so Input(0) + Arr(a) silently computed a + a.
+                if (embedded ? scratch.SawPositionalLeaf : scratch.Count != 0)
                     throw new ArgumentException(MixedBindingMessage, "expr");
 
                 int n = embedded ? scratch.Count : positional.Length;
@@ -814,6 +824,8 @@ namespace NumSharp.Backends.Iteration
         /// </summary>
         /// <returns>The handle over this root's program and its input list.</returns>
         /// <exception cref="InvalidOperationException">The tree has no array leaves.</exception>
+        /// <exception cref="ArgumentException">The tree mixes its array leaves with <see cref="Input"/> leaves, which
+        ///     have no operand list to read here.</exception>
         public CompiledExpression Compile()
         {
             if (FirstArray() is null)

@@ -587,9 +587,20 @@ namespace NumSharp.Backends.Iteration
             var laneType = lane;
             bool mixedPrologue = mixedWidth;
             bool sameWidthPrologue = sameWidth;
+            // Which parameters the tree reads: every node the typing pass met is in nodeTypes, so its Input leaves are
+            // the read inputs. A program over a call's whole input list (an Average's values / weights trees) can carry
+            // a parameter it never reads, whose vector the plan never vetted (NDExprParamPlan.EmitPrologue).
+            bool[]? paramRead = null;
+            if (paramVector is not null)
+            {
+                paramRead = new bool[plan.ParamCount];
+                foreach (var node in nodeTypes.Keys)
+                    if (node is InputNode leaf && plan.ParamIndex![leaf.Index] is var j && j >= 0)
+                        paramRead[j] = true;
+            }
             Action<ILGenerator>? prologue = plan.ParamCount == 0
                 ? null
-                : il => plan.EmitPrologue(il, paramScalar!, paramVector, laneType, auxByteOffset: 0, mixedPrologue, sameWidthPrologue);
+                : il => plan.EmitPrologue(il, paramScalar!, paramVector, laneType, auxByteOffset: 0, mixedPrologue, sameWidthPrologue, paramRead);
 
             Action<ILGenerator> scalarBody = il =>
             {
@@ -749,9 +760,12 @@ namespace NumSharp.Backends.Iteration
                 // The same float-only family (and fmod) has NO complex loop: NumPy raises the
                 // coercion TypeError (recorded verbatim in the evaluate oracle's error tier). arctan2
                 // itself is left on `_ => common` (its complex cells are oracle-excluded, not thrown —
-                // unchanged pre-existing behavior).
+                // unchanged pre-existing behavior). floor_divide and remainder have none either (probed
+                // 2.5.4: c16 // c16, c16 % 2); typing let them through to the emitter, whose own
+                // NotSupportedException ("Operation FloorDivide not supported for Complex") was the only report.
                 (BinaryOp.CopySign or BinaryOp.NextAfter or BinaryOp.LogAddExp or BinaryOp.LogAddExp2
-                    or BinaryOp.Hypot or BinaryOp.Heaviside or BinaryOp.Fmod)
+                    or BinaryOp.Hypot or BinaryOp.Heaviside or BinaryOp.Fmod
+                    or BinaryOp.FloorDivide or BinaryOp.Mod)
                     when common == NPTypeCode.Complex => throw NoLoopNotSupported(_op),
 
                 // Bit shifts: integer loops only — a bool pair falls to the int8 loop, an integer
@@ -769,9 +783,10 @@ namespace NumSharp.Backends.Iteration
                         "numpy boolean subtract, the `-` operator, is not supported, " +
                         "use the bitwise_xor, the `^` operator, or the logical_xor function instead."),
 
+                // NumPy's coercion refusal is a plain TypeError, as np.bitwise_and raises it (probed 2.5.4).
                 BinaryOp.BitwiseAnd or BinaryOp.BitwiseOr or BinaryOp.BitwiseXor
                     when !intish && common != NPTypeCode.Boolean
-                    => throw new NotSupportedException(
+                    => throw new TypeError(
                         $"ufunc '{BitwiseName(_op)}' not supported for the input types, and the inputs " +
                         "could not be safely coerced to any supported types according to the casting rule ''safe''"),
 
@@ -814,7 +829,7 @@ namespace NumSharp.Backends.Iteration
         /// <param name="op">The shift op (for the ufunc name in the no-loop message).</param>
         /// <param name="common">The operands' promoted dtype.</param>
         /// <returns>int8 for a bool pair, else the integer <paramref name="common"/>.</returns>
-        /// <exception cref="NotSupportedException"><paramref name="common"/> is not an integer dtype (no loop).</exception>
+        /// <exception cref="TypeError"><paramref name="common"/> is not an integer dtype (no loop): NumPy's coercion text.</exception>
         private static NPTypeCode ShiftResult(BinaryOp op, NPTypeCode common)
         {
             if (common == NPTypeCode.Boolean) return NPTypeCode.SByte;
@@ -835,7 +850,7 @@ namespace NumSharp.Backends.Iteration
         /// <param name="lt">Left operand's typing result (its dtype names the message tuple).</param>
         /// <param name="rt">Right operand's typing result.</param>
         /// <returns>The integer <paramref name="common"/>.</returns>
-        /// <exception cref="NotSupportedException"><paramref name="common"/> is not a real integer dtype (no loop).</exception>
+        /// <exception cref="UFuncNoLoopError"><paramref name="common"/> is not a real integer dtype (no loop): NumPy's "did not contain a loop" text.</exception>
         private static NPTypeCode GcdLcmResult(BinaryOp op, NPTypeCode common, in NDExprTypeInfo lt, in NDExprTypeInfo rt)
         {
             if (NDExprTypeRules.IsIntegerKind(common)) return common;
@@ -861,8 +876,12 @@ namespace NumSharp.Backends.Iteration
             => new(UfuncName(op), 2, ((DType)l).Meta, ((DType)r).Meta, null);
 
         /// <summary>NumPy's ufunc name for the Phase-4 binary ops (used only in the no-loop error texts).</summary>
+        /// <param name="op">The binary operation.</param>
+        /// <returns>NumPy's ufunc name (<c>floor_divide</c>, <c>remainder</c>, <c>left_shift</c>, …).</returns>
         private static string UfuncName(BinaryOp op) => op switch
         {
+            BinaryOp.FloorDivide => "floor_divide",
+            BinaryOp.Mod => "remainder",
             BinaryOp.Fmod => "fmod",
             BinaryOp.CopySign => "copysign",
             BinaryOp.NextAfter => "nextafter",
@@ -917,8 +936,10 @@ namespace NumSharp.Backends.Iteration
                 // and decimal are preserved, and COMPLEX has NO loop (NumPy raises the coercion
                 // TypeError, recorded verbatim in the evaluate oracle's error tier). They cannot ride
                 // IsFloatPromoting below, which PRESERVES complex (sqrt(complex) → complex).
+                // Every no-loop refusal below is NumPy's plain TypeError (probed 2.5.4), as the library's own np.*
+                // function raises it; the fused nodes raised NotSupportedException.
                 if (childType == NPTypeCode.Complex)
-                    throw new NotSupportedException(
+                    throw new TypeError(
                         $"ufunc '{(_op == UnaryOp.Fabs ? "fabs" : "spacing")}' not supported for the input types, " +
                         "and the inputs could not be safely coerced to any supported types according to the casting rule ''safe''");
                 result = NDExprTypeRules.UnaryFloatResult(childType);
@@ -928,7 +949,7 @@ namespace NumSharp.Backends.Iteration
                 // np.signbit — bool result at every REAL dtype (signed-int two's-complement MSB;
                 // unsigned/bool/char always False; float raw sign bit). COMPLEX has NO loop.
                 if (childType == NPTypeCode.Complex)
-                    throw new NotSupportedException(
+                    throw new TypeError(
                         "ufunc 'signbit' not supported for the input types, and the inputs could not be safely " +
                         "coerced to any supported types according to the casting rule ''safe''");
                 result = NPTypeCode.Boolean;
@@ -939,7 +960,7 @@ namespace NumSharp.Backends.Iteration
                 // (integers all-False), and a COMPLEX input raises the AMBIGUITY TypeError — a DIFFERENT
                 // message from the ufunc no-loop family (auto-skipped by the oracle; unit-test-pinned).
                 if (childType == NPTypeCode.Complex)
-                    throw new NotSupportedException(
+                    throw new TypeError(
                         "This operation is not supported for complex128 values because it would be ambiguous.");
                 result = NPTypeCode.Boolean;
             }
@@ -949,10 +970,21 @@ namespace NumSharp.Backends.Iteration
                 // NO loop. Uses the LOCAL IsIntegerKind (which, unlike NDExprTypeRules.IsIntegerKind,
                 // includes bool and char — exactly the dtypes NumPy's bitwise_count accepts).
                 if (!IsIntegerKind(childType))
-                    throw new NotSupportedException(
+                    throw new TypeError(
                         "ufunc 'bitwise_count' not supported for the input types, and the inputs could not be " +
                         "safely coerced to any supported types according to the casting rule ''safe''");
                 result = NPTypeCode.Byte;
+            }
+            else if ((_op == UnaryOp.Floor || _op == UnaryOp.Ceil || _op == UnaryOp.Truncate)
+                     && childType == NPTypeCode.Complex)
+            {
+                // np.floor / np.ceil / np.trunc have no complex loop. Typing let a complex child through to the
+                // emitter, whose NotSupportedException ("Unary operation Floor not supported for Complex") was the
+                // only report; NumPy raises its coercion TypeError, and so does the library's np.floor.
+                throw new TypeError(
+                    $"ufunc '{(_op == UnaryOp.Floor ? "floor" : _op == UnaryOp.Ceil ? "ceil" : "trunc")}' not supported " +
+                    "for the input types, and the inputs could not be safely coerced to any supported types according " +
+                    "to the casting rule ''safe''");
             }
             else if (_op == UnaryOp.Real || _op == UnaryOp.Imag)
             {
@@ -981,8 +1013,8 @@ namespace NumSharp.Backends.Iteration
             else if (_op == UnaryOp.BitwiseNot &&
                      !NDExprTypeRules.IsIntegerKind(childType) && childType != NPTypeCode.Boolean)
             {
-                // NumPy: invert has no float/complex loop.
-                throw new NotSupportedException(
+                // NumPy: invert has no float/complex loop (a plain TypeError, as np.invert raises it).
+                throw new TypeError(
                     "ufunc 'invert' not supported for the input types, and the inputs could not " +
                     "be safely coerced to any supported types according to the casting rule ''safe''");
             }

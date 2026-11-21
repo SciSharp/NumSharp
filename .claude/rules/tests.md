@@ -193,21 +193,23 @@ mapped memory ends. Two tools make it fail:
   without the weaver; no `buildTransitive/` asset for transitive consumers; the interop packages without NDW020).
   `OpenBugs.NDExprReview.cs` holds the 2026-11-21 review of `NDExpr` / `np.evaluate` (64,000 random trees against NumPy
   2.5.4 through every internal route, and a read of the binding, typing and host code), each asserted with NumPy's
-  printed answers: the vectorized fused kernel's stack frame grows about quadratically with the operand count (813 KB
-  for a sum of 64 arrays; 90 operands or a 600-node chain overflow the default stack and end the process, so the pin
-  measures the stack a kernel writes on a 64 MB thread); a 0-d operand bound before an array of another dtype with a
-  cast result (`dtype=` / `out=`) gives garbage (the iterator is told the parameter's dtype); a literal node used
-  twice is typed once (`MaxMagnitude(float64, 2**63 - 2)`, a shared `Const(0.7)`); two instantiations of a generic
-  method passed to `NDExpr.Call` share a kernel; `Input(i)` beside embedded arrays without an operand list reads the
-  i-th embedded array; an operand a tree or one of `Average`'s two programs does not read still joins the broadcast and
-  the parameter prologue (`SIMD width 1024 not supported`); `Average`'s axis is checked against the first operand's
-  rank; `Min` / `Max` along an empty axis return their seed and `Mean` returns 0; an axis reduction's `out=` of
-  another rank is broadcast into, its `casting='unsafe'` is ignored, and a reduction's `out=` follows the elementwise
-  cast rule; `NDExpr.Clip` / `NDExpr.Select` are typed pairwise where NumPy's are one N-input statement, and
-  `NDExpr.Clip` has no Python-int drop rule; eleven no-loop nodes raise `NotSupportedException` where the library
-  raises `TypeError`; `NDExpr.Call` refuses a delegate compiled from an expression tree; a C# string literal cannot
-  stand in a positional tree; `np.real` / `np.imag` of a literal turn strong; `Mean` along an axis of an integer
-  block is not NumPy's pairwise sum; and the K-order result layout through a broadcast operand's intermediate.
+  printed answers. Still open: the vectorized fused kernel's stack frame grows about quadratically with the operand
+  count (813 KB for a sum of 64 arrays; 90 operands or a 600-node chain overflow the default stack and end the process,
+  so the pin measures the stack a kernel writes on a 64 MB thread); a literal node used twice is typed once
+  (`MaxMagnitude(float64, 2**63 - 2)`, a shared `Const(0.7)`); an operand of a positional list the tree does not read
+  joins the broadcast; a reduction's `out=` follows the elementwise cast rule; `NDExpr.Clip` / `NDExpr.Select` are
+  typed pairwise where NumPy's are one N-input statement, and `NDExpr.Clip` has no Python-int drop rule; a C# string
+  literal cannot stand in a positional tree; `Mean` along an axis of an integer block is not NumPy's pairwise sum; and
+  the K-order result layout through a broadcast operand's intermediate. Regression pins since the same day's fixes: a
+  0-d operand bound before an array of another dtype with a cast result (`dtype=` / `out=`) gave garbage (the iterator
+  was told the parameter's dtype); two instantiations of a generic method passed to `NDExpr.Call` shared a kernel;
+  `Input(i)` beside embedded arrays without an operand list read the i-th embedded array; an operand one of
+  `Average`'s two programs does not read failed the parameter prologue (`SIMD width 1024 not supported`);
+  `Average`'s axis was checked against the first operand's rank; `Min` / `Max` along an empty axis returned their seed
+  and `Mean` 0; an axis reduction's `out=` of another rank was broadcast into and its `casting='unsafe'` ignored;
+  eleven no-loop nodes raised `NotSupportedException` where the library raises `TypeError`; `NDExpr.Call` refused a
+  delegate compiled from an expression tree; `np.real` / `np.imag` of a literal turned strong; and
+  `FixedReview_EdgeCases_AreNumPys` holds those fixes' corners.
 - The LIFETIME OpenBugs (lost GC anchors) live in the Oracle project, because the bug exists only in optimized code and
   needs the lifetime child process (`oracle.md`): none is open; a new open gap gets a `Lifetime_LT<nn>_*` test beside the
   aggregate `Lifetime_KnownGaps` (and `LifetimeOracleTests.Scaled.cs`'s `LifetimeScaled_KnownGaps`).

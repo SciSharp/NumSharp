@@ -258,10 +258,12 @@ namespace NumSharp.Backends
                     if (reduction.Ufunc is not null)
                     {
                         // A flat reduction's out has the result's exact rank (0, or the input's under keepdims, one element:
-                        // the rule the numeric reductions apply); an axis reduction's extents are checked by the copy, as the
-                        // numeric axis route checks them.
+                        // the rule the numeric reductions apply); an axis reduction's extents are checked by the copy. The
+                        // flat result stands in for the child here (0-d, or its rank of 1s under keepdims): the rank check
+                        // and its text are NumPy's, an out of the right rank and another size is refused by the reduction
+                        // checks against the 1s rather than the child's extents.
                         if (reduction.Flat)
-                            ValidateFlatReduceOut(@out, current.ndim, reduction.Keepdims, reduction.Ufunc);
+                            ValidateFlatReduceOut(@out, current.Shape.dimensions, reduction.Keepdims, reduction.Ufunc);
                     }
                     else
                     {

@@ -557,6 +557,13 @@ namespace NumSharp.Backends
             var ops = numProgram.IteratorOperands(inputs);
             if (ops.Length == 0)
                 return false;
+            // The streams take identical dims only (CanStreamChild), so any other operand set goes to the materialize
+            // route, which normalizes the axis against the BROADCAST rank. Declining it here, before the axis is checked
+            // against ops[0]'s rank below, is what keeps a valid axis valid: a (4,) row named before a (2, 3, 4) block
+            // raised AxisError("axis 1 is out of bounds for array of dimension 1").
+            for (int j = 1; j < ops.Length; j++)
+                if (!SameDims(ops[j].Shape, ops[0].Shape))
+                    return false;
             long n = ops[0].size;
             if (n == 0)
                 return false;

@@ -149,8 +149,17 @@ namespace NumSharp.Backends.Iteration
         /// <param name="sameWidth">P5.3 same-width mode: a non-bool parameter other than the lane broadcasts at its
         /// OWN dtype at full width (its size is the lane's), the representation its streamed twin has; a bool
         /// parameter is still a constant W mask.</param>
+        /// <param name="paramRead">Per parameter, whether the tree reads it; null when all are read. An unread parameter
+        /// gets no vector local (its scalar is still loaded): see the remarks.</param>
         /// <exception cref="InvalidOperationException">A parameter dtype the vector plan should have rejected reached the vector prologue.</exception>
-        public void EmitPrologue(ILGenerator il, LocalBuilder[] scalarLocals, LocalBuilder[]? vectorLocals, NPTypeCode lane, int auxByteOffset, bool mixedWidth = false, bool sameWidth = false)
+        /// <remarks>
+        /// The vector plan checks the dtypes of the tree's NODES, so it vouches only for parameters the tree reads. A
+        /// program over a call's whole input list can carry one it does not read — the values and weights trees of
+        /// <c>NDExpr.Average</c> are two programs over the same inputs — and that parameter's container could be one no
+        /// vector has: <c>Average(int16, k * int16)</c> with a 0-d uint64 <c>k</c> asked the int16 lane of the values
+        /// program for a 1024-bit uint64 vector ("SIMD width 1024 not supported").
+        /// </remarks>
+        public void EmitPrologue(ILGenerator il, LocalBuilder[] scalarLocals, LocalBuilder[]? vectorLocals, NPTypeCode lane, int auxByteOffset, bool mixedWidth = false, bool sameWidth = false, bool[]? paramRead = null)
         {
             for (int j = 0; j < ParamTypes.Length; j++)
             {
@@ -167,7 +176,8 @@ namespace NumSharp.Backends.Iteration
                 DirectILKernelGenerator.EmitLoadIndirect(il, t);
                 il.Emit(OpCodes.Stloc, scalarLocals[j]);
 
-                if (vectorLocals is null)
+                // Nothing reads an unread parameter's vector, and the plan never checked its container (see remarks).
+                if (vectorLocals is null || (paramRead is not null && !paramRead[j]))
                     continue;
 
                 // Mixed-width: the parameter's vector is its OWN dtype's container (the input-node

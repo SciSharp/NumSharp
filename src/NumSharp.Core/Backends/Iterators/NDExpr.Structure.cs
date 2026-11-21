@@ -97,9 +97,21 @@ namespace NumSharp.Backends.Iteration
     {
         private NDArray[] _items = new NDArray[8];
         private int _count;
+        private bool _sawPositionalLeaf;
 
         /// <summary>Number of distinct arrays collected so far.</summary>
         public int Count => _count;
+
+        /// <summary>
+        /// Whether the walk met an <see cref="InputNode"/> (<c>NDExpr.Input(i)</c>): a leaf that names an operand of a
+        /// positional operand list, which a tree evaluated over its embedded arrays does not have.
+        /// </summary>
+        /// <remarks>Read it before deciding the binding style: the embedded form numbers its arrays 0, 1, … in visit
+        /// order, so an <c>Input(i)</c> beside them would silently read the i-th embedded array.</remarks>
+        public bool SawPositionalLeaf => _sawPositionalLeaf;
+
+        /// <summary>Records that the walk met a positional leaf (see <see cref="SawPositionalLeaf"/>).</summary>
+        public void MarkPositionalLeaf() => _sawPositionalLeaf = true;
 
         /// <summary>The i-th distinct array (bound operand <c>Input(i)</c>).</summary>
         public NDArray this[int i] => _items[i];
@@ -179,6 +191,7 @@ namespace NumSharp.Backends.Iteration
         {
             Array.Clear(_items, 0, _count);
             _count = 0;
+            _sawPositionalLeaf = false;
         }
     }
 
@@ -208,7 +221,12 @@ namespace NumSharp.Backends.Iteration
     public sealed partial class InputNode
     {
         internal override void HashStructure(ref NDExprStructureHasher h, NDExprOperandScratch operands)
-            => h.Add(NDExprNodeTag.Input, _index);
+        {
+            // An ArrayNode hashes as the Input of its dedup index, so the hash alone cannot tell Input(0) from the first
+            // embedded array: the walk records that a positional leaf was met, for the binding check.
+            operands.MarkPositionalLeaf();
+            h.Add(NDExprNodeTag.Input, _index);
+        }
 
         internal override bool StructureEquals(NDExpr bound, NDExprOperandScratch operands)
             => bound is InputNode o && o._index == _index;

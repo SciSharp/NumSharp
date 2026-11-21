@@ -112,16 +112,20 @@ namespace NumSharp.Tests.Backends.Iterators
             StringAssert.Contains(subEx.Message, "numpy boolean subtract");
         }
 
+        /// <summary>
+        ///     np.evaluate's invert / bitwise_and of floats raise NumPy's plain TypeError with its coercion text, as
+        ///     np.invert / np.bitwise_and do (NumPy 2.5.4); they raised NotSupportedException until the 2026-11-21 review.
+        /// </summary>
         [TestMethod]
         public void Dtypes_InvertAndBitwise_FloatInputsRaise()
         {
             var f4 = np.ones(new Shape(2), np.float32);
 
-            var invEx = Assert.ThrowsException<NotSupportedException>(
+            var invEx = Assert.ThrowsException<TypeError>(
                 () => np.evaluate(NDExpr.BitwiseNot(NDExpr.Arr(f4))));
             StringAssert.Contains(invEx.Message, "ufunc 'invert' not supported for the input types");
 
-            var andEx = Assert.ThrowsException<NotSupportedException>(
+            var andEx = Assert.ThrowsException<TypeError>(
                 () => np.evaluate(NDExpr.BitwiseAnd(NDExpr.Arr(f4), NDExpr.Arr(f4))));
             StringAssert.Contains(andEx.Message, "ufunc 'bitwise_and' not supported for the input types");
         }
@@ -761,8 +765,8 @@ namespace NumSharp.Tests.Backends.Iterators
             Assert.AreEqual(1.0, oa.GetDouble(0), 0.0);
             Assert.AreEqual(2.0, oa.GetDouble(1), 0.0);
 
-            // A flat reduction demands a 0-d out.
-            Assert.ThrowsException<ArgumentException>(
+            // A flat reduction demands a 0-d out: NumPy's ValueError (np.ptp's text names maximum).
+            Assert.ThrowsException<ValueError>(
                 () => np.evaluate(NDExpr.Ptp((NDExpr)f), @out: np.zeros(3)));
         }
 
@@ -873,8 +877,8 @@ namespace NumSharp.Tests.Backends.Iterators
             np.evaluate(NDExpr.ArgMax((NDExpr)m * 1.0, 0), @out: oa);
             Assert.IsTrue(oa.array_equal(np.argmax(m * 1.0, 0)));
 
-            // A flat reduction demands a 0-d out (NumPy's wrong-dimensions message).
-            Assert.ThrowsException<ArgumentException>(
+            // A flat reduction demands a 0-d out (NumPy's ValueError: "output array does not match result of np.argmax.").
+            Assert.ThrowsException<ValueError>(
                 () => np.evaluate(NDExpr.ArgMax((NDExpr)a * 1.0), @out: np.zeros(new Shape(3), np.int64)));
         }
 
@@ -1149,8 +1153,8 @@ namespace NumSharp.Tests.Backends.Iterators
             Assert.IsTrue(ReferenceEquals(ret, dst));
             Assert.AreEqual(2.0, dst.GetDouble(0), 1e-12);
 
-            // a non-0-d out for a flat average is rejected (same message shape as the other reduce paths)
-            Assert.ThrowsException<ArgumentException>(() => np.evaluate(NDExpr.Average((NDExpr)v, w), @out: np.zeros(1)));
+            // a non-0-d out for a flat average is rejected (the ValueError and text shape of the other reduce paths)
+            Assert.ThrowsException<ValueError>(() => np.evaluate(NDExpr.Average((NDExpr)v, w), @out: np.zeros(1)));
 
             // axis out= takes the reduced shape
             var m = np.arange(1, 13).reshape(3, 4).astype(np.float64);
@@ -1292,12 +1296,12 @@ namespace NumSharp.Tests.Backends.Iterators
             Assert.IsTrue(ReferenceEquals(r, outKd));
             Assert.AreEqual(np.sum(a).GetDouble(), outKd.GetDouble(0, 0), 1e-12);
 
-            // Wrong-rank out (0-d) under keepdims raises, on the fold, delegating, stat and average paths.
-            Assert.ThrowsException<ArgumentException>(() => np.evaluate(NDExpr.Sum((NDExpr)a, true), @out: np.zeros(new Shape(), np.float64)));
-            Assert.ThrowsException<ArgumentException>(() => np.evaluate(NDExpr.Ptp((NDExpr)a, true), @out: np.zeros(new Shape(), np.float64)));
-            Assert.ThrowsException<ArgumentException>(() => np.evaluate(NDExpr.Var((NDExpr)a, true), @out: np.zeros(new Shape(), np.float64)));
+            // Wrong-rank out (0-d) under keepdims raises NumPy's ValueError, on the fold, delegating, stat and average paths.
+            Assert.ThrowsException<ValueError>(() => np.evaluate(NDExpr.Sum((NDExpr)a, true), @out: np.zeros(new Shape(), np.float64)));
+            Assert.ThrowsException<ValueError>(() => np.evaluate(NDExpr.Ptp((NDExpr)a, true), @out: np.zeros(new Shape(), np.float64)));
+            Assert.ThrowsException<ValueError>(() => np.evaluate(NDExpr.Var((NDExpr)a, true), @out: np.zeros(new Shape(), np.float64)));
             var w = np.ones(new Shape(3, 4), np.float64);
-            Assert.ThrowsException<ArgumentException>(() => np.evaluate(NDExpr.Average((NDExpr)a, (NDExpr)w, true), @out: np.zeros(new Shape(), np.float64)));
+            Assert.ThrowsException<ValueError>(() => np.evaluate(NDExpr.Average((NDExpr)a, (NDExpr)w, true), @out: np.zeros(new Shape(), np.float64)));
         }
 
         /// <summary>A 0-d child stays 0-d under keepdims (np.sum(scalar, keepdims=True) is 0-d), and keepdims=false is unchanged.</summary>
@@ -1594,8 +1598,9 @@ namespace NumSharp.Tests.Backends.Iterators
             Assert.AreEqual(0L, BitConverter.DoubleToInt64Bits(rf.GetDouble(0)));   // exactly +0.0
             Assert.AreEqual(2.5, rf.GetDouble(1), 0);
 
+            // NumPy's plain TypeError (probed 2.5.4), as np.fabs raises it.
             StringAssert.Contains(
-                Assert.ThrowsException<NotSupportedException>(() => np.evaluate(
+                Assert.ThrowsException<TypeError>(() => np.evaluate(
                     NDExpr.Fabs(NDExpr.Arr(np.array(new System.Numerics.Complex[] { new(1, 1) }))))).Message,
                 "ufunc 'fabs' not supported for the input types");
         }
@@ -1617,7 +1622,7 @@ namespace NumSharp.Tests.Backends.Iterators
             Assert.AreEqual(NPTypeCode.Double, np.evaluate(NDExpr.Spacing(NDExpr.Arr(np.array(new[] { 1 })))).typecode);
 
             StringAssert.Contains(
-                Assert.ThrowsException<NotSupportedException>(() => np.evaluate(
+                Assert.ThrowsException<TypeError>(() => np.evaluate(
                     NDExpr.Spacing(NDExpr.Arr(np.array(new System.Numerics.Complex[] { new(1, 1) }))))).Message,
                 "ufunc 'spacing' not supported for the input types");
         }
@@ -1649,7 +1654,7 @@ namespace NumSharp.Tests.Backends.Iterators
             Assert.IsFalse(np.evaluate(NDExpr.SignBit(NDExpr.Arr(np.array(new byte[] { 200 })))).GetBoolean(0));
 
             StringAssert.Contains(
-                Assert.ThrowsException<NotSupportedException>(() => np.evaluate(
+                Assert.ThrowsException<TypeError>(() => np.evaluate(
                     NDExpr.SignBit(NDExpr.Arr(np.array(new System.Numerics.Complex[] { new(1, 1) }))))).Message,
                 "ufunc 'signbit' not supported for the input types");
         }
@@ -1671,10 +1676,10 @@ namespace NumSharp.Tests.Backends.Iterators
 
             var cx = np.array(new System.Numerics.Complex[] { new(1, 1) });
             StringAssert.Contains(
-                Assert.ThrowsException<NotSupportedException>(() => np.evaluate(NDExpr.IsPosInf(NDExpr.Arr(cx)))).Message,
+                Assert.ThrowsException<TypeError>(() => np.evaluate(NDExpr.IsPosInf(NDExpr.Arr(cx)))).Message,
                 "not supported for complex128 values because it would be ambiguous");
             StringAssert.Contains(
-                Assert.ThrowsException<NotSupportedException>(() => np.evaluate(NDExpr.IsNegInf(NDExpr.Arr(cx)))).Message,
+                Assert.ThrowsException<TypeError>(() => np.evaluate(NDExpr.IsNegInf(NDExpr.Arr(cx)))).Message,
                 "not supported for complex128 values because it would be ambiguous");
         }
 
@@ -1702,7 +1707,7 @@ namespace NumSharp.Tests.Backends.Iterators
                                        NDExpr.BitwiseCount(NDExpr.Arr(np.array(new Half[] { (Half)1 }))),
                                        NDExpr.BitwiseCount(NDExpr.Arr(np.array(new System.Numerics.Complex[] { new(1, 1) }))) })
                 StringAssert.Contains(
-                    Assert.ThrowsException<NotSupportedException>(() => np.evaluate(op)).Message,
+                    Assert.ThrowsException<TypeError>(() => np.evaluate(op)).Message,
                     "ufunc 'bitwise_count' not supported for the input types");
         }
 

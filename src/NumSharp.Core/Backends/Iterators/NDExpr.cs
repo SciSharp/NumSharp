@@ -724,8 +724,19 @@ namespace NumSharp.Backends.Iteration
         /// kernel (the complex path has no SIMD lane), so a tree containing it runs scalar end-to-end.
         /// </summary>
         /// <param name="x">The operand.</param>
-        /// <returns>An expression node computing the element-wise real part of <paramref name="x"/>.</returns>
-        public static NDExpr Real(NDExpr x) => new UnaryNode(UnaryOp.Real, x);
+        /// <returns>An expression node computing the element-wise real part of <paramref name="x"/>; for a Python-scalar
+        ///     literal (<see cref="Const(long)"/>, <see cref="Const(double)"/>, <see cref="Const(System.Numerics.Complex)"/>,
+        ///     a bool), the literal of its real part.</returns>
+        /// <remarks>
+        ///     np.real is a function, not a ufunc: of a Python scalar it returns the Python scalar's <c>.real</c>
+        ///     (<c>np.real(7)</c> is the int 7, <c>np.real(1+2j)</c> the float 1.0, <c>np.real(True)</c> the int 1), which
+        ///     stays WEAK in the next statement — <c>np.real(7) + uint8</c> is uint8. So a weak literal folds to the literal
+        ///     of its real part; a node typed the literal at its default dtype and made it strong (int64 + uint8 = int64).
+        ///     A strong literal (float16, decimal, char) is NumPy's scalar object, whose <c>.real</c> keeps its dtype:
+        ///     it stays a node.
+        /// </remarks>
+        public static NDExpr Real(NDExpr x)
+            => x is ConstNode { IsStrong: false } literal ? literal.RealPart() : new UnaryNode(UnaryOp.Real, x);
 
         /// <summary>
         /// Imaginary part (np.imag) — the complex→real component extractor. A COMPLEX child yields its
@@ -735,8 +746,15 @@ namespace NumSharp.Backends.Iteration
         /// <c>zeros_like</c>. Scalar-only in the fused kernel.
         /// </summary>
         /// <param name="x">The operand.</param>
-        /// <returns>An expression node computing the element-wise imaginary part of <paramref name="x"/>.</returns>
-        public static NDExpr Imag(NDExpr x) => new UnaryNode(UnaryOp.Imag, x);
+        /// <returns>An expression node computing the element-wise imaginary part of <paramref name="x"/>; for a
+        ///     Python-scalar literal, the literal of its imaginary part.</returns>
+        /// <remarks>
+        ///     As <see cref="Real"/>: of a Python scalar np.imag returns the Python scalar's <c>.imag</c>, a weak literal
+        ///     (<c>np.imag(7)</c> is the int 0, <c>np.imag(7.5)</c> the float 0.0, <c>np.imag(1+2j)</c> the float 2.0), so
+        ///     <c>np.imag(7.5) + float32</c> is float32. A strong literal stays a node.
+        /// </remarks>
+        public static NDExpr Imag(NDExpr x)
+            => x is ConstNode { IsStrong: false } literal ? literal.ImagPart() : new UnaryNode(UnaryOp.Imag, x);
 
         /// <summary>
         /// Phase angle in radians (np.angle) — the counterclockwise angle from the positive real axis in
@@ -1160,6 +1178,36 @@ namespace NumSharp.Backends.Iteration
             NDExprLiteralKind.Decimal => NPTypeCode.Decimal,
             NDExprLiteralKind.Char => NPTypeCode.Char,
             _ => throw new InvalidOperationException($"{_kind} literal is weak — it has no fixed dtype."),
+        };
+
+        /// <summary>
+        ///     The Python scalar's <c>.real</c> as a new weak literal: an int (a bool's is the int 1 or 0) is itself, a
+        ///     float itself (sign and NaN bits kept), a complex its real part as a float.
+        /// </summary>
+        /// <returns>A fresh node, never this one: one node at two places of a tree is typed once.</returns>
+        /// <exception cref="InvalidOperationException">A strong literal (float16, decimal, char): its <c>.real</c> keeps
+        ///     its dtype and is computed by a node.</exception>
+        internal ConstNode RealPart() => _kind switch
+        {
+            NDExprLiteralKind.Int or NDExprLiteralKind.Bool => new ConstNode(_i),
+            NDExprLiteralKind.UInt64 => new ConstNode(_u),
+            NDExprLiteralKind.Float => new ConstNode(_f),
+            NDExprLiteralKind.Complex => new ConstNode(_c.Real),
+            _ => throw new InvalidOperationException($"a {_kind} literal is strong: its real part is a node."),
+        };
+
+        /// <summary>
+        ///     The Python scalar's <c>.imag</c> as a new weak literal: an int's (and a bool's) is the int 0, a float's the
+        ///     float +0.0, a complex's its imaginary part as a float (a -0.0 kept).
+        /// </summary>
+        /// <returns>A fresh node.</returns>
+        /// <exception cref="InvalidOperationException">A strong literal (float16, decimal, char).</exception>
+        internal ConstNode ImagPart() => _kind switch
+        {
+            NDExprLiteralKind.Int or NDExprLiteralKind.Bool or NDExprLiteralKind.UInt64 => new ConstNode(0L),
+            NDExprLiteralKind.Float => new ConstNode(0.0),
+            NDExprLiteralKind.Complex => new ConstNode(_c.Imaginary),
+            _ => throw new InvalidOperationException($"a {_kind} literal is strong: its imaginary part is a node."),
         };
 
         public override bool SupportsSimd => true;
@@ -2844,6 +2892,27 @@ namespace NumSharp.Backends.Iteration
         private readonly NPTypeCode _returnCode;
         private readonly string _signatureId;
 
+        /// <summary>
+        ///     A node that calls <paramref name="func"/> once per element with <paramref name="args"/>' values, converted to
+        ///     the delegate's parameter dtypes; the result converts from its return dtype to the node's dtype.
+        /// </summary>
+        /// <param name="func">The function: a static method compiles to a direct <c>call</c>; anything else (a closure,
+        ///     an instance method, a delegate compiled from an expression tree) is kept in <see cref="DelegateSlots"/> for
+        ///     the process's life and called through its <c>Invoke</c>, one kernel per delegate instance.</param>
+        /// <param name="args">One expression per parameter of the delegate's own signature.</param>
+        /// <exception cref="ArgumentNullException"><paramref name="func"/>, <paramref name="args"/> or an element of it
+        ///     is null.</exception>
+        /// <exception cref="ArgumentException">The delegate takes another number of arguments, a parameter or the return
+        ///     type is not one of the 15 dtypes, or it returns void.</exception>
+        /// <exception cref="InvalidOperationException">The delegate type has no <c>Invoke</c> method.</exception>
+        /// <remarks>
+        ///     The parameters are read from the method the kernel calls: the target method for the direct call, the
+        ///     delegate type's <c>Invoke</c> otherwise. A delegate bound to its method's first argument hides that
+        ///     argument from its callers (the <c>Closure</c> of <c>Expression&lt;T&gt;.Compile()</c>, an interpreted
+        ///     lambda's closure, a closed static delegate), so counting the target method's parameters refused
+        ///     <c>Func&lt;double, double&gt;</c>s ("expects 2 arg(s), got 1"). A <see cref="System.Reflection.Emit.DynamicMethod"/>
+        ///     has no metadata token to name it in the kernel cache, so it is always called through its slot.
+        /// </remarks>
         public CallNode(Delegate func, NDExpr[] args)
         {
             if (func is null) throw new ArgumentNullException(nameof(func));
@@ -2855,16 +2924,24 @@ namespace NumSharp.Backends.Iteration
             _delegateType = func.GetType();
 
             var mi = func.Method;
-            var parameters = mi.GetParameters();
+            // The direct `call` needs a static method whose whole parameter list is the caller's (no bound first
+            // argument) and which a metadata token identifies; every other delegate goes through its Invoke.
+            bool direct = func.Target is null && mi.IsStatic && mi is not System.Reflection.Emit.DynamicMethod;
+            var invoke = direct
+                ? null
+                : _delegateType.GetMethod("Invoke") ?? throw new InvalidOperationException("Delegate has no Invoke method.");
+            var called = direct ? mi : invoke!;
+
+            var parameters = called.GetParameters();
             if (parameters.Length != args.Length)
                 throw new ArgumentException(
                     string.Create(CultureInfo.InvariantCulture, $"Delegate {mi.Name} expects {parameters.Length} arg(s), got {args.Length}."),
                     nameof(args));
 
             _paramCodes = MapParamCodes(parameters);
-            _returnCode = MapReturnCode(mi.ReturnType, mi);
+            _returnCode = MapReturnCode(called.ReturnType, mi);
 
-            if (func.Target is null && mi.IsStatic)
+            if (direct)
             {
                 // Fast path: compile to a direct static call.
                 _kind = Kind.StaticMethod;
@@ -2875,12 +2952,13 @@ namespace NumSharp.Backends.Iteration
             {
                 // Slow path: stash whole delegate and call Invoke through slots.
                 _kind = Kind.Delegate;
-                _method = _delegateType.GetMethod("Invoke")
-                    ?? throw new InvalidOperationException("Delegate has no Invoke method.");
+                _method = called;
                 _slotId = DelegateSlots.RegisterDelegate(func);
             }
 
-            _signatureId = BuildMethodSignatureId(mi);
+            // The id names the method the IL calls (the slot, compared beside it, names the delegate): a
+            // DynamicMethod target has no metadata token, and its delegate's Invoke always has one.
+            _signatureId = BuildMethodSignatureId(_method);
         }
 
         public CallNode(System.Reflection.MethodInfo method, object? target, NDExpr[] args)
@@ -2970,6 +3048,18 @@ namespace NumSharp.Backends.Iteration
                 _ => false,
             };
 
+        /// <summary>
+        ///     The method's identity in the kernel cache key and the program cache's structural comparison: two
+        ///     <see cref="CallNode"/>s with equal ids emit the same <c>call</c>, so they share one compiled kernel.
+        /// </summary>
+        /// <param name="mi">The method the node calls (for a delegate, the delegate's target method).</param>
+        /// <returns>The declaring type's full name, the method's name, metadata token and module version id, and for a
+        ///     generic method instantiation its type arguments.</returns>
+        /// <remarks>
+        ///     Every instantiation of a generic METHOD has the same name, token and module (a generic TYPE's arguments are
+        ///     in its full name), so without the type arguments <c>Call(F&lt;long&gt;, x)</c> was served the kernel compiled
+        ///     for <c>Call(F&lt;int&gt;, x)</c> and silently ran <c>F&lt;int&gt;</c>.
+        /// </remarks>
         private static string BuildMethodSignatureId(System.Reflection.MethodInfo mi)
         {
             var sb = new StringBuilder();
@@ -2979,7 +3069,55 @@ namespace NumSharp.Backends.Iteration
             // Module handle disambiguates when the same metadata token collides
             // across dynamic assemblies (can happen with DynamicMethod).
             sb.Append('@').Append(mi.Module.ModuleVersionId);
+            if (mi.IsGenericMethod)
+            {
+                sb.Append('<');
+                var typeArguments = mi.GetGenericArguments();
+                for (int i = 0; i < typeArguments.Length; i++)
+                {
+                    if (i > 0) sb.Append(',');
+                    AppendTypeIdentity(sb, typeArguments[i]);
+                }
+                sb.Append('>');
+            }
             return sb.ToString();
+        }
+
+        /// <summary>
+        ///     Writes a type argument's identity the way <see cref="BuildMethodSignatureId"/> writes the method's: name,
+        ///     metadata token and module version id, recursing into a constructed generic type's arguments and an array's
+        ///     element type.
+        /// </summary>
+        /// <param name="sb">The id being built.</param>
+        /// <param name="t">A closed type argument.</param>
+        /// <remarks>The token and module of EVERY type involved are written (a constructed type's full name names its
+        ///     arguments' assemblies but not their modules), so two dynamic assemblies with one name still give two
+        ///     ids.</remarks>
+        private static void AppendTypeIdentity(StringBuilder sb, Type t)
+        {
+            if (t.HasElementType)
+            {
+                // An array (the only element type a generic argument can have): its element, then its shape.
+                AppendTypeIdentity(sb, t.GetElementType()!);
+                sb.Append(t.IsSZArray ? "[]" : "[" + t.GetArrayRank().ToString(CultureInfo.InvariantCulture) + "]");
+                return;
+            }
+
+            var definition = t.IsConstructedGenericType ? t.GetGenericTypeDefinition() : t;
+            sb.Append(definition.FullName ?? definition.Name);
+            sb.Append('#').Append(definition.MetadataToken);
+            sb.Append('@').Append(definition.Module.ModuleVersionId);
+            if (!t.IsConstructedGenericType)
+                return;
+
+            sb.Append('[');
+            var arguments = t.GetGenericArguments();
+            for (int i = 0; i < arguments.Length; i++)
+            {
+                if (i > 0) sb.Append(',');
+                AppendTypeIdentity(sb, arguments[i]);
+            }
+            sb.Append(']');
         }
 
         public override bool SupportsSimd => false;
