@@ -1,0 +1,931 @@
+using System;
+using System.Linq;
+using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Threading;
+using AwesomeAssertions.Execution;
+using NumSharp.Backends.Iteration;
+
+namespace NumSharp.Tests
+{
+    /// <summary>
+    ///     Open bugs found by the 2026-11-21 review of <c>NDExpr</c> / <c>np.evaluate</c> on journey5 <c>bb8593f8</c>: a
+    ///     differential fuzz of 64,000 random expression trees against NumPy 2.5.4 (every tree replayed through the default,
+    ///     forced-scalar, no-trivial-loop, no-streaming, no-direct-op, positional and compiled routes), plus a read of the
+    ///     binding, typing, program-cache and host code. Every expected value, dtype and text below was printed by NumPy
+    ///     2.5.4 (the oracle pin) the same day, and every test was run and seen to fail before it was committed.
+    /// </summary>
+    /// <remarks>
+    ///     <para>
+    ///     The two-process hazards first: a kernel is cached per STRUCTURE (the program cache and the kernel cache are
+    ///     process-wide), so a test whose defect depends on which spelling of a structure compiled first uses literal values
+    ///     no other test uses; nothing here clears a cache, and no test needs <c>[DoNotParallelize]</c>.
+    ///     </para>
+    ///     <para>
+    ///     Found by the same review and NOT pinned here, because they are the library's and not the fused path's:
+    ///     <c>np.clip(int16, uint16, float16)</c> is float64 where NumPy's three-input ufunc gives float32 (the same pairwise
+    ///     promotion as <see cref="Clip_IsOneThreeInputUfunc"/>); <c>np.power(empty int64, -1)</c> raises where NumPy returns the
+    ///     empty array (and raises a bare <see cref="ArgumentException"/> where NumPy raises <c>ValueError</c>); a non-bool
+    ///     <c>where=</c> raises <see cref="ArgumentException"/> where NumPy raises <c>TypeError</c>.
+    ///     </para>
+    /// </remarks>
+    [TestClass]
+    public class OpenBugsNDExprReviewTests : TestClass
+    {
+        // ============================================================================
+        //  BUG: the vectorized fused kernel's stack frame grows with the tree (about quadratically with the operand
+        //  count), and a tree of some 85 array operands or 600 nodes ends the PROCESS with a stack overflow.
+        //
+        //  Measured 2026-11-21 (net10.0, x64, DOTNET_JitDisasm of NDInnerLoop_Fused_*): a sum of 10 / 20 / 40 / 80
+        //  distinct float64 arrays compiles to 27 KB / 81 KB / 355 KB / 1.1 MB of machine code with a frame of
+        //  13 KB / 62 KB / 416 KB / 1.35 MB. On the default 1.5 MB stack `a0 + a1 + ... + a89` (float64, float32 or
+        //  int32) is a stack overflow, which .NET cannot catch: the process dies with exit code 0xC00000FD and no
+        //  exception. A chain `((x + 1) + 1) + ...` of 600 additions does the same (550 survives), a balanced sum of
+        //  1,000 leaves too, and one of 4,000 leaves is an InvalidProgramException. A thread with a smaller stack (a
+        //  macOS secondary thread has 512 KB) dies at about half those sizes. The scalar body is not affected
+        //  (NDExpr.ForceScalar evaluates 1,000 operands and a 5,000-node chain), so the growth is the SIMD shell's.
+        //  NumPy has no limit of the kind below its 64-operand NPY_MAXARGS per ufunc call, which a chain of binary
+        //  ufuncs never meets.
+        //
+        //  A stack overflow cannot be asserted in-process, so the test measures the stack the kernel WRITES on a thread
+        //  whose stack is large enough to survive it, and holds the frame to a tenth of a megabyte.
+        // ============================================================================
+
+        /// <summary>
+        ///     Evaluating a sum of 64 arrays, or a chain of 300 additions, must not need hundreds of kilobytes of stack:
+        ///     today the first writes 813 KB and the second 370 KB below the caller (a plain <c>np.add</c> writes 9 KB), and
+        ///     about a third more operands or twice the nodes overflow the default stack and end the process.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception while the vectorized kernel's frame
+        ///     grows with the tree.</exception>
+        [TestMethod, OpenBugs(IssueUrl = "ndexpr-review-2026-11-21-kernel-stack-frame")]
+        public void FusedKernel_StackFrame_DoesNotGrowWithTheTree()
+        {
+            var arrays = Enumerable.Range(0, 64).Select(i => np.array(new double[] { i, i + 1 })).ToArray();
+            using var x = np.array(new double[] { 1, 2, 3 });
+            try
+            {
+                NDExpr sum = NDExpr.Arr(arrays[0]);
+                for (int i = 1; i < arrays.Length; i++)
+                    sum = sum + NDExpr.Arr(arrays[i]);
+
+                NDExpr chain = NDExpr.Arr(x);
+                for (int i = 0; i < 300; i++)
+                    chain = chain + 1;
+
+                using (new AssertionScope())
+                {
+                    StackBytesWrittenBy(() => np.evaluate(sum).Dispose()).Should().BeLessThan(128 * 1024,
+                        "a fused sum of 64 float64 arrays must fit a small frame; 90 operands overflow the 1.5 MB default stack");
+                    StackBytesWrittenBy(() => np.evaluate(chain).Dispose()).Should().BeLessThan(128 * 1024,
+                        "a fused chain of 300 additions must fit a small frame; 600 overflow the 1.5 MB default stack");
+                }
+            }
+            finally
+            {
+                foreach (var a in arrays)
+                    a.Dispose();
+            }
+        }
+
+        // ============================================================================
+        //  BUG: a 0-d operand bound BEFORE an array operand of another dtype makes a cast result garbage.
+        //
+        //  A 0-d input is hoisted into the kernel as a parameter and leaves the iterator's operand list
+        //  (NDExprProgram.IteratorOperands). When the result needs a cast (dtype=, or an out= of another dtype) the host
+        //  hands NDIter the operand dtypes with `Array.Copy(program.InputTypes, opDtypes, nData)`
+        //  (DefaultEngine.Evaluate.cs, EvaluateCore): the first nData INPUT dtypes, parameters included, instead of the
+        //  dtypes of the nData iterator operands. With the parameter first, the array operand is named with the
+        //  parameter's dtype, the buffered iterator casts it to that dtype, and the kernel reads the cast bytes as the
+        //  array's own dtype: `k * x` (k a 0-d int64, x float32) with dtype=float32 gives [3e-45, 6e-45, 8e-45, 1.1e-44].
+        //  A narrower parameter dtype makes the kernel read past the cast buffer. The other operand order (`x * k`), the
+        //  uncast call and `.astype` are right; a text tree's numeric remainder (`k * StrLen(names)`) and a decimal
+        //  operand (an OverflowException there) take the same path. Found before, by the 2026-10-05 combinations fuzzer,
+        //  and never pinned.
+        // ============================================================================
+
+        /// <summary>
+        ///     <c>np.evaluate(k * x, dtype: X)</c> and <c>np.evaluate(k * x, out: o)</c> with a 0-d <c>k</c> are the uncast
+        ///     result cast to the target, as <c>(k * x).astype(X)</c> is in NumPy 2.5.4: [3, 5, 7, 9] and [2, 4, 6, 8].
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception while the iterator is told the
+        ///     parameter's dtype for the array operand.</exception>
+        [TestMethod, OpenBugs(IssueUrl = "ndexpr-review-2026-11-21-param-before-array-cast")]
+        public void ZeroDimOperandBeforeAnArray_WithACastResult_IsTheUncastResultCast()
+        {
+            using var k = NDArray.Scalar(2L);
+            using var x = np.array(new float[] { 1.5f, 2.5f, 3.5f, 4.5f });
+            using var kd = NDArray.Scalar(2.0);
+            using var xi = np.array(new sbyte[] { 1, 2, 3, 4 });
+            using var target = np.zeros(new Shape(4), NPTypeCode.Single);
+
+            using (new AssertionScope())
+            {
+                using var viaDtype = np.evaluate(NDExpr.Arr(k) * NDExpr.Arr(x), dtype: np.float32);
+                viaDtype.ToArray<float>().Should().Equal(new[] { 3f, 5f, 7f, 9f },
+                    "(np.array(2) * float32[1.5, 2.5, 3.5, 4.5]).astype(float32)");
+
+                np.evaluate(NDExpr.Arr(k) * NDExpr.Arr(x), @out: target);
+                target.ToArray<float>().Should().Equal(new[] { 3f, 5f, 7f, 9f },
+                    "np.multiply(np.array(2), float32[...], out=float32)");
+
+                using var narrower = np.evaluate(NDExpr.Arr(kd) * NDExpr.Arr(xi), dtype: np.float32);
+                narrower.ToArray<float>().Should().Equal(new[] { 2f, 4f, 6f, 8f },
+                    "(np.array(2.0) * int8[1, 2, 3, 4]).astype(float32)");
+            }
+        }
+
+        // ============================================================================
+        //  BUG: a literal node used at two places of one tree gets ONE dtype, the last place's.
+        //
+        //  A weak literal adopts the dtype of the operand it meets, so one ConstNode instance used twice can need two
+        //  dtypes. The typing pass records dtypes in a dictionary keyed by NODE REFERENCE
+        //  (ConstNode.AdoptWeakType: `nodeTypes[this] = adopted`), so the second adoption overwrites the first and
+        //  both uses emit the literal at that dtype; the first use then converts it to its own dtype.
+        //    - NDExpr.MaxMagnitude(a, b) = Where(|a| >= |b|, a, b) uses b twice: |b| types the literal int64 (np.abs of a
+        //      Python int), the Where branch types it float64. Emitted as float64, 9223372036854775806 is 2**63, which
+        //      does not fit the int64 |b| reads it back as, so the condition is true and the answer is `a`.
+        //      NDExpr.Coalesce(literal, x) and NDExpr.IsClose(a, literal, ..) share the shape.
+        //    - A user's own `var k = NDExpr.Const(0.7); a64 * k + a32 * k` computes the float64 product with
+        //      float32(0.7), wrong from the 8th digit.
+        //  The program and kernel caches key on structure, not on node sharing, so whichever spelling of a structure
+        //  compiles first decides the kernel for both: after the shared spelling ran, the spelling with two fresh
+        //  literals is wrong too, and the other way round both are right.
+        // ============================================================================
+
+        /// <summary>
+        ///     One literal node in two dtype contexts is typed per use, as NumPy types each statement:
+        ///     <c>np.where(np.abs(d) &gt;= np.abs(9223372036854775806), d, 9223372036854775806)</c> is the literal twice, and
+        ///     <c>d * 0.7 + f * 0.7</c> multiplies the float64 array by float64 0.7 (NumPy 2.5.4).
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception while a shared literal keeps the dtype
+        ///     of its last use.</exception>
+        [TestMethod, OpenBugs(IssueUrl = "ndexpr-review-2026-11-21-shared-literal-typed-once")]
+        public void OneLiteralNodeInTwoDtypeContexts_IsTypedPerUse()
+        {
+            using var d = np.array(new double[] { 3, 4 });
+            using var d2 = np.array(new double[] { 1, 2 });
+            using var f = np.array(new float[] { 0.5f, 0.5f });
+
+            using (new AssertionScope())
+            {
+                // The combinator shares its second argument between np.abs (int64) and the where branch (float64).
+                using var magnitude = np.evaluate(NDExpr.MaxMagnitude(NDExpr.Arr(d), NDExpr.Const(9223372036854775806L)));
+                magnitude.ToArray<double>().Should().Equal(new[] { 9.223372036854776E+18, 9.223372036854776E+18 },
+                    "np.where(np.abs(d) >= np.abs(9223372036854775806), d, 9223372036854775806)");
+
+                // The caller's own shared literal: a float64 use first, a float32 use last.
+                var k = NDExpr.Const(0.7);
+                using var mixed = np.evaluate(NDExpr.Arr(d2) * k + NDExpr.Arr(f) * k);
+                BitsShouldBe(mixed, "333333cbccccf03f666666fefffffb3f", "float64[1, 2] * 0.7 + float32[0.5, 0.5] * 0.7");
+            }
+        }
+
+        // ============================================================================
+        //  BUG: two instantiations of one generic method passed to NDExpr.Call share a kernel.
+        //
+        //  A static method compiles to a direct `call`, and the kernel's identity carries the method as
+        //  DeclaringType.FullName + Name + MetadataToken + the module's MVID (CallNode.BuildMethodSignatureId), which is
+        //  the same for every instantiation of a generic METHOD (a generic TYPE's arguments are in FullName). So the
+        //  second instantiation is served the first one's kernel and calls the first one's code: silently the wrong
+        //  function. CallNode.StructureEquals compares the same signature text, so the program cache agrees.
+        // ============================================================================
+
+        /// <summary>
+        ///     <c>NDExpr.Call(TimesSizeOf&lt;int&gt;, x)</c> and <c>NDExpr.Call(TimesSizeOf&lt;long&gt;, x)</c> are two functions:
+        ///     x times 4 and x times 8.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception while the second instantiation runs the
+        ///     first one's kernel.</exception>
+        [TestMethod, OpenBugs(IssueUrl = "ndexpr-review-2026-11-21-call-generic-method-kernel")]
+        public void Call_GenericMethodInstantiations_AreSeparateKernels()
+        {
+            using var x = np.array(new double[] { 1, 2, 3 });
+            using (new AssertionScope())
+            {
+                using var four = np.evaluate(NDExpr.Call<double, double>(TimesSizeOf<int>, NDExpr.Arr(x)));
+                four.ToArray<double>().Should().Equal(new double[] { 4, 8, 12 }, "TimesSizeOf<int> multiplies by sizeof(int)");
+
+                using var eight = np.evaluate(NDExpr.Call<double, double>(TimesSizeOf<long>, NDExpr.Arr(x)));
+                eight.ToArray<double>().Should().Equal(new double[] { 8, 16, 24 }, "TimesSizeOf<long> multiplies by sizeof(long)");
+            }
+        }
+
+        // ============================================================================
+        //  BUG: a positional leaf in a tree evaluated WITHOUT an operand list binds to an embedded array.
+        //
+        //  With an operand list, a tree that mixes NDExpr.Input(i) and embedded arrays is refused ("expression mixes
+        //  embedded array leaves with a positional operand list - use one binding style"). Without one, binding numbers
+        //  the embedded arrays 0, 1, ... and an Input(i) leaf already carries a number, so Input(0) silently reads the
+        //  first embedded array: `Input(0) + Arr(a)` is a + a, and `Arr(a) * Arr(b) + Input(1)` is a * b + b.
+        //  NDExpr.ResolveSlow checks the mix only for `positional is not null`.
+        // ============================================================================
+
+        /// <summary>
+        ///     <c>np.evaluate(NDExpr.Input(0) + NDExpr.Arr(a))</c> has no operand for its positional leaf and is refused, as
+        ///     the same tree is when an operand list is given.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception while the positional leaf reads the
+        ///     first embedded array.</exception>
+        [TestMethod, OpenBugs(IssueUrl = "ndexpr-review-2026-11-21-mixed-binding-without-operands")]
+        public void PositionalLeafWithoutAnOperandList_IsRefused()
+        {
+            using var a = np.array(new double[] { 1, 2, 3 });
+            Action evaluate = () => np.evaluate(NDExpr.Input(0) + NDExpr.Arr(a)).Dispose();
+            evaluate.Should().Throw<ArgumentException>("the positional leaf names an operand the call does not have")
+                .WithMessage("*mixes embedded array leaves with a positional operand list*");
+        }
+
+        // ============================================================================
+        //  BUG: an operand the tree (or one sub-program) does not read still takes part in it.
+        //
+        //  (1) Every array of a positional operand list joins the iterator, read or not: an unread operand stretches the
+        //      result's shape, and a reduction then counts the stretched elements (np.evaluate(Sum(Input(0)), [a, a2])
+        //      with a of shape (3,) and a2 of shape (2, 3) is 12, not np.sum(a) = 6).
+        //  (2) A 0-d operand is hoisted as a kernel parameter whether the tree reads it or not, and the vector prologue
+        //      broadcasts it at "its own dtype's container": VectorBits * sizeof(param) / sizeof(lane)
+        //      (NDExprParamPlan.EmitPrologue). The mixed-width plan only admits NODE dtypes of half the lane, so an
+        //      unread parameter of another ratio asks for a 64-, 1024- or 2048-bit vector and the kernel build throws
+        //      NotSupportedException("SIMD width 1024 not supported").
+        //  (2) is what NDExpr.Average hits without any positional list: its values and weights trees are built as two
+        //  programs over the call's WHOLE input list (NDExprProgram.AvgValuesProgram / AvgWeightsProgram), so a 0-d
+        //  operand read by only one of them is an unread parameter of the other.
+        // ============================================================================
+
+        /// <summary>
+        ///     <c>NDExpr.Average(x, k * x)</c> with a 0-d <c>k</c> computes: NumPy 2.5.4's
+        ///     <c>np.average(int16[1..17], weights=np.array(3, uint64) * x)</c> is 11.666666666666666.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception while the values program fails to build
+        ///     its unread parameter's vector.</exception>
+        [TestMethod, OpenBugs(IssueUrl = "ndexpr-review-2026-11-21-unread-operand")]
+        public void Average_ZeroDimOperandInOneOfItsTrees_Computes()
+        {
+            using var x = np.array(Enumerable.Range(1, 17).Select(v => (short)v).ToArray());
+            using var k = NDArray.Scalar(3UL);
+            using var r = np.evaluate(NDExpr.Average(NDExpr.Arr(x), NDExpr.Arr(k) * NDExpr.Arr(x)));
+            using (new AssertionScope())
+            {
+                r.typecode.Should().Be(NPTypeCode.Double, "np.average of an integer array is float64");
+                BitsShouldBe(r, "5555555555552740", "np.average(x, weights=np.array(3, np.uint64) * x)");
+            }
+        }
+
+        /// <summary>
+        ///     A positional operand the tree does not read changes neither the result's shape nor a reduction's value, and
+        ///     does not make the kernel build fail: the unfused statement over the operands the tree names.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception while every listed operand joins the
+        ///     iterator and the parameter prologue.</exception>
+        [TestMethod, OpenBugs(IssueUrl = "ndexpr-review-2026-11-21-unread-operand")]
+        public void PositionalOperandTheTreeDoesNotRead_DoesNotTakePart()
+        {
+            using var a = np.array(new double[] { 1, 2, 3 });
+            using var wider = np.arange(6).reshape(2, 3).astype(NPTypeCode.Double);
+            using var x = np.array(Enumerable.Range(1, 17).Select(v => (short)v).ToArray());
+            using var k = NDArray.Scalar(3UL);
+
+            using (new AssertionScope())
+            {
+                using var sum = np.evaluate(NDExpr.Sum(NDExpr.Input(0)), new[] { a, wider });
+                sum.ToArray<double>().Should().Equal(new[] { 6.0 }, "np.sum(a) of [1, 2, 3]");
+
+                using var doubled = np.evaluate(NDExpr.Input(0) * 2, new[] { a, wider });
+                doubled.shape.Should().Equal(new long[] { 3 }, "a * 2 has a's shape");
+
+                Action unreadScalar = () => np.evaluate(NDExpr.Input(0) * 2, new[] { x, k }).Dispose();
+                unreadScalar.Should().NotThrow("an unread 0-d operand has no vector to build");
+            }
+        }
+
+        // ============================================================================
+        //  BUG: NDExpr.Average checks its axis against the rank of the first operand bound, not of the values.
+        //
+        //  A valid axis raises AxisError("axis 1 is out of bounds for array of dimension 1") when the first array the
+        //  tree mentions has a lower rank than the broadcast values (a (4,) row against a (2, 3, 4) block). The same
+        //  trees in the other operand order compute, and Sum / Mean / Var / ArgMax / Ptp / Any / NanMean normalize
+        //  against the broadcast rank.
+        // ============================================================================
+
+        /// <summary>
+        ///     <c>NDExpr.Average(values, weights, axis)</c> takes its axis in the broadcast values' rank: NumPy 2.5.4's
+        ///     <c>np.average(w1 * 0 + v, weights=v + 1, axis=1)</c> for a (4,) <c>w1</c> and a (2, 3, 4) <c>v</c>, and the
+        ///     same for <c>axis=-2</c>.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception while the axis is checked against the
+        ///     first operand's rank.</exception>
+        [TestMethod, OpenBugs(IssueUrl = "ndexpr-review-2026-11-21-average-axis-rank")]
+        public void Average_AxisIsTakenInTheBroadcastRank()
+        {
+            const string NumPyBytes =
+                "8988888888881840c7711cc7711c1b408661188661181e40abaaaaaaaaaa2040a1a0a0a0a0a030407b09ed25b4973140fc08ee23b88f3240" +
+                "8988888888883340";
+            using var v = np.arange(24).reshape(2, 3, 4).astype(NPTypeCode.Double);
+            using var row = np.array(new double[] { 1, 2, 3, 4 });
+
+            using (new AssertionScope())
+            {
+                foreach (int axis in new[] { 1, -2 })
+                {
+                    // The (4,) row is the first array the tree mentions.
+                    using var r = np.evaluate(NDExpr.Average(NDExpr.Arr(row) * 0 + NDExpr.Arr(v), NDExpr.Arr(v) + 1, axis, false));
+                    r.shape.Should().Equal(new long[] { 2, 4 }, "axis {0} of a (2, 3, 4) block", axis);
+                    BitsShouldBe(r, NumPyBytes, $"np.average(row * 0 + v, weights=v + 1, axis={axis})");
+                }
+            }
+        }
+
+        // ============================================================================
+        //  BUG: an axis reduction over an EMPTY axis returns its seed.
+        //
+        //  DefaultEngine.EvaluateAxisReduce seeds the accumulator with the reduction's identity and skips the fold when
+        //  the reduced axis has no elements. Sum, Prod, Any and All have an identity and NumPy returns it. Max and Min
+        //  have none (NumPy: ValueError "zero-size array to reduction operation maximum which has no identity"), and
+        //  the seed comes back as the answer: -inf / +inf for floats, the dtype's extremes for integers. Mean returns
+        //  the seed 0 where NumPy divides 0 by 0 (NaN, with a RuntimeWarning); only a complex Mean is NaN. The flat
+        //  forms, the library's own np.max / np.min / np.mean, and Ptp / ArgMax / NanMin / Var / Std / NanMean along
+        //  an empty axis are all NumPy's.
+        // ============================================================================
+
+        /// <summary>
+        ///     <c>Min</c> / <c>Max</c> along an empty axis raise NumPy's <c>ValueError</c> (a bare leaf and a computed
+        ///     child), and an axis whose RESULT is empty still reduces to the empty array.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception while the seed is returned.</exception>
+        [TestMethod, OpenBugs(IssueUrl = "ndexpr-review-2026-11-21-empty-axis-reduction")]
+        public void MinMax_AlongAnEmptyAxis_RaiseNumPysValueError()
+        {
+            using var empty = np.zeros(new Shape(0), NPTypeCode.Double);
+            using var block = np.zeros(new Shape(3, 0, 2), NPTypeCode.Double);
+
+            using (new AssertionScope())
+            {
+                Action min = () => np.evaluate(NDExpr.Min(NDExpr.Arr(empty), 0, false)).Dispose();
+                min.Should().Throw<ValueError>("np.min(np.zeros(0), axis=0)")
+                    .WithMessage("zero-size array to reduction operation minimum which has no identity");
+
+                Action max = () => np.evaluate(NDExpr.Max(NDExpr.Arr(block), 1, false)).Dispose();
+                max.Should().Throw<ValueError>("np.max(np.zeros((3, 0, 2)), axis=1)")
+                    .WithMessage("zero-size array to reduction operation maximum which has no identity");
+
+                Action computed = () => np.evaluate(NDExpr.Max(NDExpr.Arr(block) * 2, 1, false)).Dispose();
+                computed.Should().Throw<ValueError>("np.max(np.zeros((3, 0, 2)) * 2, axis=1)")
+                    .WithMessage("zero-size array to reduction operation maximum which has no identity");
+
+                // The control: reducing a non-empty axis of an empty array has nothing to refuse.
+                using var none = np.evaluate(NDExpr.Max(NDExpr.Arr(block), 0, false));
+                none.shape.Should().Equal(new long[] { 0, 2 }, "np.max(np.zeros((3, 0, 2)), axis=0) is the empty (0, 2) array");
+            }
+        }
+
+        /// <summary>
+        ///     <c>Mean</c> along an empty axis is NaN in the result dtype for float64, float32, float16 and integer
+        ///     children, as <c>np.mean(np.zeros((0, 2), dtype), axis=0)</c> is.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception while the zero seed is returned.</exception>
+        [TestMethod, OpenBugs(IssueUrl = "ndexpr-review-2026-11-21-empty-axis-reduction")]
+        public void Mean_AlongAnEmptyAxis_IsNaN()
+        {
+            using (new AssertionScope())
+            {
+                foreach (var (dtype, result) in new[]
+                         {
+                             (NPTypeCode.Double, NPTypeCode.Double), (NPTypeCode.Single, NPTypeCode.Single),
+                             (NPTypeCode.Half, NPTypeCode.Half), (NPTypeCode.Int32, NPTypeCode.Double),
+                         })
+                {
+                    using var empty = np.zeros(new Shape(0, 2), dtype);
+                    using var mean = np.evaluate(NDExpr.Mean(NDExpr.Arr(empty), 0, false));
+                    mean.typecode.Should().Be(result, "np.mean of {0} along an empty axis", dtype);
+                    using var asDouble = mean.astype(NPTypeCode.Double);
+                    asDouble.ToArray<double>().Should().OnlyContain(v => double.IsNaN(v),
+                        "np.mean(np.zeros((0, 2), {0}), axis=0) is [nan, nan]", dtype);
+                }
+            }
+        }
+
+        // ============================================================================
+        //  BUG: an axis reduction's out= is checked for its dtype only.
+        //
+        //  The flat reductions validate out= (ValidateFlatReduceOut); the axis forms end in
+        //  `UnmanagedStorage.Copyto(@out, reduced, NPY_SAME_KIND_CASTING)` (EvaluateAxisReduce, and the delegating and
+        //  stat routes), a broadcasting copy with a fixed rule. So:
+        //    - an out= of another rank is filled by BROADCASTING the result into it (Sum(a, 0) of a (3, 4) array into a
+        //      (2, 4) out writes the four sums twice), where NumPy raises "output parameter for reduction operation add
+        //      has the wrong number of dimensions: Found 2 but expected 1"; a keepdims result goes into a (4,) out,
+        //      where NumPy says "Found 1 but expected 2 (must match the operand's when keepdims=True)";
+        //    - casting='unsafe' passes the keyword check and then the copy raises InvalidCastException("... according
+        //      to the rule 'same_kind'"), while the flat form of the same reduction writes the cast value.
+        //  Every kind takes the route: Sum, Max, Mean, Any, Ptp, NanMax, Var, NanMean, ArgMax (NumPy: "output array
+        //  does not match result of np.argmax."), and Average (which has no out= in NumPy).
+        // ============================================================================
+
+        /// <summary>
+        ///     An axis reduction refuses an <c>out=</c> of another rank with NumPy's <c>ValueError</c> instead of
+        ///     broadcasting its result into it (texts of NumPy 2.5.4).
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception while the result is broadcast into the
+        ///     out array.</exception>
+        [TestMethod, OpenBugs(IssueUrl = "ndexpr-review-2026-11-21-axis-reduction-out")]
+        public void AxisReduction_OutOfAnotherRank_IsRefused()
+        {
+            using var a = np.arange(12).reshape(3, 4).astype(NPTypeCode.Double);
+            NDExpr leaf = NDExpr.Arr(a);
+            var reductions = new (string Name, Func<NDExpr> Tree, NPTypeCode Out, string Text)[]
+            {
+                ("sum", () => NDExpr.Sum(leaf, 0, false), NPTypeCode.Double, "output parameter for reduction operation add has the wrong number of dimensions: Found 2 but expected 1"),
+                ("max", () => NDExpr.Max(leaf, 0, false), NPTypeCode.Double, "output parameter for reduction operation maximum has the wrong number of dimensions: Found 2 but expected 1"),
+                ("mean", () => NDExpr.Mean(leaf, 0, false), NPTypeCode.Double, "output parameter for reduction operation add has the wrong number of dimensions: Found 2 but expected 1"),
+                ("any", () => NDExpr.Any(leaf, 0, false), NPTypeCode.Boolean, "output parameter for reduction operation logical_or has the wrong number of dimensions: Found 2 but expected 1"),
+                ("ptp", () => NDExpr.Ptp(leaf, 0, false), NPTypeCode.Double, "output parameter for reduction operation maximum has the wrong number of dimensions: Found 2 but expected 1"),
+                ("nanmax", () => NDExpr.NanMax(leaf, 0, false), NPTypeCode.Double, "output parameter for reduction operation fmax has the wrong number of dimensions: Found 2 but expected 1"),
+                ("var", () => NDExpr.Var(leaf, 0, false, 0), NPTypeCode.Double, "output parameter for reduction operation add has the wrong number of dimensions: Found 2 but expected 1"),
+                ("nanmean", () => NDExpr.NanMean(leaf, 0, false), NPTypeCode.Double, "output parameter for reduction operation add has the wrong number of dimensions: Found 2 but expected 1"),
+                ("argmax", () => NDExpr.ArgMax(leaf, 0, false), NPTypeCode.Int64, "output array does not match result of np.argmax."),
+            };
+
+            using (new AssertionScope())
+            {
+                foreach (var (name, tree, outType, text) in reductions)
+                {
+                    using var twoRows = np.zeros(new Shape(2, 4), outType);
+                    Action evaluate = () => np.evaluate(tree(), @out: twoRows);
+                    evaluate.Should().Throw<ValueError>("np.{0}(a, axis=0, out=<a (2, 4) array>) has a (4,) result", name)
+                        .WithMessage(text);
+                }
+
+                using var flat = np.zeros(new Shape(4), NPTypeCode.Double);
+                Action keepdims = () => np.evaluate(NDExpr.Sum(leaf, 0, true), @out: flat);
+                keepdims.Should().Throw<ValueError>("np.sum(a, axis=0, keepdims=True, out=<a (4,) array>) has a (1, 4) result")
+                    .WithMessage("output parameter for reduction operation add has the wrong number of dimensions: Found 1 but " +
+                                 "expected 2 (must match the operand's when keepdims=True)");
+            }
+        }
+
+        /// <summary>
+        ///     <c>casting: "unsafe"</c> lets an axis reduction write a float result into an integer <c>out=</c>, as it lets
+        ///     the flat reduction: [12, 15, 18, 21] and [8, 9, 10, 11].
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception while the final copy applies
+        ///     <c>same_kind</c> whatever the keyword says.</exception>
+        [TestMethod, OpenBugs(IssueUrl = "ndexpr-review-2026-11-21-axis-reduction-out")]
+        public void AxisReduction_UnsafeCasting_WritesTheCastResult()
+        {
+            using var a = np.arange(12).reshape(3, 4).astype(NPTypeCode.Double);
+            using var sums = np.zeros(new Shape(4), NPTypeCode.Int32);
+            using var maxima = np.zeros(new Shape(4), NPTypeCode.Int32);
+
+            using (new AssertionScope())
+            {
+                Action sum = () => np.evaluate(NDExpr.Sum(NDExpr.Arr(a), 0, false), @out: sums, casting: "unsafe");
+                sum.Should().NotThrow("casting='unsafe' was accepted for this out=");
+                sums.ToArray<int>().Should().Equal(new[] { 12, 15, 18, 21 }, "the column sums cast to int32");
+
+                Action max = () => np.evaluate(NDExpr.Max(NDExpr.Arr(a), 0, false), @out: maxima, casting: "unsafe");
+                max.Should().NotThrow("casting='unsafe' was accepted for this out=");
+                maxima.ToArray<int>().Should().Equal(new[] { 8, 9, 10, 11 }, "the column maxima cast to int32");
+            }
+        }
+
+        // ============================================================================
+        //  DIVERGENCE: a reduction's out= follows the elementwise rule, not NumPy's reduction rule.
+        //
+        //  np.evaluate validates a reduction's out= with the ufunc default `same_kind` and refuses a float result into an
+        //  integer out. NumPy's reductions cast into out= with the UNSAFE rule (PyUFunc_Reduce), so
+        //  np.sum(float64, out=int32) is the truncated sum, np.max(..., out=int32) the truncated maximum; np.argmax is
+        //  the exception, it takes out= through a SAFE cast to intp and refuses a float64 out (TypeError), which
+        //  np.evaluate accepts. (One more difference is not pinned: NumPy accumulates at out's dtype when the input casts
+        //  to it safely, so np.sum(float32[0.1] * 10, out=float64) is 1.0000000149011612, the float64 sum of the float32
+        //  values, where np.evaluate sums in float32 and casts 1.0.)
+        // ============================================================================
+
+        /// <summary>
+        ///     A reduction writes into an <c>out=</c> of another kind as NumPy's does: <c>np.sum(float64, out=int32)</c> is 2
+        ///     and [1, 1] for four halves, and <c>np.argmax(..., out=float64)</c> is NumPy's <c>TypeError</c>.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception while the elementwise out= rule decides.</exception>
+        [TestMethod, OpenBugs(IssueUrl = "ndexpr-review-2026-11-21-reduction-out-casting-rule")]
+        public void Reduction_OutOfAnotherKind_FollowsNumPysReductionRule()
+        {
+            using var halves = np.full(new Shape(2, 2), 0.5);
+            using var a = np.arange(12).reshape(3, 4).astype(NPTypeCode.Double);
+            using var total = np.zeros(new Shape(), NPTypeCode.Int32);
+            using var columns = np.zeros(new Shape(2), NPTypeCode.Int32);
+            using var floatIndices = np.zeros(new Shape(4), NPTypeCode.Double);
+
+            using (new AssertionScope())
+            {
+                Action flat = () => np.evaluate(NDExpr.Sum(NDExpr.Arr(halves)), @out: total);
+                flat.Should().NotThrow("np.sum(float64, out=int32) casts unsafely");
+                total.ToArray<int>().Should().Equal(new[] { 2 }, "np.sum of four halves into an int32 out");
+
+                Action axis = () => np.evaluate(NDExpr.Sum(NDExpr.Arr(halves), 0, false), @out: columns);
+                axis.Should().NotThrow("np.sum(float64, axis=0, out=int32) casts unsafely");
+                columns.ToArray<int>().Should().Equal(new[] { 1, 1 }, "the two column sums into an int32 out");
+
+                Action argmax = () => np.evaluate(NDExpr.ArgMax(NDExpr.Arr(a), 0, false), @out: floatIndices);
+                argmax.Should().Throw<TypeError>("np.argmax casts out= to intp with the safe rule")
+                    .WithMessage("Cannot cast array data from dtype('float64') to dtype('int64') according to the rule 'safe'");
+            }
+        }
+
+        // ============================================================================
+        //  BUG: NDExpr.Clip is two pairwise min / max nodes where np.clip is ONE three-input ufunc.
+        //
+        //  NDExpr.Clip(x, lo, hi) lowers to Min(Max(x, lo), hi), each half typed over its own two operands. NumPy's clip
+        //  resolves one loop over result_type(x, lo, hi) and casts all three operands to it first. The two differ when:
+        //    - the promotion is not associative: (int16, uint16, float16) is float32 in NumPy and float64 pairwise
+        //      (int16 with uint16 is int32, int32 with float16 is float64). NDExpr.Select, a chain of Where nodes, has
+        //      the same pairwise typing against np.select's result_type(*choices, default);
+        //    - a weak literal bound meets x before it meets the wider bound: Clip(float32, 0.1, float64) clips to
+        //      float32(0.1) = 0.10000000149011612 where NumPy clips to 0.1;
+        //    - x and lo are float16 and hi is wider: the first half runs NumPy's HALF tie rule (a tie keeps x) where
+        //      NumPy's float32 loop takes the bound, so the sign of a zero differs.
+        //  Two more differences of NDExpr.Clip were known since 2026-10-04 and are pinned here for the first time
+        //  (np.clip itself follows NumPy): a Python-int bound outside x's dtype is DROPPED by NumPy
+        //  (fromnumeric._clip: `min <= iinfo.min` / `max >= iinfo.max` become None) where NDExpr.Clip raises
+        //  OverflowError, or clamps a wider operand's values to it; and np.clip(a, None, None) is a copy since NumPy
+        //  2.1 where NDExpr.Clip raises "One of max or min must be given".
+        // ============================================================================
+
+        /// <summary>
+        ///     <c>NDExpr.Clip</c> has np.clip's three-operand typing: the result dtype, a weak bound's value and a float16
+        ///     tie; <c>NDExpr.Select</c> has np.select's (NumPy 2.5.4).
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception while each half is typed over two
+        ///     operands.</exception>
+        [TestMethod, OpenBugs(IssueUrl = "ndexpr-review-2026-11-21-clip-three-input-typing")]
+        public void Clip_IsOneThreeInputUfunc()
+        {
+            using var x16 = np.array(new short[] { -5, 0, 5 });
+            using var lo16 = np.array(new ushort[] { 1, 1, 1 });
+            using var hi16 = np.array(new[] { (Half)2, (Half)2, (Half)2 });
+            using var x32 = np.array(new float[] { 0.05f, 0.5f });
+            using var hi64 = np.array(new double[] { 1, 1 });
+            using var zeros = np.array(new[] { (Half)(-0.0), (Half)0.0 });
+            using var otherZeros = np.array(new[] { (Half)0.0, (Half)(-0.0) });
+            using var five = np.array(new float[] { 5, 5 });
+            using var first = np.array(new[] { true, false, false });
+            using var second = np.array(new[] { false, true, false });
+
+            using (new AssertionScope())
+            {
+                using var triple = np.evaluate(NDExpr.Clip(NDExpr.Arr(x16), NDExpr.Arr(lo16), NDExpr.Arr(hi16)));
+                triple.typecode.Should().Be(NPTypeCode.Single, "np.clip(int16, uint16, float16) is float32");
+
+                using var weakBound = np.evaluate(NDExpr.Clip(NDExpr.Arr(x32), NDExpr.Const(0.1), NDExpr.Arr(hi64)));
+                BitsShouldBe(weakBound, "9a9999999999b93f000000000000e03f", "np.clip(float32[0.05, 0.5], 0.1, float64[1, 1])");
+
+                using var tie = np.evaluate(NDExpr.Clip(NDExpr.Arr(zeros), NDExpr.Arr(otherZeros), NDExpr.Arr(five)));
+                BitsShouldBe(tie, "0000000000000080", "np.clip(float16[-0.0, 0.0], float16[0.0, -0.0], float32[5, 5])");
+
+                using var selected = np.evaluate(NDExpr.Select(
+                    new[] { NDExpr.Arr(first), NDExpr.Arr(second) },
+                    new[] { NDExpr.Arr(hi16), NDExpr.Arr(x16) },
+                    NDExpr.Arr(lo16)));
+                selected.typecode.Should().Be(NPTypeCode.Single, "np.select([..], [float16, int16], uint16) is float32");
+            }
+        }
+
+        /// <summary>
+        ///     <c>NDExpr.Clip</c> drops a Python-int bound outside the clipped dtype's range and accepts two absent bounds,
+        ///     as <c>np.clip</c> does (NumPy 2.5.4).
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception while an out-of-range literal bound is
+        ///     packed into the loop dtype.</exception>
+        [TestMethod, OpenBugs(IssueUrl = "ndexpr-review-2026-11-21-clip-python-int-bounds")]
+        public void Clip_PythonIntBoundOutsideTheDtype_IsDropped()
+        {
+            using var small = np.array(new sbyte[] { 1, 2, 3 });
+            using var bytes = np.array(new byte[] { 200, 100 });
+            using var wide = np.array(new ulong[] { 9223372036854775808UL, 1 });
+
+            using (new AssertionScope())
+            {
+                Func<NDArray> both = () => np.evaluate(NDExpr.Clip(NDExpr.Arr(small), NDExpr.Const(-1000), NDExpr.Const(1000)));
+                both.Should().NotThrow("np.clip(int8, -1000, 1000) drops both bounds")
+                    .Which.ToArray<sbyte>().Should().Equal(new sbyte[] { 1, 2, 3 });
+
+                Func<NDArray> lower = () => np.evaluate(NDExpr.Clip(NDExpr.Arr(small), NDExpr.Const(-1000), NDExpr.Const(2)));
+                lower.Should().NotThrow("np.clip(int8, -1000, 2) drops the lower bound")
+                    .Which.ToArray<sbyte>().Should().Equal(new sbyte[] { 1, 2, 2 });
+
+                Func<NDArray> none = () => np.evaluate(NDExpr.Clip(NDExpr.Arr(small), null, null));
+                none.Should().NotThrow("np.clip(a, None, None) is a copy since NumPy 2.1")
+                    .Which.ToArray<sbyte>().Should().Equal(new sbyte[] { 1, 2, 3 });
+
+                // The upper bound is past uint8's range, so NumPy drops it and the uint64 lower bound's values stay.
+                using var kept = np.evaluate(NDExpr.Clip(NDExpr.Arr(bytes), NDExpr.Arr(wide), NDExpr.Const(long.MaxValue)));
+                kept.ToArray<ulong>().Should().Equal(new[] { 9223372036854775808UL, 100UL },
+                    "np.clip(uint8[200, 100], uint64[2**63, 1], 2**63 - 1)");
+            }
+        }
+
+        // ============================================================================
+        //  BUG: eleven fused nodes raise NotSupportedException where NumPy and NumSharp's own function raise TypeError.
+        //
+        //  The typing pass (NDExpr.Typing.cs) raises TypeError for the shifts, copysign / nextafter / heaviside / fmod
+        //  and the bool rules, and UFuncNoLoopError for gcd / lcm / sign / positive, but still raises
+        //  NotSupportedException for: the three bitwise ufuncs and invert of floats, fabs / spacing / signbit /
+        //  isposinf / isneginf of complex and bitwise_count of floats (each with NumPy's text). floor / ceil / trunc,
+        //  floor_divide and remainder of complex get past typing and fail in the emitter with its own text ("Unary
+        //  operation Floor not supported for Complex", "Operation FloorDivide not supported for Complex"). The library's
+        //  np.* functions raise NumPy's TypeError with NumPy's text for all of them.
+        // ============================================================================
+
+        /// <summary>
+        ///     A fused node NumPy has no loop for raises <see cref="TypeError"/>, as the node's own <c>np.*</c> function
+        ///     does; the three that fail in the emitter carry NumPy's text too.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception while these nodes raise
+        ///     <see cref="NotSupportedException"/>.</exception>
+        [TestMethod, OpenBugs(IssueUrl = "ndexpr-review-2026-11-21-no-loop-error-types")]
+        public void NodeWithoutANumPyLoop_RaisesTypeError()
+        {
+            const string Tail = " not supported for the input types, and the inputs could not be safely coerced to any " +
+                                "supported types according to the casting rule ''safe''";
+            using var floats = np.array(new double[] { 1.5, 2.5 });
+            using var complexes = np.array(new[] { new Complex(1, 2), new Complex(3, 4) });
+            NDExpr d = NDExpr.Arr(floats), c = NDExpr.Arr(complexes);
+
+            var typeOnly = new (string Call, Func<NDExpr> Tree)[]
+            {
+                ("np.bitwise_and(float64, float64)", () => d & d),
+                ("np.bitwise_or(float64, float64)", () => d | d),
+                ("np.bitwise_xor(float64, float64)", () => d ^ d),
+                ("np.invert(float64)", () => ~d),
+                ("np.fabs(complex128)", () => NDExpr.Fabs(c)),
+                ("np.spacing(complex128)", () => NDExpr.Spacing(c)),
+                ("np.signbit(complex128)", () => NDExpr.SignBit(c)),
+                ("np.isposinf(complex128)", () => NDExpr.IsPosInf(c)),
+                ("np.isneginf(complex128)", () => NDExpr.IsNegInf(c)),
+                ("np.bitwise_count(float64)", () => NDExpr.BitwiseCount(d)),
+            };
+            var withText = new (string Call, Func<NDExpr> Tree, string Text)[]
+            {
+                ("np.floor(complex128)", () => NDExpr.Floor(c), "ufunc 'floor'" + Tail),
+                ("np.ceil(complex128)", () => NDExpr.Ceil(c), "ufunc 'ceil'" + Tail),
+                ("np.trunc(complex128)", () => NDExpr.Truncate(c), "ufunc 'trunc'" + Tail),
+                ("np.floor_divide(complex128, complex128)", () => NDExpr.FloorDivide(c, c), "ufunc 'floor_divide'" + Tail),
+                ("np.remainder(complex128, complex128)", () => c % c, "ufunc 'remainder'" + Tail),
+            };
+
+            using (new AssertionScope())
+            {
+                foreach (var (call, tree) in typeOnly)
+                {
+                    Action evaluate = () => np.evaluate(tree()).Dispose();
+                    evaluate.Should().Throw<TypeError>("{0} raises TypeError", call);
+                }
+
+                foreach (var (call, tree, text) in withText)
+                {
+                    Action evaluate = () => np.evaluate(tree()).Dispose();
+                    evaluate.Should().Throw<TypeError>("{0} raises TypeError", call).WithMessage(text);
+                }
+            }
+        }
+
+        // ============================================================================
+        //  BUG: NDExpr.Call counts a compiled expression tree's hidden closure parameter.
+        //
+        //  CallNode reads the callee's signature from `func.Method.GetParameters()`. A delegate compiled from a LINQ
+        //  expression tree (Expression<T>.Compile()) is bound to a DynamicMethod whose first parameter is the runtime's
+        //  Closure object, so a Func<double, double> reports two parameters and is refused: "Delegate lambda_method1
+        //  expects 2 arg(s), got 1." The delegate's own Invoke signature has the one parameter the caller sees.
+        // ============================================================================
+
+        /// <summary>
+        ///     <c>NDExpr.Call</c> accepts a delegate compiled from an expression tree: x times 7.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception while the closure parameter is counted
+        ///     as an argument.</exception>
+        [TestMethod, OpenBugs(IssueUrl = "ndexpr-review-2026-11-21-call-compiled-expression-delegate")]
+        public void Call_DelegateCompiledFromAnExpressionTree_IsAccepted()
+        {
+            System.Linq.Expressions.Expression<Func<double, double>> timesSeven = v => v * 7;
+            Func<double, double> compiled = timesSeven.Compile();
+            using var x = np.array(new double[] { 1, 2, 3 });
+
+            Func<NDArray> evaluate = () => np.evaluate(NDExpr.Call(compiled, NDExpr.Arr(x)));
+            evaluate.Should().NotThrow("a Func<double, double> takes one argument")
+                .Which.ToArray<double>().Should().Equal(new double[] { 7, 14, 21 });
+        }
+
+        // ============================================================================
+        //  BUG: a C# string cannot be written into a positional tree.
+        //
+        //  The implicit string conversion builds an embedded ARRAY leaf (NDArray.PythonStrLiteral: the text is an input
+        //  of the evaluation, so one program serves every value). Beside NDExpr.Input leaves that is "mixed binding", so
+        //  `NDExpr.Equal(NDExpr.Input(0), "paris")` with an operand list raises "expression mixes embedded array leaves
+        //  with a positional operand list": the form np.evaluate's own documentation gives for text has no positional
+        //  spelling, and neither has a pinned Compile(types) handle.
+        // ============================================================================
+
+        /// <summary>
+        ///     A positional tree compares its operand with a C# string as an embedded tree does:
+        ///     <c>np.equal(names, "paris")</c> is [True, False].
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception while the string literal counts as an
+        ///     embedded array.</exception>
+        [TestMethod, OpenBugs(IssueUrl = "ndexpr-review-2026-11-21-string-literal-in-positional-tree")]
+        public void PositionalTree_ComparesWithAStringLiteral()
+        {
+            using var names = np.array(new[] { "paris", "rome" });
+            Func<NDArray> evaluate = () => np.evaluate(NDExpr.Equal(NDExpr.Input(0), "paris"), new[] { names });
+            evaluate.Should().NotThrow("a Python str is a literal, not an operand")
+                .Which.ToArray<bool>().Should().Equal(new[] { true, false });
+        }
+
+        // ============================================================================
+        //  BUG: np.real / np.imag of a literal make it a strong scalar.
+        //
+        //  np.real and np.imag are functions, not ufuncs: for a Python scalar they return the Python scalar
+        //  (type(np.real(7)) is int, np.imag(7.5) is the float 0.0), which stays WEAK in the next statement. NDExpr types
+        //  every unary node of a literal as its default dtype (UnaryNode.InferType resolves a weak child to
+        //  DefaultCode), so Real(7) + uint8 is int64 and Imag(7.5) + float32 is float64. Found by the 2026-10-05
+        //  combinations fuzzer and never pinned; every other unary node of a literal is a NumPy ufunc call and strong
+        //  in NumPy too.
+        // ============================================================================
+
+        /// <summary>
+        ///     <c>np.real(7) + uint8</c> stays uint8 and <c>np.imag(7.5) + float32</c> stays float32 (NumPy 2.5.4).
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception while the node resolves its literal to
+        ///     the default dtype.</exception>
+        [TestMethod, OpenBugs(IssueUrl = "ndexpr-review-2026-11-21-real-imag-of-a-literal")]
+        public void RealAndImagOfALiteral_StayWeak()
+        {
+            using var bytes = np.array(new byte[] { 1, 2, 3 });
+            using var singles = np.array(new float[] { 1, 2 });
+
+            using (new AssertionScope())
+            {
+                using var real = np.evaluate(NDExpr.Real(NDExpr.Const(7)) + NDExpr.Arr(bytes));
+                real.typecode.Should().Be(NPTypeCode.Byte, "np.real(7) + uint8[1, 2, 3] is uint8[8, 9, 10]");
+
+                using var imag = np.evaluate(NDExpr.Imag(NDExpr.Const(7.5)) + NDExpr.Arr(singles));
+                imag.typecode.Should().Be(NPTypeCode.Single, "np.imag(7.5) + float32[1, 2] is float32[1, 2]");
+            }
+        }
+
+        // ============================================================================
+        //  BUG: Mean along an axis of an INTEGER child is not summed in NumPy's order.
+        //
+        //  NumPy's np.mean of an integer array is np.add.reduce with dtype=float64: each element cast, then the pairwise
+        //  sum. The fused flat Mean reproduces it (ExactIntegerMeanSumInto), and so does the 1-D axis form. Along an axis
+        //  of a multi-dimensional integer child the fused path still folds through its four accumulators, so the sum
+        //  differs in the last bits whenever it is not exact in float64, and by any amount under cancellation: a row
+        //  [2**63 - 1, -(2**63 - 1), 1, 2, 3, 4, 5, 6, 7] has the mean 28 / 9 in NumPy (the two big values meet first and
+        //  cancel) and 14 / 9 here (the small addends are absorbed by the big accumulators). The library's np.mean
+        //  gives NumPy's bits. The fuzz also met the float cousin, which the plan documents: Var / Std along an axis of a
+        //  non-C-contiguous child differ from NumPy by a few ULP.
+        // ============================================================================
+
+        /// <summary>
+        ///     <c>Mean</c> along an axis of an int64 block is NumPy's pairwise float64 sum over each row: the bits of
+        ///     <c>np.mean(rows, axis=1)</c> (NumPy 2.5.4).
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception while the axis form folds through four
+        ///     accumulators.</exception>
+        [TestMethod, OpenBugs(IssueUrl = "ndexpr-review-2026-11-21-integer-axis-mean-order")]
+        public void Mean_AlongAnAxisOfAnIntegerBlock_IsNumPysPairwiseSum()
+        {
+            using var rows = np.array(new long[,]
+            {
+                { 9007199254740993, 1, 1, 1, 1, 1, 1, 1, 1 },
+                { 4611686018427387905, 3, 2305843009213693953, 5, 1152921504606846979, 7, 11, 13, 9007199254740993 },
+                { 9223372036854775807, -9223372036854775807, 1, 2, 3, 4, 5, 6, 7 },
+            });
+            using var mean = np.evaluate(NDExpr.Mean(NDExpr.Arr(rows), 1, false));
+            // 1000799917193444.5, 8.977175257225189e+17, 3.111111111111111
+            BitsShouldBe(mean, "24c7711cc7710c43abaaaaaaaaeaa843398ee3388ee30840", "np.mean(rows, axis=1)");
+        }
+
+        // ============================================================================
+        //  DIVERGENCE: the fresh result's K-order layout is taken over the tree's leaves, not over NumPy's statements.
+        //
+        //  DefaultEngine.KeepOrderLayout documents the limit ("A tree whose intermediate permutations disagree with each
+        //  other could still differ (no such tree is known to the oracle)"); the fuzz found the tree. A broadcast operand
+        //  abstains from NpyIter's axis ordering, but the INTERMEDIATE NumPy computes from it is a fresh C-ordered array
+        //  that does not: `(a * 2) + b` with a row broadcast to (3, 17) and an F-ordered b is C-contiguous in NumPy (C
+        //  wins the conflict between the C intermediate and b), and F-contiguous fused, where a still abstains. The
+        //  values are equal; only the layout of the returned array differs.
+        // ============================================================================
+
+        /// <summary>
+        ///     <c>(a * 2) + b</c> with a broadcast <c>a</c> and an F-ordered <c>b</c> is laid out as NumPy lays out the
+        ///     statement sequence: C-contiguous (NumPy 2.5.4: <c>flags.c_contiguous</c> True, <c>f_contiguous</c> False).
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception while the broadcast leaf abstains for
+        ///     the whole tree.</exception>
+        [TestMethod, OpenBugs(IssueUrl = "ndexpr-review-2026-11-21-keeporder-through-an-intermediate")]
+        public void KeepOrderLayout_ThroughABroadcastOperandsIntermediate_IsNumPys()
+        {
+            using var row = np.arange(17).astype(NPTypeCode.Double);
+            using var a = np.broadcast_to(row, new Shape(3, 17));
+            using var c = np.arange(51).reshape(3, 17).astype(NPTypeCode.Double);
+            using var b = np.asfortranarray(c);
+            using var r = np.evaluate(NDExpr.Arr(a) * 2 + NDExpr.Arr(b));
+            using (new AssertionScope())
+            {
+                r.Shape.IsContiguous.Should().BeTrue("NumPy's (a * 2) is a C-ordered array, and C wins its conflict with b");
+                r.Shape.IsFContiguous.Should().BeFalse("the result is C-ordered in NumPy");
+            }
+        }
+
+        // ============================================================================
+        //  Helpers
+        // ============================================================================
+
+        /// <summary>
+        ///     A generic static method whose instantiations differ only in their type argument: the callee of
+        ///     <see cref="Call_GenericMethodInstantiations_AreSeparateKernels"/>.
+        /// </summary>
+        /// <typeparam name="T">The type whose size scales the value.</typeparam>
+        /// <param name="value">The element.</param>
+        /// <returns><paramref name="value"/> times <c>sizeof(T)</c>.</returns>
+        private static double TimesSizeOf<T>(double value) where T : unmanaged => value * Unsafe.SizeOf<T>();
+
+        /// <summary>
+        ///     Asserts that <paramref name="r"/>'s elements, in C order, are NumPy's bytes: a failure shows both byte
+        ///     strings, so a difference in the last bits or in a zero's sign is visible.
+        /// </summary>
+        /// <param name="r">NumSharp's result.</param>
+        /// <param name="numpyHex">NumPy's <c>tobytes().hex()</c> of the same result.</param>
+        /// <param name="what">The NumPy call, for the failure message.</param>
+        private static void BitsShouldBe(NDArray r, string numpyHex, string what)
+            => Convert.ToHexString(r.tobytes()).ToLowerInvariant().Should().Be(numpyHex, "{0} must be NumPy's bits", what);
+
+        /// <summary>
+        ///     How many bytes of stack <paramref name="call"/> writes below its caller, measured on a thread whose 64 MB
+        ///     stack no kernel of these tests can exhaust: the safe way to see a frame that, a little larger, ends the
+        ///     process on a default stack.
+        /// </summary>
+        /// <param name="call">The call to measure; it runs three times (twice first, so no JIT compilation is measured).</param>
+        /// <returns>The distance from the caller's frame to the deepest byte the call wrote.</returns>
+        /// <exception cref="InvalidOperationException"><paramref name="call"/> threw on the measuring thread; the original
+        ///     exception is the <see cref="Exception.InnerException"/>.</exception>
+        /// <remarks>
+        ///     The measuring thread fills the 16 MB below it with a sentinel, runs the call, and looks for the deepest
+        ///     byte that changed (<see cref="StackSentinel"/>). A frame's untouched padding is not counted, so the number is
+        ///     a lower bound of the frame, which is the direction the assertions need.
+        /// </remarks>
+        private static long StackBytesWrittenBy(Action call)
+        {
+            const int Region = 16 << 20;
+            long written = -1;
+            Exception failure = null;
+            var thread = new Thread(() =>
+            {
+                try
+                {
+                    // The JIT compiles on the calling thread and uses its stack: compile everything before measuring.
+                    call();
+                    call();
+                    StackSentinel(fill: true, Region);
+                    call();
+                    written = StackSentinel(fill: false, Region);
+                }
+                catch (Exception e)
+                {
+                    failure = e;
+                }
+            }, 64 << 20);
+            thread.Start();
+            thread.Join();
+            if (failure is not null)
+                throw new InvalidOperationException("the measured call failed: " + failure.Message, failure);
+            return written;
+        }
+
+        /// <summary>
+        ///     Fills the <paramref name="bytes"/> of stack below the caller with a sentinel, or reports how deep a call
+        ///     made since the fill wrote into them.
+        /// </summary>
+        /// <param name="fill">True to write the sentinel, false to measure.</param>
+        /// <param name="bytes">The size of the region; the same value for the fill and the measurement.</param>
+        /// <returns>0 after a fill; otherwise the number of bytes between the caller and the deepest overwritten one.</returns>
+        /// <remarks>
+        ///     Both modes must see the same addresses, so both are this one method called from the same frame, never inlined;
+        ///     <see cref="SkipLocalsInitAttribute"/> keeps the measuring call's <c>stackalloc</c> from zeroing what it reads.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.NoInlining), SkipLocalsInit]
+        private static unsafe long StackSentinel(bool fill, int bytes)
+        {
+            const byte Sentinel = 0xA5;
+            byte* region = stackalloc byte[bytes];
+            if (fill)
+            {
+                new Span<byte>(region, bytes).Fill(Sentinel);
+                return 0;
+            }
+
+            // region[0] is the deepest byte: the first one that lost the sentinel bounds what the call wrote.
+            long untouched = 0;
+            while (untouched < bytes && region[untouched] == Sentinel)
+                untouched++;
+            return bytes - untouched;
+        }
+    }
+}
