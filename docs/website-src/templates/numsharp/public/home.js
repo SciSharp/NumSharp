@@ -13,8 +13,9 @@
 //      fits the longest line of the shown pair into the narrower pane (within
 //      bounds the stylesheet's --ns-ed-scale shrinks with the editor), and the
 //      picker: a "Pick" button that opens a ring of up to six topics around
-//      itself, then says "Crazier" and steps through the picked topic's pairs
-//      (each verified to print exactly what NumPy prints).
+//      itself, then says "Crazier" and steps through the picked topic's pairs,
+//      up to eight (tools/gen_home_examples.py writes them into the page and
+//      its --verify proves each prints exactly what NumPy prints).
 //   3. Nothing for the integrations picture: it is one file the home page
 //      shares with the Interoperability guide
 //      (includes/integrations-picture.md, its link layer written by
@@ -91,13 +92,46 @@ const COPY_FEEDBACK_MS = 1600
 const RING_SLOTS = ['tl', 'tr', 'l', 'r', 'bl', 'br']
 
 /**
- * How long the pointer must rest on "Crazier" before the ring opens, in ms.
- * Long enough that clicking "Crazier" again and again never flashes the ring
- * over the code; short enough to read as hovering. "Pick" opens at once,
- * because the ring is the only thing it does.
+ * The center button's two labels. "Pick" shows while no topic is on show and
+ * on a topic's last pair, where a click opens the ring; "Crazier" shows while
+ * the topic has a wilder pair left, where a click steps to it. The button
+ * reserves the wider label's width (both words share one grid cell, the idle
+ * one invisible), so a label change never resizes the button under the
+ * reader's pointer: before 2026-12-03 "Crazier" was 7 px wider than "Pick",
+ * and the shrink at a topic's end moved the button's edge off a resting
+ * pointer and opened the ring by itself.
+ * @type {{pick: string, step: string}}
+ */
+const LABELS = { pick: 'Pick', step: 'Crazier' }
+
+/**
+ * How long a mouse or pen must rest on "Pick" before the ring opens, in ms.
+ * Short enough to feel immediate, long enough that a pointer crossing the
+ * editor's tab bar on its way somewhere else opens nothing (it covers the
+ * button's 90 px in a few events, each farther than {@link INTENT_SLOP_PX}
+ * from the last, so the timer never runs out). A click opens it at once.
  * @type {number}
  */
-const HOVER_INTENT_MS = 350
+const PICK_INTENT_MS = 120
+
+/**
+ * How long the pointer must rest on "Crazier" before the ring opens, in ms.
+ * Long enough that clicking "Crazier" again and again never flashes the ring
+ * over the code; short enough to read as hovering (the owner's "hovering on
+ * top of the button shows the 6 again").
+ * @type {number}
+ */
+const STEP_INTENT_MS = 350
+
+/**
+ * How far, in CSS px, a resting pointer may drift while a hover-intent timer
+ * runs. A larger move restarts the timer from the new spot, so the ring opens
+ * only for a pointer that stopped on the button: a hand on a mouse jitters a
+ * pixel or two, while a pointer passing over the button moves farther than
+ * this between two events.
+ * @type {number}
+ */
+const INTENT_SLOP_PX = 6
 
 /**
  * How long the ring stays open after the pointer leaves the picker, in ms, so
@@ -439,8 +473,17 @@ function fitSize(host, lines, gutterCh, available, bounds) {
 }
 
 /**
- * Size the editor's code so the longest line of the shown pair fits its pane,
- * and the printed result so its longest line fits its terminal.
+ * The lines an editor size must fit: every code line and every printed line
+ * of one pair, or of every pair of a topic.
+ * @typedef {object} EditorLines
+ * @property {string[]} code the code lines, Python and C# alike (one size
+ *   serves both panes).
+ * @property {string[]} out the printed lines.
+ */
+
+/**
+ * Size the editor's code so the longest code line fits its pane, and the
+ * printed result so its longest line fits its terminal.
  *
  * One code size serves both panes, so a line and its translation always share
  * a size. The result gets its own size (`--ns-ed-out-font`), never larger than
@@ -448,10 +491,17 @@ function fitSize(host, lines, gutterCh, available, bounds) {
  * otherwise shrink programs whose lines are short. Every width is measured in
  * the font the browser actually picked from the monospace stack, because the
  * fallbacks differ (Consolas is narrower than JetBrains Mono).
+ *
+ * While a topic is on show the caller passes every line of every pair of the
+ * topic, so the whole topic shares one code size and one result size: stepping
+ * through it never changes the type size under the reader's eyes, and the
+ * heights {@link measureTopic} reserves hold for every pair.
  * @param {HTMLElement} frame the `.ns-ed-frame` element.
+ * @param {EditorLines} [lines] the lines to fit; omitted, the lines on show
+ *   (the page's first pair, which belongs to no topic).
  * @returns {void}
  */
-function fitEditorFont(frame) {
+function fitEditorFont(frame, lines) {
   const cells = Array.from(frame.querySelectorAll('.ns-ed-row code'))
   const outputs = Array.from(frame.querySelectorAll('[data-ns-out]'))
   if (cells.length === 0 || outputs.length === 0) return
@@ -463,8 +513,10 @@ function fitEditorFont(frame) {
     min: Math.round(EDITOR_FONT_PX.min * scale * 10) / 10,
     max: Math.round(EDITOR_FONT_PX.max * scale * 10) / 10
   }
-  const codeLines = cells.map(code => code.textContent)
-  const outLines = outputs.flatMap(pre => pre.textContent.split('\n'))
+  // The cells on show still serve as the measuring hosts: every pair's lines
+  // take the same monospace font, so any code cell measures any code line.
+  const codeLines = lines ? lines.code : cells.map(code => code.textContent)
+  const outLines = lines ? lines.out : outputs.flatMap(pre => pre.textContent.split('\n'))
 
   /**
    * An element's content-box width: its client width without its own padding.
@@ -493,6 +545,120 @@ function fitEditorFont(frame) {
 }
 
 /**
+ * The heights a topic needs at the editor's current width and type sizes: its
+ * tallest code body and its tallest printed result.
+ *
+ * The editor reserves both while the topic is on show (`min-height` on the
+ * body and on both results), so stepping with "Crazier" never moves the
+ * terminal strip or the page below it: before 2026-12-03 every step resized
+ * the frame by up to eight printed lines, and the integrations band jumped
+ * with it. Every pair is laid out once in an invisible copy of the frame's
+ * body and terminal strip, inside the same stage and at the frame's width and
+ * inline sizes, so the measure includes everything the real frame draws (line
+ * height, paddings, a line that still needs a scrollbar at the smallest size)
+ * without touching the live frame, whose ResizeObserver therefore stays quiet
+ * and whose reader sees nothing.
+ *
+ * The editor asks only while its panes stand side by side (see installEditor's
+ * fitTopic): stacked, the body dissolves into the frame's column (`display:
+ * contents`) and would measure 0.
+ * @param {HTMLElement} frame the `.ns-ed-frame` element, already sized for the
+ *   topic by {@link fitEditorFont}.
+ * @param {EditorTopic} topic the topic on show.
+ * @returns {{body: number, out: number}} the tallest code body and the
+ *   tallest result block, in px; zeros when the frame lacks its body, its
+ *   terminal strip or its stage, which reserves nothing.
+ */
+function measureTopic(frame, topic) {
+  const body = frame.querySelector('[data-ns-body]')
+  const run = frame.querySelector('.ns-ed-run')
+  const stage = frame.parentElement
+  if (!body || !run || !stage) return { body: 0, out: 0 }
+
+  // A shallow copy keeps the frame's class and its inline sizes (--ns-ed-font,
+  // --ns-ed-out-font); its role and label go, and visibility:hidden keeps the
+  // copy out of the accessibility tree for the instant it exists.
+  const probe = /** @type {HTMLElement} */ (frame.cloneNode(false))
+  probe.removeAttribute('role')
+  probe.removeAttribute('aria-label')
+  // The swap animation's offset would only shift the copy, but a copy has
+  // nothing to animate.
+  probe.classList.remove('ns-ed-swap')
+  const probeBody = /** @type {HTMLElement} */ (body.cloneNode(false))
+  probeBody.removeAttribute('data-ns-body')
+  probeBody.style.minHeight = ''
+  const probeRun = /** @type {HTMLElement} */ (run.cloneNode(true))
+  // The copies' result blocks must neither keep the reserve being measured
+  // nor answer to [data-ns-out] queries while they exist.
+  const pres = Array.from(probeRun.querySelectorAll('[data-ns-out]'))
+  for (const pre of pres) {
+    pre.removeAttribute('data-ns-out')
+    pre.style.minHeight = ''
+  }
+  probe.append(probeBody, probeRun)
+  probe.style.cssText += `;position:absolute;left:0;top:0;width:${frame.getBoundingClientRect().width}px;` +
+    'visibility:hidden;pointer-events:none;'
+  stage.append(probe)
+
+  let tallestBody = 0
+  let tallestOut = 0
+  for (const example of topic.examples) {
+    probeBody.replaceChildren(...example.rows.map(row => row.cloneNode(true)))
+    tallestBody = Math.max(tallestBody, probeBody.getBoundingClientRect().height)
+    pres[0].textContent = example.output
+    tallestOut = Math.max(tallestOut, pres[0].getBoundingClientRect().height)
+  }
+  probe.remove()
+  return { body: tallestBody, out: tallestOut }
+}
+
+/**
+ * Reserve the caption's height for the tallest caption the editor can show at
+ * the caption's current width, so a title that wraps to one line more than
+ * the last never pushes the button down under the reader's pointer or finger.
+ *
+ * Measured on stacked phones before 2026-12-03: titles took one or two lines
+ * at 390 px and moved the button 24 px between topics. Each caption is laid
+ * out once in an invisible copy of the caption, at its width; the result
+ * becomes the caption's `min-height`.
+ * @param {HTMLElement} caption the `[data-ns-caption]` element.
+ * @param {string[]} htmls every caption the editor shows, as the HTML
+ *   {@link captionHtml} writes (the page's own first caption included).
+ * @returns {void}
+ */
+function reserveCaption(caption, htmls) {
+  const parent = caption.parentElement
+  if (!parent) return
+  const probe = /** @type {HTMLElement} */ (caption.cloneNode(false))
+  // The copy must not be a second live region or a second [data-ns-caption].
+  probe.removeAttribute('data-ns-caption')
+  probe.removeAttribute('aria-live')
+  probe.style.cssText = `position:absolute;left:0;top:0;width:${caption.getBoundingClientRect().width}px;` +
+    'min-height:0;margin:0;visibility:hidden;pointer-events:none;'
+  parent.append(probe)
+  let tallest = 0
+  for (const html of htmls) {
+    probe.innerHTML = html
+    tallest = Math.max(tallest, probe.getBoundingClientRect().height)
+  }
+  probe.remove()
+  const value = `${tallest}px`
+  if (caption.style.minHeight !== value) caption.style.minHeight = value
+}
+
+/**
+ * The caption of one pair of a topic: the topic and the pair's place in it in
+ * bold, then the pair's title.
+ * @param {EditorTopic} topic the topic.
+ * @param {number} index the pair's index in the topic's examples.
+ * @returns {string} HTML, with the topic's name and the title escaped.
+ */
+function captionHtml(topic, index) {
+  return `<b>${escapeHtml(topic.name)} ${index + 1}/${topic.examples.length}</b> ` +
+    escapeHtml(topic.examples[index].title)
+}
+
+/**
  * One pair the editor can show.
  * @typedef {object} EditorExample
  * @property {string} title what the pair does, for the caption.
@@ -507,6 +673,9 @@ function fitEditorFont(frame) {
  * @property {string} name the label, from the templates' `data-topic`.
  * @property {EditorExample[]} examples the topic's pairs in document order;
  *   "Crazier" steps through them in this order.
+ * @property {EditorLines} lines every code line and every printed line of
+ *   every pair of the topic, which {@link fitEditorFont} fits the topic's one
+ *   code size and one result size to.
  */
 
 /**
@@ -528,15 +697,19 @@ function collectTopics(editor) {
     if (!name) continue
     let topic = byName.get(name)
     if (!topic) {
-      topic = { name, examples: [] }
+      topic = { name, examples: [], lines: { code: [], out: [] } }
       byName.set(name, topic)
     }
     const out = template.content.querySelector('[data-ns-out]')
-    topic.examples.push({
-      title: template.dataset.title || '',
-      rows: Array.from(template.content.querySelectorAll('.ns-ed-row')),
-      output: out ? out.textContent : ''
-    })
+    const rows = Array.from(template.content.querySelectorAll('.ns-ed-row'))
+    const output = out ? out.textContent : ''
+    topic.examples.push({ title: template.dataset.title || '', rows, output })
+    // Collected once here, so fitting the topic's sizes after a resize reads
+    // no template again.
+    for (const row of rows) {
+      for (const code of row.querySelectorAll('code')) topic.lines.code.push(code.textContent)
+    }
+    topic.lines.out.push(...output.split('\n'))
   }
   return Array.from(byName.values()).slice(0, RING_SLOTS.length)
 }
@@ -547,14 +720,25 @@ function collectTopics(editor) {
  *
  * The first pair is whatever the page renders inside `[data-ns-body]`, so it
  * shows without JavaScript; every other pair is an inert `<template
- * data-ns-example data-topic>`. The button says "Pick": hovering it (with a
- * mouse or pen), focusing it from the keyboard, or clicking it opens the ring
+ * data-ns-example data-topic>`. The button says "Pick": resting on it with a
+ * mouse or pen, focusing it from the keyboard, or clicking it opens the ring
  * of up to six topics. Picking one shows its first pair, and the button says
  * "Crazier" for as long as the topic has a wilder pair left; on the last one it
  * says "Pick" again. Resting on "Crazier" opens the ring too, with the topic on
- * show marked, so the reader can change topic at any rung. The picker stays
- * hidden (its `hidden` attribute) when the page has no topic templates, so it
- * never offers an action that does nothing.
+ * show marked, so a mouse or pen reader can change topic at any rung; the
+ * marked topic's own option goes on to the next pair, as "Crazier" does. A
+ * touch reader, who cannot hover, steps through the whole topic and picks
+ * again at its end (the owner's choice of 2026-12-03 over a press-and-hold).
+ * The picker stays hidden (its `hidden` attribute) when the page has no topic
+ * templates, so it never offers an action that does nothing.
+ *
+ * Nothing the reader does moves the button under their pointer: it keeps one
+ * size for both labels and every meter (the stylesheet breathes only its
+ * face, which takes no pointer events, so its hit box never sweeps across a
+ * resting pointer), the caption above it reserves the tallest title's height,
+ * and while a topic is on show the code body and the results reserve the
+ * topic's tallest pair (see {@link measureTopic}), at one type size for the
+ * whole topic.
  * @param {HTMLElement} editor the `[data-ns-editor]` element.
  * @returns {void}
  */
@@ -570,31 +754,109 @@ function installEditor(editor) {
   const ring = editor.querySelector('[data-ns-ring]')
   if (!frame || !body || outputs.length === 0) return
 
-  highlightBody(body)
-  fitEditorFont(frame)
-  // Refit when the panes change width (window resize, the panes stacking on a
-  // narrow screen) and when a late web font changes the character width.
-  new ResizeObserver(() => fitEditorFont(frame)).observe(frame)
-  if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => fitEditorFont(frame))
-
   const topics = collectTopics(editor)
-  if (!picker || !button || !label || !meter || !ring || topics.length === 0) return
-
   /** @type {EditorTopic|null} the topic on show; null until the first pick. */
   let current = null
   /** Index of the pair on show within {@link current}'s examples. */
   let level = 0
+  /**
+   * The frame width the type sizes and the reserved heights were last
+   * computed at, in px. They depend on nothing else that a resize changes, so
+   * a resize that keeps the width (the reserved heights themselves notify the
+   * ResizeObserver) recomputes nothing, which also ends an observe-reserve
+   * cycle before it starts.
+   */
+  let laidOutWidth = -1
+  /**
+   * Every caption the editor can show: the page's own first caption, then
+   * each pair's "<topic> k/n <title>". Fixed for the page's life, so it is
+   * built once for {@link reserveCaption}.
+   * @type {string[]}
+   */
+  const captions = caption
+    ? [caption.innerHTML, ...topics.flatMap(topic => topic.examples.map((_, index) => captionHtml(topic, index)))]
+    : []
+
+  /**
+   * Fit the type sizes to the pair on show (the page's first pair) or to the
+   * whole topic on show, and reserve the topic's tallest code body and result
+   * (nothing while no topic is on show).
+   *
+   * Only side by side: there the button sits on the frame's top edge and the
+   * terminal strip under the code, so the reserves keep the strip and the page
+   * below still while the reader steps. Stacked (narrow screens), the button
+   * has its own line above the frame, nothing the reader taps can move, and
+   * the body dissolves into the frame's column (`display: contents`), so a
+   * reserve could only pad the two terminals with empty lines: measured at
+   * 820 px on 2026-12-03, a one-line result sat in ten lines of night.
+   * @returns {void}
+   */
+  function fitTopic() {
+    fitEditorFont(frame, current ? current.lines : undefined)
+    const stacked = getComputedStyle(body).display === 'contents'
+    const reserve = current && !stacked ? measureTopic(frame, current) : { body: 0, out: 0 }
+    const bodyMin = reserve.body > 0 ? `${reserve.body}px` : ''
+    const outMin = reserve.out > 0 ? `${reserve.out}px` : ''
+    if (body.style.minHeight !== bodyMin) body.style.minHeight = bodyMin
+    for (const pre of outputs) {
+      if (pre.style.minHeight !== outMin) pre.style.minHeight = outMin
+    }
+  }
+
+  /**
+   * Recompute everything that depends on the editor's width: the type sizes,
+   * the topic's reserved heights and the caption's reserved height.
+   * @returns {void}
+   */
+  function layout() {
+    laidOutWidth = frame.getBoundingClientRect().width
+    fitTopic()
+    if (caption) reserveCaption(caption, captions)
+  }
+
+  highlightBody(body)
+  layout()
+  // Lay out again when the panes change width (window resize, the panes
+  // stacking on a narrow screen) and when a late web font changes the
+  // character width.
+  new ResizeObserver(() => {
+    if (frame.getBoundingClientRect().width !== laidOutWidth) layout()
+  }).observe(frame)
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(layout)
+
+  if (!picker || !button || !label || !meter || !ring || topics.length === 0) return
+
   /** Whether the ring is open (mirrored to `data-open` and `aria-expanded`). */
   let open = false
   /** Pending hover-intent open, and pending delayed close (timer ids). */
   let openTimer = 0
   let closeTimer = 0
   /**
-   * Set by a click on "Crazier" until the pointer leaves the picker: the
-   * reader is stepping through the topic, and a ring opening under the
-   * resting pointer would cover the code they just asked for.
+   * Where a mouse or pen stood when the pending hover-intent timer started;
+   * null while no such timer runs. A move farther than {@link INTENT_SLOP_PX}
+   * from it restarts the timer there, so only a resting pointer opens the
+   * ring.
+   * @type {{x: number, y: number}|null}
+   */
+  let intentAt = null
+  /**
+   * Set by a pointer's click on "Crazier" until the pointer leaves the
+   * picker: the reader is stepping through the topic, and a ring opening
+   * under the resting pointer would cover the code they just asked for. A
+   * keyboard click leaves it unset (see the button's click handler).
    */
   let hoverSuppressed = false
+
+  // The label holds both words in one grid cell and shows the one that
+  // button[data-mode] names, so the button is always as wide as the wider
+  // word (see LABELS). The idle word is visibility:hidden, which also keeps
+  // it out of the button's accessible name.
+  label.replaceChildren(...Object.entries(LABELS).map(([mode, word]) => {
+    const span = document.createElement('span')
+    span.dataset.word = mode
+    span.textContent = word
+    return span
+  }))
 
   // One option per topic, in its slot. Each option keeps its place in the
   // ring as --i, which staggers the options' flight out of the button.
@@ -629,6 +891,7 @@ function installEditor(editor) {
   function setOpen(next) {
     clearTimeout(openTimer)
     clearTimeout(closeTimer)
+    intentAt = null
     if (open === next) return
     open = next
     picker.toggleAttribute('data-open', open)
@@ -641,32 +904,38 @@ function installEditor(editor) {
    * @returns {void}
    */
   function sync() {
-    label.textContent = canStep() ? 'Crazier' : 'Pick'
-    // One meter cell per pair of the topic, lit up to the one on show; no
-    // topic, no cells (the stylesheet hides the empty meter).
-    meter.replaceChildren(...(current ? current.examples.map((_, index) => {
+    button.dataset.mode = canStep() ? 'step' : 'pick'
+    // One meter cell per pair of the topic on show, lit up to the one on
+    // show. Before the first pick the meter is never empty either: one unlit
+    // cell per topic of the ring keeps the button its one height (an empty
+    // meter took no room, so the first pick grew the button 10 px and moved
+    // its top edge under the pointer) and hints at what "Pick" offers.
+    const cells = current ? current.examples.length : topics.length
+    meter.replaceChildren(...Array.from({ length: cells }, (_, index) => {
       const cell = document.createElement('i')
-      if (index <= level) cell.className = 'on'
+      if (current && index <= level) cell.className = 'on'
       return cell
-    }) : []))
+    }))
     options.forEach((option, index) => option.setAttribute('aria-current', String(topics[index] === current)))
   }
 
   /**
    * Show the pair at {@link level} of {@link current}: its rows, its output in
-   * both terminals and the caption "<topic> k/n <title>", then refit the font
-   * and replay the swap animation.
+   * both terminals and the caption "<topic> k/n <title>", then replay the swap
+   * animation.
+   * @param {boolean} topicChanged true when {@link current} just changed: the
+   *   new topic's lines decide the type sizes and its pairs the reserved
+   *   heights. A step inside the topic keeps both, because the topic's sizes
+   *   and reserves already hold for every pair of it.
    * @returns {void}
    */
-  function show() {
+  function show(topicChanged) {
     const example = current.examples[level]
     body.replaceChildren(...example.rows.map(row => row.cloneNode(true)))
     highlightBody(body)
     for (const pre of outputs) pre.textContent = example.output
-    if (caption) {
-      caption.innerHTML = `<b>${escapeHtml(current.name)} ${level + 1}/${current.examples.length}</b> ${escapeHtml(example.title)}`
-    }
-    fitEditorFont(frame)
+    if (caption) caption.innerHTML = captionHtml(current, level)
+    if (topicChanged) fitTopic()
     // Restart the swap animation: removing the class, forcing a style flush,
     // and adding it again replays it even on two quick clicks.
     frame.classList.remove('ns-ed-swap')
@@ -676,26 +945,50 @@ function installEditor(editor) {
   }
 
   /**
-   * Pick a topic: show its first pair and close the ring. Focus moves to the
-   * button, so a keyboard reader goes on with Enter ("Crazier") and the
+   * Show another pair of the topic on show.
+   * @param {number} next the pair's index; the caller keeps it within the
+   *   topic's examples.
+   * @returns {void}
+   */
+  function stepTo(next) {
+    level = next
+    show(false)
+  }
+
+  /**
+   * Answer a click on a topic's option, then close the ring. Another topic,
+   * or the topic on show once its last pair is on show, starts from its first
+   * pair. The topic on show, while it has a wilder pair left, goes on to that
+   * pair, as "Crazier" does: the owner's 2026-12-03 rule, "clicking after
+   * selection is not pick but moves to next example; after all 8 we pick
+   * again" (before it, clicking the marked topic started it over). Focus moves
+   * to the button, so a keyboard reader goes on with Enter ("Crazier") and the
    * option, about to be hidden, does not drop focus to the page.
    * @param {EditorTopic} topic the topic of the clicked option.
    * @returns {void}
    */
   function choose(topic) {
-    current = topic
-    level = 0
-    show()
+    if (topic === current && canStep()) {
+      stepTo(level + 1)
+    } else {
+      const topicChanged = topic !== current
+      current = topic
+      level = 0
+      show(topicChanged)
+    }
     setOpen(false)
     button.focus({ preventScroll: true })
   }
 
   button.addEventListener('click', event => {
     if (canStep()) {
-      level++
-      show()
+      stepTo(level + 1)
       setOpen(false)
-      hoverSuppressed = true
+      // Only a click from a pointer (detail > 0) leaves a pointer resting on
+      // the button. Enter or Space (detail 0) leaves the mouse wherever it
+      // was, and suppressing then made the mouse's next arrival on the button
+      // open nothing until it had left and come back (found on 2026-12-03).
+      if (event.detail > 0) hoverSuppressed = true
       return
     }
     // "Pick" opens the ring (a click never closes it: a hover may have opened
@@ -705,16 +998,36 @@ function installEditor(editor) {
     if (event.detail === 0) options[Math.max(0, topics.indexOf(current))].focus()
   })
 
+  /**
+   * Start, or start again from where the pointer is now, the wait after which
+   * a resting mouse or pen opens the ring: {@link PICK_INTENT_MS} on "Pick",
+   * {@link STEP_INTENT_MS} on "Crazier".
+   * @param {PointerEvent} event the pointerenter or pointermove that (re)starts
+   *   the wait.
+   * @returns {void}
+   */
+  function armIntent(event) {
+    clearTimeout(openTimer)
+    intentAt = { x: event.clientX, y: event.clientY }
+    openTimer = setTimeout(() => setOpen(true), canStep() ? STEP_INTENT_MS : PICK_INTENT_MS)
+  }
+
   // Hover: only a mouse or pen hovers; a touch's pointerenter comes with its
-  // tap, which the click handler already answers.
+  // tap, which the click handler already answers. While the ring is closed its
+  // options take no pointer events, so the picker's hit box is the button's
+  // own, which never moves or resizes (see the stylesheet's .ns-crazier-face).
   picker.addEventListener('pointerenter', event => {
     clearTimeout(closeTimer)
     if (event.pointerType === 'touch' || hoverSuppressed || open) return
-    clearTimeout(openTimer)
-    openTimer = setTimeout(() => setOpen(true), canStep() ? HOVER_INTENT_MS : 0)
+    armIntent(event)
+  })
+  picker.addEventListener('pointermove', event => {
+    if (!intentAt || event.pointerType === 'touch') return
+    if (Math.hypot(event.clientX - intentAt.x, event.clientY - intentAt.y) > INTENT_SLOP_PX) armIntent(event)
   })
   picker.addEventListener('pointerleave', () => {
     clearTimeout(openTimer)
+    intentAt = null
     hoverSuppressed = false
     // A keyboard reader inside the ring keeps it open whatever the mouse does.
     const focused = document.activeElement

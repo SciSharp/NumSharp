@@ -138,6 +138,18 @@ body[data-layout="landing"] > main:has(.ns-home) {
   grid-template-columns: var(--ns-side-width) minmax(0, 1fr);
 }
 
+/* The band column decides the hero's and the map's width. A grid item with
+   auto inline margins (.ns-wrap centers that way) is not stretched to its
+   column but sized to fit its content, so a line that cannot wrap widened it:
+   before 2026-12-03, at 800 px FizzBuzz's printed line grew the hero from
+   548 to 575 px past its column, the page scrolled sideways, and the
+   centered "Pick" button moved 13 px under the pointer. With the width set,
+   such a line scrolls inside its own pane, as the editor intends; max-width
+   and the auto margins still cap and center the column on wide screens. */
+.ns-area > .ns-wrap {
+  width: 100%;
+}
+
 /* A copy is static: it sits in its column at its whole height and never
    scrolls on its own (DocFX's .toc is height:100% with a scrolling list, made
    for the docs pages' sticky column), so every entry shows and an opened
@@ -414,12 +426,16 @@ body[data-layout="landing"] > main:has(.ns-home) > .content {
    directly above the button that floats between the two panes. Its bottom
    margin clears the half of the button that rises above the frame (about 19px
    at scale 0.8, breathing included) plus a gap, and scales with the editor.
-   It is a polite live region, so a screen reader hears each new title. */
+   It is a polite live region, so a screen reader hears each new title.
+   home.js sets its min-height to the tallest caption the editor can show at
+   its width, so a longer title never pushes the button down; a balanced wrap
+   keeps a two-line title's lines of even length. */
 .ns-ed-caption {
   margin: 0 0 calc(34px * var(--ns-ed-scale));
   color: var(--bs-secondary-color);
   font-size: 0.98rem;
   text-align: center;
+  text-wrap: balance;
   transition: opacity 0.16s ease;
 }
 
@@ -633,15 +649,34 @@ body[data-layout="landing"] > main:has(.ns-home) > .content {
   translate: -50% -50%;
 }
 
-/* The button: a cell of the logo (lavender face, cyan edge, plum depth) that
-   breathes until the pointer reaches it. It says "Pick" until a topic is
-   picked, then "Crazier" while the topic has a wilder example left; the meter
-   under its label fills one cell per example of the topic. It stays above the
-   ring (z-index) so the ring's panel never takes its clicks, and its minimum
-   width keeps the ring still when the label changes. */
+/* The button is only the hit box: a transparent box exactly the size of its
+   face at rest, which never changes, so a resting pointer is either on it or
+   not, whatever the face does. It stays above the ring (z-index) so the
+   ring's panel never takes its clicks. Before 2026-12-03 the button itself
+   breathed (scale 1 to 1.09): its edge swept across a pointer resting beside
+   it, the pointer entered and left by itself, and the ring opened untouched,
+   or re-opened right after a click on "Crazier". */
 .ns-crazier {
   position: relative;
   z-index: 2;
+  display: inline-flex;
+  padding: 0;
+  border: 0;
+  border-radius: calc(10px * var(--ns-ed-scale));
+  color: #ffffff;
+  background: transparent;
+  cursor: pointer;
+}
+
+/* The face: a cell of the logo (lavender face, cyan edge, plum depth) that
+   breathes until the pointer reaches the button. It takes no pointer events,
+   so its breathing never changes what the pointer is over. It says "Pick"
+   until a topic is picked, then "Crazier" while the topic has a wilder
+   example left; the meter under its label fills one cell per example of the
+   topic. Its size never changes: the label reserves its wider word and the
+   meter always holds cells (home.js), so neither a pick nor a label change
+   moves the button's edges. */
+.ns-crazier-face {
   display: inline-flex;
   flex-direction: column;
   align-items: center;
@@ -649,22 +684,20 @@ body[data-layout="landing"] > main:has(.ns-home) > .content {
   min-width: calc(104px * var(--ns-ed-scale));
   gap: calc(6px * var(--ns-ed-scale));
   padding: calc(10px * var(--ns-ed-scale)) calc(24px * var(--ns-ed-scale)) calc(9px * var(--ns-ed-scale));
-  border: 0;
   border-radius: calc(10px * var(--ns-ed-scale));
-  color: #ffffff;
   background: var(--ns-lavender);
   box-shadow: inset calc(-7px * var(--ns-ed-scale)) 0 0 var(--ns-cyan),
               calc(4px * var(--ns-ed-scale)) calc(4px * var(--ns-ed-scale)) 0 var(--ns-plum);
   font-size: calc(15px * var(--ns-ed-scale));
   font-weight: 800;
   line-height: 1;
-  cursor: pointer;
+  pointer-events: none;
   animation: ns-breathe 2.4s ease-in-out infinite;
 }
 
-.ns-crazier:hover,
-.ns-crazier:focus-visible,
-.ns-pick[data-open] .ns-crazier {
+.ns-crazier:hover .ns-crazier-face,
+.ns-crazier:focus-visible .ns-crazier-face,
+.ns-pick[data-open] .ns-crazier-face {
   background: #7a52b8;
   animation-play-state: paused;
 }
@@ -674,13 +707,41 @@ body[data-layout="landing"] > main:has(.ns-home) > .content {
   outline-offset: 4px;
 }
 
+/* Both words of the label share one grid cell, so the label is always as wide
+   as the wider one ("Crazier"); button[data-mode] (home.js) names the word on
+   show, and the idle one is invisible, which also keeps it out of the
+   button's accessible name. */
+.ns-crazier-label {
+  display: grid;
+  justify-items: center;
+}
+
+.ns-crazier-label > [data-word] {
+  grid-area: 1 / 1;
+}
+
+.ns-crazier[data-mode="pick"] [data-word="step"],
+.ns-crazier[data-mode="step"] [data-word="pick"] {
+  visibility: hidden;
+}
+
+/* The meter always shows cells (home.js: one per topic before the first pick,
+   one per example of the topic after it), so it always takes its row and the
+   face keeps its height. It is a bar of one fixed width, the face's content
+   box at its minimum width (104 px less two 24 px paddings), which its cells
+   share: any count of cells, two or eight, keeps the face's width. Cells of
+   a fixed 7 px made eight of them 70 px wide, and the first pick of an
+   eight-example topic widened the face from 104 to 118 px and moved the
+   button's edges (measured 2026-12-03 in the eight-per-topic QA build). */
 .ns-crazier-meter {
   display: flex;
   gap: calc(2px * var(--ns-ed-scale));
+  width: calc(56px * var(--ns-ed-scale));
+  min-height: calc(4px * var(--ns-ed-scale));
 }
 
 .ns-crazier-meter i {
-  width: calc(7px * var(--ns-ed-scale));
+  flex: 1 1 0;
   height: calc(4px * var(--ns-ed-scale));
   border-radius: 1px;
   background: rgba(255, 255, 255, 0.35);
@@ -688,12 +749,6 @@ body[data-layout="landing"] > main:has(.ns-home) > .content {
 
 .ns-crazier-meter i.on {
   background: var(--ns-cyan);
-}
-
-/* Before the first pick there is no topic to measure: the empty meter would
-   still take the label's gap. */
-.ns-crazier-meter:empty {
-  display: none;
 }
 
 /* The ring's box is the button's; the options hang off its edges. Closed, it
@@ -1299,7 +1354,7 @@ body[data-layout="landing"] > main:has(.ns-home) > .content {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ns-crazier,
+  .ns-crazier-face,
   .ns-ed-swap .ns-ed-body,
   .ns-ed-swap .ns-ed-run pre {
     animation: none;

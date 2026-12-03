@@ -18,6 +18,7 @@ served over HTTP, screenshots and DOM measurements from an isolated headless Chr
 | 3 | The example title centered above the button | done: centers equal (x 846 at 1440), gap 10 px |
 | 4 | "Pick": six topic buttons around the button, then "Crazier" inside the picked topic | done: mouse, keyboard, touch verified |
 | 5 | The integrations picture 30% smaller, "Integrations" centered above the section | done: 70% width at every desktop size; title on the picture's axis |
+| 6 | (2026-12-03) The picker "doesn't work well": fix, stabilize, prepare for eight examples per topic, QA in a browser | done: the button never moves, the ring opens only for a resting pointer, `tools/gen_home_examples.py` writes and verifies the pairs; 286 browser checks on a 48-pair build |
 
 ## Phase 1: the side menu
 
@@ -117,6 +118,78 @@ served over HTTP, screenshots and DOM measurements from an isolated headless Chr
   link after it had pushed it 23-29 px off that axis, so the link is out of flow (still shown on hover).
   `tools/gen_integrations_diagram.py --check` passes (the link layer is untouched).
 
+## Phase 6: the picker stabilized, eight examples per topic (2026-12-03)
+
+The owner: "The numsharp front page has examples navigator with Pick/Crazier button. It doesn't work well. fix and
+stabilize and prepare as we will have 8 examples in each category after you stabilize and qa it using browser".
+
+What did not work, measured on the live page (master `53d7c810`, whose `home.js` and `main.css` were byte-identical to
+a local build) in headless Chromium with real input:
+
+- The button changed size under a resting pointer in three ways: the meter appearing at the first pick (+10 px of
+  height), the label ("Crazier" 7 px wider than "Pick"), and the breathing `scale` (1 to 1.09) applied to the button
+  itself, its hit box. A pointer resting 1 px outside the button entered it by itself as it breathed and the ring opened
+  untouched; at 800 px the last click on "Crazier" shrank the button off the pointer, the breathing brought it back, and
+  the ring re-opened on its own.
+- "Pick" opened on any hover: a pointer crossing the tab bar on its way elsewhere flashed the ring open.
+- A caption that wrapped differently moved the button: 24 px between topics on a 390 px phone.
+- At 800 px FizzBuzz's printed line widened the hero past its grid column (548 to 575 px; a grid item with auto inline
+  margins is sized to its content, not stretched): the page scrolled sideways and the centered button moved 13 px.
+- Every step resized the frame (up to eight printed lines between two pairs), so the terminal strip and the integrations
+  band below jumped.
+- A phone could not change topic before a topic's last pair, and nothing could go back inside a topic.
+
+Fixed (`home.js`, `main.css`):
+
+- The button is only a hit box of one constant size; its face (`.ns-crazier-face`) carries the look and the breathing
+  and takes no pointer events. Both labels share one grid cell (the wider one decides the width); the meter is a bar of
+  one fixed width whose cells share it, and it always holds cells (one unlit cell per topic before the first pick), so
+  no count of examples and no pick changes the face's size.
+- Hover intent: the ring opens only for a pointer that rests within 6 px, for 120 ms on "Pick" and 350 ms on "Crazier";
+  a crossing pointer opens nothing. A keyboard click no longer suppresses the next mouse hover (it left the flag set,
+  and the mouse's first arrival on the button opened nothing).
+- The caption reserves the height of the tallest caption the editor can show at its width.
+- While a topic is on show, one code size and one result size serve the whole topic (its longest lines decide), and,
+  with the panes side by side, the code body and both results reserve the topic's tallest pair, so stepping moves
+  neither the terminal strip nor the page below. Stacked, nothing is reserved: the button has its own line above the
+  frame there, and a reserve only padded both terminals with empty lines.
+- `.ns-area > .ns-wrap { width: 100% }`: the column decides the hero's width; a long line scrolls inside its pane.
+
+The owner's decisions (asked with previews of the stabilized page):
+
+- No new controls (a topic chip, eight dots or back/forward arrows in the caption were offered): "It should expand
+  like it does now but clicking after selection is not pick but moves to next example. after all 8 we pick again."
+- In the ring re-opened mid-topic, the picked topic keeps its name (marked) and a click on it moves to the next example,
+  as "Crazier" does; at the topic's last example it picks the topic again from 1/8.
+- Phones get no press-and-hold: a touch reader steps through all eight, then "Pick" opens the ring again.
+
+Prepared for eight per topic: `tools/gen_home_examples.py`, journey5's generator (`ba338276`) extended with topics,
+writes the editor block between `<!-- home-examples:begin -->` and `<!-- home-examples:end -->` (inside the frame: the
+first pair, its two terminals, one `<template data-ns-example data-topic data-title>` per topic pair); `--check` fails
+when the page is stale; `--verify` runs every Python side under NumPy and every C# side in one `dotnet run` against
+`src/NumSharp.Core` and requires byte-identical output. It refuses what the editor cannot show: more than 6 topics or
+8 pairs per topic, more than 10 lines per program, a code line over 74 characters, a title over 60, a topic name over
+14, more than 10 printed lines, or an empty printed line (it would end DocFX's raw-HTML block). The page's 11 pairs moved
+into its `EXAMPLES` unchanged (the regenerated rows are byte-identical); `--verify`: 12 pairs, NumPy 2.4.2, every side
+prints its recorded output with master's NumSharp.Core.
+
+QA (`tools/qa_home_picker.py`: `fixture <docs-copy>` writes the 48-pair copy of the docs, `run <url> <out-dir>`
+drives a served build and names every check; re-run it when the owner's 48 pairs land):
+
+- A 48-pair build (the 11 real pairs, synthetic pairs filling every topic to eight and hitting every limit), headless
+  Chromium with Windows fonts: 290 named checks pass at 1920 / 1440 / 1280 / 1024 / 800 px by mouse, 390 / 360 px by
+  touch, by keyboard, across resizes, with reduced motion and in the dark theme. Through every pick and every step the
+  button's box is identical, the caption and (side by side) the terminal strip stay put, and the ring never opens while
+  "Crazier" is clicked; a crossing pointer opens nothing, a resting one opens it; no page overflow, no console error. The
+  keyboard-then-mouse check fails against the old line (negative control). The committed page itself (11 pairs, no
+  topic big enough for the mid-topic checks, which say so): 241 checks pass.
+- A disposable Linux desktop (Chromium at 1920 x 1080, DejaVu fonts) with real X11 mouse and keyboard: resting on "Pick"
+  opens the ring; Random 1/8 to 8/8 by real clicks with the button's box unchanged (1031.32, 192.93, 86.36 x 35.17); a
+  click on "Pick" at 8/8 opens the ring with Random marked; at Simulations 3/8 resting re-opens it and clicking
+  Simulations gives 4/8; at 820 px no overflow and no padded terminals; Tab, Tab, Enter x 3, then the mouse on
+  "Crazier" opens the ring. DejaVu Sans Mono (and macOS's Menlo, the same 0.602 em advance) overflowed a 76-character
+  line by 2 px at the smallest size at 1920 px, so the line limit is 74.
+
 ## Final verification
 
 A clean docfx 2.78.4 build of master after phase 5 (`0ed98b11`), served over HTTP, in an isolated headless
@@ -140,18 +213,19 @@ Collected while executing; the owner reviews them all after phase 5.
 4. FizzBuzz's printed line (72 characters) still scrolls in its terminal at 1280 px and below, at the smallest
    output size (9.2 px); master's design scrolls a line that cannot fit (journey5 wraps it instead). Placeholder
    content, so it may go away with the owner's picks.
-5. "The picked gets replaced by the Crazier" was read as the center button: "Pick" becomes "Crazier" after a pick,
-   and the picked topic stays in the ring, marked. The other reading (the picked topic's own slot turns into
-   "Crazier") is a small change in `sync()`.
-6. At a topic's last example the button says "Pick" again (the old ladder said "Start over"); picking the same
-   topic restarts it.
-7. Hover timing: "Pick" opens the ring at once, "Crazier" after 350 ms of rest (HOVER_INTENT_MS), and the ring
-   closes 220 ms after the pointer leaves (CLOSE_DELAY_MS).
+5. Decided 2026-12-03 (phase 6): "Pick" becomes "Crazier" after a pick, and in the re-opened ring the picked topic
+   keeps its name, marked; a click on it moves to the next example.
+6. Decided 2026-12-03 (phase 6): "after all 8 we pick again": at a topic's last example the button says "Pick", and
+   picking the same topic then starts it over.
+7. Hover timing since phase 6: the ring opens for a pointer resting within 6 px (INTENT_SLOP_PX) for 120 ms on "Pick"
+   (PICK_INTENT_MS) or 350 ms on "Crazier" (STEP_INTENT_MS), and closes 220 ms after the pointer leaves
+   (CLOSE_DELAY_MS).
 8. Placeholder topics (the owner picks the examples next): Arrays (the hero again, broadcast table), Text (argsort,
    FizzBuzz), Random (seed 42, Monte Carlo pi), Linear algebra (einsum distances, Markov chain), Signals (FFT, the
-   only one-example topic), Simulations (Game of Life, Mandelbrot). Topic names are the button labels.
-9. On touch screens there is no hover: "Pick" opens the ring on tap, "Crazier" only steps, and the ring comes back
-   at a topic's end ("Pick").
+   only one-example topic), Simulations (Game of Life, Mandelbrot). Topic names are the button labels. Since phase 6
+   they live in `tools/gen_home_examples.py`'s `EXAMPLES`, which takes up to eight pairs per topic.
+9. Decided 2026-12-03 (phase 6): on touch screens "Pick" opens the ring on tap, "Crazier" only steps, and the ring
+   comes back at a topic's end ("Pick"); no press-and-hold.
 10. The picture shrinks by width, not zoom (measurements above). Trade-off: the octagons sit closer together, and
     a box's full-size "Open Library" / "Open Docs" pair now reaches over its neighbor box (ONNX Runtime's over
     ML.NET); zoom would shrink the buttons with the picture but to 8.75 px text, and would not shrink the picture
@@ -159,3 +233,11 @@ Collected while executing; the owner reviews them all after phase 5.
 11. "Integrations" is a large centered title (51 px at 1920, with a soft neon glow) over the existing heading row,
     so the band now has two big headings; an alternative is a small centered label, or dropping "Where an NDArray
     can go" into the paragraph.
+12. (Phase 6) Before the first pick the meter shows one unlit cell per topic (six), which keeps the button its one
+    height and hints at what "Pick" offers; an empty but reserved meter row would leave "Pick" 4 px above center.
+13. (Phase 6) One code size per topic: the topic's longest line decides for all its pairs, so one 74-character line
+    sets the whole topic at the smallest size (9.2 px at scale 0.8) instead of each pair at its own.
+14. (Phase 6) Side by side, the frame reserves the topic's tallest pair: a short pair shows empty lines under its code
+    and in its terminal, in exchange for a terminal strip and a page that never move while stepping.
+15. (Phase 6, seen during QA, not touched) Between 768 and 991 px DocFX's navbar wraps its items ("Unit Tests &
+    Oracle", "NumPy API Coverage & Support") over several lines, on every page.
