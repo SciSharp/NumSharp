@@ -6,12 +6,12 @@ Deterministic inventory of MSTest declarations and committed oracle evidence. It
 
 | Measure | Count |
 |---|---:|
-| MSTest method declarations | 21,115 |
-| DataRow cases / methods | 4,208 / 182 |
+| MSTest method declarations | 21,101 |
+| DataRow cases / methods | 4,204 / 181 |
 | DynamicData methods (not expanded) | 34 |
-| Default-run declarations | 20,786 |
+| Default-run declarations | 20,772 |
 | Open-bug methods | 242 |
-| Oracle-tagged methods | 1,295 |
+| Oracle-tagged methods | 1,289 |
 | Oracle test classes | 31 |
 | FuzzMatrix methods | 242 |
 | Corpus Oracle test cases | 838,505 |
@@ -25,8 +25,8 @@ Deterministic inventory of MSTest declarations and committed oracle evidence. It
 
 | Project | Methods |
 |---|---:|
-| `NumSharp.Tests` | 19,883 |
-| `NumSharp.Tests.Interop` | 802 |
+| `NumSharp.Tests` | 19,875 |
+| `NumSharp.Tests.Interop` | 796 |
 | `NumSharp.Tests.Oracle` | 430 |
 
 ## Oracle evidence review

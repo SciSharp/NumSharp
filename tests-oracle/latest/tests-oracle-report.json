@@ -10,17 +10,17 @@
   },
   "summary": {
     "tests": {
-      "methods": 21115,
-      "declaredInvocations": 25141,
-      "dataRows": 4208,
-      "dataRowMethods": 182,
+      "methods": 21101,
+      "declaredInvocations": 25124,
+      "dataRows": 4204,
+      "dataRowMethods": 181,
       "dynamicMethods": 34,
-      "sourceLocated": 21115,
-      "oracleMethods": 1295,
+      "sourceLocated": 21101,
+      "oracleMethods": 1289,
       "fuzzMatrixMethods": 242,
       "npyOracleMethods": 19,
       "statuses": {
-        "active": 20786,
+        "active": 20772,
         "ignored": 8,
         "manual": 8,
         "open_bug": 242,
@@ -31,8 +31,8 @@
         "Fixed": 20,
         "FuzzMatrix": 242,
         "HighMemory": 55,
-        "KarpathyByteParity": 22,
-        "KarpathyShortRun": 7,
+        "KarpathyByteParity": 18,
+        "KarpathyShortRun": 5,
         "KarpathySourceIntegrity": 1,
         "Layering": 7,
         "LongIndexing": 6,
@@ -45,8 +45,8 @@
         "WindowsOnly": 83
       },
       "projects": {
-        "NumSharp.Tests": 19883,
-        "NumSharp.Tests.Interop": 802,
+        "NumSharp.Tests": 19875,
+        "NumSharp.Tests.Interop": 796,
         "NumSharp.Tests.Oracle": 430
       },
       "suites": 48,
@@ -722,13 +722,13 @@
       "id": "NumSharp.Tests::Examples",
       "project": "NumSharp.Tests",
       "area": "Examples",
-      "methods": 100,
-      "declaredInvocations": 126,
-      "dataRows": 33,
+      "methods": 92,
+      "declaredInvocations": 117,
+      "dataRows": 32,
       "dynamicMethods": 0,
       "oracleMethods": 0,
       "statuses": {
-        "active": 100
+        "active": 92
       },
       "categories": {},
       "sourceFiles": [
@@ -743,7 +743,6 @@
         "test/NumSharp.Tests/Examples/GistTensorSourceDemonstrationsTests.cs",
         "test/NumSharp.Tests/Examples/KarpathyDemoTests.cs",
         "test/NumSharp.Tests/Examples/KarpathyLstmTests.cs",
-        "test/NumSharp.Tests/Examples/KarpathyMicroGptTests.cs",
         "test/NumSharp.Tests/Examples/KarpathyPongTests.cs",
         "test/NumSharp.Tests/Examples/KarpathyRnnTests.cs"
       ]
@@ -1946,18 +1945,18 @@
       "id": "NumSharp.Tests.Interop::Python interoperability",
       "project": "NumSharp.Tests.Interop",
       "area": "Python interoperability",
-      "methods": 802,
-      "declaredInvocations": 821,
-      "dataRows": 30,
+      "methods": 796,
+      "declaredInvocations": 813,
+      "dataRows": 27,
       "dynamicMethods": 0,
-      "oracleMethods": 802,
+      "oracleMethods": 796,
       "statuses": {
-        "active": 800,
+        "active": 794,
         "open_bug": 2
       },
       "categories": {
-        "KarpathyByteParity": 22,
-        "KarpathyShortRun": 7,
+        "KarpathyByteParity": 18,
+        "KarpathyShortRun": 5,
         "KarpathySourceIntegrity": 1,
         "Misaligned": 1,
         "OpenBugs": 2
@@ -2006,7 +2005,6 @@
         "test/NumSharp.Tests.Interop/ImportTests.cs",
         "test/NumSharp.Tests.Interop/KarpathyExistingShortRunsTests.cs",
         "test/NumSharp.Tests.Interop/KarpathyLstmLiveTests.cs",
-        "test/NumSharp.Tests.Interop/KarpathyMicroGptLiveTests.cs",
         "test/NumSharp.Tests.Interop/KarpathyOriginalSourceTests.cs",
         "test/NumSharp.Tests.Interop/KarpathyPongLiveTests.cs",
         "test/NumSharp.Tests.Interop/KarpathyRnnLiveTests.cs",
@@ -22857,8 +22855,8 @@
       "class": "KarpathyDemoTests",
       "area": "Examples",
       "methods": 1,
-      "declaredInvocations": 6,
-      "dataRows": 6,
+      "declaredInvocations": 5,
+      "dataRows": 5,
       "dynamicMethods": 0,
       "statuses": {
         "active": 1
@@ -22869,7 +22867,7 @@
       "sourcePaths": [
         "test/NumSharp.Tests/Examples/KarpathyDemoTests.cs"
       ],
-      "sourceUrl": "https://github.com/SciSharp/NumSharp/blob/master/test/NumSharp.Tests/Examples/KarpathyDemoTests.cs#L20",
+      "sourceUrl": "https://github.com/SciSharp/NumSharp/blob/master/test/NumSharp.Tests/Examples/KarpathyDemoTests.cs#L24",
       "methodNames": [
         "EveryActualDemo_PrintsItsMeasuredResultsAndSamples"
       ],
@@ -22902,38 +22900,6 @@
         "Initialization_PacksBiasFirst_AndPositiveForgetBias",
         "OriginalAll414Coordinates_PassFiniteDifferenceGradientCheck",
         "OriginalSequentialVersusBatch_AllFiveClaimsAreAssertions"
-      ],
-      "methodPolicies": {}
-    },
-    {
-      "id": "NumSharp.Tests::NumSharp.Tests.Examples.KarpathyMicroGptTests",
-      "project": "NumSharp.Tests",
-      "type": "NumSharp.Tests.Examples.KarpathyMicroGptTests",
-      "class": "KarpathyMicroGptTests",
-      "area": "Examples",
-      "methods": 8,
-      "declaredInvocations": 8,
-      "dataRows": 0,
-      "dynamicMethods": 0,
-      "statuses": {
-        "active": 8
-      },
-      "categories": {},
-      "oracleKinds": {},
-      "corpusFiles": [],
-      "sourcePaths": [
-        "test/NumSharp.Tests/Examples/KarpathyMicroGptTests.cs"
-      ],
-      "sourceUrl": "https://github.com/SciSharp/NumSharp/blob/master/test/NumSharp.Tests/Examples/KarpathyMicroGptTests.cs#L21",
-      "methodNames": [
-        "ActualTrainingLowersCorpusLoss_AndProducesTwentyBoundedSamples",
-        "CausalAttention_FutureTokensCannotChangeEarlierOutputs",
-        "ContextTruncationAndBadArguments_AreExplicit",
-        "EveryParameterGradient_AgreesWithCentralDifferences",
-        "OriginalDefaultDimensions_Have4192ParametersFor27Tokens_AndLiveBeyondCallerScope",
-        "OriginalDefaultThousandStepSchedule_TrainsEveryStepAndImprovesLocalCorpus",
-        "OwningGradientBatch_SurvivesCallerScopeAndCanUpdateModel",
-        "Tokenizer_UsesCodePointOrderAndSharedBosEndMarker"
       ],
       "methodPolicies": {}
     },
@@ -50311,41 +50277,6 @@
         "PackedInitialization_ExactSeededNumpy",
         "SixUpdateRecurrentTrainingShortRun_AllStatesGradientsWeightsAndLoss_ExactNumpy",
         "SourceSizedForwardAllIntermediatesAndFourGradients_ExactLiveNumpy"
-      ],
-      "methodPolicies": {}
-    },
-    {
-      "id": "NumSharp.Tests.Interop::NumSharp.Tests.Interop.KarpathyMicroGptLiveTests",
-      "project": "NumSharp.Tests.Interop",
-      "type": "NumSharp.Tests.Interop.KarpathyMicroGptLiveTests",
-      "class": "KarpathyMicroGptLiveTests",
-      "area": "Python interoperability",
-      "methods": 6,
-      "declaredInvocations": 8,
-      "dataRows": 3,
-      "dynamicMethods": 0,
-      "statuses": {
-        "active": 6
-      },
-      "categories": {
-        "KarpathyByteParity": 4,
-        "KarpathyShortRun": 2
-      },
-      "oracleKinds": {
-        "Live NumPy interop": 6
-      },
-      "corpusFiles": [],
-      "sourcePaths": [
-        "test/NumSharp.Tests.Interop/KarpathyMicroGptLiveTests.cs"
-      ],
-      "sourceUrl": "https://github.com/SciSharp/NumSharp/blob/master/test/NumSharp.Tests.Interop/KarpathyMicroGptLiveTests.cs#L134",
-      "methodNames": [
-        "AdamFourUpdates_AllWeightsAndBothMoments_ExactNumpy",
-        "CompleteTransformer_LogitsLossAndEveryGradient_ExactNumpy",
-        "OriginalDimensionCausalModel_AgreesWithScalarValueEquations",
-        "OriginalValueGraph_ThreeTrainingUpdatesAndTwentySamples_NumericalParity",
-        "ShortTrainingLedger_EveryLossLogitGradientAndAdamState_ByteExactNumpy",
-        "TwentySamplesAfterTraining_MatchIndependentAutoregressiveInference"
       ],
       "methodPolicies": {}
     },

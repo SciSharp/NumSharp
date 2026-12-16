@@ -16,17 +16,17 @@
   ],
   "summary": {
     "tests": {
-      "methods": 21115,
-      "declaredInvocations": 25141,
-      "dataRows": 4208,
-      "dataRowMethods": 182,
+      "methods": 21101,
+      "declaredInvocations": 25124,
+      "dataRows": 4204,
+      "dataRowMethods": 181,
       "dynamicMethods": 34,
-      "sourceLocated": 21115,
-      "oracleMethods": 1295,
+      "sourceLocated": 21101,
+      "oracleMethods": 1289,
       "fuzzMatrixMethods": 242,
       "npyOracleMethods": 19,
       "statuses": {
-        "active": 20786,
+        "active": 20772,
         "ignored": 8,
         "manual": 8,
         "open_bug": 242,
@@ -37,8 +37,8 @@
         "Fixed": 20,
         "FuzzMatrix": 242,
         "HighMemory": 55,
-        "KarpathyByteParity": 22,
-        "KarpathyShortRun": 7,
+        "KarpathyByteParity": 18,
+        "KarpathyShortRun": 5,
         "KarpathySourceIntegrity": 1,
         "Layering": 7,
         "LongIndexing": 6,
@@ -51,8 +51,8 @@
         "WindowsOnly": 83
       },
       "projects": {
-        "NumSharp.Tests": 19883,
-        "NumSharp.Tests.Interop": 802,
+        "NumSharp.Tests": 19875,
+        "NumSharp.Tests.Interop": 796,
         "NumSharp.Tests.Oracle": 430
       },
       "suites": 48,
