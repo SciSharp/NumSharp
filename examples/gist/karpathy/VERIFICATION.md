@@ -2,6 +2,8 @@
 
 This is the initial port-verification stage. The later [two-level parity report](PARITY.md) expands live coverage from 22 to 40 cases per framework and adds original-source execution; its new machine-readable record is [parity-verification.json](parity-verification.json).
 
+**microGPT was replaced on 2026-12-15.** The matrix port this record describes (`karpathy.MicroGpt.cs`; its row and paragraphs below are marked *replaced*) gave way to [microgpt.cs](microgpt.cs): Karpathy's file statement for statement on NumSharp arrays, which prints his recorded run byte for byte ([microgpt-output.txt](microgpt-output.txt)). [PARITY.md](PARITY.md) has the new check.
+
 All four new numerical implementations and the six-example runner work. Final Release tests passed on **.NET 8 and .NET 10**, with no failures or skipped cases.
 
 | Test group | Managed cases per framework | Live cases per framework |
@@ -9,7 +11,7 @@ All four new numerical implementations and the six-example runner work. Final Re
 | Minimal character RNN | 9 | 5 |
 | Pong policy gradients | 9 | 7 |
 | Batched LSTM | 6 | 4 |
-| microGPT | 8 | 6 |
+| microGPT (*replaced*) | 8 | 6 |
 | Actual six-demo output assertions | 6 | — |
 | **Karpathy total** | **38** | **22** |
 
@@ -22,9 +24,9 @@ That is **120 passing Karpathy executions** across both frameworks. The previous
 - **RNN:** complete hidden/probability traces, accumulated loss, all five BPTT gradient arrays, seeded samples, Adagrad parameters/memory and bounded training trace match the live NumPy formulation exactly. The original H=100/T=25 dimensions are tested. A separate 40-parameter finite-difference check validates calculus. The actual demo's 40 updates reduce batch loss from **54.929665653107975 to 0.69944287395149884** on its explicit repeated-text corpus; its exact sampled strings are asserted.
 - **Pong:** full source H=200/D=6400 initialization/forward/backward, the entire frame-preprocessing mutation, return discounting/standardization, accumulated gradients, RMSProp state and batch updates pass strict live comparisons. All 15 parameters in a smaller network pass a finite-difference check. The bounded full-size synthetic demo performs one real update over two episodes; weight-change norm is about **0.0408186**, last up-action probability **0.493647**. These are synthetic-fixture results, not Atari performance.
 - **LSTM:** all six forward intermediate arrays and all four derivative arrays are byte-identical to NumPy at original dimensions, with default/supplied states, terminal-gradient carries and reversed inputs. Sequential/batched forward and all four backward results match exactly. **All 414 coordinates** pass the original central-difference test; maximum relative error on this host is approximately **2.073e-8**, below the source's 1e-2 warning threshold. Nonfinite gradients fail before the tiny-gradient exemption.
-- **microGPT:** full logits, loss and every parameter gradient match an independent NumPy matrix formulation exactly on single- and two-layer configurations. Four Adam updates compare every parameter and both optimizer moments exactly. Twenty autoregressive samples after training match an independently evaluated NumPy inference loop. The small model's **228 parameters** pass exhaustive finite differences, maximum normalized error about **3.204e-9**. The source-sized model completes all **1,000 default updates** and callbacks; corpus loss on ten local names falls **2.649477742973952 → 0.518578513883086**. Its final per-document training loss is **0.48776857505308924**, which is a different observable from corpus-average loss.
+- **microGPT (*replaced*):** full logits, loss and every parameter gradient match an independent NumPy matrix formulation exactly on single- and two-layer configurations. Four Adam updates compare every parameter and both optimizer moments exactly. Twenty autoregressive samples after training match an independently evaluated NumPy inference loop. The small model's **228 parameters** pass exhaustive finite differences, maximum normalized error about **3.204e-9**. The source-sized model completes all **1,000 default updates** and callbacks; corpus loss on ten local names falls **2.649477742973952 → 0.518578513883086**. Its final per-document training loss is **0.48776857505308924**, which is a different observable from corpus-average loss.
 
-**microGPT's original is scalar Python, not NumPy.** Its scalar-list causal equations form a separate value oracle. Maximum observed absolute logit difference is **2.220446049250313e-16**, under the declared 2e-14 value gate. This is explicitly **not scalar-source byte equality**. Matrix summation/gradient accumulation and NumPy's RNG differ from the original scalar autograd/Python RNG. The exact byte claim concerns the independently expressed NumPy formulation over shared inputs. Finite differences add an independent derivative check; they are not byte-parity assertions.
+**microGPT's original is scalar Python, not NumPy** (*replaced* port). Its scalar-list causal equations form a separate value oracle. Maximum observed absolute logit difference is **2.220446049250313e-16**, under the declared 2e-14 value gate. This is explicitly **not scalar-source byte equality**. Matrix summation/gradient accumulation and NumPy's RNG differ from the original scalar autograd/Python RNG. The exact byte claim concerns the independently expressed NumPy formulation over shared inputs. Finite differences add an independent derivative check; they are not byte-parity assertions.
 
 The live exact gates have no tolerance fallback. Canonical C-order byte comparison normalizes output layout, not numerical values; dtype and shape are also checked. The inherited interop cleanup checks leaked imports/exports after every live test. All observations are fixture/host-specific, not guarantees for every input, CPU, BLAS build or library version.
 

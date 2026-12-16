@@ -80,8 +80,22 @@
       "bytes": 9319,
       "receipt": "outputs/karpathy-gists-2026-09-09/receipts/microgpt.json",
       "receipt_sha256": "54ebca36ba93eb870938fa5b2c029fce004baf8f60c5b05432342298daa719ae",
-      "port_file": "examples/gist/karpathy/karpathy.MicroGpt.cs",
-      "license_observation": "No explicit license declaration in this pinned source file; no grant inferred."
+      "port_file": "examples/gist/karpathy/microgpt.cs",
+      "license_observation": "No explicit license declaration in this pinned source file; no grant inferred.",
+      "dataset": {
+        "path": "examples/gist/karpathy/input.txt",
+        "url": "https://raw.githubusercontent.com/karpathy/makemore/988aa59/names.txt",
+        "sha256": "0a30b5557f192f32ab962680889aac5f6fda0f4cecf40a6d0b5694f58ea8cc4d",
+        "lines": 32033,
+        "role": "The file microgpt.py downloads as input.txt; committed under that name so the program and its test run offline.",
+        "license_observation": "karpathy/makemore declares the MIT License (Copyright (c) 2022 Andrej Karpathy) at its repository root."
+      },
+      "recorded_output": {
+        "path": "examples/gist/karpathy/microgpt-output.txt",
+        "sha256": "370908e0641e69cca6f3c3ae9b5abbecc13a7e203938a9f40baf1115aa36f819",
+        "bytes": 31431,
+        "recorded": "2026-12-15: the pinned microgpt.py run unmodified on input.txt, CPython 3.12.12 (MSC v.1929, 64 bit), Windows 11 x64, 126 s; Windows' text-mode translation of print's \"\\n\" into \"\\r\\n\" undone."
+      }
     }
   ],
   "existing_ports": [

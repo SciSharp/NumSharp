@@ -9,6 +9,8 @@
   <ItemGroup>
     <Compile Remove="run.cs" />
     <Compile Remove="karpathy/run.cs" />
+    <!-- A program of its own (top-level statements, `dotnet run microgpt.cs`), not a library type. -->
+    <Compile Remove="karpathy/microgpt.cs" />
     <ProjectReference Include="../../src/NumSharp.Core/NumSharp.Core.csproj" />
     <ProjectReference Include="../../src/NumSharp.Interop.OpenBLAS/NumSharp.Interop.OpenBLAS.csproj" />
   </ItemGroup>

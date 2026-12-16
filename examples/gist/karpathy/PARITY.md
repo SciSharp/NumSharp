@@ -35,6 +35,8 @@ The two requested commands were also executed separately, in order, on .NET 10: 
 
 [Machine-readable evidence](parity-verification.json) · [Verifier](verify.ps1) · [Original-source fixture manifest](../../../test/NumSharp.Tests.Interop/Fixtures/Karpathy/sources.json)
 
+These counts are the 2026-09-09 run. On 2026-12-15 microGPT's matrix port and its 8 live and 7 managed cases (and its demo row) gave way to [microgpt.cs](microgpt.cs) and the two cases of `KarpathyMicroGptTests` (net10.0); see [microGPT](#microgpt-karpathys-output-byte-for-byte) below.
+
 ## What each short run proves
 
 | Gist | Original-source / short-run level | Byte-to-byte NumPy level |
@@ -42,7 +44,7 @@ The two requested commands were also executed separately, in order, on .NET 10: 
 | Character RNN | Original `lossFun` and `sample`, four complete H=100/T=25 updates with clipping, reset boundaries, smoothing and 48 sampled tokens | At every update: all hidden/probability values, carried state, loss/smoothing, raw and clipped five gradients, all five parameters, Adagrad memories and sampled tokens. Existing 40-step learning parity remains. |
 | Pong policy gradient | Five original numerical functions process 40 NumSharp frames across ten synthetic episodes, update the model and return trained state through pythonnet | Eleven episodes / 44 frames, checking image mutation, differences, probabilities/actions, stacked rollout, rewards/advantages, both gradients, accumulated buffers, RMSProp caches, weights and counters. **655 array comparisons / 39,398,640 compared bytes, zero mismatches.** The eleventh episode uses updated weights. Existing full H=200/D=6400 checks remain. |
 | Batched LSTM | Actual original class and both original check functions: four printed `True` results and **414/414 original gradient checks reporting OK** | Five recurrent chunks and six genuine SGD updates: all six forward intermediates, all four derivatives, weights, losses and carried cell/hidden states. SGD is an additional test workflow—the original LSTM has no optimizer. |
-| microGPT | Actual original `Value` autograd and transformer functions: three complete backward/Adam updates and twenty generated samples | Six alternating-document updates with **228 dtype/shape/byte checkpoints**, including every loss, logit, parameter gradient, updated weight and both Adam moments. Existing source-sized architecture, 1,000-step managed training and independent autoregressive-inference checks remain. |
+| microGPT | The original program itself: the pinned microgpt.py run unmodified on makemore's names.txt, all 1,000 steps and 20 samples, recorded once ([microgpt-output.txt](microgpt-output.txt)) | [microgpt.cs](microgpt.cs) prints that recording **byte for byte**: the three header lines, all 1,000 loss lines and the 20 sampled names. |
 | NES | Original objective, original population/step sizes, twelve complete optimization updates | All thirteen weight/reward states—52 float64 values—match exactly. The prior full 301-state regression remains separate. |
 | Stable Diffusion walk | Original Slerp numerical body on five full 1×4×64×64 latent frames in each spherical / near-parallel branch | Every float32 value of every frame matches. No diffusion model, Torch RNG or generated-video claim. |
 
@@ -62,11 +64,14 @@ Six byte-identical original source fixtures are embedded from `test/NumSharp.Tes
 
 Tests restore NumPy's process-global RNG when original functions require it. Original Python dataset ordering/random streams are not silently claimed equivalent to an explicitly substituted local fixture or NumPy RandomState.
 
-## microGPT: distinguish numerical equivalence from byte identity
+## microGPT: Karpathy's output, byte for byte
 
-microGPT's original is **scalar Python autograd**, not NumPy. Its scalar evaluation/gradient accumulation order differs from the vectorized NumSharp/NumPy implementation. The original-source short run uses a declared numerical gate (`rtol=1e-9`, `atol=1e-11`) for every loss/logit/gradient/weight/moment; the largest observed absolute state difference was **2.220446049250313e-16**. Its twenty sampled strings also matched under the explicitly shared uniform-draw convention.
+microGPT's original is **scalar Python autograd**, not NumPy, so there is no NumPy formulation to hold it to. The oracle is the original program's own run. [microgpt.cs](microgpt.cs) keeps his statements in his order and lets each `Value` hold an NDArray (a vector or a matrix), so one node does the work of his list of scalar nodes. It reads his data (makemore's names.txt, committed as [input.txt](input.txt), the name microgpt.py gives it) and draws his random numbers (CPython's `random.seed`/`shuffle`/`gauss`/`choices`, ported over NumSharp's MT19937, which `random.seed(42)` seeds with init_by_array). Everything it prints equals the recording.
 
-That is not scalar-source bit identity. The **NumPy matrix-level tests remain exact-byte tests**, with no tolerance fallback. Earlier finite-difference and scalar-value checks are retained as additional independent evidence. No exception to the byte contract is hidden behind the first level.
+- **Recording.** The pinned microgpt.py (sha256 `d47d88c2…`) on CPython 3.12.12, Windows x64, 2026-12-15: 126 s, 31,431 bytes (sha256 `370908e0…`) once Windows' text-mode translation of `print`'s `\n` into `\r\n` is undone. The file keeps that text, one `\r\n` included (the last loss line's `\r` before the inference header's `\n`), so `.gitattributes` marks it `-text`.
+- **Gate.** `KarpathyMicroGptTests.MicroGptCs_PrintsKarpathysOutput_ByteForByte` compiles microgpt.cs as `dotnet run microgpt.cs` does (Roslyn 5.0, the .NET 10 SDK's compiler), runs it in a folder holding `input.txt` and compares its stdout with the recording, character for character (about 5 s). `Fixtures_AreKarpathysRecordedRunAndItsNames` pins both files' SHA-256. Changing the seed fails at the first loss line; changing the temperature trains identically and fails at the first name.
+- **What it does not claim.** Bit-identical parameters. NumSharp sums a vector at once where his graph adds one product at a time, so after 1,000 Adam steps the parameters are up to 6.1e-15 from his (1.4e-11 relative; 201 of 4,192 bit-identical): too little to move a printed digit or a sampled name. A C# port of his scalar graph (not committed) matched Python on all 4,192 trained parameters bit for bit, so the gap is the summation order alone.
+- **Other systems.** The recording is Windows'. The program's `Math.Exp`/`Log`/`Pow`/`Cos`/`Sin` are the C runtime's, as Python's are, so on Linux or macOS both programs move to that system's libm. The printed text is expected to stay the same: it already survives the 1e-11 gap above.
 
 ## Evidence and scope
 

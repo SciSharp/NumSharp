@@ -13,12 +13,11 @@ var demos = new (string Name, Action Run)[]
     ("rnn", MinimalCharacterRnn.Demo),
     ("pong", PongPolicyGradient.Demo),
     ("lstm", BatchedLstm.Demo),
-    ("microgpt", MicroGpt.Demo),
     ("nes", NaturalEvolutionStrategies.Demo),
     ("walk", StableDiffusionWalk.Demo)
 };
 if (selected != "all" && !demos.Any(demo => demo.Name == selected))
-    throw new ArgumentException("Choose all, rnn, pong, lstm, microgpt, nes or walk.");
+    throw new ArgumentException("Choose all, rnn, pong, lstm, nes or walk (microGPT is a program of its own: dotnet run microgpt.cs).");
 foreach (var demo in demos)
 {
     if (selected != "all" && selected != demo.Name) continue;
