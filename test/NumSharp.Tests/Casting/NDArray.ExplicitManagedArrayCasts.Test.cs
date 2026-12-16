@@ -127,8 +127,8 @@ namespace NumSharp.Tests.Casting
 
         /// <summary>
         ///     Every dtype and <see cref="string"/> have exactly one operator per target shape up to rank 6 (vector,
-        ///     jagged, rectangular), none at rank 7 (where casts fall back to <c>(Array)</c> plus a downcast), and
-        ///     <c>object[]</c> has the one <c>tolist()</c> operator.
+        ///     jagged, rectangular), none at rank 7 (where a jagged cast falls back to <c>(object[])</c> and a rectangular
+        ///     one to <c>(Array)</c>, each plus a downcast), and <c>object[]</c> has the one <c>tolist()</c> operator.
         /// </summary>
         /// <exception cref="AssertFailedException">An operator is missing, or one exists at rank 7.</exception>
         [TestMethod]

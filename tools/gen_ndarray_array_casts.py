@@ -86,7 +86,10 @@ namespace NumSharp
         //
         // The cost of the jagged family: a cast to a type that two or more jagged targets convert into by array
         // covariance ((Array[])nd, (IList[])nd, (object[][])nd) is ambiguous (CS0457) instead of a downcast that could
-        // never succeed. (object[])nd has an operator of its own, NumPy's tolist(), so it compiles.
+        // never succeed. (object[])nd has an operator of its own, NumPy's tolist(), so it compiles - and, being the most
+        // specific candidate, that operator is also what C# binds for any other array of reference elements without an
+        // exact operator (a jagged cast deeper than MAX_RANK, a generic (T[][])nd, (Exception[])nd): tolist() runs, then the
+        // downcast fails, exactly as the (Array) route failed before.
 
         // ----- number targets -----
 
@@ -148,16 +151,25 @@ namespace NumSharp
         ///     array, a missing value or an element that is not one character.</exception>
         /// <exception cref="ValueError">For a parsing target, a text that is not a number literal or a StringDType
         ///     missing value (raised by <c>astype</c>).</exception>
+        /// <exception cref="InvalidOperationException">The length exceeds <see cref="int.MaxValue"/> (checked before any
+        ///     element is read or parsed).</exception>
         private static T[] TextToVector<T>(NDArray nd, string target) where T : unmanaged
         {
+            // typeof(T) tests fold to constants in each instantiation, so every operator keeps exactly one branch. A byte
+            // target is refused before the rank check whatever the rank: a text's bytes are always one level deeper, and
+            // the refusal names the cast that gives them (a rank refusal would point at byte[][], wrong for a 2-D text).
+            if (typeof(T) == typeof(byte))
+                throw new InvalidCastException(TextBytesMessage(nd, target));
+
             if (nd.ndim > 1)
                 throw new InvalidCastException(RankMismatchMessage(nd, target, 1));
 
-            // typeof(T) tests fold to constants in each instantiation, so every operator keeps exactly one branch.
+            // Capacity before any element is read or converted: an axis no C# array can hold must refuse here, not
+            // after tolist() has refused it differently or astype has allocated the whole (possibly broadcast) array.
+            ThrowIfAnyDimensionExceedsInt(nd.Shape.dimensions);
+
             if (typeof(T) == typeof(char))
                 return (T[])(object)TextToChars(nd, target);
-            if (typeof(T) == typeof(byte))
-                throw new InvalidCastException(TextBytesMessage(nd, target));
 
             // NumPy's string-to-number casts (int("12"), float("1.5"), bool's truthiness): parse into a temporary of the
             // target dtype, then copy it out by the number path. The temporary is never seen outside this frame.
@@ -224,6 +236,8 @@ namespace NumSharp
         ///     ASCII (CPython's text, as <c>astype('S')</c> raises it).</exception>
         /// <exception cref="ValueError">For a parsing target, a text that is not a number literal or a StringDType
         ///     missing value.</exception>
+        /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/> (checked before
+        ///     any element is read or parsed).</exception>
         private static Array TextToJagged<T>(NDArray nd, int depth, string target) where T : unmanaged
         {
             if (typeof(T) == typeof(byte))
@@ -232,11 +246,16 @@ namespace NumSharp
                 // one-element vector: the shape (Array)nd has always given a 0-d bytes array (byte[][] of one).
                 if (depth != Math.Max(nd.ndim, 1) + 1)
                     throw new InvalidCastException(TextBytesMessage(nd, target));
+                // Capacity before tolist() reads a single element (see TextToVector).
+                ThrowIfAnyDimensionExceedsInt(nd.Shape.dimensions);
                 return BuildJagged(TextToByteStrings(nd), nd.ndim == 0 ? new long[] { 1 } : nd.Shape.dimensions);
             }
 
             if (nd.ndim != depth)
                 throw new InvalidCastException(RankMismatchMessage(nd, target, depth));
+
+            // Capacity before any element is read or parsed (see TextToVector).
+            ThrowIfAnyDimensionExceedsInt(nd.Shape.dimensions);
 
             if (typeof(T) == typeof(char))
                 return BuildJagged(TextToChars(nd, target), nd.Shape.dimensions);
@@ -301,6 +320,8 @@ namespace NumSharp
         ///     <c>char</c>, a bytes array, a missing value or an element that is not one character.</exception>
         /// <exception cref="ValueError">For a parsing target, a text that is not a number literal or a StringDType
         ///     missing value.</exception>
+        /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/> (checked before
+        ///     any element is read or parsed).</exception>
         private static Array TextToRectangular<T>(NDArray nd, int rank, string target) where T : unmanaged
         {
             // A text's bytes are one byte[] per element: they have the jagged form byte[][]... (and (Array)nd's
@@ -310,6 +331,9 @@ namespace NumSharp
 
             if (nd.ndim != rank)
                 throw new InvalidCastException(RankMismatchMessage(nd, target, rank));
+
+            // Capacity before any element is read or parsed (see TextToVector).
+            ThrowIfAnyDimensionExceedsInt(nd.Shape.dimensions);
 
             if (typeof(T) == typeof(char))
                 return BuildRectangular(TextToChars(nd, target), nd.Shape.dimensions);
@@ -329,6 +353,8 @@ namespace NumSharp
         /// <returns>The strings, or null when <paramref name="nd"/> is null.</returns>
         /// <exception cref="InvalidCastException">A rank of 2 or more.</exception>
         /// <exception cref="UnicodeDecodeError">A bytes element with a byte at or above <c>0x80</c>.</exception>
+        /// <exception cref="InvalidOperationException">The length exceeds <see cref="int.MaxValue"/> (checked before any
+        ///     element is read or formatted).</exception>
         private static string[] ToStringVector(NDArray nd, string target)
         {
             // Null in, null out (see ToManagedVector).
@@ -339,6 +365,8 @@ namespace NumSharp
             if (nd.ndim > 1)
                 throw new InvalidCastException(RankMismatchMessage(nd, target, 1));
 
+            // Capacity next, before tolist() or astype(str) touches the elements (see TextToVector).
+            ThrowIfAnyDimensionExceedsInt(nd.Shape.dimensions);
             return ElementsAsStrings(nd);
         }
 
@@ -359,6 +387,8 @@ namespace NumSharp
                 return null;
             if (nd.ndim != depth)
                 throw new InvalidCastException(RankMismatchMessage(nd, target, depth));
+            // Capacity before the elements are read or formatted (see TextToVector).
+            ThrowIfAnyDimensionExceedsInt(nd.Shape.dimensions);
             return BuildJagged(ElementsAsStrings(nd), nd.Shape.dimensions);
         }
 
@@ -380,23 +410,26 @@ namespace NumSharp
                 return null;
             if (nd.ndim != rank)
                 throw new InvalidCastException(RankMismatchMessage(nd, target, rank));
+            // Capacity before the elements are read or formatted (see TextToVector).
+            ThrowIfAnyDimensionExceedsInt(nd.Shape.dimensions);
             return BuildRectangular(ElementsAsStrings(nd), nd.Shape.dimensions);
         }
 
         /// <summary>
         ///     Every element of an array as a string, in logical C order: a str or StringDType element as its text, a
         ///     bytes element ASCII-decoded (CPython's <c>bytes.decode('ascii')</c>, the conversion <c>astype(str)</c>
-        ///     applies), a char element as that character, and any other number as NumPy's text of the value
-        ///     (<c>astype(str)</c>: <c>"1.0"</c>, <c>"True"</c>, <c>"(1+2j)"</c>).
+        ///     applies), a char element as that character, a decimal element as its exact C# text, and any other number as
+        ///     NumPy's text of the value (<c>astype(str)</c>: <c>"1.0"</c>, <c>"True"</c>, <c>"(1+2j)"</c>).
         /// </summary>
         /// <param name="nd">The array (not null); a 0-d array gives one string.</param>
         /// <returns>A fresh flat array of the strings; a StringDType missing value whose NA object is not a string is
         ///     null.</returns>
         /// <exception cref="UnicodeDecodeError">A bytes element with a byte at or above <c>0x80</c>.</exception>
         /// <remarks>
-        ///     The char dtype is the one number read as text rather than through <c>astype(str)</c>: it holds UTF-16 code
-        ///     units, and <c>astype(str)</c> formats them as the uint16 numbers they are stored as (<c>"72"</c> for
-        ///     <c>'H'</c>), which no reader of <c>(string[])</c> expects.
+        ///     NumSharp's two dtypes with no NumPy analog are read the C# way rather than through <c>astype(str)</c>: char
+        ///     holds UTF-16 code units, which <c>astype(str)</c> formats as the uint16 numbers they are stored as (<c>"72"</c>
+        ///     for <c>'H'</c>), and decimal prints every digit and its scale, which <c>astype(str)</c> rounds through a double
+        ///     (<c>"7.922816251426434e+28"</c> for <see cref="decimal.MaxValue"/>).
         /// </remarks>
         private static string[] ElementsAsStrings(NDArray nd)
         {
@@ -426,6 +459,17 @@ namespace NumSharp
                         strings[i] = chars[i].ToString();
                     return strings;
                 }
+                case NPTypeCode.Decimal:
+                {
+                    // decimal is NumSharp's own: every digit and the scale, as C# prints it (astype(str) formats it through
+                    // a double, which drops digits past the 17th: decimal.MaxValue became "7.922816251426434e+28"). The text
+                    // parses back to the same decimal through every text -> decimal route.
+                    decimal[] values = nd.ToArray<decimal>();
+                    var strings = new string[values.Length];
+                    for (int i = 0; i < strings.Length; i++)
+                        strings[i] = values[i].ToString(CultureInfo.InvariantCulture);
+                    return strings;
+                }
                 default:
                 {
                     // NumPy's text of each value: the astype(str) cast, which NumSharp already matches byte for byte.
@@ -445,10 +489,15 @@ namespace NumSharp
         ///     <paramref name="nd"/> is null.</returns>
         /// <exception cref="SystemError">A str element holds a unit above <c>U+10FFFF</c> (raised by
         ///     <c>tolist()</c>).</exception>
+        /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/> (checked before
+        ///     <c>tolist()</c> reads an element).</exception>
         private static object[] ToObjectArray(NDArray nd)
         {
             if (nd is null)
                 return null;
+
+            // The one capacity rule of every cast, before tolist() refuses an over-long axis with its own exception.
+            ThrowIfAnyDimensionExceedsInt(nd.Shape.dimensions);
 
             object list = nd.tolist();
             // tolist() of a 0-d array is the scalar itself; the cast keeps the vector rule: a one-element array.
@@ -837,8 +886,8 @@ def text_clause(cs, kind, shape, rank):
                 "from the jagged <c>byte</c> cast whose depth is the array's rank + 1.")
     if kind == "bool":
         return ("A text array is true where the text is non-empty, as <c>astype(bool)</c> reads it (footgun: "
-                "<c>\"False\"</c> is true), and a StringDType missing value takes its NA object's truth (None false, "
-                "NaN true).")
+                "<c>\"False\"</c> is true); a StringDType missing value is false, or true when its NA object is NaN "
+                "(NumPy's rule: a string NA object such as <c>\"N/A\"</c> is false too).")
     return ("A text array (str, bytes, StringDType) is parsed as <c>astype</c> parses it (<c>\"12\"</c> is 12, "
             "<c>\"1.5\"</c> is 1.5).")
 
@@ -895,8 +944,9 @@ def operator_block(cs, np_name, kind, shape, rank, probe):
         else:
             invalid = (f"<paramref name=\"nd\"/> is not {rank}-D (no cast pads or flattens; "
                        f"<see cref=\"ToJaggedArray{{T}}\"/> takes any rank){char_refusal(kind)}.")
-        remarks = ("A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it "
-                   "compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call "
+        remarks = ("A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# "
+                   "binds the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, "
+                   "which always fails for a jagged target - as does a jagged cast deeper than 6 - so call "
                    "<see cref=\"ToJaggedArray{T}\"/> there. A cast to a type that two or more jagged targets convert "
                    "into by array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile "
                    "(CS0457, ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.")
@@ -925,11 +975,14 @@ def operator_block(cs, np_name, kind, shape, rank, probe):
 
 
 STRING_CLAUSE = ("a str or StringDType element as its text, a bytes element ASCII-decoded (as <c>astype(str)</c> decodes "
-                 "it), a char element as that character, and any other number as NumPy's text of the value "
-                 "(<c>astype(str)</c>: <c>\"1.0\"</c>, <c>\"True\"</c>, <c>\"(1+2j)\"</c>)")
+                 "it), a char element as that character, a decimal element as its exact text (every digit and the scale), "
+                 "and any other number as NumPy's text of the value (<c>astype(str)</c>: <c>\"1.0\"</c>, <c>\"True\"</c>, "
+                 "<c>\"(1+2j)\"</c>)")
 STRING_REMARKS = ("A StringDType missing value whose NA object is not a string (None, NaN) is null; a string NA object "
-                  "reads as itself, as <c>tolist()</c> returns it. The char dtype reads as characters here, while "
-                  "<c>astype(\"U\")</c> formats it as the uint16 number it stores (<c>\"72\"</c> for <c>'H'</c>).")
+                  "reads as itself, as <c>tolist()</c> returns it. The char and decimal dtypes read the C# way here, while "
+                  "<c>astype(\"U\")</c> formats a char as the uint16 number it stores (<c>\"72\"</c> for <c>'H'</c>) and a "
+                  "decimal through a double (<c>\"7.922816251426434e+28\"</c> for <see cref=\"decimal.MaxValue\"/>); a "
+                  "decimal's text parses back to the same decimal.")
 
 
 def string_block(shape, rank, probe):
@@ -941,7 +994,10 @@ def string_block(shape, rank, probe):
         invalid = ("<paramref name=\"nd\"/> has two or more dimensions (the cast never flattens: use the jagged or "
                    "rectangular string cast of its rank).")
         remarks = (f"{STRING_REMARKS} C# binds <c>(string[])nd</c> here rather than to <c>(Array)nd</c> because this "
-                   "target is exact; a str array gives the same strings either way.")
+                   "target is exact; a str array gives the same strings either way. A generic <c>(T[])nd</c> never binds "
+                   "this operator: with T unconstrained it is <c>(Array)nd</c> plus a downcast (a str array passes as "
+                   "<c>string[]</c>), and with T constrained to a class it is <c>(object[])nd</c> (<c>tolist()</c>) plus a "
+                   "downcast that always fails, even for T = string - write the cast with <c>string[]</c> itself.")
         body = "ToStringVector(nd, \"string[]\")"
     elif shape == "jagged":
         spelling = "string" + "[]" * rank
@@ -977,11 +1033,16 @@ def object_block(probe):
     param = "An array of any rank, dtype and memory layout, or null."
     exceptions = [
         "<exception cref=\"SystemError\">A str element holds a unit above <c>U+10FFFF</c> (raised by "
-        "<c>tolist()</c>).</exception>"]
+        "<c>tolist()</c>).</exception>",
+        "<exception cref=\"InvalidOperationException\">A dimension exceeds <see cref=\"int.MaxValue\"/>, the longest a "
+        "C# array can be.</exception>"]
     remarks = ("A 0-d array gives a one-element array holding its scalar (the vector rule of the other casts; "
                "<c>tolist()</c> itself returns the bare scalar). This exact target also keeps <c>(object[])nd</c> "
                "compiling: every jagged cast converts into <c>object[]</c> by array covariance, so without it the cast "
-               "would be ambiguous (CS0457).")
+               "would be ambiguous (CS0457). Being the most specific candidate, this operator is also what C# binds for a "
+               "cast to any other array of reference elements that has no exact operator - a jagged cast deeper than 6, "
+               "a generic <c>(T[][])nd</c>, <c>(Exception[])nd</c>: <c>tolist()</c> runs, then the downcast fails with "
+               "InvalidCastException, as the <c>(Array)</c> route failed before.")
     return render(summary, param, exceptions, remarks, probe, "object:object[]",
                   "public static explicit operator object[](NDArray nd) => ToObjectArray(nd);",
                   returns="The nested arrays, sharing no memory with <paramref name=\"nd\"/>; null when "

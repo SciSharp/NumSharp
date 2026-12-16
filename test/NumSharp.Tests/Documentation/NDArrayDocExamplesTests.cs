@@ -605,8 +605,9 @@ namespace NumSharp.Tests.Documentation
         }
 
         /// <summary>
-        ///     The page's explicit-cast block, line for line (each commented result), plus the claims of the paragraph
-        ///     under it: no range check for numbers, astype's truthiness for text, the rank refusal, and null in, null out.
+        ///     The page's explicit-cast block, line for line (each commented result, a decimal's exact text and its exact
+        ///     parse back included), plus the claims of the paragraph under it: no range check for numbers, astype's
+        ///     truthiness for text, the rank refusal, and null in, null out.
         /// </summary>
         /// <exception cref="AssertFailedException">A documented result differs.</exception>
         [TestMethod]
@@ -627,6 +628,12 @@ namespace NumSharp.Tests.Documentation
 
             int[] parsed = (int[])np.array(new[] { "12", "-3" });
             parsed.Should().Equal(12, -3);
+
+            string[] money = (string[])np.array(new[] { 1.50m, 0.3m });
+            money.Should().Equal("1.50", "0.3");
+            decimal[] back = (decimal[])np.array(money);
+            back.Should().Equal(1.50m, 0.3m);
+            back[0].ToString(System.Globalization.CultureInfo.InvariantCulture).Should().Be("1.50", "the scale survives the round trip");
 
             char[][] board = (char[][])np.array(new[,] { { "#", "." }, { ".", "#" } });
             board[0].Should().Equal('#', '.');

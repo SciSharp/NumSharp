@@ -248,7 +248,8 @@ namespace NumSharp
         /// </summary>
         /// <param name="nd">A 0-d array (checked by <see cref="EnsureCastableToScalar"/>).</param>
         /// <param name="target">The conversion's target: bool takes the truth; an integer type (char included) the parsed
-        ///     Python int as a long (or a ulong past long.MaxValue); a float type (decimal included) the parsed float.</param>
+        ///     Python int as a long (or a ulong past long.MaxValue); a float type the parsed float; decimal the text's exact
+        ///     decimal (float()'s grammar, never through a double: the value every text → decimal route reads).</param>
         /// <returns>The value for <see cref="Converts.ChangeType{T}(object)"/>.</returns>
         /// <exception cref="ValueError">The text is not a literal of the target's kind (CPython's texts), or an integer
         ///     literal has more than 4300 digits.</exception>
@@ -260,7 +261,21 @@ namespace NumSharp
                 return v;
             if (target == NPTypeCode.Boolean)
                 return v is string s ? s.Length > 0 : ((byte[])v).Length > 0;   // trailing NULs are already stripped
-            if (target is NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Double or NPTypeCode.Decimal)
+            if (target == NPTypeCode.Decimal)
+            {
+                // decimal is NumSharp's own: the decimal family reads the text exactly (a float parse here made "0.3"
+                // 0.2999999999999999888977697537), and ChangeType<decimal> of the decimal is the identity.
+                decimal m;
+                unsafe
+                {
+                    if (v is string text)
+                        Backends.Strings.NDTextParse.ParseObject(text, NPTypeCode.Decimal, (byte*)&m);
+                    else
+                        Backends.Strings.NDTextParse.ParseObject((byte[])v, NPTypeCode.Decimal, (byte*)&m);
+                }
+                return m;
+            }
+            if (target is NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Double)
             {
                 double d;
                 unsafe

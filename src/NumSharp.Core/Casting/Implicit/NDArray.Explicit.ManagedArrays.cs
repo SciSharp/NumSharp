@@ -32,7 +32,10 @@ namespace NumSharp
         //
         // The cost of the jagged family: a cast to a type that two or more jagged targets convert into by array
         // covariance ((Array[])nd, (IList[])nd, (object[][])nd) is ambiguous (CS0457) instead of a downcast that could
-        // never succeed. (object[])nd has an operator of its own, NumPy's tolist(), so it compiles.
+        // never succeed. (object[])nd has an operator of its own, NumPy's tolist(), so it compiles - and, being the most
+        // specific candidate, that operator is also what C# binds for any other array of reference elements without an
+        // exact operator (a jagged cast deeper than MAX_RANK, a generic (T[][])nd, (Exception[])nd): tolist() runs, then the
+        // downcast fails, exactly as the (Array) route failed before.
 
         // ----- number targets -----
 
@@ -94,16 +97,25 @@ namespace NumSharp
         ///     array, a missing value or an element that is not one character.</exception>
         /// <exception cref="ValueError">For a parsing target, a text that is not a number literal or a StringDType
         ///     missing value (raised by <c>astype</c>).</exception>
+        /// <exception cref="InvalidOperationException">The length exceeds <see cref="int.MaxValue"/> (checked before any
+        ///     element is read or parsed).</exception>
         private static T[] TextToVector<T>(NDArray nd, string target) where T : unmanaged
         {
+            // typeof(T) tests fold to constants in each instantiation, so every operator keeps exactly one branch. A byte
+            // target is refused before the rank check whatever the rank: a text's bytes are always one level deeper, and
+            // the refusal names the cast that gives them (a rank refusal would point at byte[][], wrong for a 2-D text).
+            if (typeof(T) == typeof(byte))
+                throw new InvalidCastException(TextBytesMessage(nd, target));
+
             if (nd.ndim > 1)
                 throw new InvalidCastException(RankMismatchMessage(nd, target, 1));
 
-            // typeof(T) tests fold to constants in each instantiation, so every operator keeps exactly one branch.
+            // Capacity before any element is read or converted: an axis no C# array can hold must refuse here, not
+            // after tolist() has refused it differently or astype has allocated the whole (possibly broadcast) array.
+            ThrowIfAnyDimensionExceedsInt(nd.Shape.dimensions);
+
             if (typeof(T) == typeof(char))
                 return (T[])(object)TextToChars(nd, target);
-            if (typeof(T) == typeof(byte))
-                throw new InvalidCastException(TextBytesMessage(nd, target));
 
             // NumPy's string-to-number casts (int("12"), float("1.5"), bool's truthiness): parse into a temporary of the
             // target dtype, then copy it out by the number path. The temporary is never seen outside this frame.
@@ -170,6 +182,8 @@ namespace NumSharp
         ///     ASCII (CPython's text, as <c>astype('S')</c> raises it).</exception>
         /// <exception cref="ValueError">For a parsing target, a text that is not a number literal or a StringDType
         ///     missing value.</exception>
+        /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/> (checked before
+        ///     any element is read or parsed).</exception>
         private static Array TextToJagged<T>(NDArray nd, int depth, string target) where T : unmanaged
         {
             if (typeof(T) == typeof(byte))
@@ -178,11 +192,16 @@ namespace NumSharp
                 // one-element vector: the shape (Array)nd has always given a 0-d bytes array (byte[][] of one).
                 if (depth != Math.Max(nd.ndim, 1) + 1)
                     throw new InvalidCastException(TextBytesMessage(nd, target));
+                // Capacity before tolist() reads a single element (see TextToVector).
+                ThrowIfAnyDimensionExceedsInt(nd.Shape.dimensions);
                 return BuildJagged(TextToByteStrings(nd), nd.ndim == 0 ? new long[] { 1 } : nd.Shape.dimensions);
             }
 
             if (nd.ndim != depth)
                 throw new InvalidCastException(RankMismatchMessage(nd, target, depth));
+
+            // Capacity before any element is read or parsed (see TextToVector).
+            ThrowIfAnyDimensionExceedsInt(nd.Shape.dimensions);
 
             if (typeof(T) == typeof(char))
                 return BuildJagged(TextToChars(nd, target), nd.Shape.dimensions);
@@ -247,6 +266,8 @@ namespace NumSharp
         ///     <c>char</c>, a bytes array, a missing value or an element that is not one character.</exception>
         /// <exception cref="ValueError">For a parsing target, a text that is not a number literal or a StringDType
         ///     missing value.</exception>
+        /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/> (checked before
+        ///     any element is read or parsed).</exception>
         private static Array TextToRectangular<T>(NDArray nd, int rank, string target) where T : unmanaged
         {
             // A text's bytes are one byte[] per element: they have the jagged form byte[][]... (and (Array)nd's
@@ -256,6 +277,9 @@ namespace NumSharp
 
             if (nd.ndim != rank)
                 throw new InvalidCastException(RankMismatchMessage(nd, target, rank));
+
+            // Capacity before any element is read or parsed (see TextToVector).
+            ThrowIfAnyDimensionExceedsInt(nd.Shape.dimensions);
 
             if (typeof(T) == typeof(char))
                 return BuildRectangular(TextToChars(nd, target), nd.Shape.dimensions);
@@ -275,6 +299,8 @@ namespace NumSharp
         /// <returns>The strings, or null when <paramref name="nd"/> is null.</returns>
         /// <exception cref="InvalidCastException">A rank of 2 or more.</exception>
         /// <exception cref="UnicodeDecodeError">A bytes element with a byte at or above <c>0x80</c>.</exception>
+        /// <exception cref="InvalidOperationException">The length exceeds <see cref="int.MaxValue"/> (checked before any
+        ///     element is read or formatted).</exception>
         private static string[] ToStringVector(NDArray nd, string target)
         {
             // Null in, null out (see ToManagedVector).
@@ -285,6 +311,8 @@ namespace NumSharp
             if (nd.ndim > 1)
                 throw new InvalidCastException(RankMismatchMessage(nd, target, 1));
 
+            // Capacity next, before tolist() or astype(str) touches the elements (see TextToVector).
+            ThrowIfAnyDimensionExceedsInt(nd.Shape.dimensions);
             return ElementsAsStrings(nd);
         }
 
@@ -305,6 +333,8 @@ namespace NumSharp
                 return null;
             if (nd.ndim != depth)
                 throw new InvalidCastException(RankMismatchMessage(nd, target, depth));
+            // Capacity before the elements are read or formatted (see TextToVector).
+            ThrowIfAnyDimensionExceedsInt(nd.Shape.dimensions);
             return BuildJagged(ElementsAsStrings(nd), nd.Shape.dimensions);
         }
 
@@ -326,23 +356,26 @@ namespace NumSharp
                 return null;
             if (nd.ndim != rank)
                 throw new InvalidCastException(RankMismatchMessage(nd, target, rank));
+            // Capacity before the elements are read or formatted (see TextToVector).
+            ThrowIfAnyDimensionExceedsInt(nd.Shape.dimensions);
             return BuildRectangular(ElementsAsStrings(nd), nd.Shape.dimensions);
         }
 
         /// <summary>
         ///     Every element of an array as a string, in logical C order: a str or StringDType element as its text, a
         ///     bytes element ASCII-decoded (CPython's <c>bytes.decode('ascii')</c>, the conversion <c>astype(str)</c>
-        ///     applies), a char element as that character, and any other number as NumPy's text of the value
-        ///     (<c>astype(str)</c>: <c>"1.0"</c>, <c>"True"</c>, <c>"(1+2j)"</c>).
+        ///     applies), a char element as that character, a decimal element as its exact C# text, and any other number as
+        ///     NumPy's text of the value (<c>astype(str)</c>: <c>"1.0"</c>, <c>"True"</c>, <c>"(1+2j)"</c>).
         /// </summary>
         /// <param name="nd">The array (not null); a 0-d array gives one string.</param>
         /// <returns>A fresh flat array of the strings; a StringDType missing value whose NA object is not a string is
         ///     null.</returns>
         /// <exception cref="UnicodeDecodeError">A bytes element with a byte at or above <c>0x80</c>.</exception>
         /// <remarks>
-        ///     The char dtype is the one number read as text rather than through <c>astype(str)</c>: it holds UTF-16 code
-        ///     units, and <c>astype(str)</c> formats them as the uint16 numbers they are stored as (<c>"72"</c> for
-        ///     <c>'H'</c>), which no reader of <c>(string[])</c> expects.
+        ///     NumSharp's two dtypes with no NumPy analog are read the C# way rather than through <c>astype(str)</c>: char
+        ///     holds UTF-16 code units, which <c>astype(str)</c> formats as the uint16 numbers they are stored as (<c>"72"</c>
+        ///     for <c>'H'</c>), and decimal prints every digit and its scale, which <c>astype(str)</c> rounds through a double
+        ///     (<c>"7.922816251426434e+28"</c> for <see cref="decimal.MaxValue"/>).
         /// </remarks>
         private static string[] ElementsAsStrings(NDArray nd)
         {
@@ -372,6 +405,17 @@ namespace NumSharp
                         strings[i] = chars[i].ToString();
                     return strings;
                 }
+                case NPTypeCode.Decimal:
+                {
+                    // decimal is NumSharp's own: every digit and the scale, as C# prints it (astype(str) formats it through
+                    // a double, which drops digits past the 17th: decimal.MaxValue became "7.922816251426434e+28"). The text
+                    // parses back to the same decimal through every text -> decimal route.
+                    decimal[] values = nd.ToArray<decimal>();
+                    var strings = new string[values.Length];
+                    for (int i = 0; i < strings.Length; i++)
+                        strings[i] = values[i].ToString(CultureInfo.InvariantCulture);
+                    return strings;
+                }
                 default:
                 {
                     // NumPy's text of each value: the astype(str) cast, which NumSharp already matches byte for byte.
@@ -391,10 +435,15 @@ namespace NumSharp
         ///     <paramref name="nd"/> is null.</returns>
         /// <exception cref="SystemError">A str element holds a unit above <c>U+10FFFF</c> (raised by
         ///     <c>tolist()</c>).</exception>
+        /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/> (checked before
+        ///     <c>tolist()</c> reads an element).</exception>
         private static object[] ToObjectArray(NDArray nd)
         {
             if (nd is null)
                 return null;
+
+            // The one capacity rule of every cast, before tolist() refuses an over-long axis with its own exception.
+            ThrowIfAnyDimensionExceedsInt(nd.Shape.dimensions);
 
             object list = nd.tolist();
             // tolist() of a 0-d array is the scalar itself; the cast keeps the vector rule: a one-element array.
@@ -874,8 +923,8 @@ namespace NumSharp
         ///     Copies a 1-D array into a fresh <c>bool[]</c> (a 0-d array gives a one-element array), converting any
         ///     other dtype as <c>astype</c> does (nonzero is true, NaN included; a complex value is true when either
         ///     part is nonzero). A text array is true where the text is non-empty, as <c>astype(bool)</c> reads it
-        ///     (footgun: <c>"False"</c> is true), and a StringDType missing value takes its NA object's truth (None
-        ///     false, NaN true).
+        ///     (footgun: <c>"False"</c> is true); a StringDType missing value is false, or true when its NA object is
+        ///     NaN (NumPy's rule: a string NA object such as <c>"N/A"</c> is false too).
         /// </summary>
         /// <param name="nd">A 0-d or 1-D array of any dtype and memory layout (a view is read in logical order), or
         ///     null.</param>
@@ -897,8 +946,8 @@ namespace NumSharp
         ///     Copies a 2-D array into a fresh jagged <c>bool[][]</c>, one new <c>bool[]</c> per innermost row so that
         ///     no two rows alias, converting any other dtype as <c>astype</c> does (nonzero is true, NaN included; a
         ///     complex value is true when either part is nonzero). A text array is true where the text is non-empty, as
-        ///     <c>astype(bool)</c> reads it (footgun: <c>"False"</c> is true), and a StringDType missing value takes
-        ///     its NA object's truth (None false, NaN true).
+        ///     <c>astype(bool)</c> reads it (footgun: <c>"False"</c> is true); a StringDType missing value is false, or
+        ///     true when its NA object is NaN (NumPy's rule: a string NA object such as <c>"N/A"</c> is false too).
         /// </summary>
         /// <param name="nd">A 2-D array of any dtype and memory layout (a view is read in logical C order), or
         ///     null.</param>
@@ -909,11 +958,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator bool[][](NDArray nd) => (bool[][])ToManagedJagged<bool>(nd, 2, "bool[][]");
 
@@ -921,8 +971,8 @@ namespace NumSharp
         ///     Copies a 3-D array into a fresh jagged <c>bool[][][]</c>, one new <c>bool[]</c> per innermost row so
         ///     that no two rows alias, converting any other dtype as <c>astype</c> does (nonzero is true, NaN included;
         ///     a complex value is true when either part is nonzero). A text array is true where the text is non-empty,
-        ///     as <c>astype(bool)</c> reads it (footgun: <c>"False"</c> is true), and a StringDType missing value takes
-        ///     its NA object's truth (None false, NaN true).
+        ///     as <c>astype(bool)</c> reads it (footgun: <c>"False"</c> is true); a StringDType missing value is false,
+        ///     or true when its NA object is NaN (NumPy's rule: a string NA object such as <c>"N/A"</c> is false too).
         /// </summary>
         /// <param name="nd">A 3-D array of any dtype and memory layout (a view is read in logical C order), or
         ///     null.</param>
@@ -933,11 +983,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator bool[][][](NDArray nd) => (bool[][][])ToManagedJagged<bool>(nd, 3, "bool[][][]");
 
@@ -945,8 +996,8 @@ namespace NumSharp
         ///     Copies a 4-D array into a fresh jagged <c>bool[][][][]</c>, one new <c>bool[]</c> per innermost row so
         ///     that no two rows alias, converting any other dtype as <c>astype</c> does (nonzero is true, NaN included;
         ///     a complex value is true when either part is nonzero). A text array is true where the text is non-empty,
-        ///     as <c>astype(bool)</c> reads it (footgun: <c>"False"</c> is true), and a StringDType missing value takes
-        ///     its NA object's truth (None false, NaN true).
+        ///     as <c>astype(bool)</c> reads it (footgun: <c>"False"</c> is true); a StringDType missing value is false,
+        ///     or true when its NA object is NaN (NumPy's rule: a string NA object such as <c>"N/A"</c> is false too).
         /// </summary>
         /// <param name="nd">A 4-D array of any dtype and memory layout (a view is read in logical C order), or
         ///     null.</param>
@@ -957,11 +1008,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator bool[][][][](NDArray nd) => (bool[][][][])ToManagedJagged<bool>(nd, 4, "bool[][][][]");
 
@@ -969,8 +1021,8 @@ namespace NumSharp
         ///     Copies a 5-D array into a fresh jagged <c>bool[][][][][]</c>, one new <c>bool[]</c> per innermost row so
         ///     that no two rows alias, converting any other dtype as <c>astype</c> does (nonzero is true, NaN included;
         ///     a complex value is true when either part is nonzero). A text array is true where the text is non-empty,
-        ///     as <c>astype(bool)</c> reads it (footgun: <c>"False"</c> is true), and a StringDType missing value takes
-        ///     its NA object's truth (None false, NaN true).
+        ///     as <c>astype(bool)</c> reads it (footgun: <c>"False"</c> is true); a StringDType missing value is false,
+        ///     or true when its NA object is NaN (NumPy's rule: a string NA object such as <c>"N/A"</c> is false too).
         /// </summary>
         /// <param name="nd">A 5-D array of any dtype and memory layout (a view is read in logical C order), or
         ///     null.</param>
@@ -981,11 +1033,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator bool[][][][][](NDArray nd) => (bool[][][][][])ToManagedJagged<bool>(nd, 5, "bool[][][][][]");
 
@@ -993,8 +1046,9 @@ namespace NumSharp
         ///     Copies a 6-D array into a fresh jagged <c>bool[][][][][][]</c>, one new <c>bool[]</c> per innermost row
         ///     so that no two rows alias, converting any other dtype as <c>astype</c> does (nonzero is true, NaN
         ///     included; a complex value is true when either part is nonzero). A text array is true where the text is
-        ///     non-empty, as <c>astype(bool)</c> reads it (footgun: <c>"False"</c> is true), and a StringDType missing
-        ///     value takes its NA object's truth (None false, NaN true).
+        ///     non-empty, as <c>astype(bool)</c> reads it (footgun: <c>"False"</c> is true); a StringDType missing
+        ///     value is false, or true when its NA object is NaN (NumPy's rule: a string NA object such as <c>"N/A"</c>
+        ///     is false too).
         /// </summary>
         /// <param name="nd">A 6-D array of any dtype and memory layout (a view is read in logical C order), or
         ///     null.</param>
@@ -1005,11 +1059,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator bool[][][][][][](NDArray nd) => (bool[][][][][][])ToManagedJagged<bool>(nd, 6, "bool[][][][][][]");
 
@@ -1017,8 +1072,8 @@ namespace NumSharp
         ///     Copies a 2-D array into a fresh rectangular <c>bool[,]</c> of the same lengths, converting any other
         ///     dtype as <c>astype</c> does (nonzero is true, NaN included; a complex value is true when either part is
         ///     nonzero). A text array is true where the text is non-empty, as <c>astype(bool)</c> reads it (footgun:
-        ///     <c>"False"</c> is true), and a StringDType missing value takes its NA object's truth (None false, NaN
-        ///     true).
+        ///     <c>"False"</c> is true); a StringDType missing value is false, or true when its NA object is NaN
+        ///     (NumPy's rule: a string NA object such as <c>"N/A"</c> is false too).
         /// </summary>
         /// <param name="nd">A 2-D array of any dtype and memory layout (a view is read in logical C order), or
         ///     null.</param>
@@ -1039,8 +1094,8 @@ namespace NumSharp
         ///     Copies a 3-D array into a fresh rectangular <c>bool[,,]</c> of the same lengths, converting any other
         ///     dtype as <c>astype</c> does (nonzero is true, NaN included; a complex value is true when either part is
         ///     nonzero). A text array is true where the text is non-empty, as <c>astype(bool)</c> reads it (footgun:
-        ///     <c>"False"</c> is true), and a StringDType missing value takes its NA object's truth (None false, NaN
-        ///     true).
+        ///     <c>"False"</c> is true); a StringDType missing value is false, or true when its NA object is NaN
+        ///     (NumPy's rule: a string NA object such as <c>"N/A"</c> is false too).
         /// </summary>
         /// <param name="nd">A 3-D array of any dtype and memory layout (a view is read in logical C order), or
         ///     null.</param>
@@ -1061,8 +1116,8 @@ namespace NumSharp
         ///     Copies a 4-D array into a fresh rectangular <c>bool[,,,]</c> of the same lengths, converting any other
         ///     dtype as <c>astype</c> does (nonzero is true, NaN included; a complex value is true when either part is
         ///     nonzero). A text array is true where the text is non-empty, as <c>astype(bool)</c> reads it (footgun:
-        ///     <c>"False"</c> is true), and a StringDType missing value takes its NA object's truth (None false, NaN
-        ///     true).
+        ///     <c>"False"</c> is true); a StringDType missing value is false, or true when its NA object is NaN
+        ///     (NumPy's rule: a string NA object such as <c>"N/A"</c> is false too).
         /// </summary>
         /// <param name="nd">A 4-D array of any dtype and memory layout (a view is read in logical C order), or
         ///     null.</param>
@@ -1083,8 +1138,8 @@ namespace NumSharp
         ///     Copies a 5-D array into a fresh rectangular <c>bool[,,,,]</c> of the same lengths, converting any other
         ///     dtype as <c>astype</c> does (nonzero is true, NaN included; a complex value is true when either part is
         ///     nonzero). A text array is true where the text is non-empty, as <c>astype(bool)</c> reads it (footgun:
-        ///     <c>"False"</c> is true), and a StringDType missing value takes its NA object's truth (None false, NaN
-        ///     true).
+        ///     <c>"False"</c> is true); a StringDType missing value is false, or true when its NA object is NaN
+        ///     (NumPy's rule: a string NA object such as <c>"N/A"</c> is false too).
         /// </summary>
         /// <param name="nd">A 5-D array of any dtype and memory layout (a view is read in logical C order), or
         ///     null.</param>
@@ -1105,8 +1160,8 @@ namespace NumSharp
         ///     Copies a 6-D array into a fresh rectangular <c>bool[,,,,,]</c> of the same lengths, converting any other
         ///     dtype as <c>astype</c> does (nonzero is true, NaN included; a complex value is true when either part is
         ///     nonzero). A text array is true where the text is non-empty, as <c>astype(bool)</c> reads it (footgun:
-        ///     <c>"False"</c> is true), and a StringDType missing value takes its NA object's truth (None false, NaN
-        ///     true).
+        ///     <c>"False"</c> is true); a StringDType missing value is false, or true when its NA object is NaN
+        ///     (NumPy's rule: a string NA object such as <c>"N/A"</c> is false too).
         /// </summary>
         /// <param name="nd">A 6-D array of any dtype and memory layout (a view is read in logical C order), or
         ///     null.</param>
@@ -1172,11 +1227,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator byte[][](NDArray nd) => (byte[][])ToManagedJagged<byte>(nd, 2, "byte[][]");
 
@@ -1201,11 +1257,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator byte[][][](NDArray nd) => (byte[][][])ToManagedJagged<byte>(nd, 3, "byte[][][]");
 
@@ -1230,11 +1287,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator byte[][][][](NDArray nd) => (byte[][][][])ToManagedJagged<byte>(nd, 4, "byte[][][][]");
 
@@ -1259,11 +1317,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator byte[][][][][](NDArray nd) => (byte[][][][][])ToManagedJagged<byte>(nd, 5, "byte[][][][][]");
 
@@ -1288,11 +1347,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator byte[][][][][][](NDArray nd) => (byte[][][][][][])ToManagedJagged<byte>(nd, 6, "byte[][][][][][]");
 
@@ -1458,11 +1518,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator sbyte[][](NDArray nd) => (sbyte[][])ToManagedJagged<sbyte>(nd, 2, "sbyte[][]");
 
@@ -1485,11 +1546,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator sbyte[][][](NDArray nd) => (sbyte[][][])ToManagedJagged<sbyte>(nd, 3, "sbyte[][][]");
 
@@ -1512,11 +1574,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator sbyte[][][][](NDArray nd) => (sbyte[][][][])ToManagedJagged<sbyte>(nd, 4, "sbyte[][][][]");
 
@@ -1539,11 +1602,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator sbyte[][][][][](NDArray nd) => (sbyte[][][][][])ToManagedJagged<sbyte>(nd, 5, "sbyte[][][][][]");
 
@@ -1566,11 +1630,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator sbyte[][][][][][](NDArray nd) => (sbyte[][][][][][])ToManagedJagged<sbyte>(nd, 6, "sbyte[][][][][][]");
 
@@ -1746,11 +1811,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator short[][](NDArray nd) => (short[][])ToManagedJagged<short>(nd, 2, "short[][]");
 
@@ -1773,11 +1839,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator short[][][](NDArray nd) => (short[][][])ToManagedJagged<short>(nd, 3, "short[][][]");
 
@@ -1800,11 +1867,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator short[][][][](NDArray nd) => (short[][][][])ToManagedJagged<short>(nd, 4, "short[][][][]");
 
@@ -1827,11 +1895,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator short[][][][][](NDArray nd) => (short[][][][][])ToManagedJagged<short>(nd, 5, "short[][][][][]");
 
@@ -1854,11 +1923,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator short[][][][][][](NDArray nd) => (short[][][][][][])ToManagedJagged<short>(nd, 6, "short[][][][][][]");
 
@@ -2034,11 +2104,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator ushort[][](NDArray nd) => (ushort[][])ToManagedJagged<ushort>(nd, 2, "ushort[][]");
 
@@ -2061,11 +2132,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator ushort[][][](NDArray nd) => (ushort[][][])ToManagedJagged<ushort>(nd, 3, "ushort[][][]");
 
@@ -2088,11 +2160,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator ushort[][][][](NDArray nd) => (ushort[][][][])ToManagedJagged<ushort>(nd, 4, "ushort[][][][]");
 
@@ -2115,11 +2188,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator ushort[][][][][](NDArray nd) => (ushort[][][][][])ToManagedJagged<ushort>(nd, 5, "ushort[][][][][]");
 
@@ -2142,11 +2216,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator ushort[][][][][][](NDArray nd) => (ushort[][][][][][])ToManagedJagged<ushort>(nd, 6, "ushort[][][][][][]");
 
@@ -2322,11 +2397,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator int[][](NDArray nd) => (int[][])ToManagedJagged<int>(nd, 2, "int[][]");
 
@@ -2349,11 +2425,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator int[][][](NDArray nd) => (int[][][])ToManagedJagged<int>(nd, 3, "int[][][]");
 
@@ -2376,11 +2453,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator int[][][][](NDArray nd) => (int[][][][])ToManagedJagged<int>(nd, 4, "int[][][][]");
 
@@ -2403,11 +2481,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator int[][][][][](NDArray nd) => (int[][][][][])ToManagedJagged<int>(nd, 5, "int[][][][][]");
 
@@ -2430,11 +2509,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator int[][][][][][](NDArray nd) => (int[][][][][][])ToManagedJagged<int>(nd, 6, "int[][][][][][]");
 
@@ -2610,11 +2690,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator uint[][](NDArray nd) => (uint[][])ToManagedJagged<uint>(nd, 2, "uint[][]");
 
@@ -2637,11 +2718,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator uint[][][](NDArray nd) => (uint[][][])ToManagedJagged<uint>(nd, 3, "uint[][][]");
 
@@ -2664,11 +2746,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator uint[][][][](NDArray nd) => (uint[][][][])ToManagedJagged<uint>(nd, 4, "uint[][][][]");
 
@@ -2691,11 +2774,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator uint[][][][][](NDArray nd) => (uint[][][][][])ToManagedJagged<uint>(nd, 5, "uint[][][][][]");
 
@@ -2718,11 +2802,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator uint[][][][][][](NDArray nd) => (uint[][][][][][])ToManagedJagged<uint>(nd, 6, "uint[][][][][][]");
 
@@ -2898,11 +2983,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator long[][](NDArray nd) => (long[][])ToManagedJagged<long>(nd, 2, "long[][]");
 
@@ -2925,11 +3011,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator long[][][](NDArray nd) => (long[][][])ToManagedJagged<long>(nd, 3, "long[][][]");
 
@@ -2952,11 +3039,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator long[][][][](NDArray nd) => (long[][][][])ToManagedJagged<long>(nd, 4, "long[][][][]");
 
@@ -2979,11 +3067,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator long[][][][][](NDArray nd) => (long[][][][][])ToManagedJagged<long>(nd, 5, "long[][][][][]");
 
@@ -3006,11 +3095,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator long[][][][][][](NDArray nd) => (long[][][][][][])ToManagedJagged<long>(nd, 6, "long[][][][][][]");
 
@@ -3186,11 +3276,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator ulong[][](NDArray nd) => (ulong[][])ToManagedJagged<ulong>(nd, 2, "ulong[][]");
 
@@ -3213,11 +3304,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator ulong[][][](NDArray nd) => (ulong[][][])ToManagedJagged<ulong>(nd, 3, "ulong[][][]");
 
@@ -3240,11 +3332,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator ulong[][][][](NDArray nd) => (ulong[][][][])ToManagedJagged<ulong>(nd, 4, "ulong[][][][]");
 
@@ -3267,11 +3360,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator ulong[][][][][](NDArray nd) => (ulong[][][][][])ToManagedJagged<ulong>(nd, 5, "ulong[][][][][]");
 
@@ -3294,11 +3388,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator ulong[][][][][][](NDArray nd) => (ulong[][][][][][])ToManagedJagged<ulong>(nd, 6, "ulong[][][][][][]");
 
@@ -3475,11 +3570,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator char[][](NDArray nd) => (char[][])ToManagedJagged<char>(nd, 2, "char[][]");
 
@@ -3502,11 +3598,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator char[][][](NDArray nd) => (char[][][])ToManagedJagged<char>(nd, 3, "char[][][]");
 
@@ -3529,11 +3626,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator char[][][][](NDArray nd) => (char[][][][])ToManagedJagged<char>(nd, 4, "char[][][][]");
 
@@ -3556,11 +3654,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator char[][][][][](NDArray nd) => (char[][][][][])ToManagedJagged<char>(nd, 5, "char[][][][][]");
 
@@ -3583,11 +3682,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator char[][][][][][](NDArray nd) => (char[][][][][][])ToManagedJagged<char>(nd, 6, "char[][][][][][]");
 
@@ -3760,11 +3860,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator Half[][](NDArray nd) => (Half[][])ToManagedJagged<Half>(nd, 2, "Half[][]");
 
@@ -3786,11 +3887,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator Half[][][](NDArray nd) => (Half[][][])ToManagedJagged<Half>(nd, 3, "Half[][][]");
 
@@ -3812,11 +3914,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator Half[][][][](NDArray nd) => (Half[][][][])ToManagedJagged<Half>(nd, 4, "Half[][][][]");
 
@@ -3838,11 +3941,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator Half[][][][][](NDArray nd) => (Half[][][][][])ToManagedJagged<Half>(nd, 5, "Half[][][][][]");
 
@@ -3864,11 +3968,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator Half[][][][][][](NDArray nd) => (Half[][][][][][])ToManagedJagged<Half>(nd, 6, "Half[][][][][][]");
 
@@ -4031,11 +4136,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator float[][](NDArray nd) => (float[][])ToManagedJagged<float>(nd, 2, "float[][]");
 
@@ -4057,11 +4163,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator float[][][](NDArray nd) => (float[][][])ToManagedJagged<float>(nd, 3, "float[][][]");
 
@@ -4083,11 +4190,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator float[][][][](NDArray nd) => (float[][][][])ToManagedJagged<float>(nd, 4, "float[][][][]");
 
@@ -4109,11 +4217,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator float[][][][][](NDArray nd) => (float[][][][][])ToManagedJagged<float>(nd, 5, "float[][][][][]");
 
@@ -4135,11 +4244,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator float[][][][][][](NDArray nd) => (float[][][][][][])ToManagedJagged<float>(nd, 6, "float[][][][][][]");
 
@@ -4302,11 +4412,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator double[][](NDArray nd) => (double[][])ToManagedJagged<double>(nd, 2, "double[][]");
 
@@ -4328,11 +4439,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator double[][][](NDArray nd) => (double[][][])ToManagedJagged<double>(nd, 3, "double[][][]");
 
@@ -4354,11 +4466,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator double[][][][](NDArray nd) => (double[][][][])ToManagedJagged<double>(nd, 4, "double[][][][]");
 
@@ -4380,11 +4493,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator double[][][][][](NDArray nd) => (double[][][][][])ToManagedJagged<double>(nd, 5, "double[][][][][]");
 
@@ -4406,11 +4520,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator double[][][][][][](NDArray nd) => (double[][][][][][])ToManagedJagged<double>(nd, 6, "double[][][][][][]");
 
@@ -4574,11 +4689,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator decimal[][](NDArray nd) => (decimal[][])ToManagedJagged<decimal>(nd, 2, "decimal[][]");
 
@@ -4600,11 +4716,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator decimal[][][](NDArray nd) => (decimal[][][])ToManagedJagged<decimal>(nd, 3, "decimal[][][]");
 
@@ -4626,11 +4743,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator decimal[][][][](NDArray nd) => (decimal[][][][])ToManagedJagged<decimal>(nd, 4, "decimal[][][][]");
 
@@ -4652,11 +4770,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator decimal[][][][][](NDArray nd) => (decimal[][][][][])ToManagedJagged<decimal>(nd, 5, "decimal[][][][][]");
 
@@ -4678,11 +4797,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator decimal[][][][][][](NDArray nd) => (decimal[][][][][][])ToManagedJagged<decimal>(nd, 6, "decimal[][][][][][]");
 
@@ -4848,11 +4968,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator Complex[][](NDArray nd) => (Complex[][])ToManagedJagged<Complex>(nd, 2, "Complex[][]");
 
@@ -4873,11 +4994,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator Complex[][][](NDArray nd) => (Complex[][][])ToManagedJagged<Complex>(nd, 3, "Complex[][][]");
 
@@ -4898,11 +5020,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator Complex[][][][](NDArray nd) => (Complex[][][][])ToManagedJagged<Complex>(nd, 4, "Complex[][][][]");
 
@@ -4923,11 +5046,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator Complex[][][][][](NDArray nd) => (Complex[][][][][])ToManagedJagged<Complex>(nd, 5, "Complex[][][][][]");
 
@@ -4948,11 +5072,12 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
         /// <remarks>
-        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: it
-        ///     compiles to <c>(Array)nd</c> plus a downcast, which always fails for a jagged target, so call
-        ///     <see cref="ToJaggedArray{T}"/> there. A cast to a type that two or more jagged targets convert into by
-        ///     array covariance, such as <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457,
-        ///     ambiguous); <c>(object[])nd</c> does, as <c>tolist()</c>.
+        ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
+        ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
+        ///     fails for a jagged target - as does a jagged cast deeper than 6 - so call <see cref="ToJaggedArray{T}"/>
+        ///     there. A cast to a type that two or more jagged targets convert into by array covariance, such as
+        ///     <c>(Array[])nd</c> or <c>(object[][])nd</c>, does not compile (CS0457, ambiguous); <c>(object[])nd</c>
+        ///     does, as <c>tolist()</c>.
         /// </remarks>
         public static explicit operator Complex[][][][][][](NDArray nd) => (Complex[][][][][][])ToManagedJagged<Complex>(nd, 6, "Complex[][][][][][]");
 
@@ -5071,8 +5196,9 @@ namespace NumSharp
         /// <summary>
         ///     Copies a 1-D array into a fresh <c>string[]</c> (a 0-d array gives a one-element array): a str or
         ///     StringDType element as its text, a bytes element ASCII-decoded (as <c>astype(str)</c> decodes it), a
-        ///     char element as that character, and any other number as NumPy's text of the value (<c>astype(str)</c>:
-        ///     <c>"1.0"</c>, <c>"True"</c>, <c>"(1+2j)"</c>).
+        ///     char element as that character, a decimal element as its exact text (every digit and the scale), and any
+        ///     other number as NumPy's text of the value (<c>astype(str)</c>: <c>"1.0"</c>, <c>"True"</c>,
+        ///     <c>"(1+2j)"</c>).
         /// </summary>
         /// <param name="nd">A 0-d or 1-D array of any dtype and memory layout (a view is read in logical order), or
         ///     null.</param>
@@ -5086,18 +5212,24 @@ namespace NumSharp
         ///     array can be.</exception>
         /// <remarks>
         ///     A StringDType missing value whose NA object is not a string (None, NaN) is null; a string NA object
-        ///     reads as itself, as <c>tolist()</c> returns it. The char dtype reads as characters here, while
-        ///     <c>astype("U")</c> formats it as the uint16 number it stores (<c>"72"</c> for <c>'H'</c>). C# binds
-        ///     <c>(string[])nd</c> here rather than to <c>(Array)nd</c> because this target is exact; a str array gives
-        ///     the same strings either way.
+        ///     reads as itself, as <c>tolist()</c> returns it. The char and decimal dtypes read the C# way here, while
+        ///     <c>astype("U")</c> formats a char as the uint16 number it stores (<c>"72"</c> for <c>'H'</c>) and a
+        ///     decimal through a double (<c>"7.922816251426434e+28"</c> for <see cref="decimal.MaxValue"/>); a
+        ///     decimal's text parses back to the same decimal. C# binds <c>(string[])nd</c> here rather than to
+        ///     <c>(Array)nd</c> because this target is exact; a str array gives the same strings either way. A generic
+        ///     <c>(T[])nd</c> never binds this operator: with T unconstrained it is <c>(Array)nd</c> plus a downcast (a
+        ///     str array passes as <c>string[]</c>), and with T constrained to a class it is <c>(object[])nd</c>
+        ///     (<c>tolist()</c>) plus a downcast that always fails, even for T = string - write the cast with
+        ///     <c>string[]</c> itself.
         /// </remarks>
         public static explicit operator string[](NDArray nd) => ToStringVector(nd, "string[]");
 
         /// <summary>
         ///     Copies a 2-D array into a fresh jagged <c>string[][]</c>, one new <c>string[]</c> per innermost row: a
         ///     str or StringDType element as its text, a bytes element ASCII-decoded (as <c>astype(str)</c> decodes
-        ///     it), a char element as that character, and any other number as NumPy's text of the value
-        ///     (<c>astype(str)</c>: <c>"1.0"</c>, <c>"True"</c>, <c>"(1+2j)"</c>).
+        ///     it), a char element as that character, a decimal element as its exact text (every digit and the scale),
+        ///     and any other number as NumPy's text of the value (<c>astype(str)</c>: <c>"1.0"</c>, <c>"True"</c>,
+        ///     <c>"(1+2j)"</c>).
         /// </summary>
         /// <param name="nd">A 2-D array of any dtype and memory layout (a view is read in logical C order), or
         ///     null.</param>
@@ -5111,16 +5243,19 @@ namespace NumSharp
         ///     array can be.</exception>
         /// <remarks>
         ///     A StringDType missing value whose NA object is not a string (None, NaN) is null; a string NA object
-        ///     reads as itself, as <c>tolist()</c> returns it. The char dtype reads as characters here, while
-        ///     <c>astype("U")</c> formats it as the uint16 number it stores (<c>"72"</c> for <c>'H'</c>).
+        ///     reads as itself, as <c>tolist()</c> returns it. The char and decimal dtypes read the C# way here, while
+        ///     <c>astype("U")</c> formats a char as the uint16 number it stores (<c>"72"</c> for <c>'H'</c>) and a
+        ///     decimal through a double (<c>"7.922816251426434e+28"</c> for <see cref="decimal.MaxValue"/>); a
+        ///     decimal's text parses back to the same decimal.
         /// </remarks>
         public static explicit operator string[][](NDArray nd) => (string[][])ToStringJagged(nd, 2, "string[][]");
 
         /// <summary>
         ///     Copies a 3-D array into a fresh jagged <c>string[][][]</c>, one new <c>string[]</c> per innermost row: a
         ///     str or StringDType element as its text, a bytes element ASCII-decoded (as <c>astype(str)</c> decodes
-        ///     it), a char element as that character, and any other number as NumPy's text of the value
-        ///     (<c>astype(str)</c>: <c>"1.0"</c>, <c>"True"</c>, <c>"(1+2j)"</c>).
+        ///     it), a char element as that character, a decimal element as its exact text (every digit and the scale),
+        ///     and any other number as NumPy's text of the value (<c>astype(str)</c>: <c>"1.0"</c>, <c>"True"</c>,
+        ///     <c>"(1+2j)"</c>).
         /// </summary>
         /// <param name="nd">A 3-D array of any dtype and memory layout (a view is read in logical C order), or
         ///     null.</param>
@@ -5134,16 +5269,19 @@ namespace NumSharp
         ///     array can be.</exception>
         /// <remarks>
         ///     A StringDType missing value whose NA object is not a string (None, NaN) is null; a string NA object
-        ///     reads as itself, as <c>tolist()</c> returns it. The char dtype reads as characters here, while
-        ///     <c>astype("U")</c> formats it as the uint16 number it stores (<c>"72"</c> for <c>'H'</c>).
+        ///     reads as itself, as <c>tolist()</c> returns it. The char and decimal dtypes read the C# way here, while
+        ///     <c>astype("U")</c> formats a char as the uint16 number it stores (<c>"72"</c> for <c>'H'</c>) and a
+        ///     decimal through a double (<c>"7.922816251426434e+28"</c> for <see cref="decimal.MaxValue"/>); a
+        ///     decimal's text parses back to the same decimal.
         /// </remarks>
         public static explicit operator string[][][](NDArray nd) => (string[][][])ToStringJagged(nd, 3, "string[][][]");
 
         /// <summary>
         ///     Copies a 4-D array into a fresh jagged <c>string[][][][]</c>, one new <c>string[]</c> per innermost row:
         ///     a str or StringDType element as its text, a bytes element ASCII-decoded (as <c>astype(str)</c> decodes
-        ///     it), a char element as that character, and any other number as NumPy's text of the value
-        ///     (<c>astype(str)</c>: <c>"1.0"</c>, <c>"True"</c>, <c>"(1+2j)"</c>).
+        ///     it), a char element as that character, a decimal element as its exact text (every digit and the scale),
+        ///     and any other number as NumPy's text of the value (<c>astype(str)</c>: <c>"1.0"</c>, <c>"True"</c>,
+        ///     <c>"(1+2j)"</c>).
         /// </summary>
         /// <param name="nd">A 4-D array of any dtype and memory layout (a view is read in logical C order), or
         ///     null.</param>
@@ -5157,16 +5295,19 @@ namespace NumSharp
         ///     array can be.</exception>
         /// <remarks>
         ///     A StringDType missing value whose NA object is not a string (None, NaN) is null; a string NA object
-        ///     reads as itself, as <c>tolist()</c> returns it. The char dtype reads as characters here, while
-        ///     <c>astype("U")</c> formats it as the uint16 number it stores (<c>"72"</c> for <c>'H'</c>).
+        ///     reads as itself, as <c>tolist()</c> returns it. The char and decimal dtypes read the C# way here, while
+        ///     <c>astype("U")</c> formats a char as the uint16 number it stores (<c>"72"</c> for <c>'H'</c>) and a
+        ///     decimal through a double (<c>"7.922816251426434e+28"</c> for <see cref="decimal.MaxValue"/>); a
+        ///     decimal's text parses back to the same decimal.
         /// </remarks>
         public static explicit operator string[][][][](NDArray nd) => (string[][][][])ToStringJagged(nd, 4, "string[][][][]");
 
         /// <summary>
         ///     Copies a 5-D array into a fresh jagged <c>string[][][][][]</c>, one new <c>string[]</c> per innermost
         ///     row: a str or StringDType element as its text, a bytes element ASCII-decoded (as <c>astype(str)</c>
-        ///     decodes it), a char element as that character, and any other number as NumPy's text of the value
-        ///     (<c>astype(str)</c>: <c>"1.0"</c>, <c>"True"</c>, <c>"(1+2j)"</c>).
+        ///     decodes it), a char element as that character, a decimal element as its exact text (every digit and the
+        ///     scale), and any other number as NumPy's text of the value (<c>astype(str)</c>: <c>"1.0"</c>,
+        ///     <c>"True"</c>, <c>"(1+2j)"</c>).
         /// </summary>
         /// <param name="nd">A 5-D array of any dtype and memory layout (a view is read in logical C order), or
         ///     null.</param>
@@ -5180,16 +5321,19 @@ namespace NumSharp
         ///     array can be.</exception>
         /// <remarks>
         ///     A StringDType missing value whose NA object is not a string (None, NaN) is null; a string NA object
-        ///     reads as itself, as <c>tolist()</c> returns it. The char dtype reads as characters here, while
-        ///     <c>astype("U")</c> formats it as the uint16 number it stores (<c>"72"</c> for <c>'H'</c>).
+        ///     reads as itself, as <c>tolist()</c> returns it. The char and decimal dtypes read the C# way here, while
+        ///     <c>astype("U")</c> formats a char as the uint16 number it stores (<c>"72"</c> for <c>'H'</c>) and a
+        ///     decimal through a double (<c>"7.922816251426434e+28"</c> for <see cref="decimal.MaxValue"/>); a
+        ///     decimal's text parses back to the same decimal.
         /// </remarks>
         public static explicit operator string[][][][][](NDArray nd) => (string[][][][][])ToStringJagged(nd, 5, "string[][][][][]");
 
         /// <summary>
         ///     Copies a 6-D array into a fresh jagged <c>string[][][][][][]</c>, one new <c>string[]</c> per innermost
         ///     row: a str or StringDType element as its text, a bytes element ASCII-decoded (as <c>astype(str)</c>
-        ///     decodes it), a char element as that character, and any other number as NumPy's text of the value
-        ///     (<c>astype(str)</c>: <c>"1.0"</c>, <c>"True"</c>, <c>"(1+2j)"</c>).
+        ///     decodes it), a char element as that character, a decimal element as its exact text (every digit and the
+        ///     scale), and any other number as NumPy's text of the value (<c>astype(str)</c>: <c>"1.0"</c>,
+        ///     <c>"True"</c>, <c>"(1+2j)"</c>).
         /// </summary>
         /// <param name="nd">A 6-D array of any dtype and memory layout (a view is read in logical C order), or
         ///     null.</param>
@@ -5203,16 +5347,18 @@ namespace NumSharp
         ///     array can be.</exception>
         /// <remarks>
         ///     A StringDType missing value whose NA object is not a string (None, NaN) is null; a string NA object
-        ///     reads as itself, as <c>tolist()</c> returns it. The char dtype reads as characters here, while
-        ///     <c>astype("U")</c> formats it as the uint16 number it stores (<c>"72"</c> for <c>'H'</c>).
+        ///     reads as itself, as <c>tolist()</c> returns it. The char and decimal dtypes read the C# way here, while
+        ///     <c>astype("U")</c> formats a char as the uint16 number it stores (<c>"72"</c> for <c>'H'</c>) and a
+        ///     decimal through a double (<c>"7.922816251426434e+28"</c> for <see cref="decimal.MaxValue"/>); a
+        ///     decimal's text parses back to the same decimal.
         /// </remarks>
         public static explicit operator string[][][][][][](NDArray nd) => (string[][][][][][])ToStringJagged(nd, 6, "string[][][][][][]");
 
         /// <summary>
         ///     Copies a 2-D array into a fresh rectangular <c>string[,]</c> of the same lengths: a str or StringDType
         ///     element as its text, a bytes element ASCII-decoded (as <c>astype(str)</c> decodes it), a char element as
-        ///     that character, and any other number as NumPy's text of the value (<c>astype(str)</c>: <c>"1.0"</c>,
-        ///     <c>"True"</c>, <c>"(1+2j)"</c>).
+        ///     that character, a decimal element as its exact text (every digit and the scale), and any other number as
+        ///     NumPy's text of the value (<c>astype(str)</c>: <c>"1.0"</c>, <c>"True"</c>, <c>"(1+2j)"</c>).
         /// </summary>
         /// <param name="nd">A 2-D array of any dtype and memory layout (a view is read in logical C order), or
         ///     null.</param>
@@ -5226,17 +5372,18 @@ namespace NumSharp
         ///     array can be.</exception>
         /// <remarks>
         ///     A StringDType missing value whose NA object is not a string (None, NaN) is null; a string NA object
-        ///     reads as itself, as <c>tolist()</c> returns it. The char dtype reads as characters here, while
-        ///     <c>astype("U")</c> formats it as the uint16 number it stores (<c>"72"</c> for <c>'H'</c>). A str array
-        ///     gives the same strings as <c>(Array)nd</c>.
+        ///     reads as itself, as <c>tolist()</c> returns it. The char and decimal dtypes read the C# way here, while
+        ///     <c>astype("U")</c> formats a char as the uint16 number it stores (<c>"72"</c> for <c>'H'</c>) and a
+        ///     decimal through a double (<c>"7.922816251426434e+28"</c> for <see cref="decimal.MaxValue"/>); a
+        ///     decimal's text parses back to the same decimal. A str array gives the same strings as <c>(Array)nd</c>.
         /// </remarks>
         public static explicit operator string[,](NDArray nd) => (string[,])ToStringRectangular(nd, 2, "string[,]");
 
         /// <summary>
         ///     Copies a 3-D array into a fresh rectangular <c>string[,,]</c> of the same lengths: a str or StringDType
         ///     element as its text, a bytes element ASCII-decoded (as <c>astype(str)</c> decodes it), a char element as
-        ///     that character, and any other number as NumPy's text of the value (<c>astype(str)</c>: <c>"1.0"</c>,
-        ///     <c>"True"</c>, <c>"(1+2j)"</c>).
+        ///     that character, a decimal element as its exact text (every digit and the scale), and any other number as
+        ///     NumPy's text of the value (<c>astype(str)</c>: <c>"1.0"</c>, <c>"True"</c>, <c>"(1+2j)"</c>).
         /// </summary>
         /// <param name="nd">A 3-D array of any dtype and memory layout (a view is read in logical C order), or
         ///     null.</param>
@@ -5250,17 +5397,18 @@ namespace NumSharp
         ///     array can be.</exception>
         /// <remarks>
         ///     A StringDType missing value whose NA object is not a string (None, NaN) is null; a string NA object
-        ///     reads as itself, as <c>tolist()</c> returns it. The char dtype reads as characters here, while
-        ///     <c>astype("U")</c> formats it as the uint16 number it stores (<c>"72"</c> for <c>'H'</c>). A str array
-        ///     gives the same strings as <c>(Array)nd</c>.
+        ///     reads as itself, as <c>tolist()</c> returns it. The char and decimal dtypes read the C# way here, while
+        ///     <c>astype("U")</c> formats a char as the uint16 number it stores (<c>"72"</c> for <c>'H'</c>) and a
+        ///     decimal through a double (<c>"7.922816251426434e+28"</c> for <see cref="decimal.MaxValue"/>); a
+        ///     decimal's text parses back to the same decimal. A str array gives the same strings as <c>(Array)nd</c>.
         /// </remarks>
         public static explicit operator string[,,](NDArray nd) => (string[,,])ToStringRectangular(nd, 3, "string[,,]");
 
         /// <summary>
         ///     Copies a 4-D array into a fresh rectangular <c>string[,,,]</c> of the same lengths: a str or StringDType
         ///     element as its text, a bytes element ASCII-decoded (as <c>astype(str)</c> decodes it), a char element as
-        ///     that character, and any other number as NumPy's text of the value (<c>astype(str)</c>: <c>"1.0"</c>,
-        ///     <c>"True"</c>, <c>"(1+2j)"</c>).
+        ///     that character, a decimal element as its exact text (every digit and the scale), and any other number as
+        ///     NumPy's text of the value (<c>astype(str)</c>: <c>"1.0"</c>, <c>"True"</c>, <c>"(1+2j)"</c>).
         /// </summary>
         /// <param name="nd">A 4-D array of any dtype and memory layout (a view is read in logical C order), or
         ///     null.</param>
@@ -5274,17 +5422,19 @@ namespace NumSharp
         ///     array can be.</exception>
         /// <remarks>
         ///     A StringDType missing value whose NA object is not a string (None, NaN) is null; a string NA object
-        ///     reads as itself, as <c>tolist()</c> returns it. The char dtype reads as characters here, while
-        ///     <c>astype("U")</c> formats it as the uint16 number it stores (<c>"72"</c> for <c>'H'</c>). A str array
-        ///     gives the same strings as <c>(Array)nd</c>.
+        ///     reads as itself, as <c>tolist()</c> returns it. The char and decimal dtypes read the C# way here, while
+        ///     <c>astype("U")</c> formats a char as the uint16 number it stores (<c>"72"</c> for <c>'H'</c>) and a
+        ///     decimal through a double (<c>"7.922816251426434e+28"</c> for <see cref="decimal.MaxValue"/>); a
+        ///     decimal's text parses back to the same decimal. A str array gives the same strings as <c>(Array)nd</c>.
         /// </remarks>
         public static explicit operator string[,,,](NDArray nd) => (string[,,,])ToStringRectangular(nd, 4, "string[,,,]");
 
         /// <summary>
         ///     Copies a 5-D array into a fresh rectangular <c>string[,,,,]</c> of the same lengths: a str or
         ///     StringDType element as its text, a bytes element ASCII-decoded (as <c>astype(str)</c> decodes it), a
-        ///     char element as that character, and any other number as NumPy's text of the value (<c>astype(str)</c>:
-        ///     <c>"1.0"</c>, <c>"True"</c>, <c>"(1+2j)"</c>).
+        ///     char element as that character, a decimal element as its exact text (every digit and the scale), and any
+        ///     other number as NumPy's text of the value (<c>astype(str)</c>: <c>"1.0"</c>, <c>"True"</c>,
+        ///     <c>"(1+2j)"</c>).
         /// </summary>
         /// <param name="nd">A 5-D array of any dtype and memory layout (a view is read in logical C order), or
         ///     null.</param>
@@ -5298,17 +5448,19 @@ namespace NumSharp
         ///     array can be.</exception>
         /// <remarks>
         ///     A StringDType missing value whose NA object is not a string (None, NaN) is null; a string NA object
-        ///     reads as itself, as <c>tolist()</c> returns it. The char dtype reads as characters here, while
-        ///     <c>astype("U")</c> formats it as the uint16 number it stores (<c>"72"</c> for <c>'H'</c>). A str array
-        ///     gives the same strings as <c>(Array)nd</c>.
+        ///     reads as itself, as <c>tolist()</c> returns it. The char and decimal dtypes read the C# way here, while
+        ///     <c>astype("U")</c> formats a char as the uint16 number it stores (<c>"72"</c> for <c>'H'</c>) and a
+        ///     decimal through a double (<c>"7.922816251426434e+28"</c> for <see cref="decimal.MaxValue"/>); a
+        ///     decimal's text parses back to the same decimal. A str array gives the same strings as <c>(Array)nd</c>.
         /// </remarks>
         public static explicit operator string[,,,,](NDArray nd) => (string[,,,,])ToStringRectangular(nd, 5, "string[,,,,]");
 
         /// <summary>
         ///     Copies a 6-D array into a fresh rectangular <c>string[,,,,,]</c> of the same lengths: a str or
         ///     StringDType element as its text, a bytes element ASCII-decoded (as <c>astype(str)</c> decodes it), a
-        ///     char element as that character, and any other number as NumPy's text of the value (<c>astype(str)</c>:
-        ///     <c>"1.0"</c>, <c>"True"</c>, <c>"(1+2j)"</c>).
+        ///     char element as that character, a decimal element as its exact text (every digit and the scale), and any
+        ///     other number as NumPy's text of the value (<c>astype(str)</c>: <c>"1.0"</c>, <c>"True"</c>,
+        ///     <c>"(1+2j)"</c>).
         /// </summary>
         /// <param name="nd">A 6-D array of any dtype and memory layout (a view is read in logical C order), or
         ///     null.</param>
@@ -5322,9 +5474,10 @@ namespace NumSharp
         ///     array can be.</exception>
         /// <remarks>
         ///     A StringDType missing value whose NA object is not a string (None, NaN) is null; a string NA object
-        ///     reads as itself, as <c>tolist()</c> returns it. The char dtype reads as characters here, while
-        ///     <c>astype("U")</c> formats it as the uint16 number it stores (<c>"72"</c> for <c>'H'</c>). A str array
-        ///     gives the same strings as <c>(Array)nd</c>.
+        ///     reads as itself, as <c>tolist()</c> returns it. The char and decimal dtypes read the C# way here, while
+        ///     <c>astype("U")</c> formats a char as the uint16 number it stores (<c>"72"</c> for <c>'H'</c>) and a
+        ///     decimal through a double (<c>"7.922816251426434e+28"</c> for <see cref="decimal.MaxValue"/>); a
+        ///     decimal's text parses back to the same decimal. A str array gives the same strings as <c>(Array)nd</c>.
         /// </remarks>
         public static explicit operator string[,,,,,](NDArray nd) => (string[,,,,,])ToStringRectangular(nd, 6, "string[,,,,,]");
 
@@ -5341,11 +5494,16 @@ namespace NumSharp
         ///     null.</returns>
         /// <exception cref="SystemError">A str element holds a unit above <c>U+10FFFF</c> (raised by
         ///     <c>tolist()</c>).</exception>
+        /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
+        ///     array can be.</exception>
         /// <remarks>
         ///     A 0-d array gives a one-element array holding its scalar (the vector rule of the other casts;
         ///     <c>tolist()</c> itself returns the bare scalar). This exact target also keeps <c>(object[])nd</c>
         ///     compiling: every jagged cast converts into <c>object[]</c> by array covariance, so without it the cast
-        ///     would be ambiguous (CS0457).
+        ///     would be ambiguous (CS0457). Being the most specific candidate, this operator is also what C# binds for
+        ///     a cast to any other array of reference elements that has no exact operator - a jagged cast deeper than
+        ///     6, a generic <c>(T[][])nd</c>, <c>(Exception[])nd</c>: <c>tolist()</c> runs, then the downcast fails
+        ///     with InvalidCastException, as the <c>(Array)</c> route failed before.
         /// </remarks>
         public static explicit operator object[](NDArray nd) => ToObjectArray(nd);
     }
