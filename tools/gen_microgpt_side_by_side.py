@@ -502,6 +502,14 @@ def page_style():
         of the page into Markdown).
     """
     def tokens(theme):
+        """One theme's PAGE_TOKENS as CSS custom-property declarations (--mg-k:#cf222e;...).
+
+        Args:
+            theme: "light" or "dark", a key of PALETTES.
+
+        Returns:
+            str: the declarations joined with ";" and no trailing ";", ready for a rule's body.
+        """
         return ";".join(f"--mg-{key}:{PALETTES[theme][key]}" for key in PAGE_TOKENS)
 
     css = """
