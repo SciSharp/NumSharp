@@ -356,9 +356,11 @@ Complex cx = (Complex)scalar;               // 42 + 0i
 
 Rules (match NumPy 2.x):
 
-- 0-d required. Casting an N-d array to a scalar throws `ScalarConversionException`.
+- 0-d required. Casting an N-d array to a scalar throws NumPy's `TypeError: only 0-dimensional arrays can be converted to Python scalars`.
 - Complex → non-complex throws `TypeError` (mirroring Python's `int(1+2j)` error). Use `np.real(arr)` first.
 - Numeric → numeric follows NEP 50 promotion: `int32 + float64 → float64`, `int32 * 1.0 → float64`, etc.
+
+To get a whole array out as a C# array (`(int[])arr`, `(double[][])arr`, `(string[])arr`), see [Saving, Loading, and Interop](#saving-loading-and-interop).
 
 See [Dtypes](dtypes.md) for the full type table and conversion rules.
 
@@ -591,6 +593,22 @@ int[][] jag = (int[][])arr.ToJaggedArray<int>();
 NDArray fromMd = np.array(md);
 ```
 
+Or cast the array itself. `NDArray` converts explicitly to the C# arrays of the 15 dtypes and of `string`: the vector `T[]`, the jagged `T[][]` … `T[][][][][][]` and the rectangular `T[,]` … `T[,,,,,]`, each from an array of its own rank (a 0-d array casts to `T[]` as one element), copied from any layout in logical C order; `(object[])arr` is `tolist()` as nested `object[]` rows.
+
+```csharp
+var m = np.array(new[,] {{1, 2}, {3, 4}});
+
+int[][] rows = (int[][])m;                                  // [[1, 2], [3, 4]]
+float[][] cols = (float[][])m.T;                            // [[1, 3], [2, 4]], converted as astype does
+string[] text = (string[])np.array(new[] { 1.5, 2.0 });     // ["1.5", "2.0"], NumPy's text of each value
+int[] parsed = (int[])np.array(new[] { "12", "-3" });       // [12, -3], parsed as astype parses
+char[][] board = (char[][])np.array(new[,] {{"#", "."}, {".", "#"}});   // a character grid
+byte[][] ascii = (byte[][])np.array(new[] { "ab", "c" });   // [[97, 98], [99]]: each element's bytes
+object[] list = (object[])m;                                // [[1, 2], [3, 4]] as object[] rows
+```
+
+Numbers convert exactly as `astype` does, with no range check (`(byte[])` of `[300]` is `[44]`, where the scalar `(byte)arr` raises `OverflowError`). Text stays text: `char` reads each element's single character (a longer element throws), a `byte[]` leaf holds a text element's bytes one level deeper than the rank (ASCII for str), `string` is the text (a char-dtype element as its character), and a StringDType missing value is `null`. Every other number parses text as `astype` does, truthiness included (`(bool[])` of `["False"]` is `[true]`). A rank mismatch throws `InvalidCastException` naming the shape, and `null` converts to `null`. Ranks above 6 go through `ToJaggedArray<T>()` / `ToMuliDimArray<T>()`, and so does generic code: `(T[])arr` with a type parameter `T` cannot bind these casts.
+
 For unsafe interop with native code, use `arr.Data<T>()` (gets the `ArraySlice<T>` handle) or the underlying `arr.Storage.Address` pointer. Contiguous-only; check `arr.Shape.IsContiguous` first or copy with `arr.copy()`.
 
 ---
@@ -707,6 +725,7 @@ C# compound assignment reassigns the variable; it doesn't mutate. See [Compound 
 |-----------|------|-------|
 | scalar → `NDArray` | implicit | `bool`, `sbyte`, `byte`, `short`, `ushort`, `int`, `uint`, `long`, `ulong`, `char`, `Half`, `float`, `double`, `decimal`, `Complex`, `string` |
 | `NDArray` → scalar | explicit | Numeric values and `string`; use `item()` for `S` byte strings or a StringDType NA object; complex → non-complex throws `TypeError` |
+| `NDArray` → C# array | explicit | `T[]`, `T[][]` … `T[][][][][][]` and `T[,]` … `T[,,,,,]` for the 15 dtypes and `string`, plus `object[]` (`tolist()`); the rank must match; numbers convert as `astype` does, text stays text |
 
 ### Persistence & Buffers
 

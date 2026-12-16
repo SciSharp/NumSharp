@@ -604,6 +604,48 @@ namespace NumSharp.Tests.Documentation
             np.array(md).shape.Should().Equal(new long[] { 2, 2 });
         }
 
+        /// <summary>
+        ///     The page's explicit-cast block, line for line (each commented result), plus the claims of the paragraph
+        ///     under it: no range check for numbers, astype's truthiness for text, the rank refusal, and null in, null out.
+        /// </summary>
+        /// <exception cref="AssertFailedException">A documented result differs.</exception>
+        [TestMethod]
+        public void Interop_ExplicitArrayCasts()
+        {
+            var m = np.array(new[,] { { 1, 2 }, { 3, 4 } });
+
+            int[][] rows = (int[][])m;
+            rows[0].Should().Equal(1, 2);
+            rows[1].Should().Equal(3, 4);
+
+            float[][] cols = (float[][])m.T;
+            cols[0].Should().Equal(1f, 3f);
+            cols[1].Should().Equal(2f, 4f);
+
+            string[] text = (string[])np.array(new[] { 1.5, 2.0 });
+            text.Should().Equal("1.5", "2.0");
+
+            int[] parsed = (int[])np.array(new[] { "12", "-3" });
+            parsed.Should().Equal(12, -3);
+
+            char[][] board = (char[][])np.array(new[,] { { "#", "." }, { ".", "#" } });
+            board[0].Should().Equal('#', '.');
+            board[1].Should().Equal('.', '#');
+
+            byte[][] ascii = (byte[][])np.array(new[] { "ab", "c" });
+            ascii[0].Should().Equal((byte)97, (byte)98);
+            ascii[1].Should().Equal((byte)99);
+
+            object[] list = (object[])m;
+            list[0].Should().BeOfType<object[]>().Which.Should().Equal(1, 2);
+            list[1].Should().BeOfType<object[]>().Which.Should().Equal(3, 4);
+
+            ((byte[])np.array(new[] { 300 })).Should().Equal((byte)44);
+            ((bool[])np.array(new[] { "False" })).Should().Equal(true);
+            new Action(() => _ = (int[])m).Should().Throw<InvalidCastException>();
+            ((int[])(NDArray)null).Should().BeNull();
+        }
+
         // ── When Two Arrays Are "The Same" ─────────────────────────────────────────────────────────
 
         [TestMethod]
