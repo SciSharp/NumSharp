@@ -163,23 +163,6 @@ namespace NumSharp.Tests.Casting
         }
 
         /// <summary>
-        ///     A str, a bytes and a StringDType array of <paramref name="dims"/> whose every element is
-        ///     <paramref name="text"/> (an empty <paramref name="dims"/> gives 0-d arrays).
-        /// </summary>
-        /// <param name="text">The element text, ASCII.</param>
-        /// <param name="dims">The shape; empty for 0-d.</param>
-        /// <returns>The three arrays, each named by its kind.</returns>
-        private static IEnumerable<(string Name, NDArray Source)> TextArrays(string text, long[] dims)
-        {
-            string[] texts = Enumerable.Repeat(text, Size(dims)).ToArray();
-            // A 0-d array is element 0 of a one-element vector: one spelling for every kind, StringDType included.
-            NDArray Shaped(NDArray vector) => dims.Length == 0 ? vector[0] : vector.reshape(new Shape(dims));
-            yield return ("str", Shaped(np.array(texts)));
-            yield return ("bytes", Shaped(np.array(texts, "S" + text.Length.ToString(CultureInfo.InvariantCulture))));
-            yield return ("StringDType", Shaped(np.array(texts.Cast<object>().ToArray(), np.dtypes.StringDType())));
-        }
-
-        /// <summary>
         ///     Byte strings at every rank from 0 to 5 (the depths 2 to 6): each element's bytes one level deeper than the
         ///     rank, a 0-d array as one element; str and StringDType ASCII-encoded; and every wrong depth, the vector and every
         ///     rectangular byte cast refused with the text that names the depth that does work.

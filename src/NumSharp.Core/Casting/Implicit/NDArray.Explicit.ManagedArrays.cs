@@ -36,6 +36,10 @@ namespace NumSharp
         // specific candidate, that operator is also what C# binds for any other array of reference elements without an
         // exact operator (a jagged cast deeper than MAX_RANK, a generic (T[][])nd, (Exception[])nd): tolist() runs, then the
         // downcast fails, exactly as the (Array) route failed before.
+        //
+        // Two sibling families share these helpers: the List<T> casts (NDArray.Explicit.ManagedLists.cs, the jagged
+        // family's rules with List levels, plus (List<object>)nd = tolist()) and the Span<T> / Memory<T> VIEWS
+        // (NDArray.Explicit.SpanViews.cs), which alias the buffer instead of copying it.
 
         // ----- number targets -----
 
@@ -371,6 +375,8 @@ namespace NumSharp
         /// <returns>A fresh flat array of the strings; a StringDType missing value whose NA object is not a string is
         ///     null.</returns>
         /// <exception cref="UnicodeDecodeError">A bytes element with a byte at or above <c>0x80</c>.</exception>
+        /// <exception cref="InvalidOperationException">The array has more elements than one .NET array holds (checked
+        ///     before any element is read or formatted).</exception>
         /// <remarks>
         ///     NumSharp's two dtypes with no NumPy analog are read the C# way rather than through <c>astype(str)</c>: char
         ///     holds UTF-16 code units, which <c>astype(str)</c> formats as the uint16 numbers they are stored as (<c>"72"</c>
@@ -379,6 +385,9 @@ namespace NumSharp
         /// </remarks>
         private static string[] ElementsAsStrings(NDArray nd)
         {
+            // Every route below ends in ONE flat string[]: refuse a total no array holds before astype(str) or tolist()
+            // allocate for it (a broadcast of two axes that each fit an int can still hold 2^31 elements).
+            ThrowIfMoreElementsThanAnArrayHolds(nd);
             switch (nd.GetTypeCode)
             {
                 case NPTypeCode.String:
@@ -475,12 +484,30 @@ namespace NumSharp
         /// <param name="nd">A text array (not null); a 0-d array gives one element.</param>
         /// <returns>A fresh flat array of the elements.</returns>
         /// <exception cref="SystemError">A str element holds a unit above <c>U+10FFFF</c>.</exception>
+        /// <exception cref="InvalidOperationException">The array has more elements than one .NET array holds (checked
+        ///     before <c>tolist()</c> reads an element).</exception>
         private static object[] TextElements(NDArray nd)
         {
+            // The flat copy below is one array: refuse a total no array holds before tolist() builds a list for each element.
+            ThrowIfMoreElementsThanAnArrayHolds(nd);
             // System.Array spelled out: inside NDArray the bare name Array is the instance property NDArray.Array.
             var flat = new List<object>((int)Math.Min(nd.size, System.Array.MaxLength));
             AddElements(nd.tolist(), nd.ndim, flat);
             return flat.ToArray();
+        }
+
+        /// <summary>
+        ///     Refuses an array with more elements than one .NET array holds (<see cref="System.Array.MaxLength"/>), for the
+        ///     routes that read every element into one flat array or list. Each axis may fit an int while the total does
+        ///     not: a broadcast of shape (2, 2^30 + 1) holds 2^31 + 2 elements in one small buffer.
+        /// </summary>
+        /// <param name="nd">The array (not null).</param>
+        /// <exception cref="InvalidOperationException">The element count exceeds <see cref="System.Array.MaxLength"/>.</exception>
+        private static void ThrowIfMoreElementsThanAnArrayHolds(NDArray nd)
+        {
+            if (nd.size > System.Array.MaxLength)
+                throw new InvalidOperationException(string.Create(CultureInfo.InvariantCulture,
+                    $"Array size {nd.size} exceeds Array.MaxLength ({System.Array.MaxLength}); this cast reads every element into one .NET array, which cannot hold it."));
         }
 
         /// <summary>Appends a <c>tolist()</c> node's elements to <paramref name="into"/> in C order.</summary>
@@ -611,15 +638,24 @@ namespace NumSharp
                 $"Cannot convert a {nd.ndim}-D array of shape {TupleText(nd.Shape.dimensions)} to {target}, which has {rank} dimension{(rank == 1 ? "" : "s")}: use the cast whose rank equals the array's, or reshape the array first.");
 
         /// <summary>
-        ///     The refusal text of a <c>byte</c> cast a text array cannot satisfy: a text's bytes are one byte[] per
-        ///     element, so the text gives them one level deeper than its rank, and only in jagged form.
+        ///     The refusal text of a <c>byte</c> cast a text array cannot satisfy: a text's bytes are one byte[] (or one
+        ///     <c>List&lt;byte&gt;</c>) per element, so the text gives them one level deeper than its rank, and only in
+        ///     nested form.
         /// </summary>
         /// <param name="nd">The text array (not null).</param>
         /// <param name="target">The target's C# spelling.</param>
+        /// <param name="list">True for a list target: the text then names the <c>List&lt;List&lt;byte&gt;&gt;</c> ... form
+        ///     that gives the bytes, false for an array target (the <c>byte[][]</c> ... form).</param>
         /// <returns>The message, naming the cast that does give the bytes.</returns>
-        private static string TextBytesMessage(NDArray nd, string target)
-            => string.Create(CultureInfo.InvariantCulture,
-                $"Cannot convert a {nd.ndim}-D text array of shape {TupleText(nd.Shape.dimensions)} to {target}: a text's bytes are one byte[] per element, so this array's bytes are byte{string.Concat(Enumerable.Repeat("[]", Math.Max(nd.ndim, 1) + 1))}; parse numbers with astype(np.uint8) instead.");
+        private static string TextBytesMessage(NDArray nd, string target, bool list = false)
+        {
+            int depth = Math.Max(nd.ndim, 1) + 1;
+            string form = list
+                ? string.Concat(Enumerable.Repeat("List<", depth)) + "byte" + new string('>', depth)
+                : "byte" + string.Concat(Enumerable.Repeat("[]", depth));
+            return string.Create(CultureInfo.InvariantCulture,
+                $"Cannot convert a {nd.ndim}-D text array of shape {TupleText(nd.Shape.dimensions)} to {target}: a text's bytes are one {(list ? "List<byte>" : "byte[]")} per element, so this array's bytes are {form}; parse numbers with astype(np.uint8) instead.");
+        }
 
         /// <summary>The refusal text of a text element that is not one C# character.</summary>
         /// <param name="nd">The text array (not null).</param>

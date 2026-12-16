@@ -499,47 +499,5 @@ namespace NumSharp.Tests.Casting
         /// <returns>The downcast result (never reached: the downcast always fails).</returns>
         /// <exception cref="InvalidCastException">Always: an <c>object[]</c> is no <typeparamref name="T"/>[].</exception>
         private static T[] GenericClass<T>(NDArray a) where T : class => (T[])a;
-
-        /// <summary>
-        ///     Special values of a source dtype, an even count (so the same values reshape to 2 rows): from float64 specials
-        ///     for the float dtypes, from int64 edges (which wrap into the narrower ones) for the integer dtypes and char, plus
-        ///     own lists for bool, decimal and complex.
-        /// </summary>
-        /// <param name="dtype">The source dtype.</param>
-        /// <returns>A 1-D array of the specials.</returns>
-        private static NDArray Specials(NPTypeCode dtype)
-        {
-            double[] floats =
-            {
-                0.0, -0.0, 1, -1, 0.5, -0.5, 1.5, 2.5, -2.5, 127.9, 128, 255.5, 256, -129, 32767, 65535.9, 65536,
-                2147483647.5, 2147483648, 4294967296, 9007199254740993, 9.3e18, 1.9e19, 1e30, -1e30, double.NaN,
-                double.PositiveInfinity, double.NegativeInfinity, 1e-300, 6e-8, 65504, 70000,
-            };
-            long[] ints =
-            {
-                0, 1, -1, 2, 127, 128, -128, -129, 255, 256, 32767, 32768, -32768, -32769, 65535, 65536, int.MaxValue,
-                (long)int.MaxValue + 1, int.MinValue, (long)int.MinValue - 1, uint.MaxValue, (long)uint.MaxValue + 1,
-                long.MaxValue, long.MinValue, 9007199254740993, -9007199254740993, 1000000, -1000000, 42, -42, 7, -7,
-            };
-            return dtype switch
-            {
-                NPTypeCode.Boolean => np.array(new[] { true, false, true, true, false, false }),
-                NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Double => np.array(floats).astype(dtype),
-                NPTypeCode.Decimal => np.array(new[]
-                {
-                    0m, 1m, -1m, 1.5m, -2.5m, 0.1m, 127m, 128m, 255.5m, -129m, 65536m, 2147483648m, 9223372036854775808m,
-                    18446744073709551616m, 1e20m, decimal.MaxValue, decimal.MinValue, 1e-28m, 79228162514264337593543950.335m,
-                    0.0000001m,
-                }),
-                NPTypeCode.Complex => np.array(new[]
-                {
-                    new Complex(0, 0), new Complex(-0.0, -0.0), new Complex(1, 2), new Complex(-1.5, 0.5),
-                    new Complex(double.NaN, 1), new Complex(1, double.NaN), new Complex(double.PositiveInfinity, 0),
-                    new Complex(0, double.NegativeInfinity), new Complex(1e30, 1), new Complex(2.5, -2.5), new Complex(65504, 0),
-                    new Complex(70000, 0), new Complex(-129, 7), new Complex(300, 0), new Complex(1e-300, 0), new Complex(6e-8, 0),
-                }),
-                _ => np.array(ints).astype(dtype),
-            };
-        }
     }
 }

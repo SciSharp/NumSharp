@@ -653,6 +653,38 @@ namespace NumSharp.Tests.Documentation
             ((int[])(NDArray)null).Should().BeNull();
         }
 
+        /// <summary>
+        ///     The page's list and span blocks, line for line, plus the claims around them: a list per row, astype's
+        ///     conversion, <c>tolist()</c> as <c>List&lt;object&gt;</c>, an interface cast that always throws, and a span
+        ///     that IS the buffer (a write lands in the array; a slice views its own elements without a copy).
+        /// </summary>
+        /// <exception cref="AssertFailedException">A documented result differs.</exception>
+        [TestMethod]
+        public void Interop_ListAndSpanCasts()
+        {
+            var m = np.array(new[,] { { 1, 2 }, { 3, 4 } });
+
+            List<List<int>> table = (List<List<int>>)m;
+            table[0].Should().Equal(1, 2);
+            table[1].Should().Equal(3, 4);
+            List<double> values = (List<double>)np.arange(3);
+            values.Should().Equal(0.0, 1.0, 2.0);
+            List<string> names = (List<string>)np.array(new[] { "a", "b" });
+            names.Should().Equal("a", "b");
+            List<object> py = (List<object>)m;
+            ((List<object>)py[1]).Should().Equal(3, 4);
+            new Action(() => _ = (IList<int>)np.array(new[] { 1 })).Should().Throw<InvalidCastException>();
+
+            var a = np.arange(6);
+            Span<long> view = (Span<long>)a;
+            view[0] = 100;
+            ((long)a[0]).Should().Be(100L);
+            ReadOnlySpan<long> middle = (ReadOnlySpan<long>)a["2:5"];
+            middle.ToArray().Should().Equal(2L, 3L, 4L);
+            new Action(() => _ = ((Span<int>)a).Length).Should().Throw<InvalidCastException>("a view never converts");
+            GC.KeepAlive(a);
+        }
+
         // ── When Two Arrays Are "The Same" ─────────────────────────────────────────────────────────
 
         [TestMethod]

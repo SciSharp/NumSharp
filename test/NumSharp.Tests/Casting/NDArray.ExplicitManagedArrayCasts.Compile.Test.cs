@@ -17,7 +17,10 @@ namespace NumSharp.Tests.Casting
     ///     <c>(object[])</c> and a downcast, rank 7 and an unconstrained generic <c>(T[])nd</c> bind <c>(Array)</c> and a
     ///     downcast, a built-in conversion binds none), and which casts are ambiguous - every cast to a type that two or
     ///     more jagged targets convert into by array covariance is CS0457, while <c>(object[])nd</c> compiles because it
-    ///     has its own operator.
+    ///     has its own operator. The list and view families bind exactly in C# 12 (a net8.0 consumer) and C# 14 alike; a
+    ///     list subclass binds <c>List&lt;T&gt;</c> plus a downcast, an interface target stays a built-in conversion, a
+    ///     generic <c>(List&lt;T&gt;)nd</c> is CS0030, and C# 14 turns <c>(Span&lt;string&gt;)nd</c> into the
+    ///     <c>(string[])</c> copy plus its implicit span conversion.
     /// </summary>
     /// <remarks>
     ///     These are the statements the operators' XML documentation makes about C#'s binding, which no runtime test can
@@ -31,19 +34,34 @@ namespace NumSharp.Tests.Casting
         ///     NDArray parameter <c>nd</c>, beside three generic casts: an unconstrained <c>(T[])nd</c>, a <c>(T[][])nd</c>
         ///     and a class-constrained <c>(T[])nd</c>.
         /// </summary>
-        /// <param name="castExpression">The cast, e.g. <c>(int[][])nd</c>.</param>
+        /// <param name="castExpression">The cast, e.g. <c>(int[][])nd</c>; a span cast is written with a member read,
+        ///     <c>((Span&lt;int&gt;)nd).Length</c>, since a ref struct cannot be returned as <see cref="object"/>.</param>
+        /// <param name="version">The consumer's C# version: <see cref="LanguageVersion.Latest"/> (C# 14 on the .NET 10 SDK,
+        ///     with its first-class span conversions) or <see cref="LanguageVersion.CSharp12"/> (a net8.0 consumer's
+        ///     default).</param>
         /// <returns>The compilation (not emitted): read its errors with <see cref="Errors"/>, its binding with <see cref="Bound"/>.</returns>
-        private static CSharpCompilation Compile(string castExpression)
+        private static CSharpCompilation Compile(string castExpression, LanguageVersion version = LanguageVersion.Latest)
         {
             // Cast 0 is Run's; casts 1-3 are the generic shapes: an unconstrained T[], a T[][] and a class-constrained T[].
+            // DerivedList is a class no operator targets, derived from one that has one.
             string source = "using System; using System.Collections; using System.Collections.Generic; using NumSharp;\n" +
+                            "public class DerivedList : List<int> { }\n" +
                             "public static class Probe\n{\n" +
                             "    public static object Run(NDArray nd) => " + castExpression + ";\n" +
                             "    public static T[] Generic<T>(NDArray nd) => (T[])nd;\n" +
                             "    public static T[][] GenericJagged<T>(NDArray nd) => (T[][])nd;\n" +
                             "    public static T[] GenericClass<T>(NDArray nd) where T : class => (T[])nd;\n" +
                             "}\n";
-            var parse = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Latest);
+            return CompileSource(source, version);
+        }
+
+        /// <summary>Compiles a whole consumer source against the shared framework and the built NumSharp.dll.</summary>
+        /// <param name="source">The C# source.</param>
+        /// <param name="version">The consumer's C# version.</param>
+        /// <returns>The compilation (not emitted).</returns>
+        private static CSharpCompilation CompileSource(string source, LanguageVersion version)
+        {
+            var parse = CSharpParseOptions.Default.WithLanguageVersion(version);
             // The shared framework the test host runs on plus NumSharp.Core: what a consumer project references.
             string framework = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
             var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
@@ -52,6 +70,29 @@ namespace NumSharp.Tests.Casting
                 .Select(path => (MetadataReference)MetadataReference.CreateFromFile(path));
             return CSharpCompilation.Create("castprobe", new[] { CSharpSyntaxTree.ParseText(source, parse) }, references,
                 new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        }
+
+        /// <summary>
+        ///     The limits of the list and view families that only the compiler shows. A generic <c>(List&lt;T&gt;)nd</c> has
+        ///     no candidate at all - no operator converts into a list of a type parameter, and unlike an array no
+        ///     <c>(Array)</c> or <c>(object[])</c> encompasses it - so it is CS0030 in every C# version. A span of an element
+        ///     type with no view operator, <c>(Span&lt;string&gt;)nd</c>, is CS0030 in C# 12, but compiles in C# 14 to the
+        ///     <c>(string[])</c> COPY plus C# 14's implicit array-to-span conversion: a span over a fresh array, not a view.
+        /// </summary>
+        /// <exception cref="AssertFailedException">A cast compiles or binds otherwise.</exception>
+        [TestMethod]
+        public void GenericLists_DoNotCompile_AndASpanOfStrings_IsACopyInCSharp14()
+        {
+            const string generic = "using System.Collections.Generic; using NumSharp;\n" +
+                                   "public static class Probe { public static List<T> G<T>(NDArray nd) => (List<T>)nd; }\n";
+            foreach (var version in new[] { LanguageVersion.Latest, LanguageVersion.CSharp12 })
+                Errors(CompileSource(generic, version)).Should().ContainSingle(e => e.StartsWith("CS0030", StringComparison.Ordinal), version.ToString());
+
+            Errors(Compile("((Span<string>)nd).Length", LanguageVersion.CSharp12))
+                .Should().Contain(e => e.StartsWith("CS0030", StringComparison.Ordinal), "C# 12 has no array-to-span conversion to chain");
+            var latest = Compile("((Span<string>)nd).Length");
+            Errors(latest).Should().BeEmpty("C# 14 chains (string[]) and its implicit span conversion");
+            Bound(latest, 0).Operator.ReturnType.ToDisplayString().Should().Be("string[]", "the span is over the string[] copy");
         }
 
         /// <summary>The compilation's errors as <c>ID: message</c> lines.</summary>
@@ -112,22 +153,35 @@ namespace NumSharp.Tests.Casting
                 ("(IEnumerable<int>[])nd", "int[][]"),
                 ("(IList)nd", null),
                 ("(object)nd", null),
+                ("(List<int>)nd", "exact"), ("(List<List<string>>)nd", "exact"), ("(List<object>)nd", "exact"),
+                ("(List<List<byte>>)nd", "exact"), ("(List<List<List<List<List<List<double>>>>>>)nd", "exact"),
+                ("((Span<int>)nd).Length", "exact"), ("((ReadOnlySpan<double>)nd).Length", "exact"),
+                ("(Memory<Half>)nd", "exact"), ("(ReadOnlyMemory<System.Numerics.Complex>)nd", "exact"),
+                ("(DerivedList)nd", "System.Collections.Generic.List<int>"),
+                ("(IList<int>)nd", null),
+                ("(IEnumerable<int>)nd", null),
+                ("(IReadOnlyList<string>)nd", null),
             };
-            foreach (var (cast, expected) in cases)
+            // Every binding holds for a net8.0 consumer (C# 12) as for C# 14.
+            foreach (var version in new[] { LanguageVersion.Latest, LanguageVersion.CSharp12 })
             {
-                var compilation = Compile(cast);
-                Errors(compilation).Should().BeEmpty(cast);
-                var (op, target) = Bound(compilation, 0);
-                if (expected is null)
+                foreach (var (cast, expected) in cases)
                 {
-                    op.Should().BeNull($"{cast} is a built-in conversion");
-                    continue;
+                    string label = $"{cast} at {version}";
+                    var compilation = Compile(cast, version);
+                    Errors(compilation).Should().BeEmpty(label);
+                    var (op, target) = Bound(compilation, 0);
+                    if (expected is null)
+                    {
+                        op.Should().BeNull($"{label} is a built-in conversion");
+                        continue;
+                    }
+                    op.Should().NotBeNull(label);
+                    if (expected == "exact")
+                        SymbolEqualityComparer.Default.Equals(op.ReturnType, target).Should().BeTrue($"{label} must bind its own operator, not {op}");
+                    else
+                        op.ReturnType.ToDisplayString().Should().Be(expected, label);
                 }
-                op.Should().NotBeNull(cast);
-                if (expected == "exact")
-                    SymbolEqualityComparer.Default.Equals(op.ReturnType, target).Should().BeTrue($"{cast} must bind its own operator, not {op}");
-                else
-                    op.ReturnType.ToDisplayString().Should().Be(expected, cast);
             }
 
             var generic = Compile("(int[])nd");

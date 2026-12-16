@@ -611,6 +611,28 @@ object[] list = (object[])m;                                // [[1, 2], [3, 4]] 
 
 Numbers convert exactly as `astype` does, with no range check (`(byte[])` of `[300]` is `[44]`, where the scalar `(byte)arr` raises `OverflowError`). Text stays text: `char` reads each element's single character (a longer element throws), a `byte[]` leaf holds a text element's bytes one level deeper than the rank (ASCII for str), `string` is the text (a char-dtype element as its character, a `decimal` as its exact text: `1.50m` is `"1.50"`), and a StringDType missing value is `null`. Every other number parses text as `astype` does, truthiness included (`(bool[])` of `["False"]` is `[true]`), and text parses to `decimal` exactly (`(decimal[])` of `["0.3"]` is `[0.3m]`), so a decimal's text casts back to the same value. A rank mismatch throws `InvalidCastException` naming the shape, an axis longer than `int.MaxValue` throws `InvalidOperationException` before any element is read, and `null` converts to `null`. Ranks above 6 go through `ToJaggedArray<T>()` / `ToMuliDimArray<T>()`, and so does generic code: with no cast of its own, C# binds `(T[])arr` with a type parameter `T`, `(T[][])arr` and a jagged cast deeper than 6 to the `(Array)` or `(object[])` conversion plus a downcast, which succeeds only for an unconstrained `(T[])arr` of the array's own dtype.
 
+Lists follow the same rules: `List<T>` and nested `List<List<T>>` to depth 6 for the 15 dtypes and `string` (a byte list of text gives each element's bytes as a `List<byte>`, one level deeper), and `(List<object>)arr` is `tolist()` itself.
+
+```csharp
+List<List<int>> table = (List<List<int>>)m;                 // [[1, 2], [3, 4]], a fresh List per row
+List<double> values = (List<double>)np.arange(3);           // [0, 1, 2], converted as astype does
+List<string> names = (List<string>)np.array(new[] { "a", "b" });   // ["a", "b"]
+List<object> py = (List<object>)m;                          // NumPy's tolist(): [[1, 2], [3, 4]]
+```
+
+C# allows no conversion to an interface, so `(IList<int>)arr` compiles but always throws; cast to `List<int>` instead. A generic `(List<T>)arr` does not compile.
+
+Span and memory casts are VIEWS, not copies: `(Span<T>)arr`, `(ReadOnlySpan<T>)arr`, `(Memory<T>)arr` and `(ReadOnlyMemory<T>)arr` alias the array's buffer, the views `arr.Unsafe.Span<T>()` and its siblings give. They never convert: `T` must be the array's dtype, the array must be C-contiguous (an offset slice qualifies) with at most `int.MaxValue` elements, and a writable `Span` / `Memory` also refuses a read-only array (use the `ReadOnly` view); anything else throws `InvalidCastException`.
+
+```csharp
+var a = np.arange(6);                                       // int64
+Span<long> view = (Span<long>)a;
+view[0] = 100;                                              // a[0] is now 100: the span IS the buffer
+ReadOnlySpan<long> middle = (ReadOnlySpan<long>)a["2:5"];   // [2, 3, 4], no copy
+```
+
+A view does not keep the array alive: keep the `NDArray` referenced while the view is in use, never cast a temporary (`(Span<long>)np.arange(3)` can be collected under the span), and never use a view after `Dispose()`.
+
 For unsafe interop with native code, use `arr.Data<T>()` (gets the `ArraySlice<T>` handle) or the underlying `arr.Storage.Address` pointer. Contiguous-only; check `arr.Shape.IsContiguous` first or copy with `arr.copy()`.
 
 ---
@@ -728,6 +750,8 @@ C# compound assignment reassigns the variable; it doesn't mutate. See [Compound 
 | scalar → `NDArray` | implicit | `bool`, `sbyte`, `byte`, `short`, `ushort`, `int`, `uint`, `long`, `ulong`, `char`, `Half`, `float`, `double`, `decimal`, `Complex`, `string` |
 | `NDArray` → scalar | explicit | Numeric values and `string`; use `item()` for `S` byte strings or a StringDType NA object; complex → non-complex throws `TypeError` |
 | `NDArray` → C# array | explicit | `T[]`, `T[][]` … `T[][][][][][]` and `T[,]` … `T[,,,,,]` for the 15 dtypes and `string`, plus `object[]` (`tolist()`); the rank must match; numbers convert as `astype` does, text stays text |
+| `NDArray` → `List` | explicit | `List<T>` … `List<List<List<List<List<List<T>>>>>>` for the 15 dtypes and `string` (the array casts' rules), plus `List<object>` (`tolist()`) |
+| `NDArray` → `Span` / `Memory` | explicit | `Span<T>`, `ReadOnlySpan<T>`, `Memory<T>`, `ReadOnlyMemory<T>` for the 15 dtypes: views of the buffer, the array's own dtype only, C-contiguous, writable views need a writeable array |
 
 ### Persistence & Buffers
 

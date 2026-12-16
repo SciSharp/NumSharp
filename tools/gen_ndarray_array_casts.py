@@ -1,21 +1,28 @@
 #!/usr/bin/env python3
-"""Writes src/NumSharp.Core/Casting/Implicit/NDArray.Explicit.ManagedArrays.cs: NDArray's explicit conversions into
-C# arrays - the vector T[], the jagged T[][] ... T[][][][][][] and the rectangular T[,] ... T[,,,,,] for the 15 dtypes
-and for string, plus (object[])nd, NumPy's tolist() as C# arrays.
+"""Writes NDArray's explicit conversions into .NET collections, three files under src/NumSharp.Core/Casting/Implicit/:
+- NDArray.Explicit.ManagedArrays.cs: C# arrays - the vector T[], the jagged T[][] ... T[][][][][][] and the rectangular
+  T[,] ... T[,,,,,] for the 15 dtypes and for string, plus (object[])nd, NumPy's tolist() as C# arrays; and the helpers
+  the other two files share.
+- NDArray.Explicit.ManagedLists.cs: lists - List<T> and nested List<List<T>> ... to depth 6 for the 15 dtypes and
+  string (the jagged family's rules), plus (List<object>)nd, NumPy's tolist() itself.
+- NDArray.Explicit.SpanViews.cs: VIEWS, not copies - Span<T>, ReadOnlySpan<T>, Memory<T>, ReadOnlyMemory<T> for the 15
+  dtypes, the views nd.Unsafe gives, refused unless T is the dtype and the array fits a span.
 
-The rule every operator follows: numbers convert exactly as astype does, and text stays text - a text element cast to a
-text unit keeps it (char is a character, a byte[] leaf is the text's bytes, string is the text, a missing value is
-null). The owner chose it over "astype everywhere" on 2026-12-16, after the measured matrix of both.
+The rule every copying operator follows: numbers convert exactly as astype does, and text stays text - a text element
+cast to a text unit keeps it (char is a character, a byte[] / List<byte> leaf is the text's bytes, string is the text, a
+missing value is null). The owner chose it over "astype everywhere" on 2026-12-16, after the measured matrix of both,
+and chose the list family and the views the same day, on a page of their measured costs.
 
 Usage:
-    python tools/gen_ndarray_array_casts.py            # write the file
-    python tools/gen_ndarray_array_casts.py --check    # exit 1 when the file differs from what this script writes
+    python tools/gen_ndarray_array_casts.py            # write the files
+    python tools/gen_ndarray_array_casts.py --check    # exit 1 when a file differs from what this script writes
     python tools/gen_ndarray_array_casts.py --probe    # also mark every operator [Obsolete("CASTPROBE:...")], so a build
                                                        # lists each call site that binds one as CS0618; never commit it
 
-Why a generator: 15 dtypes and string x 11 target shapes = 176 operators (plus object[]) whose bodies and
-documentation differ only in the type spelling, the rank and the conversion clauses; one table here keeps them
-identical in everything else, and it also writes the rank-specialised builders the text paths use.
+Why a generator: 15 dtypes and string x 11 array shapes = 176 operators (plus object[]), x 6 list depths = 96 (plus
+List<object>), and 15 dtypes x 4 views = 60, whose bodies and documentation differ only in the type spelling, the
+rank and the conversion clauses; one table here keeps them identical in everything else, and it also writes the
+rank-specialised builders the text paths and the lists use.
 """
 
 import argparse
@@ -90,6 +97,10 @@ namespace NumSharp
         // specific candidate, that operator is also what C# binds for any other array of reference elements without an
         // exact operator (a jagged cast deeper than MAX_RANK, a generic (T[][])nd, (Exception[])nd): tolist() runs, then the
         // downcast fails, exactly as the (Array) route failed before.
+        //
+        // Two sibling families share these helpers: the List<T> casts (NDArray.Explicit.ManagedLists.cs, the jagged
+        // family's rules with List levels, plus (List<object>)nd = tolist()) and the Span<T> / Memory<T> VIEWS
+        // (NDArray.Explicit.SpanViews.cs), which alias the buffer instead of copying it.
 
         // ----- number targets -----
 
@@ -425,6 +436,8 @@ namespace NumSharp
         /// <returns>A fresh flat array of the strings; a StringDType missing value whose NA object is not a string is
         ///     null.</returns>
         /// <exception cref="UnicodeDecodeError">A bytes element with a byte at or above <c>0x80</c>.</exception>
+        /// <exception cref="InvalidOperationException">The array has more elements than one .NET array holds (checked
+        ///     before any element is read or formatted).</exception>
         /// <remarks>
         ///     NumSharp's two dtypes with no NumPy analog are read the C# way rather than through <c>astype(str)</c>: char
         ///     holds UTF-16 code units, which <c>astype(str)</c> formats as the uint16 numbers they are stored as (<c>"72"</c>
@@ -433,6 +446,9 @@ namespace NumSharp
         /// </remarks>
         private static string[] ElementsAsStrings(NDArray nd)
         {
+            // Every route below ends in ONE flat string[]: refuse a total no array holds before astype(str) or tolist()
+            // allocate for it (a broadcast of two axes that each fit an int can still hold 2^31 elements).
+            ThrowIfMoreElementsThanAnArrayHolds(nd);
             switch (nd.GetTypeCode)
             {
                 case NPTypeCode.String:
@@ -529,12 +545,30 @@ namespace NumSharp
         /// <param name="nd">A text array (not null); a 0-d array gives one element.</param>
         /// <returns>A fresh flat array of the elements.</returns>
         /// <exception cref="SystemError">A str element holds a unit above <c>U+10FFFF</c>.</exception>
+        /// <exception cref="InvalidOperationException">The array has more elements than one .NET array holds (checked
+        ///     before <c>tolist()</c> reads an element).</exception>
         private static object[] TextElements(NDArray nd)
         {
+            // The flat copy below is one array: refuse a total no array holds before tolist() builds a list for each element.
+            ThrowIfMoreElementsThanAnArrayHolds(nd);
             // System.Array spelled out: inside NDArray the bare name Array is the instance property NDArray.Array.
             var flat = new List<object>((int)Math.Min(nd.size, System.Array.MaxLength));
             AddElements(nd.tolist(), nd.ndim, flat);
             return flat.ToArray();
+        }
+
+        /// <summary>
+        ///     Refuses an array with more elements than one .NET array holds (<see cref="System.Array.MaxLength"/>), for the
+        ///     routes that read every element into one flat array or list. Each axis may fit an int while the total does
+        ///     not: a broadcast of shape (2, 2^30 + 1) holds 2^31 + 2 elements in one small buffer.
+        /// </summary>
+        /// <param name="nd">The array (not null).</param>
+        /// <exception cref="InvalidOperationException">The element count exceeds <see cref="System.Array.MaxLength"/>.</exception>
+        private static void ThrowIfMoreElementsThanAnArrayHolds(NDArray nd)
+        {
+            if (nd.size > System.Array.MaxLength)
+                throw new InvalidOperationException(string.Create(CultureInfo.InvariantCulture,
+                    $"Array size {nd.size} exceeds Array.MaxLength ({System.Array.MaxLength}); this cast reads every element into one .NET array, which cannot hold it."));
         }
 
         /// <summary>Appends a <c>tolist()</c> node's elements to <paramref name="into"/> in C order.</summary>
@@ -665,15 +699,24 @@ namespace NumSharp
                 $"Cannot convert a {nd.ndim}-D array of shape {TupleText(nd.Shape.dimensions)} to {target}, which has {rank} dimension{(rank == 1 ? "" : "s")}: use the cast whose rank equals the array's, or reshape the array first.");
 
         /// <summary>
-        ///     The refusal text of a <c>byte</c> cast a text array cannot satisfy: a text's bytes are one byte[] per
-        ///     element, so the text gives them one level deeper than its rank, and only in jagged form.
+        ///     The refusal text of a <c>byte</c> cast a text array cannot satisfy: a text's bytes are one byte[] (or one
+        ///     <c>List&lt;byte&gt;</c>) per element, so the text gives them one level deeper than its rank, and only in
+        ///     nested form.
         /// </summary>
         /// <param name="nd">The text array (not null).</param>
         /// <param name="target">The target's C# spelling.</param>
+        /// <param name="list">True for a list target: the text then names the <c>List&lt;List&lt;byte&gt;&gt;</c> ... form
+        ///     that gives the bytes, false for an array target (the <c>byte[][]</c> ... form).</param>
         /// <returns>The message, naming the cast that does give the bytes.</returns>
-        private static string TextBytesMessage(NDArray nd, string target)
-            => string.Create(CultureInfo.InvariantCulture,
-                $"Cannot convert a {nd.ndim}-D text array of shape {TupleText(nd.Shape.dimensions)} to {target}: a text's bytes are one byte[] per element, so this array's bytes are byte{string.Concat(Enumerable.Repeat("[]", Math.Max(nd.ndim, 1) + 1))}; parse numbers with astype(np.uint8) instead.");
+        private static string TextBytesMessage(NDArray nd, string target, bool list = false)
+        {
+            int depth = Math.Max(nd.ndim, 1) + 1;
+            string form = list
+                ? string.Concat(Enumerable.Repeat("List<", depth)) + "byte" + new string('>', depth)
+                : "byte" + string.Concat(Enumerable.Repeat("[]", depth));
+            return string.Create(CultureInfo.InvariantCulture,
+                $"Cannot convert a {nd.ndim}-D text array of shape {TupleText(nd.Shape.dimensions)} to {target}: a text's bytes are one {(list ? "List<byte>" : "byte[]")} per element, so this array's bytes are {form}; parse numbers with astype(np.uint8) instead.");
+        }
 
         /// <summary>The refusal text of a text element that is not one C# character.</summary>
         /// <param name="nd">The text array (not null).</param>
@@ -771,6 +814,378 @@ FOOTER = """\
 }
 """
 
+LISTS_OUTPUT = OUTPUT.parent / "NDArray.Explicit.ManagedLists.cs"
+VIEWS_OUTPUT = OUTPUT.parent / "NDArray.Explicit.SpanViews.cs"
+
+BANNER = r"""// <generated>
+//     Generated by tools/gen_ndarray_array_casts.py from its DTYPES table and MAX_RANK. Edit the generator and re-run it
+//     (python tools/gen_ndarray_array_casts.py); never edit this file by hand. --check verifies the file is current.
+// </generated>
+"""
+
+LISTS_HEADER = BANNER + r"""
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Numerics;
+using System.Runtime.InteropServices;
+using NumSharp.Backends;
+using NumSharp.Utilities;
+
+namespace NumSharp
+{
+    public partial class NDArray
+    {
+        // ===== NDArray -> List<T>: EXPLICIT, one operator per (element type, nesting depth) =====
+        //
+        // The list family mirrors the jagged array casts one for one (NDArray.Explicit.ManagedArrays.cs, whose helpers it
+        // shares): List<T> is the vector (a 0-d array gives one element), List<List<T>> ... nested to depth MAX_RANK needs
+        // an array of exactly that rank, numbers convert as astype does and text stays text - char is a character, a
+        // List<byte> leaf is a text element's bytes one level deeper than the rank, string is the text, a missing value is
+        // null. (List<object>)nd is NumPy's tolist() itself: the nested List<object> it returns. The owner chose the whole
+        // family on 2026-12-16, on a page of its measured costs.
+        //
+        // C# allows no conversion operator to an interface (CS0552), so IList<T>, IReadOnlyList<T> and IEnumerable<T> have
+        // none: (IList<int>)nd stays the built-in reference conversion, which compiles and always throws. List<T> is a
+        // class, invariant, with no base but object, so this family makes no other cast ambiguous (Roslyn-checked); a cast
+        // to a class derived from List<T> binds the List<T> operator plus a downcast that fails at run time.
+
+        /// <summary>
+        ///     The body of every list conversion to a number type (<c>(List&lt;T&gt;)nd</c>, <c>(List&lt;List&lt;T&gt;&gt;)nd</c>
+        ///     ... ): copies an array of the target's rank into fresh nested lists in logical C order, converted as
+        ///     <c>astype</c> converts when the dtype differs.
+        /// </summary>
+        /// <typeparam name="T">The leaves' element type, one of the 15 dtypes (each operator fixes it).</typeparam>
+        /// <param name="nd">The array being converted, or null.</param>
+        /// <param name="depth">The target's nesting depth (1 for <c>List&lt;T&gt;</c>): the array's rank must equal it, or be
+        ///     0 or 1 at depth 1.</param>
+        /// <param name="target">The target's C# spelling (<c>List&lt;List&lt;int&gt;&gt;</c>), used only in refusal texts.</param>
+        /// <returns>The nested lists, statically typed as <see cref="object"/> for the operator's downcast, or null when
+        ///     <paramref name="nd"/> is null.</returns>
+        /// <exception cref="InvalidCastException">The rank does not fit the depth, or a text array the target refuses
+        ///     (<see cref="TextToList{T}"/>).</exception>
+        /// <exception cref="ValueError">A text that is not a number literal, or a StringDType missing value, for a
+        ///     parsing target (raised by <c>astype</c>).</exception>
+        /// <exception cref="UnicodeEncodeError">A str or StringDType element with a character outside ASCII, for a
+        ///     <c>byte</c> target.</exception>
+        /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has more
+        ///     elements than one .NET array holds (the elements pass through one flat copy).</exception>
+        /// <exception cref="NotSupportedException">A dtype that is neither a number nor text, refused by
+        ///     <c>(Array)nd</c> itself.</exception>
+        /// <remarks>
+        ///     The elements come from ONE flat C-order copy (<see cref="ToArray{T}"/>, which converts through astype's own
+        ///     converters for any layout), and each innermost list receives its row by one block copy into its own backing
+        ///     array - so a list cast holds exactly the values of the matching array cast, at the cost of the flat copy.
+        /// </remarks>
+        private static object ToManagedList<T>(NDArray nd, int depth, string target) where T : unmanaged
+        {
+            // C# runs a user-defined conversion for a null source too: null in, null out, as the array casts do.
+            if (nd is null)
+                return null;
+
+            // Text stays text for the text units (char, byte) and parses for every other number: TextToList decides.
+            if (nd.GetTypeCode == NPTypeCode.String)
+                return TextToList<T>(nd, depth, target);
+
+            // A dtype that is neither one of the 15 nor text has no astype route: (Array)nd's own failure decides, as for
+            // the array casts (and its result, should a future dtype ever give one, fails the operator's downcast).
+            if (!IsStorageDType(nd.GetTypeCode))
+                return UnmanagedStorage.ToManagedArray(nd);
+
+            // The rank is checked before any element is read or converted, so a shape mistake costs nothing.
+            if (!ListRankFits(nd, depth))
+                throw new InvalidCastException(RankMismatchMessage(nd, target, depth));
+
+            // Capacity before any element is read: an axis no list can hold refuses here; ToArray refuses a total past
+            // int.MaxValue before it allocates.
+            ThrowIfAnyDimensionExceedsInt(nd.Shape.dimensions);
+            return BuildList(nd.ToArray<T>(), ListDims(nd));
+        }
+
+        /// <summary>
+        ///     <see cref="ToManagedList{T}"/> for a text source: a <c>byte</c> target gives each element's bytes as a
+        ///     <c>List&lt;byte&gt;</c> one level deeper than the rank (a bytes element as stored, a str or StringDType element
+        ///     ASCII-encoded, a missing value as null), a <c>char</c> target reads each element's single character at the
+        ///     array's own rank, and every other number parses the text as <c>astype</c> does.
+        /// </summary>
+        /// <typeparam name="T">The leaves' element type.</typeparam>
+        /// <param name="nd">A text array (not null).</param>
+        /// <param name="depth">The target's nesting depth.</param>
+        /// <param name="target">The target's C# spelling, for refusal texts.</param>
+        /// <returns>The nested lists.</returns>
+        /// <exception cref="InvalidCastException">For <c>byte</c>, a depth other than the rank + 1 (a 0-d array counts as a
+        ///     one-element vector, so <c>List&lt;byte&gt;</c> never fits a text); otherwise a rank that does not fit the depth;
+        ///     for <c>char</c>, a bytes array, a missing value or an element that is not one character.</exception>
+        /// <exception cref="UnicodeEncodeError">For <c>byte</c>, a str or StringDType element with a character outside
+        ///     ASCII (CPython's text, as <c>astype('S')</c> raises it).</exception>
+        /// <exception cref="ValueError">For a parsing target, a text that is not a number literal or a StringDType missing
+        ///     value.</exception>
+        /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has more
+        ///     elements than one .NET array holds (checked before any element is read or parsed).</exception>
+        private static object TextToList<T>(NDArray nd, int depth, string target) where T : unmanaged
+        {
+            // typeof(T) tests fold to constants in each instantiation, so every operator keeps exactly one branch.
+            if (typeof(T) == typeof(byte))
+            {
+                // One List<byte> per element, so the bytes sit one level deeper than the rank. A 0-d array counts as a
+                // one-element vector, as for the jagged byte casts; the refusal names the list form that does fit.
+                if (depth != Math.Max(nd.ndim, 1) + 1)
+                    throw new InvalidCastException(TextBytesMessage(nd, target, list: true));
+                ThrowIfAnyDimensionExceedsInt(nd.Shape.dimensions);
+                byte[][] strings = TextToByteStrings(nd);
+                var leaves = new List<byte>[strings.Length];
+                for (int i = 0; i < leaves.Length; i++)
+                    leaves[i] = strings[i] is null ? null : new List<byte>(strings[i]);   // a missing value stays null
+                return BuildList(leaves, ListDims(nd));
+            }
+
+            if (!ListRankFits(nd, depth))
+                throw new InvalidCastException(RankMismatchMessage(nd, target, depth));
+
+            // Capacity before any element is read or parsed (see TextToVector).
+            ThrowIfAnyDimensionExceedsInt(nd.Shape.dimensions);
+
+            if (typeof(T) == typeof(char))
+                return BuildList(TextToChars(nd, target), ListDims(nd));
+
+            // The parsed values pass through one flat array: refuse a total no array holds BEFORE astype allocates and
+            // parses all of it (a broadcast of one text to 2^31 elements would otherwise build gigabytes first).
+            ThrowIfMoreElementsThanAnArrayHolds(nd);
+            // Parse into the target dtype (NumPy's string-to-number cast), then copy out by the number path; the
+            // temporary never leaves this frame.
+            using var parsed = nd.astype(InfoOf<T>.NPTypeCode);
+            return BuildList(parsed.ToArray<T>(), ListDims(nd));
+        }
+
+        /// <summary>
+        ///     The body of every string list conversion (<c>(List&lt;string&gt;)nd</c> ... ): an array of the target's rank,
+        ///     its elements as strings (<see cref="ElementsAsStrings"/>: text as itself, numbers as NumPy's text, char and
+        ///     decimal the C# way) in fresh nested lists.
+        /// </summary>
+        /// <param name="nd">The array being converted, or null.</param>
+        /// <param name="depth">The target's nesting depth; the array's rank must equal it, or be 0 or 1 at depth 1.</param>
+        /// <param name="target">The target's C# spelling, for the refusal text.</param>
+        /// <returns>The nested lists, statically typed as <see cref="object"/> for the operator's downcast, or null.</returns>
+        /// <exception cref="InvalidCastException">The rank does not fit the depth.</exception>
+        /// <exception cref="UnicodeDecodeError">A bytes element with a byte at or above <c>0x80</c>.</exception>
+        /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has more
+        ///     elements than one .NET array holds.</exception>
+        private static object ToStringList(NDArray nd, int depth, string target)
+        {
+            if (nd is null)
+                return null;
+            if (!ListRankFits(nd, depth))
+                throw new InvalidCastException(RankMismatchMessage(nd, target, depth));
+            // Capacity before the elements are read or formatted (see TextToVector).
+            ThrowIfAnyDimensionExceedsInt(nd.Shape.dimensions);
+            return BuildList(ElementsAsStrings(nd), ListDims(nd));
+        }
+
+        /// <summary>
+        ///     The body of <c>(List&lt;object&gt;)nd</c>: NumPy's <c>tolist()</c> itself - one fresh <c>List&lt;object&gt;</c>
+        ///     per axis position, nested one level per dimension, each element boxed as <see cref="item(long)"/> returns
+        ///     it - with a 0-d array as a one-element list.
+        /// </summary>
+        /// <param name="nd">The array being converted, or null.</param>
+        /// <returns>The nested lists, owned by the caller, or null when <paramref name="nd"/> is null.</returns>
+        /// <exception cref="SystemError">A str element holds a unit above <c>U+10FFFF</c> (raised by
+        ///     <c>tolist()</c>).</exception>
+        /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/> (checked before
+        ///     <c>tolist()</c> reads an element).</exception>
+        private static List<object> ToObjectList(NDArray nd)
+        {
+            if (nd is null)
+                return null;
+
+            // The one capacity rule of every cast, before tolist() refuses an over-long axis with its own exception.
+            ThrowIfAnyDimensionExceedsInt(nd.Shape.dimensions);
+
+            object list = nd.tolist();
+            // tolist() of a 0-d array is the scalar itself; the cast keeps the vector rule: a one-element list. Every other
+            // rank already IS the nested List<object> tolist() built for this call alone, so it is handed over as is.
+            return nd.ndim == 0 ? new List<object> { list } : (List<object>)list;
+        }
+
+        /// <summary>Whether an array's rank fits a list target's depth: the depth itself, or 0 or 1 for a flat list.</summary>
+        /// <param name="nd">The array (not null).</param>
+        /// <param name="depth">The target's nesting depth.</param>
+        /// <returns>True when the cast may proceed.</returns>
+        private static bool ListRankFits(NDArray nd, int depth)
+            => depth == 1 ? nd.ndim <= 1 : nd.ndim == depth;
+
+        /// <summary>The lengths a list result is built with: the array's own, or one element for a 0-d array.</summary>
+        /// <param name="nd">The array (not null).</param>
+        /// <returns>The lengths per level, outermost first; read, never written (they may be the shape's own).</returns>
+        private static long[] ListDims(NDArray nd)
+            => nd.ndim == 0 ? new long[] { 1 } : nd.Shape.dimensions;
+
+        /// <summary>
+        ///     Nests a flat C-order element array into lists of <paramref name="dims"/>' depth: one fresh list per axis
+        ///     position, each level statically typed (no reflection, NativeAOT-safe).
+        /// </summary>
+        /// <typeparam name="TLeaf">The innermost lists' element type (a number, <see cref="char"/>, <see cref="string"/>, or
+        ///     <c>List&lt;byte&gt;</c> for byte strings, whose own bytes are then the last level).</typeparam>
+        /// <param name="flat">The elements in C order; copied, never kept.</param>
+        /// <param name="dims">The lengths per level, 1 to the highest depth with an operator.</param>
+        /// <returns>The nested lists, statically typed as <see cref="object"/> for the operator's downcast.</returns>
+        /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>.</exception>
+        /// <exception cref="InvalidCastException">A depth no operator produces (unreachable from the operators).</exception>
+        private static object BuildList<TLeaf>(TLeaf[] flat, long[] dims)
+        {
+            ThrowIfAnyDimensionExceedsInt(dims);
+            int offset = 0;
+            switch (dims.Length)
+            {
+@@LIST_DISPATCH@@
+                default:
+                    throw new InvalidCastException(string.Create(CultureInfo.InvariantCulture, $"No list cast has depth {dims.Length}."));
+            }
+        }
+"""
+
+VIEWS_HEADER = BANNER + r"""
+using System;
+using System.Globalization;
+using System.Numerics;
+using NumSharp.Backends;
+using NumSharp.Utilities;
+
+namespace NumSharp
+{
+    public partial class NDArray
+    {
+        // ===== NDArray -> Span<T> / ReadOnlySpan<T> / Memory<T> / ReadOnlyMemory<T>: EXPLICIT VIEWS, NOT COPIES =====
+        //
+        // Every other cast copies; these ALIAS the array's buffer, the same views nd.Unsafe.Span<T>() / ReadOnlySpan<T>() /
+        // Memory<T>() / ReadOnlyMemory<T>() give - and on the owner's condition (2026-12-16): only when T is the array's own
+        // dtype and the array fits a span; otherwise the cast refuses. So a view never converts: T must be the dtype, the
+        // array must be one C-order run of its buffer (C-contiguous; an offset slice qualifies) of at most int.MaxValue
+        // elements, and the writable views (Span<T>, Memory<T>) also refuse a read-only array, as NumPy refuses a writable
+        // buffer of one (the read-only views take it).
+        //
+        // Footgun, as for nd.Unsafe: a view does NOT keep the array alive. Keep the NDArray referenced for as long as the
+        // view is used, never cast a temporary ((Span<int>)np.arange(3) can be collected while the span is still read),
+        // and never use a view after Dispose(). A Memory<T> can outlive every NDArray reference: keep one beside it.
+
+        /// <summary>
+        ///     The view casts' preconditions, in order: the array's dtype is <typeparamref name="T"/>, the array is one
+        ///     C-order run of its buffer, a writable view's array is writeable, and the element count fits a span.
+        /// </summary>
+        /// <typeparam name="T">The view's element type.</typeparam>
+        /// <param name="nd">The array (not null).</param>
+        /// <param name="kind">The view type's name (<c>Span</c>, <c>ReadOnlySpan</c>, <c>Memory</c>, <c>ReadOnlyMemory</c>),
+        ///     for refusal texts.</param>
+        /// <param name="element">The element type's C# keyword (<c>int</c>), for refusal texts.</param>
+        /// <param name="writable">True for <c>Span</c> and <c>Memory</c>, whose writes would reach the buffer.</param>
+        /// <exception cref="InvalidCastException">The dtype is not <typeparamref name="T"/> (a view cannot convert), the
+        ///     array is not C-contiguous (transposed, F-ordered, stepped or broadcast), or a writable view of a read-only
+        ///     array.</exception>
+        /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a span or
+        ///     memory can be.</exception>
+        /// <remarks>
+        ///     Every refusal text is built only on its throw path, so a view that is allowed costs a few compares and no
+        ///     allocation.
+        /// </remarks>
+        private static void RequireView<T>(NDArray nd, string kind, string element, bool writable) where T : unmanaged
+        {
+            // A view reads the buffer as it is: it cannot convert, so only the array's own element type views it (a text
+            // array's cells are no T either).
+            if (nd.GetTypeCode != InfoOf<T>.NPTypeCode)
+                throw new InvalidCastException(string.Create(CultureInfo.InvariantCulture,
+                    $"Cannot view an array of dtype {nd.dtype} as {kind}<{element}>: a view reads the buffer as it is and cannot convert; cast to {element}[] for a converted copy, or view a.astype(typeof({element}))."));
+
+            // A span is one run of memory; a transposed, F-ordered, stepped or broadcast array's logical elements are not.
+            if (!nd.Shape.IsContiguous)
+                throw new InvalidCastException(string.Create(CultureInfo.InvariantCulture,
+                    $"Cannot view a non-C-contiguous array of shape {TupleText(nd.Shape.dimensions)} as {kind}<{element}>: a view covers one C-order run of the buffer, and this array's elements are not one; cast to {element}[] for a copy, or view np.ascontiguousarray(a)."));
+
+            // NumPy refuses a writable buffer of a read-only array; the read-only views are the way in.
+            if (writable && !nd.Shape.IsWriteable)
+                throw new InvalidCastException(string.Create(CultureInfo.InvariantCulture,
+                    $"Cannot view a read-only array as {kind}<{element}>: writes through it would bypass the read-only flag; cast to ReadOnly{kind}<{element}> instead."));
+
+            if (nd.size > int.MaxValue)
+                throw new InvalidOperationException(string.Create(CultureInfo.InvariantCulture,
+                    $"Cannot view {nd.size} elements as {kind}<{element}>: its length is an int, at most int.MaxValue ({int.MaxValue}); use nd.Unsafe.AsSpan<{element}>(), a long-indexable UnmanagedSpan, instead."));
+        }
+
+        /// <summary>
+        ///     The body of every <c>(Span&lt;T&gt;)nd</c>: a writable view of the array's logical C-order elements, the
+        ///     view <c>nd.Unsafe.Span&lt;T&gt;()</c> gives. It does not keep the array alive.
+        /// </summary>
+        /// <typeparam name="T">The array's own element type.</typeparam>
+        /// <param name="nd">The array, or null.</param>
+        /// <param name="element">The element type's C# keyword, for refusal texts.</param>
+        /// <returns>The view; an empty span for a null array (as for a null T[]).</returns>
+        /// <exception cref="InvalidCastException">Another dtype, a non-C-contiguous array, or a read-only one.</exception>
+        /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements.</exception>
+        private static Span<T> ViewSpan<T>(NDArray nd, string element) where T : unmanaged
+        {
+            // A null array views as the empty span, as Span<T>'s own conversion of a null T[] does.
+            if (nd is null)
+                return default;
+            RequireView<T>(nd, "Span", element, writable: true);
+            return nd.Unsafe.Span<T>();
+        }
+
+        /// <summary>
+        ///     The body of every <c>(ReadOnlySpan&lt;T&gt;)nd</c>: a read-only view of the array's logical C-order elements
+        ///     (a read-only array included), the view <c>nd.Unsafe.ReadOnlySpan&lt;T&gt;()</c> gives. It does not keep the
+        ///     array alive.
+        /// </summary>
+        /// <typeparam name="T">The array's own element type.</typeparam>
+        /// <param name="nd">The array, or null.</param>
+        /// <param name="element">The element type's C# keyword, for refusal texts.</param>
+        /// <returns>The view; an empty span for a null array.</returns>
+        /// <exception cref="InvalidCastException">Another dtype, or a non-C-contiguous array.</exception>
+        /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements.</exception>
+        private static ReadOnlySpan<T> ViewReadOnlySpan<T>(NDArray nd, string element) where T : unmanaged
+        {
+            if (nd is null)
+                return default;
+            RequireView<T>(nd, "ReadOnlySpan", element, writable: false);
+            return nd.Unsafe.ReadOnlySpan<T>();
+        }
+
+        /// <summary>
+        ///     The body of every <c>(Memory&lt;T&gt;)nd</c>: a writable, storable view of the array's logical C-order
+        ///     elements, the manager-backed view <c>nd.Unsafe.Memory&lt;T&gt;()</c> gives. It keeps its small manager alive
+        ///     but NOT the array.
+        /// </summary>
+        /// <typeparam name="T">The array's own element type.</typeparam>
+        /// <param name="nd">The array, or null.</param>
+        /// <param name="element">The element type's C# keyword, for refusal texts.</param>
+        /// <returns>The view; an empty memory for a null array.</returns>
+        /// <exception cref="InvalidCastException">Another dtype, a non-C-contiguous array, or a read-only one.</exception>
+        /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements.</exception>
+        private static Memory<T> ViewMemory<T>(NDArray nd, string element) where T : unmanaged
+        {
+            if (nd is null)
+                return default;
+            RequireView<T>(nd, "Memory", element, writable: true);
+            return nd.Unsafe.Memory<T>();
+        }
+
+        /// <summary>
+        ///     The body of every <c>(ReadOnlyMemory&lt;T&gt;)nd</c>: a read-only, storable view of the array's logical
+        ///     C-order elements (a read-only array included), the view <c>nd.Unsafe.ReadOnlyMemory&lt;T&gt;()</c> gives. It
+        ///     keeps its small manager alive but NOT the array.
+        /// </summary>
+        /// <typeparam name="T">The array's own element type.</typeparam>
+        /// <param name="nd">The array, or null.</param>
+        /// <param name="element">The element type's C# keyword, for refusal texts.</param>
+        /// <returns>The view; an empty memory for a null array.</returns>
+        /// <exception cref="InvalidCastException">Another dtype, or a non-C-contiguous array.</exception>
+        /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements.</exception>
+        private static ReadOnlyMemory<T> ViewReadOnlyMemory<T>(NDArray nd, string element) where T : unmanaged
+        {
+            if (nd is null)
+                return default;
+            RequireView<T>(nd, "ReadOnlyMemory", element, writable: false);
+            return nd.Unsafe.ReadOnlyMemory<T>();
+        }
+"""
+
 
 def jagged_builders():
     """BuildJagged's dispatch arms and its typed levels, JaggedLevel1 .. JaggedLevel{MAX_RANK}."""
@@ -841,6 +1256,189 @@ def rectangular_builders():
             return grid;
         }}''')
     return "\n".join(arms), fills
+
+
+def list_spelling(element, depth):
+    """The C# spelling of a list nested `depth` deep around `element`: List<List<int>> for ("int", 2)."""
+    return "List<" * depth + element + ">" * depth
+
+
+def list_builders():
+    """BuildList's dispatch arms and its typed levels, ListLevel1 .. ListLevel{MAX_RANK}."""
+    arms = [f"                case {k}:\n                    return ListLevel{k}(flat, dims, 0, ref offset);"
+            for k in range(1, MAX_RANK + 1)]
+    levels = ['''        /// <summary>The innermost level of <see cref="BuildList{TLeaf}"/>: one fresh list, filled from
+        ///     <paramref name="flat"/> at <paramref name="offset"/> by one block copy into its own backing array.</summary>
+        /// <typeparam name="TLeaf">The element type.</typeparam>
+        /// <param name="flat">The elements in C order.</param>
+        /// <param name="dims">The lengths per level (each fits an int: the caller checked).</param>
+        /// <param name="axis">The level this list spans (the last one).</param>
+        /// <param name="offset">The next unread position in <paramref name="flat"/>; advanced past the list.</param>
+        /// <returns>The list, its count and capacity both the row's length.</returns>
+        private static List<TLeaf> ListLevel1<TLeaf>(TLeaf[] flat, long[] dims, int axis, ref int offset)
+        {
+            int length = (int)dims[axis];
+            var leaf = new List<TLeaf>(length);
+            // SetCount + AsSpan: the row lands in the list's backing array in one block copy, not `length` Add calls.
+            CollectionsMarshal.SetCount(leaf, length);
+            new ReadOnlySpan<TLeaf>(flat, offset, length).CopyTo(CollectionsMarshal.AsSpan(leaf));
+            offset += length;
+            return leaf;
+        }''']
+    for k in range(2, MAX_RANK + 1):
+        own = list_spelling("TLeaf", k)
+        inner = list_spelling("TLeaf", k - 1)
+        levels.append(f'''        /// <summary>A level of <see cref="BuildList{{TLeaf}}"/> {k} deep: one {k - 1}-deep child per index along
+        ///     <paramref name="axis"/>.</summary>
+        /// <typeparam name="TLeaf">The innermost element type.</typeparam>
+        /// <param name="flat">The elements in C order.</param>
+        /// <param name="dims">The lengths per level (each fits an int: the caller checked).</param>
+        /// <param name="axis">The level this list spans.</param>
+        /// <param name="offset">The next unread position in <paramref name="flat"/>; advanced past every list below.</param>
+        /// <returns>The level, typed <c>{own.replace("<", "&lt;").replace(">", "&gt;")}</c>.</returns>
+        private static {own} ListLevel{k}<TLeaf>(TLeaf[] flat, long[] dims, int axis, ref int offset)
+        {{
+            int length = (int)dims[axis];
+            var level = new {own}(length);
+            for (int i = 0; i < length; i++)
+                level.Add(ListLevel{k - 1}(flat, dims, axis + 1, ref offset));
+            return level;
+        }}''')
+    return "\n".join(arms), levels
+
+
+def xml(text):
+    """A C# spelling escaped for an XML doc comment (List<int> -> List&lt;int&gt;)."""
+    return text.replace("<", "&lt;").replace(">", "&gt;")
+
+
+def list_block(cs, np_name, kind, depth, probe):
+    """One number-target list operator with its documentation (List<T> at depth 1, nested lists above it)."""
+    spelling = list_spelling(cs, depth)
+    clause = number_clause(cs, np_name, kind)
+    if kind == "char":
+        text = ("A str or StringDType array gives its characters at its own rank: every element must be one character, "
+                "and <c>\"\"</c> reads as <c>'\\0'</c>.")
+    elif kind == "byte":
+        if depth == 1:
+            text = ("A text array is refused: its bytes are one <c>List&lt;byte&gt;</c> per element, so they come one "
+                    "level deeper, from the <c>byte</c> list cast whose depth is the array's rank + 1.")
+        else:
+            source = "0-d or 1-D" if depth == 2 else f"{depth - 1}-D"
+            text = (f"A {source} text array gives its elements' bytes, one <c>List&lt;byte&gt;</c> per element: a bytes "
+                    "element as stored, a str or StringDType element ASCII-encoded, a missing value as null.")
+    else:
+        text = text_clause(cs, kind, "jagged", depth)
+    if depth == 1:
+        summary = (f"Copies a 1-D array into a fresh <c>{xml(spelling)}</c> (a 0-d array gives a one-element list), "
+                   f"{clause}. {text}")
+        param = "A 0-d or 1-D array of any dtype and memory layout (a view is read in logical order), or null."
+        invalid = ("<paramref name=\"nd\"/> has two or more dimensions (the cast never flattens: use the nested list "
+                   f"cast of its rank){char_refusal(kind)}")
+        if kind == "byte":
+            invalid += ", or it is a text array"
+        invalid += "."
+    else:
+        summary = (f"Copies a {depth}-D array into fresh nested <c>{xml(spelling)}</c>, one new "
+                   f"<c>List&lt;{cs}&gt;</c> per innermost row, {clause}. {text}")
+        param = f"A {depth}-D array of any dtype and memory layout (a view is read in logical C order), or null."
+        if kind == "byte":
+            source = "0-d or 1-D" if depth == 2 else f"{depth - 1}-D"
+            invalid = (f"<paramref name=\"nd\"/> is a number array that is not {depth}-D, or a text array that is not "
+                       f"{source} (no cast pads or flattens).")
+        else:
+            invalid = f"<paramref name=\"nd\"/> is not {depth}-D (no cast pads or flattens){char_refusal(kind)}."
+    remarks = ("The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per "
+               "innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind "
+               "this operator - C# allows no conversion operator to an interface - so it stays a built-in reference "
+               "conversion that always throws; cast to the list itself.")
+    exceptions = [f"<exception cref=\"InvalidCastException\">{invalid}</exception>"] + text_exceptions(kind, "jagged" if depth > 1 else "vector") + [
+        "<exception cref=\"InvalidOperationException\">A dimension exceeds <see cref=\"int.MaxValue\"/>, or the array has "
+        "more elements than one .NET array holds.</exception>"]
+    return render(summary, param, exceptions, remarks, probe, f"list:{spelling}",
+                  f"public static explicit operator {spelling}(NDArray nd) => ({spelling})ToManagedList<{cs}>(nd, {depth}, \"{spelling}\");")
+
+
+def string_list_block(depth, probe):
+    """One string-target list operator with its documentation."""
+    spelling = list_spelling("string", depth)
+    if depth == 1:
+        summary = f"Copies a 1-D array into a fresh <c>List&lt;string&gt;</c> (a 0-d array gives a one-element list): {STRING_CLAUSE}."
+        param = "A 0-d or 1-D array of any dtype and memory layout (a view is read in logical order), or null."
+        invalid = ("<paramref name=\"nd\"/> has two or more dimensions (the cast never flattens: use the nested string "
+                   "list cast of its rank).")
+    else:
+        summary = (f"Copies a {depth}-D array into fresh nested <c>{xml(spelling)}</c>, one new <c>List&lt;string&gt;</c> "
+                   f"per innermost row: {STRING_CLAUSE}.")
+        param = f"A {depth}-D array of any dtype and memory layout (a view is read in logical C order), or null."
+        invalid = f"<paramref name=\"nd\"/> is not {depth}-D (no cast pads or flattens)."
+    exceptions = [
+        f"<exception cref=\"InvalidCastException\">{invalid}</exception>",
+        "<exception cref=\"UnicodeDecodeError\">A bytes element with a byte at or above <c>0x80</c> (CPython's text, as "
+        "<c>astype(str)</c> raises it).</exception>",
+        "<exception cref=\"InvalidOperationException\">A dimension exceeds <see cref=\"int.MaxValue\"/>, or the array has "
+        "more elements than one .NET array holds.</exception>"]
+    return render(summary, param, exceptions, STRING_REMARKS, probe, f"string-list:{spelling}",
+                  f"public static explicit operator {spelling}(NDArray nd) => ({spelling})ToStringList(nd, {depth}, \"{spelling}\");")
+
+
+def object_list_block(probe):
+    """The (List<object>)nd operator: NumPy's tolist() itself."""
+    summary = ("NumPy's <c>tolist()</c>: a fresh <c>List&lt;object&gt;</c> per axis position, nested one level per "
+               "dimension (a 2-D array is a <c>List&lt;object&gt;</c> of <c>List&lt;object&gt;</c> rows), each element boxed "
+               "as <see cref=\"item(long)\"/> returns it - the CLR value of a number, a <see cref=\"string\"/> for str, a "
+               "<c>byte[]</c> for bytes, the text or the NA object itself for StringDType.")
+    param = "An array of any rank, dtype and memory layout, or null."
+    exceptions = [
+        "<exception cref=\"SystemError\">A str element holds a unit above <c>U+10FFFF</c> (raised by "
+        "<c>tolist()</c>).</exception>",
+        "<exception cref=\"InvalidOperationException\">A dimension exceeds <see cref=\"int.MaxValue\"/>, the longest a "
+        "list can be.</exception>"]
+    remarks = ("A 0-d array gives a one-element list holding its scalar (the vector rule of the other casts; "
+               "<c>tolist()</c> itself returns the bare scalar). Typed nested lists are the other list casts "
+               "(<c>(List&lt;List&lt;int&gt;&gt;)nd</c>); <c>(object[])nd</c> is the same structure as arrays.")
+    return render(summary, param, exceptions, remarks, probe, "object-list:List<object>",
+                  "public static explicit operator List<object>(NDArray nd) => ToObjectList(nd);",
+                  returns="The nested lists, sharing no memory with <paramref name=\"nd\"/>; null when "
+                          "<paramref name=\"nd\"/> is null.")
+
+
+VIEW_KINDS = [
+    # (type name, writable, what it is)
+    ("Span", True, "a writable span"),
+    ("ReadOnlySpan", False, "a read-only span"),
+    ("Memory", True, "a writable, storable memory"),
+    ("ReadOnlyMemory", False, "a read-only, storable memory"),
+]
+
+
+def view_block(cs, np_name, view, writable, what, probe):
+    """One view operator (Span / ReadOnlySpan / Memory / ReadOnlyMemory of one dtype) with its documentation."""
+    spelling = f"{view}<{cs}>"
+    summary = (f"VIEWS a C-contiguous {np_name} array as {what} over its logical C-order elements - no copy: "
+               f"{'writes through it change the array, and ' if writable else ''}the array's own changes show through "
+               f"it. The view <c>nd.Unsafe.{view}&lt;{cs}&gt;()</c> gives, on the same conditions.")
+    param = ("A 0-d or N-d array whose dtype is " + np_name + ", C-contiguous (an offset slice qualifies)"
+             + (" and writeable" if writable else "") + ", with at most <see cref=\"int.MaxValue\"/> elements; or null.")
+    refusal = ("<paramref name=\"nd\"/>'s dtype is not " + np_name + " (a view cannot convert: cast to "
+               f"<c>{cs}[]</c> for a converted copy), or it is not C-contiguous (transposed, F-ordered, stepped or "
+               "broadcast: cast to an array or list for a copy)")
+    refusal += (", or it is read-only (cast to <c>ReadOnly" + view + "&lt;" + cs + "&gt;</c>)." if writable else ".")
+    exceptions = [f"<exception cref=\"InvalidCastException\">{refusal}</exception>",
+                  "<exception cref=\"InvalidOperationException\">More than <see cref=\"int.MaxValue\"/> elements, the "
+                  f"longest a {view.replace('ReadOnly', '').lower()} can be.</exception>"]
+    keep = ("A <c>Memory</c> keeps its small manager alive but not the array, and can outlive every reference to it: "
+            "keep one beside it." if "Memory" in view else "A span lives on the stack, but nothing roots the array "
+            "for it.")
+    remarks = ("Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray "
+               "referenced for as long as the view is used, never cast a temporary (<c>(" + spelling + ")np.arange(3)</c> "
+               "can be collected while the view is read), and never use the view after <c>Dispose()</c>. " + keep +
+               " A null array gives the empty view.")
+    return render(summary, param, exceptions, remarks, probe, f"view:{spelling}",
+                  f"public static explicit operator {spelling}(NDArray nd) => View{view}<{cs}>(nd, \"{cs}\");",
+                  returns="The view of <paramref name=\"nd\"/>'s buffer (" + (
+                      "writes go into the array" if writable else "read-only") + "); the empty view when "
+                      "<paramref name=\"nd\"/> is null.")
 
 
 def number_clause(cs, np_name, kind):
@@ -1093,7 +1691,7 @@ def wrap_doc(text, first_prefix, rest_prefix=None, width=120):
 
 
 def generate(probe):
-    """The whole C# file as one LF-terminated string."""
+    """Every generated C# file, as {path: LF-terminated text}: the array casts, the list casts and the span views."""
     jagged_arms, jagged_levels = jagged_builders()
     rect_arms, rect_fills = rectangular_builders()
     header = HEADER.replace("@@JAGGED_DISPATCH@@", jagged_arms).replace("@@RECT_DISPATCH@@", rect_arms)
@@ -1115,27 +1713,52 @@ def generate(probe):
         blocks.append(string_block("rect", rank, probe))
     blocks.append("        // ----- object (tolist) -----")
     blocks.append(object_block(probe))
-    return header + "\n" + "\n\n".join(blocks) + "\n" + FOOTER
+    arrays = header + "\n" + "\n\n".join(blocks) + "\n" + FOOTER
+
+    list_arms, list_levels = list_builders()
+    blocks = list(list_levels)
+    for _code, cs, np_name, kind in DTYPES:
+        blocks.append(f"        // ----- List<{cs}> -----")
+        for depth in range(1, MAX_RANK + 1):
+            blocks.append(list_block(cs, np_name, kind, depth, probe))
+    blocks.append("        // ----- List<string> -----")
+    for depth in range(1, MAX_RANK + 1):
+        blocks.append(string_list_block(depth, probe))
+    blocks.append("        // ----- List<object> (tolist) -----")
+    blocks.append(object_list_block(probe))
+    lists = LISTS_HEADER.replace("@@LIST_DISPATCH@@", list_arms) + "\n" + "\n\n".join(blocks) + "\n" + FOOTER
+
+    blocks = []
+    for _code, cs, np_name, _kind in DTYPES:
+        blocks.append(f"        // ----- {cs} views -----")
+        for view, writable, what in VIEW_KINDS:
+            blocks.append(view_block(cs, np_name, view, writable, what, probe))
+    views = VIEWS_HEADER + "\n" + "\n\n".join(blocks) + "\n" + FOOTER
+    return {OUTPUT: arrays, LISTS_OUTPUT: lists, VIEWS_OUTPUT: views}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--check", action="store_true", help="exit 1 when the file is not what the generator writes")
+    parser.add_argument("--check", action="store_true", help="exit 1 when a file is not what the generator writes")
     parser.add_argument("--probe", action="store_true", help="mark every operator [Obsolete] to list its call sites")
     args = parser.parse_args()
 
-    text = generate(args.probe)
+    files = generate(args.probe)
     if args.check:
-        current = OUTPUT.read_bytes().decode("utf-8") if OUTPUT.exists() else None
-        if current != text:
-            print(f"{OUTPUT} is stale: run python tools/gen_ndarray_array_casts.py", file=sys.stderr)
+        stale = [path for path, text in files.items()
+                 if (path.read_bytes().decode("utf-8") if path.exists() else None) != text]
+        for path in stale:
+            print(f"{path} is stale: run python tools/gen_ndarray_array_casts.py", file=sys.stderr)
+        if stale:
             return 1
-        print(f"{OUTPUT} is current")
+        for path in files:
+            print(f"{path} is current")
         return 0
 
-    # Bytes, not text mode: Windows text mode would write CRLF, and the repository stores .cs files with LF.
-    OUTPUT.write_bytes(text.encode("utf-8"))
-    print(f"wrote {OUTPUT} ({text.count('explicit operator')} operators{', PROBE' if args.probe else ''})")
+    for path, text in files.items():
+        # Bytes, not text mode: Windows text mode would write CRLF, and the repository stores .cs files with LF.
+        path.write_bytes(text.encode("utf-8"))
+        print(f"wrote {path} ({text.count('explicit operator')} operators{', PROBE' if args.probe else ''})")
     return 0
 
 
