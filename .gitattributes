@@ -52,3 +52,9 @@ test/inventory/generated/**                linguist-generated=true -diff
 docs/website-src/docs/data/**              linguist-generated=true -diff
 test/NumSharp.Tests.Oracle/Fuzz/corpus/**  linguist-generated=true -diff
 test/NumSharp.Tests.Oracle/Fuzz/Lifetime/corpus/**  linguist-generated=true -diff
+
+# Recorded program output, compared byte for byte: microgpt.py's progress lines end in a bare "\r", and the
+# last one is followed by the "\n" of the inference header, so the file holds one "\r\n" that text
+# normalization would rewrite. makemore's names.txt (the example's input.txt) is data, not reviewed.
+examples/gist/karpathy/microgpt-output.txt  -text linguist-generated=true -diff
+examples/gist/karpathy/input.txt            linguist-generated=true -diff

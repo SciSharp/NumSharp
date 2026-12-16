@@ -17,19 +17,23 @@ public class KarpathyDemoTests
     /// cannot load the OpenBLAS backend the transcript was recorded with.
     /// </summary>
     /// <param name="name">The transcript section (<c>--- name ---</c>) and demo to run.</param>
+    /// <remarks>
+    /// microGPT is not a demo of the runner: <c>microgpt.cs</c> is a program of its own, and
+    /// <see cref="KarpathyMicroGptTests"/> compares its whole output with Karpathy's.
+    /// </remarks>
     [DataTestMethod]
     [DataRow("rnn")] [DataRow("pong")] [DataRow("lstm")]
-    [DataRow("microgpt")] [DataRow("nes")] [DataRow("walk")]
+    [DataRow("nes")] [DataRow("walk")]
     public void EveryActualDemo_PrintsItsMeasuredResultsAndSamples(string name)
     {
         string golden = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "KarpathyDemoOutput.txt")).Replace("\r\n", "\n");
         var sections = Regex.Matches(golden, @"(?ms)^--- ([a-z]+) ---\n(.*?)(?=^--- [a-z]+ ---|\z)");
-        Assert.AreEqual(6, sections.Count);
+        Assert.AreEqual(5, sections.Count);
         string? expected = null;
         foreach (Match section in sections) if (section.Groups[1].Value == name) expected = section.Groups[2].Value;
         Assert.IsNotNull(expected);
         Action demo = name switch { "rnn" => MinimalCharacterRnn.Demo, "pong" => PongPolicyGradient.Demo,
-            "lstm" => BatchedLstm.Demo, "microgpt" => MicroGpt.Demo, "nes" => NaturalEvolutionStrategies.Demo,
+            "lstm" => BatchedLstm.Demo, "nes" => NaturalEvolutionStrategies.Demo,
             "walk" => StableDiffusionWalk.Demo, _ => throw new ArgumentException(name) };
         using var probe = np.zeros(0);
         var engine = probe.TensorEngine; var previousBackend = engine.Blas;

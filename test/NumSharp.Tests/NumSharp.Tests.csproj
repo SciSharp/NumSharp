@@ -100,6 +100,17 @@
     <None Include="../../examples/gist/karpathy/demo-output.txt" Link="KarpathyDemoOutput.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <!-- Examples/KarpathyMicroGptTests: the microGPT example is a .NET 10 file-based program (top-level statements,
+       `dotnet run microgpt.cs`), so the test compiles its text in memory with the compiler of the .NET 10 SDK
+       (Roslyn 5.0, C# 14: it honours NumSharp's [OverloadResolutionPriority], which a C# 12 compiler ignores) and
+       compares what it prints with Karpathy's recorded run. The files are copied as data, never compiled here. -->
+  <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.0.0" />
+    <None Include="../../examples/gist/karpathy/microgpt.cs" Link="KarpathyMicroGpt/microgpt.cs" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../examples/gist/karpathy/input.txt" Link="KarpathyMicroGpt/input.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../examples/gist/karpathy/microgpt-output.txt" Link="KarpathyMicroGpt/microgpt-output.txt" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
   <ItemGroup>
     <None Include="data\*">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>

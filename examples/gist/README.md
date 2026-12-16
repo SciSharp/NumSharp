@@ -2,7 +2,7 @@
 
 Ported Gist implementation filenames use `GitHubHandle.GistName.cs`, preserving the author's GitHub-handle casing—for example, `karpathy.NaturalEvolutionStrategies.cs` and `EderSantana.CatchReinforcementLearning.cs`. Runner/reference/test infrastructure is not a Gist and keeps its own name. Historical verification records retain their original observed paths; [filename-renames.json](filename-renames.json) maps those paths to the byte-identical renamed implementations.
 
-Also available: [Karpathy's RNN, Pong policy gradients, batched LSTM and microGPT](karpathy/README.md), with a six-example runner including the existing NES and Stable Diffusion walk routines. Their sources/tests/evidence are separate from this original top-ten selection.
+Also available: [Karpathy's RNN, Pong policy gradients, batched LSTM and microGPT](karpathy/README.md), with a five-example runner including the existing NES and Stable Diffusion walk routines; microGPT is a program of its own (`dotnet run microgpt.cs`) that prints Karpathy's output byte for byte. Their sources/tests/evidence are separate from this original top-ten selection.
 
 These are functional C# implementations of the numerical routines from the **top ten entries in our saved stars × NumPy-call-site Gist ranking**. Every implementation starts with its original Gist link and pinned revision. Ten main Python files and four companions are represented in ten C# implementation files; [SOURCES.md](SOURCES.md) and [sources.json](sources.json) record exact selection, hashes, scope and attribution.
 

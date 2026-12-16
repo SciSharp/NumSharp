@@ -9,276 +9,69 @@
   "source_bytes": 9319,
   "source_sha256": "d47d88c2fd432c8ebdc1048beab7f7eb64ea7e0e664e11b812d72a6d95ebccee",
   "source_license": "No explicit license declaration in the inspected pinned file; attribution does not imply a license grant.",
-  "implementation": "examples/gist/karpathy/karpathy.MicroGpt.cs",
-  "status": "Implemented; actual pass/fail counts and measured diagnostics come from central TRX artifacts.",
+  "implementation": "examples/gist/karpathy/microgpt.cs",
+  "status": "Implemented 2026-12-15: microgpt.py statement for statement, each Value holding an NDArray; prints the original's recorded run byte for byte. Replaces the matrix port karpathy.MicroGpt.cs.",
   "reference_tiers": [
     {
-      "tier": "vectorized_numpy_byte_contract",
-      "description": "Independent NumPy implementation of the matrix forward pass, analytic derivatives and Adam. The same NumSharp parameter buffers are exported zero-copy; the reference computes independently. Logits, loss, every gradient, updated weights and both Adam moments use exact dtype/shape/byte assertions. NumPy is not the original source implementation: the original is scalar Python.",
-      "runtime": "NumPy 2.4.2, CPython 3.12.12 for the initial reference execution; final runtime records are in verification artifacts."
+      "tier": "original_program_recorded_output",
+      "description": "The pinned microgpt.py, run unmodified on makemore's names.txt (examples/gist/karpathy/input.txt) under CPython 3.12.12 on Windows x64 (2026-12-15, 126 s). Its stdout, with Windows' text-mode translation of print's \"\\n\" into \"\\r\\n\" undone, is examples/gist/karpathy/microgpt-output.txt. The C# program must print exactly that text.",
+      "output_sha256": "370908e0641e69cca6f3c3ae9b5abbecc13a7e203938a9f40baf1115aa36f819",
+      "output_bytes": 31431,
+      "dataset_sha256": "0a30b5557f192f32ab962680889aac5f6fda0f4cecf40a6d0b5694f58ea8cc4d",
+      "comparison": "character for character, no tolerance"
     },
     {
-      "tier": "original_scalar_equations_value_contract",
-      "description": "Separately expressed scalar-list causal forward equations, with explicit sequential summation and prefix key/value history like the source Value graph. Compared numerically, not claimed byte-identical to matrix BLAS/reductions. Analytic gradients also undergo exhaustive finite-difference checking.",
-      "absolute_logit_gate": 2e-14,
-      "initial_numpy_probe_scalar_difference": 1.3877787807814457e-17,
-      "initial_numpy_probe_gradient_max_normalized_error": 1.389675942153014e-9
-    },
-    {
-      "tier": "pinned_original_scalar_autograd_short_run",
-      "description": "KarpathyOriginalSource.Load embeds and SHA256-verifies the original microgpt.py, AST-selects its unmodified Value/linear/softmax/rmsnorm/gpt definitions, and executes three actual Value-graph backward/Adam steps plus twenty autoregressive samples. Shared starting parameter bytes; small local documents; declared shared NumPy uniform stream for sampling.",
-      "rtol": 1e-9,
-      "atol": 1e-11,
-      "claim": "Numerical scalar-source parity, NOT scalar-source bit identity. Separate NumPy ledger retains exact bytes."
+      "tier": "parameter_distance_measurement",
+      "description": "Measured once while building the port (2026-12-15), not a test: the trained parameters against a C# port of the original's scalar Value graph whose initial and trained parameters both hashed equal to Python's (sha256 48f54a8c... and 36b6f636...).",
+      "max_absolute_difference": 6.051e-15,
+      "max_relative_difference": 1.376e-11,
+      "bit_identical_parameters": "201 of 4192"
     }
   ],
   "cases": [
     {
-      "case_id": "MICROGPT-TOKENIZER",
-      "source_lines": [
-        [
-          23,
-          27
-        ],
-        [
-          155,
-          158
-        ]
-      ],
-      "kind": "source_numerical_contract",
+      "case_id": "MICROGPT-RECORDED-RUN-FIXTURES",
+      "kind": "oracle_integrity",
       "tests": [
-        "KarpathyMicroGptTests.Tokenizer_UsesCodePointOrderAndSharedBosEndMarker",
-        "KarpathyMicroGptTests.ContextTruncationAndBadArguments_AreExplicit"
+        "KarpathyMicroGptTests.Fixtures_AreKarpathysRecordedRunAndItsNames"
       ],
       "assertions": [
-        "Vocabulary sorted by Unicode code point, with a single shared BOS/end token",
-        "Encode/decode round trip including a supplementary Unicode character",
-        "Unknown tokens and invalid context lengths rejected",
-        "Long documents are truncated at the configured block size"
+        "microgpt-output.txt is the recorded run (sha256 370908e0...), so a line-end conversion of its one \"\\r\\n\" or of any line fails before the program runs",
+        "input.txt is makemore's names.txt at commit 988aa59 (sha256 0a30b555..., 32,033 names)"
       ],
       "limits": [
-        "The caller supplies documents; no file download or hidden corpus normalization is claimed."
+        "The recording is Windows' (UCRT math functions); a Linux or macOS run of either program uses that system's libm."
       ]
     },
     {
-      "case_id": "MICROGPT-ORIGINAL-DIMENSIONS",
+      "case_id": "MICROGPT-WHOLE-PROGRAM-OUTPUT",
       "source_lines": [
         [
-          75,
-          90
-        ]
-      ],
-      "kind": "source_parameter_configuration",
-      "tests": [
-        "KarpathyMicroGptTests.OriginalDefaultDimensions_Have4192ParametersFor27Tokens_AndLiveBeyondCallerScope",
-        "KarpathyMicroGptLiveTests.CompleteTransformer_LogitsLossAndEveryGradient_ExactNumpy"
-      ],
-      "assertions": [
-        "Default one layer, width 16, four heads and context 16",
-        "27-token configuration has 4192 parameters across nine matrices",
-        "Model parameters and optimizer storage remain valid after a surrounding temporary scope closes",
-        "Forward/backward covers original width/head configuration and an additional two-layer configuration"
-      ],
-      "limits": [
-        "Initialization has the source's Gaussian standard deviation .08 but uses NumPy RandomState, not Python random.gauss. No identical source RNG state is asserted."
-      ]
-    },
-    {
-      "case_id": "MICROGPT-COMPLETE-CAUSAL-FORWARD",
-      "source_lines": [
-        [
-          94,
-          143
-        ]
-      ],
-      "kind": "source_architecture_and_forward",
-      "tests": [
-        "KarpathyMicroGptTests.CausalAttention_FutureTokensCannotChangeEarlierOutputs",
-        "KarpathyMicroGptLiveTests.CompleteTransformer_LogitsLossAndEveryGradient_ExactNumpy",
-        "KarpathyMicroGptLiveTests.OriginalDimensionCausalModel_AgreesWithScalarValueEquations"
-      ],
-      "assertions": [
-        "Token plus position embedding followed by the initial RMSNorm and the separate pre-attention RMSNorm",
-        "All Q/K/V projections, four causal attention heads, output projection and residual",
-        "Pre-MLP RMSNorm, 4x expansion, ReLU, contraction and residual, with no biases or final normalization",
-        "All logits are checked against independent NumPy; scalar-list equations are checked at their separate stated tolerance",
-        "Changing future tokens cannot change earlier logits"
-      ],
-      "limits": [
-        "Full-sequence masked matrix attention replaces incremental scalar computation. Prefix recomputation during inference replaces the source key/value cache; this is an efficiency difference, not a missing causal operation."
-      ]
-    },
-    {
-      "case_id": "MICROGPT-COMPLETE-BACKPROP",
-      "source_lines": [
-        [
-          29,
-          72
-        ],
-        [
-          160,
-          171
-        ]
-      ],
-      "kind": "analytic_reverse_mode_replacement",
-      "tests": [
-        "KarpathyMicroGptTests.EveryParameterGradient_AgreesWithCentralDifferences",
-        "KarpathyMicroGptLiveTests.CompleteTransformer_LogitsLossAndEveryGradient_ExactNumpy",
-        "KarpathyMicroGptTests.OwningGradientBatch_SurvivesCallerScopeAndCanUpdateModel"
-      ],
-      "assertions": [
-        "Every parameter gradient, including repeated-token embedding scatter and position embedding gradients, is compared with independent NumPy analytic derivatives",
-        "Every element of the 228-parameter small model is perturbed in both directions with delta=1e-5",
-        "Finite-difference error abs(numeric-analytic)/(1+abs(numeric)+abs(analytic)) must remain below 2e-6",
-        "Loss and all output logits are also checked"
-      ],
-      "limits": [
-        "A general-purpose scalar Value autograd API is not ported. Its complete transformer chain rule is implemented manually at matrix level, including all attention/softmax/RMSNorm/residual/MLP derivatives."
-      ]
-    },
-    {
-      "case_id": "MICROGPT-ADAM",
-      "source_lines": [
-        [
-          146,
-          149
-        ],
-        [
-          173,
-          182
-        ]
-      ],
-      "kind": "source_optimizer",
-      "tests": [
-        "KarpathyMicroGptLiveTests.AdamFourUpdates_AllWeightsAndBothMoments_ExactNumpy",
-        "KarpathyMicroGptTests.ActualTrainingLowersCorpusLoss_AndProducesTwentyBoundedSamples"
-      ],
-      "assertions": [
-        "Source beta1=.85, beta2=.99, epsilon=1e-8, both bias corrections and linear learning-rate decay",
-        "Every weight and both moment buffers compare byte-for-byte after each of four independent NumPy updates",
-        "The actual training path updates every parameter and advances the optimizer step counter"
-      ],
-      "limits": [
-        "Adam is used, not a surrogate optimizer or frozen-weight forward-only demonstration."
-      ]
-    },
-    {
-      "case_id": "MICROGPT-ACTUAL-LOCAL-TRAINING",
-      "source_lines": [
-        [
-          14,
-          21
-        ],
-        [
-          151,
-          184
-        ]
-      ],
-      "kind": "bounded_training_with_explicit_dataset_adaptation",
-      "tests": [
-        "KarpathyMicroGptTests.ActualTrainingLowersCorpusLoss_AndProducesTwentyBoundedSamples",
-        "KarpathyMicroGptTests.OriginalDefaultThousandStepSchedule_TrainsEveryStepAndImprovesLocalCorpus",
-        "KarpathyMicroGptTests.ContextTruncationAndBadArguments_AreExplicit",
-        "KarpathyMicroGptLiveTests.TwentySamplesAfterTraining_MatchIndependentAutoregressiveInference"
-      ],
-      "assertions": [
-        "Both a 200-update diagnostic and the original default 1000-update schedule genuinely train on ten embedded local names at the original architecture dimensions",
-        "All per-step losses finite, every default step callback observed, optimizer step count 1000, full-corpus post-training loss below 75 percent of pre-training loss",
-        "Independent NumPy pre-execution observed full-corpus loss 2.649477742973952 to .5453333686931137 on the 200-update fixture",
-        "Local fixture vocabulary 13, parameter count 3744",
-        "Demo uses the original 1000-update count followed by twenty generated samples"
-      ],
-      "limits": [
-        "The source's remotely downloaded names.txt, shuffled document order and Python RNG stream are not reproduced",
-        "No claim is made about the loss curve or generated names of the original full downloaded corpus"
-      ]
-    },
-    {
-      "case_id": "MICROGPT-TWENTY-SAMPLED-NAMES",
-      "source_lines": [
-        [
-          186,
+          1,
           200
         ]
       ],
-      "kind": "functional_autoregressive_inference",
+      "kind": "original_program_output_contract",
       "tests": [
-        "KarpathyMicroGptTests.ActualTrainingLowersCorpusLoss_AndProducesTwentyBoundedSamples",
-        "KarpathyMicroGptLiveTests.TwentySamplesAfterTraining_MatchIndependentAutoregressiveInference"
+        "KarpathyMicroGptTests.MicroGptCs_PrintsKarpathysOutput_ByteForByte"
       ],
       "assertions": [
-        "Twenty actual autoregressive samples at temperature .5 with context cap 16 and BOS termination",
-        "Samples contain only vocabulary characters and are reproducible for the supplied seed",
-        "An independently executed NumPy sampling loop over the same trained parameter buffers must produce the same twenty token sequences",
-        "Inference consumes trained logits rather than a canned list of names"
+        "microgpt.cs is compiled as `dotnet run microgpt.cs` compiles it (its #: directives removed, the SDK's implicit usings, the shared framework and NumSharp.Core referenced; Roslyn 5.0, C# 14) and run in a folder holding input.txt",
+        "Dataset, random.shuffle and tokenizer: 'num docs: 32033' and 'vocab size: 27'",
+        "Parameter initialization by random.gauss in the original's order: 'num params: 4192'",
+        "All 1,000 training steps: every '\\r'-terminated loss line, to four decimals",
+        "The inference header and all 20 sampled names, drawn by random.choices at temperature 0.5",
+        "The whole stdout equals microgpt-output.txt character for character; a changed seed fails at the first loss line and a changed temperature at the first name (negative controls run 2026-12-15)"
       ],
       "limits": [
-        "Categorical inverse-CDF sampling uses NumPy RandomState instead of Python random.choices. Exact generated strings are compared within that explicitly specified RNG contract, not against nonexistent original sample-output fixtures."
-      ]
-    },
-    {
-      "case_id": "MICROGPT-PINNED-ORIGINAL-SHORT-RUN",
-      "source_lines": [
-        [
-          29,
-          72
-        ],
-        [
-          94,
-          143
-        ],
-        [
-          151,
-          200
-        ]
-      ],
-      "kind": "pinned_original_short_run",
-      "tier": "KarpathyShortRun",
-      "tests": [
-        "KarpathyMicroGptLiveTests.OriginalValueGraph_ThreeTrainingUpdatesAndTwentySamples_NumericalParity"
-      ],
-      "assertions": [
-        "Actual original scalar-autograd loss.backward executes at all three updates",
-        "Every loss/logit/parameter gradient, updated weight and Adam moment compared at each update",
-        "Twenty samples from original incremental-key/value computation match the port",
-        "Full maximum absolute state difference is recorded in TRX"
-      ],
-      "limits": [
-        "Original scalar graph and vectorized reduction order differ; explicit rtol1e-9/atol1e-11 value gate, not a byte fallback",
-        "Explicit small model/documents and shared NumPy sampling stream; no original remote corpus/Python RNG equivalence"
-      ]
-    },
-    {
-      "case_id": "MICROGPT-EVERY-UPDATE-BYTE-LEDGER",
-      "kind": "independent_numpy_byte_ledger",
-      "tier": "KarpathyByteParity",
-      "tests": [
-        "KarpathyMicroGptLiveTests.ShortTrainingLedger_EveryLossLogitGradientAndAdamState_ByteExactNumpy"
-      ],
-      "assertions": [
-        "Six alternating-document updates with228 dtype/shape/byte checkpoints",
-        "Every loss/logit/allninegradientarrays and eachupdatedweight/firstmoment/secondmoment match before moving to next update",
-        "Python evolves independent parameter copies after one initial shared-buffer export"
-      ],
-      "limits": [
-        "Exact NumPy matrix formulation; not a scalar Python byte claim"
+        "net10.0 only: the example is a .NET 10 file-based program and uses .NET 9's Enumerable.Index.",
+        "The run uses NumSharp's own kernels (TensorEngine.Blas null), as the standalone program does."
       ]
     }
   ],
   "exclusions": [
     {
-      "case_id": "MICROGPT-NETWORK-AND-FILE-IO",
-      "source_lines": [
-        [
-          9,
-          21
-        ]
-      ],
-      "status": "not_executed",
-      "reason": "No input.txt, urllib download, external dataset or file side effect. Callers supply local names; the demo uses a committed in-code fixture."
-    },
-    {
-      "case_id": "MICROGPT-SCALAR-ENGINE-BYTE-IDENTITY",
+      "case_id": "MICROGPT-PARAMETER-BIT-IDENTITY",
       "source_lines": [
         [
           29,
@@ -286,34 +79,22 @@
         ],
         [
           94,
-          143
+          144
         ]
       ],
       "status": "explicitly_not_claimed",
-      "reason": "Matrix BLAS/reduction order and manually accumulated derivatives need not equal the original scalar Value graph bit-for-bit. Independent NumPy byte tests and scalar-equation value/finite-difference tests are separate contracts."
+      "reason": "A Value holding an NDArray sums a vector at once where the original's scalar graph adds one product at a time, so trained parameters differ from the original's by up to 6.1e-15 (1.4e-11 relative). The claim is the printed output, which that gap does not reach."
     },
     {
-      "case_id": "MICROGPT-ORIGINAL-RNG-AND-CORPUS-OUTPUT",
+      "case_id": "MICROGPT-NETWORK-DOWNLOAD",
       "source_lines": [
         [
-          12,
-          21
-        ],
-        [
-          80,
-          88
-        ],
-        [
-          152,
-          184
-        ],
-        [
-          187,
-          200
+          15,
+          18
         ]
       ],
-      "status": "explicit_adaptation",
-      "reason": "Original random.shuffle/gauss/choices streams and the full remote dataset are not reproduced; there are no fixed original numerical outputs to invent. Model, loss, optimizer and sampling algorithms are fully implemented."
+      "status": "not_executed",
+      "reason": "The program downloads names.txt only when input.txt is missing, as the original does; the test supplies the committed copy and never reaches the network."
     }
   ]
 }
