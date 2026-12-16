@@ -53,6 +53,21 @@ NumSharp focuses on:
   <a href="https://scisharp.github.io/NumSharp/docs/NDArray.html">Click here to see code <strong>Getting Started</strong></a>
 </p>
 
+<p align="center">
+  <a href="https://scisharp.github.io/NumSharp/docs/microgpt.html">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/website-src/images/microgpt-side-by-side-dark.png">
+      <img alt="Karpathy's microgpt.py beside its C# translation on NumSharp, statement for statement: the Adam update, softmax and rmsnorm, one attention head, and the forward pass, loss and backward pass of a training step" src="docs/website-src/images/microgpt-side-by-side-light.png">
+    </picture>
+  </a>
+</p>
+
+<p align="center">
+  <strong>Karpathy's <a href="https://gist.github.com/karpathy/8627fe009c40f57531cb18360106ce95">microgpt.py</a>, line for line in C#.</strong>
+  Same data, same random numbers, the same output byte for byte.
+  <a href="https://scisharp.github.io/NumSharp/docs/microgpt.html">See both files side by side</a>
+</p>
+
 ## Features
 
 ### The array

@@ -91,6 +91,11 @@
     href: interop/torchsharp.md
   - name: System.Drawing
     href: extensions/bitmap.md
+- name: Examples
+  expanded: true
+  items:
+  - name: microgpt.py and microgpt.cs
+    href: microgpt.md
 - name: NumPy API Coverage & Support
   href: coverage-support-dashboard.md
   expanded: false
