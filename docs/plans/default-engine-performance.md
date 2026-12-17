@@ -1,6 +1,9 @@
 # DefaultEngine performance plan
 
-Track each change here from measurement through integration on `journey5`. The estimates below compare isolated
+Track each change here from measurement through integration on `journey5`. See the
+[second survey on journey5](#second-survey-on-journey5) for current priorities and NumPy 2.5.4 measurements.
+
+The original estimates below compare isolated
 prototypes with the managed engine at `a05a2246` on an i9-13900K, .NET 10 Release, using NumPy 2.4.2 as the
 reference. They apply to the specified inputs only. Remeasure on `journey5` with its pinned NumPy before closing a row.
 
@@ -19,6 +22,172 @@ reference. They apply to the specified inputs only. Remeasure on `journey5` with
 | Reuse the float64 sort result as radix scratch | Planned | 1.25× for 4,194,304 random values, 27× for the strictly increasing shortcut at 1,048,576 | Pin signed zeros and NaN bits. Keep in-place and index sorts separate. |
 | Reduce integer rows in physical order when the outer stride is negative | Planned | 8.7× for 1024×1024 int32 | Preserve logical output order and view offsets |
 | Fill constant masks for integer `isnan`, `isinf` and `isfinite` | Planned | 10.9× for `isnan` on 1,048,576 int32 values | Preserve result type and order, `out=` and `where=` |
+
+## Second survey on journey5
+
+The baseline is `e58b7b79`, after the float16 scan changes. **Start with same-dtype broadcast copies.**
+They reuse a mechanism already tested for casts, need no arithmetic and close a measured gap to NumPy.
+For workloads without broadcasts, the first choice is float16 axis `argmax` and `argmin`.
+The ranking weighs time saved, how broadly a change applies and how much behavior needs new proof.
+Case counts describe this sample. We have no production frequency data.
+
+| Priority | Work item | Status | Prototype speedup at 1,048,576 inputs | Parity risk |
+|---|---|---|---|---|
+| 1 | [Copy a repeated row in output order](#same-dtype-broadcast-copies) | Prototyped | 15.52–66.03× for `astype` with an unchanged dtype | Low |
+| 2 | [Compare float16 bit patterns in axis arg reductions](#float16-arg-reductions) | Prototyped | 16.19× for `argmax`, 17.50× for `argmin` | Low to moderate |
+| 3 | [Evaluate a broadcast unary operation once per row](#repeated-unary-inputs) | Prototyped | 134.27× for float16 `exp`, 6.84–13.91× for three other cases | Moderate |
+| 4 | [Extend the real close scan to views](#close-comparisons-on-views) | Prototyped | 11.03× for step two, 16.72× for reversed rows, 4.91× for a row operand | Moderate |
+| 5 | [Cache float16 `exp` and `sin` results](#float16-transcendental-tables) | Prototyped | 18.30–20.30× warm, 6.87–7.07× including table construction | Moderate |
+| 6 | [Write repeated values directly into fresh storage](#repeat-with-a-scalar-count) | Prototyped | 4.07–5.95× for `repeat(a, 2)` on flat float64 and int32 | Low for allocation, moderate for SIMD |
+| 7 | [Reuse sorted float64 values in `unique`](#float64-unique-and-sort) | Prototyped | 1.20× on random data, about 24 MiB less managed allocation per call | Moderate |
+| 8 | [Fuse dense complex close comparisons](#complex-close-comparisons) | Prototyped | 1.38× for random `isclose`, 8.39× for equal `allclose` | Moderate to high |
+
+These are **isolated experiments**. The library and its public API are unchanged. Each multiplier is
+the smaller of two runs' best-time speedups, measured against the current managed implementation.
+That comparison answers a different question from `NPY/NS`, which divides NumPy time by NumSharp time.
+A route can already beat NumPy and still spend several milliseconds on avoidable work.
+The alternatives for broadcast and dense float16 `exp` overlap. Their speedups cannot be multiplied.
+
+### Current gaps to NumPy
+
+Of 398 fixtures, 395 matched NumPy 2.5.4 on dtype, shape, element strides and a SHA-256 digest of the
+logical C-order bytes in both runs. Of those, 332 ran at least as fast as NumPy by best time. The
+[full survey](default-engine-survey.csv) includes every case, both passes and all exclusions.
+
+| Case at 1,048,576 inputs | NumPy ms | NumSharp ms | NPY/NS | Extra ms in NumSharp |
+|---|---:|---:|---:|---:|
+| `unique`, flat random float64 | 12.165 | 16.121 | 0.75 | 3.956 |
+| `sort`, flat random float64 | 9.432 | 12.894 | 0.73 | 3.462 |
+| `sort`, flat sorted float64 | 9.222 | 12.631 | 0.73 | 3.409 |
+| `sort`, 1,024 float64 rows | 6.033 | 9.414 | 0.64 | 3.381 |
+| `astype(int32)`, repeated int32 row | 0.795 | 3.118 | 0.25 | 2.324 |
+| `exp`, repeated float16 row | 5.013 | 6.457 | 0.78 | 1.444 |
+| `sin`, flat float16 | 4.055 | 5.477 | 0.74 | 1.421 |
+| `exp`, flat float16 | 4.941 | 6.196 | 0.80 | 1.255 |
+| `argmax`, float16 axis 1 | 1.326 | 2.119 | 0.63 | 0.793 |
+
+The largest absolute cost among million-element searches was float64 `searchsorted`, but it already
+finished in 67.48 ms against NumPy's 135.79 ms. Keep it behind the measured opportunities.
+The existing reversed int32 row reduction still takes 0.654 ms against 0.382 ms, with 97.3% of sampled
+time in `AxisReductionScalarHelper`. Keep it planned. Constant integer masks have lower priority.
+`isnan(int32)` takes 0.154 ms against 0.326 ms. The other pending item, float64 sort, also affects `unique`.
+
+### Same-dtype broadcast copies
+
+[NDIter.CopyAs](../../src/NumSharp.Core/Backends/Iterators/NDIter.cs) declines a broadcast run when
+the source and destination dtypes match. `WordCopyStrided4B` accounted for 98.3% of samples on a repeated
+int32 row. A `(0, 1)` source has a `(1, 1024)` destination under `order='K'`. Copy one raw element into
+each column and use the existing `ReplicateFirstElement` to fill it. The int32 prototype reduced
+3.216 ms to 0.090 ms in the first pass. The follow-up measured
+`np.copy` itself at 31.48× for int32, 16.03× for float64 and 59.21× for float16.
+
+Begin with fresh, fixed-width numeric results. Preserve offsets, negative strides, signed zeros, NaN
+payloads, raw Boolean bytes and independent writable storage. Exercise `copy=False`, explicit orders,
+short runs and partially broadcast views. Keep object-like storage and overlapping assignments separate.
+
+### Float16 arg reductions
+
+[ArgReductionAxisHalf](../../src/NumSharp.Core/Backends/Default/Math/Reduction/Default.Reduction.ArgMax.cs)
+widens each half to double. The reduction and conversion together accounted for 98.2% of sampled time.
+For contiguous rows, compare 16 unsigned keys at a time, map both zeros to the same key and every NaN
+above the numbers. Locate the first equal key in a second pass. For `argmin`, flip the sign bit
+before mapping the key. On 1024² float16 values, `argmax` took 2.166 → 0.116 ms in the first pass.
+
+NumPy fixtures covered widths 1, 15, 16, 17, 31, 33 and 257, shuffled half bit patterns, zeros of both
+signs, all NaNs and repeated infinities. Check short rows, early NaNs, `out=`, `keepdims`, empty axes
+and the scalar fallback before choosing a cutoff. Avoid a second pass for a row that ends the search early.
+
+### Repeated unary inputs
+
+The float16 2-D `exp` loop took 98.7% of samples. Apply the same ufunc to one row, then copy that
+result into each row of the fresh C-order output. In the first pass float16 `exp` took 6.184 → 0.045 ms.
+The same strategy helped float64 `exp` and `sin` and complex128 → float64 `abs`. The output layout of
+these ufuncs differs from a KEEPORDER cast. Check each operation's vector and scalar tails, output dtype,
+signed zeros, signaling NaNs and warnings. Start with identical rows, no mask and no supplied output.
+
+### Close comparisons on views
+
+The [dense close scan](../../src/NumSharp.Core/Backends/Kernels/CloseScan.cs) already takes 0.413 ms
+on flat float64 pairs. For a step-two first input the composition requests ten buffers. The trial
+loaded only the selected lanes and wrote one mask, taking 7.047 → 0.618 ms. Reversed outer rows
+and a single reference row can reuse the contiguous inner scan. Retain separate multiplication and
+addition, finite-reference asymmetry, equal infinities, `equal_nan` and the iterator's output order.
+Check both operand directions and end-of-buffer tails before extending the same scan to `allclose`.
+
+### Float16 transcendental tables
+
+The float16 `sin` and `exp` kernels accounted for 98.5% and 97.3% of their respective samples. Build
+one 128 KiB table per operation with the current kernel, indexed by the 16 raw input bits. All 65,536
+outputs for each operation matched NumPy byte for byte on this host, including the broadcast check.
+The default timing range was [0.25, 0.75). A separate shuffled full-domain workload still gained
+29.32× on `exp` and 36.72× on `sin` with warm tables at 1,048,576 inputs.
+
+Table construction on every call cost about 0.5 ms. With 16,384 values both operations fell to 0.17×.
+For both operations the first winning size tested was 102,400 elements, with only 1.02–1.08× across
+the four measurements. At 65,536 inputs both lost. At 147,456 both won by at least 1.35×.
+Measure on both target runtimes before picking a cutoff. Verify that producing entries for absent
+values cannot introduce warnings or exceptions. Check concurrent initialization, memory lifetime and
+platform-specific NaN and rounding behavior. Prefer row reuse when only a short broadcast row is distinct.
+
+### Repeat with a scalar count
+
+[Repeat](../../src/NumSharp.Core/Backends/Unmanaged/UnmanagedStorage.ItemSelection.cs) allocates
+zeroed storage before writing every element. A trial allocating for overwrite and keeping the existing
+repeat kernel gained 2.55× on flat int32 and 2.87× on flat float64. Vector duplication for count two
+raised those gains to 5.95× and 4.07×. The trial fixes the count and layout and omits general validation.
+At 1984² float64 inputs (60.06 MiB output), duplication still gained 2.48×. At 2048² it lost
+(0.88–0.96× in the follow-up). At 2112² results were mixed. The [pool](../../src/NumSharp.Core/Backends/Unmanaged/Pooling/SizeBucketedBufferPool.cs)
+excludes allocations at or above 64 MiB. Keep that boundary in the tests.
+Verify count conversion, overflow, zero counts, empty axes and offset views. Only skip initialization
+when the kernel writes every byte and handles failures safely.
+
+### Float64 unique and sort
+
+The radix histogram and sort account for 62.4% of samples in `unique` and 83.0% in random float64 `sort`.
+[Values-only unique](../../src/NumSharp.Core/Backends/Default/Manipulation/Default.Unique.Kwargs.cs)
+can sort into the result, return it when all adjacent values differ, and compact duplicates otherwise.
+Managed allocations fell from 25,182,928 to 1,768 bytes per call on random input. Native buffers still
+cost memory. A 201-value workload gained 1.17×. This prototype falls back after sorting if any NaN
+is present, which can sort twice. Resolve that before shipping. Test NumPy's NaN representatives,
+signed-zero ties and `equal_nan=False`. Leave index, inverse and counts paths separate. Reprofile once
+the planned sort scratch change lands.
+
+### Complex close comparisons
+
+The complex absolute value kernel took 41.7% of `isclose` samples. Use the existing
+[complex magnitude](../../src/NumSharp.Core/Utilities/NDComplexMath.cs) and skip both magnitudes for
+already equal pairs. On 16,384 random pairs the trial lost time (0.91×). On 1,048,576 pairs the
+`allclose` measurement scanned equal values with the very same array on both sides. Measure
+distinct equal buffers and near-equal mismatches before generalizing. Require matched NaNs by whole
+element, infinities in either component and comparisons near the tolerance boundary.
+
+### Survey method and verification
+
+- Release .NET 10.0.1, i9-13900K, AVX2, CPU mask `0x14` on both sides, one compute thread, no BLAS
+  provider for the managed timings. Python 3.12.12 used NumPy 2.5.4 with one BLAS thread.
+- Use the same saved inputs on both sides. Generate `2*n` elements with `default_rng(4901+2*n)`.
+  Floats use `random * 0.5 + 0.25`, integers use `integers(1, 50000)` and masks split at 0.5.
+  Take the first and second halves as operands. `stride` uses `base[1::2]`, `brow` and `bcol` broadcast
+  the first row or column, `row` and `col` shrink only the second operand, and `missing` replaces each
+  97th value starting at index zero with NaN. A suffix 0 or 1 on a reduction selects the axis.
+- `side` gives the square width or the square root of a flat input's length. Sizes were 128 and 1024
+  plus selected 2048 cases. Matrix products used 96 and 384. Exclude warm-up and verify both forward
+  and reverse orders. The survey takes the best of seven batches per pass. A separate `dotnet-trace`
+  sampled 25 warmed cases for about 750 ms each. Sample percentages use the deepest managed frame.
+- [Paired measurements](default-engine-prototypes.csv) use two processes in opposite size orders,
+  with ten alternating batches per variant in each. The current implementation and trial share
+  a process, excluding warm-up. Trial times include result allocation. The paired baselines are
+  independent of the survey. Additional trials without a NumPy timing still checked NumPy outputs.
+- 104 trial measurements across the two series passed the output comparisons and a separate `NUMSHARP_DEBUG_GUARD_PAGES=1`
+  run. The float64 close checks included 289 input pairs with and without `equal_nan`. Complex checks
+  covered 115,522 pairs for each setting. These are fixture checks. Require production tests and a new
+  oracle replay for each integrated change.
+- The unchanged `e58b7b79` passed Release `TestCategory=FuzzMatrix` on .NET 8 and .NET 10
+  (241/241 each, including `RandomApiSoak` with ten fresh seeds). The experimental code ran outside
+  the library and was absent from those replays.
+- Excluded three products with differing output bytes. The largest differences were 7 ULP for float32
+  96², 17 ULP for float32 384² and 18 ULP for float64 384². The survey compared managed `matmul`
+  with the installed NumPy wheel's BLAS path. Keep these as separate parity investigations.
 
 ## Repeated integer rows
 
