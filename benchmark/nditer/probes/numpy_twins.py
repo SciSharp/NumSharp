@@ -8,6 +8,7 @@
     python benchmark/nditer/probes/numpy_twins.py neighbours [EFG]  # twin of neighbours_probe.cs (fancy-index neighbours, where= neighbours, Tier 2 claims)
     python benchmark/nditer/probes/numpy_twins.py repeated_rows [types]  # twin of repeated_rows_probe.cs
     python benchmark/nditer/probes/numpy_twins.py bool_half         # twin of bool_half_probe.cs
+    python benchmark/nditer/probes/numpy_twins.py half_scans DIR    # writes inputs for half_scans_probe.cs
     python benchmark/nditer/probes/numpy_twins.py broadcast_cast [types]  # twin of broadcast_cast_probe.cs
     python benchmark/nditer/probes/numpy_twins.py close [half]      # twin of close_probe.cs
     python benchmark/nditer/probes/numpy_twins.py join before.tsv after.tsv [numpy.tsv]
@@ -620,6 +621,54 @@ def repeated_rows():
             measure("sum/dense", lambda: np.sum(dense, 1), sums)
 
 
+def half_scans(directory):
+    """Write inputs and NumPy prefix digests for half_scans_probe.cs, then time each call."""
+    from hashlib import sha256
+    from pathlib import Path
+
+    root = Path(directory)
+    root.mkdir(parents=True, exist_ok=True)
+    cases = []
+
+    def measure(op, layout, a, axis=None):
+        fn = np.cumsum if op == "sum" else np.cumprod
+        expected = fn(a, axis=axis)
+        assert expected.dtype == np.float16
+        key = f"{op}/{layout}/{a.size}"
+        digest = sha256(expected.tobytes()).hexdigest()
+        shape = ",".join(map(str, expected.shape))
+        strides = ",".join(str(s // expected.itemsize) for s in expected.strides)
+        cases.append((key, "flat" if axis is None else axis, shape, strides, digest))
+        del expected
+        _nb_row(key, best_us(lambda: fn(a, axis=axis)))
+
+    for n in (33, 16384, 1048576, 4194304):
+        # Same seed and distributions as the original survey. Avoid a product that reaches zero immediately.
+        values = (np.random.default_rng(4901 + n).random(2 * n) * .5 + .25).astype("f2")
+        for op, data in (("sum", values), ("prod", np.where(values > .5, -1, 1).astype("f2"))):
+            np.save(root / f"{op}-{n}.npy", data)
+            measure(op, "flat", data[:n])
+            if n != 1048576:
+                continue
+            m = data[:n].reshape(1024, 1024)
+            measure(op, "reversed", data[n-1::-1])
+            measure(op, "step2", data[1::2])
+            measure(op, "inner", m, -1)
+            measure(op, "outer", m, 0)
+            measure(op, "transpose", m.T, 0)
+            measure(op, "flat-T", m.T)
+            measure(op, "mixed", np.resize(np.array([1.25, -.8, -.5, 2], "f2"), n))
+            tiny = np.full(n, 1 if op == "prod" else 2**-24, "f2")
+            tiny[0] = 2**-24
+            measure(op, "subnormal", tiny)
+        if n == 1048576:
+            measure("prod", "underflow", values[:n])
+
+    with (root / "cases.tsv").open("w", encoding="ascii") as f:
+        for case in cases:
+            print(*case, sep="\t", file=f)
+
+
 def bool_half():
     """Twin of bool_half_probe.cs, comparing binary16 bits before timing."""
     def measure(key, a, order="K"):
@@ -859,6 +908,8 @@ if __name__ == "__main__":
         close(half="half" in sys.argv[2:])
     elif cmd == "bool_half":
         bool_half()
+    elif cmd == "half_scans":
+        half_scans(sys.argv[2])
     elif cmd == "join":
         join(*sys.argv[2:])
     else:
