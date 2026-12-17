@@ -31,8 +31,7 @@ namespace NumSharp.Backends.Kernels
     ///     true for signed-zero), complex128 by reinterpreting each element as two interleaved doubles.</para>
     ///
     ///     <para><b>Not handled here (the caller falls back to the <c>np.all(a == b)</c> composition):</b>
-    ///     differing shapes (broadcasting), mixed dtypes, non-dense or mixed C/F layouts, <see cref="Half"/>
-    ///     (no <c>Vector&lt;Half&gt;</c> arithmetic, and a raw-bits scan would mis-handle NaN),
+    ///     differing shapes (broadcasting), mixed dtypes, non-dense or mixed C/F layouts,
     ///     <see cref="decimal"/> (no <c>Vector&lt;decimal&gt;</c>), and text (fixed-width item sizes differ
     ///     within one typecode; a <c>StringDType</c> element is a reference, not its text). Those are the rarer
     ///     cases; the composition already computes them correctly.</para>
@@ -46,7 +45,7 @@ namespace NumSharp.Backends.Kernels
         ///     corresponding elements), and a dtype the fused scan supports. Returns false — leaving
         ///     <paramref name="allEqual"/> unspecified — for every other case, signalling the caller to use
         ///     the <c>np.all(a == b)</c> composition (which handles broadcasting, mixed dtypes, strided
-        ///     views, Half, Decimal and text correctly).
+        ///     views, Decimal and text correctly).
         /// </summary>
         /// <param name="a">First operand (non-null).</param>
         /// <param name="b">Second operand (non-null).</param>
@@ -82,9 +81,15 @@ namespace NumSharp.Backends.Kernels
             if (!bothC && !bothF)
                 return false;
 
-            // Half needs value semantics with no Vector<Half>; Decimal has no Vector<decimal>. Both are
-            // rare for an equality test — hand them to the composition rather than grow a scalar branch here.
-            if (a.typecode == NPTypeCode.Half || a.typecode == NPTypeCode.Decimal)
+            // Half needs IEEE equality even though the BCL has no Vector<Half>.
+            if (a.typecode == NPTypeCode.Half)
+            {
+                if (a.TensorEngine.GetType() != typeof(DefaultEngine) || b.TensorEngine.GetType() != typeof(DefaultEngine))
+                    return false;
+                allEqual = sa.size == 0 || CloseScan.Run(a, b, 0, 0, equalNan: false, exact: true);
+                return true;
+            }
+            if (a.typecode == NPTypeCode.Decimal)
                 return false;
 
             allEqual = AreAllEqualDense(a, b);

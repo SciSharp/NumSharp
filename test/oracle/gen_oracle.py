@@ -6596,6 +6596,29 @@ def gen_close_scans():
     b = a.copy()
     b[-1] += 1
     check("widen", a, b, 0, 0)
+
+    # Binary16 compares 32 exact lanes or 8 arithmetic lanes at once. Put the
+    # same boundary in the vector body and the scalar tail.
+    h = np.float16
+    y = np.full(33, 2.**-13, h)
+    x = np.nextafter(y, h(0))
+    limit = 2.**-12
+    check("default", x, y, 1e-5, 1e-8)
+    check("last_exact", x, y, limit, 0)
+    check("first_nonexact", x, y, float(np.nextafter(h(limit), h(np.inf))), 0)
+    check("subnormal", np.full(33, 2.**-24, h), np.zeros(33, h), 0, 2.**-24)
+    eps = float(np.finfo(h).eps)
+    check("rounding", np.full(33, 1-2*eps, h), np.full(33, 1-eps, h), 1+eps, -1+eps)
+    check("overflow", np.full(33, 65504, h), np.full(33, -65504, h), 3., 0.)
+    x = np.resize(np.array([0., -0., np.inf, -np.inf, np.nan, 90, 100, -1], h), 33)
+    y = np.resize(np.array([-0., 0., np.inf, np.inf, np.nan, 100, 90, -1], h), 33)
+    check("asymmetric", x, y, 0.1, 0, True)
+    x[-1] = np.nan
+    y = x.copy()
+    y.view(np.uint16)[np.isnan(y)] = 0xfc01
+    check("nan_pairs", x, y, 1e-5, 1e-8, True)
+    y[-1] = 0
+    check("nan_tail", x, y, 1e-5, 1e-8, True)
     return cases
 
 

@@ -97,6 +97,13 @@ Casts:
 
 ## float16
 
+`DirectILKernelGenerator.Comparison.Half.cs` also supplies `CloseScan` and `EqualityScan`.
+For two binary16 operands, cast each tolerance to Half first. If `atol` becomes zero and `rtol ≤ 2^-12`,
+the rounded relative tolerance cannot reach a distinct half. Use IEEE equality with the requested
+paired-NaN rule. The next larger half already accepts a neighbor at `b = 2^-13`. For other tolerances,
+round each of the product, sum and difference separately. A float32-only predicate changes answers.
+The proof and controls are in `docs/plans/default-engine-performance.md` under Float16 close comparisons.
+
 The BCL has no vector float16 arithmetic and no F16C (`Vector<Half>` throws). Three techniques, chosen by whether the
 operation needs real float math, all bit-exact with NumPy:
 - Bit-level AVX2 on raw ushort lanes: sign / negative / absolute, min / max / ptp / nanmin / nanmax (flat and per axis,

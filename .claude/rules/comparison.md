@@ -75,12 +75,12 @@ paths:
 ## Close comparisons
 
 `Default.IsClose.cs` and `Default.AllClose.cs` share `Backends/Kernels/CloseScan.cs` for dense real
-pairs with the same shape, order and supported precision, and for float64 arrays against float64
-scalars. Keep the reference asymmetric. Only `b` must be finite for the tolerance comparison.
+pairs with the same shape, order and supported precision. Float64 also accepts float64 scalars
+and float16 accepts strong float16 scalars. Keep the reference asymmetric. Only `b` must be finite for the tolerance comparison.
 Round the multiplication before adding `atol`. A difference of infinity passes an infinite tolerance,
 and exact equality handles equal infinities. `isclose` returns a typed view of the mask. `allclose`
 checks the lanes directly. `Default.ArrayEqual.cs` uses the exact comparison with paired NaNs for
-equal-shape float32 or float64 operands of one dtype and order when `equal_nan` is set. Complex
+equal-shape float16, float32 or float64 operands of one dtype and order when `equal_nan` is set. Complex
 NaNs count by whole element and stay on the composition. See `Logic/CloseScanTests.cs`, the
 `logic` corpus and `docs/plans/default-engine-performance.md` for the scope and measurements.
 

@@ -18,7 +18,7 @@ namespace NumSharp.Backends.Kernels
         }
 
         /// <summary>
-        /// Operands have a common dense order or one is a double scalar. Write to a fresh mask
+        /// Operands have a common dense order or one is a supported scalar. Write to a fresh mask
         /// in that order, or return false as soon as a lane fails when the mask is omitted.
         /// </summary>
         [NDAnchored]
@@ -26,6 +26,11 @@ namespace NumSharp.Backends.Kernels
                                  NDArray mask = null, bool exact = false)
         {
             byte* output = mask is null ? null : (byte*)mask.Address;
+            if (a.typecode == NPTypeCode.Half)
+                return DirectILKernelGenerator.HalfClose(
+                    (ushort*)a.Address + a.Shape.offset, (ushort*)b.Address + b.Shape.offset,
+                    a.ndim == 0, b.ndim == 0, output, Math.Max(a.size, b.size),
+                    (Half)rtol, (Half)atol, equalNan, exact);
             if (a.typecode == NPTypeCode.Single)
                 return Scan<float, float>(a, b, (float)rtol, (float)atol, equalNan, output, exact);
             if (a.typecode == NPTypeCode.Int32 && b.typecode == NPTypeCode.Int32)

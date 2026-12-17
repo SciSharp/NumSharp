@@ -170,13 +170,15 @@ namespace NumSharp.Backends
                 b.TensorEngine.GetType() != typeof(DefaultEngine))
                 return false;
             var type = InexactPromote(a.typecode);
-            if (type is not (NPTypeCode.Single or NPTypeCode.Double) || type != InexactPromote(b.typecode))
+            if (type is not (NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Double) || type != InexactPromote(b.typecode))
                 return false;
             if (a.ndim == 0 || b.ndim == 0)
             {
                 // A Python float reference evaluates its tolerance in double before comparison.
                 var array = a.ndim == 0 ? b : a;
-                return a.typecode == NPTypeCode.Double && b.typecode == NPTypeCode.Double &&
+                bool doubles = a.typecode == NPTypeCode.Double && b.typecode == NPTypeCode.Double;
+                bool halves = type == NPTypeCode.Half && !a.WasPythonLiteral && !b.WasPythonLiteral;
+                return (doubles || halves) &&
                        array.ndim > 0 && (array.Shape.IsContiguous || array.Shape.IsFContiguous);
             }
             return CloseScan.SameLayout(a, b);
