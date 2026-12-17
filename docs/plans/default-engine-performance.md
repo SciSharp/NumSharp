@@ -41,7 +41,7 @@ Case counts describe this sample. We have no production frequency data.
 | 4 | [Extend the real close scan to views](#close-comparisons-on-views) | Prototyped | 11.03× for step two, 16.72× for reversed rows, 4.91× for a row operand | Moderate |
 | 5 | [Cache float16 `exp` and `sin` results](#float16-transcendental-tables) | Integrated | 25.99× for `exp` and 23.47× for `sin` on .NET 10 with warm tables | Moderate |
 | 6 | [Write repeated values directly into fresh storage](#repeat-two-across-dtypes) | Integrated | At 1,048,576 values, `repeat(a, 2)` gained 5.11× on int32 and 4.73× on float64. The median across 15 dtypes was 8.21× on .NET 10. | Low for allocation, moderate for SIMD |
-| 7 | [Reuse sorted float64 values in `unique`](#float64-unique-and-sort) | Prototyped | 1.20× on random data, about 24 MiB less managed allocation per call | Moderate |
+| 7 | [Reuse sorted storage across the numeric `unique` family](#float64-unique-and-sort) | Integrated | Float64 `unique` gained 1.20× on random distinct values and 1.38× on 201 repeated values. Managed allocations fell by 24 MiB per call. | Moderate |
 | 8 | [Fuse dense complex close comparisons](#complex-close-comparisons) | Integrated | 1.38× and 8.39× in the prototype. Measured 6.36× for random `isclose` and 11.17× for `allclose` on distinct equal buffers | Moderate to high |
 
 The original prototype estimates use the smaller of two runs' best-time speedups against the
@@ -335,14 +335,150 @@ cover the cutoff and all 15 numeric storage types.
 
 ### Float64 unique and sort
 
-The radix histogram and sort account for 62.4% of samples in `unique` and 83.0% in random float64 `sort`.
-[Values-only unique](../../src/NumSharp.Core/Backends/Default/Manipulation/Default.Unique.Kwargs.cs)
-can sort into the result, return it when all adjacent values differ, and compact duplicates otherwise.
-Managed allocations fell from 25,182,928 to 1,768 bytes per call on random input. Native buffers still
-cost memory. A 201-value workload gained 1.17×. This prototype falls back after sorting if any NaN
-is present, which can sort twice. Resolve that before shipping. Test NumPy's NaN representatives,
-signed-zero ties and `equal_nan=False`. Leave index, inverse and counts paths separate. Reprofile once
-the planned sort scratch change lands.
+The original trace attributed 62.4% of `unique` samples and 83.0% of random float64 `sort` samples
+to the radix histogram and sort. The prototype saved about 24 MiB of managed allocation on
+1,048,576 float64 values. It could sort twice on NaNs. The
+[flat implementation](../../src/NumSharp.Core/Backends/Default/Manipulation/Default.Unique.Kwargs.cs)
+handles those NaNs in one sort and covers `np.unique`, `unique_values`, `unique_counts`, `unique_inverse` and
+`unique_all` across all 15 numeric dtypes. Both `NDArray.unique` forms call the same engine.
+The general `np.sort` kernel, multidimensional axis comparison, text sorting and long-indexed
+fallback algorithms are unchanged.
+
+#### What is reused
+
+- For flat float32 and float64 values or counts, the engine makes an owning C-order copy. It
+  moves NaNs to the tail with NumPy 2.5.4's end swaps and uses the prefix for radix keys, then
+  sorted values. Only the alternate radix column and histogram need pooled scratch.
+- Indexed inputs except decimal use a stable argsort and gather, including float16 and complex128. When every
+  value is distinct, the gather becomes the result and the permutation can become the indices.
+  Counts are ones and the inverse scatters ranks to input positions. Decimal uses a paired BCL
+  sort and takes the smallest original position per run to recover first indices.
+- For duplicates the engine counts adjacent differences without allocating a mask, then emits
+  the requested outputs together into exact-sized arrays. A short result cannot retain the large
+  work buffer. Collapsing a NaN tail keeps its first sorted representative and includes the
+  whole tail in counts and inverse indices. The inverse is reshaped to the input once.
+- One-byte keys index a 256-entry frequency table. Nonzero Boolean bytes form a single run,
+  including raw byte views. For other integer keys and char, small sets sort directly in their
+  output buffers. At `clamp(n / 8, 2048, 131072)` observed distinct values, the engine switches
+  to a full radix sort. The earlier fixed 131,072 limit left even a completely distinct
+  65,536-element line doing a hash followed by a comparison sort. Complex hashing retains its
+  existing NaN and cardinality rules. It sorts or gathers the non-NaN values into the final output.
+
+#### Unique timings
+
+Compare `04eca717` with `5862659e`. The [126-case results](unique-family.csv) include both
+orders, per-call managed bytes, batch medians and NumPy measurements. Before/after is the
+speedup over the prior engine. NPY/NS divides NumPy time by the optimized engine time.
+The [four earlier passes](unique-family-shared.csv) used mask `0x14`. Another benchmark
+shared those cores for part of the run, and individual timings varied considerably. The
+main comparison uses two other P-cores, logical CPUs 10 and 12, for all three implementations.
+
+**122 of 126 cases ran faster**, with a median gain of **1.67×**. Of those, 119 were faster
+in both orders. All 126 used fewer managed bytes. On 1,048,576 random distinct float64
+values, `unique` saved 5.71 ms and 24.02 MiB per call. In the four shared-core passes the
+same call gained 1.46–1.59×. Across the shared-core matrix, 125 cases
+improved by best time. Boolean `unique_inverse` varied from 0.72× to 2.29× there, versus
+1.24× and 1.62× on the second pair. Treat absolute timings and NumPy ratios as host-specific.
+
+The float64 measurements below use 1,048,576 elements. The repeated input has 201 distinct values.
+
+| Float64 input | API | Before ms | After ms | Gain | NumPy ms | NPY/NS | Managed bytes before | Managed bytes after |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| Random distinct | `unique` | 34.02 | 28.31 | 1.20× | 32.29 | 1.14 | 25,182,928 | 688 |
+| Random distinct | `unique_values` | 34.47 | 30.37 | 1.14× | 33.06 | 1.09 | 25,183,184 | 944 |
+| Random distinct | `unique_counts` | 35.61 | 30.14 | 1.18× | 33.18 | 1.10 | 25,183,752 | 1,512 |
+| Random distinct | `unique_inverse` | 72.46 | 70.87 | 1.02× | 148.24 | 2.09 | 26,220,024 | 4,560 |
+| Random distinct | `unique_all` | 104.81 | 77.72 | 1.35× | 275.07 | 3.54 | 26,229,016 | 5,184 |
+| 201 values | `unique` | 21.80 | 15.78 | 1.38× | 11.20 | 0.71 | 25,182,928 | 1,280 |
+| 201 values | `unique_values` | 18.12 | 15.77 | 1.15× | 13.71 | 0.87 | 25,183,184 | 1,536 |
+| 201 values | `unique_counts` | 21.37 | 14.34 | 1.49× | 12.80 | 0.89 | 25,183,752 | 2,144 |
+| 201 values | `unique_inverse` | 39.54 | 28.00 | 1.41× | 90.16 | 3.22 | 26,219,872 | 5,152 |
+| 201 values | `unique_all` | 41.47 | 32.98 | 1.26× | 165.36 | 5.01 | 26,229,048 | 6,368 |
+| Sorted distinct | `unique` | 30.41 | 28.39 | 1.07× | 23.24 | 0.82 | 25,182,928 | 688 |
+
+The managed byte counts include result wrappers and disposal on the measuring thread.
+They exclude native array buffers and pooled scratch. Process working set was outside this measurement.
+
+#### Across all 15 numeric dtypes
+
+These are before/after speedups on 65,536 random elements per dtype. The median across
+these 75 cases was 1.87×. Input cardinality depends on the dtype. The CSV also includes
+reversed step-two views, a 262,144-element int32 permutation and 32-element float64 controls.
+
+| Dtype | `unique` | `unique_values` | `unique_counts` | `unique_inverse` | `unique_all` |
+|---|---:|---:|---:|---:|---:|
+| bool | 3.14× | 2.71× | 3.71× | 1.62× | 1.36× |
+| uint8 | 5.95× | 6.27× | 8.40× | 1.58× | 1.72× |
+| int8 | 6.23× | 7.28× | 9.84× | 2.00× | 1.76× |
+| uint16 | 5.70× | 6.37× | 6.63× | 1.95× | 2.50× |
+| int16 | 4.75× | 4.67× | 6.40× | 1.69× | 2.05× |
+| uint32 | 4.91× | 4.28× | 6.43× | 2.11× | 1.65× |
+| int32 | 5.18× | 5.70× | 6.46× | 1.52× | 1.87× |
+| uint64 | 3.62× | 3.83× | 4.35× | 1.48× | 1.98× |
+| int64 | 3.52× | 4.34× | 4.86× | 1.17× | 1.43× |
+| char | 3.93× | 4.39× | 4.54× | 1.23× | 1.68× |
+| float16 | 1.28× | 1.27× | 1.54× | 1.32× | 1.71× |
+| float32 | 1.60× | 1.14× | 1.47× | 1.89× | 1.47× |
+| float64 | 1.24× | 1.35× | 1.19× | 1.40× | 1.64× |
+| decimal | 0.96× | 1.24× | 1.12× | 0.98× | 1.15× |
+| complex128 | 1.21× | 1.02× | 1.05× | 1.16× | 1.11× |
+
+Four cases took longer by best time. The 32-element float64 `unique_inverse` rose from
+2.67 to 2.88 µs. Random decimal `unique` took 6.54 ms versus 6.26 ms, decimal
+`unique_inverse` took 7.67 ms versus 7.54 ms, and reversed decimal `unique_values` took
+2.55 ms versus 2.52 ms. These four cases improved in the shared-core measurements.
+Only the allocation savings were consistent for them across both CPU pairs.
+
+#### Unique verification
+
+- Each C# build checks every requested output's dtype, shape, writeability and C-order SHA-256
+  against the same NumPy fixtures before timing, including ownership of the values. The integer
+  and complex `unique_values` reference is sorted outside the timer because NumPy returns
+  platform-dependent hash order. NumSharp keeps its existing sorted order. For CLR char and
+  decimal the benchmark uses exact uint16 and integral int64 references, respectively, with
+  no NumPy timing ratio. A separate decimal test covers equal values written at different scales.
+- The [focused tests](../../test/NumSharp.Tests/Manipulation/np.unique.Storage.Test.cs) check
+  result isolation, final-buffer vector boundaries, NaN payloads, raw Boolean bytes and decimal
+  first indices. The [additional oracle test](../../test/NumSharp.Tests.Oracle/Fuzz/UniqueStorageOracleTests.cs)
+  reuses independent `unique_all` tuples from NumPy to check descending distinct values and
+  three broadcast sizes across all eight output flag combinations.
+- Existing sort tie differences remain. In particular, float32/64 values and counts keep
+  negative zero first when both zero signs occur. NumPy's default sort can select either sign
+  depending on input and CPU. Indexed operations use stable order. The [unique rules](../../.claude/rules/unique.md)
+  describe the other equal-key and hash-order differences.
+- The Release unit suite with `TestCategory!=OpenBugs&TestCategory!=HighMemory` passed on .NET 8
+  (24,401 passed) and .NET 10 (24,407 passed). Each skipped nine unrelated tests. With
+  `NUMSHARP_DEBUG_GUARD_PAGES=1`, 208 focused tests and the additional oracle test passed
+  on each framework. The pool-counter test ran only in the normal suite.
+- Release `TestCategory=FuzzMatrix` passed **247/247 with no skips on each framework**,
+  including `UniqueStorage_NumPy`, both lifetime checks and `RandomApiSoak`. The ten fresh
+  seeds were `47125154, 68802799, 582768870, 1071900442, 1527736110, 1786456444, 2182802009,
+  2313654770, 3326356583, 3845747184`. The unit and oracle assemblies loaded matching engine
+  builds on each framework. The measured .NET 10 DLL matched the tested one by SHA-256.
+
+#### Reproduce the unique comparison
+
+Build both detached trees in Release for .NET 10. Run the [probe](../../benchmark/nditer/probes/unique_probe.cs)
+from the candidate, using absolute paths to the two `NumSharp.dll` files for `$before` and
+`$after`. The [Python twin](../../benchmark/nditer/probes/numpy_twins.py) uses NumPy 2.5.4.
+Both processes run on the same two cores of the i9-13900K, with single-threaded operations.
+Two isolated assembly load contexts alternate the timed batches in one process. Each side
+warms up, pauses for tiering, warms again and runs 12 batches. The second pass reverses
+load and case order. Each CSV reports the best time and minimum managed allocation per side
+across its own passes. Each run captures allocations on one extra call after the timing loop.
+
+```powershell
+$env:NS_PROBE_AFFINITY = '0x1400'
+$env:DOTNET_TC_CallCountingDelayMs = '0'
+$env:OPENBLAS_NUM_THREADS = '1'
+$env:OMP_NUM_THREADS = '1'
+$fixtures = Join-Path $env:TEMP 'numsharp-unique'
+$probe = 'benchmark/nditer/probes/unique_probe.cs'
+python benchmark/nditer/probes/numpy_twins.py unique_family $fixtures
+dotnet run -c Release --no-cache $probe -- $fixtures $before $after
+python benchmark/nditer/probes/numpy_twins.py unique_family $fixtures
+dotnet run -c Release --no-cache $probe -- $fixtures $before $after reverse
+```
 
 ### Complex close comparisons
 
