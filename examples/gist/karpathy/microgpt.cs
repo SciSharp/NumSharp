@@ -51,10 +51,8 @@ Console.WriteLine($"num params: {@params.Sum(p => p.data.size)}");
 
 // Define the model architecture: a function mapping tokens and parameters to logits over what comes next
 // Follow GPT-2, blessed among the GPTs, with minor differences: layernorm -> rmsnorm, no biases, GeLU -> ReLU
-Value linear(Value x, Value w)
-{
-    return w.matmul(x);
-}
+Value linear(Value x, Value w) =>
+    w.matmul(x);
 
 Value softmax(Value logits)
 {
@@ -175,9 +173,7 @@ for (int sample_idx = 0; sample_idx < 20; sample_idx++)
         var probs = softmax(logits / temperature);
         token_id = random.choices(Enumerable.Range(0, vocab_size).ToList(), weights: [.. probs.data.ToArray<double>()])[0];
         if (token_id == BOS)
-        {
             break;
-        }
         sample.Add(uchars[token_id]);
     }
     Console.WriteLine($"sample {sample_idx + 1,2}: {string.Concat(sample)}");
@@ -221,21 +217,15 @@ partial class Value(NDArray data, Value[]? children = null, Func<NDArray, NDArra
             {
                 visited.Add(v);
                 foreach (var child in v._children)
-                {
                     build_topo(child);
-                }
                 topo.Add(v);
             }
         }
         build_topo(this);
         grad = 1.0;
         foreach (var v in Enumerable.Reverse(topo))
-        {
             foreach (var (child, local_grad) in v._children.Zip(v._local_grads))
-            {
                 child.grad += local_grad(v.grad);
-            }
-        }
     }
 }
 
@@ -245,15 +235,11 @@ partial class Value
     public Value matmul(Value other)
     {
         if (data.ndim == 2 && other.data.ndim == 1)
-        {
             // (m, k) @ (k,): d/dA = outer(g, b), d/db = A.T @ g
             return new(np.matmul(data, other.data), [this, other], [g => np.outer(g, other.data), g => np.matmul(data.T, g)]);
-        }
         if (data.ndim == 1 && other.data.ndim == 2)
-        {
             // (t,) @ (t, k): d/da = B @ g, d/dB = outer(a, g)
             return new(np.matmul(data, other.data), [this, other], [g => np.matmul(other.data, g), g => np.outer(data, g)]);
-        }
         throw new ArgumentException("matmul takes a matrix and a vector, in either order");
     }
 
@@ -271,9 +257,7 @@ partial class Value
     {
         Value? total = null;
         foreach (var item in items)
-        {
             total = total is null ? 0.0 + item : total + item;
-        }
         return total ?? throw new InvalidOperationException("sum() of no Values");
     }
 
@@ -288,9 +272,7 @@ partial class Value
         var parts = items.ToArray();
         var starts = new long[parts.Length + 1];
         for (int j = 0; j < parts.Length; j++)
-        {
             starts[j + 1] = starts[j] + parts[j].data.size;
-        }
         return new(np.concatenate(parts.Select(p => p.data).ToArray()), parts, [.. parts.Select((_, j) => (Func<NDArray, NDArray>)(g => g[$"{starts[j]}:{starts[j + 1]}"]))]);
     }
 }
@@ -306,7 +288,7 @@ sealed class PythonRandom
 
     public void seed(uint a)
     {
-        _mt._legacy_seeding(new[] { a });
+        _mt._legacy_seeding([a]);
         _words = [];
         _next = 0;
         _gauss_next = null;
@@ -338,9 +320,7 @@ sealed class PythonRandom
         var k = 32 - System.Numerics.BitOperations.LeadingZeroCount((uint)n);
         var r = getrandbits(k);
         while (r >= n)
-        {
             r = getrandbits(k);
-        }
         return (int)r;
     }
 
@@ -372,18 +352,12 @@ sealed class PythonRandom
         var n = population.Count;
         var cum_weights = new List<double>(weights.Count);
         foreach (var w in weights)
-        {
             cum_weights.Add(cum_weights.Count == 0 ? w : cum_weights[^1] + w);
-        }
         if (cum_weights.Count != n)
-        {
             throw new ArgumentException("The number of weights does not match the population");
-        }
         var total = cum_weights[^1] + 0.0;
         if (!(total > 0.0) || !double.IsFinite(total))
-        {
             throw new ArgumentException("Total of weights must be greater than zero and finite");
-        }
         var hi = n - 1;
         var result = new List<T>(k);
         for (int i = 0; i < k; i++)
@@ -395,13 +369,9 @@ sealed class PythonRandom
             {
                 var mid = (lo + high) / 2;
                 if (x < cum_weights[mid])
-                {
                     high = mid;
-                }
                 else
-                {
                     lo = mid + 1;
-                }
             }
             result.Add(population[lo]);
         }
