@@ -11,8 +11,9 @@ reference. They apply to the specified inputs only. Remeasure on `journey5` with
 | Cast each distinct value once and fill the output columns | Integrated | 16–42× for repeated rows, depending on dtype and size | Preserve `order='K'`, conversion semantics, aliasing and writeability |
 | [Check broadcast casts across all numeric dtypes](#broadcast-casts-by-dtype) | Verified | Median speedup across 210 conversions of 54.99× for repeated rows and 5.06× for columns at 1024² | `FuzzMatrix` exercises both sides of the 64-repeat cutoff |
 | [Vectorize Boolean to float16 conversion](#boolean-to-float16-conversion) | Integrated | 127× prototype, 134.46× measured for 1,048,576 contiguous values | All 256 storage bytes, strided views, SIMD tails and scalar fallback |
-| Fuse dense float64 `isclose` | Planned | 12–17× for 1–4 million values with default tolerances | Preserve reference-operand asymmetry, separate rounding, equal infinities and NaNs |
-| Reuse the predicate in `allclose` | Planned | The current implementation builds a full mask. Direct reduction remains unmeasured. | Validate inputs before early exit, preserve `equal_nan` and broadcasting |
+| [Fuse dense `isclose`](#fused-close-comparisons) | Integrated | 12–17× prototype, 15.65× at 1,048,576 float64 values and 11.60× at 4,194,304 | Preserve reference-operand asymmetry, separate rounding, equal infinities and NaNs |
+| [Reuse the predicate in `allclose`](#fused-close-comparisons) | Integrated | 16.06× for a full scan of 1,048,576 float64 pairs | Validate inputs before early exit, preserve `equal_nan` and broadcasting |
+| [Fuse `array_equal(equal_nan=True)` on dense real arrays](#fused-close-comparisons) | Integrated | 2.92× for a full scan of 1,048,576 float64 pairs with matching NaNs | Match paired NaNs, signed zeros, infinities and exact equality |
 | Accelerate float16 cumulative sums and products | Planned | About 4× for contiguous inputs | Pin the first element's zero sign, rounding after every step, subnormals, overflow and NaN payloads |
 | Reuse the float64 sort result as radix scratch | Planned | 1.25× for 4,194,304 random values, 27× for the strictly increasing shortcut at 1,048,576 | Pin signed zeros and NaN bits. Keep in-place and index sorts separate. |
 | Reduce integer rows in physical order when the outer stride is negative | Planned | 8.7× for 1024×1024 int32 | Preserve logical output order and view offsets |
@@ -606,3 +607,137 @@ the three saved TSV outputs in baseline, optimized, NumPy order.
 dotnet run -c Release --no-cache benchmark/nditer/probes/bool_half_probe.cs
 python benchmark/nditer/probes/numpy_twins.py bool_half
 ```
+
+## Fused close comparisons
+
+Baseline `journey5` at `59090600`. [CloseScan](../../src/NumSharp.Core/Backends/Kernels/CloseScan.cs)
+evaluates NumPy's real-valued predicate once per element. The reference operand is `b`.
+
+```python
+scaled = rtol * abs(b)
+close = ((abs(a - b) <= atol + scaled) & isfinite(b)) | (a == b)
+if equal_nan:
+    close |= isnan(a) & isnan(b)
+```
+
+The multiplication and addition round separately. Exact equality accepts equal infinities and
+signed zeros. Only the reference has a finiteness check. If the tolerance overflows to infinity,
+even an infinite difference can satisfy `<=`. The prototype's additional check on the difference
+would have rejected that case.
+
+| Operation | Work removed | Eligibility |
+|---|---|---|
+| [`isclose`](../../src/NumSharp.Core/Backends/Default/Logic/Default.IsClose.cs) | Writes just the final Boolean mask in physical order | Two equally shaped C or F dense arrays in a common supported precision, or a float64 array with one float64 scalar |
+| [`allclose`](../../src/NumSharp.Core/Backends/Default/Logic/Default.AllClose.cs) | Reduces the predicate directly and exits on the first failing vector or scalar | Same as `isclose`, with both promotions completed before early exit |
+| [`array_equal(equal_nan=True)`](../../src/NumSharp.Core/Backends/Default/Logic/Default.ArrayEqual.cs) | Combines exact equality and paired NaNs without masks or tolerance arithmetic | Equal shapes, same real floating type (float32 or float64), common dense order |
+
+Float32 stays float32. Float64 and int32 use float64 arithmetic, widening int32 during the scan.
+Other Boolean, integer, Char and Decimal operands that promote to float64 retain their conversions
+before the fused comparison. The scan respects both slice offsets. The 256-bit path packs one byte
+per answer with the existing BMI2 or portable bit expansion. A scalar loop handles tails and hosts
+without the required instructions.
+
+General broadcasting, reversed and stepped views, incompatible orders, mixed floating precision,
+float16, complex numbers, most scalar combinations and custom engines keep their existing handling.
+Shape and string errors still reach the same validators. `array_equal` without `equal_nan` and
+`array_equiv` already use [EqualityScan](../../src/NumSharp.Core/Backends/Kernels/EqualityScan.cs).
+The covariance checks in the multivariate normal samplers call `allclose` and can reuse the scan
+when their matrices qualify. The expression evaluator already fuses its own `IsClose` node.
+
+### Parity checks on 17 December 2026
+
+- The [NumPy generator](../../test/oracle/gen_oracle.py) appended 33 cases to `logic.jsonl`.
+  They cover all three APIs with explicit tolerances, both NaN policies, a mismatch in a scalar
+  tail, integer widening, overflow and a rounding boundary where multiply-add contraction would
+  change True to False. The previous 4,227 cases were unchanged.
+- The logic tier passed all 4,260 cases without excused differences. The full `FuzzMatrix` gate
+  passed on both frameworks, including a fresh ten-seed `RandomApiSoak`. Other tiers keep their
+  existing documented divergence rules.
+- [CloseScanTests](../../test/NumSharp.Tests/Logic/CloseScanTests.cs) covers slices ending at the
+  last buffer element, byte packing, Fortran and mixed orders, independent writes, scalar asymmetry,
+  nonfinite tolerances, early and late mismatches, empty arrays, shape errors and a derived engine.
+
+| Release check | .NET 8 passed | .NET 10 passed | Failures |
+|---|---:|---:|---:|
+| CI-filtered unit suite | 24,345 | 24,351 | 0 |
+| `FuzzMatrix` with no skipped tests | 241 | 241 | 0 |
+| Focused tests per guard-page configuration | 46 | 46 | 0 |
+
+The unit suite skipped nine tests per framework. The four guard-page runs used normal dispatch,
+BMI2 off, AVX2 off and all hardware intrinsics off.
+
+The independent sweep compared **8,348 inputs per configuration** against the unchanged engine.
+Every result signature and error matched it in all eight runs. NumPy 2.4.2 and 2.5.4 produced the
+same references. The sweep included 7,296 successful NumPy comparisons, 280 incompatible-shape
+cases and 772 Decimal cases checked against the managed baseline. Char used uint16.
+
+All `isclose` values and `allclose` answers matched NumPy. All 2,880 NumPy cases satisfying the
+close scan's layout and type conditions also matched in shape, strides, ownership, writeability and
+contiguity. The 282 eligible NaN-aware `array_equal` checks matched. The wider sweep found the same
+three pre-existing differences before and after the change.
+
+| Existing difference | Cases | Where it occurs |
+|---|---:|---|
+| Scalar ownership flag | 280 | Two scalar inputs return a 0-D typed view in NumSharp and a NumPy scalar in Python |
+| Boolean mask strides and contiguity | 40 | Certain mixed-dtype repeated rows with `equal_nan=True` |
+| `array_equal` compares raw Boolean bytes | 80 | The existing exact equality scan distinguishes stored true bytes 128 and 1 |
+
+### Performance of close comparisons
+
+The [47 measurements](close-comparisons.csv) include the four individual process timings per
+implementation and the buffer and managed allocation counts. Values below are microseconds per
+call. The float64 arrays cycle from 1 through 127. The reference multiplies those values by
+1.000001, so the default tolerance passes every element even though no pair is identical.
+The paired-NaN tests use otherwise identical arrays with NaNs every 257 elements.
+
+| Case | Before µs | After µs | NumPy µs | Speedup | NPY/NS | Buffer requests |
+|---|---:|---:|---:|---:|---:|---:|
+| `isclose` 1,048,576 | 7,018.2 | 448.42 | 11,580.5 | 15.65× | 25.83 | 10 → 1 |
+| `allclose` 1,048,576 | 6,816.7 | 424.36 | 11,391.1 | 16.06× | 26.84 | 10 → 0 |
+| `isclose` 4,194,304 | 36,176.0 | 3,117.50 | 47,150.7 | 11.60× | 15.12 | 10 → 1 |
+| `allclose` 4,194,304 | 37,912.8 | 2,976.40 | 48,344.3 | 12.74× | 16.24 | 10 → 0 |
+| `isclose` Fortran 1024² | 6,610.1 | 430.45 | 11,192.4 | 15.36× | 26.00 | 10 → 1 |
+| `isclose` 1,048,576 vs scalar | 1,743.7 | 374.03 | 4,975.5 | 4.66× | 13.30 | 6 → 1 |
+| `isclose` paired NaNs | 7,525.7 | 514.46 | 13,862.5 | 14.63× | 26.95 | 14 → 1 |
+| `allclose` paired NaNs | 7,877.2 | 419.62 | 12,429.1 | 18.77× | 29.62 | 14 → 0 |
+| `array_equal` paired NaNs | 1,101.9 | 376.73 | 1,863.8 | 2.92× | 4.95 | 5 → 0 |
+
+The first mismatch determines how much work the reductions do. A final-element mismatch in
+`allclose` took 433.85 µs for 1,048,576 elements. A first-element mismatch took about 10 ns.
+The full-scan comparisons above exclude these early exits. At 1,048,576 elements `isclose`
+also reduced managed allocations from 9,840 to 872 bytes per call and `allclose` from 9,840 to zero.
+
+The same-dtype sweep used two distinct, identical buffers of 1,048,576 values cycling through
+0–126. Both operations improved for all 13 eligible dtypes. The int32 speedups were 28.23×
+and 32.83× for `isclose` and `allclose` respectively. Float32 gained 13.45× and 15.20×.
+The larger array in the main test fell slightly below the original 12–17× estimate.
+
+Fallback controls showed variation in both directions, including 0.93× for float16 `isclose`
+and 0.91× for complex128 `allclose` by best time. A separate check loaded the two compiled
+engines into isolated assembly load contexts and reversed the load order in a second process.
+Across 32 alternating pairs, the median ratios were 0.98–1.02 for float16 and complex128,
+0.99 for reversed rows and 0.97 for broadcasting. The dense float64 full scans won all 32 pairs
+at both sizes for both operations.
+
+### Reproducing the close measurements
+
+Use separate checkouts at `59090600` and the optimized revision. Put the identical
+[C# probe](../../benchmark/nditer/probes/close_probe.cs) in both and run the
+[Python twin](../../benchmark/nditer/probes/numpy_twins.py) with NumPy 2.5.4. On this Windows x64
+i9-13900K the runs used .NET 10 Release, `NS_PROBE_AFFINITY=0x14`, `DOTNET_TC_CallCountingDelayMs=0`
+and one computation thread. Both probes check the answers before each timed case. Take the best
+warmed batch across four processes per version, alternating which managed version goes first.
+Speedup is baseline / optimized and NPY/NS is NumPy / optimized. The CSV's median gain divides
+the two managed medians. The managed probe writes timings to stdout and separate diagnostics
+to stderr (case, buffer requests, managed bytes). Decimal has no corresponding NumPy time.
+
+```powershell
+dotnet run -c Release --no-cache benchmark/nditer/probes/close_probe.cs
+python benchmark/nditer/probes/numpy_twins.py close
+```
+
+For parity, regenerate with `python test/oracle/gen_oracle.py logic` and use the `FuzzMatrix`
+procedure above. The close run used soak seeds
+`198558386,544842840,2018143426,2060444490,2200013892,2506986534,2971142879,3415202681,3997318393,4096404326`.
+For the focused checks use `NUMSHARP_DEBUG_GUARD_PAGES=1` and the unit filter
+`FullyQualifiedName~CloseScanTests|FullyQualifiedName~np_isclose|FullyQualifiedName~np_allclose|FullyQualifiedName~array_equal`.

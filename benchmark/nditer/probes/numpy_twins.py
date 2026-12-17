@@ -9,6 +9,7 @@
     python benchmark/nditer/probes/numpy_twins.py repeated_rows [types]  # twin of repeated_rows_probe.cs
     python benchmark/nditer/probes/numpy_twins.py bool_half         # twin of bool_half_probe.cs
     python benchmark/nditer/probes/numpy_twins.py broadcast_cast [types]  # twin of broadcast_cast_probe.cs
+    python benchmark/nditer/probes/numpy_twins.py close             # twin of close_probe.cs
     python benchmark/nditer/probes/numpy_twins.py join before.tsv after.tsv [numpy.tsv]
 
 Run with OPENBLAS_NUM_THREADS=1 so nothing on the NumPy side fans out, and on a hybrid P/E-core host
@@ -708,6 +709,55 @@ def broadcast_cast():
             measure("i32-f64/9x32x8x32", multi, values, (8, 2304, 1, 72))
 
 
+def close():
+    """Full scans, early exits and layout controls for close_probe.cs, in µs."""
+    def mask(key, a, b, expected=True, **kwargs):
+        def op():
+            return np.isclose(a, b, **kwargs)
+        want = np.broadcast_to(expected, np.broadcast_shapes(a.shape, b.shape))
+        np.testing.assert_array_equal(op(), want, strict=True)
+        _nb_row("isclose/" + key, best_us(op))
+
+    def reduce(key, op, expected=True):
+        assert op() == expected, key
+        _nb_row(key, best_us(op))
+
+    size = 1024 * 1024
+    for n in (17, size, 4 * size):
+        x = (np.arange(n) % 127 + 1).astype(np.float64)
+        y = x * 1.000001
+        mask(f"f64/{n}", x, y)
+        reduce(f"allclose/f64/{n}", lambda: np.allclose(x, y))
+        if n != size:
+            continue
+        y[-1] = -1
+        reduce("allclose/last", lambda: np.allclose(x, y), False)
+        y[0] = -1
+        reduce("allclose/first", lambda: np.allclose(x, y), False)
+        mask("scalar", x, np.array(1.), x == 1)
+        mask("reversed", x[::-1], x[::-1])
+        square = x.reshape(1024, 1024)
+        mask("fortran", square.T, square.T.copy(order="F"))
+        mask("broadcast", square, square[0], square == square[0])
+        paired = x.copy()
+        paired[::257] = x[::257] = np.nan
+        mask("paired_nan", x, paired, equal_nan=True)
+        reduce("allclose/paired_nan", lambda: np.allclose(x, paired, equal_nan=True))
+        reduce("array_equal/paired_nan", lambda: np.array_equal(x, paired, equal_nan=True))
+        paired[0] = 1
+        reduce("array_equal/first", lambda: np.array_equal(x, paired, equal_nan=True), False)
+
+    data = np.arange(size, dtype=np.int32) % 127
+    for name in ("bool", "int8", "uint8", "int16", "uint16", "char", "int32", "uint32", "int64",
+                 "uint64", "float16", "float32", "float64", "complex128"):
+        a = data.astype("uint16" if name == "char" else name)
+        b = a.copy()
+        mask(f"{name}/same", a, b)
+        reduce(f"allclose/{name}/same", lambda: np.allclose(a, b))
+        if name == "float32":
+            reduce("array_equal/float32/nan", lambda: np.array_equal(a, b, equal_nan=True))
+
+
 def join(before, after, numpy_tsv=None):
     def load(path):
         d = {}
@@ -770,6 +820,8 @@ if __name__ == "__main__":
             broadcast_cast_types()
         else:
             broadcast_cast()
+    elif cmd == "close":
+        close()
     elif cmd == "bool_half":
         bool_half()
     elif cmd == "join":
