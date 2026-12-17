@@ -512,7 +512,7 @@ namespace NumSharp.Backends
             // The accumulator determines modular arithmetic. This includes Boolean -> Int64 and Char -> UInt64.
             // Inexact loops can depend on the iterator's grouping and even the SIMD lane's NaN priority.
             bool repeatRow = op is ReductionOp.Sum or ReductionOp.Prod
-                && outputType.IsInteger() && HasOneRepeatedRow(in shape, axis);
+                && outputType.IsInteger() && ShouldReuseReductionRow(in shape, axis);
             bool innerContiguous = repeatRow ? shape.strides[axis] == 1 : shape.IsContiguous && axis == arr.ndim - 1;
             var key = new AxisReductionKernelKey(inputType, outputType, op, innerContiguous);
             var kernel = DirectILKernelGenerator.TryGetAxisReductionKernel(key);
@@ -550,11 +550,14 @@ namespace NumSharp.Backends
 
         /// <summary>
         /// Every output visits the same sequence of input addresses exactly when all retained
-        /// axes of length greater than one have zero stride. Require at least two outputs.
+        /// axes of length greater than one have zero stride. Skip the fill for very small savings.
         /// </summary>
-        private static bool HasOneRepeatedRow(in Shape shape, int axis)
+        private static bool ShouldReuseReductionRow(in Shape shape, int axis)
         {
-            if (shape.size <= shape.dimensions[axis])
+            // We still read the first row. Below 32 avoided reads the fill can cost as much as
+            // reducing the remaining rows (see the crossover in docs/plans/default-engine-performance.md).
+            const int MinSkippedElements = 32;
+            if (shape.size - shape.dimensions[axis] < MinSkippedElements)
                 return false;
 
             for (int d = 0; d < shape.NDim; d++)

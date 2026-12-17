@@ -74,7 +74,8 @@ which NumPy's methods refuse). A positional third argument is `dtype` and a four
   np.prod's plain inexact cells are not generated); the fuzz tier's prod cells are strict (no order excuse).
 - Axis `sum` and `prod` with an integer **accumulator** (`ExecuteAxisReduction` in `Default.Reduction.Add.cs`) include
   Boolean → int64 and Char → uint64. Callers handle `out=` before this executor, so it always owns a fresh result.
-  If every retained axis longer than one has stride zero, each output sees exactly the same row. Run the existing kernel once with
+  If every retained axis longer than one has stride zero, each output sees exactly the same row.
+  When this saves at least 32 input reads, run the existing kernel once with
   the reduced axis's full length and signed stride, then `ReplicateFirstElement` over the fresh output. Even a zero
   stride on the reduced axis counts every copy. A varying retained axis or a per-row mask precludes this shortcut.
   Without SIMD, same-type integer sums and products still use the typed kernel's scalar loop to keep modular arithmetic.
