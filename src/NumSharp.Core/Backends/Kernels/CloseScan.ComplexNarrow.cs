@@ -45,7 +45,15 @@ namespace NumSharp.Backends.Kernels
                         if (!_weakY)
                         {
                             var scaled = relative * Vector256.Abs(v);
-                            tolerance = half ? RoundHalf(absolute + RoundHalf(scaled)) : absolute + scaled;
+                            if (half)
+                            {
+                                scaled = RoundHalf(scaled);
+                                // Default atol rounds to zero in binary16. Adding it cannot
+                                // change the comparison, including for a signed zero.
+                                tolerance = _atol == 0 ? scaled : RoundHalf(absolute + scaled);
+                            }
+                            else
+                                tolerance = absolute + scaled;
                         }
 
                         int bits;

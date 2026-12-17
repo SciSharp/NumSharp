@@ -20,7 +20,7 @@ namespace NumSharp.Backends.Kernels
                 return dims.Length == 0 ? Shape.NewScalar() : new Shape(dims, copy: false);
 
             // Integer y is first cast to float64 in K order. Decimal uses a float64 proxy.
-            if (b.typecode is not (NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Double or NPTypeCode.Complex or NPTypeCode.Decimal))
+            if (b.typecode.IsInteger() || b.typecode is NPTypeCode.Boolean or NPTypeCode.Char)
                 y = NDIter.CopyAsShape(y, 'K');
             Shape Unary(Shape s) => Shape.UfuncOutputShape(s.dimensions, [s], true);
             Shape Binary(Shape l, Shape r) => Shape.UfuncOutputShape(dims, [l, r], true);
@@ -145,7 +145,7 @@ namespace NumSharp.Backends.Kernels
                     bool finite = Complex.IsFinite(b);
                     double tolerance = _weakY ? _atol : _y switch
                     {
-                        NPTypeCode.Half => (float)(Half)((float)_atol + (float)(Half)((float)_rtol * MathF.Abs((float)b.Real))),
+                        NPTypeCode.Half => HalfTolerance((float)b.Real),
                         NPTypeCode.Single => (float)_atol + (float)_rtol * MathF.Abs((float)b.Real),
                         _ => _atol + _rtol * NDComplexMath.Abs(b),
                     };
@@ -163,6 +163,12 @@ namespace NumSharp.Backends.Kernels
                     else if (!match) return false;
                 }
                 return true;
+            }
+
+            private float HalfTolerance(float value)
+            {
+                Half scaled = (Half)((float)_rtol * MathF.Abs(value));
+                return (float)(Half)((float)_atol + (float)scaled);
             }
 
             // abs of a scalar complex uses hypot. Python also reports finite overflow.
