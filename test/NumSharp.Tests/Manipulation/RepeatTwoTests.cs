@@ -49,6 +49,36 @@ namespace NumSharp.Tests.Manipulation
         }
 
         [TestMethod]
+        public void WholeAndPartialCacheLinesAtStreamingThreshold()
+        {
+            // One 16 MiB output per call. Read it immediately, including the last chunk.
+            foreach (int extra in new[] { 0, 1 })
+            {
+                var words = new ulong[(1 << 20) + extra];
+                for (int i = 0; i < words.Length; i++)
+                    words[i] = unchecked((ulong)i * 0x9e3779b97f4a7c15UL);
+                using var src = np.array(words);
+                using var doubled = np.repeat(src, 2);
+                Check(doubled, words, 1);
+                if (extra == 0)
+                {
+                    using var pairs = src.reshape(-1, 2);
+                    using var rows = np.repeat(pairs, 2, axis: 0);
+                    Check(rows, words, 2);
+                }
+            }
+
+            static void Check(NDArray output, ulong[] words, int width)
+            {
+                var result = output.ToArray<ulong>();
+                Assert.AreEqual(2 * words.Length, result.Length);
+                for (int i = 0; i < result.Length; i++)
+                    if (result[i] != words[i / (2 * width) * width + i % width])
+                        Assert.Fail($"Wrong chunk of width {width} at word {i}");
+            }
+        }
+
+        [TestMethod]
         public void TrailingDimensionsFormOneChunk()
         {
             using var two = NDArray.Scalar(2L);

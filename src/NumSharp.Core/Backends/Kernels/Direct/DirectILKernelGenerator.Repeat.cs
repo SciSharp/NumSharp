@@ -56,6 +56,10 @@ namespace NumSharp.Backends.Kernels
 {
     public static partial class DirectILKernelGenerator
     {
+        // 16 MiB of output. The measured 8–30 MiB inputs benefited from avoiding
+        // destination cache-line reads. Keep small results cached for their consumer.
+        private const long RepeatStreamingMinBytes = 16L << 20;
+
         /// <summary>
         /// Duplicate complete chunks in a C-contiguous stream. With a uniform count, the
         /// outer and axis loops of npy_fastrepeat_impl collapse to one sequential pass.
@@ -67,8 +71,19 @@ namespace NumSharp.Backends.Kernels
             if (bytes < 16 || !Vector128.IsHardwareAccelerated)
                 return false;
 
+            // Stream only complete, aligned cache lines. No overlapping tail or
+            // ordinary store may touch a line being written non-temporally.
+            bool stream = Avx2.IsSupported && bytes >= RepeatStreamingMinBytes / 2 &&
+                          (bytes & 31) == 0 && ((nuint)dst & 63) == 0;
             if (chunkBytes == 16)
             {
+                if (stream)
+                {
+                    for (long i = 0; i < bytes; i += 16)
+                        Avx2.BroadcastVector128ToVector256(src + i).StoreAlignedNonTemporal(dst + 2 * i);
+                    Sse.StoreFence();
+                    return true;
+                }
                 for (long i = 0; i < bytes; i += 16)
                 {
                     var value = Vector128.Load(src + i);
@@ -105,6 +120,16 @@ namespace NumSharp.Backends.Kernels
             if (Avx2.IsSupported)
             {
                 var mask = Vector256.Create(low, high);
+                if (stream)
+                {
+                    for (long i = 0; i < bytes; i += 16)
+                    {
+                        var pair = Avx2.BroadcastVector128ToVector256(src + i);
+                        Avx2.Shuffle(pair, mask).StoreAlignedNonTemporal(dst + 2 * i);
+                    }
+                    Sse.StoreFence();
+                    return true;
+                }
                 for (long i = 0; i < last; i += 16)
                     RepeatTwo256(src + i, dst + 2 * i, mask);
                 RepeatTwo256(src + last, dst + 2 * last, mask);
@@ -120,10 +145,7 @@ namespace NumSharp.Backends.Kernels
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static unsafe void RepeatTwo256(byte* src, byte* dst, Vector256<byte> mask)
-        {
-            var value = Vector128.Load(src);
-            Avx2.Shuffle(Vector256.Create(value, value), mask).Store(dst);
-        }
+            => Avx2.Shuffle(Avx2.BroadcastVector128ToVector256(src), mask).Store(dst);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static unsafe void RepeatTwo128(byte* src, byte* dst, Vector128<byte> low, Vector128<byte> high)
