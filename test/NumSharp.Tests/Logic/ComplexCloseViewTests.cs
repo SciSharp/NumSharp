@@ -141,6 +141,22 @@ namespace NumSharp.Tests.Logic
         }
 
         [TestMethod]
+        public void BroadcastColumn_RoundsOneTolerancePerRow_IncludingTheTail()
+        {
+            var pattern = new[] { new Complex(1, 1e-9), new Complex(2, 0), new Complex(3, 1e-9), new Complex(4, 2) };
+            using var row = np.array(Enumerable.Range(0, 17).Select(i => pattern[i % 4]).ToArray());
+            using var references = np.array(new float[,] { { 1 }, { 2 }, { 3 } });
+            using var half = references.astype(NPTypeCode.Half);
+            var expected = new byte[3 * 17];
+            for (int i = 1; i < 17; i += 4) expected[17 + i] = 1;
+            Check(row, half, expected, 0, 1.1e-9, strides: [17, 1]);
+            Check(row, references, expected, 0, 1e-9, strides: [17, 1]);
+            for (int i = 0; i < 17; i += 4) expected[i] = 1;
+            for (int i = 2; i < 17; i += 4) expected[34 + i] = 1;
+            Check(row, references, expected, 0, 1.1e-9, strides: [17, 1]);
+        }
+
+        [TestMethod]
         public void EmptyAndIncompatibleShapes_KeepTheBroadcastRules()
         {
             using var a = np.array(new[] { Complex.One, Complex.Zero });
