@@ -83,11 +83,12 @@ namespace NumSharp.Tests.Manipulation
         [TestMethod]
         public void DecimalKeys_ExpandBothRadixBuffersWithoutLosingScale()
         {
-            // np.unique_all(Decimal(i).scaleb(-2) for i in np.arange(n)*73 % n).
-            // At 256 the low byte alone varies. At 257 the next byte varies too.
-            foreach (int n in new[] { 127, 128, 129, 251, 256, 257, 513, 2049 })
+            // np.unique_all([Decimal(i * step).scaleb(-2) for i in np.arange(n)*73 % n]).
+            // Two key bytes vary at 4096. At 4097 the step makes a third byte vary.
+            foreach (int n in new[] { 4095, 4096, 4097 })
             {
-                var expected = Enumerable.Range(0, n).Select(i => new decimal(i, 0, 0, false, 2)).ToArray();
+                int step = n == 4097 ? 257 : 1;
+                var expected = Enumerable.Range(0, n).Select(i => new decimal(i * step, 0, 0, false, 2)).ToArray();
                 var input = Enumerable.Range(0, n).Select(i => expected[i * 73 % n]).ToArray();
                 using var a = np.array(input);
                 var before = a.tobytes();
@@ -118,11 +119,11 @@ namespace NumSharp.Tests.Manipulation
         [TestMethod]
         public void DecimalLastElementCanRejectTheWholeLine()
         {
-            // np.unique_all(array([Decimal(i%3 + 1) for i in range(256)] + [last], dtype=object))
+            // np.unique_all(array([Decimal(i%3 + 1) for i in range(4096)] + [last], dtype=object))
             foreach (decimal last in new[] { new decimal(0, 0, 0, true, 0), 0.0000000000000000000000000001m,
                 2.000m, 9223372036854775808m, 1208925819614629174706176m, decimal.MaxValue, decimal.MinValue })
             {
-                var data = Enumerable.Range(0, 256).Select(i => (decimal)(i % 3 + 1)).Append(last).ToArray();
+                var data = Enumerable.Range(0, 4096).Select(i => (decimal)(i % 3 + 1)).Append(last).ToArray();
                 using var a = np.array(data);
                 using var bare = np.unique(a).values;
                 var (values, indices, inverse, counts) = np.unique_all(a);
@@ -136,10 +137,10 @@ namespace NumSharp.Tests.Manipulation
                     CollectionAssert.AreEqual(want, values.ToArray<decimal>());
                     CollectionAssert.AreEqual(want, bare.ToArray<decimal>());
                     CollectionAssert.AreEqual(last == 2 ? new long[] { 0, 1, 2 } : last < 1
-                        ? new long[] { 256, 0, 1, 2 } : new long[] { 0, 1, 2, 256 }, indices.ToArray<long>());
-                    CollectionAssert.AreEqual(last == 2 ? new long[] { 86, 86, 85 } : last < 1
-                        ? new long[] { 1, 86, 85, 85 } : new long[] { 86, 85, 85, 1 }, counts.ToArray<long>());
-                    Assert.AreEqual(last == 2 ? 1L : last < 1 ? 0L : 3L, inverse.GetInt64(256));
+                        ? new long[] { 4096, 0, 1, 2 } : new long[] { 0, 1, 2, 4096 }, indices.ToArray<long>());
+                    CollectionAssert.AreEqual(last == 2 ? new long[] { 1366, 1366, 1365 } : last < 1
+                        ? new long[] { 1, 1366, 1365, 1365 } : new long[] { 1366, 1365, 1365, 1 }, counts.ToArray<long>());
+                    Assert.AreEqual(last == 2 ? 1L : last < 1 ? 0L : 3L, inverse.GetInt64(4096));
                     if (last == 0m) CollectionAssert.AreEqual(decimal.GetBits(last), decimal.GetBits(values.GetAtIndex<decimal>(0)));
                 }
             }

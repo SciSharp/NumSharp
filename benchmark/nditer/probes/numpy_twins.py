@@ -764,6 +764,26 @@ def unique_family(directory, extended=False):
         measure("decimal", "scale28", rng.integers(-2**62, 2**62, size=8193, dtype=np.int64), scale=28)
         measure("decimal", "mixed", rng.integers(-1000, 1000, size=8193, dtype=np.int64))
 
+        # Reproduce the crossover sweep separately from the original random stream.
+        rng = np.random.default_rng(924)
+        for kind in ("random", "sorted", "few", "constant", "wide"):
+            sizes = ((320, 384, 512, 640, 768, 1023, 1024, 1025, 1536, 2047, 2048, 2049, 4096, 8192)
+                     if kind == "random" else (512, 1024, 2048, 4096, 16384))
+            for n in sizes:
+                data = rng.integers(-100000, 100000, size=n, dtype=np.int64)
+                if kind == "sorted":
+                    data.sort()
+                elif kind == "few":
+                    data = rng.integers(-2, 3, size=n, dtype=np.int64)
+                elif kind == "constant":
+                    data.fill(147)
+                elif kind == "wide":
+                    data = rng.integers(-2**62, 2**62, size=n, dtype=np.int64)
+                measure("decimal", f"cents-{kind}-{n}", data, ("unique", "unique_inverse"), scale=2)
+        for n in (4095, 4097):
+            measure("decimal", f"cents-{n}", rng.integers(-100000, 100000, size=n, dtype=np.int64),
+                    ("unique", "unique_inverse"), scale=2)
+
     with (root / "cases.tsv").open("w", encoding="ascii") as f:
         for case in cases:
             print(*case, sep="\t", file=f)

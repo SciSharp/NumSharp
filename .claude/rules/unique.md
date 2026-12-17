@@ -57,7 +57,7 @@ index is `perm[mask]`. NumSharp's routes:
 - For float32 / float64 values or counts, `SortUniqueFloats` sorts a private C-order flattening. The
   x86-simd-sort end swaps preserve the NaN payloads in NumPy 2.5.4 order. The non-NaN prefix holds
   the radix keys and then the sorted values. Raw keys order negative zero first on this route.
-- `TrySortUniqueDecimal` accepts a private copy of at least 128 decimals with the same scale, no
+- `TrySortUniqueDecimal` accepts a private copy of at least 4,096 decimals with the same scale, no
   negative zero, and coefficients whose absolute values fit in `Int64.MaxValue`. It validates the
   whole line before writing. The two halves of the copy hold the alternating radix columns.
   Expanding keys in the lower half works backward, in the upper half forward. The original scale

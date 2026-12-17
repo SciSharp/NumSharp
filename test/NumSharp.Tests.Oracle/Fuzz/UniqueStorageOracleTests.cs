@@ -112,7 +112,7 @@ namespace NumSharp.Tests.Fuzz
                     var data = new decimal[tile.Length];
                     for (int i = 0; i < data.Length; i++) data[i] = map[tile[i]];
                     using var row = np.array(data);
-                    foreach (int copies in new[] { 21, 22, 257 })
+                    foreach (int copies in new[] { 682, 683, 1366 })
                     {
                         using var repeated = np.broadcast_to(row, new Shape(copies, row.size));
                         var (values, indices, inv, freq) = np.unique_all(repeated);

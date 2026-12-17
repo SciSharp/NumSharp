@@ -23,6 +23,10 @@ namespace NumSharp.Backends
             RadixSort.ArgInsertionU64(keys, order, n);
         }
 
+        // The histogram and key conversion can cost more than a comparison sort on short
+        // inputs. The sorted inverse was the last crossover in the decimal cutoff sweep.
+        private const int DecimalUniqueRadixMin = 4096;
+
         /// <summary>
         ///     With a common scale, decimal order is exactly the order of the signed coefficients.
         ///     Use the two halves of the private 16-byte-per-element copy as alternating 64-bit
@@ -30,8 +34,6 @@ namespace NumSharp.Backends
         /// </summary>
         private static unsafe bool TrySortUniqueDecimal(decimal* values, long* order, int n)
         {
-            if (n < 128) return false;
-
             // Check the entire line before overwriting any value. A wide coefficient or mixed
             // scales require the BCL comparison. Reject negative zero to retain its original sign.
             Span<int> bits = stackalloc int[4];

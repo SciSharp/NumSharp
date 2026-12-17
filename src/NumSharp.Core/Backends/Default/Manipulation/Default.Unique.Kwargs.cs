@@ -103,7 +103,7 @@ namespace NumSharp.Backends
             {
                 if (indexed) order = NDArray.ForOverwrite(NPTypeCode.Int64, Shape.Vector(n), this);
                 long* indices = indexed ? (long*)order.Address : null;
-                if (!TrySortUniqueDecimal((decimal*)sorted.Address, indices, (int)n))
+                if (n < DecimalUniqueRadixMin || !TrySortUniqueDecimal((decimal*)sorted.Address, indices, (int)n))
                 {
                     var keys = new Span<T>(sorted.Address, (int)n);
                     if (indexed)
