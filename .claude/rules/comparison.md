@@ -17,10 +17,16 @@ paths:
 ## Predicates and membership
 
 - `isnan`, `isinf` and `isfinite` have constant results for NumPy's integer and bool loops, including Char
-  as uint16. `ExecuteClassification` fills a fresh mask in `Shape.UfuncOutputShape` order and calls `PyArray_Return`
+  as uint16, and for System.Decimal, which has neither infinity nor NaN. `ExecuteClassification` allocates a
+  fresh mask in `Shape.UfuncOutputShape` order and calls `PyArray_Return`
   for the scalar flags. `ExecuteUnaryUfuncInto` fills an unmasked dense `out` after validation and broadcasting,
   including offset views and numeric casts. Masked or strided writes keep the iterator. A contiguous input may
   have unusual singleton strides that a fresh mask must discard. See `Logic/IntegerPredicateTests.cs`.
+- `DirectILKernelGenerator.Unary.Classification.cs` selects the existing Single and Double SIMD loops and
+  AVX2 loops over Half and Complex. The latter compare sign-cleared bits with the infinity encoding. A
+  complex value can be both infinite and NaN. Finiteness requires two finite components. An unmasked
+  Boolean `out` can share the linear kernel when the counts and traversal orders agree and the memory
+  ranges are disjoint. A byte view into the input still needs overlap handling. See `Logic/NumericPredicateTests.cs`.
 - `np.signbit(x, out=None, where=True, dtype=None)` is the IEEE sign-bit predicate (a full ufunc; `isposinf`/`isneginf`
   are `isinf(x) & ~signbit(x)` / `isinf(x) & signbit(x)`); the result is always bool. It is not `x < 0`: on floats
   `-0.0` → True and a NEGATIVE NaN → True, `+0.0`/`+inf`/a positive NaN → False. Per dtype: Half/Single/Double test the
