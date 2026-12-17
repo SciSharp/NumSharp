@@ -17,7 +17,7 @@ paths:
 ## Predicates and membership
 
 - `isnan`, `isinf` and `isfinite` have constant results for NumPy's integer and bool loops, including Char
-  as uint16. `ExecuteUnaryOp` fills a fresh mask in `Shape.UfuncOutputShape` order and calls `PyArray_Return`
+  as uint16. `ExecuteClassification` fills a fresh mask in `Shape.UfuncOutputShape` order and calls `PyArray_Return`
   for the scalar flags. `ExecuteUnaryUfuncInto` fills an unmasked dense `out` after validation and broadcasting,
   including offset views and numeric casts. Masked or strided writes keep the iterator. A contiguous input may
   have unusual singleton strides that a fresh mask must discard. See `Logic/IntegerPredicateTests.cs`.

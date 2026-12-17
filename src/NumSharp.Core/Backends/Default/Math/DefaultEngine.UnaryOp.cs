@@ -124,23 +124,6 @@ namespace NumSharp.Backends
                 return ExecuteUnaryUfuncInto(nd, op, inputType, outputType, @out, where);
             }
 
-            // loops_autovec.dispatch.c.src: integer classification never reads the input.
-            // Allocate in the final layout, even for a permuted view or a 0-d scalar.
-            if (IsClassification(op))
-            {
-                bool constant = IsNumPyIntegerKind(inputType);
-                if (constant || !DirectILKernelGenerator.Enabled)
-                {
-                    var mask = NewArray(NPTypeCode.Boolean, ClassificationOutputShape(nd), false);
-                    // With direct IL disabled, non-integers use the iterator's input-typed loop.
-                    if (!constant)
-                        return ExecuteUnaryUfuncInto(nd, op, inputType, NPTypeCode.Boolean, mask, null).PyArray_Return();
-
-                    mask.Storage.InternalArray.Fill(op == UnaryOp.IsFinite);
-                    return mask.PyArray_Return();
-                }
-            }
-
             // Handle scalar case
             if (nd.Shape.IsScalar)
             {
@@ -601,6 +584,33 @@ namespace NumSharp.Backends
                     for (int k = 0; k < count; k++) { Buffer.MemoryCopy(src, dst + (long)k * elemSize, elemSize, elemSize); src += byteStride; }
                     break;
             }
+        }
+
+        // The three public predicates have validated their loop dtype and any text operands.
+        // A plain call returns NDArray<bool>. A supplied out is returned in its own dtype.
+        private NDArray ExecuteClassification(NDArray nd, UnaryOp op, NDArray @out, NDArray where)
+        {
+            if (@out is not null || where is not null)
+                return ExecuteUnaryOp(nd, op, NPTypeCode.Boolean, @out, where);
+
+            bool constant = IsNumPyIntegerKind(nd.GetTypeCode);
+            if (!constant && DirectILKernelGenerator.Enabled)
+            {
+                using var result = ExecuteUnaryOp(nd, op, NPTypeCode.Boolean);
+                return result.AsGeneric<bool>();
+            }
+
+            // loops_autovec.dispatch.c.src: integer classification never reads the input.
+            // Allocate the typed result directly, including for a permuted view or 0-d scalar.
+            var mask = NewArray<bool>(ClassificationOutputShape(nd), false);
+            if (constant)
+            {
+                mask.Storage.InternalArray.Fill(op == UnaryOp.IsFinite);
+                return mask.PyArray_Return();
+            }
+
+            // Use the iterator's input-typed loop when debugging without direct IL.
+            return ExecuteUnaryUfuncInto(nd, op, nd.GetTypeCode, NPTypeCode.Boolean, mask, null).PyArray_Return();
         }
 
         private static bool IsClassification(UnaryOp op)

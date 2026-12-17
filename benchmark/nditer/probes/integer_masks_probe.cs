@@ -16,13 +16,16 @@ internal static class IntegerMasksProbe
             throw new InvalidOperationException("Use a Release build of NumSharp.Core.");
         if (Environment.GetEnvironmentVariable("NS_PROBE_AFFINITY") is { Length: > 0 } affinity)
         {
-            if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux())
+            if (OperatingSystem.IsWindows() || OperatingSystem.IsLinux())
+            {
+                using var process = Process.GetCurrentProcess();
+                var mask = (IntPtr)Convert.ToInt64(affinity, 16);
+                process.ProcessorAffinity = mask;
+                process.Refresh();
+                if (process.ProcessorAffinity != mask) throw new InvalidOperationException("Affinity failed.");
+            }
+            else
                 throw new PlatformNotSupportedException("Use Windows or Linux to pin the benchmark.");
-            using var process = Process.GetCurrentProcess();
-            var mask = (IntPtr)Convert.ToInt64(affinity, 16);
-            process.ProcessorAffinity = mask;
-            process.Refresh();
-            if (process.ProcessorAffinity != mask) throw new InvalidOperationException("Affinity failed.");
         }
 
         foreach (string row in File.ReadLines(Path.Combine(args.Single(), "cases.tsv")))
