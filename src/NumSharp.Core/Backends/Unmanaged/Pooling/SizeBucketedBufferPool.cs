@@ -150,6 +150,71 @@ namespace NumSharp.Backends.Unmanaged.Pooling
         /// </summary>
         public const long MaxPoolableBytes = 64L * 1024 * 1024;
 
+        // On Windows the 8 MiB fill followed by a read favored cached stores. At 40 MB streaming
+        // won both. On the Linux Xeon cached stores won even at 160 MB (docs/plans/creation-fill.md).
+        internal static readonly long StreamingFillBytes = EnvVars.StreamingFillMB switch
+        {
+            <= 0 => long.MaxValue,
+            int mb => mb * (1L << 20)
+        };
+
+        // Only a repeated scalar fill can reuse this slot. Increasing MaxPoolableBytes instead would
+        // keep multiple large blocks for EVERY distinct size and change the cost model of zeros/tri.
+        internal static readonly long MaxFilledBytes = Math.Min(
+            Math.Clamp(EnvVars.FillCacheMB, 0, 256) * (1L << 20),
+            GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / 16);
+
+        private static readonly object FillLock = new();
+        private static IntPtr _filled;
+        private static long _lastFillBytes;
+
+        // Call only for unguarded, completely overwritten blocks in [MaxPoolableBytes, MaxFilledBytes].
+        internal static IntPtr TakeFilled(long bytes)
+        {
+            IntPtr ptr;
+            long previous;
+            lock (FillLock)
+            {
+                ptr = _filled;
+                previous = _lastFillBytes;
+                _filled = IntPtr.Zero;
+            }
+            if (ptr == IntPtr.Zero)
+                return Take(bytes);
+            if (previous != bytes)
+            {
+                // Evict before allocating the new size, including on allocation failure.
+                FreeFresh(ptr, previous);
+                return Take(bytes);
+            }
+            Interlocked.Increment(ref _hits);
+            PaceIfStarved();
+            AccountTake(bytes);
+            return ptr;
+        }
+
+        internal static void ReturnFilled(IntPtr ptr, long bytes)
+        {
+            // A single result only records its size. Park a block after a second matching return.
+            // Only the final owner gets here, including when a view outlives the original array.
+            var memory = GC.GetGCMemoryInfo();
+            lock (FillLock)
+            {
+                if (_filled == IntPtr.Zero)
+                {
+                    if (_lastFillBytes == bytes && memory.MemoryLoadBytes < memory.HighMemoryLoadThresholdBytes)
+                    {
+                        AccountReturn(bytes);
+                        _filled = ptr;
+                        Interlocked.Increment(ref _returns);
+                        return;
+                    }
+                    _lastFillBytes = bytes;
+                }
+            }
+            Return(ptr, bytes);
+        }
+
         /// <summary>
         ///     Byte size at and below which a freshly allocated buffer comes back <b>dirty</b>, making a zero fill
         ///     (<c>np.zeros</c>, a zero-filled allocation) a genuine extra write over the whole buffer. Read through
@@ -606,6 +671,13 @@ namespace NumSharp.Backends.Unmanaged.Pooling
         /// </summary>
         public static void Clear()
         {
+            lock (FillLock)
+            {
+                if (_filled != IntPtr.Zero)
+                    FreeFresh(_filled, _lastFillBytes);
+                _filled = IntPtr.Zero;
+                _lastFillBytes = 0;
+            }
             foreach (var kv in _buckets)
             {
                 while (kv.Value.Stack.TryPop(out var ptr))

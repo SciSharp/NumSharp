@@ -7,6 +7,8 @@ using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 using System.Threading;
 using NumSharp.Backends.Unmanaged.Pooling;
 using NumSharp.Unmanaged.Memory;
@@ -139,15 +141,71 @@ namespace NumSharp.Backends.Unmanaged
             _disposer = new Disposer(dispose);
         }
 
-        /// <summary>
-        ///
-        /// </summary>
-        /// <param name="count">The length in objects of <typeparamref name="T"/> and not in bytes.</param>
-        /// <param name="fill"></param>
-        [MethodImpl(OptimizeAndInline)]
-        public UnmanagedMemoryBlock(long count, T fill) : this(count)
+        /// <summary>Allocate a dense buffer containing the same converted value in every element.</summary>
+        /// <param name="count">The length in elements.</param>
+        /// <param name="fill">The converted element to store in each slot, including its exact bit pattern.</param>
+        [MethodImpl(Optimize)]
+        public UnmanagedMemoryBlock(long count, T fill)
         {
-            Fill(fill, 0, count);
+            AllocationGuard.CheckElementCount(count, InfoOf<T>.Size);
+            long bytes = count * InfoOf<T>.Size;
+            // Check the converted element's representation. Equality would erase -0.0, complex
+            // component signs, and Decimal's sign and scale. Below the cutoff reuse warm pages.
+            if (bytes >= SizeBucketedBufferPool.MaxPoolableBytes &&
+                new ReadOnlySpan<byte>(&fill, sizeof(T)).IndexOfAnyExcept((byte)0) < 0)
+            {
+                this = AllocateZeroed(count);
+                return;
+            }
+            if (bytes >= SizeBucketedBufferPool.MaxPoolableBytes && bytes <= SizeBucketedBufferPool.MaxFilledBytes &&
+                !SizeBucketedBufferPool.GuardPagesEnabled)
+            {
+                var ptr = SizeBucketedBufferPool.TakeFilled(bytes);
+                Count = count;
+                BytesCount = bytes;
+                Address = (T*)ptr;
+                _disposer = new Disposer(ptr, bytes, Disposer.AllocationType.Filled);
+            }
+            else
+                this = new UnmanagedMemoryBlock<T>(count);
+            FillNew(fill);
+        }
+
+        // Every dense layout has the same physical fill. Stream whole cache lines only on aligned
+        // buffers beyond the crossover. The span path also covers guard pages and other architectures.
+        [MethodImpl(Optimize)]
+        private void FillNew(T value)
+        {
+            T* dst = Address;
+            long remaining = Count;
+            if (sizeof(T) == 1 && remaining <= uint.MaxValue)
+            {
+                if (remaining > 0)
+                    Unsafe.InitBlockUnaligned(dst, Unsafe.As<T, byte>(ref value), (uint)remaining);
+                return;
+            }
+            if (Avx.IsSupported && BytesCount >= SizeBucketedBufferPool.StreamingFillBytes &&
+                (sizeof(T) is 2 or 4 or 8 or 16) && ((nuint)dst & 63) == 0)
+            {
+                Vector256<byte> pattern = default;
+                new Span<T>(&pattern, 32 / sizeof(T)).Fill(value);
+                long end = BytesCount & ~63L;
+                for (long i = 0; i < end; i += 64)
+                {
+                    Avx.StoreAlignedNonTemporal((byte*)dst + i, pattern);
+                    Avx.StoreAlignedNonTemporal((byte*)dst + i + 32, pattern);
+                }
+                Sse.StoreFence();
+                dst = (T*)((byte*)dst + end);
+                remaining -= end / sizeof(T);
+            }
+            while (remaining > 0)
+            {
+                int n = (int)Math.Min(remaining, int.MaxValue);
+                new Span<T>(dst, n).Fill(value);
+                dst += n;
+                remaining -= n;
+            }
         }
 
         /// <summary>
@@ -1102,9 +1160,10 @@ namespace NumSharp.Backends.Unmanaged
         {
             public static readonly Disposer Null = new Disposer();
 
-            private enum AllocationType
+            internal enum AllocationType
             {
                 Native,
+                Filled,
                 GCHandle,
                 External,
                 Wrap,
@@ -1159,11 +1218,11 @@ namespace NumSharp.Backends.Unmanaged
             /// </summary>
             /// <param name="address">The address of the allocated memory.</param>
             /// <param name="bytesCount">The size in bytes of the allocation (for GC memory pressure tracking).</param>
-            public Disposer(IntPtr address, long bytesCount)
+            public Disposer(IntPtr address, long bytesCount, AllocationType type = AllocationType.Native)
             {
                 Address = address;
                 _bytesCount = bytesCount;
-                _type = AllocationType.Native;
+                _type = type;
 
                 // GC memory pressure for Native allocations is POOL-OWNED
                 // (Wave 2.4): SizeBucketedBufferPool.Take registers pressure
@@ -1284,6 +1343,9 @@ namespace NumSharp.Backends.Unmanaged
 
                 switch (_type)
                 {
+                    case AllocationType.Filled:
+                        SizeBucketedBufferPool.ReturnFilled(Address, _bytesCount);
+                        return;
                     case AllocationType.Native:
                         // Route back through the size-bucketed pool so the
                         // next same-size allocation can reuse this buffer
