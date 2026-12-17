@@ -8,7 +8,8 @@ recorded run). This script shows the two files next to each other in two places:
         Both files whole, as a parallel text: one row per group of statements, his lines on the left and the C# lines
         that translate them on the right (each file's own line numbers), a note under the C# wherever it is not a
         literal translation, and what only C# has (its vector helpers, Python's `random`) at the end, where the C# file
-        keeps it. The script owns the lines between BLOCK_BEGIN and BLOCK_END; the front matter above them is
+        keeps it. The model, Adam, training and inference come first and the setup they run on after them (SECTIONS
+        holds the order). The script owns the lines between BLOCK_BEGIN and BLOCK_END; the front matter above them is
         hand-written.
     docs/website-src/images/microgpt-side-by-side-light.png and -dark.png
         The README's poster: four panels (Adam, softmax and rmsnorm, attention, the training step) in GitHub's own code
@@ -101,7 +102,49 @@ WEIGHT_GAP_HTML = "6.1 &times; 10<sup>&minus;15</sup>"
 # inclusive 1-based line ranges in each file's own numbering. A row with no Python range is C#-only and shows its
 # placeholder on the Python side. A note is HTML and explains the C# where it is not a literal translation; it closes
 # the C# cell. check_coverage() refuses a map that leaves a non-blank line out or puts a line in two rows.
+# The page shows the sections in this tuple's order, which is the owner's, not the files': the model, Adam, the training
+# loop and inference first (what a reader comes for), then the setup they run on (the parameters first, then the file's
+# header, the dataset, the tokenizer and autograd), and what only C# has last, where the C# file keeps it. The rows of a
+# section keep both files' order, and every line number stays its file's own, so the jumps between sections are real.
 SECTIONS = (
+    ("model", "Define the model architecture", (
+        ((92, 93), (50, 51), None, None),
+        ((94, 95), (52, 53), "One matrix-vector product instead of a list of dot products.", None),
+        ((97, 101), (55, 60), None, None),
+        ((103, 106), (62, 66), None, None),
+        ((108, 112), (68, 72), None, None),
+        ((114, 123), (74, 83), None, None),
+        ((124, 126), (84, 86), None, None),
+        ((127, 128), (87, 88), "The keys and values so far, stacked into one matrix per head.", None),
+        ((129, 131), (89, 91), "The dot products and the weighted sum are matrix products.", None),
+        ((132, 134), (92, 95), None, None),
+        ((135, 141), (96, 103), None, None),
+        ((143, 144), (105, 107), None, None),
+    )),
+    ("adam", "Let there be Adam", (
+        ((146, 149), (109, 112), None, None),
+    )),
+    ("training", "Repeat in sequence", (
+        ((151, 153), (114, 116), None, None),
+        ((155, 158), (118, 121), None, None),
+        ((160, 168), (123, 132), None, None),
+        ((169, 169), (133, 133), "<code>1.0 / n</code>: with two C# integers, <code>1 / n</code> is 0.", None),
+        ((171, 172), (135, 136), None, None),
+        ((174, 175), (138, 139), None, None),
+        ((176, 182), (140, 147), None, None),
+        ((184, 184), (149, 150), None, None),
+    )),
+    ("inference", "Inference", (
+        ((186, 188), (152, 154), None, None),
+        ((189, 192), (155, 158), None, None),
+        ((193, 196), (159, 162), None, None),
+        ((197, 200), (163, 168), None, None),
+    )),
+    ("parameters", "Initialize the parameters", (
+        ((74, 79), (31, 36), None, None),
+        ((80, 88), (37, 46), None, None),
+        ((89, 90), (47, 48), None, None),
+    )),
     ("file", "The file", (
         ((1, 7), (1, 5), None, None),
         (None, (6, 8), "Build instructions for <code>dotnet run</code>. C# requires them first, so they cannot move to "
@@ -135,44 +178,6 @@ SECTIONS = (
         ((56, 56), (193, 194), None, None),
         ((57, 57), (195, 195), None, None),
         ((59, 72), (197, 214), None, None),
-    )),
-    ("parameters", "Initialize the parameters", (
-        ((74, 79), (31, 36), None, None),
-        ((80, 88), (37, 46), None, None),
-        ((89, 90), (47, 48), None, None),
-    )),
-    ("model", "Define the model architecture", (
-        ((92, 93), (50, 51), None, None),
-        ((94, 95), (52, 53), "One matrix-vector product instead of a list of dot products.", None),
-        ((97, 101), (55, 60), None, None),
-        ((103, 106), (62, 66), None, None),
-        ((108, 112), (68, 72), None, None),
-        ((114, 123), (74, 83), None, None),
-        ((124, 126), (84, 86), None, None),
-        ((127, 128), (87, 88), "The keys and values so far, stacked into one matrix per head.", None),
-        ((129, 131), (89, 91), "The dot products and the weighted sum are matrix products.", None),
-        ((132, 134), (92, 95), None, None),
-        ((135, 141), (96, 103), None, None),
-        ((143, 144), (105, 107), None, None),
-    )),
-    ("adam", "Let there be Adam", (
-        ((146, 149), (109, 112), None, None),
-    )),
-    ("training", "Repeat in sequence", (
-        ((151, 153), (114, 116), None, None),
-        ((155, 158), (118, 121), None, None),
-        ((160, 168), (123, 132), None, None),
-        ((169, 169), (133, 133), "<code>1.0 / n</code>: with two C# integers, <code>1 / n</code> is 0.", None),
-        ((171, 172), (135, 136), None, None),
-        ((174, 175), (138, 139), None, None),
-        ((176, 182), (140, 147), None, None),
-        ((184, 184), (149, 150), None, None),
-    )),
-    ("inference", "Inference", (
-        ((186, 188), (152, 154), None, None),
-        ((189, 192), (155, 158), None, None),
-        ((193, 196), (159, 162), None, None),
-        ((197, 200), (163, 168), None, None),
     )),
     ("vector", "Only in C#: vector forms and Python's sum", (
         (None, (216, 257), "Used by the rows above: <code>matmul</code> (linear, attention), indexing, slicing, "
