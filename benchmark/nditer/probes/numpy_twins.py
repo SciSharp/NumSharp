@@ -20,6 +20,7 @@
     python benchmark/nditer/probes/numpy_twins.py broadcast_cast [types|copies]  # twin of broadcast_cast_probe.cs
     python benchmark/nditer/probes/numpy_twins.py close [half]      # twin of close_probe.cs
     python benchmark/nditer/probes/numpy_twins.py complex_close DIR # reference for complex_close_probe.cs
+    python benchmark/nditer/probes/numpy_twins.py complex_close_views DIR # same probe for mixed inputs
     python benchmark/nditer/probes/numpy_twins.py join before.tsv after.tsv [numpy.tsv]
 
 Run with OPENBLAS_NUM_THREADS=1 so nothing on the NumPy side fans out, and on a hybrid P/E-core host
@@ -1257,7 +1258,7 @@ def broadcast_cast():
             measure("i32-f64/9x32x8x32", multi, values, (8, 2304, 1, 72))
 
 
-def complex_close(directory):
+def complex_close(directory, views=False):
     """NumPy fixtures and timings for complex_close_probe.cs, including early exits."""
     from hashlib import sha256
     from pathlib import Path
@@ -1265,11 +1266,13 @@ def complex_close(directory):
     root = Path(directory)
     root.mkdir(parents=True, exist_ok=True)
     rows = []
-    for n in (33, 16384, 1048576):
+    for n in ((1, 16384, 1048576) if views else (33, 16384, 1048576)):
         rng = np.random.default_rng(4901 + 2 * n)
         # The two halves of the original survey's complex input.
         z = rng.random(2 * n) * .5 + .25 + (rng.random(2 * n) * .5 + .25) * 1j
         a, b = z[:n].copy(), z[n:].copy()
+        if views:
+            a = 1 + a * 1.e-7
         near = a + complex(1e-8, -2e-8)
         for key, values in (("a", a), ("b", b), ("near", near)):
             np.save(root / f"{key}-{n}.npy", values)
@@ -1279,6 +1282,8 @@ def complex_close(directory):
             assert mask.dtype == np.bool_
             all_match = np.allclose(x, y, rtol, atol, equal_nan)
             assert all_match == mask.all()
+            if views:
+                assert all_match == (case != "early-row")
             shape = ",".join(map(str, mask.shape))
             strides = ",".join(map(str, mask.strides))
             digest = sha256(mask.tobytes()).hexdigest()
@@ -1286,6 +1291,48 @@ def complex_close(directory):
                 key = f"{fn.__name__}/{case}/{n}"
                 rows.append((key, repr(rtol), repr(atol), str(int(equal_nan)), shape, strides, digest, str(int(all_match))))
                 _nb_row(key, best_us(lambda: fn(x, y, rtol, atol, equal_nan)))
+
+        if views and n == 1:
+            measure("strong-pair", np.array(a[0]), np.array(near[0]))
+            measure("weak-pair", complex(a[0]), complex(near[0]))
+            continue
+
+        if views:
+            # All these allclose rows must reach the last lane, apart from the named early exit.
+            side = int(np.sqrt(n))
+            left, right = a.reshape(side, side), near.reshape(side, side)
+            measure("step", a[1::2], near[1::2])
+            measure("reverse", a[::-1], near[::-1])
+            measure("opposite", a[::-1], near)
+            measure("c-f", left, right.T)
+            measure("permute", a.reshape(2, side, -1).transpose(1, 2, 0),
+                    near.reshape(2, side, -1).transpose(1, 2, 0))
+            measure("row", left, near[:side])
+            measure("column", left, right[:, :1])
+            measure("expand", np.broadcast_to(a[:side], right.shape), right)
+            measure("outer", left[:, :1], right[0])
+            measure("half-step", a[1::2], np.ones(n, dtype=np.float16)[1::2])
+            measure("int-row", np.ones(side, dtype=np.int32), left)
+            measure("single-column", left, np.ones((side, 1), dtype=np.float32))
+            measure("weak-right", a, complex(near[0]))
+            measure("weak-left", complex(near[0]), a)
+            measure("strong-right", a, np.array(near[0]))
+            measure("strong-left", np.array(near[0]), a)
+            changed = near.copy()
+            changed[0] = 0
+            measure("early-row", left, changed[:side])
+            # NumSharp Char and Decimal use uint16 and exactly represented float64 values as proxies.
+            for code, dtype in (("Half", "f2"), ("Single", "f4"), ("Double", "f8"), ("Boolean", "?"),
+                                ("Byte", "u1"), ("SByte", "i1"), ("Int16", "i2"), ("UInt16", "u2"),
+                                ("Int32", "i4"), ("UInt32", "u4"), ("Int64", "i8"), ("UInt64", "u8"),
+                                ("Char", "u2"), ("Decimal", "f8")):
+                real = np.ones(n, dtype=dtype)
+                measure("left-" + code, real, a)
+                measure("right-" + code, a, real)
+                if code in ("Half", "Single"):
+                    measure("literal-left-" + code, complex(a[0]), real)
+                    measure("literal-right-" + code, real, complex(a[0]))
+            continue
 
         measure("random", a, b)
         measure("same", a, a)
@@ -1464,6 +1511,8 @@ if __name__ == "__main__":
         close(half="half" in sys.argv[2:])
     elif cmd == "complex_close":
         complex_close(sys.argv[2])
+    elif cmd == "complex_close_views":
+        complex_close(sys.argv[2], views=True)
     elif cmd == "bool_half":
         bool_half()
     elif cmd == "half_scans":

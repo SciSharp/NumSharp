@@ -22,8 +22,13 @@
         {
             // allclose is all(isclose(...)) in NumPy, so a string operand reports isclose's refusal.
             Strings.NDStringUfuncs.ThrowIfIsClose(a, b);
-            if (CanFuseClose(a, b))
-                return Kernels.CloseScan.Run(a, b, rtol, atol, equal_nan);
+            switch (GetClosePath(a, b))
+            {
+                case ClosePath.Dense:
+                    return Kernels.CloseScan.Run(a, b, rtol, atol, equal_nan);
+                case ClosePath.ComplexIterator:
+                    return Kernels.CloseScan.RunComplexViews(a, b, rtol, atol, equal_nan);
+            }
 
             // IsClose materializes a bool array the size of broadcast(a, b) (np.isclose's facade adds nothing to it for
             // plain operands). Once All collapses it to a single bool, the array is dead — release atomically rather than
