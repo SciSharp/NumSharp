@@ -1,0 +1,148 @@
+using System.Linq;
+using AwesomeAssertions;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+
+namespace NumSharp.Tests.Math
+{
+    /// <summary>NumPy 2.5.4 sum and prod over a broadcast operand. Only the retained axes decide
+    /// whether two outputs see the same row.</summary>
+    [TestClass]
+    public class RepeatedIntegerRowTests
+    {
+        [TestMethod]
+        public void DefaultAndExplicitLoops_PreservePromotionAndModularOverflow()
+        {
+            // np.broadcast_to(np.array([np.iinfo(t).max, 3, 5], t), (11, 3))
+            // Reduce axis 1 first with the default accumulator, then with dtype=t.
+            Check<sbyte, long>([sbyte.MaxValue, 3, 5], 135, 1905, -121, 113);
+            Check<byte, ulong>([byte.MaxValue, 3, 5], 263, 3825, 7, 241);
+            Check<short, long>([short.MaxValue, 3, 5], 32775, 491505, -32761, 32753);
+            Check<ushort, ulong>([ushort.MaxValue, 3, 5], 65543, 983025, 7, 65521);
+            Check<int, long>([int.MaxValue, 3, 5], 2147483655, 32212254705, -2147483641, 2147483633);
+            Check<uint, ulong>([uint.MaxValue, 3, 5], 4294967303, 64424509425, 7, 4294967281);
+            Check<long, long>([long.MaxValue, 3, 5], long.MinValue + 7, long.MaxValue - 14, long.MinValue + 7, long.MaxValue - 14);
+            Check<ulong, ulong>([ulong.MaxValue, 3, 5], 7, ulong.MaxValue - 14, 7, ulong.MaxValue - 14);
+        }
+
+        private static void Check<T, TAcc>(T[] values, TAcc sum, TAcc product, T narrowSum, T narrowProduct)
+            where T : unmanaged where TAcc : unmanaged
+        {
+            using var row = np.array(values);
+            using var a = np.broadcast_to(row, new Shape(11, 3));
+            using var s = np.sum(a, -1);
+            using var p = np.prod(a, 1);
+            s.dtype.type.Should().Be(typeof(TAcc));
+            p.dtype.type.Should().Be(typeof(TAcc));
+            s.ToArray<TAcc>().Should().Equal(Enumerable.Repeat(sum, 11));
+            p.ToArray<TAcc>().Should().Equal(Enumerable.Repeat(product, 11));
+
+            using var ns = a.sum(1, dtype: typeof(T));
+            using var npd = a.prod(-1, dtype: typeof(T));
+            ns.typecode.Should().Be(row.typecode);
+            npd.typecode.Should().Be(row.typecode);
+            ns.ToArray<T>().Should().Equal(Enumerable.Repeat(narrowSum, 11));
+            npd.ToArray<T>().Should().Equal(Enumerable.Repeat(narrowProduct, 11));
+        }
+
+        [TestMethod]
+        [LongIndexing]
+        public void WideInt32Row_WithVectorTail_LogicalSizeExceedsUInt32()
+        {
+            // np.broadcast_to(np.arange(65537, dtype='i4'), (65537, 65537)).sum(1)
+            // Only the row and result need storage, together less than one MiB.
+            const int width = 65537;
+            using var row = np.array(Enumerable.Range(0, width).ToArray());
+            using var a = np.broadcast_to(row, new Shape(width, width));
+            using var sums = np.sum(a, 1);
+            sums.typecode.Should().Be(NPTypeCode.Int64);
+            sums.ToArray<long>().Should().Equal(Enumerable.Repeat(2147516416L, width));
+        }
+
+        [TestMethod]
+        [DataRow("1::2")]
+        [DataRow("::-2")]
+        public void OffsetRowEndingAtBufferBoundary_Transposed_Keepdims(string slice)
+        {
+            using var source = np.array(new[] { 0, 2, 0, -3, 0, 5, 0, 7 });
+            using var row = source[slice];
+            using var rows = np.broadcast_to(row, new Shape(7, 4));
+            using var columns = rows.T;
+            using var sum = np.sum(columns, new[] { -2 }, keepdims: true);
+            using var product = np.prod(columns, 0, keepdims: true);
+            sum.shape.Should().Equal(1L, 7L);
+            sum.Shape.Strides.Should().Equal(7L, 1L);
+            product.Shape.Strides.Should().Equal(7L, 1L);
+            sum.ToArray<long>().Should().Equal(Enumerable.Repeat(11L, 7));
+            product.ToArray<long>().Should().Equal(Enumerable.Repeat(-210L, 7));
+            sum.flags.owndata.Should().BeTrue();
+            sum.Shape.IsWriteable.Should().BeTrue();
+            sum.SetAtIndex(99L, 0);
+            sum.GetAtIndex<long>(1).Should().Be(11);
+            source.ToArray<int>().Should().Equal(0, 2, 0, -3, 0, 5, 0, 7);
+        }
+
+        [TestMethod]
+        public void RepeatedAxesOnBothSides_KeepOutputLayout()
+        {
+            using var row = np.array(new[] { 2, -3, 5, 7 });
+            using var column = row.reshape(1, 4, 1);
+            using var a = np.broadcast_to(column, new Shape(2, 4, 3));
+            using var sum = np.sum(a, 1, keepdims: true);
+            using var product = np.prod(a, 1);
+            sum.shape.Should().Equal(2L, 1L, 3L);
+            sum.Shape.Strides.Should().Equal(3L, 3L, 1L);
+            sum.ToArray<long>().Should().Equal(Enumerable.Repeat(11L, 6));
+            product.shape.Should().Equal(2L, 3L);
+            product.ToArray<long>().Should().Equal(Enumerable.Repeat(-210L, 6));
+        }
+
+        [TestMethod]
+        public void ReducedZeroStride_StillCountsEveryCopy()
+        {
+            using var scalar = np.array(3);
+            using var all = np.broadcast_to(scalar, new Shape(7, 4));
+            using var s = np.sum(all, 1);
+            using var p = np.prod(all, 1);
+            s.ToArray<long>().Should().Equal(Enumerable.Repeat(12L, 7));
+            p.ToArray<long>().Should().Equal(Enumerable.Repeat(81L, 7));
+
+            using var row = np.array(new[] { 2, -3, 5, 7 });
+            using var a = np.broadcast_to(row, new Shape(3, 4));
+            using var sums = np.sum(a, 0);
+            using var products = np.prod(a, 0);
+            sums.ToArray<long>().Should().Equal(6L, -9L, 15L, 21L);
+            products.ToArray<long>().Should().Equal(8L, -27L, 125L, 343L);
+        }
+
+        [TestMethod]
+        public void OneVaryingRetainedAxis_RequiresDistinctResults()
+        {
+            using var values = np.array(new[] { 2, -3, 5, 7 });
+            using var pairs = values.reshape(2, 1, 2);
+            using var a = np.broadcast_to(pairs, new Shape(2, 5, 2));
+            using var s = np.sum(a, 2);
+            using var p = np.prod(a, 2);
+            s.ToArray<long>().Should().Equal(-1L, -1L, -1L, -1L, -1L, 12L, 12L, 12L, 12L, 12L);
+            p.ToArray<long>().Should().Equal(-6L, -6L, -6L, -6L, -6L, 35L, 35L, 35L, 35L, 35L);
+        }
+
+        [TestMethod]
+        public void DifferentMasksAndStridedOut_PreserveTheKeywordRoutes()
+        {
+            using var row = np.array(new[] { 2, -3, 5, 7 });
+            using var a = np.broadcast_to(row, new Shape(3, 4));
+            using var mask = np.array(new[,] {
+                { true, false, false, true }, { false, true, true, false }, { false, false, false, false }
+            });
+            using var s = np.sum(a, 1, initial: 11, where: mask);
+            using var p = np.prod(a, 1, initial: 2, where: mask);
+            s.ToArray<long>().Should().Equal(20L, 13L, 11L);
+            p.ToArray<long>().Should().Equal(28L, -30L, 2L);
+
+            using var backing = np.full(new Shape(6), -1L);
+            using var target = backing["1::2"];
+            np.sum(a, 1, @out: target).Should().BeSameAs(target);
+            backing.ToArray<long>().Should().Equal(-1L, 11L, -1L, 11L, -1L, 11L);
+        }
+    }
+}

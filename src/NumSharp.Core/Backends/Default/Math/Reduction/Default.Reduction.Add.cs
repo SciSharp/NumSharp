@@ -508,7 +508,12 @@ namespace NumSharp.Backends
                 if (npyIterResult is not null) return npyIterResult;
             }
 
-            var key = new AxisReductionKernelKey(inputType, outputType, op, shape.IsContiguous && axis == arr.ndim - 1);
+            // Integer add and multiply are modular, so reducing one row in isolation preserves its
+            // bits. Only fill a fresh result. A caller-supplied output could be strided or aliased.
+            bool repeatRow = shape.IsBroadcasted && @out is null && op is ReductionOp.Sum or ReductionOp.Prod
+                && inputType.IsInteger() && outputType.IsInteger() && HasOneRepeatedRow(in shape, axis);
+            bool innerContiguous = repeatRow ? shape.strides[axis] == 1 : shape.IsContiguous && axis == arr.ndim - 1;
+            var key = new AxisReductionKernelKey(inputType, outputType, op, innerContiguous);
             var kernel = DirectILKernelGenerator.TryGetAxisReductionKernel(key);
             if (kernel == null)
                 throw new NotSupportedException($"Axis reduction kernel not available for {op}({inputType}) -> {outputType}.");
@@ -529,7 +534,18 @@ namespace NumSharp.Backends
             fixed (long* inputDims = shape.dimensions)
             fixed (long* outputStrides = result.Shape.strides)
             {
-                kernel((void*)inputAddr, (void*)result.Address, inputStrides, inputDims, outputStrides, axis, axisSize, arr.ndim, outputSize);
+                if (repeatRow)
+                {
+                    // Present the reduced axis as a 1-D operand with its full length and signed stride.
+                    // Even when that stride is zero, every repetition contributes to the reduction.
+                    kernel(inputAddr, result.Address, inputStrides + axis, inputDims + axis, outputStrides,
+                        axis: 0, axisSize, ndim: 1, outputSize: 1);
+                    ILKernelGenerator.ReplicateFirstElement((byte*)result.Address, outputSize, result.dtypesize);
+                }
+                else
+                {
+                    kernel(inputAddr, result.Address, inputStrides, inputDims, outputStrides, axis, axisSize, arr.ndim, outputSize);
+                }
             }
 
             if (keepdims)
@@ -537,6 +553,21 @@ namespace NumSharp.Backends
             // A fresh 0-d result (1-D input reduced over its only axis) is a numpy SCALAR at the
             // boundary — read-only; an out= operand returns writeable (PyArray_Return semantics).
             return @out is not null ? result : result.PyArray_Return();
+        }
+
+        /// <summary>
+        /// Every output visits the same sequence of input addresses exactly when all retained
+        /// axes of length greater than one have zero stride. Require at least two outputs.
+        /// </summary>
+        private static bool HasOneRepeatedRow(in Shape shape, int axis)
+        {
+            if (shape.size <= shape.dimensions[axis])
+                return false;
+
+            for (int d = 0; d < shape.NDim; d++)
+                if (d != axis && shape.dimensions[d] > 1 && shape.strides[d] != 0)
+                    return false;
+            return true;
         }
 
         /// <summary>

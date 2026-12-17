@@ -1,4 +1,4 @@
-"""numpy_twins.py — the NumPy 2.4.2 side of the NDIter probes (same shapes, same timing policy).
+"""numpy_twins.py — the NumPy side of the NDIter probes (same shapes, same timing policy).
 
     python benchmark/nditer/probes/numpy_twins.py fixed     # twin of fixed_cost_probe.cs
     python benchmark/nditer/probes/numpy_twins.py ab        # twin of ab_ops_probe.cs (id<TAB>ns rows)
@@ -6,6 +6,7 @@
     python benchmark/nditer/probes/numpy_twins.py narrow [ABCDE]   # twin of narrow_probe.cs (2-D block kernel)
     python benchmark/nditer/probes/numpy_twins.py fancy_where [ABC] # twin of fancy_where_probe.cs (fancy index, where= runs, masked narrow rows; its section D is C#-only)
     python benchmark/nditer/probes/numpy_twins.py neighbours [EFG]  # twin of neighbours_probe.cs (fancy-index neighbours, where= neighbours, Tier 2 claims)
+    python benchmark/nditer/probes/numpy_twins.py repeated_rows     # twin of repeated_rows_probe.cs
     python benchmark/nditer/probes/numpy_twins.py join before.tsv after.tsv [numpy.tsv]
 
 Run with OPENBLAS_NUM_THREADS=1 so nothing on the NumPy side fans out, and on a hybrid P/E-core host
@@ -547,6 +548,29 @@ def neighbours(sections="EFG"):
         neighbours_g()
 
 
+def repeated_rows():
+    """Int32 reductions on repeated rows and two controls, in microseconds."""
+    from math import prod
+
+    def measure(key, op, expected):
+        np.testing.assert_array_equal(op(), expected, strict=True)
+        _nb_row(key, best_us(op))
+
+    for rows, width in [(2, 3), (16, 33), (1024, 1024), (2048, 2048), (65536, 7)]:
+        row = 2 * (np.arange(width, dtype=np.int32) % 5) + 1
+        a = np.broadcast_to(row, (rows, width))
+        sums = np.full(rows, sum(row.tolist()), dtype=np.int64)
+        product = (prod(row.tolist()) + 2**63) % 2**64 - 2**63
+        measure(f"sum/row/{rows}x{width}", lambda: np.sum(a, 1), sums)
+        measure(f"prod/row/{rows}x{width}", lambda: np.prod(a, 1), np.full(rows, product, np.int64))
+        if rows == 1024:
+            columns, reverse, dense = a.T, a[:, ::-1], a.copy()
+            measure("sum/transposed", lambda: np.sum(columns, 0), sums)
+            measure("sum/reversed", lambda: np.sum(reverse, -1), sums)
+            measure("sum/reduce_broadcast_axis", lambda: np.sum(a, 0), rows * row.astype(np.int64))
+            measure("sum/dense", lambda: np.sum(dense, 1), sums)
+
+
 def join(before, after, numpy_tsv=None):
     def load(path):
         d = {}
@@ -599,6 +623,8 @@ if __name__ == "__main__":
         fancy_where(sys.argv[2] if len(sys.argv) > 2 else "ABC")
     elif cmd == "neighbours":
         neighbours(sys.argv[2] if len(sys.argv) > 2 else "EFG")
+    elif cmd == "repeated_rows":
+        repeated_rows()
     elif cmd == "join":
         join(*sys.argv[2:])
     else:

@@ -72,6 +72,11 @@ which NumPy's methods refuse). A positional third argument is `dtype` and a four
   float32 and along both axes; an overflow before a zero is NaN) and the `reduce_kwargs` tier's sum / prod / mean / var /
   std cells (sections A–E with I `initial=`, D `dtype=`, M `mean=` / `ddof` / `correction=`; the NL12 mask cells and
   np.prod's plain inexact cells are not generated); the fuzz tier's prod cells are strict (no order excuse).
+- Integer axis `sum` and `prod` over a repeated row (`ExecuteAxisReduction` in `Default.Reduction.Add.cs`): if every
+  retained axis longer than one has stride zero, each output sees exactly the same row. Run the existing kernel once with
+  the reduced axis's full length and signed stride, then `ReplicateFirstElement` over the fresh output. Even a zero
+  stride on the reduced axis counts every copy. A varying retained axis or a per-row mask precludes this shortcut.
+  Tests in `Math/RepeatedIntegerRowTests.cs`, timings in `benchmark/nditer/probes/repeated_rows_probe.cs`.
 
 ## `np.prod` / `np.cumprod`: the complex128 and float16 loops
 

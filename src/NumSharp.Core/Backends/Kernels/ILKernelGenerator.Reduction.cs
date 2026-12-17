@@ -478,7 +478,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="n">The number of elements in the block (≥ 1).</param>
         /// <param name="itemSize">The element size in bytes (1, 2, 4, 8 or 16 — every NumSharp dtype).</param>
         /// <exception cref="NotSupportedException"><paramref name="itemSize"/> is not a NumSharp element width.</exception>
-        private static unsafe void ReplicateFirstElement(byte* block, long n, int itemSize)
+        internal static unsafe void ReplicateFirstElement(byte* block, long n, int itemSize)
         {
             switch (itemSize)
             {
