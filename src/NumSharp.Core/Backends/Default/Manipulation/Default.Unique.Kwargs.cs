@@ -74,8 +74,8 @@ namespace NumSharp.Backends
 
         /// <summary>
         ///     Flat integer, boolean, char and decimal inputs. Keep the small-set hash for values or counts.
-        ///     With indices, reuse the stable radix order. Decimal has no radix key, so co-sort its
-        ///     permutation with the values and take the minimum index of each run in the emit.
+        ///     With indices, reuse the stable radix order. Decimal uses an exact fixed-point key
+        ///     when possible. Otherwise the emit takes the minimum index per run after a BCL sort.
         /// </summary>
         private unsafe NDArray[] uniqueFlatSorted<T>(NDArray a, bool return_index, bool return_inverse, bool return_counts)
             where T : unmanaged, IComparable<T>, IEquatable<T>
@@ -101,15 +101,19 @@ namespace NumSharp.Backends
             NDArray order = null;
             if (typeof(T) == typeof(decimal))
             {
-                var keys = new Span<T>(sorted.Address, (int)n);
-                if (indexed)
+                if (indexed) order = NDArray.ForOverwrite(NPTypeCode.Int64, Shape.Vector(n), this);
+                long* indices = indexed ? (long*)order.Address : null;
+                if (n < DecimalUniqueRadixMin || !TrySortUniqueDecimal((decimal*)sorted.Address, indices, (int)n))
                 {
-                    order = NDArray.ForOverwrite(NPTypeCode.Int64, Shape.Vector(n), this);
-                    var perm = new Span<long>(order.Address, (int)n);
-                    for (int i = 0; i < perm.Length; i++) perm[i] = i;
-                    keys.Sort(perm);
+                    var keys = new Span<T>(sorted.Address, (int)n);
+                    if (indexed)
+                    {
+                        var perm = new Span<long>(indices, (int)n);
+                        for (int i = 0; i < perm.Length; i++) perm[i] = i;
+                        keys.Sort(perm);
+                    }
+                    else keys.Sort();
                 }
-                else keys.Sort();
             }
             else AxisSort.SortInPlace(sorted, 0);
             return EmitOutputs<T>(sorted, order, return_index, return_inverse, return_counts, false);
@@ -240,9 +244,15 @@ namespace NumSharp.Backends
         {
             using var ravel = a.ndim == 1 && a.Shape.IsContiguous ? null : a.ravel();
             var flat = ravel ?? a;
-            var order = AxisSort.ArgSort(flat, 0, NPY_SORTKIND.NPY_STABLESORT);
-            var sorted = NDArray.ForOverwrite(a.dtype, Shape.Vector(n), this);
             T* src = (T*)flat.Address + flat.Shape.offset;
+            NDArray order;
+            if (typeof(T) == typeof(double) && n <= RadixSort.InsertionThreshold64)
+            {
+                order = NDArray.ForOverwrite(NPTypeCode.Int64, Shape.Vector(n), this);
+                ArgSortShortUniqueDouble((double*)src, (long*)order.Address, (int)n);
+            }
+            else order = AxisSort.ArgSort(flat, 0, NPY_SORTKIND.NPY_STABLESORT);
+            var sorted = NDArray.ForOverwrite(a.dtype, Shape.Vector(n), this);
             long* perm = (long*)order.Address;
             T* aux = (T*)sorted.Address;
             for (int i = 0; i < (int)n; i++) aux[i] = src[perm[i]];

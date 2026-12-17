@@ -45,7 +45,7 @@ namespace NumSharp.Backends.Sorting
         /// tax: 624 ms → 72 ms).
         /// </summary>
         private const int InsertionThreshold32 = 80;
-        private const int InsertionThreshold64 = 120;
+        internal const int InsertionThreshold64 = 120;
 
         /// <summary>Stable in-place binary-insertion sort of <paramref name="n"/> u32 keys ascending.</summary>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
@@ -87,7 +87,7 @@ namespace NumSharp.Backends.Sorting
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        private static void ArgInsertionU64(ulong* a, long* idx, int n)
+        internal static void ArgInsertionU64(ulong* a, long* idx, int n)
         {
             for (int i = 1; i < n; i++)
             {

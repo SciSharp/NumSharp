@@ -16,7 +16,7 @@
     python benchmark/nditer/probes/numpy_twins.py integer_masks DIR # reference for integer_masks_probe.cs
     python benchmark/nditer/probes/numpy_twins.py numeric_predicates DIR # reference for numeric_predicates_probe.cs
     python benchmark/nditer/probes/numpy_twins.py broadcast_unary DIR  # writes inputs for broadcast_unary_probe.cs
-    python benchmark/nditer/probes/numpy_twins.py unique_family DIR  # writes inputs for unique_probe.cs
+    python benchmark/nditer/probes/numpy_twins.py unique_family DIR [extended]  # inputs for unique_probe.cs
     python benchmark/nditer/probes/numpy_twins.py broadcast_cast [types|copies]  # twin of broadcast_cast_probe.cs
     python benchmark/nditer/probes/numpy_twins.py close [half]      # twin of close_probe.cs
     python benchmark/nditer/probes/numpy_twins.py complex_close DIR # reference for complex_close_probe.cs
@@ -690,8 +690,9 @@ def integer_masks(directory):
     (root / "cases.tsv").write_text("".join("\t".join(r) + "\n" for r in rows), encoding="utf-8")
 
 
-def unique_family(directory):
+def unique_family(directory, extended=False):
     """NumPy inputs and byte checks for unique_probe.cs. Integer and complex unique_values are sets."""
+    from decimal import Decimal
     from hashlib import sha256
     from pathlib import Path
 
@@ -700,10 +701,16 @@ def unique_family(directory):
     cases = []
     ops = ("unique", "unique_values", "unique_counts", "unique_inverse", "unique_all")
 
-    def measure(dtype, layout, data, functions=ops):
+    def measure(dtype, layout, data, functions=ops, scale=0):
         name = f"{dtype}-{layout}"
         np.save(root / f"{name}.npy", data)
         a = data[::-2] if layout == "reversed" else data
+        if dtype == "decimal" and extended:
+            # Use the actual fixed-point ordering in an object array. Exchange exact Int64
+            # coefficients with the probe, including at scale 28 where floats lose bits.
+            a = np.array([Decimal(int(x)).scaleb(-scale).quantize(Decimal("0.00"))
+                          if layout == "mixed" and i % 2 else Decimal(int(x)).scaleb(-scale)
+                          for i, x in enumerate(a)], dtype=object)
         for op in functions:
             fn = getattr(np, op)
             key = f"{op}/{dtype}/{layout}/{a.size}"
@@ -712,10 +719,12 @@ def unique_family(directory):
                 out = np.sort(out)
             fields = [key]
             for result in ((out,) if isinstance(out, np.ndarray) else out):
+                if result.dtype == object:
+                    result = np.array([int(x.scaleb(scale)) for x in result], dtype=np.int64)
                 fields.append(",".join(map(str, result.shape)) + ":" + sha256(result.tobytes()).hexdigest())
             cases.append(fields)
             del out
-            # NumPy has no CLR char/decimal. Validate these exact integer inputs via uint16/int64.
+            # NumPy has no native CLR char or decimal throughput comparison.
             if dtype not in ("char", "decimal"):
                 _nb_row(key, best_us(lambda: fn(a)))
 
@@ -743,6 +752,38 @@ def unique_family(directory):
             measure(dtype, "small", rng.normal(size=32))
         if dtype == "int32":
             measure(dtype, "distinct", rng.permutation(262144).astype(dt))
+
+    if extended:
+        rng = np.random.default_rng(7501)
+        indexed = ("unique_inverse", "unique_all")
+        for n in (1, 8, 16, 31, 32, 33, 64, 119, 120, 121, 256):
+            measure("float64", f"dense-{n}", rng.normal(size=n), indexed)
+            measure("float64", f"ties-{n}", rng.integers(-8, 8, size=n).astype("float64"), indexed)
+        for n in (64, 127, 128, 129, 256, 257, 4096, 65536):
+            measure("decimal", f"cents-{n}", rng.integers(-100000, 100000, size=n, dtype=np.int64),
+                    ("unique", "unique_inverse"), scale=2)
+        measure("decimal", "scale28", rng.integers(-2**62, 2**62, size=8193, dtype=np.int64), scale=28)
+        measure("decimal", "mixed", rng.integers(-1000, 1000, size=8193, dtype=np.int64))
+
+        # Reproduce the crossover sweep separately from the original random stream.
+        rng = np.random.default_rng(924)
+        for kind in ("random", "sorted", "few", "constant", "wide"):
+            sizes = ((320, 384, 512, 640, 768, 1023, 1024, 1025, 1536, 2047, 2048, 2049, 4096, 8192)
+                     if kind == "random" else (512, 1024, 2048, 4096, 16384))
+            for n in sizes:
+                data = rng.integers(-100000, 100000, size=n, dtype=np.int64)
+                if kind == "sorted":
+                    data.sort()
+                elif kind == "few":
+                    data = rng.integers(-2, 3, size=n, dtype=np.int64)
+                elif kind == "constant":
+                    data.fill(147)
+                elif kind == "wide":
+                    data = rng.integers(-2**62, 2**62, size=n, dtype=np.int64)
+                measure("decimal", f"cents-{kind}-{n}", data, ("unique", "unique_inverse"), scale=2)
+        for n in (4095, 4097):
+            measure("decimal", f"cents-{n}", rng.integers(-100000, 100000, size=n, dtype=np.int64),
+                    ("unique", "unique_inverse"), scale=2)
 
     with (root / "cases.tsv").open("w", encoding="ascii") as f:
         for case in cases:
@@ -1532,7 +1573,7 @@ if __name__ == "__main__":
     elif cmd == "broadcast_unary":
         broadcast_unary(sys.argv[2])
     elif cmd == "unique_family":
-        unique_family(sys.argv[2])
+        unique_family(sys.argv[2], extended="extended" in sys.argv[3:])
     elif cmd == "join":
         join(*sys.argv[2:])
     else:

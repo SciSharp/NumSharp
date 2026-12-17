@@ -1,6 +1,6 @@
 #:project ../../../src/NumSharp.Core/NumSharp.Core.csproj
 #:property PublishAot=false
-// Run numpy_twins.py unique_family DIR first. Supply DIR, the two Release NumSharp.dll
+// Run numpy_twins.py unique_family DIR [extended] first. Supply DIR, the two Release NumSharp.dll
 // paths (baseline then candidate), and optionally "reverse" to swap case and load order.
 using System.Diagnostics;
 using System.Globalization;
@@ -89,10 +89,21 @@ internal static class UniqueProbe
         var parts = fields[0].Split('/');
         string dtype = parts[1], layout = parts[2];
         using var file = np.load_npy(Path.Combine(directory, $"{dtype}-{layout}.npy"));
+        byte scale = layout.StartsWith("cents-", StringComparison.Ordinal) ? (byte)2
+            : layout == "scale28" ? (byte)28 : (byte)0;
+        decimal unit = new decimal(1, 0, 0, false, scale);
+        NDArray DecimalInput()
+        {
+            var coefficients = file.ToArray<long>();
+            var values = new decimal[coefficients.Length];
+            for (int i = 0; i < values.Length; i++)
+                values[i] = coefficients[i] * (layout == "mixed" && i % 2 == 1 ? 1.00m : unit);
+            return np.array(values);
+        }
         var storage = dtype switch
         {
             "char" => np.array(Array.ConvertAll(file.ToArray<ushort>(), x => (char)x)),
-            "decimal" => np.array(Array.ConvertAll(file.ToArray<long>(), x => (decimal)x)),
+            "decimal" => DecimalInput(),
             _ => file.copy()
         };
         var a = layout == "reversed" ? storage["::-2"] : storage;
@@ -117,14 +128,15 @@ internal static class UniqueProbe
         {
             using var output = result[i];
             var expected = fields[i + 1].Split(':');
-            // The decimal fixture is integral. Require an exact Int64 round trip before hashing.
+            // Verify the original scale and exact Int64 coefficients before hashing.
             byte[] bytes;
             if (i == 0 && dtype == "decimal")
             {
                 var values = output.ToArray<decimal>();
-                var ints = Array.ConvertAll(values, x => (long)x);
+                var ints = Array.ConvertAll(values, x => (long)(x / unit));
                 for (int k = 0; k < ints.Length; k++)
-                    if (values[k] != ints[k]) throw new InvalidOperationException(fields[0]);
+                    if (values[k] != ints[k] * unit || (layout != "mixed" && values[k].Scale != scale))
+                        throw new InvalidOperationException(fields[0]);
                 bytes = System.Runtime.InteropServices.MemoryMarshal.AsBytes(ints.AsSpan()).ToArray();
             }
             else bytes = output.tobytes();

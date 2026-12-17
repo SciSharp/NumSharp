@@ -43,17 +43,28 @@ The flat routes are NumPy's `_unique1d` statements. NumPy sorts in place when ne
 'quicksort'); aux = ar[perm]`); the run starts are `aux[1:] != aux[:-1]` (IEEE: a NaN differs from everything,
 `-0.0 == +0.0`), `equal_nan` collapses one run from the first NaN (complex: the first value with a NaN part), and the
 index is `perm[mask]`. NumSharp's routes:
-- An index or an inverse (integer, bool, char, float or complex), float16 every call and complex128 counts run the argsort statements
-  (`DefaultEngine.uniqueFlatArgsorted<T>`) over `AxisSort.ArgSort`, one stable order for every kind (NumPy's mergesort
-  order): a collapsed NaN run's value and index are the same NaN's, a run of zeros keeps the first zero in input order,
+- An index or an inverse (integer, bool, char, float or complex), float16 every call and complex128 counts use
+  `DefaultEngine.uniqueFlatArgsorted<T>` with NumPy's stable argsort order. A collapsed NaN run's value
+  and index are the same NaN's, a run of zeros keeps the first zero in input order,
   and complex values come in `CDOUBLE_LT`'s order (no NaN part lexicographic, then `R+nanj` by `R`, then `nan+Rj` by
   `R`, then `nan+nanj`). float16 values alone take it too because NumPy's float16 in-place sort is its scalar
   `quicksort_<half_tag>` off AVX512_SPR / ICL hosts, an insertion sort (stable) for lines of up to 16 elements.
+- For a float64 index or inverse through `RadixSort.InsertionThreshold64` (120 elements),
+  `ArgSortShortUniqueDouble` calls the same stable insertion sort directly with stack keys.
+  `AxisSort.FArgKey64` folds the two zeros, and the largest unsigned key puts every NaN
+  after positive infinity. The gather reads the original values, including all sign and payload bits.
+  Longer lines and other dtypes use `AxisSort.ArgSort`.
 - For float32 / float64 values or counts, `SortUniqueFloats` sorts a private C-order flattening. The
   x86-simd-sort end swaps preserve the NaN payloads in NumPy 2.5.4 order. The non-NaN prefix holds
   the radix keys and then the sorted values. Raw keys order negative zero first on this route.
-- Decimal sorts the private copy with the BCL value comparer. When indices are needed the permutation
-  moves with the values. The sort is unstable, so the first index is the minimum of each run.
+- `TrySortUniqueDecimal` accepts a private copy of at least 4,096 decimals with the same scale, no
+  negative zero, and coefficients whose absolute values fit in `Int64.MaxValue`. It validates the
+  whole line before writing. An already sorted line keeps the identity permutation. Otherwise
+  the two halves of the copy hold the alternating radix columns.
+  Expanding keys in the lower half works backward, in the upper half forward. The original scale
+  is restored exactly. Other decimals use the BCL value comparer. When indices are needed the
+  permutation moves with the values. The BCL sort is unstable, so the first index is the minimum
+  of each run.
 - `EmitOutputs<T>` counts run starts without a mask. For distinct inputs the private sorted array
   and any requested permutation become the returned values and indices. Otherwise it gathers into
   exact-sized owning arrays. The collapsed NaN tail still contributes to every inverse slot and count.
@@ -67,7 +78,7 @@ index is `perm[mask]`. NumSharp's routes:
   (x86-simd-sort's order of `-0.0` / `+0.0`, CPU-dependent); float16 and complex128 lines of 17 elements or more without
   an index (NumPy's scalar introsort: float16 values alone, counts and an inverse; complex128 counts and an inverse),
   where NumPy may keep another zero than the first in input order; the complex hash path's table order.
-- Gates include `Manipulation/np.unique.{ArgsortRoute,ComplexHash,OffsetView,Storage}.Test.cs`,
+- Gates include `Manipulation/np.unique.{ArgsortRoute,ComplexHash,OffsetView,Storage,ShortAndDecimal}.Test.cs`,
   `Fuzz/UniqueStorageOracleTests.cs` and `OpenBugs.SortUniqueNaN.cs` (a
   regression guard, no `[OpenBugs]` left).
 

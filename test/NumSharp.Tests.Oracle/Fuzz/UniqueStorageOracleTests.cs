@@ -47,7 +47,7 @@ namespace NumSharp.Tests.Fuzz
                 var indices = FuzzCorpus.FromHex(slots[1].Buffer);
                 var inverse = MemoryMarshal.Cast<byte, long>(FuzzCorpus.FromHex(slots[2].Buffer));
                 var counts = MemoryMarshal.Cast<byte, long>(FuzzCorpus.FromHex(slots[3].Buffer));
-                foreach (int copies in new[] { 1, 7, 257 })
+                foreach (int copies in new[] { 1, 7, 20, 21, 257 })
                 {
                     using var repeated = np.broadcast_to(raw, new Shape(copies, raw.size));
                     for (int flags = 0; flags < 8; flags++)
@@ -84,6 +84,61 @@ namespace NumSharp.Tests.Fuzz
                 }
             }
             Assert.IsTrue(seen.IsSupersetOf(new[] { "int32", "float64", "uint8", "complex128" }));
+        }
+
+        // Preserve the NumPy tuple's ranks under a strictly increasing map from 0..3
+        // to signed decimal coefficients. Repeating a complete tile preserves its first
+        // indices. At scale 28 these include values far below one, without rounding.
+        [TestMethod]
+        [TestCategory("FuzzMatrix")]
+        public void UniqueStorage_DecimalFromNumPyRanks()
+        {
+            using var corpus = FuzzCorpus.Open("multioutput.jsonl");
+            foreach (var c in corpus)
+            {
+                if (c.Op != "unique_all" || c.Operands[0].Dtype != "int32") continue;
+                var slots = c.Expected.Slots;
+                var tile = MemoryMarshal.Cast<byte, int>(FuzzCorpus.FromHex(c.Operands[0].Buffer));
+                var ranks = MemoryMarshal.Cast<byte, int>(FuzzCorpus.FromHex(slots[0].Buffer));
+                var inverse = MemoryMarshal.Cast<byte, long>(FuzzCorpus.FromHex(slots[2].Buffer));
+                var counts = MemoryMarshal.Cast<byte, long>(FuzzCorpus.FromHex(slots[3].Buffer));
+                foreach (byte scale in new byte[] { 0, 2, 28 })
+                {
+                    decimal[] map =
+                    {
+                        new decimal(-1, int.MaxValue, 0, true, scale), new decimal(1, 0, 0, true, scale),
+                        new decimal(0, 0, 0, false, scale), new decimal(-1, int.MaxValue, 0, false, scale)
+                    };
+                    var data = new decimal[tile.Length];
+                    for (int i = 0; i < data.Length; i++) data[i] = map[tile[i]];
+                    using var row = np.array(data);
+                    foreach (int copies in new[] { 682, 683, 1366 })
+                    {
+                        using var repeated = np.broadcast_to(row, new Shape(copies, row.size));
+                        var (values, indices, inv, freq) = np.unique_all(repeated);
+                        using (values)
+                        using (indices)
+                        using (inv)
+                        using (freq)
+                        {
+                            Assert.AreEqual(NPTypeCode.Decimal, values.typecode);
+                            Assert.AreEqual((long)ranks.Length, values.size);
+                            CollectionAssert.AreEqual(repeated.shape, inv.shape);
+                            CollectionAssert.AreEqual(FuzzCorpus.FromHex(slots[1].Buffer), indices.tobytes());
+                            for (int i = 0; i < ranks.Length; i++)
+                            {
+                                CollectionAssert.AreEqual(decimal.GetBits(map[ranks[i]]), decimal.GetBits(values.GetAtIndex<decimal>(i)));
+                                Assert.AreEqual(counts[i] * copies, freq.GetInt64(i));
+                            }
+                            var actual = inv.ToArray<long>();
+                            for (int i = 0; i < copies; i++)
+                                Assert.IsTrue(actual.AsSpan(i * inverse.Length, inverse.Length).SequenceEqual(inverse));
+                        }
+                    }
+                }
+                return;
+            }
+            Assert.Fail("Missing NumPy unique_all/int32 fixture.");
         }
     }
 }
