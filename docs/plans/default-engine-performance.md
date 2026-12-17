@@ -51,6 +51,7 @@ Case counts describe this sample. We have no production frequency data.
 | 13 | [Accelerate `exp2`, `cosh`, `sinh`, `log10`, `tan` and `arctan`](unary-tables.md) | Integrated | Warm float16 speedups on worker2 were 48.79–75.86× at 100K and 46.96–71.30× at 10M. Five beat NumPy at both sizes. | Moderate for platform math and signed zeros |
 | 14 | [Fill `ones`, `full` and their `_like` variants](creation-fill.md) | Integrated | At 10M on worker2 the medians were 4.19–4.25× for nonzero fills and 4.39–4.40× for zero fills. Filling with zero then summing improved 2.16× across four types. | Moderate for buffer reuse and signed zeros |
 | 15 | [Allocate Fortran `eye` directly and size the `tri` prefix first](eye-tri.md) | Integrated | At 3162 × 3162 on worker2, F-order `eye` gained 37.56× and `tri` gained 1.03× across 15 numeric dtypes. Pool-triggered collections during `tri` fell from 432 to zero. | Low for numeric layouts, moderate for text conversions |
+| 16 | [Remaining float16 families below 0.90×](remaining-float16.md) | Integrated | All 26 remaining names cleared 0.90× on worker2 by geometric mean. At 100K the 21 new table names gained a median 55.14×. Earlier control `exp2` measured 0.881×. | Moderate for platform math, NaN bits and view lifetimes |
 
 The original prototype estimates use the smaller of two runs' best-time speedups against the
 managed baseline. Integrated results are measured separately and documented under each item.
