@@ -79,7 +79,7 @@ namespace NumSharp
                 ? new Shape(shape.dimensions, 'F', copy: false)
                 : shape.AsClean();
             var zeros = new NDArray(val.dtype, layout, true);
-            zeros.Storage.SetShapeUnsafe(zeros.Shape.WithFlags(flagsToSet: ArrayFlags.ALIGNED, flagsToClear: ArrayFlags.WRITEABLE));
+            zeros.Storage.SetShapeUnsafe(zeros.Shape.WithFlags(flagsToClear: ArrayFlags.WRITEABLE));
             // The imaginary part of an ARRAY is an ndarray even when 0-d (np.array(2.5).imag is array(0.), read-only), so
             // it is marked explicit: read-only and unmarked would read as NumPy's scalar. Only a NumPy scalar's imaginary
             // part is a scalar (np.float64(2.5).imag is np.float64(0.0)).

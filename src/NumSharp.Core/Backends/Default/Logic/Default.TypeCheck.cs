@@ -229,10 +229,7 @@ namespace NumSharp.Backends
                 // Build the owner storage directly. Only the returned wrapper needs
                 // an ARC reference. The alias retains the owner as its base.
                 var owner = GetStorage(DType.Boolean);
-                var shape = a.Shape.AsClean();
-                if ((shape._flags & (int)ArrayFlags.ALIGNED) == 0)
-                    shape = shape.WithFlags(flagsToSet: ArrayFlags.ALIGNED);
-                owner.Allocate(shape, DType.Boolean, fillZeros: true);
+                owner.Allocate(a.Shape.AsClean(), DType.Boolean, fillZeros: true);
                 return new NDArray(a.ndim == 0 ? owner : owner.Alias(owner.Shape));
             }
 

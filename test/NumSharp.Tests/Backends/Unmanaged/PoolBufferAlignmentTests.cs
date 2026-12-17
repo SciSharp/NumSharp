@@ -21,6 +21,35 @@ namespace NumSharp.Tests.Backends.Unmanaged
     [TestClass]
     public unsafe class PoolBufferAlignmentTests : TestClass
     {
+        [TestMethod]
+        [DoNotParallelize]
+        public void ZeroedHandoutsClearEveryByteOfReturnedBuffers()
+        {
+            foreach (int size in new[] { 4095, 4096, 4097, 100000, 200000, 1048575, 1048576, 1048577 })
+            {
+                var dirty = SizeBucketedBufferPool.Take(size);
+                try { new Span<byte>((void*)dirty, size).Fill(0xa5); }
+                finally { SizeBucketedBufferPool.Return(dirty, size); }
+
+                var first = SizeBucketedBufferPool.TakeZeroed(size);
+                try
+                {
+                    var a = new Span<byte>((void*)first, size);
+                    Assert.AreEqual(-1, a.IndexOfAnyExcept((byte)0), $"size {size}");
+                    a.Fill(0x5a);
+                    var second = SizeBucketedBufferPool.TakeZeroed(size);
+                    try
+                    {
+                        Assert.AreNotEqual(first, second);
+                        Assert.AreEqual(-1, new Span<byte>((void*)second, size).IndexOfAnyExcept((byte)0));
+                        Assert.AreEqual(-1, a.IndexOfAnyExcept((byte)0x5a));
+                    }
+                    finally { SizeBucketedBufferPool.Return(second, size); }
+                }
+                finally { SizeBucketedBufferPool.Return(first, size); }
+            }
+        }
+
         /// <summary>Sizes from one page up: at the threshold, off a power of two, large, and one outside the pooled window.</summary>
         private static readonly long[] AlignedSizes =
         {

@@ -537,10 +537,10 @@ namespace NumSharp.Backends.Unmanaged.Pooling
         ///     the np.zeros / fill-with-default fast path and the analogue of
         ///     NumPy's <c>npy_alloc_cache_zero</c> / <c>PyDataMem_NEW_ZEROED</c>.
         ///
-        ///     WHY calloc INSTEAD OF Take + memset
-        ///     -----------------------------------
+        ///     Demand-zero allocation and bounded reuse
+        ///     ----------------------------------------
         ///     <see cref="NativeMemory.AllocZeroed"/> calls the CRT
-        ///     <c>calloc</c>. For any non-trivial size the CRT/OS serves the
+        ///     <c>calloc</c>. For sufficiently large sizes the CRT/OS can serve the
         ///     request from fresh, copy-on-write zero pages (Windows
         ///     <c>VirtualAlloc</c> / Linux <c>mmap(MAP_ANONYMOUS)</c>): the
         ///     pages are only physically committed and zeroed by the kernel
@@ -549,14 +549,10 @@ namespace NumSharp.Backends.Unmanaged.Pooling
         ///     or even a <see cref="NativeMemory.Clear"/> memset (~21 ms) —
         ///     pays to touch every page up front.
         ///
-        ///     The dirty same-size bucket cache used by <see cref="Take"/> is
-        ///     intentionally NOT consulted: a recycled buffer is dirty and
-        ///     would force a full memset, touching every page and throwing
-        ///     away the entire lazy-zero advantage for exactly the large sizes
-        ///     that matter. NumPy makes the same call — its zero cache only
-        ///     engages below 1 KiB, a regime where the CRT's own low-
-        ///     fragmentation heap already supplies that small-block reuse for
-        ///     our calloc.
+        ///     On Linux, glibc can serve medium sizes from the heap. Reusing and
+        ///     clearing an exact-size buffer took 3.8 µs at 200 KB on worker2,
+        ///     versus 8.5 µs for calloc. Keep calloc on misses and for larger
+        ///     allocations where it can supply untouched pages.
         ///
         ///     OWNERSHIP &amp; PRESSURE
         ///     ---------------------
@@ -574,14 +570,6 @@ namespace NumSharp.Backends.Unmanaged.Pooling
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
         public static IntPtr TakeZeroed(long bytes)
         {
-            // Go straight to calloc — no dirty-bucket reuse. A recycled buffer
-            // would need a full NativeMemory.Clear, which for large sizes throws
-            // away the lazy demand-zero advantage and for small sizes is no
-            // cheaper than calloc itself (while adding a ConcurrentDictionary
-            // probe on every miss). Large sizes don't even reach here: the
-            // caller (UnmanagedMemoryBlock.AllocateZeroed) routes them to
-            // VirtualAlloc on Windows, and on other platforms calloc already
-            // mmaps large blocks lazily.
             Interlocked.Increment(ref _zeroedAllocs);
             IntPtr ptr;
             if (GuardPagesEnabled && bytes > 0)
@@ -592,7 +580,16 @@ namespace NumSharp.Backends.Unmanaged.Pooling
             else
             {
                 PaceIfStarved();
-                ptr = AllocFreshZeroed(bytes);
+                // Same exclusive pop and depth accounting as Take. Keep one
+                // zeroed handout in the counters, including on a bucket hit.
+                if (OperatingSystem.IsLinux() && bytes is >= AlignedMinBytes and <= 1024 * 1024 &&
+                    _buckets.TryGetValue(bytes, out var bucket) && bucket.Stack.TryPop(out ptr))
+                {
+                    Interlocked.Decrement(ref bucket.Depth);
+                    NativeMemory.Clear((void*)ptr, (nuint)bytes);
+                }
+                else
+                    ptr = AllocFreshZeroed(bytes);
             }
             if (bytes > 0)
                 AccountTake(bytes);
