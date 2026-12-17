@@ -1403,7 +1403,7 @@ namespace NumSharp.Tests.Fuzz
             ["nanreduce.jsonl"] = 8300,   // + nanpercentile/nanquantile integer/bool degenerate lanes (dtype-spread gate)
             ["half_minmax.jsonl"] = 5800, // float16 max/min/nanmax/nanmin/ptp, distinct NaN payloads + ±0 ties x 45 layouts — 5,900 at delivery (2026-10-03; 1,180 per op)
             ["nanscan.jsonl"] = 525,   // nancumsum all 13 dtypes; nancumprod carves complex128 (host-FMA multiply)
-            ["long_runs.jsonl"] = 9800,        // the CPU-profile long-run tier: 12,262 at delivery (2026-12-17)
+            ["long_runs.jsonl"] = 10500,       // the CPU-profile long-run tier: 13,230 with the logic / shift families (2026-12-17)
             ["long_runs_host.jsonl"] = 3000,   // its host-libm half: 3,781 at delivery
             ["numpy_f32_kernels.jsonl"] = 140,
             ["numpy_f64_kernels.jsonl"] = 24,

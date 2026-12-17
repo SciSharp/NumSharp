@@ -70,6 +70,39 @@ namespace NumSharp.Tests.Fuzz.Cpu
                 StringComparison.Ordinal)), run.Report());
         }
 
+        /// <summary>
+        ///     A child whose test hangs is ended by VSTest's hang blame (not by the parent's whole-child timeout), reported
+        ///     as not clean, and the hung test is NAMED in the report — a hang outside the corpus watchdog's reach once left
+        ///     only "TIMED OUT, no TRX" after an hour.
+        /// </summary>
+        /// <remarks>
+        ///     The child runs with a 20-second hang limit, so the test takes about half a minute. The TRX the cut-off child
+        ///     writes counts no failure (the hung test has no result at all): this test is what keeps <c>Clean</c> honest
+        ///     about the exit code and the in-flight list.
+        /// </remarks>
+        /// <exception cref="AssertFailedException">The runner called the hung child clean, waited for its own timeout, or
+        ///     did not name the hung test.</exception>
+        /// <exception cref="AssertInconclusiveException">This process is itself a profile child, or no profile describes it.</exception>
+        [TestMethod]
+        [TestCategory("FuzzMatrix")]
+        [TestCategory(CpuProfileReplayTests.Category)]
+        public void AHungTestInAChild_IsCutOffAndNamed()
+        {
+            if (CpuProfiles.Requested != null)
+                Assert.Inconclusive("inside a profile child");
+            CpuProfile host = CpuProfiles.Current();
+            if (host == null)
+                Assert.Inconclusive("no CPU profile describes this host, so a child cannot be started in a known profile");
+            CpuProfileRun run = CpuProfileChild.Replay(host, WorkRoot(), filterOverride: GuardOnly,
+                extraVariables: new Dictionary<string, string> { [CpuProfileGuardTests.HangSwitch] = "1" },
+                hangTimeout: TimeSpan.FromSeconds(20));
+            Assert.IsFalse(run.TimedOut, run.Report());
+            Assert.IsFalse(run.Clean, run.Report());
+            string hung = "." + nameof(CpuProfileGuardTests.HangsWhenTheRunnerAsks);
+            Assert.IsTrue(run.InFlight.Any(t => t.EndsWith(hung, StringComparison.Ordinal)), run.Report());
+            StringAssert.Contains(run.Report(), nameof(CpuProfileGuardTests.HangsWhenTheRunnerAsks));
+        }
+
         /// <summary>A fresh directory under the temp folder for one self-test's child.</summary>
         /// <returns>The directory path (created).</returns>
         private static string WorkRoot()

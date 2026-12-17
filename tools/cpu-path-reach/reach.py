@@ -216,17 +216,62 @@ def proof_lines(gate: dict, outcome: dict, known: dict[str, set[int]]) -> list[i
 CLASSES = (
     "needs AVX-512",
     "needs arm64",
+    "unreachable by design: the callers decide first, or routing never sends work there",
     "path gap: the site runs, this side never does",
     "site outside the oracle: no outcome of it runs",
 )
 
+#: Unreached outcomes explained by READING the code, keyed by (file, gate line, outcome label) as the report prints
+#: them: (one of CLASSES, the evidence). The text classifier cannot see these (a capability whose name does not say
+#: 512, a guard its only caller makes redundant). An entry whose outcome some profile reaches, or that no longer names
+#: an outcome, is listed as stale in the report: re-read the site when its code changes.
+EXPLAINED = {
+    **{("Backends/Kernels/Direct/DirectILKernelGenerator.Masking.NaN.cs", line, "then"): (
+        CLASSES[2], "np.nansum / np.nanprod call NanSumSimdHelper* / NanProdSimdHelper* only for a one-element input "
+                    "(Default.Reduction.Nan.cs: the shape.size == 1 branches), so their vector bodies never run")
+       for line in (42, 68, 115, 138, 185, 214, 264, 290)},
+    ("Backends/Kernels/Direct/DirectILKernelGenerator.Shift.cs", 586, "arm _"): (
+        CLASSES[2], "IsShiftSimdSupported declines VectorBits 0 (864ad6b6), so no shift kernel asks for a width-0 count"),
+    ("Backends/Kernels/Direct/DirectILKernelGenerator.Power.cs", 277, "arm _"): (
+        CLASSES[2], "EmitPowerStrideZeroVectorBody's shell asks for a vector body only with a SIMD width (its documented "
+                    "NotSupportedException)"),
+    ("Backends/Kernels/Direct/DirectILKernelGenerator.Clip.cs", 486, "arm _"): (
+        CLASSES[1], "x86's ordered max/min ISA (Sse / Sse2 / Avx / Avx512F at the width); on arm64 VectorBits is 128 "
+                    "with no Sse, the only host where this arm runs"),
+    **{(f, line, "then"): (
+        CLASSES[0], "FusedBoolLanesAvailable is VectorBits == 128 || VectorBits == 256: false only at 512 once width 0 "
+                    "is declined before the fused vector route")
+       for f, line in (("Backends/Kernels/Direct/DirectILKernelGenerator.InnerLoop.Fused.cs", 144),
+                       ("Backends/Kernels/Direct/DirectILKernelGenerator.InnerLoop.Fused.cs", 213),
+                       ("Backends/Iterators/NDExpr.Vector.cs", 404),
+                       ("Backends/Iterators/NDExpr.Vector.cs", 507))},
+    **{("Utilities/NDFloatMath.Simd.cs", line, "then"): (
+        CLASSES[2], "every kernel takes the vector float32 tanh through NumPyFloatKernelSimdAvailable, which asks "
+                    "IsTanhVectorAccelerated: Avx2 && Fma at every width, so its own no-AVX2 SoftwareTanh arm never runs")
+       for line in (814, 866)},
+    **{("Backends/Default/Math/DefaultEngine.Evaluate.MinMax.cs", line, "else"): (
+        CLASSES[2], "the lane's portable Vector256 fallback: every SV call (Default.Reduction.MinMax.Exact.cs) sits "
+                    "behind Vector256.IsHardwareAccelerated, which implies AVX on x64 and is false on arm64, and T is "
+                    "float or double, each returned above")
+       for line in (590, 701)},
+    ("Backends/Kernels/Direct/DirectILKernelGenerator.InnerLoop2D.Masked.cs", 141, "then"): (
+        CLASSES[2], "TryGetMaskWordSupport's only caller asks TryGetMaskSupport first in the same && chain "
+                    "(InnerLoop2D.cs: VectorBits == 256 && Avx2.IsSupported), so the word gate never meets a host "
+                    "without AVX2"),
+    ("Backends/Kernels/Direct/DirectILKernelGenerator.Reduction.Axis.Widening.cs", 1084, "else"): (
+        CLASSES[2], "the widening kernels exist only with AVX2 (their factory's Avx2 gate) and TAcc is long, ulong or "
+                    "double, each returned above, so the Vector256 fallback line never runs"),
+}
 
-def classify(gate: dict, outcome: dict, site_reached: bool) -> str:
-    """Why an outcome may be unreached here: the hardware it needs, a path gap, or code the oracle never runs.
 
-    Text-based for the hardware (the condition and the arm label), so it only sorts the report; it never decides a
-    gate. A site whose other outcome some profile reached is a PATH GAP (a CPU route the corpus never sends work down);
-    a site none of whose outcomes ran is code outside the oracle (an API the corpus does not call, or a dead route).
+def classify(gate: dict, outcome: dict, site_reached: bool) -> tuple[str, str | None]:
+    """Why an outcome may be unreached here: the hardware it needs, a reason read from the code, a path gap, or code the
+    oracle never runs.
+
+    `EXPLAINED` first; then text-based for the hardware (the condition and the arm label), so it only sorts the report;
+    it never decides a gate. A site whose other outcome some profile reached is a PATH GAP (a CPU route the corpus never
+    sends work down); a site none of whose outcomes ran is code outside the oracle (an API the corpus does not call, or
+    a dead route).
 
     Args:
         gate: A gate from gates.json.
@@ -234,14 +279,17 @@ def classify(gate: dict, outcome: dict, site_reached: bool) -> str:
         site_reached: Whether any outcome of the same gate was reached by any profile.
 
     Returns:
-        One of `CLASSES`.
+        (one of `CLASSES`, the evidence for an `EXPLAINED` outcome or None).
     """
+    known = EXPLAINED.get((gate["file"], gate["line"], outcome["label"]))
+    if known:
+        return known
     text = gate["condition"] + " " + outcome["label"]
     if re.search(r"512|Avx512|Avx10|UseX86_512", text):
-        return CLASSES[0]
+        return CLASSES[0], None
     if re.search(r"AdvSimd|Arm64|ArmBase", text):
-        return CLASSES[1]
-    return CLASSES[2] if site_reached else CLASSES[3]
+        return CLASSES[1], None
+    return (CLASSES[3] if site_reached else CLASSES[4]), None
 
 
 def report(gates: dict, runs: list[dict], hits: dict[str, dict[str, set[int]]], known: dict[str, set[int]],
@@ -260,6 +308,7 @@ def report(gates: dict, runs: list[dict], hits: dict[str, dict[str, set[int]]], 
     reached_any = 0
     measurable = 0
     unreached = []
+    measured: dict[tuple[str, int, str], bool] = {}   # every measurable outcome -> whether some profile reached it
     per_profile = collections.Counter()
     for g in gates["gates"]:
         reached_here = []
@@ -274,10 +323,15 @@ def report(gates: dict, runs: list[dict], hits: dict[str, dict[str, set[int]]], 
             if by:
                 reached_any += 1
             reached_here.append((o, bool(by)))
+            measured[(g["file"], g["line"], o["label"])] = bool(by)
         site_reached = any(r for _, r in reached_here)
         for o, r in reached_here:
             if not r:
-                unreached.append((classify(g, o, site_reached), g, o))
+                cls, why = classify(g, o, site_reached)
+                unreached.append((cls, g, o, why))
+    # An explanation whose outcome some profile reached (or that names no measurable outcome any more) is stale: the
+    # code moved or changed, and the reason must be re-read before it hides a real gap.
+    stale = sorted(k for k in EXPLAINED if measured.get(k, True))
 
     lines = [
         "# CPU path reach",
@@ -293,7 +347,7 @@ def report(gates: dict, runs: list[dict], hits: dict[str, dict[str, set[int]]], 
     ]
     for r in runs:
         lines.append(f"| {r['name']} | {r['summary']} ({r['seconds']} s) | {per_profile.get(r['name'], 0)} |")
-    by_class = collections.Counter(c for c, _, _ in unreached)
+    by_class = collections.Counter(c for c, _, _, _ in unreached)
     lines += [
         "",
         f"Gate sites: {len(gates['gates'])} ({sum(1 for g in gates['gates'] if g['primary'])} on a CPU primitive directly,",
@@ -309,13 +363,20 @@ def report(gates: dict, runs: list[dict], hits: dict[str, dict[str, set[int]]], 
         "",
     ]
     for cls in CLASSES:
-        group = [(g, o) for c, g, o in unreached if c == cls]
+        group = [(g, o, why) for c, g, o, why in unreached if c == cls]
         if not group:
             continue
-        lines += [f"### {cls} ({len(group)})", "", "| site | outcome | condition |", "|---|---|---|"]
-        for g, o in sorted(group, key=lambda t: (t[0]["file"], t[0]["line"])):
+        lines += [f"### {cls} ({len(group)})", "", "| site | outcome | condition | why (read from the code) |",
+                  "|---|---|---|---|"]
+        for g, o, why in sorted(group, key=lambda t: (t[0]["file"], t[0]["line"])):
             cond = g["condition"].replace("|", "\\|").replace("\n", " ")
-            lines.append(f"| `{g['file']}:{g['line']}` | {o['label'].replace('|', '/')} (line {o['first']}) | `{cond}` |")
+            lines.append(f"| `{g['file']}:{g['line']}` | {o['label'].replace('|', '/')} (line {o['first']}) | `{cond}` "
+                         f"| {(why or '').replace('|', '/')} |")
+        lines.append("")
+    if stale:
+        lines += ["### stale explanations (re-read the site)", "",
+                  "These `EXPLAINED` entries name an outcome some profile now reaches, or one that no longer exists:", ""]
+        lines += [f"- `{f}:{line}` {label}" for f, line, label in stale]
         lines.append("")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("\n".join(lines) + "\n", encoding="utf-8")

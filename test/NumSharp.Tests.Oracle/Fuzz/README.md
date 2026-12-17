@@ -228,8 +228,16 @@ cannot reach is Inconclusive with the reason, never a silent pass.
   host rules hold per profile: a generated NaN's sign on arm64, the host-libm tiers, the NaN-operand-order tier
   outside x86-64-v3 (`NaNOperandOrderHost`, which mirrors NumPy's own dispatch there).
 - **Knobs:** `NUMSHARP_CPU_PROFILES` (`none`, or a comma list), `NUMSHARP_CPU_PROFILE_FILTER` (narrow a local
-  investigation, e.g. `TestCategory=FuzzMatrix`), `NUMSHARP_CPU_PROFILE_TIMEOUT_MINUTES` (default 60). A child's
-  TRX and log are attached to its result when it fails.
+  investigation, e.g. `TestCategory=FuzzMatrix`), `NUMSHARP_CPU_PROFILE_TIMEOUT_MINUTES` (default 60),
+  `NUMSHARP_CPU_PROFILE_HANG_MINUTES` (default half the timeout). A child's TRX and log are attached to its result
+  when it fails.
+- **A hung child names its test.** Each child runs under VSTest's hang blame: a test past the hang limit ends the
+  child's test host (no dump), and the report lists the tests still running from the blame's sequence file. Such a
+  child's TRX counts no failure (the hung test has no result), so a child is clean only with exit code 0 and nothing
+  in flight; `AHungTestInAChild_IsCutOffAndNamed` starts a child whose guard class hangs on purpose and checks both
+  (it fails against the old rule). The case watchdog still ends a hung corpus case in two minutes; the blame covers
+  everything else — the net10.0 x64-scalar child once hung for an hour outside it (2026-12-17) and four reruns,
+  three of them concurrent, could not make it hang again.
 - **What the first replay found (2026-12-17), all fixed:** with no SIMD (`x64-scalar`), `np.sum` / `mean` /
   `var` / `std` (and their nan forms, `np.evaluate`'s flat sums, `vector_norm`, the histogram estimators) threw
   "No pairwise sum kernel", a scalar-count `left_shift` / `right_shift` threw "Shift SIMD kernel unavailable",
@@ -268,7 +276,17 @@ cannot reach is Inconclusive with the reason, never a silent pass.
 - **Path reach.** `tools/cpu-path-reach/reach.py` runs every reachable profile under line coverage and maps the
   hits onto every CPU-dependent branch `find_gates.cs` finds (an `if` / `?:` / `switch` on a primitive or a
   derived capability, by Roslyn's semantic model): `Fuzz/Cpu/REACH.md` lists which profile reaches which
-  outcome and every outcome none reaches.
+  outcome and every outcome none reaches, classed: **needs AVX-512 / needs arm64** (this host cannot run it);
+  **unreachable by design** (`EXPLAINED` in `reach.py`: a reason read from the code and written next to the
+  outcome — the callers decide first, or routing never sends work there; an entry whose outcome becomes reached
+  is listed as stale); **path gap** (another outcome of the same site ran: a corpus gap, or a guard not yet
+  proven redundant); **site outside the oracle** (no outcome of the site ran: an API no tier calls, such as the
+  C# array conversions, or code no route reaches). The long-run tier closed SimdMatMul's k-remainder FMA bodies
+  and argmax / argmin's float vector loops. The open path gaps on 2026-12-17 and what would close them: the
+  widening reduction's generic int64 / uint64 add and float64 multiply (reductions with `dtype=` over long
+  rows), a string codec route over 16+ characters, the text lanes without BMI2, five fused-loop guards and the
+  stationary prefetch (route-level proof or an `np.evaluate` case per capability), NDIter's Vector256 arm, and
+  two `ToArray` stream branches (C# conversions, not NumPy API).
 - **NumPy's own drift.** `test/oracle/gen_cpu_drift.py` regenerates every gen_oracle mode with NumPy's
   dispatch lowered (`NPY_DISABLE_CPU_FEATURES`) and lists in `Fuzz/Cpu/CPU_DRIFT.md` the committed cases NumPy
   itself answers differently there — where a user's local NumPy on such a CPU and NumSharp disagree. Not a gate.

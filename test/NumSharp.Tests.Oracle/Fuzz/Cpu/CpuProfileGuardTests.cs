@@ -75,5 +75,25 @@ namespace NumSharp.Tests.Fuzz.Cpu
             if (Environment.GetEnvironmentVariable(FailSwitch) == "1")
                 Assert.Fail("failing on purpose: the CPU profile runner's self-test asked this child to fail");
         }
+
+        /// <summary>
+        ///     The environment variable that makes <see cref="HangsWhenTheRunnerAsks"/> hang, set only by the runner's
+        ///     self-test (<see cref="CpuProfileRunnerSelfTests"/>) in a child it starts with a short hang blame.
+        /// </summary>
+        internal const string HangSwitch = "NUMSHARP_CPU_PROFILE_SELFTEST_HANG";
+
+        /// <summary>
+        ///     Passes at once in every ordinary and profile run; blocks forever only in a child started with
+        ///     <see cref="HangSwitch"/>, which is how the runner's self-test proves that a hung test in a child is cut off by
+        ///     VSTest's hang blame and NAMED in the profile's report (a child that hung once on net10.0 under x64-scalar, on
+        ///     2026-12-17, left nothing but a 60-minute timeout).
+        /// </summary>
+        [TestMethod]
+        [TestCategory("FuzzMatrix")]
+        public void HangsWhenTheRunnerAsks()
+        {
+            if (Environment.GetEnvironmentVariable(HangSwitch) == "1")
+                System.Threading.Thread.Sleep(System.Threading.Timeout.Infinite);   // the child's hang blame ends the test host
+        }
     }
 }

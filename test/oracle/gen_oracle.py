@@ -25247,6 +25247,44 @@ def gen_long_matmul():
     return cases
 
 
+def gen_long_shift():
+    """Shifts over long rows: the scalar-count SIMD kernel (a 0-d count of 0, 1, w - 1, w or 2w) and the element-wise
+    kernel (counts cycling through 0 .. 2w), every integer dtype, over a contiguous and a strided left operand.
+
+    The counts stay the shift tier's (``gen_shift``): non-negative, straddling the bit width w, where NumPy defines the
+    overflow (0, or -1 for a negative signed value shifted right); a negative count is undefined in C. The long rows put
+    the shifted values through every vector body, remainder and tail the shift kernels have.
+
+    :returns: the cases (portable: the shift tier's file is replayed by ``RunCorpus``).
+    """
+    cases = []
+    n = 0
+    for s in SHIFT_DTYPES:
+        dt = np.dtype(s)
+        w = dt.itemsize * 8
+        rows = _long_n(dt)
+        views = {"long_c_1d": (lambda b: (b, b))(_long_finite(rows, dt, 601)),
+                 "long_strided_1d": (lambda b: (b, b[::2]))(_long_finite(2 * rows, dt, 602))}
+        counts = [("count_" + str(c), np.array(c, dtype=dt).reshape(())) for c in (0, 1, w - 1, w, 2 * w)]
+        counts.append(("count_cycle", np.array([c % (2 * w + 1) for c in range(rows)], dtype=dt)))
+        for layout, (base, view) in views.items():
+            for ctag, cnt in counts:
+                for opname, f in SHIFT_OPS.items():
+                    r = np.asarray(f(view, cnt))
+                    cases.append({
+                        "id": f"{opname}/{layout}_{ctag}/{s}/{n}",
+                        "op": opname,
+                        "params": {},
+                        "operands": [describe(base, view), describe(cnt, cnt)],
+                        "expected": {"dtype": r.dtype.name, "shape": [int(d) for d in r.shape],
+                                     "buffer": np.ascontiguousarray(r).tobytes().hex()},
+                        "layout": f"{layout}_{ctag}",
+                        "valueclass": "shift",
+                    })
+                    n += 1
+    return cases
+
+
 def gen_long_runs():
     """The long-run tier: the SIMD op families over long operands, split by how their file is replayed.
 
@@ -25256,8 +25294,9 @@ def gen_long_runs():
     ``_long_carved_complex_tanh``); neither has a SIMD path.
 
     :returns: ``(portable, host)``: the cases ``RunCorpus`` replays (binary arithmetic, comparisons, bitwise,
-        reductions with their NaN forms, scans, clip, astype, matmul / dot over exact operands) and the cases
-        ``RunHostLibmCorpus`` replays (the unary ufuncs and divmod / power, whose answers are the win-amd64 libm's).
+        reductions with their NaN forms, scans, clip, astype, matmul / dot over exact operands, the logic families,
+        shifts) and the cases ``RunHostLibmCorpus`` replays (the unary ufuncs and divmod / power, whose answers are the
+        win-amd64 libm's).
     """
     LAYOUTS.update(LONG_LAYOUTS)
     BINARY_PAIR_LAYOUTS.update(LONG_PAIR_LAYOUTS)
@@ -25271,6 +25310,14 @@ def gen_long_runs():
         portable += gen_clip(CLIP_DTYPES, LONG_VALUE_LAYOUTS)
         portable += gen_astype(ALL_DTYPES, ALL_DTYPES, LONG_CAST_LAYOUTS)
         portable += gen_long_matmul()
+        # The logic tier's families (its own op tables and dtype pairs): extrema with and without NaN propagation,
+        # isclose / allclose / array_equal (CloseScan's fused bodies), the predicates and the logical ops; the shifts.
+        portable += gen_binary(LOGIC_BIN_OPS, LOGIC_BIN_PAIRS, LONG_PAIR_NAMES)
+        portable += gen_unary(LOGIC_UNARY_OPS, LOGIC_UNARY_DTYPES, LONG_VALUE_LAYOUTS)
+        portable += gen_binary(LOGICAL_BIN_OPS, LOGICAL_PAIRS, LONG_PAIR_NAMES)
+        portable += gen_unary(LOGICAL_NOT_OP, ALL_DTYPES, LONG_VALUE_LAYOUTS)
+        portable += gen_binary(ALLCLOSE_OPS, ALLCLOSE_PAIRS, LONG_PAIR_NAMES)
+        portable += gen_long_shift()
         host = gen_unary({**UNARY_OPS, **UNARY_EXTRA_OPS}, ALL_DTYPES, LONG_VALUE_LAYOUTS)
         host += gen_binary(DIVMOD_POWER_OPS, DT_PAIRS, LONG_PAIR_NAMES)
     carved = [c for c in host if _long_carved_complex_power(c) or _long_carved_complex_tanh(c)]

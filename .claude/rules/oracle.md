@@ -116,7 +116,13 @@ test/NumSharp.Tests.Oracle/Fuzz/      C# replay harness (no Python)
   `DOTNET_EnableAVX2=0` alone keeps FMA; .NET 11 cannot leave x86-64-v2). `CpuProfileRunnerSelfTests` proves the runner
   reports a guard failure and a failing test.
 - Children skip `Layering` (source scans) and the replay class itself (no recursion). Knobs: `NUMSHARP_CPU_PROFILES`
-  (`none` or a list), `NUMSHARP_CPU_PROFILE_FILTER`, `NUMSHARP_CPU_PROFILE_TIMEOUT_MINUTES`.
+  (`none` or a list), `NUMSHARP_CPU_PROFILE_FILTER`, `NUMSHARP_CPU_PROFILE_TIMEOUT_MINUTES`,
+  `NUMSHARP_CPU_PROFILE_HANG_MINUTES`.
+- Every child runs under VSTest's hang blame (`--blame-hang`, one test past half the child's budget ends its test host,
+  no dump): the report then names the tests in flight (the sequence file's `Completed="False"` entries). A cut-off child
+  writes a TRX that counts NO failure, so `CpuProfileRun.Clean` also requires exit code 0 and an empty in-flight list;
+  `CpuProfileRunnerSelfTests.AHungTestInAChild_IsCutOffAndNamed` proves both (mutation-checked). Why: the net10.0
+  x64-scalar child hung once on 2026-12-17 outside the case watchdog's reach and left only "TIMED OUT, no TRX".
 - The long-run tier (`gen_oracle.py long_runs` → `long_runs.jsonl` replayed by `LongRuns`, `long_runs_host.jsonl` by
   `LongRunsHost`): the layout catalog's operands hold 1..40 elements (97 % of the corpus is under 32), so the profiles
   would prove only each width's scalar tail. Its rows hold 5 × 64 bytes + 7 elements (one unrolled 512-bit iteration, one

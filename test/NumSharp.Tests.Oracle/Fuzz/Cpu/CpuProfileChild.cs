@@ -27,12 +27,20 @@ namespace NumSharp.Tests.Fuzz.Cpu
     ///     child really run in <paramref name="Profile"/>.</param>
     /// <param name="TrxPath">The child's TRX file (null when none was written).</param>
     /// <param name="LogPath">The child's captured console output.</param>
+    /// <param name="InFlight">The tests VSTest's hang blame found still running when it ended the child's test host (its
+    ///     sequence file's <c>Completed="False"</c> entries); empty when the blame did not fire.</param>
+    /// <param name="HangLimit">The per-test limit the child's hang blame ran with.</param>
     internal sealed record CpuProfileRun(CpuProfile Profile, TimeSpan Elapsed, bool TimedOut, int ExitCode,
         IReadOnlyDictionary<string, int> Counters, IReadOnlyList<CpuProfileFailure> Failures, bool GuardPassed,
-        string TrxPath, string LogPath)
+        string TrxPath, string LogPath, IReadOnlyList<string> InFlight, TimeSpan HangLimit)
     {
-        /// <summary>True when the child really ran in its profile and every test it ran passed.</summary>
-        public bool Clean => !TimedOut && GuardPassed && Counters != null && Failures.Count == 0
+        /// <summary>True when the child really ran in its profile, ran to its end, and every test it ran passed.</summary>
+        /// <remarks>
+        ///     The exit code and <see cref="InFlight"/> matter on their own: a child whose test host the hang blame ended
+        ///     still writes a TRX whose counters show no failure (the hung test has no result at all), and only exits 1.
+        /// </remarks>
+        public bool Clean => !TimedOut && ExitCode == 0 && InFlight.Count == 0 && GuardPassed && Counters != null
+                             && Failures.Count == 0
                              && Counters.GetValueOrDefault("failed") == 0 && Counters.GetValueOrDefault("error") == 0
                              && Counters.GetValueOrDefault("timeout") == 0 && Counters.GetValueOrDefault("aborted") == 0;
 
@@ -57,6 +65,9 @@ namespace NumSharp.Tests.Fuzz.Cpu
             if (!GuardPassed)
                 sb.Append("The identity guard did NOT pass, so the child cannot be trusted to have run in this profile. ");
             sb.AppendLine();
+            if (InFlight.Count > 0)
+                sb.AppendLine($"  HUNG: VSTest's hang blame ended the test host when a test passed {HangLimit.TotalMinutes:F1} min; " +
+                              $"still running: {string.Join(", ", InFlight)}");
             foreach (CpuProfileFailure f in Failures.Take(maxFailures))
                 sb.AppendLine($"  FAILED {f.Test}: {f.Message}");
             if (Failures.Count > maxFailures)
@@ -103,6 +114,25 @@ namespace NumSharp.Tests.Fuzz.Cpu
                 ? TimeSpan.FromMinutes(m)
                 : TimeSpan.FromMinutes(60);
 
+        /// <summary>The variable that sets <see cref="HangTimeout"/> in minutes.</summary>
+        internal const string HangVariable = "NUMSHARP_CPU_PROFILE_HANG_MINUTES";
+
+        /// <summary>
+        ///     How long ONE test in a child may run before VSTest's hang blame ends the child's test host and names the
+        ///     tests in flight: half of <see cref="Timeout"/> (30 minutes by default), or <see cref="HangVariable"/>.
+        /// </summary>
+        /// <remarks>
+        ///     The case watchdog only covers a corpus case's own work; a hang anywhere else (a class initializer, a
+        ///     non-corpus test, the test framework) left nothing but the whole child's timeout: the net10.0 x64-scalar child
+        ///     that hung once on 2026-12-17 reported "TIMED OUT, no TRX" and nothing else, and four reruns did not hang
+        ///     again. Half the budget keeps the slowest legitimate test (a few minutes without SIMD, tens under arm64
+        ///     emulation with its raised timeout) far below it, and still leaves time for the child to report.
+        /// </remarks>
+        public static TimeSpan HangTimeout =>
+            int.TryParse(Environment.GetEnvironmentVariable(HangVariable), out int m) && m > 0
+                ? TimeSpan.FromMinutes(m)
+                : TimeSpan.FromTicks(Timeout.Ticks / 2);
+
         /// <summary>
         ///     The test filter a child runs: CI's oracle filter minus the source-scanning <c>Layering</c> tests (or
         ///     <c>NUMSHARP_CPU_PROFILE_FILTER</c>), never the profile replay tests themselves, and always the identity guard.
@@ -140,12 +170,16 @@ namespace NumSharp.Tests.Fuzz.Cpu
         ///     only the guard tests); null for the ordinary replay.</param>
         /// <param name="extraVariables">Variables added to the child's test host beside the profile's (the self-tests'
         ///     failure switch); null for none.</param>
-        /// <returns>The run's outcome; never null, also for a crash or a timeout.</returns>
+        /// <param name="hangTimeout">The per-test hang blame limit; null for <see cref="HangTimeout"/> (the self-test
+        ///     passes a few seconds).</param>
+        /// <returns>The run's outcome; never null, also for a crash, a hang or a timeout.</returns>
         /// <exception cref="InvalidOperationException">The child <c>dotnet test</c> process could not be started.</exception>
         /// <exception cref="OperationCanceledException"><paramref name="cancel"/> was signalled.</exception>
         public static CpuProfileRun Replay(CpuProfile profile, string workRoot, CancellationToken cancel = default,
-            string filterOverride = null, IReadOnlyDictionary<string, string> extraVariables = null)
+            string filterOverride = null, IReadOnlyDictionary<string, string> extraVariables = null,
+            TimeSpan? hangTimeout = null)
         {
+            TimeSpan hang = hangTimeout ?? HangTimeout;
             string dir = Path.Combine(workRoot, profile.Name.Replace('@', '_'));
             Directory.CreateDirectory(dir);
             string runsettings = Path.Combine(dir, "profile.runsettings");
@@ -166,6 +200,10 @@ namespace NumSharp.Tests.Fuzz.Cpu
                      {
                          "test", dll, "--filter", filterOverride ?? Filter(), "--settings", runsettings,
                          "--logger", "trx;LogFileName=" + trxName, "--results-directory", dir,
+                         // A test that runs past the limit ends the test host and leaves a sequence file naming the tests
+                         // in flight (no dump: the names are what a report needs, and a dump of a big run is gigabytes).
+                         "--blame-hang", "--blame-hang-timeout", $"{Math.Max(1L, (long)hang.TotalSeconds)}s",
+                         "--blame-hang-dump-type", "none",
                      })
                 psi.ArgumentList.Add(arg);
             // Start every child from the host's unrestricted configuration: an inherited switch would stack on top of the
@@ -202,14 +240,45 @@ namespace NumSharp.Tests.Fuzz.Cpu
             lock (output)
                 File.WriteAllText(log, output.ToString());
 
+            IReadOnlyList<string> inFlight = ReadInFlight(dir);
             string trx = Directory.EnumerateFiles(dir, trxName, SearchOption.AllDirectories).FirstOrDefault();
             if (trx == null)
                 return new CpuProfileRun(profile, sw.Elapsed, timedOut, timedOut ? -1 : p.ExitCode, null,
-                    Array.Empty<CpuProfileFailure>(), false, null, log);
+                    Array.Empty<CpuProfileFailure>(), false, null, log, inFlight, hang);
 
             var (counters, failures, guardPassed) = ReadTrx(trx);
             return new CpuProfileRun(profile, sw.Elapsed, timedOut, timedOut ? -1 : p.ExitCode, counters, failures,
-                guardPassed, trx, log);
+                guardPassed, trx, log, inFlight, hang);
+        }
+
+        /// <summary>
+        ///     The tests VSTest's hang (or crash) blame recorded as started but not completed: the <c>Completed="False"</c>
+        ///     entries of every <c>Sequence_*.xml</c> under <paramref name="dir"/>. VSTest writes the file only when it ends
+        ///     a test host early (a run that finishes says "Sequence file will not be generated"), and it may write the
+        ///     same file twice (the attachment and its <c>In</c> copy), hence the distinct names.
+        /// </summary>
+        /// <param name="dir">The child's results directory.</param>
+        /// <returns>The in-flight tests' fully qualified names; empty when the blame never fired.</returns>
+        internal static IReadOnlyList<string> ReadInFlight(string dir)
+        {
+            var names = new List<string>();
+            foreach (string file in Directory.EnumerateFiles(dir, "Sequence_*.xml", SearchOption.AllDirectories))
+            {
+                XDocument doc;
+                try
+                {
+                    doc = XDocument.Load(file);
+                }
+                catch (System.Xml.XmlException)
+                {
+                    continue;   // a file the dying host left half-written: the other copy, or the log, still tells
+                }
+                foreach (XElement t in doc.Descendants("Test"))
+                    if (string.Equals((string)t.Attribute("Completed"), "False", StringComparison.OrdinalIgnoreCase)
+                        && (string)t.Attribute("Name") is { } name && !names.Contains(name))
+                        names.Add(name);
+            }
+            return names;
         }
 
         /// <summary>
