@@ -6,7 +6,7 @@
     python benchmark/nditer/probes/numpy_twins.py narrow [ABCDE]   # twin of narrow_probe.cs (2-D block kernel)
     python benchmark/nditer/probes/numpy_twins.py fancy_where [ABC] # twin of fancy_where_probe.cs (fancy index, where= runs, masked narrow rows; its section D is C#-only)
     python benchmark/nditer/probes/numpy_twins.py neighbours [EFG]  # twin of neighbours_probe.cs (fancy-index neighbours, where= neighbours, Tier 2 claims)
-    python benchmark/nditer/probes/numpy_twins.py repeated_rows     # twin of repeated_rows_probe.cs
+    python benchmark/nditer/probes/numpy_twins.py repeated_rows [types]  # twin of repeated_rows_probe.cs
     python benchmark/nditer/probes/numpy_twins.py broadcast_cast    # twin of broadcast_cast_probe.cs
     python benchmark/nditer/probes/numpy_twins.py join before.tsv after.tsv [numpy.tsv]
 
@@ -549,6 +549,52 @@ def neighbours(sections="EFG"):
         neighbours_g()
 
 
+def repeated_row_types():
+    """All integer accumulator inputs, plus the Boolean and Char layouts (Char uses uint16)."""
+    from math import prod
+
+    def measure(key, op, expected):
+        np.testing.assert_array_equal(op(), expected, strict=True)
+        _nb_row(key, best_us(op))
+
+    def check(name, row, rows, extended=False):
+        a = np.broadcast_to(row, (rows, row.size))
+        dtype = np.uint64 if row.dtype.kind == "u" else np.int64
+        values = row.tolist()
+        total = sum(values)
+        product = prod(values) % 2**64
+        if dtype == np.int64 and product >= 2**63:
+            product -= 2**64
+        sums = np.full(rows, total, dtype)
+        products = np.full(rows, product, dtype)
+        key = f"{name}/{rows}x{row.size}" if extended else name
+        measure(f"{key}/sum", lambda: np.sum(a, 1), sums)
+        measure(f"{key}/prod", lambda: np.prod(a, 1), products)
+        if not extended or rows != 1024:
+            return
+
+        columns, reverse = a.T, a[:, ::-1]
+        cube = np.broadcast_to(row.reshape(1, -1, 1), (32, row.size, 32))
+        measure(f"{name}/transposed/sum", lambda: np.sum(columns, 0), sums)
+        measure(f"{name}/transposed/prod", lambda: np.prod(columns, 0), products)
+        measure(f"{name}/reversed/sum", lambda: np.sum(reverse, -1), sums)
+        measure(f"{name}/reversed/prod", lambda: np.prod(reverse, -1), products)
+        measure(f"{name}/middle/sum", lambda: np.sum(cube, 1, keepdims=True), sums.reshape(32, 1, 32))
+        measure(f"{name}/middle/prod", lambda: np.prod(cube, 1, keepdims=True), products.reshape(32, 1, 32))
+        measure(f"{name}/explicit/sum", lambda: np.sum(a, 1, dtype=dtype), sums)
+        measure(f"{name}/explicit/prod", lambda: np.prod(a, 1, dtype=dtype), products)
+        measure(f"{name}/explicit/mean", lambda: np.mean(a, 1, dtype=dtype), np.full(rows, total // row.size, dtype))
+        if row.dtype == np.bool_:
+            measure("bool/logical/prod", lambda: np.prod(a, 1, dtype=bool), np.zeros(rows, bool))
+
+    data = 2 * (np.arange(1024) % 5) + 1
+    for t in ("i1", "u1", "i2", "u2", "i4", "u4", "i8", "u8"):
+        check(np.dtype(t).name, data.astype(t), 1024)
+    for rows, width in ((16, 33), (1024, 1024)):
+        check("bool", np.where(data[:width] == 1, 0, 128).astype("u1").view("?"), rows, True)
+        check("char", (data[:width] + 32768).astype("u2"), rows, True)
+
+
 def repeated_rows():
     """Int32 reductions on repeated rows and two controls, in microseconds."""
     from math import prod
@@ -658,7 +704,10 @@ if __name__ == "__main__":
     elif cmd == "neighbours":
         neighbours(sys.argv[2] if len(sys.argv) > 2 else "EFG")
     elif cmd == "repeated_rows":
-        repeated_rows()
+        if "types" in sys.argv[2:]:
+            repeated_row_types()
+        else:
+            repeated_rows()
     elif cmd == "broadcast_cast":
         broadcast_cast()
     elif cmd == "join":

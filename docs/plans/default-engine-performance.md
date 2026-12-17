@@ -7,6 +7,7 @@ reference. They apply to the specified inputs only. Remeasure on `journey5` with
 | Work item | Status | Original evidence | Parity checks |
 |---|---|---|---|
 | Reuse repeated rows in integer reductions | Integrated | 318× for `sum` of a 1024×1024 int32 broadcast row along axis 1 | Integer promotion and wraparound, output layout, masks, offsets and strides |
+| [Extend row reuse to Boolean and Char](#boolean-and-char-results) | Integrated | Both operations faster across all 27 measured variants | Raw Boolean bytes, uint16 Char reference, accumulator width, tiny rows and output views |
 | Cast each distinct value once and fill the output columns | Integrated | 16–42× for repeated rows, depending on dtype and size | Preserve `order='K'`, conversion semantics, aliasing and writeability |
 | Vectorize Boolean to float16 conversion | Planned | 127× for 1,048,576 contiguous values | Normalize all nonzero storage bytes, check SIMD tails and scalar fallback |
 | Fuse dense float64 `isclose` | Planned | 12–17× for 1–4 million values with default tolerances | Preserve reference-operand asymmetry, separate rounding, equal infinities and NaNs |
@@ -18,7 +19,8 @@ reference. They apply to the specified inputs only. Remeasure on `journey5` with
 
 ## Repeated integer rows
 
-The baseline is `journey5` at `a3966da8`. The implementation is in `9f5d7233` and `7ad3b0bb`.
+The original integer implementation is in `9f5d7233` and `7ad3b0bb`, based on `journey5` at `a3966da8`.
+The Boolean and Char extension is in `e387f84d` and `30744a98`, based on `b24125ca`.
 For `sum` or `prod` along a single axis, every output reads the same row exactly when every retained axis
 longer than one has zero stride. The reduced axis keeps its full length and stride. In particular, summing
 along the repeated axis of a broadcast matrix must still count every repetition.
@@ -27,7 +29,10 @@ along the repeated axis of a broadcast matrix must still count every repetition.
 passes the row to the existing typed kernel once and fills the rest of the fresh output with the first element's
 bits. For R identical rows of width W, this changes the work from O(R × W) to O(R + W). The output owns its
 storage and can be written independently. The existing mask, initialization, casting and output validation still run.
-The shortcut requires integer input and accumulator types. Floating-point reductions keep their original order.
+The current decision checks for `sum` or `prod`, an integer **accumulator**, and a repeated row worth reusing.
+This includes Boolean → int64 and Char → uint64. Floating-point reductions keep their original order.
+The two private axis executors now always allocate their result. Public `out=` still goes through the
+existing validation and copy into the supplied view.
 
 - [x] Check NumPy 2.5.4 promotion, layout and empty-axis behavior.
 - [x] Reuse the existing reduction kernel and materialize independent writable results.
@@ -36,10 +41,11 @@ The shortcut requires integer input and accumulator types. Floating-point reduct
 - [x] Measure the original and optimized managed paths and the matching NumPy calls.
 - [x] Integrate the verified change on `journey5`.
 - [x] Check each entry condition and test the limits of reuse for other dtypes.
+- [x] Enable Boolean and Char, measure the crossover and verify the integrated kernel on all 15 types.
 
 ### Which conditions are necessary?
 
-At `fc30e9e1`, `ExecuteAxisReduction` reduces a single row as a 1-D array and copies the result bits to a dense
+`ExecuteAxisReduction` reduces a single row as a 1-D array and copies the result bits to a dense
 output. That requires identical input rows, equivalent arithmetic and a destination safe to fill in memory order.
 
 For reduced axis `a`, element `k` of output coordinate `j` reads element offset
@@ -48,7 +54,8 @@ For any other retained axis, moving just that coordinate from zero to one change
 Thus zero stride on **every** such axis is necessary and sufficient to prove identical address sequences
 without reading the values. The reduced stride can be positive, negative or zero.
 
-The check compared the helper with explicit address enumeration on 142,060 layouts and axis choices. Ranks were
+The original guard audit at `fc30e9e1` compared the helper with explicit address enumeration on 142,060
+layouts and axis choices. Ranks were
 1–4, lengths 1–3, strides −3, −1, 0, 1 or 3, and reduced lengths at least two. All 9,480 accepted cases
 and all rejections agreed with the address test and the requirement of multiple results. Checking only
 `IsBroadcasted` and multiple results would have admitted 56,832 cases with different addresses.
@@ -69,15 +76,11 @@ one condition, with every other condition unchanged. These are dispatch observat
 
 ### Other dtypes
 
-**Boolean and Char.** Explicit `dtype=Char` already uses the uint16 loop and benefits today. In the experiment,
-removing just the input-type check enabled the default Boolean → int64 and Char → uint64 loops. Integer sums
-and products preserve the accumulator bits modulo its width, including overflow. NumPy has no matching Char
-type, so the reference uses NumSharp's uint16 convention. All 2,112
-results matched the current implementation and NumPy 2.4.2 and 2.5.4 with hardware intrinsics enabled
-and again with them disabled. The .NET 10 Release checks used guard pages, noncanonical Boolean bytes,
-22 widths, four slice layouts, three axis placements, both operations and both `keepdims` settings.
-On a 1024×1024 broadcast, the instrumented A/B measured Boolean `sum` at 668 → 1.00 µs and Char `sum`
-at 658 → 0.42 µs. These timings describe the experiment only.
+**Boolean and Char.** The kernel converts a nonzero Boolean byte to one and a Char to its unsigned code unit.
+Integer sums and products preserve the accumulator bits modulo its width, including overflow. Explicit
+`dtype=Char` already uses the uint16 loop. The new cases are the default and explicit int64 or uint64
+accumulators, plus operations that delegate to those reductions. NumPy has no matching Char type,
+so the reference uses NumSharp's uint16 convention.
 
 **Floating point and complex.** Their broadcast reductions use separate iterator paths. Relaxing both dtype
 checks admitted exactly the same 13 extra calls. Replacing the iterator with a 1-D reduction can change the
@@ -113,7 +116,86 @@ keeps the second payload throughout for both float32 (17 outputs) and float64 (9
 appears at `a3966da8` and `fc30e9e1`. Neither operation reaches the integer shortcut in these examples.
 Decimal also runs through a separate iterator and has no native NumPy dtype for a direct comparison.
 
-### NumPy comparison
+### Boolean and Char results
+
+**Integrated on 17 December 2026.** The entry condition in `30744a98` uses the operation, the accumulator
+and `ShouldReuseReductionRow`. The helper checks the number of reads saved and the retained strides.
+The cached broadcast flag and the input dtype add no information needed by this shortcut. Removing the
+private `out` argument also eliminated construction of a second shape used only for an unreachable check.
+The operation check keeps mixed-type extrema and the separate mean kernel on their own paths.
+
+**Crossover.** Reusing one of R rows of width W saves `(R - 1) * W` input reads. The helper now requires
+at least 32, which also excludes single outputs. An interleaved Release comparison of `e387f84d` with
+the same code forced through the ordinary kernel tested both operations and both new dtypes on 24 shapes.
+Two processes loaded the builds in opposite orders and alternated 32 paired batches per case in total.
+At 2×2 and 2×3 the difference was a few nanoseconds and the winner varied between runs. For the 14 shapes
+saving at least 32 reads, all 56 comparisons favored reuse by both best time and paired median.
+The 2×32 boundary measured 1.10–1.13× by best time. This is a conservative cutoff on this machine.
+
+**Parity.** A differential run compared `b24125ca` and `30744a98` with guard pages under .NET 8 and .NET 10,
+each with normal SIMD, AVX2 off and all hardware intrinsics off. Both NumPy 2.4.2 and 2.5.4 generated the
+same references. The matrix used all 15 types, 23 widths (0–1024), 11 layouts, both `keepdims` settings,
+negative axes, default and explicit loops, both operations and raw Boolean bytes. Char uses the uint16
+reference. The Decimal controls used exactly representable ±1 values and compared the integral results,
+since NumPy has no corresponding native dtype.
+
+- All 34,408 result signatures per configuration were unchanged from `b24125ca`. Signatures checked
+  dtype, shape, strides, ownership, writeability, C/F flags and a digest of the result bytes.
+- A separate instrumented build recorded 11,696 shortcut calls, **all matching NumPy**. Of these,
+  2,448 were newly enabled (1,360 Boolean and 1,088 Char). This includes Boolean `prod(dtype=bool)`
+  delegating to an int64 product. The other 9,248 used existing integer loops.
+- The 552 pre-existing differences all occurred outside the shortcut. There were 469 stride differences
+  on empty inputs, 63 on Fortran-order controls with `keepdims`, and 20 raw-byte differences on
+  length-one `sum(dtype=bool)` with noncanonical true bytes. None changed with this work.
+- CI-filtered unit tests passed on .NET 8 (24,333) and .NET 10 (24,339), with nine skipped on each.
+  `FuzzMatrix` passed 238 on each, skipping only the nightly soak. All 11 focused tests passed in each
+  of the six guard-page configurations.
+
+**Performance.** Times are microseconds per allocating call, best of six runs of 15 timed C# batches,
+with the order of separate frozen Release builds reversed on alternate runs. Each process used affinity
+`0x14` on the i9-13900K, with a single compute thread. Both probes checked the answers before timing.
+The 1024×1024 default reductions below compare the new engine with the revision immediately before
+the extension. The Boolean input contains 0 and 128 storage bytes. Char values range from 32769 to 32777.
+
+| Operation | `b24125ca` | `30744a98` | Speedup | NumPy 2.5.4 | NPY/NS |
+|---|---:|---:|---:|---:|---:|
+| Boolean `sum` | 715.550 | 1.025 | 698.23× | 135.900 | 132.61 |
+| Boolean `prod` | 908.386 | 1.301 | 698.02× | 611.300 | 469.74 |
+| Char `sum` | 700.888 | 0.365 | 1921.63× | 135.225 | 370.75 |
+| Char `prod` | 916.837 | 0.540 | 1698.47× | 615.100 | 1139.49 |
+
+All 27 Boolean and Char benchmark cases beat `b24125ca` in each of the six paired runs. Speedups by best
+time ranged from 2.46× to 2014.58×. The smallest speedup by median time was 2.16×. Ratios use unrounded
+times. The following variants use 1024×1024 unless a different size is given.
+
+| Broadcast input or loop | Boolean sum | Boolean prod | Char sum | Char prod |
+|---|---:|---:|---:|---:|
+| 16×33, last axis | 2.55× | 2.58× | 2.46× | 2.50× |
+| Transposed, axis 0 | 686.30× | 700.37× | 1825.74× | 1786.50× |
+| Reversed, axis −1 | 749.40× | 764.18× | 722.82× | 733.02× |
+| 32×1024×32, middle axis, `keepdims` | 541.52× | 673.05× | 1156.40× | 1158.15× |
+| Explicit int64 or uint64 accumulator | 661.60× | 711.58× | 2014.58× | 1618.18× |
+
+Three calls use the new paths indirectly. With an explicit integer accumulator, `mean` improved
+146.15× for Boolean and 177.37× for Char. Boolean `prod(dtype=bool)` improved 460.39×.
+
+The 16 existing 1024×1024 integer cases (eight input widths and signs, both operations) were
+841–2018× faster than the original engine at `a3966da8`. They already benefited before this extension.
+Against `b24125ca`, their best times varied from 0.92× to 1.11× at less than 0.6 µs per call.
+In five additional int32 control runs, best-time ratios were 0.99× for a dense sum and 1.03× for
+reducing the broadcast axis. The 2×3 product took 28 ns longer by best time (0.276 → 0.304 µs)
+and was within 0.2% by median. It stays on the ordinary kernel under the new cutoff.
+
+To reproduce, copy the same [C# probe](../../benchmark/nditer/probes/repeated_rows_probe.cs) into
+the three detached revisions at its repository-relative path. Use the affinity and warm-up settings
+in [Reproduction](#reproduction), adding the `types` argument on both sides.
+
+```powershell
+dotnet run -c Release --no-cache benchmark/nditer/probes/repeated_rows_probe.cs -- types
+python benchmark/nditer/probes/numpy_twins.py repeated_rows types
+```
+
+### NumPy comparison for the original integer change
 
 NumPy 2.4.2 and 2.5.4 generated identical expectations for 14,720 checks. The sweep covered all eight signed
 and unsigned integer widths, default and same-dtype accumulation, both `keepdims` settings, `sum` and `prod`,
