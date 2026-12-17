@@ -67,13 +67,19 @@ namespace NumSharp.Backends
         {
             // NumPy promotes y with a weak Python float first (text refuses), then a string x meets subtract with no loop.
             Strings.NDStringUfuncs.ThrowIfIsClose(a, b);
-            if (CanFuseClose(a, b))
+            var path = GetClosePath(a, b);
+            if (path != ClosePath.Composed)
             {
                 // Keep NumPy's result[()] view, including its order and ownership flags.
-                var shape = a.ndim == 0 ? b.Shape : a.Shape;
-                var mask = NDArray.ForOverwrite(NPTypeCode.Boolean, NDIter.CopyAsShape(shape, 'K'), this);
-                CloseScan.Run(a, b, rtol, atol, equal_nan, mask);
-                return mask.MakeGeneric<bool>();
+                var shape = path == ClosePath.ComplexIterator
+                    ? CloseScan.ComplexMaskShape(a, b)
+                    : NDIter.CopyAsShape(a.ndim == 0 ? b.Shape : a.Shape, 'K');
+                var mask = NDArray.ForOverwrite(NPTypeCode.Boolean, shape, this);
+                if (path == ClosePath.ComplexIterator)
+                    CloseScan.RunComplexViews(a, b, rtol, atol, equal_nan, mask);
+                else
+                    CloseScan.Run(a, b, rtol, atol, equal_nan, mask);
+                return mask.ndim == 0 ? mask.PyArray_Return().AsGeneric<bool>() : mask.MakeGeneric<bool>();
             }
 
             // NumPy implementation (from numpy/_core/numeric.py):
@@ -152,17 +158,24 @@ namespace NumSharp.Backends
             return close.ndim == 0 ? close.PyArray_Return().AsGeneric<bool>() : close.MakeGeneric<bool>();
         }
 
-        // Keep overridden operators, weak mixed scalars and mismatched precision on the composition.
-        // A float32 reference computes its tolerance in float32 even beside float64.
-        private bool CanFuseClose(NDArray a, NDArray b)
+        private enum ClosePath { Composed, Dense, ComplexIterator }
+
+        private ClosePath GetClosePath(NDArray a, NDArray b)
         {
             if (a.size == 0 || b.size == 0 || GetType() != typeof(DefaultEngine) ||
                 b.TensorEngine.GetType() != typeof(DefaultEngine))
-                return false;
+                return ClosePath.Composed;
+            if (a.typecode == NPTypeCode.Complex || b.typecode == NPTypeCode.Complex)
+            {
+                if (a.typecode == b.typecode && a.ndim > 0 && CloseScan.SameLayout(a, b))
+                    return ClosePath.Dense;
+                // Leave nonnumeric operands and broadcast failures to the original operators.
+                return a.typecode.IsNumerical() && b.typecode.IsNumerical() && Shape.AreBroadcastable(a.Shape, b.Shape)
+                    ? ClosePath.ComplexIterator : ClosePath.Composed;
+            }
             var type = InexactPromote(a.typecode);
-            // CloseScan supports every dtype produced by InexactPromote.
             if (type != InexactPromote(b.typecode))
-                return false;
+                return ClosePath.Composed;
             if (a.ndim == 0 || b.ndim == 0)
             {
                 // A Python float reference evaluates its tolerance in double before comparison.
@@ -170,9 +183,10 @@ namespace NumSharp.Backends
                 bool doubles = a.typecode == NPTypeCode.Double && b.typecode == NPTypeCode.Double;
                 bool halves = type == NPTypeCode.Half && !a.WasPythonLiteral && !b.WasPythonLiteral;
                 return (doubles || halves) &&
-                       array.ndim > 0 && (array.Shape.IsContiguous || array.Shape.IsFContiguous);
+                       array.ndim > 0 && (array.Shape.IsContiguous || array.Shape.IsFContiguous)
+                    ? ClosePath.Dense : ClosePath.Composed;
             }
-            return CloseScan.SameLayout(a, b);
+            return CloseScan.SameLayout(a, b) ? ClosePath.Dense : ClosePath.Composed;
         }
 
         /// <summary>

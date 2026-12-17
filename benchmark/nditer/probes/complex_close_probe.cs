@@ -1,6 +1,7 @@
 #:project ../../../src/NumSharp.Core/NumSharp.Core.csproj
 #:property PublishAot=false
-// First run numpy_twins.py complex_close DIR. Use two frozen Release DLLs, then repeat with reverse.
+// First run numpy_twins.py complex_close DIR or complex_close_views DIR.
+// Use two frozen Release DLLs, then repeat with reverse.
 using System.Diagnostics;
 using System.Globalization;
 using System.Numerics;
@@ -115,13 +116,64 @@ internal static class ComplexCloseProbe
             case "broadcast": a = Own(a.reshape(side, side)); b = Own(b[$":{side}"]); break;
             case "mixed": b = Own(Own(np.real(b)).copy()); break;
             case "scalar": b = Own(np.array(b.GetComplex(0))); break;
+            case "step": a = Own(a["1::2"]); b = Own(b["1::2"]); break;
+            case "opposite": a = Own(a["::-1"]); break;
+            case "c-f": a = Own(a.reshape(side, side)); b = Own(Own(b.reshape(side, side)).T); break;
+            case "permute":
+                a = Own(Own(a.reshape(2, side, -1)).transpose(1, 2, 0));
+                b = Own(Own(b.reshape(2, side, -1)).transpose(1, 2, 0));
+                break;
+            case "row":
+            case "early-row":
+                if (test == "early-row") b.SetAtIndex(Complex.Zero, 0);
+                a = Own(a.reshape(side, side));
+                b = Own(b[$":{side}"]);
+                break;
+            case "column": a = Own(a.reshape(side, side)); b = Own(Own(b.reshape(side, side))[":,:1"]); break;
+            case "expand":
+                a = Own(np.broadcast_to(Own(a[$":{side}"]), new Shape(side, side)));
+                b = Own(b.reshape(side, side));
+                break;
+            case "outer":
+                a = Own(Own(a.reshape(side, side))[":,:1"]);
+                b = Own(b[$":{side}"]);
+                break;
+            case "half-step":
+                a = Own(a["1::2"]);
+                b = Own(Own(np.ones(n, dtype: NPTypeCode.Half))["1::2"]);
+                break;
+            case "int-row":
+                b = Own(a.reshape(side, side));
+                a = Own(np.ones(side, dtype: NPTypeCode.Int32));
+                break;
+            case "single-column":
+                a = Own(a.reshape(side, side));
+                b = Own(Own(np.ones(side, dtype: NPTypeCode.Single)).reshape(side, 1));
+                break;
+            case "strong-pair": a = Own(np.array(a.GetComplex(0))); b = Own(np.array(b.GetComplex(0))); break;
+            case "weak-pair": a = Own((NDArray)a.GetComplex(0)); b = Own((NDArray)b.GetComplex(0)); break;
+            case "weak-right": b = Own((NDArray)b.GetComplex(0)); break;
+            case "weak-left": b = Own((NDArray)b.GetComplex(0)); (a, b) = (b, a); break;
+            case "strong-right": b = Own(np.array(b.GetComplex(0))); break;
+            case "strong-left": b = Own(np.array(b.GetComplex(0))); (a, b) = (b, a); break;
+            default:
+                if (test.StartsWith("left-") || test.StartsWith("right-") || test.StartsWith("literal-"))
+                {
+                    string[] spec = test.Split('-');
+                    b = Own(np.ones(n, dtype: Enum.Parse<NPTypeCode>(spec[^1])));
+                    bool literal = spec[0] == "literal";
+                    if (literal) a = Own((NDArray)a.GetComplex(0));
+                    if ((spec[^2] == "left") != literal) (a, b) = (b, a);
+                }
+                break;
         }
 
         NDArray Mask() => np.isclose(a, b, rtol, atol, equalNan);
         bool All() => np.allclose(a, b, rtol, atol, equalNan);
         using var mask = Mask();
         if (mask.typecode != NPTypeCode.Boolean || string.Join(",", mask.shape) != fields[4] ||
-            string.Join(",", mask.Shape.Strides) != fields[5] || mask.flags.owndata || !mask.Shape.IsWriteable ||
+            string.Join(",", mask.Shape.Strides) != fields[5] ||
+            mask.flags.owndata != (mask.ndim == 0) || mask.Shape.IsWriteable != (mask.ndim != 0) ||
             !string.Equals(Convert.ToHexString(SHA256.HashData(mask.tobytes())), fields[6], StringComparison.OrdinalIgnoreCase) ||
             All() != (fields[7] == "1"))
             throw new InvalidOperationException($"NumPy mismatch on {fields[0]} in {typeof(np).Assembly.Location}");
