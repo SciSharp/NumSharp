@@ -1,6 +1,6 @@
 #:project ../../../src/NumSharp.Core/NumSharp.Core.csproj
 #:property PublishAot=false
-// Usage: empty_allocation_probe.cs BEFORE_DLL AFTER_DLL [--reverse] [--quick] [--rounds=15]
+// Usage: empty_allocation_probe.cs BEFORE_DLL AFTER_DLL [--reverse] [--quick] [--fills] [--rounds=15]
 // Set NS_PROBE_AFFINITY to a hexadecimal CPU mask, or pin the whole process externally.
 using System.Diagnostics;
 using System.Globalization;
@@ -12,7 +12,7 @@ using Pool = NumSharp.Backends.Unmanaged.Pooling.SizeBucketedBufferPool;
 
 internal static class EmptyAllocationProbe
 {
-    private delegate (Action Run, Action Release, Func<long> Paced, Action Clear) PrepareCase(string dtype, int n, bool like);
+    private delegate (Action Run, Action Release, Func<long> Paced, Func<long> Hits, Action Clear) PrepareCase(string dtype, int n, string op);
 
     private static PrepareCase Load(string path)
     {
@@ -27,7 +27,7 @@ internal static class EmptyAllocationProbe
         return (PrepareCase)Delegate.CreateDelegate(typeof(PrepareCase), method);
     }
 
-    public static (Action, Action, Func<long>, Action) Prepare(string name, int n, bool like)
+    public static (Action, Action, Func<long>, Func<long>, Action) Prepare(string name, int n, string op)
     {
         DType dt = name switch
         {
@@ -35,8 +35,33 @@ internal static class EmptyAllocationProbe
             "T" => np.dtypes.StringDType(),
             _ => (DType)Enum.Parse<NPTypeCode>(name)
         };
-        NDArray? prototype = like ? np.zeros(new Shape(n), dt) : null;
-        NDArray Allocate() => like ? np.empty_like(prototype!) : np.empty(new Shape(n), dt);
+        NDArray? prototype = op.Contains("like") ? np.zeros(new Shape(n), dt) : null;
+        NDArray Allocate() => op switch
+        {
+            "empty" => np.empty(n, dt),
+            "empty_like" => np.empty_like(prototype!),
+            "ones" => np.ones(n, dt),
+            "ones_like" => np.ones_like(prototype!),
+            "full42" => np.full(n, 42, dt),
+            "full_like42" => np.full_like(prototype!, 42),
+            "full0" or "sum_full0" => np.full(n, 0, dt),
+            "full_like0" => np.full_like(prototype!, 0),
+            _ => throw new ArgumentException(op)
+        };
+        bool Matches(object value)
+        {
+            int expected = op.StartsWith("ones") ? 1 : op.EndsWith("42") ? 42 : 0;
+            return value switch
+            {
+                byte[] b => System.Text.Encoding.ASCII.GetString(b) == expected.ToString(),
+                string text => text == expected.ToString(),
+                bool flag => flag == (expected != 0),
+                char c => c == expected,
+                Half h => h == (Half)expected,
+                System.Numerics.Complex z => z == expected,
+                _ => Convert.ToDouble(value) == expected
+            };
+        }
         // Initial bytes of uninitialized storage are not part of the contract.
         using (var result = Allocate())
         {
@@ -46,10 +71,18 @@ internal static class EmptyAllocationProbe
                 !result.dtype.Equals(dt) || !result.flags.owndata || !result.Shape.IsWriteable ||
                 !result.Shape.IsContiguous || !result.Shape.IsFContiguous ||
                 result.ndim != 1 || result.size != n || result.Shape.Strides[0] != 1 ||
-                (name == "T" && (string)result.item(n - 1) != ""))
-                throw new InvalidOperationException($"Incorrect allocation for {name}, n={n}, like={like}");
+                (op.StartsWith("empty") ? name == "T" && (string)result.item(n - 1) != ""
+                    : !Matches(result.item(0)) || !Matches(result.item(n / 2)) || !Matches(result.item(n - 1))))
+                throw new InvalidOperationException($"Incorrect allocation for {name}, n={n}, op={op}");
         }
-        return (() => Allocate().Dispose(), () => prototype?.Dispose(), () => Pool.PacedCollections, Pool.Clear);
+        void SumZero()
+        {
+            using var a = Allocate();
+            using var sum = np.sum(a);
+            if (Convert.ToDouble(sum.item(0)) != 0) throw new Exception("Nonzero sum");
+        }
+        return (op == "sum_full0" ? SumZero : () => Allocate().Dispose(),
+                () => prototype?.Dispose(), () => Pool.PacedCollections, () => Pool.Hits, Pool.Clear);
     }
 
     private static double Time(Action run, int calls)
@@ -63,15 +96,15 @@ internal static class EmptyAllocationProbe
     {
         private readonly Action _run;
         private readonly Action _release;
-        private readonly Func<long> _paced;
+        private readonly Func<long> _paced, _hits;
         private readonly Action _clear;
         private int _batch;
         private double _sum, _best = double.PositiveInfinity;
-        private long _calls, _pace, _g0, _g2;
+        private long _calls, _pace, _g0, _g2, _reused;
 
-        public Side(PrepareCase make, string dtype, int n, bool like)
+        public Side(PrepareCase make, string dtype, int n, string op)
         {
-            (_run, _release, _paced, _clear) = make(dtype, n, like);
+            (_run, _release, _paced, _hits, _clear) = make(dtype, n, op);
             Time(_run, 4);
         }
 
@@ -84,10 +117,11 @@ internal static class EmptyAllocationProbe
 
         public void Measure()
         {
-            long p = _paced();
+            long p = _paced(), h = _hits();
             int g0 = GC.CollectionCount(0), g2 = GC.CollectionCount(2);
             double us = Time(_run, _batch);
             _pace += _paced() - p;
+            _reused += _hits() - h;
             _g0 += GC.CollectionCount(0) - g0;
             _g2 += GC.CollectionCount(2) - g2;
             _calls += _batch;
@@ -95,11 +129,12 @@ internal static class EmptyAllocationProbe
             _best = Math.Min(_best, us / _batch);
         }
 
+        public long Reused => _reused;
         public string Stats() => $"{_best:R},{_sum / _calls:R},{_calls},{_pace},{_g0},{_g2}";
         public void Close() { _release(); _clear(); }
     }
 
-    private static IEnumerable<(string Name, int Size)> Cases(bool quick)
+    private static IEnumerable<(string Name, int Size)> Cases(bool quick, bool fills)
     {
         string[] names = quick ? ["Byte", "Half", "Single", "Double", "Complex"] :
             ["Boolean", "SByte", "Byte", "Int16", "UInt16", "Char", "Half", "Int32", "UInt32",
@@ -108,9 +143,8 @@ internal static class EmptyAllocationProbe
             foreach (int n in quick ? new[] { 10000000 } : new[] { 1000, 100000, 10000000 })
                 yield return (name, n);
         if (quick) yield break;
-        foreach (int n in new[] { (1 << 22) - 1, 1 << 22, (1 << 22) + 1,
-                                    (1 << 24) - 1, 1 << 24, (1 << 24) + 1 })
-            yield return ("Single", n);
+        foreach (int limit in new[] { fills ? 1 << 23 : 1 << 22, 1 << 24 })
+            for (int delta = -1; delta <= 1; delta++) yield return ("Single", limit + delta);
         foreach (var name in new[] { "S3", "U3", "T" })
             foreach (int n in new[] { 1000, 100000 })
                 yield return (name, n);
@@ -130,18 +164,24 @@ internal static class EmptyAllocationProbe
         bool reverse = args.Contains("--reverse");
         var first = Load(args[reverse ? 1 : 0]);
         var second = Load(args[reverse ? 0 : 1]);
-        var cases = Cases(args.Contains("--quick")).ToArray();
+        bool fills = args.Contains("--fills");
+        string[] ops = fills ? ["ones", "ones_like", "full42", "full_like42", "full0", "full_like0", "sum_full0"]
+                             : ["empty", "empty_like"];
+        var cases = Cases(args.Contains("--quick"), fills).ToArray();
         if (reverse) Array.Reverse(cases);
         int rounds = int.Parse(args.FirstOrDefault(a => a.StartsWith("--rounds="))?[9..] ?? "15");
         Console.WriteLine("op,dtype,n,before_us,before_mean_us,before_calls,before_paced,before_gc0,before_gc2," +
-                          "after_us,after_mean_us,after_calls,after_paced,after_gc0,after_gc2");
+                          "after_us,after_mean_us,after_calls,after_paced,after_gc0,after_gc2" +
+                          (fills ? ",before_hits,after_hits" : ""));
         foreach (var (name, n) in cases)
-        foreach (bool like in new[] { false, true })
+        foreach (string op in ops)
         {
+            if (op == "sum_full0" && name is not ("Single" or "Double" or "Int32" or "Int64")) continue;
+            if (fills && n is not (1000 or 100000 or 10000000) && op is not ("full42" or "full0" or "sum_full0")) continue;
             GC.Collect();
             GC.WaitForPendingFinalizers();
-            var a = new Side(first, name, n, like);
-            var b = new Side(second, name, n, like);
+            var a = new Side(first, name, n, op);
+            var b = new Side(second, name, n, op);
             Thread.Sleep(20);
             a.Warm();
             b.Warm();
@@ -151,8 +191,8 @@ internal static class EmptyAllocationProbe
                 b.Measure();
                 if ((i & 1) != 0) a.Measure();
             }
-            string op = like ? "empty_like" : "empty";
-            Console.WriteLine($"{op},{name},{n},{(reverse ? b : a).Stats()},{(reverse ? a : b).Stats()}");
+            Console.WriteLine($"{op},{name},{n},{(reverse ? b : a).Stats()},{(reverse ? a : b).Stats()}" +
+                              (fills ? $",{(reverse ? b : a).Reused},{(reverse ? a : b).Reused}" : ""));
             a.Close();
             b.Close();
         }
