@@ -179,6 +179,16 @@ X86_V3) and `Math/NaNOperandOrderTests.cs`. Open, pinned with NumPy's raw bits i
 - `where=` together with a cast;
 - `np.evaluate` trees deeper than one node with a NaN 0-d or size-1 broadcast input.
 
+## Repeated unary inputs
+
+For an unmasked call with a fresh result, `DefaultEngine.CanReuseBroadcastUnary` admits `exp`, `log`, `sin` and
+`cos` on unchanged float16/32/64 inputs, float16 `sqrt` and complex128 → float64 `abs`. Broadcast operands bypass
+`HalfUnaryLookup` even when its table is warm. `NDIterRef.TryExecuteBroadcastUnary` uses the ordinary unary inner
+loop after layout resolution. A zero input stride between dense output rows lets `ForEachRows` evaluate one row
+per block and copy its bytes. A zero inner input stride lets `ForEach` evaluate one value and fill its run from
+64 repeats (`NS_BROADCAST_UNARY_MIN_RUN`). Supplied outputs, masks and buffered casts use their original routes.
+See `BroadcastUnaryTests`, `BroadcastUnaryOracleTests` and `docs/plans/default-engine-performance.md`.
+
 ## Narrow rows: the 2-D block kernel
 
 `ND2DElementwiseKernel` (`DirectILKernelGenerator.InnerLoop2D.cs`) loops the outer axis itself with per-operand outer
