@@ -176,7 +176,7 @@ namespace NumSharp.Backends
                 }
             }
 
-            return ExecuteAxisReduction(arr, axis, keepdims, outputType, null, ReductionOp.Max);
+            return ExecuteAxisReduction(arr, axis, keepdims, outputType, ReductionOp.Max);
         }
     }
 }

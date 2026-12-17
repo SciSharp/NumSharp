@@ -287,7 +287,7 @@ namespace NumSharp.Backends
                 // narrowing astype COPY, and `halfResult` is element-copied into @out when one is
                 // given — leaving either undisposed stranded a pooled buffer per f16 axis sum
                 // (caught by UndisposedIntermediateTests via the instance oracle tier, 2026-09-18).
-                var wide = ExecuteAxisReduction(arr, axis, keepdims, NPTypeCode.Single, null, ReductionOp.Sum);
+                var wide = ExecuteAxisReduction(arr, axis, keepdims, NPTypeCode.Single, ReductionOp.Sum);
                 NDArray halfResult;
                 try
                 {
@@ -309,7 +309,7 @@ namespace NumSharp.Backends
                 return @out;
             }
 
-            return ExecuteAxisReduction(arr, axis, keepdims, outputType, @out, ReductionOp.Sum);
+            return ExecuteAxisReduction(arr, axis, keepdims, outputType, ReductionOp.Sum);
         }
 
         /// <summary>
@@ -481,7 +481,8 @@ namespace NumSharp.Backends
             return r.PyArray_Return();
         }
 
-        private unsafe NDArray ExecuteAxisReduction(NDArray arr, int axis, bool keepdims, NPTypeCode outputType, NDArray @out, ReductionOp op)
+        // The callers handle out= before dispatch. Both axis executors always allocate a fresh, dense result.
+        private unsafe NDArray ExecuteAxisReduction(NDArray arr, int axis, bool keepdims, NPTypeCode outputType, ReductionOp op)
         {
             var shape = arr.Shape;
             var inputType = arr.GetTypeCode;
@@ -504,27 +505,21 @@ namespace NumSharp.Backends
                 useNDIter = false;
             if (useNDIter)
             {
-                var npyIterResult = ExecuteAxisReductionNDIter(arr, axis, keepdims, outputType, @out, op);
+                var npyIterResult = ExecuteAxisReductionNDIter(arr, axis, keepdims, outputType, op);
                 if (npyIterResult is not null) return npyIterResult;
             }
 
-            // Integer add and multiply are modular, so reducing one row in isolation preserves its
-            // bits. Only fill a fresh result. A caller-supplied output could be strided or aliased.
-            bool repeatRow = shape.IsBroadcasted && @out is null && op is ReductionOp.Sum or ReductionOp.Prod
-                && inputType.IsInteger() && outputType.IsInteger() && HasOneRepeatedRow(in shape, axis);
+            // The accumulator determines modular arithmetic. This includes Boolean -> Int64 and Char -> UInt64.
+            // Inexact loops can depend on the iterator's grouping and even the SIMD lane's NaN priority.
+            bool repeatRow = op is ReductionOp.Sum or ReductionOp.Prod
+                && outputType.IsInteger() && ShouldReuseReductionRow(in shape, axis);
             bool innerContiguous = repeatRow ? shape.strides[axis] == 1 : shape.IsContiguous && axis == arr.ndim - 1;
             var key = new AxisReductionKernelKey(inputType, outputType, op, innerContiguous);
             var kernel = DirectILKernelGenerator.TryGetAxisReductionKernel(key);
             if (kernel == null)
                 throw new NotSupportedException($"Axis reduction kernel not available for {op}({inputType}) -> {outputType}.");
 
-            var outputDims = new long[arr.ndim - 1];
-            for (int d = 0, od = 0; d < arr.ndim; d++) if (d != axis) outputDims[od++] = shape.dimensions[d];
-
-            var outputShape = outputDims.Length > 0 ? new Shape(outputDims, copy: false) : Shape.Scalar;
-            NDArray result;
-            if (@out is not null) { if (@out.Shape != outputShape) throw new IncorrectShapeException($"Output shape mismatch"); result = @out; }
-            else result = AllocateReductionResult(outputType, outputDims, shape, axis);
+            var result = AllocateReductionResult(outputType, Shape.GetAxis(shape, axis), shape, axis);
 
             long axisSize = shape.dimensions[axis];
             long outputSize = result.size > 0 ? result.size : 1;
@@ -550,18 +545,19 @@ namespace NumSharp.Backends
 
             if (keepdims)
                 ExpandReducedAxis(result, arr.Shape, axis);
-            // A fresh 0-d result (1-D input reduced over its only axis) is a numpy SCALAR at the
-            // boundary — read-only; an out= operand returns writeable (PyArray_Return semantics).
-            return @out is not null ? result : result.PyArray_Return();
+            return result.PyArray_Return();
         }
 
         /// <summary>
         /// Every output visits the same sequence of input addresses exactly when all retained
-        /// axes of length greater than one have zero stride. Require at least two outputs.
+        /// axes of length greater than one have zero stride. Skip the fill for very small savings.
         /// </summary>
-        private static bool HasOneRepeatedRow(in Shape shape, int axis)
+        private static bool ShouldReuseReductionRow(in Shape shape, int axis)
         {
-            if (shape.size <= shape.dimensions[axis])
+            // We still read the first row. Below 32 avoided reads the fill can cost as much as
+            // reducing the remaining rows (see the crossover in docs/plans/default-engine-performance.md).
+            const int MinSkippedElements = 32;
+            if (shape.size - shape.dimensions[axis] < MinSkippedElements)
                 return false;
 
             for (int d = 0; d < shape.NDim; d++)
@@ -767,11 +763,11 @@ namespace NumSharp.Backends
         /// <summary>
         ///     Axis reduction via the 2-operand REDUCE iterator + a per-chunk
         ///     <see cref="Kernels.ILKernelGenerator"/> kernel. Mirrors
-        ///     <see cref="ExecuteAxisReduction"/>'s output-shape / keepdims / out= handling,
+        ///     <see cref="ExecuteAxisReduction"/>'s output shape and keepdims handling,
         ///     but seeds the reduction identity and lets the iterator drive the inner loop.
         ///     Returns null when no per-chunk kernel exists for the key (caller falls back).
         /// </summary>
-        private unsafe NDArray ExecuteAxisReductionNDIter(NDArray arr, int axis, bool keepdims, NPTypeCode outputType, NDArray @out, ReductionOp op)
+        private unsafe NDArray ExecuteAxisReductionNDIter(NDArray arr, int axis, bool keepdims, NPTypeCode outputType, ReductionOp op)
         {
             // Mean is computed as a one-pass Sum kernel followed by a scalar divide by the
             // reduced-axis length — there is no separate "mean" inner loop.
@@ -781,29 +777,13 @@ namespace NumSharp.Backends
             if (kernel is null) return null;
 
             var shape = arr.Shape;
-            var outputDims = new long[arr.ndim - 1];
-            for (int d = 0, od = 0; d < arr.ndim; d++) if (d != axis) outputDims[od++] = shape.dimensions[d];
-            var outputShape = outputDims.Length > 0 ? new Shape(outputDims, copy: false) : Shape.Scalar;
-
-            NDArray result;
-            if (@out is not null)
-            {
-                if (@out.Shape != outputShape) throw new IncorrectShapeException($"Output shape mismatch");
-                result = @out;
-            }
-            else
-            {
-                result = AllocateReductionResult(outputType, outputDims, shape, axis);
-            }
+            var result = AllocateReductionResult(outputType, Shape.GetAxis(shape, axis), shape, axis);
 
             // The per-chunk kernel folds into the existing output slot(s), so the output
             // must carry the reduction identity (0/1/±inf) before the iterator runs.
             ILKernelGenerator.SeedReduceIdentity(result, kernelOp);
 
-            // COPY_IF_OVERLAP only matters when a user-supplied out= may alias the input; a
-            // fresh allocation can never overlap, so the hot path skips the overlap probe.
-            var extraFlags = @out is not null ? NDIterGlobalFlags.COPY_IF_OVERLAP : NDIterGlobalFlags.None;
-            using (var iter = NDIterRef.NewReduce(arr, result, axis, extraFlags))
+            using (var iter = NDIterRef.NewReduce(arr, result, axis))
                 iter.ForEach(kernel);
 
             // Mean: divide the accumulated sums by the reduced-axis length (NumPy parity).
@@ -814,7 +794,7 @@ namespace NumSharp.Backends
                 ExpandReducedAxis(result, arr.Shape, axis);
             // Same PyArray_Return rule as ExecuteAxisReduction's exit; the output was already
             // allocated in KEEPORDER (F for an F-contig input), so there is nothing to reorder.
-            return @out is not null ? result : result.PyArray_Return();
+            return result.PyArray_Return();
         }
 
         /// <summary>

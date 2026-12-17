@@ -211,6 +211,101 @@ namespace NumSharp.Backends.Kernels
                 : HalfCompareMask(bitsEq, bothZero, anyNaN, ks, kv, op);
         }
 
+        /// <summary>
+        /// Dense binary16 isclose. With no destination, reduce the same masks and stop on a mismatch.
+        /// The exact mode also serves array_equal and array_equiv.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        internal static unsafe bool HalfClose(ushort* x, ushort* y, bool scalarX, bool scalarY,
+            byte* output, long n, Half rtol, Half atol, bool equalNan, bool exact)
+        {
+            // With a zero absolute tolerance, rtol <= 2^-12 reaches at most half the distance
+            // to the nearest distinct half. Where the gap is 2^-24, even its midpoint rounds
+            // to zero (ties to even). The next half above 2^-12 can already accept a neighbor.
+            exact |= atol == (Half)0 && rtol <= (Half)(1.0 / 4096);
+            ushort rt = BitConverter.HalfToUInt16Bits(rtol), at = BitConverter.HalfToUInt16Bits(atol);
+            long i = 0;
+            if (exact && Avx2.IsSupported)
+            {
+                var a = scalarX ? Vector256.Create(*x) : default;
+                var b = scalarY ? Vector256.Create(*y) : default;
+                for (; i <= n - 32; i += 32)
+                {
+                    var lo = HalfEqualMask(scalarX ? a : Avx.LoadVector256(x + i),
+                        scalarY ? b : Avx.LoadVector256(y + i), equalNan);
+                    var hi = HalfEqualMask(scalarX ? a : Avx.LoadVector256(x + i + 16),
+                        scalarY ? b : Avx.LoadVector256(y + i + 16), equalNan);
+                    if (output != null)
+                        StoreHalfCompareMasks(output + i, lo, hi);
+                    else if (Avx2.MoveMask(Avx2.And(lo, hi).AsByte()) != -1)
+                        return false;
+                }
+            }
+            else if (Avx2.IsSupported)
+            {
+                // Widen each input once. Preserve all three binary16 rounding points,
+                // including the intermediate product before adding atol.
+                var relative = Vector256.Create((float)rtol);
+                var absolute = Vector256.Create((float)atol);
+                var a = scalarX ? Vector256.Create(HalfToFloatScalarExact(*x)) : default;
+                var b = scalarY ? Vector256.Create(HalfToFloatScalarExact(*y)) : default;
+                for (; i <= n - 8; i += 8)
+                {
+                    var u = scalarX ? a : HalfWiden8V(Vector128.Load(x + i));
+                    var v = scalarY ? b : HalfWiden8V(Vector128.Load(y + i));
+                    var mag = Vector256.Abs(v);
+                    var scaled = FloatToHalfBits(relative * mag);
+                    var tolerance = at == 0 ? scaled : FloatToHalfBits(absolute + HalfBitsToFloatExact(scaled));
+                    var diff = FloatToHalfBits(Vector256.Abs(u - v));
+
+                    // Nonnegative half encodings through +inf sort as integers. A negative
+                    // tolerance or NaN lies above 0x7c00. Exact equality covers either zero.
+                    var within = Avx2.AndNot(Avx2.CompareGreaterThan(diff, tolerance),
+                        Avx2.CompareGreaterThan(Vector256.Create(0x7c01), tolerance));
+                    var match = Vector256.Equals(u, v) | (within.AsSingle() &
+                        Vector256.LessThan(mag, Vector256.Create(float.PositiveInfinity)));
+                    if (equalNan)
+                        match |= ~(Vector256.Equals(u, u) | Vector256.Equals(v, v));
+                    uint bits = Vector256.ExtractMostSignificantBits(match);
+                    if (output != null) Unsafe.WriteUnaligned(output + i, SpreadBitsToBytes(bits));
+                    else if (bits != 0xff) return false;
+                }
+            }
+
+            for (; i < n; i++)
+            {
+                ushort a = x[scalarX ? 0 : i], b = y[scalarY ? 0 : i];
+                ushort magB = (ushort)(b & 0x7fff);
+                bool match = HalfCompareBits(a, b, ComparisonOp.Equal) != 0 ||
+                             (equalNan && magB > 0x7c00 && (a & 0x7fff) > 0x7c00);
+                if (!match && !exact && magB < 0x7c00)
+                {
+                    ushort scaled = HalfArithBits(rt, magB, BinaryOp.Multiply);
+                    ushort tolerance = HalfArithBits(at, scaled, BinaryOp.Add);
+                    ushort diff = (ushort)(HalfArithBits(a, b, BinaryOp.Subtract) & 0x7fff);
+                    match = HalfCompareBits(diff, tolerance, ComparisonOp.LessEqual) != 0;
+                }
+                if (output != null) output[i] = match ? (byte)1 : (byte)0;
+                else if (!match) return false;
+            }
+            return true;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector256<short> HalfEqualMask(Vector256<ushort> a, Vector256<ushort> b, bool equalNan)
+        {
+            var magnitude = Vector256.Create((short)0x7fff);
+            var infinity = Vector256.Create((short)0x7c00);
+            var magA = Avx2.And(a.AsInt16(), magnitude);
+            var magB = Avx2.And(b.AsInt16(), magnitude);
+            var bothZero = Avx2.CompareEqual(Avx2.Or(magA, magB), Vector256<short>.Zero);
+            var same = Avx2.Or(Avx2.CompareEqual(a, b).AsInt16(), bothZero);
+            if (equalNan)
+                return Avx2.Or(same, Avx2.CompareGreaterThan(Avx2.Min(magA, magB), infinity));
+            // For identical bits, checking either operand excludes every NaN match.
+            return Avx2.AndNot(Avx2.CompareGreaterThan(magA, infinity), same);
+        }
+
         /// <summary>Scalar lane comparison — the exact NumPy npy_half comparator on bits (a is in1).</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static byte HalfCompareBits(ushort a, ushort b, ComparisonOp op)

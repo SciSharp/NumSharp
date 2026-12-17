@@ -67,6 +67,9 @@ Casts:
   the exponent-bias splice, one round-to-nearest-even rounding).
 - float16 through Giesen's bit tricks: f16→f32 keeps NaN payloads, f16→f64 keeps a signalling NaN signalling, X→f16
   keeps sNaN; int64/uint64→f16 clamps |v| ≥ 65520 to a ±70000 sentinel, packs the low 32 bits, converts, then narrows.
+- Boolean→float16 in `.Cast.FromBool` normalizes every nonzero storage byte to one before widening. A runtime-width
+  `Vector<ushort>` multiply by `0x3c00` produces the two possible binary16 encodings. The strided driver shares the
+  vector body and scalar conversion. `Casting/BooleanToHalfCastTests.cs` checks raw bytes and buffer boundaries.
 - complex128→{int, bool} through a real-part deinterleave; *→bool is `!= 0`, float16 truthiness is
   `(bits & 0x7fff) != 0` (±0 → False, NaN/inf → True).
 - Strided rows gather (4- and 8-byte elements) or stage gather → buffer → convert. 1- and 2-byte strided and reversed
@@ -102,6 +105,13 @@ Casts:
 
 ## float16
 
+`DirectILKernelGenerator.Comparison.Half.cs` also supplies `CloseScan` and `EqualityScan`.
+For two binary16 operands, cast each tolerance to Half first. If `atol` becomes zero and `rtol ≤ 2^-12`,
+the rounded relative tolerance cannot reach a distinct half. Use IEEE equality with the requested
+paired-NaN rule. The next larger half already accepts a neighbor at `b = 2^-13`. For other tolerances,
+round each of the product, sum and difference separately. A float32-only predicate changes answers.
+The proof and controls are in `docs/plans/default-engine-performance.md` under Float16 close comparisons.
+
 The BCL has no vector float16 arithmetic and no F16C (`Vector<Half>` throws). Three techniques, chosen by whether the
 operation needs real float math, all bit-exact with NumPy:
 - Bit-level AVX2 on raw ushort lanes: sign / negative / absolute, min / max / ptp / nanmin / nanmax (flat and per axis,
@@ -135,7 +145,8 @@ compiler picks the order). numpy 2.5.4 win-amd64 (MSVC 19.44, as 2.4.2):
 - subtract and divide keep the FIRST operand's NaN; float16 the second everywhere; scalar math (`np.float64`) the first;
 - reductions and scans run their own compiled orders, which NumSharp does not follow. `sum`/`prod` are pairwise (MSVC's
   leaf loop keeps the accumulator's NaN, its tree combine the second operand's); `cumsum`/`cumprod` keep the NEW
-  element's NaN at each step, where NumSharp's scan kernels keep the accumulator's (`DirectILKernelGenerator.Scan.cs`).
+  element’s NaN at each step. NumSharp's float16 scans match this explicitly (`ILKernelGenerator.Scan.Half.cs`).
+  The float32 and float64 scans still keep the accumulator's (`DirectILKernelGenerator.Scan.cs`).
 
 NumSharp encodes the order explicitly (`DirectILKernelGenerator.NaNOperandOrder.cs`), because RyuJIT may swap a
 commutative operation's operands, so the IL operand order proves nothing:

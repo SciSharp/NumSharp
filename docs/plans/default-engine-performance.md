@@ -7,18 +7,23 @@ reference. They apply to the specified inputs only. Remeasure on `journey5` with
 | Work item | Status | Original evidence | Parity checks |
 |---|---|---|---|
 | Reuse repeated rows in integer reductions | Integrated | 318× for `sum` of a 1024×1024 int32 broadcast row along axis 1 | Integer promotion and wraparound, output layout, masks, offsets and strides |
-| Cast each distinct value once and fill the output columns | Planned | 16–42× for repeated rows, depending on dtype and size | Preserve `order='K'`, conversion semantics, aliasing and writeability |
-| Vectorize Boolean to float16 conversion | Planned | 127× for 1,048,576 contiguous values | Normalize all nonzero storage bytes, check SIMD tails and scalar fallback |
-| Fuse dense float64 `isclose` | Planned | 12–17× for 1–4 million values with default tolerances | Preserve reference-operand asymmetry, separate rounding, equal infinities and NaNs |
-| Reuse the predicate in `allclose` | Planned | The current implementation builds a full mask. Direct reduction remains unmeasured. | Validate inputs before early exit, preserve `equal_nan` and broadcasting |
-| Accelerate float16 cumulative sums and products | Planned | About 4× for contiguous inputs | Pin the first element's zero sign, rounding after every step, subnormals, overflow and NaN payloads |
+| [Extend row reuse to Boolean and Char](#boolean-and-char-results) | Integrated | Both operations faster across all 27 measured variants | Raw Boolean bytes, uint16 Char reference, accumulator width, tiny rows and output views |
+| Cast each distinct value once and fill the output columns | Integrated | 16–42× for repeated rows, depending on dtype and size | Preserve `order='K'`, conversion semantics, aliasing and writeability |
+| [Check broadcast casts across all numeric dtypes](#broadcast-casts-by-dtype) | Verified | Median speedup across 210 conversions of 54.99× for repeated rows and 5.06× for columns at 1024² | `FuzzMatrix` exercises both sides of the 64-repeat cutoff |
+| [Vectorize Boolean to float16 conversion](#boolean-to-float16-conversion) | Integrated | 127× prototype, 134.46× measured for 1,048,576 contiguous values | All 256 storage bytes, strided views, SIMD tails and scalar fallback |
+| [Fuse dense `isclose`](#fused-close-comparisons) | Integrated | 12–17× prototype, 15.65× at 1,048,576 float64 values and 11.60× at 4,194,304 | Preserve reference-operand asymmetry, separate rounding, equal infinities and NaNs |
+| [Reuse the predicate in `allclose`](#fused-close-comparisons) | Integrated | 16.06× for a full scan of 1,048,576 float64 pairs | Validate inputs before early exit, preserve `equal_nan` and broadcasting |
+| [Fuse `array_equal(equal_nan=True)` on dense real arrays](#fused-close-comparisons) | Integrated | 2.92× for a full scan of 1,048,576 float64 pairs with matching NaNs | Match paired NaNs, signed zeros, infinities and exact equality |
+| [Extend close comparisons to float16](#float16-close-comparisons) | Integrated | Default full scans of 1,048,576 values sped up 42.63× for `isclose` and 58.35× for `allclose` | Half rounding, adjacent values, subnormals, overflow, signed zeros and NaN payloads |
+| [Accelerate float16 cumulative sums and products](#float16-cumulative-sums-and-products) | Integrated | 4.15× for `cumsum` and 4.05× for `cumprod` at 1,048,576 contiguous elements | First-element bits, every rounding boundary, subnormals, overflow and NaN payloads |
 | Reuse the float64 sort result as radix scratch | Planned | 1.25× for 4,194,304 random values, 27× for the strictly increasing shortcut at 1,048,576 | Pin signed zeros and NaN bits. Keep in-place and index sorts separate. |
 | Reduce integer rows in physical order when the outer stride is negative | Planned | 8.7× for 1024×1024 int32 | Preserve logical output order and view offsets |
 | Fill constant masks for integer `isnan`, `isinf` and `isfinite` | Planned | 10.9× for `isnan` on 1,048,576 int32 values | Preserve result type and order, `out=` and `where=` |
 
 ## Repeated integer rows
 
-The baseline is `journey5` at `a3966da8`. The implementation is in `9f5d7233` and `7ad3b0bb`.
+The original integer implementation is in `9f5d7233` and `7ad3b0bb`, based on `journey5` at `a3966da8`.
+The Boolean and Char extension is in `e387f84d` and `30744a98`, based on `b24125ca`.
 For `sum` or `prod` along a single axis, every output reads the same row exactly when every retained axis
 longer than one has zero stride. The reduced axis keeps its full length and stride. In particular, summing
 along the repeated axis of a broadcast matrix must still count every repetition.
@@ -27,7 +32,10 @@ along the repeated axis of a broadcast matrix must still count every repetition.
 passes the row to the existing typed kernel once and fills the rest of the fresh output with the first element's
 bits. For R identical rows of width W, this changes the work from O(R × W) to O(R + W). The output owns its
 storage and can be written independently. The existing mask, initialization, casting and output validation still run.
-The shortcut requires integer input and accumulator types. Floating-point reductions keep their original order.
+The current decision checks for `sum` or `prod`, an integer **accumulator**, and a repeated row worth reusing.
+This includes Boolean → int64 and Char → uint64. Floating-point reductions keep their original order.
+The two private axis executors now always allocate their result. Public `out=` still goes through the
+existing validation and copy into the supplied view.
 
 - [x] Check NumPy 2.5.4 promotion, layout and empty-axis behavior.
 - [x] Reuse the existing reduction kernel and materialize independent writable results.
@@ -36,10 +44,11 @@ The shortcut requires integer input and accumulator types. Floating-point reduct
 - [x] Measure the original and optimized managed paths and the matching NumPy calls.
 - [x] Integrate the verified change on `journey5`.
 - [x] Check each entry condition and test the limits of reuse for other dtypes.
+- [x] Enable Boolean and Char, measure the crossover and verify the integrated kernel on all 15 types.
 
 ### Which conditions are necessary?
 
-At `fc30e9e1`, `ExecuteAxisReduction` reduces a single row as a 1-D array and copies the result bits to a dense
+`ExecuteAxisReduction` reduces a single row as a 1-D array and copies the result bits to a dense
 output. That requires identical input rows, equivalent arithmetic and a destination safe to fill in memory order.
 
 For reduced axis `a`, element `k` of output coordinate `j` reads element offset
@@ -48,7 +57,8 @@ For any other retained axis, moving just that coordinate from zero to one change
 Thus zero stride on **every** such axis is necessary and sufficient to prove identical address sequences
 without reading the values. The reduced stride can be positive, negative or zero.
 
-The check compared the helper with explicit address enumeration on 142,060 layouts and axis choices. Ranks were
+The original guard audit at `fc30e9e1` compared the helper with explicit address enumeration on 142,060
+layouts and axis choices. Ranks were
 1–4, lengths 1–3, strides −3, −1, 0, 1 or 3, and reduced lengths at least two. All 9,480 accepted cases
 and all rejections agreed with the address test and the requirement of multiple results. Checking only
 `IsBroadcasted` and multiple results would have admitted 56,832 cases with different addresses.
@@ -69,15 +79,11 @@ one condition, with every other condition unchanged. These are dispatch observat
 
 ### Other dtypes
 
-**Boolean and Char.** Explicit `dtype=Char` already uses the uint16 loop and benefits today. In the experiment,
-removing just the input-type check enabled the default Boolean → int64 and Char → uint64 loops. Integer sums
-and products preserve the accumulator bits modulo its width, including overflow. NumPy has no matching Char
-type, so the reference uses NumSharp's uint16 convention. All 2,112
-results matched the current implementation and NumPy 2.4.2 and 2.5.4 with hardware intrinsics enabled
-and again with them disabled. The .NET 10 Release checks used guard pages, noncanonical Boolean bytes,
-22 widths, four slice layouts, three axis placements, both operations and both `keepdims` settings.
-On a 1024×1024 broadcast, the instrumented A/B measured Boolean `sum` at 668 → 1.00 µs and Char `sum`
-at 658 → 0.42 µs. These timings describe the experiment only.
+**Boolean and Char.** The kernel converts a nonzero Boolean byte to one and a Char to its unsigned code unit.
+Integer sums and products preserve the accumulator bits modulo its width, including overflow. Explicit
+`dtype=Char` already uses the uint16 loop. The new cases are the default and explicit int64 or uint64
+accumulators, plus operations that delegate to those reductions. NumPy has no matching Char type,
+so the reference uses NumSharp's uint16 convention.
 
 **Floating point and complex.** Their broadcast reductions use separate iterator paths. Relaxing both dtype
 checks admitted exactly the same 13 extra calls. Replacing the iterator with a 1-D reduction can change the
@@ -113,7 +119,86 @@ keeps the second payload throughout for both float32 (17 outputs) and float64 (9
 appears at `a3966da8` and `fc30e9e1`. Neither operation reaches the integer shortcut in these examples.
 Decimal also runs through a separate iterator and has no native NumPy dtype for a direct comparison.
 
-### NumPy comparison
+### Boolean and Char results
+
+**Integrated on 17 December 2026.** The entry condition in `30744a98` uses the operation, the accumulator
+and `ShouldReuseReductionRow`. The helper checks the number of reads saved and the retained strides.
+The cached broadcast flag and the input dtype add no information needed by this shortcut. Removing the
+private `out` argument also eliminated construction of a second shape used only for an unreachable check.
+The operation check keeps mixed-type extrema and the separate mean kernel on their own paths.
+
+**Crossover.** Reusing one of R rows of width W saves `(R - 1) * W` input reads. The helper now requires
+at least 32, which also excludes single outputs. An interleaved Release comparison of `e387f84d` with
+the same code forced through the ordinary kernel tested both operations and both new dtypes on 24 shapes.
+Two processes loaded the builds in opposite orders and alternated 32 paired batches per case in total.
+At 2×2 and 2×3 the difference was a few nanoseconds and the winner varied between runs. For the 14 shapes
+saving at least 32 reads, all 56 comparisons favored reuse by both best time and paired median.
+The 2×32 boundary measured 1.10–1.13× by best time. This is a conservative cutoff on this machine.
+
+**Parity.** A differential run compared `b24125ca` and `30744a98` with guard pages under .NET 8 and .NET 10,
+each with normal SIMD, AVX2 off and all hardware intrinsics off. Both NumPy 2.4.2 and 2.5.4 generated the
+same references. The matrix used all 15 types, 23 widths (0–1024), 11 layouts, both `keepdims` settings,
+negative axes, default and explicit loops, both operations and raw Boolean bytes. Char uses the uint16
+reference. The Decimal controls used exactly representable ±1 values and compared the integral results,
+since NumPy has no corresponding native dtype.
+
+- All 34,408 result signatures per configuration were unchanged from `b24125ca`. Signatures checked
+  dtype, shape, strides, ownership, writeability, C/F flags and a digest of the result bytes.
+- A separate instrumented build recorded 11,696 shortcut calls, **all matching NumPy**. Of these,
+  2,448 were newly enabled (1,360 Boolean and 1,088 Char). This includes Boolean `prod(dtype=bool)`
+  delegating to an int64 product. The other 9,248 used existing integer loops.
+- The 552 pre-existing differences all occurred outside the shortcut. There were 469 stride differences
+  on empty inputs, 63 on Fortran-order controls with `keepdims`, and 20 raw-byte differences on
+  length-one `sum(dtype=bool)` with noncanonical true bytes. None changed with this work.
+- CI-filtered unit tests passed on .NET 8 (24,333) and .NET 10 (24,339), with nine skipped on each.
+  `FuzzMatrix` passed 238 on each, skipping only the nightly soak. All 11 focused tests passed in each
+  of the six guard-page configurations.
+
+**Performance.** Times are microseconds per allocating call, best of six runs of 15 timed C# batches,
+with the order of separate frozen Release builds reversed on alternate runs. Each process used affinity
+`0x14` on the i9-13900K, with a single compute thread. Both probes checked the answers before timing.
+The 1024×1024 default reductions below compare the new engine with the revision immediately before
+the extension. The Boolean input contains 0 and 128 storage bytes. Char values range from 32769 to 32777.
+
+| Operation | `b24125ca` | `30744a98` | Speedup | NumPy 2.5.4 | NPY/NS |
+|---|---:|---:|---:|---:|---:|
+| Boolean `sum` | 715.550 | 1.025 | 698.23× | 135.900 | 132.61 |
+| Boolean `prod` | 908.386 | 1.301 | 698.02× | 611.300 | 469.74 |
+| Char `sum` | 700.888 | 0.365 | 1921.63× | 135.225 | 370.75 |
+| Char `prod` | 916.837 | 0.540 | 1698.47× | 615.100 | 1139.49 |
+
+All 27 Boolean and Char benchmark cases beat `b24125ca` in each of the six paired runs. Speedups by best
+time ranged from 2.46× to 2014.58×. The smallest speedup by median time was 2.16×. Ratios use unrounded
+times. The following variants use 1024×1024 unless a different size is given.
+
+| Broadcast input or loop | Boolean sum | Boolean prod | Char sum | Char prod |
+|---|---:|---:|---:|---:|
+| 16×33, last axis | 2.55× | 2.58× | 2.46× | 2.50× |
+| Transposed, axis 0 | 686.30× | 700.37× | 1825.74× | 1786.50× |
+| Reversed, axis −1 | 749.40× | 764.18× | 722.82× | 733.02× |
+| 32×1024×32, middle axis, `keepdims` | 541.52× | 673.05× | 1156.40× | 1158.15× |
+| Explicit int64 or uint64 accumulator | 661.60× | 711.58× | 2014.58× | 1618.18× |
+
+Three calls use the new paths indirectly. With an explicit integer accumulator, `mean` improved
+146.15× for Boolean and 177.37× for Char. Boolean `prod(dtype=bool)` improved 460.39×.
+
+The 16 existing 1024×1024 integer cases (eight input widths and signs, both operations) were
+841–2018× faster than the original engine at `a3966da8`. They already benefited before this extension.
+Against `b24125ca`, their best times varied from 0.92× to 1.11× at less than 0.6 µs per call.
+In five additional int32 control runs, best-time ratios were 0.99× for a dense sum and 1.03× for
+reducing the broadcast axis. The 2×3 product took 28 ns longer by best time (0.276 → 0.304 µs)
+and was within 0.2% by median. It stays on the ordinary kernel under the new cutoff.
+
+To reproduce, copy the same [C# probe](../../benchmark/nditer/probes/repeated_rows_probe.cs) into
+the three detached revisions at its repository-relative path. Use the affinity and warm-up settings
+in [Reproduction](#reproduction), adding the `types` argument on both sides.
+
+```powershell
+dotnet run -c Release --no-cache benchmark/nditer/probes/repeated_rows_probe.cs -- types
+python benchmark/nditer/probes/numpy_twins.py repeated_rows types
+```
+
+### NumPy comparison for the original integer change
 
 NumPy 2.4.2 and 2.5.4 generated identical expectations for 14,720 checks. The sweep covered all eight signed
 and unsigned integer widths, default and same-dtype accumulation, both `keepdims` settings, `sum` and `prod`,
@@ -196,3 +281,706 @@ Save the three outputs as tab-separated files. The `join` command of `numpy_twin
 optimized and NumPy files in that order. For the correctness checks run `RepeatedIntegerRowTests` with
 `NUMSHARP_DEBUG_GUARD_PAGES=1`, then repeat with `DOTNET_EnableHWIntrinsic=0`. Clear both variables before
 running the CI-filtered unit suite, `FuzzMatrix` and timings.
+
+## Broadcast casts
+
+The baseline is `journey5` at `a182d3df`. NumPy's `astype(order='K')` gives a row repeated R times
+input strides `(0, 1)` and output strides `(1, R)` in elements. Each output column is contiguous.
+The old iterator visited it one row at a time, converting each source value R times and writing at
+stride R. A broadcast column has the opposite layout.
+
+[NDIter.CopyAs](../../src/NumSharp.Core/Backends/Iterators/NDIter.cs) keeps the original allocation
+and inspects the result strides. The smallest stride on an axis that advances the source is the length
+of a consecutive run of identical inputs. For runs of at least 64 elements,
+[ConvertValue](../../src/NumSharp.Core/Backends/Iterators/NDIterCasting.cs) casts the first element and
+[ReplicateFirstElement](../../src/NumSharp.Core/Backends/Kernels/ILKernelGenerator.Reduction.cs) fills
+the whole run with those bits, starting at the first slot so that aligned columns stay aligned. A repeated
+row of width W now needs W conversions and still materializes R × W independent elements. There is no
+temporary row. A slice keeps its offset and signed strides, and several repeated axes can form one run.
+
+To see why this works, arrange the non-singleton axes by increasing destination stride. In a fresh dense
+array, each stride equals the product of all preceding lengths. Every axis before the first varying input
+axis has zero input stride. Traversing their full product therefore keeps the same input address. Stepping
+the varying axis advances the input by its signed stride. At the next block the code recovers each outer
+coordinate from the physical output index, so it also handles a transposed or partially broadcast source.
+
+Only fresh numeric outputs of a different dtype qualify. Short runs, scalar broadcasts, empty arrays,
+same-type copies and strings keep their existing routes. Assignments to existing storage still use the
+original overlap handling. On this host int32 → float64 repeated rows started winning at 16 repeats,
+while some byte outputs still lost at 32. `NS_BROADCAST_CAST_MIN_RUN` overrides the default for tuning.
+
+- [x] Check NumPy's memory order, dtype conversions and copy behavior.
+- [x] Specialize fresh numeric casts and retain existing handling for other layouts and assignments.
+- [x] Check values, flags, strides and ownership on both target frameworks, including under guard pages.
+- [x] Measure both prototype cases and control layouts relative to the baseline and NumPy.
+- [x] Integrate the verified change on `journey5`.
+
+### NumPy comparison
+
+- All **6,736** cases matched the previous engine in logical bytes, dtype, shape, element strides,
+  ownership, writeability and C/F contiguity. NumPy 2.4.2 and 2.5.4 agreed on all **6,272** cases with
+  a NumPy reference, using uint16 for Char. The 464 cases involving Decimal used the managed baseline.
+- The sweep crossed the 15 numeric types with ordinary values and, where applicable, extreme values.
+  It covered repeated rows of length 63, 64 and 65 along the broadcast axis, columns, transposes,
+  positive and negative steps, multiple broadcast axes, singleton and empty axes, scalar broadcasts
+  and all four order arguments. On .NET 8 and .NET 10, guard-page runs with default dispatch, AVX2
+  disabled and all intrinsics disabled matched with the shortcut both enabled and forced off.
+- Another **144** row and column casts agreed byte for byte with NumPy 2.5.4 and the fallback on
+  both targets. They included every float16 bit pattern, sampled float32, float64, int64, uint64
+  and complex128 bit patterns, and values adjacent to integer conversion limits.
+- A further 3,008 direct `CopyAs` checks under guard pages compared every output value with explicit
+  logical input traversal. They covered all permutations of ranks 2–4, positive and negative steps,
+  every nonempty proper subset of broadcast axes and all four orders. The run condition held for
+  752 K layouts and 274 each of C, F and A. All comparisons passed.
+- [BroadcastCastTests](../../test/NumSharp.Tests/Casting/BroadcastCastTests.cs) pins the cutoff,
+  casting errors, copy behavior, independent writes, exceptional float conversions, unsigned wraparound,
+  raw Boolean storage, NaN payloads, the 16-byte fill and layout of a reversed four-dimensional view.
+
+### Release checks on 17 December 2026
+
+| Gate | .NET 8 passed | .NET 10 passed | Failures |
+|---|---:|---:|---:|
+| Unit suite, CI filter | 24,330 | 24,336 | 0 |
+| `FuzzMatrix` | 238 | 238 | 0 |
+| Broadcast casts, repeated integer rows and `StridedCastFenceTests` with guard pages | 19 | 19 | 0 |
+| Broadcast casts and repeated rows with guard pages and intrinsics disabled | 16 | 16 | 0 |
+| Same two classes with guard pages and the original cast route forced | 16 | 16 | 0 |
+
+Each framework skipped nine unit tests and the nightly `RandomApiSoak` test.
+The shared fill also passed a repeat of the 14,720 integer reduction comparisons above in all six
+framework and SIMD configurations. The same 192 empty-input stride differences remain.
+
+An extra full run with guard pages and the cast shortcut forced off finished without a crash. On both
+targets it skipped the two alignment tests and failed the four pool-accounting checks listed in the
+[memory-safety guide](../../.claude/rules/tests.md#memory-safety-gates-fenced-memory-and-guard-pages).
+Guard pages bypass normal pooling. The same four tests failed on the unchanged engine with guard pages
+and passed under CI settings.
+
+### Matched performance measurements
+
+Times are **microseconds per allocating `astype` call** on the same Windows x64 i9-13900K, .NET 10
+Release and NumPy 2.5.4. Both processes used affinity `0x14` and one computation thread. Each probe
+checked shape, strides, dtype and all values before timing. The inputs were created once. The int32
+row runs from −W/2 to W/2 − 1. The float64 row adds 0.75 to exercise truncation on both sides of zero.
+
+Each time is the best warmed batch across six separate process runs. The two managed versions alternated
+first position. Speedup is before / after and NPY/NS is NumPy / after. Median gain divides the median
+of the six baseline batches by the corresponding optimized median. Ratios above 1 favor the new engine.
+Column, reversed-row and dense cases use 1024 × 1024 inputs.
+
+| Conversion and input | Before µs | After µs | NumPy µs | Speedup | NPY/NS | Median gain |
+|---|---:|---:|---:|---:|---:|---:|
+| int32 → float64 row 8×1024 | 7.593 | 7.265 | 5.068 | 1.05× | 0.70 | 1.02× |
+| int32 → float64 row 32×1024 | 42.093 | 41.148 | 12.214 | 1.02× | 0.30 | 1.02× |
+| int32 → float64 row 63×1024 | 53.303 | 54.020 | 20.163 | 0.99× | 0.37 | 1.00× |
+| int32 → float64 row 64×1024 | 80.181 | 10.094 | 21.141 | 7.94× | 2.09 | 8.18× |
+| int32 → float64 row 65×1024 | 56.768 | 13.013 | 20.990 | 4.36× | 1.61 | 4.47× |
+| int32 → float64 row 128×128 | 30.042 | 2.438 | 5.936 | 12.32× | 2.43 | 12.50× |
+| float64 → int64 row 128×128 | 46.753 | 2.505 | 5.499 | 18.67× | 2.20 | 23.08× |
+| int32 → float64 row 1024×1024 | 3,335.700 | 196.555 | 1,305.800 | 16.97× | 6.64 | 21.72× |
+| float64 → int64 row 1024×1024 | 8,111.300 | 200.714 | 1,311.100 | 40.41× | 6.53 | 39.94× |
+| int32 → float64 column | 364.713 | 188.629 | 1,299.300 | 1.93× | 6.89 | 1.90× |
+| float64 → int64 column | 1,426.600 | 190.547 | 1,343.000 | 7.49× | 7.05 | 7.17× |
+| int32 → complex128 column | 459.629 | 394.604 | 2,621.500 | 1.16× | 6.64 | 1.21× |
+| int32 → float64 reversed row | 3,698.650 | 193.582 | 1,323.900 | 19.11× | 6.84 | 22.04× |
+| int32 → float64 dense control | 259.042 | 250.381 | 1,373.900 | 1.03× | 5.49 | 1.09× |
+| int32 → float64 9×32×8×32 | 33.972 | 10.183 | 24.406 | 3.34× | 2.40 | 3.14× |
+| int32 → float64 row 2048×2048 | 18,493.900 | 1,207.640 | 5,758.100 | 15.31× | 4.77 | 10.02× |
+| float64 → int64 row 2048×2048 | 32,210.200 | 1,259.550 | 5,478.600 | 25.57× | 4.35 | 15.44× |
+
+The two 1024 × 1024 repeated rows reproduced the scale of the prototype. The 2048 × 2048 outputs
+each write 32 MiB, and their times varied more. The 63-row control took 0.72 µs longer by best time
+and was unchanged by median. Below 64 repeats the original route remains slower than NumPy on these
+inputs. The dense control stayed on its original kernel.
+
+Four alternating runs of the [integer reduction probe](../../benchmark/nditer/probes/repeated_rows_probe.cs)
+checked the shared fill against `a182d3df`. At 1024 × 1024, `sum` went from 0.406 to 0.352 µs and
+`prod` from 0.531 to 0.497 µs. At 65536 × 7 they improved by 1.42× and 1.24×. The 2 × 3 product
+took 16 ns longer (0.290 to 0.306 µs) and the 16 × 33 product took 8 ns longer. The two controls
+were within 2% of the baseline.
+
+### Reproduction
+
+Use separate checkouts at `a182d3df` and the optimized revision. Place the same
+[cast probe](../../benchmark/nditer/probes/broadcast_cast_probe.cs) in both. Set `NS_PROBE_AFFINITY=0x14`,
+`DOTNET_TC_CallCountingDelayMs=0` and `OPENBLAS_NUM_THREADS=1` on this host. Run the C# command in
+each checkout and the [NumPy twin](../../benchmark/nditer/probes/numpy_twins.py) in the optimized one.
+Save stdout as TSV and use `numpy_twins.py join before.tsv after.tsv numpy.tsv` to compare the runs.
+
+```powershell
+dotnet run -c Release --no-cache benchmark/nditer/probes/broadcast_cast_probe.cs
+python benchmark/nditer/probes/numpy_twins.py broadcast_cast
+```
+
+Run `BroadcastCastTests`, `RepeatedIntegerRowTests` and `StridedCastFenceTests` with
+`NUMSHARP_DEBUG_GUARD_PAGES=1`. For the first two classes repeat with `DOTNET_EnableHWIntrinsic=0`,
+then separately with `NS_BROADCAST_CAST_MIN_RUN=9223372036854775807` to force the original cast
+route. Clear all three variables before running the CI-filtered suite, `FuzzMatrix` and benchmarks.
+
+### Broadcast casts by dtype
+
+The numeric path in `52c37afd` is shared by all 15 numeric storage types. Every change of
+dtype can use it, including casts to and from Boolean, Char, Half, Complex and Decimal.
+The same-dtype, text, short-run and scalar cases retain their existing handling.
+
+The standard `astype_full.jsonl` repeated row has only four repeats. It misses the new path.
+[BroadcastCastOracleTests](../../test/NumSharp.Tests.Oracle/Fuzz/BroadcastCastOracleTests.cs) reuses
+the committed input and golden output bytes, independently of the engine's conversion functions.
+The two new `FuzzMatrix` tests check every element at 63, 64 and 65 repeats, with forward and reversed
+inputs in both orientations. They require the exact result dtype, shape, element strides, ownership,
+writeability and bytes, including signed zeros and NaN payloads. No registry exception applies.
+
+| Reference | Vectors | Layouts per vector | Cases per run |
+|---|---:|---:|---:|
+| NumPy native dtypes, 13 × 13 including copies | 169 | 12 | 2,028 |
+| Char as uint16 on either or both sides | 27 | 12 | 324 |
+| Decimal on either or both sides, exactly representable zero and one | 29 | 12 | 348 |
+| Additional vectors from the independent CLR Decimal corpus | 13 | 12 | 156 |
+| Total | 238 | 12 | 2,856 |
+
+Direct calls to NumPy 2.5.4 and 2.4.2 agreed with the expanded golden bytes and layout for all
+2,028 native cases. NumPy has no Decimal counterpart. Both tests passed on .NET 8 and .NET 10
+under guard pages with default hardware dispatch, AVX2 disabled, all intrinsics disabled, and
+the original route forced in a separate process.
+
+#### Oracle result on 17 December 2026
+
+**Passed on both targets** using the `journey5` engine at `bc97496a` and the two new tests.
+The TRX reports each contain 241 passed tests, zero failures and zero skips. The standard cast
+tests (`Astype_Smoke`, `Astype_Full`, `Cast_Boundary` and `DecimalAstype`) reported no excused
+differences. Other families in the full suite retain their documented divergence rules.
+
+| Release gate | .NET 8 | .NET 10 |
+|---|---:|---:|
+| `TestCategory=FuzzMatrix` including `RandomApiSoak` | 241/241 | 241/241 |
+| Broadcast cases in each of the four guard-page configurations | 2,856/2,856 | 2,856/2,856 |
+| CI-filtered unit suite, run separately | 24,333 passed | 24,339 passed |
+
+The unit suites skipped nine tests each. With the oracle running concurrently, the separate
+`np.nonzero` timing check missed its 32 ms limit on both targets (54 ms and 36 ms respectively).
+Both complete unit suites passed when rerun separately with the original threshold.
+
+The optional soak replayed 24,254 cases from ten fresh seeds. Regenerate in a scratch directory
+with the pinned Windows and WSL NumPy 2.5.4 environments, as in
+[the nightly workflow](../../.github/workflows/fuzz-soak.yml). Use NumPy's matching OpenBLAS
+library for the backend tests. Leave guard pages, SIMD and cast overrides unset for the full suite.
+
+```powershell
+$seeds = '474840370,608081323,670103765,883785537,1245012034,1556228175,1805670847,2334411798,2360857411,2972442165'
+python test/oracle/gen_random_oracle.py --seeds $seeds --out outputs/cast-soak
+$env:NUMSHARP_RANDOM_SOAK_DIR = (Resolve-Path outputs/cast-soak).Path
+dotnet test test/NumSharp.Tests.Oracle -c Release --filter 'TestCategory=FuzzMatrix' --logger 'trx;LogFilePrefix=fuzz'
+```
+
+For the strict cast checks alone, use `--filter 'FullyQualifiedName~BroadcastCastOracleTests'`.
+These tests read the checked-in data and require no random corpus generation.
+
+#### Performance across all 210 directed conversions
+
+The [full measurements](broadcast-cast-dtypes.csv) cover every change of numeric dtype on 1024 × 1024
+inputs. All 210 repeated rows improved in both rounds. For columns, 208 improved by best time and
+205 won both rounds. The median speedups across pairs were **54.99× for rows** and **5.06× for columns**.
+The general path already writes repeated columns in contiguous order. Repeated rows also gain from
+eliminating the long stride between successive stores.
+
+| Input → output | Row speedup | Column speedup | Row NPY/NS | Column NPY/NS |
+|---|---:|---:|---:|---:|
+| bool → float16 | 205.37× | 203.91× | 55.29 | 53.15 |
+| int8 → uint16 | 65.08× | 12.29× | 14.17 | 13.82 |
+| int32 → float64 | 16.96× | 1.63× | 8.63 | 8.42 |
+| int64 → uint64 | 19.03× | 0.98× | 11.62 | 13.41 |
+| uint64 → int64 | 17.32× | 0.99× | 11.37 | 10.79 |
+| float16 → float32 | 81.70× | 7.36× | 18.17 | 17.70 |
+| float32 → float64 | 18.05× | 1.72× | 11.15 | 10.44 |
+| float64 → int64 | 45.15× | 7.29× | 8.11 | 8.15 |
+| complex128 → float64 | 22.65× | 1.38× | 8.47 | 8.88 |
+| Decimal → float64 | 35.02× | 9.37× | — | — |
+
+The two column results below 1× were int64 ↔ uint64. Repeating the six closest or inconsistent
+column comparisons for eight alternating rounds of 15 longer batches gave median paired gains of
+1.020× and 1.022× for these two directions, with five and six wins out of eight. Treat them as ties.
+The benchmark covers long broadcasts only. The [dense Boolean → float16 conversion](#boolean-to-float16-conversion) is measured separately.
+
+The sweep used the same .NET 10 Release binary with the general route forced and with the default
+cutoff, alternating the order across two rounds. Each C# run took the best of seven warmed batches
+per pair. The NumPy 2.5.4 twin took the best of its warmed batches in a separate process. Both used
+affinity `0x14` and one computation thread. Each call allocates a result. The inputs cycle through
+0, 1, 2, 3, 7, 15, 31 and 127, with nonzero values mapped to true for Boolean. The probes checked
+every output value, dtype and layout before timing. The CSV records microseconds per call and
+the number of paired rounds won by the optimization. Speedup is general / optimized, NPY/NS is
+NumPy / optimized. Char uses uint16 in NumPy. Empty NumPy cells denote Decimal.
+
+Run the following with the affinity and thread settings above, then repeat the two managed commands
+in reverse order, setting or clearing the cutoff for each invocation.
+
+```powershell
+$env:NS_BROADCAST_CAST_MIN_RUN = '9223372036854775807'
+dotnet run -c Release --no-cache benchmark/nditer/probes/broadcast_cast_probe.cs -- types
+$env:NS_BROADCAST_CAST_MIN_RUN = $null
+dotnet run -c Release --no-cache benchmark/nditer/probes/broadcast_cast_probe.cs -- types
+python benchmark/nditer/probes/numpy_twins.py broadcast_cast types
+```
+
+## Boolean to float16 conversion
+
+**Integrated on 17 December 2026.** The engine comparison is `70e6b562` against `c288cdd4` on `journey5`.
+The timed builds used the same engine sources before the broadcast oracle tests landed.
+NumPy's `lowlevel_strided_loops.c.src` converts Boolean storage to float16 using `x != 0`. This matters
+for `frombuffer` and foreign memory where true can be any of the 255 nonzero bytes. A numeric uint8
+conversion would give the wrong value for 254 of them.
+
+[The Boolean kernel](../../src/NumSharp.Core/Backends/Kernels/Direct/DirectILKernelGenerator.Cast.FromBool.cs)
+takes the unsigned minimum of each byte and 1, widens to 16-bit lanes, then multiplies by `0x3c00`, the
+binary16 encoding of +1. The only other output is `0x0000` (+0). This makes the conversion exact without a
+floating-point intermediate. The loop reads only complete vectors. Remaining elements use the same nonzero
+test, including the entire run when hardware intrinsics are disabled.
+
+Contiguous calls use the runtime SIMD width. The existing strided cast driver feeds the same kernel contiguous
+rows or gathers stepped and reversed input into a 4,096-byte buffer. Writes to a non-unit destination stride
+use the scalar conversion. Numeric byte casts keep their original meaning. Long broadcast runs still use
+[the shared broadcast fill](#broadcast-casts).
+
+### Verification
+
+- [x] NumPy 2.4.2 and 2.5.4 produced identical references for 7,304 cases. Both canonical Boolean data and
+  raw bytes were checked over 40 widths from 0 to 32,769, 11 layouts, all four memory orders, both `copy`
+  settings, scalar inputs, and masked and strided `copyto` destinations.
+- [x] On .NET 8 and .NET 10, run with normal dispatch, AVX2 disabled, all hardware intrinsics disabled,
+  and the direct kernel generator disabled. All 7,304 result signatures per configuration matched the
+  previous engine. Every float16 bit, dtype, shape, ownership, writeability and C/F flag matched NumPy.
+  The same 30 stride differences existed before and after (six empty destination buffers and 24 Fortran-order
+  casts with a singleton dimension).
+- [x] [BooleanToHalfCastTests](../../test/NumSharp.Tests/Casting/BooleanToHalfCastTests.cs) covers every
+  storage byte in a vector and as the last element of a 65-byte slice. It checks offset and reversed views,
+  the staging boundary, ownership, safe casts and untouched output words. All 22 focused tests, including
+  the [fenced cast tests](../../test/NumSharp.Tests/Backends/Kernels/StridedCastFenceTests.cs), passed with
+  guard pages on both frameworks under normal, AVX2-off and scalar dispatch.
+- [x] The CI-filtered unit suites passed 24,338 tests on .NET 8 and 24,344 on .NET 10, with nine skipped
+  per framework. `FuzzMatrix` passed 238 per framework and skipped the nightly soak. After integrating
+  `70e6b562`, both new broadcast oracle tests and four existing cast tests passed on each framework with
+  guard pages in four separate modes (normal, AVX2 off, intrinsics off, and broadcast fill disabled).
+- [x] JIT disassembly on both frameworks showed `vpminub`, `vpmovzxbw`, `vpmullw` and two vector stores
+  for both the contiguous function and the bulk function called by the strided driver. On this host the
+  default loop converts 32 bytes at a time. With AVX2 disabled it converts 16.
+
+### Matched performance
+
+Microseconds per allocating `astype` call on the i9-13900K, .NET 10 Release and NumPy 2.5.4. Each probe
+checks shape, dtype and every binary16 value before timing. Six runs alternated which frozen build ran first.
+The C# probe warms up, pauses for tiering, warms again and takes the best of 15 timed batches per run.
+The table uses the best times and ratios computed before rounding. Slices and matrix views contain 1,048,576
+logical elements. The contiguous cases use ordinary Boolean arrays. The views include raw storage bytes.
+
+| Input | Before | After | Speedup | NumPy | NPY/NS |
+|---|---:|---:|---:|---:|---:|
+| Contiguous 4,097 | 28.440 | 0.444 | 64.11× | 7.991 | 18.01 |
+| Contiguous 65,536 | 452.018 | 2.305 | 196.09× | 129.171 | 56.04 |
+| Contiguous 1,048,576 | 7292.300 | 54.233 | 134.46× | 2263.400 | 41.74 |
+| Offset slice | 7153.500 | 59.360 | 120.51× | 2262.300 | 38.11 |
+| Every second byte | 7250.600 | 250.500 | 28.94× | 2386.000 | 9.52 |
+| Reversed | 7224.800 | 238.500 | 30.29× | 2209.500 | 9.26 |
+| Every second row | 7360.900 | 66.041 | 111.46× | 2267.300 | 34.33 |
+| Transpose, order `K` | 7069.600 | 52.782 | 133.94× | 2291.000 | 43.40 |
+| Transpose, order `C` | 8290.800 | 810.227 | 10.23× | 2139.300 | 2.64 |
+
+All nine cases above improved in every run. For 1,048,576 contiguous elements the median speedup was 134.01×,
+compared with the original 127× prototype estimate. Two additional runs per configuration measured 44.74×
+on .NET 8, 129.87× on .NET 10 with AVX2 disabled and 2.45× with all intrinsics disabled.
+
+The 15-element first case showed startup noise. A separate same-process check loaded both builds in
+opposite orders and alternated batches at lengths 15, 16, 17, 31, 32, 33 and 65. For the ordinary and raw-byte
+patterns, each of the 14 cases won at least 56 of 64 pairs. The paired median gains ranged from 1.26×
+to 2.12×. Inputs shorter than the vector width benefit from the dedicated scalar loop.
+
+The two 1024×1024 broadcast controls use the existing fill. The `K` control measured 1.05× by best time
+and 1.00× by median. Explicit `C` order includes a separate layout copy. It measured 0.90× by best time
+and 1.10× by median, winning three of six runs. Neither control establishes an improvement from this change.
+
+### Reproduce the Boolean cast comparison
+
+Place the same [C# probe](../../benchmark/nditer/probes/bool_half_probe.cs) at the same relative path in
+both detached revisions. On this host set `NS_PROBE_AFFINITY=0x14`, `DOTNET_TC_CallCountingDelayMs=0`
+and `OPENBLAS_NUM_THREADS=1`. Run the C# command in each checkout and the
+[NumPy twin](../../benchmark/nditer/probes/numpy_twins.py) with NumPy 2.5.4. The `join` command takes
+the three saved TSV outputs in baseline, optimized, NumPy order.
+
+```powershell
+dotnet run -c Release --no-cache benchmark/nditer/probes/bool_half_probe.cs
+python benchmark/nditer/probes/numpy_twins.py bool_half
+```
+
+## Fused close comparisons
+
+Baseline `journey5` at `59090600`. [CloseScan](../../src/NumSharp.Core/Backends/Kernels/CloseScan.cs)
+evaluates NumPy's real-valued predicate once per element. The reference operand is `b`.
+
+```python
+scaled = rtol * abs(b)
+close = ((abs(a - b) <= atol + scaled) & isfinite(b)) | (a == b)
+if equal_nan:
+    close |= isnan(a) & isnan(b)
+```
+
+The multiplication and addition round separately. Exact equality accepts equal infinities and
+signed zeros. Only the reference has a finiteness check. If the tolerance overflows to infinity,
+even an infinite difference can satisfy `<=`. The prototype's additional check on the difference
+would have rejected that case.
+
+| Operation | Work removed | Eligibility |
+|---|---|---|
+| [`isclose`](../../src/NumSharp.Core/Backends/Default/Logic/Default.IsClose.cs) | Writes just the final Boolean mask in physical order | Two equally shaped C or F dense arrays in a common supported precision, or a float64 array with one float64 scalar |
+| [`allclose`](../../src/NumSharp.Core/Backends/Default/Logic/Default.AllClose.cs) | Reduces the predicate directly and exits on the first failing vector or scalar | Same as `isclose`, with both promotions completed before early exit |
+| [`array_equal(equal_nan=True)`](../../src/NumSharp.Core/Backends/Default/Logic/Default.ArrayEqual.cs) | Combines exact equality and paired NaNs without masks or tolerance arithmetic | Equal shapes, same real floating type (float32 or float64), common dense order |
+
+Float32 stays float32. Float64 and int32 use float64 arithmetic, widening int32 during the scan.
+Other Boolean, integer, Char and Decimal operands that promote to float64 retain their conversions
+before the fused comparison. The scan respects both slice offsets. The 256-bit path packs one byte
+per answer with the existing BMI2 or portable bit expansion. A scalar loop handles tails and hosts
+without the required instructions.
+
+General broadcasting, reversed and stepped views, incompatible orders, mixed floating precision,
+complex numbers, most scalar combinations and custom engines keep their existing handling.
+The [later float16 extension](#float16-close-comparisons) covers the dense half-precision cases.
+Shape and string errors still reach the same validators. `array_equal` without `equal_nan` and
+`array_equiv` already use [EqualityScan](../../src/NumSharp.Core/Backends/Kernels/EqualityScan.cs).
+The covariance checks in the multivariate normal samplers call `allclose` and can reuse the scan
+when their matrices qualify. The expression evaluator already fuses its own `IsClose` node.
+
+### Parity checks on 17 December 2026
+
+- The [NumPy generator](../../test/oracle/gen_oracle.py) appended 33 cases to `logic.jsonl`.
+  They cover all three APIs with explicit tolerances, both NaN policies, a mismatch in a scalar
+  tail, integer widening, overflow and a rounding boundary where multiply-add contraction would
+  change True to False. The previous 4,227 cases were unchanged.
+- The logic tier passed all 4,260 cases without excused differences. The full `FuzzMatrix` gate
+  passed on both frameworks, including a fresh ten-seed `RandomApiSoak`. Other tiers keep their
+  existing documented divergence rules.
+- [CloseScanTests](../../test/NumSharp.Tests/Logic/CloseScanTests.cs) covers slices ending at the
+  last buffer element, byte packing, Fortran and mixed orders, independent writes, scalar asymmetry,
+  nonfinite tolerances, early and late mismatches, empty arrays, shape errors and a derived engine.
+
+| Release check | .NET 8 passed | .NET 10 passed | Failures |
+|---|---:|---:|---:|
+| CI-filtered unit suite | 24,345 | 24,351 | 0 |
+| `FuzzMatrix` with no skipped tests | 241 | 241 | 0 |
+| Focused tests per guard-page configuration | 46 | 46 | 0 |
+
+The unit suite skipped nine tests per framework. The four guard-page runs used normal dispatch,
+BMI2 off, AVX2 off and all hardware intrinsics off.
+
+The independent sweep compared **8,348 inputs per configuration** against the unchanged engine.
+Every result signature and error matched it in all eight runs. NumPy 2.4.2 and 2.5.4 produced the
+same references. The sweep included 7,296 successful NumPy comparisons, 280 incompatible-shape
+cases and 772 Decimal cases checked against the managed baseline. Char used uint16.
+
+All `isclose` values and `allclose` answers matched NumPy. All 2,880 NumPy cases satisfying the
+close scan's layout and type conditions also matched in shape, strides, ownership, writeability and
+contiguity. The 282 eligible NaN-aware `array_equal` checks matched. The wider sweep found the same
+three pre-existing differences before and after the change.
+
+| Existing difference | Cases | Where it occurs |
+|---|---:|---|
+| Scalar ownership flag | 280 | Two scalar inputs return a 0-D typed view in NumSharp and a NumPy scalar in Python |
+| Boolean mask strides and contiguity | 40 | Certain mixed-dtype repeated rows with `equal_nan=True` |
+| `array_equal` compares raw Boolean bytes | 80 | The existing exact equality scan distinguishes stored true bytes 128 and 1 |
+
+### Performance of close comparisons
+
+The [47 measurements](close-comparisons.csv) include the four individual process timings per
+implementation and the buffer and managed allocation counts. Values below are microseconds per
+call. The float64 arrays cycle from 1 through 127. The reference multiplies those values by
+1.000001, so the default tolerance passes every element even though no pair is identical.
+The paired-NaN tests use otherwise identical arrays with NaNs every 257 elements.
+
+| Case | Before µs | After µs | NumPy µs | Speedup | NPY/NS | Buffer requests |
+|---|---:|---:|---:|---:|---:|---:|
+| `isclose` 1,048,576 | 7,018.2 | 448.42 | 11,580.5 | 15.65× | 25.83 | 10 → 1 |
+| `allclose` 1,048,576 | 6,816.7 | 424.36 | 11,391.1 | 16.06× | 26.84 | 10 → 0 |
+| `isclose` 4,194,304 | 36,176.0 | 3,117.50 | 47,150.7 | 11.60× | 15.12 | 10 → 1 |
+| `allclose` 4,194,304 | 37,912.8 | 2,976.40 | 48,344.3 | 12.74× | 16.24 | 10 → 0 |
+| `isclose` Fortran 1024² | 6,610.1 | 430.45 | 11,192.4 | 15.36× | 26.00 | 10 → 1 |
+| `isclose` 1,048,576 vs scalar | 1,743.7 | 374.03 | 4,975.5 | 4.66× | 13.30 | 6 → 1 |
+| `isclose` paired NaNs | 7,525.7 | 514.46 | 13,862.5 | 14.63× | 26.95 | 14 → 1 |
+| `allclose` paired NaNs | 7,877.2 | 419.62 | 12,429.1 | 18.77× | 29.62 | 14 → 0 |
+| `array_equal` paired NaNs | 1,101.9 | 376.73 | 1,863.8 | 2.92× | 4.95 | 5 → 0 |
+
+The first mismatch determines how much work the reductions do. A final-element mismatch in
+`allclose` took 433.85 µs for 1,048,576 elements. A first-element mismatch took about 10 ns.
+The full-scan comparisons above exclude these early exits. At 1,048,576 elements `isclose`
+also reduced managed allocations from 9,840 to 872 bytes per call and `allclose` from 9,840 to zero.
+
+The same-dtype sweep used two distinct, identical buffers of 1,048,576 values cycling through
+0–126. Both operations improved for all 13 eligible dtypes. The int32 speedups were 28.23×
+and 32.83× for `isclose` and `allclose` respectively. Float32 gained 13.45× and 15.20×.
+The larger array in the main test fell slightly below the original 12–17× estimate.
+
+Fallback controls showed variation in both directions, including 0.93× for float16 `isclose`
+and 0.91× for complex128 `allclose` by best time. A separate check loaded the two compiled
+engines into isolated assembly load contexts and reversed the load order in a second process.
+Across 32 alternating pairs, the median ratios were 0.98–1.02 for float16 and complex128,
+0.99 for reversed rows and 0.97 for broadcasting. The dense float64 full scans won all 32 pairs
+at both sizes for both operations.
+
+### Reproducing the close measurements
+
+Use separate checkouts at `59090600` and the optimized revision. Put the identical
+[C# probe](../../benchmark/nditer/probes/close_probe.cs) in both and run the
+[Python twin](../../benchmark/nditer/probes/numpy_twins.py) with NumPy 2.5.4. On this Windows x64
+i9-13900K the runs used .NET 10 Release, `NS_PROBE_AFFINITY=0x14`, `DOTNET_TC_CallCountingDelayMs=0`
+and one computation thread. Both probes check the answers before each timed case. Take the best
+warmed batch across four processes per version, alternating which managed version goes first.
+Speedup is baseline / optimized and NPY/NS is NumPy / optimized. The CSV's median gain divides
+the two managed medians. The managed probe writes timings to stdout and separate diagnostics
+to stderr (case, buffer requests, managed bytes). Decimal has no corresponding NumPy time.
+
+```powershell
+dotnet run -c Release --no-cache benchmark/nditer/probes/close_probe.cs
+python benchmark/nditer/probes/numpy_twins.py close
+```
+
+For parity, regenerate with `python test/oracle/gen_oracle.py logic` and use the `FuzzMatrix`
+procedure above. The close run used soak seeds
+`198558386,544842840,2018143426,2060444490,2200013892,2506986534,2971142879,3415202681,3997318393,4096404326`.
+For the focused checks use `NUMSHARP_DEBUG_GUARD_PAGES=1` and the unit filter
+`FullyQualifiedName~CloseScanTests|FullyQualifiedName~np_isclose|FullyQualifiedName~np_allclose|FullyQualifiedName~array_equal`.
+
+## Float16 close comparisons
+
+Baseline `journey5` at `698b3191`. [HalfClose](../../src/NumSharp.Core/Backends/Kernels/Direct/DirectILKernelGenerator.Comparison.Half.cs)
+handles dense float16 pairs with the same dimensions and a common C or Fortran order, including
+offset views. `isclose` and `allclose` also accept one strong float16 scalar. Weak literals,
+mixed dtypes, general broadcasts and non-dense inputs keep their existing promotion and iteration.
+The exact reduction serves both `array_equal` modes and the equal-shape case of `array_equiv`.
+
+### When the default tolerance gives exact equality
+
+NumPy casts both tolerance scalars to binary16 for two half arrays. The defaults become
+`rtol = 0.000010013580322265625` and `atol = 0`. Zero absolute tolerance and any relative tolerance
+at most **2⁻¹²** suffice for equality. For a finite reference `b`, consider the smallest distance
+to a different representable value.
+
+- At `abs(b) ≤ 2⁻¹³` the relative product is at most 2⁻²⁵. This is halfway from zero to the first
+  subnormal, so round-to-nearest-even gives zero.
+- Above 2⁻¹³, let `g` be the smaller adjacent gap. Binary16 has 11 bits of precision, hence
+  `abs(b) ≤ 2048 × g`. The product is at most `g/2`, which is exactly representable here.
+  A difference of at least `g` cannot round below `g`. Negative relative tolerances cannot
+  accept a positive distance either.
+- At `b = 2⁻¹³`, the next binary16 relative tolerance above 2⁻¹² makes the product round **up**
+  to 2⁻²⁴. The preceding value is then close. This boundary is pinned by the tests.
+
+The exact path compares 32 binary16 encodings per AVX2 step, treating the two zero signs as equal
+and accepting paired NaNs only when requested. For other tolerances the scan widens eight pairs
+once and rounds the subtraction, multiplication and addition independently to binary16. The
+reference alone must be finite. An infinite difference can pass an infinite tolerance. The scalar
+path handles tails and hosts without AVX2. Only `isclose` needs a result buffer.
+
+### Float16 parity on 17 December 2026
+
+The [logic generator](../../test/oracle/gen_oracle.py) appended nine NumPy cases apiece for
+`isclose`, `allclose` and `array_equal`. Each has 33 elements so the last lane reaches the scalar
+tail. They cover the exact cutoff and the next representable relative tolerance, the smallest
+subnormal, rounding between operations, overflow, asymmetry and NaN sign and payload differences.
+The original 4,260 cases were unchanged. The logic tier passed all **4,287** without an excuse.
+
+The [unit tests](../../test/NumSharp.Tests/Logic/CloseScanTests.cs) also compare every one of the
+65,536 binary16 bit patterns to its neighbor in each direction at the default tolerances and at
+the exact cutoff. For `nextafter(y, +inf)` only the positive infinity position matches, and for
+`nextafter(y, -inf)` only negative infinity matches. Separate tests check the midpoint just below
+the first subnormal and the next double above it, offsets ending at the buffer boundary, Fortran
+order, scalar operands, nonfinite tolerances and `array_equiv`.
+
+An additional differential sweep used NumPy 2.5.4 and 2.4.2, whose references agreed exactly.
+All **2,606 configurations** matched both NumPy and the old engine. Each run compared 44,584,056
+mask elements, the result shapes, strides, ownership, writeability and C/F flags, and the scalar
+answers of `allclose`, `array_equal` and `array_equiv`.
+
+| Input family | Checks |
+|---|---:|
+| Full binary16 domain, adjacent and opposite values, permuted bits, paired NaNs, random and near values, 23 tolerance pairs, both NaN policies | 414 |
+| Strong scalar on either side | 208 |
+| Fortran, offset, strided and broadcast layouts | 64 |
+| Short slices and tails at 80 lengths through 1,025 | 1,920 |
+
+The wider 8,348-case mixed-dtype sweep above also matched the old engine in all six runs.
+The same three existing NumPy differences remain outside the new scans.
+
+| Release check | .NET 8 | .NET 10 |
+|---|---:|---:|
+| `FuzzMatrix` including the ten-seed random soak | 241/241 | 241/241 |
+| Focused tests per guard-page configuration | 61/61 | 61/61 |
+| Float16 differential cases per guard-page configuration | 2,606/2,606 | 2,606/2,606 |
+| CI-filtered unit suite, nine skips per framework | 24,350 passed | 24,356 passed |
+
+The four configurations were normal dispatch, AVX2 disabled, BMI2 disabled and all hardware
+intrinsics disabled. To reproduce the oracle, regenerate `logic` and follow the previous
+`FuzzMatrix` instructions with seeds
+`1783770899,1866570976,1981887992,2200303588,2336559939,2487086063,2657380431,2953859658,3585413303,4216388123`.
+For the focused runs include `FullyQualifiedName~array_equiv` in the comparison test filter.
+
+### Float16 results
+
+The [23 measured cases](float16-close.csv) record times in microseconds per call on the same
+Windows x64 i9-13900K, .NET 10 Release and NumPy 2.5.4. Speedup divides the best baseline time by
+the best optimized time. NPY/NS divides the NumPy time by the optimized time. The machine was
+under load, and in particular the NumPy times varied widely. Use the paired checks below for a
+second estimate of the managed speedups.
+
+| Case, 1,048,576 elements | Before µs | After µs | Speedup | Median paired gain | Buffer requests |
+|---|---:|---:|---:|---:|---:|
+| `isclose` default | 5,648.6 | 132.5 | 42.63× | 40.35× | 12 → 1 |
+| `allclose` default, all true | 4,959.9 | 85.0 | 58.35× | 51.95× | 12 → 0 |
+| `isclose` relative tolerance only | 5,802.2 | 1,525.9 | 3.80× | 3.79× | 12 → 1 |
+| `allclose` relative tolerance only | 5,271.9 | 2,580.8 | 2.04× | 3.10× | 12 → 0 |
+| `isclose` custom tolerances | 4,868.1 | 2,341.8 | 2.08× | 2.02× | 12 → 1 |
+| `allclose` custom tolerances | 5,403.8 | 4,114.3 | 1.31× | 1.83× | 12 → 0 |
+| `array_equal` | 171.2 | 95.0 | 1.80× | 2.06× | 1 → 0 |
+| `array_equiv` | 137.7 | 86.3 | 1.60× | 1.77× | 1 → 0 |
+| `array_equal` paired NaNs | 1,257.1 | 101.5 | 12.39× | 14.87× | 5 → 0 |
+
+The default comparisons won all **32 paired batches** at both 1,048,576 and 4,194,304 elements.
+This check loaded the two Release binaries in separate assembly load contexts, alternated which ran
+first for 16 pairs, then repeated with the load order reversed. The paired column is the median
+of the 32 individual speedup ratios. The CSV's `median_gain` instead uses the ratio of medians
+from the six separate process runs.
+
+At 1,048,576 elements, the default `isclose` also sped up 45.95× when **every** pair differed by
+one half step. A mismatch in the last position of `allclose` took 188.1 µs, while a mismatch at the
+first position took about 25 ns. Reversed views remain on the composition. Their six-process
+best-time ratio was 1.07×, their paired median was 0.85× and they won 15 of 32 pairs. There is
+no demonstrated gain for that layout.
+
+### Float16 benchmark setup
+
+The [C# probe](../../benchmark/nditer/probes/close_probe.cs) and its
+[NumPy twin](../../benchmark/nditer/probes/numpy_twins.py) use distinct arrays cycling from
+1 to 127. The adjacent input advances every value to the next half. Every adjacent comparison
+fails at the defaults and passes with `rtol=0.001`. The custom mask uses `rtol=0.0005` and
+`atol=0.002` for a mix of True and False. The custom full reduction uses `rtol=0.001` and
+`atol=0.002`. Paired NaNs have different bit patterns at every 257th position.
+
+Use separate checkouts at `698b3191` and the optimized revision. Copy the updated probe into the
+baseline checkout. Run the managed probe in each checkout and the Python command in the optimized
+one, using the affinity and thread settings from the close measurements above. Each row verifies
+the result before timing. Six rounds alternate which managed version runs first. The C# probe
+records microseconds on stdout and buffer requests and managed allocation bytes on stderr.
+
+```powershell
+dotnet run -c Release --no-cache benchmark/nditer/probes/close_probe.cs -- half
+python benchmark/nditer/probes/numpy_twins.py close half
+```
+
+## Float16 cumulative sums and products
+
+**Integrated on 17 December 2026.** The engine change is `1163eef7`, with the benchmark in `ed10e1e2`.
+The [full results](float16-scans.csv) compare two frozen versions on `journey5`. All 25 measured cases
+improved by both best and median time.
+
+### How the scan preserves NumPy's rounding
+
+NumPy's `PyUFunc_Accumulate` in `umath/ufunc_object.c` copies the first input of each line. The
+elementwise `HALF_add` and `HALF_multiply` loops in `umath/loops.c.src` widen both operands to float32
+and round each answer back to float16. The next step consumes that rounded value. For example, the
+cumulative product of `[65504, 2, 0.5]` is `[65504, inf, inf]`, and the cumulative sum of 4096 ones stops at 2048.
+
+- [ScanHalfLine](../../src/NumSharp.Core/Backends/Kernels/ILKernelGenerator.Scan.Half.cs) copies the first
+  word verbatim, including negative zero and signaling NaNs. Each later operation prefers the new input's
+  NaN, preserving its sign and payload and setting the quiet bit.
+- For normal results, one round-to-nearest-even operation on the float32 bits gives both the stored
+  binary16 word and the exact next accumulator. Subnormals widen as integer multiples of 2⁻²⁴. An
+  intermediate float32 subnormal cost more than the original loop in the first prototype. To round a
+  tiny answer, the kernel uses float32 spacing at 0.5, then restores the sign. Magnitudes at or above
+  the overflow midpoint of 65520 become signed infinity.
+- [The scan dispatcher](../../src/NumSharp.Core/Backends/Default/Math/Reduction/Default.Reduction.ScanHalf.cs)
+  reads contiguous flat inputs and 1-D views directly, with their offsets and signed strides. If a flat
+  scan needs a cast or a C-order ravel, the new output buffer holds that copy and is scanned in place.
+  Along an axis, both operations share NumPy's accumulate layout and the existing iterator.
+- [The row kernel](../../src/NumSharp.Core/Backends/Default/Math/Reduction/Default.Reduction.ScanRows.cs)
+  uses AVX2 across independent positions when a dense step spans at least 32 elements. It copies the
+  first row, then combines the previous output row with each input row using the existing binary16
+  arithmetic kernel. Each position still sees its prefixes in sequence.
+- Flat `cumprod` of a singleton matrix now keeps shape `(1,)` for every dtype. The old code squeezed
+  this result to a scalar. The float16 negative-zero case moved from the open-bugs group to normal CI.
+
+### Correctness checks
+
+- [x] NumPy 2.4.2 and 2.5.4 produced identical reference files. The replay compared 7,776 cases per
+  configuration, covering 41,381,964 result and destination elements. It included all 65,536 float16
+  encodings, both operand orders against 19 selected values, conversion from all supported numeric
+  input types into float16, signed strides, offsets, transposes, permutations, broadcasts, empty
+  and scalar inputs, negative axes, `out=` views and in-place writes. Char uses uint16 as its reference
+  and the Decimal fixtures use integers that are exact in both representations.
+- [x] Every value, result shape, dtype and ownership, writeability and contiguity flag matched. The
+  ordinary baseline had 620 cases with different value bits and three singleton shape differences.
+  All were fixed. The six remaining stride differences were in empty backing arrays supplied to
+  `out=`. They already had different strides on construction (one element in NumSharp, zero in NumPy).
+  Giving NumPy the same initial stride eliminated all six differences. Neither engine changes the caller's layout.
+- [x] The eight .NET 8 and .NET 10 configurations used normal hardware, AVX2 off, all hardware intrinsics
+  off, and the direct kernel generator off, each under guard pages. All produced identical signatures
+  before and after rebasing the scan changes onto `04663edf`. JIT disassembly confirmed both the
+  sequential loop and the AVX2 row kernel, and the sequential fallback with intrinsics off.
+- [x] Checked 253,956 float32 inputs including all finite half values, adjacent midpoints, the neighboring
+  floats on either side, both signs, overflow and infinity. Both the stored bits and the next accumulator
+  matched NumPy on .NET 8 and .NET 10 with normal and scalar dispatch.
+- [x] [HalfScanTests](../../test/NumSharp.Tests/Math/HalfScanTests.cs) pins exact prefixes and four
+  NumPy digests over all half encodings. It includes inaccessible pages on both sides of the input,
+  aliasing and strided destinations. The existing row comparison now also covers float16. All 99
+  focused tests passed in each of six guard-page runs across both frameworks and three SIMD modes.
+- [x] On the combined `journey5` revision the CI-filtered unit suite passed 24,356 tests on .NET 8 and
+  24,362 on .NET 10, with nine skips per framework. `FuzzMatrix` passed 240 per framework and skipped
+  the nightly `RandomApiSoak` test. Neither suite reported a failure.
+
+### Measured performance
+
+Times are milliseconds per allocating call on the i9-13900K, .NET 10 Release, single-threaded and
+pinned to logical CPUs 2 and 4. Each result was checked against NumPy 2.5.4 before timing, including
+the SHA-256 digest of **every prefix in logical order**. Speedup is baseline time divided by optimized
+time. NPY/NS is NumPy time divided by optimized time. Ratios use unrounded times.
+
+| Workload | Baseline | Optimized | Speedup | NumPy | NPY/NS |
+|---|---:|---:|---:|---:|---:|
+| `cumsum`, flat 1,048,576 | 13.021 | 3.136 | 4.15× | 7.702 | 2.46 |
+| `cumprod`, flat 1,048,576 | 13.415 | 3.310 | 4.05× | 7.113 | 2.15 |
+| `cumsum`, 1024×1024, axis 1 | 15.841 | 3.082 | 5.14× | 8.442 | 2.74 |
+| `cumprod`, 1024×1024, axis 1 | 14.503 | 3.447 | 4.21× | 8.879 | 2.58 |
+| `cumsum`, 1024×1024, axis 0 | 19.215 | 1.166 | 16.47× | 10.328 | 8.85 |
+| `cumprod`, 1024×1024, axis 0 | 20.018 | 1.015 | 19.73× | 11.596 | 11.43 |
+| `cumsum`, subnormal, 1,048,576 | 13.401 | 3.285 | 4.08× | 15.026 | 4.57 |
+| `cumprod`, subnormal, 1,048,576 | 13.275 | 3.695 | 3.59× | 15.561 | 4.21 |
+| `cumsum`, flat 4,194,304 | 55.770 | 15.692 | 3.55× | 54.957 | 3.50 |
+| `cumprod`, flat 4,194,304 | 53.416 | 15.698 | 3.40× | 51.523 | 3.28 |
+
+The four separate-process rounds alternated the order of the two builds. Each C# round used two warm-ups
+with a pause for compilation, then the best of 15 timed batches. The table uses the best batch across
+rounds. The 23 cases with at least 16,384 elements won in all four rounds. Both 33-element cases won
+in three. The CSV includes the four individual times for each engine and NumPy. Its `sum` and `prod` labels
+mean `cumsum` and `cumprod` respectively.
+
+The flat sum input is seeded random float16 data in [0.25, 0.75]. The flat product uses factors ±1 so
+it cannot collapse to zero early. For 1,048,576 elements, a second pattern cycling through
+`[1.25, -0.8, -0.5, 2]` measured 3.85× for `cumsum` and 3.84× for `cumprod`. A product that underflows to zero measured
+3.51×. The subnormal sum adds the smallest positive half. The subnormal product starts at that value
+and multiplies by ones.
+
+Host load varied during the large runs. A second check loaded both frozen builds into separate .NET
+assembly contexts in one process, reversed the load order in a second process, and alternated 40 paired
+batches in total. At 1,048,576 flat elements the best-time gains were 4.04× and 4.45× for sum and
+product. At 4,194,304 they were 4.11× and 4.00×, with paired median gains of 3.09× and 3.05×.
+The 4× estimate depends on the workload and timing method.
+
+### Reproduce the scan comparison
+
+The timed builds were `698b3191` and `a1aa85af` before the unrelated float16 comparison work landed.
+A separate run on `04663edf` and `ed10e1e2` checked the same scan source and inputs after the rebase.
+All 25 timings improved in that run. Use the latter pair of detached checkouts.
+Put the same [C# probe](../../benchmark/nditer/probes/half_scans_probe.cs)
+at the same relative path in both. Set `NS_PROBE_AFFINITY=0x14`, `DOTNET_TC_CallCountingDelayMs=0` and
+`OPENBLAS_NUM_THREADS=1` on this host. Run the [Python twin](../../benchmark/nditer/probes/numpy_twins.py)
+in the optimized checkout first. It writes the input arrays and reference digests to the shared directory.
+Run the C# command in each checkout. Save the three stdout streams and use `numpy_twins.py join`
+with the baseline, optimized and NumPy TSVs in that order.
+
+```powershell
+$fixtures = Join-Path $env:TEMP "numsharp-half-scans"
+python benchmark/nditer/probes/numpy_twins.py half_scans $fixtures
+dotnet run -c Release --no-cache benchmark/nditer/probes/half_scans_probe.cs -- $fixtures
+```

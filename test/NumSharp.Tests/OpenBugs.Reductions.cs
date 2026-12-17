@@ -34,7 +34,7 @@ namespace NumSharp.Tests
     ///         <item><b>The default <c>np.einsum</c> adds every term into a zero-filled output</b> (group 1), so even
     ///         a bare elementwise product comes out <c>+0.0 + a*b</c>.</item>
     ///         <item><b><c>add.accumulate</c> copies the first element</b> (group 2). <c>np.cumsum([-0.0, -0.0])</c>
-    ///         is <c>[-0.0, -0.0]</c>. NumSharp's flat scan starts from <c>default(T)</c>, which is <c>+0.0</c>.</item>
+    ///         is <c>[-0.0, -0.0]</c>. The float32 and float64 flat scans still start from <c>+0.0</c>.</item>
     ///         <item><b><c>np.dot</c> of a size-1 operand is NumPy's scalar branch</b> (group 3).
     ///         <c>cblas_matrixproduct</c> computes a one-element result as the plain product
     ///         (<c>np.dot([-0.0], [1.0])</c> is <c>-0.0</c>) and a longer one as <c>?axpy</c> into a zero-filled
@@ -227,7 +227,7 @@ namespace NumSharp.Tests
         /// <summary>
         ///     The flat <c>np.cumsum</c> (no <c>axis</c>) must COPY the first element, as NumPy's
         ///     <c>add.accumulate</c> does, so a leading <c>-0.0</c> stays <c>-0.0</c> (and <c>-0.0 + -0.0</c> stays
-        ///     <c>-0.0</c>). NumSharp returns <c>+0.0</c> at every such position, for every float dtype.
+        ///     <c>-0.0</c>). The float16 case is covered by <c>HalfScanTests</c>.
         /// </summary>
         /// <remarks>
         ///     Root cause: <c>DirectILKernelGenerator.Scan.cs</c> <c>CumSumHelperSameType</c> starts with
@@ -243,7 +243,6 @@ namespace NumSharp.Tests
             Check(fails, "cumsum f64 [-0,-0]", () => np.cumsum(F64(2)), "float64 (2,) 8000000000000000 8000000000000000");
             Check(fails, "cumsum f64 [-0,1]", () => np.cumsum(np.array(new[] { -0.0, 1.0 })), "float64 (2,) 8000000000000000 3ff0000000000000");
             Check(fails, "cumsum f32 [-0,-0]", () => np.cumsum(F32(2)), "float32 (2,) 80000000 80000000");
-            Check(fails, "cumsum f16 [-0,-0]", () => np.cumsum(F16(2)), "float16 (2,) 8000 8000");
             Check(fails, "cumsum c128 [-0-0j]*2", () => np.cumsum(C128(2)),
                   "complex128 (2,) 8000000000000000 8000000000000000 8000000000000000 8000000000000000");
             AssertNoMismatch(fails, "NumPy's add.accumulate copies the first element instead of adding it to +0.0");

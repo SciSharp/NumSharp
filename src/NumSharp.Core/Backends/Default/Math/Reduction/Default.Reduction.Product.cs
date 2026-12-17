@@ -209,7 +209,7 @@ namespace NumSharp.Backends
 
             if (sequentialFloat)
                 return SequentialFloatProductAlong(arr, axis2, keepdims, outputType);
-            return ExecuteAxisReduction(arr, axis2, keepdims, outputType, null, ReductionOp.Prod);
+            return ExecuteAxisReduction(arr, axis2, keepdims, outputType, ReductionOp.Prod);
         }
 
         /// <summary>

@@ -320,7 +320,15 @@ namespace NumSharp.Tests.Fuzz
                 case "minimum": return np.minimum(ops[0], ops[1]);
                 case "fmax": return np.fmax(ops[0], ops[1]);
                 case "fmin": return np.fmin(ops[0], ops[1]);
-                case "isclose": return np.isclose(ops[0], ops[1]);
+                case "isclose":
+                case "allclose":
+                {
+                    double rtol = p.TryGetValue("rtol", out var rt) ? rt.GetDouble() : 1e-5;
+                    double atol = p.TryGetValue("atol", out var at) ? at.GetDouble() : 1e-8;
+                    bool equalNan = p.TryGetValue("equal_nan", out var nan) && nan.GetBoolean();
+                    if (op == "isclose") return np.isclose(ops[0], ops[1], rtol, atol, equalNan);
+                    return NDArray.Scalar(np.allclose(ops[0], ops[1], rtol, atol, equalNan));
+                }
 
                 // Group A Batch 1: boolean logic + binary arctan2.
                 case "logical_and": return np.logical_and(ops[0], ops[1]);
@@ -340,8 +348,8 @@ namespace NumSharp.Tests.Fuzz
                 // Group A Batch 3: predicates + whole-array bool reductions (wrapped to 0-D bool).
                 case "iscomplex": return np.iscomplex(ops[0]);
                 case "isreal": return np.isreal(ops[0]);
-                case "allclose": return NDArray.Scalar(np.allclose(ops[0], ops[1]));
-                case "array_equal": return NDArray.Scalar(np.array_equal(ops[0], ops[1]));
+                case "array_equal": return NDArray.Scalar(np.array_equal(ops[0], ops[1],
+                    p.TryGetValue("equal_nan", out var equalNaN) && equalNaN.GetBoolean()));
 
                 // Selection.
                 case "where": return np.where(ops[0], ops[1], ops[2]);

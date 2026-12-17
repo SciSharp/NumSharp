@@ -6,7 +6,11 @@
     python benchmark/nditer/probes/numpy_twins.py narrow [ABCDE]   # twin of narrow_probe.cs (2-D block kernel)
     python benchmark/nditer/probes/numpy_twins.py fancy_where [ABC] # twin of fancy_where_probe.cs (fancy index, where= runs, masked narrow rows; its section D is C#-only)
     python benchmark/nditer/probes/numpy_twins.py neighbours [EFG]  # twin of neighbours_probe.cs (fancy-index neighbours, where= neighbours, Tier 2 claims)
-    python benchmark/nditer/probes/numpy_twins.py repeated_rows     # twin of repeated_rows_probe.cs
+    python benchmark/nditer/probes/numpy_twins.py repeated_rows [types]  # twin of repeated_rows_probe.cs
+    python benchmark/nditer/probes/numpy_twins.py bool_half         # twin of bool_half_probe.cs
+    python benchmark/nditer/probes/numpy_twins.py half_scans DIR    # writes inputs for half_scans_probe.cs
+    python benchmark/nditer/probes/numpy_twins.py broadcast_cast [types]  # twin of broadcast_cast_probe.cs
+    python benchmark/nditer/probes/numpy_twins.py close [half]      # twin of close_probe.cs
     python benchmark/nditer/probes/numpy_twins.py join before.tsv after.tsv [numpy.tsv]
 
 Run with OPENBLAS_NUM_THREADS=1 so nothing on the NumPy side fans out, and on a hybrid P/E-core host
@@ -548,6 +552,52 @@ def neighbours(sections="EFG"):
         neighbours_g()
 
 
+def repeated_row_types():
+    """All integer accumulator inputs, plus the Boolean and Char layouts (Char uses uint16)."""
+    from math import prod
+
+    def measure(key, op, expected):
+        np.testing.assert_array_equal(op(), expected, strict=True)
+        _nb_row(key, best_us(op))
+
+    def check(name, row, rows, extended=False):
+        a = np.broadcast_to(row, (rows, row.size))
+        dtype = np.uint64 if row.dtype.kind == "u" else np.int64
+        values = row.tolist()
+        total = sum(values)
+        product = prod(values) % 2**64
+        if dtype == np.int64 and product >= 2**63:
+            product -= 2**64
+        sums = np.full(rows, total, dtype)
+        products = np.full(rows, product, dtype)
+        key = f"{name}/{rows}x{row.size}" if extended else name
+        measure(f"{key}/sum", lambda: np.sum(a, 1), sums)
+        measure(f"{key}/prod", lambda: np.prod(a, 1), products)
+        if not extended or rows != 1024:
+            return
+
+        columns, reverse = a.T, a[:, ::-1]
+        cube = np.broadcast_to(row.reshape(1, -1, 1), (32, row.size, 32))
+        measure(f"{name}/transposed/sum", lambda: np.sum(columns, 0), sums)
+        measure(f"{name}/transposed/prod", lambda: np.prod(columns, 0), products)
+        measure(f"{name}/reversed/sum", lambda: np.sum(reverse, -1), sums)
+        measure(f"{name}/reversed/prod", lambda: np.prod(reverse, -1), products)
+        measure(f"{name}/middle/sum", lambda: np.sum(cube, 1, keepdims=True), sums.reshape(32, 1, 32))
+        measure(f"{name}/middle/prod", lambda: np.prod(cube, 1, keepdims=True), products.reshape(32, 1, 32))
+        measure(f"{name}/explicit/sum", lambda: np.sum(a, 1, dtype=dtype), sums)
+        measure(f"{name}/explicit/prod", lambda: np.prod(a, 1, dtype=dtype), products)
+        measure(f"{name}/explicit/mean", lambda: np.mean(a, 1, dtype=dtype), np.full(rows, total // row.size, dtype))
+        if row.dtype == np.bool_:
+            measure("bool/logical/prod", lambda: np.prod(a, 1, dtype=bool), np.zeros(rows, bool))
+
+    data = 2 * (np.arange(1024) % 5) + 1
+    for t in ("i1", "u1", "i2", "u2", "i4", "u4", "i8", "u8"):
+        check(np.dtype(t).name, data.astype(t), 1024)
+    for rows, width in ((16, 33), (1024, 1024)):
+        check("bool", np.where(data[:width] == 1, 0, 128).astype("u1").view("?"), rows, True)
+        check("char", (data[:width] + 32768).astype("u2"), rows, True)
+
+
 def repeated_rows():
     """Int32 reductions on repeated rows and two controls, in microseconds."""
     from math import prod
@@ -569,6 +619,227 @@ def repeated_rows():
             measure("sum/reversed", lambda: np.sum(reverse, -1), sums)
             measure("sum/reduce_broadcast_axis", lambda: np.sum(a, 0), rows * row.astype(np.int64))
             measure("sum/dense", lambda: np.sum(dense, 1), sums)
+
+
+def half_scans(directory):
+    """Write inputs and NumPy prefix digests for half_scans_probe.cs, then time each call."""
+    from hashlib import sha256
+    from pathlib import Path
+
+    root = Path(directory)
+    root.mkdir(parents=True, exist_ok=True)
+    cases = []
+
+    def measure(op, layout, a, axis=None):
+        fn = np.cumsum if op == "sum" else np.cumprod
+        expected = fn(a, axis=axis)
+        assert expected.dtype == np.float16
+        key = f"{op}/{layout}/{a.size}"
+        digest = sha256(expected.tobytes()).hexdigest()
+        shape = ",".join(map(str, expected.shape))
+        strides = ",".join(str(s // expected.itemsize) for s in expected.strides)
+        cases.append((key, "flat" if axis is None else axis, shape, strides, digest))
+        del expected
+        _nb_row(key, best_us(lambda: fn(a, axis=axis)))
+
+    for n in (33, 16384, 1048576, 4194304):
+        # Same seed and distributions as the original survey. Avoid a product that reaches zero immediately.
+        values = (np.random.default_rng(4901 + n).random(2 * n) * .5 + .25).astype("f2")
+        for op, data in (("sum", values), ("prod", np.where(values > .5, -1, 1).astype("f2"))):
+            np.save(root / f"{op}-{n}.npy", data)
+            measure(op, "flat", data[:n])
+            if n != 1048576:
+                continue
+            m = data[:n].reshape(1024, 1024)
+            measure(op, "reversed", data[n-1::-1])
+            measure(op, "step2", data[1::2])
+            measure(op, "inner", m, -1)
+            measure(op, "outer", m, 0)
+            measure(op, "transpose", m.T, 0)
+            measure(op, "flat-T", m.T)
+            measure(op, "mixed", np.resize(np.array([1.25, -.8, -.5, 2], "f2"), n))
+            tiny = np.full(n, 1 if op == "prod" else 2**-24, "f2")
+            tiny[0] = 2**-24
+            measure(op, "subnormal", tiny)
+        if n == 1048576:
+            measure("prod", "underflow", values[:n])
+
+    with (root / "cases.tsv").open("w", encoding="ascii") as f:
+        for case in cases:
+            print(*case, sep="\t", file=f)
+
+
+def bool_half():
+    """Twin of bool_half_probe.cs, comparing binary16 bits before timing."""
+    def measure(key, a, order="K"):
+        def cast():
+            return a.astype(np.float16, order=order)
+        bits = np.where(a.view("u1") != 0, 0x3c00, 0).astype("u2")
+        np.testing.assert_array_equal(cast().view("u2"), bits, strict=True)
+        _nb_row(key, best_us(cast))
+
+    n = 1024 * 1024
+    x = np.arange(1, 2 * n + 1, dtype="u4") * np.uint32(0x9e3779b9)
+    x ^= x >> 16
+    raw = np.where((x & 1) == 0, 0, 1 + (x >> 8) % 255).astype("u1")
+    for length in (15, 16, 17, 31, 32, 33, 65, 4097, 65536, n):
+        measure(f"bool/contiguous/{length}", raw[:length] != 0)
+
+    source = raw.view("?")
+    offset = source[n - 1:2 * n - 1]
+    matrix = offset.reshape(1024, 1024)
+    broadcast = np.broadcast_to(matrix[0], matrix.shape)
+    measure("raw/offset", offset)
+    measure("raw/stride2", source[1::2])
+    measure("raw/reversed", offset[::-1])
+    measure("raw/rows", source.reshape(2048, 1024)[1::2])
+    measure("raw/transpose-K", matrix.T)
+    measure("raw/transpose-C", matrix.T, "C")
+    measure("raw/broadcast-C", broadcast, "C")
+    measure("control/broadcast-K", broadcast)
+
+
+def broadcast_cast_types():
+    """All NumPy-backed dtype pairs. Char uses uint16. Decimal has no NumPy equivalent."""
+    import warnings
+
+    names = ("bool", "int8", "uint8", "int16", "uint16", "int32", "uint32", "int64", "uint64",
+             "char", "float16", "float32", "float64", "complex128")
+    types = {name: np.dtype("uint16" if name == "char" else name) for name in names}
+    values = [0, 1, 2, 3, 7, 15, 31, 127] * 128
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", np.exceptions.ComplexWarning)
+        for src, source in types.items():
+            rows = np.broadcast_to(np.array(values, dtype=source), (1024, 1024))
+            for dst, target in types.items():
+                if src == dst:
+                    continue
+                data = list(map(bool, values)) if src == "bool" else values
+                expected = np.broadcast_to(np.array(data, dtype=target), rows.shape)
+                for layout, a, want, strides in (("row", rows, expected, (1, 1024)),
+                                                  ("column", rows.T, expected.T, (1024, 1))):
+                    result = a.astype(target)
+                    np.testing.assert_array_equal(result, want, strict=True)
+                    assert tuple(s // target.itemsize for s in result.strides) == strides
+                    del result
+                    _nb_row(f"{src}-{dst}/{layout}", best_us(lambda: a.astype(target)))
+
+
+def broadcast_cast():
+    """Allocating KEEPORDER casts of repeated rows, columns and controls, in microseconds."""
+    def measure(key, a, expected, strides):
+        dtype = expected.dtype
+        result = a.astype(dtype)
+        np.testing.assert_array_equal(result, expected, strict=True)
+        assert tuple(s // dtype.itemsize for s in result.strides) == strides
+        del result
+        _nb_row(key, best_us(lambda: a.astype(dtype)))
+
+    for rows, width in [(8, 1024), (32, 1024), (63, 1024), (64, 1024), (65, 1024),
+                        (128, 128), (1024, 1024), (2048, 2048)]:
+        row = np.arange(-width // 2, width // 2, dtype=np.int32)
+        a = np.broadcast_to(row, (rows, width))
+        exact = np.broadcast_to(row.astype(np.float64), a.shape)
+        measure(f"i32-f64/row/{rows}x{width}", a, exact, (1, rows))
+        if rows != width:
+            continue
+        fractions = row + 0.75
+        b = np.broadcast_to(fractions, a.shape)
+        truncated = np.broadcast_to(np.array([int(x) for x in fractions], dtype=np.int64), a.shape)
+        measure(f"f64-i64/row/{rows}x{width}", b, truncated, (1, rows))
+        if rows == 1024:
+            measure("i32-f64/column", a.T, exact.T, (rows, 1))
+            measure("f64-i64/column", b.T, truncated.T, (rows, 1))
+            measure("i32-c128/column", a.T, np.broadcast_to(row.astype(np.complex128), a.shape).T, (rows, 1))
+            measure("i32-f64/reversed", a[:, ::-1], exact[:, ::-1], (1, rows))
+            measure("i32-f64/dense", a.copy(), exact, (width, 1))
+            multi = np.broadcast_to(row.reshape(1, 32, 1, 32), (9, 32, 8, 32))
+            values = np.broadcast_to(row.astype(np.float64).reshape(1, 32, 1, 32), multi.shape)
+            measure("i32-f64/9x32x8x32", multi, values, (8, 2304, 1, 72))
+
+
+def close(half=False):
+    """Full scans, early exits and layout controls for close_probe.cs, in µs."""
+    def mask(key, a, b, expected=True, **kwargs):
+        def op():
+            return np.isclose(a, b, **kwargs)
+        want = np.broadcast_to(expected, np.broadcast_shapes(a.shape, b.shape))
+        np.testing.assert_array_equal(op(), want, strict=True)
+        _nb_row("isclose/" + key, best_us(op))
+
+    def reduce(key, op, expected=True):
+        assert op() == expected, key
+        _nb_row(key, best_us(op))
+
+    size = 1024 * 1024
+    if half:
+        for n in (17, 33, size, 4 * size):
+            a = (np.arange(n) % 127 + 1).astype(np.float16)
+            b = a.copy()
+            mask(f"default/{n}", a, b)
+            reduce(f"allclose/default/{n}", lambda: np.allclose(a, b))
+            if n != size:
+                continue
+            reduce("array_equal/same", lambda: np.array_equal(a, b))
+            reduce("array_equiv/same", lambda: np.array_equiv(a, b))
+            mask("scalar", a, np.array(1, np.float16), a == 1)
+            matrix = a.reshape(1024, 1024).T
+            mask("fortran", matrix, matrix.copy(order="F"))
+            mask("reversed", a[::-1], a[::-1])
+
+            adjacent = np.nextafter(a, np.float16(np.inf))
+            mask("adjacent", a, adjacent, False)
+            mask("relative", a, adjacent, rtol=0.001, atol=0)
+            reduce("allclose/relative", lambda: np.allclose(a, adjacent, 0.001, 0))
+            within = adjacent - a <= np.float16(0.002) + np.float16(0.0005) * adjacent
+            mask("custom", a, adjacent, within, rtol=0.0005, atol=0.002)
+            reduce("allclose/custom", lambda: np.allclose(a, adjacent, 0.001, 0.002))
+
+            b[-1] = 0
+            reduce("allclose/last", lambda: np.allclose(a, b), False)
+            b[0] = 0
+            reduce("allclose/first", lambda: np.allclose(a, b), False)
+            b[-1] = a[-1]
+            a[::257] = np.nan
+            b.view(np.uint16)[::257] = 0x7c01
+            mask("paired_nan", a, b, equal_nan=True)
+            reduce("allclose/paired_nan", lambda: np.allclose(a, b, equal_nan=True))
+            reduce("array_equal/paired_nan", lambda: np.array_equal(a, b, equal_nan=True))
+        return
+
+    for n in (17, size, 4 * size):
+        x = (np.arange(n) % 127 + 1).astype(np.float64)
+        y = x * 1.000001
+        mask(f"f64/{n}", x, y)
+        reduce(f"allclose/f64/{n}", lambda: np.allclose(x, y))
+        if n != size:
+            continue
+        y[-1] = -1
+        reduce("allclose/last", lambda: np.allclose(x, y), False)
+        y[0] = -1
+        reduce("allclose/first", lambda: np.allclose(x, y), False)
+        mask("scalar", x, np.array(1.), x == 1)
+        mask("reversed", x[::-1], x[::-1])
+        square = x.reshape(1024, 1024)
+        mask("fortran", square.T, square.T.copy(order="F"))
+        mask("broadcast", square, square[0], square == square[0])
+        paired = x.copy()
+        paired[::257] = x[::257] = np.nan
+        mask("paired_nan", x, paired, equal_nan=True)
+        reduce("allclose/paired_nan", lambda: np.allclose(x, paired, equal_nan=True))
+        reduce("array_equal/paired_nan", lambda: np.array_equal(x, paired, equal_nan=True))
+        paired[0] = 1
+        reduce("array_equal/first", lambda: np.array_equal(x, paired, equal_nan=True), False)
+
+    data = np.arange(size, dtype=np.int32) % 127
+    for name in ("bool", "int8", "uint8", "int16", "uint16", "char", "int32", "uint32", "int64",
+                 "uint64", "float16", "float32", "float64", "complex128"):
+        a = data.astype("uint16" if name == "char" else name)
+        b = a.copy()
+        mask(f"{name}/same", a, b)
+        reduce(f"allclose/{name}/same", lambda: np.allclose(a, b))
+        if name == "float32":
+            reduce("array_equal/float32/nan", lambda: np.array_equal(a, b, equal_nan=True))
 
 
 def join(before, after, numpy_tsv=None):
@@ -624,7 +895,21 @@ if __name__ == "__main__":
     elif cmd == "neighbours":
         neighbours(sys.argv[2] if len(sys.argv) > 2 else "EFG")
     elif cmd == "repeated_rows":
-        repeated_rows()
+        if "types" in sys.argv[2:]:
+            repeated_row_types()
+        else:
+            repeated_rows()
+    elif cmd == "broadcast_cast":
+        if "types" in sys.argv[2:]:
+            broadcast_cast_types()
+        else:
+            broadcast_cast()
+    elif cmd == "close":
+        close(half="half" in sys.argv[2:])
+    elif cmd == "bool_half":
+        bool_half()
+    elif cmd == "half_scans":
+        half_scans(sys.argv[2])
     elif cmd == "join":
         join(*sys.argv[2:])
     else:
