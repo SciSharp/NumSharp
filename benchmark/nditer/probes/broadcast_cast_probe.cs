@@ -20,6 +20,13 @@ internal static class BroadcastCastProbe
         if (Environment.GetEnvironmentVariable("NS_PROBE_AFFINITY") is { Length: > 0 } affinity)
             Pin((IntPtr)Convert.ToInt64(affinity, 16));
 
+        if (args.Contains("copies"))
+        {
+            MeasureTypes(copies: true);
+            CopyControls();
+            return;
+        }
+
         if (args.Contains("types"))
         {
             MeasureTypes();
@@ -69,7 +76,7 @@ internal static class BroadcastCastProbe
         return (name, InfoOf<T>.NPTypeCode, Bytes(false), Bytes(true));
     }
 
-    private static void MeasureTypes()
+    private static void MeasureTypes(bool copies = false)
     {
         const int n = 1024;
         var types = new[]
@@ -89,19 +96,28 @@ internal static class BroadcastCastProbe
             using var columns = rows.T;
             foreach (var dst in types)
             {
-                if (src.code == dst.code) continue;
+                if ((src.code == dst.code) != copies) continue;
                 var pattern = src.code == NPTypeCode.Boolean ? dst.truth : dst.values;
                 foreach (bool column in new[] { false, true })
                 {
                     string key = $"{src.name}-{dst.name}/{(column ? "column" : "row")}";
                     var input = column ? columns : rows;
-                    NDArray Cast() => input.astype(dst.code);
-                    using (var result = Cast())
+                    CheckAndTime(key, () => input.astype(dst.code));
+                    if (copies)
+                        CheckAndTime("copy/" + key, () => np.copy(input));
+
+                    void CheckAndTime(string name, Func<NDArray> op)
+                    {
+                        using (var result = op()) Validate(name, result);
+                        Time(name, op, sweep: true);
+                    }
+
+                    void Validate(string name, NDArray result)
                     {
                         long[] strides = column ? [n, 1] : [1, n];
                         if (result.typecode != dst.code || !result.shape.SequenceEqual(input.shape) ||
-                            !result.Shape.Strides.SequenceEqual(strides))
-                            throw new InvalidOperationException(key);
+                            !result.Shape.Strides.SequenceEqual(strides) || !result.flags.owndata || !result.Shape.IsWriteable)
+                            throw new InvalidOperationException(name);
                         using var transposed = column ? null : result.T;
                         var bytes = (transposed ?? result).tobytes();
                         int size = result.dtypesize;
@@ -110,11 +126,47 @@ internal static class BroadcastCastProbe
                             var expected = pattern.AsSpan(i % 8 * size, size);
                             for (int j = 0; j < n; j++)
                                 if (!bytes.AsSpan((i * n + j) * size, size).SequenceEqual(expected))
-                                    throw new InvalidOperationException($"{key} at {i}, copy {j}");
+                                    throw new InvalidOperationException($"{name} at {i}, copy {j}");
                         }
                     }
-                    Time(key, Cast, sweep: true);
                 }
+            }
+        }
+    }
+
+    private static void CopyControls()
+    {
+        foreach (var (length, width) in new[] { (32, 1024), (63, 1024), (64, 1024), (65, 1024),
+                                               (128, 128), (1024, 1024), (2048, 2048) })
+        {
+            using var row = np.array(Enumerable.Range(0, width).ToArray());
+            using var rows = np.broadcast_to(row, new Shape(length, width));
+            using var columns = rows.T;
+            Check("row", rows, 'K', false, i => i % width);
+            Check("column", columns, 'K', true, i => i / length);
+            if (length != 1024) continue;
+
+            using var reversed = rows[":,::-1"];
+            using var dense = rows.copy('C');
+            Check("reversed", reversed, 'K', false, i => width - 1 - i % width);
+            Check("dense", dense, 'K', true, i => i % width);
+            Check("row-C", rows, 'C', true, i => i % width);
+            Check("row-F", rows, 'F', false, i => i % width);
+
+            void Check(string layout, NDArray a, char order, bool cOrder, Func<int, int> expected)
+            {
+                string key = $"copy/int32/{layout}/{length}x{width}";
+                NDArray Copy() => np.copy(a, order);
+                using (var result = Copy())
+                {
+                    var dims = a.shape;
+                    long[] strides = cOrder ? [dims[1], 1] : [1, dims[0]];
+                    if (result.typecode != NPTypeCode.Int32 || !result.shape.SequenceEqual(dims) ||
+                        !result.Shape.Strides.SequenceEqual(strides) ||
+                        !result.ToArray<int>().SequenceEqual(Enumerable.Range(0, length * width).Select(expected)))
+                        throw new InvalidOperationException(key);
+                }
+                Time(key, Copy);
             }
         }
     }

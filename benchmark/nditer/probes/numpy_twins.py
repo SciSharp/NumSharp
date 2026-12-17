@@ -9,7 +9,7 @@
     python benchmark/nditer/probes/numpy_twins.py repeated_rows [types]  # twin of repeated_rows_probe.cs
     python benchmark/nditer/probes/numpy_twins.py bool_half         # twin of bool_half_probe.cs
     python benchmark/nditer/probes/numpy_twins.py half_scans DIR    # writes inputs for half_scans_probe.cs
-    python benchmark/nditer/probes/numpy_twins.py broadcast_cast [types]  # twin of broadcast_cast_probe.cs
+    python benchmark/nditer/probes/numpy_twins.py broadcast_cast [types|copies]  # twin of broadcast_cast_probe.cs
     python benchmark/nditer/probes/numpy_twins.py close [half]      # twin of close_probe.cs
     python benchmark/nditer/probes/numpy_twins.py join before.tsv after.tsv [numpy.tsv]
 
@@ -699,7 +699,7 @@ def bool_half():
     measure("control/broadcast-K", broadcast)
 
 
-def broadcast_cast_types():
+def broadcast_cast_types(copies=False):
     """All NumPy-backed dtype pairs. Char uses uint16. Decimal has no NumPy equivalent."""
     import warnings
 
@@ -712,7 +712,7 @@ def broadcast_cast_types():
         for src, source in types.items():
             rows = np.broadcast_to(np.array(values, dtype=source), (1024, 1024))
             for dst, target in types.items():
-                if src == dst:
+                if (src == dst) != copies:
                     continue
                 data = list(map(bool, values)) if src == "bool" else values
                 expected = np.broadcast_to(np.array(data, dtype=target), rows.shape)
@@ -723,6 +723,37 @@ def broadcast_cast_types():
                     assert tuple(s // target.itemsize for s in result.strides) == strides
                     del result
                     _nb_row(f"{src}-{dst}/{layout}", best_us(lambda: a.astype(target)))
+                    if copies:
+                        result = np.copy(a)
+                        np.testing.assert_array_equal(result, want, strict=True)
+                        assert tuple(s // target.itemsize for s in result.strides) == strides
+                        assert result.flags.owndata and result.flags.writeable
+                        del result
+                        _nb_row(f"copy/{src}-{dst}/{layout}", best_us(lambda: np.copy(a)))
+
+
+def broadcast_copy_controls():
+    """Allocating copies around the run cutoff and controls for memory order."""
+    for length, width in [(32, 1024), (63, 1024), (64, 1024), (65, 1024),
+                          (128, 128), (1024, 1024), (2048, 2048)]:
+        row = np.arange(width, dtype=np.int32)
+        rows = np.broadcast_to(row, (length, width))
+        expected = np.tile(row, (length, 1))
+
+        def measure(layout, a, order, want, strides):
+            result = np.copy(a, order=order)
+            np.testing.assert_array_equal(result, want, strict=True)
+            assert tuple(s // a.itemsize for s in result.strides) == strides
+            del result
+            _nb_row(f"copy/int32/{layout}/{length}x{width}", best_us(lambda: np.copy(a, order=order)))
+
+        measure("row", rows, "K", expected, (1, length))
+        measure("column", rows.T, "K", expected.T, (length, 1))
+        if length == 1024:
+            measure("reversed", rows[:, ::-1], "K", expected[:, ::-1], (1, length))
+            measure("dense", rows.copy(), "K", expected, (width, 1))
+            measure("row-C", rows, "C", expected, (width, 1))
+            measure("row-F", rows, "F", expected, (1, length))
 
 
 def broadcast_cast():
@@ -900,7 +931,10 @@ if __name__ == "__main__":
         else:
             repeated_rows()
     elif cmd == "broadcast_cast":
-        if "types" in sys.argv[2:]:
+        if "copies" in sys.argv[2:]:
+            broadcast_cast_types(copies=True)
+            broadcast_copy_controls()
+        elif "types" in sys.argv[2:]:
             broadcast_cast_types()
         else:
             broadcast_cast()
