@@ -220,18 +220,9 @@ namespace NumSharp
             if (Backends.Strings.NDStringStorage.IsString(resultDescr))
                 return Backends.Strings.NDStringArrays.Full(shape, fill_value, resultDescr);
 
-            // Allocates from shape.size directly (not via UnmanagedStorage.Allocate), so the
-            // dimension guard has to be explicit here — see np.full.
-            AllocationGuard.CheckDimensions(shape.dimensions, typeCode);
-
-            // NumPy's `res = empty_like(...); copyto(res, fill_value, casting='unsafe')`: a Python int is range-checked in
-            // the result's dtype (np.full_like(int8_array, 1000) raises), a Python float / complex cast unsafely, and None
-            // (a null) is NaN / nan+nanj / False, or int(None)'s TypeError when there is an element to write. The result is
-            // labelled with a lane-sharing C-type class when that is the dtype (a's np.longdouble, or a requested np.intc),
-            // as NumPy's empty_like keeps the descriptor.
-            return WithLaneSharingDescr(
-                new NDArray(new UnmanagedStorage(ArraySlice.Allocate(typeCode, shape.size, UnmanagedStorage.FullFillElement(fill_value, typeCode, shape.size)), shape)),
-                resultDescr);
+            // FullCore checks the dimensions and converts the scalar once. Its fresh layout keeps a
+            // dense KEEPORDER permutation and zeroes every stride of an empty result, like empty_like.
+            return WithLaneSharingDescr(UnmanagedStorage.FullCore(shape, fill_value, typeCode), resultDescr);
         }
 
         /// <summary>
