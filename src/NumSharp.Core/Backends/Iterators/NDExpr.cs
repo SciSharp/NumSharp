@@ -1154,7 +1154,9 @@ namespace NumSharp.Backends.Iteration
         {
             // A Python int is one kind; only its VALUE decides whether int64 can hold it.
             if (v <= long.MaxValue) { _kind = NDExprLiteralKind.Int; _i = (long)v; _f = v; }
-            else { _kind = NDExprLiteralKind.UInt64; _u = v; _f = v; }
+            // Past int64 the float value rounds ONCE, like Python's float(int): .NET 8's own (double)ulong rounds twice
+            // from 2^63 on.
+            else { _kind = NDExprLiteralKind.UInt64; _u = v; _f = NumSharp.Utilities.Converts.ToDouble(v); }
         }
         public ConstNode(bool v) { _kind = NDExprLiteralKind.Bool; _i = v ? 1 : 0; _f = _i; }
         public ConstNode(System.Numerics.Complex v) { _kind = NDExprLiteralKind.Complex; _c = v; _f = v.Real; }
@@ -1264,7 +1266,7 @@ namespace NumSharp.Backends.Iteration
 
         private double AsDouble() => _kind switch
         {
-            NDExprLiteralKind.UInt64 => _u,
+            NDExprLiteralKind.UInt64 => NumSharp.Utilities.Converts.ToDouble(_u),   // once (see the ulong constructor)
             NDExprLiteralKind.Decimal => (double)_m,
             NDExprLiteralKind.Complex => _c.Real,
             _ => _f,

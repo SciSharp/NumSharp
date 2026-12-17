@@ -210,7 +210,17 @@ cannot reach is Inconclusive with the reason, never a silent pass.
   profile's: the switches are a silent no-op when a runtime ignores them. Measured 2026-12-17: .NET 10 ignores
   `DOTNET_EnableFMA=0` and every other per-ISA switch inside an x86-64 level (it switches whole levels),
   .NET 8's `DOTNET_EnableAVX2=0` alone leaves FMA and BMI on, and .NET 11 ignores `EnableSSE3/SSE42=0`
-  (its baseline is x86-64-v2), hence one union set per profile and the guard.
+  (its baseline is x86-64-v2), hence one union set per profile and the guard. A guarded profile runs what that
+  CPU would: NumSharp reads no CPUID of its own (checked 2026-12-17: no `X86Base.CpuId`, no OS feature query), so
+  every path decision goes through .NET's ISA classes and `Vector*.IsHardwareAccelerated`, exactly what the
+  switches set and the guard checks. The one thing no switch reaches is the platform libm: the x64 UCRT picks
+  FMA3 versions of its transcendental functions from CPUID by itself (measured 2026-12-17, 400,000 random inputs
+  each, `_set_FMA3_enable(0)` against the default: float64 `tan` 2.6 %, `asin` 1.2 %, `sin` / `cos` ~1 %, `acos`
+  0.5 %, `cosh` 0.3 %, `exp` 0.15 % of results change bits; `log`, `log10`, `log2`, `pow`, `cbrt` and the float32
+  functions but `tanhf` none). So the host-libm tiers replay the reference host's libm under every profile, which
+  is what tests NumSharp's own routing there; on a real CPU without FMA3 those answers change for NumSharp with
+  NumPy's, since both call the same UCRT, and `CPU_DRIFT.md`'s x86-64-v2 column measures them
+  (`gen_cpu_drift.py` turns the UCRT's FMA3 routines off at that level).
 - **The runner can fail.** `CpuProfileRunnerSelfTests` starts a child under a profile name the table does not
   know (the guard must fail it) and a child asked to fail a test (`NUMSHARP_CPU_PROFILE_SELFTEST_FAIL`), and
   requires both to be reported as not clean.
@@ -228,6 +238,33 @@ cannot reach is Inconclusive with the reason, never a silent pass.
   `x64-v1`), complex128 `np.square` of a finite + NaN·i value flipped the real NaN's sign; without AVX's
   three-operand encodings (`x64-v2`, `x64-v1`), complex128 `np.reciprocal`'s two-NaN choice followed RyuJIT's
   operand order. `x64-v3@128` was clean.
+- **The long-run tier (`long_runs.jsonl` → `LongRuns`, `long_runs_host.jsonl` → `LongRunsHost`).** The layout
+  catalog's operands hold 1..40 elements: 97 % of the corpus is under 32 elements and 1,272 of its 1,455 op keys
+  had no case of 64 or more (measured 2026-12-17), so a profile replay proved each width's scalar tail but not
+  its unrolled vector body. `gen_oracle.py long_runs` runs the ordinary tier builders over rows of 5 × 64 bytes +
+  7 elements (int8 327, int16 / float16 167, int32 / float32 87, int64 / float64 47, complex128 27: one unrolled
+  512-bit iteration, one remainder vector and a scalar tail, more iterations of each at 256 / 128 bits) — binary
+  arithmetic, comparisons, bitwise, invert / bitwise_count, every reduction and its NaN form, scans, clip,
+  astype, the unary ufuncs and divmod / power — over C, strided, reversed, 2-D C and 2-D F layouts, with the
+  extremes planted late and tied, ±0, and NaNs past the first vector; plus matmul across each of SimdMatMul's
+  edges (past the 128 blocking threshold on each axis, a K block past KC = 256, K off the 4-deep unroll so the
+  remainder's FMA and mul + add bodies run, M / N off the MR / NR panels, the gemv route, long 1-D inner products)
+  over small-integer operands, exact whatever the summation order. 12,262 portable cases and 3,781 host-libm
+  ones. Two classes are carved from the host half and pinned under `[OpenBugs]` in `OpenBugsFuzzGapsTests`, neither
+  with a SIMD path: complex128 `np.tanh` with |re| ≥ 22 (msun's branch against the UCRT `ctanh`, up to 4 ULP in the
+  tiny imaginary part, one past the complex-unary excuse) and complex128 `np.power` with a non-integer exponent at
+  large magnitudes (F5, grown to 519 element-magnitude ULP).
+- **What the long-run tier found (2026-12-17), fixed:** on net8.0, `np.mean` / `np.nanmean` over uint64 (2-D,
+  axis 0) were one ulp off under every profile without AVX2: their scalar axis reducer converted with the
+  language's `(double)ulong`, which .NET 8 compiles to convert-as-signed-and-add-2⁶⁴ (two roundings from 2⁶³ on;
+  measured: 333,135 of 2,000,000 random values ≥ 2⁶³ off on .NET 8.0.34, none on .NET 10.0.1), while the host's
+  AVX2 widening kernel converts its vector body exactly. A Roslyn scan of NumSharp.Core for every ulong → float64 /
+  float32 conversion then found the same cast on eleven more routes (the AVX2 kernel's own scalar tail, the axis
+  reducer's other reader, the elementwise mean, mixed-type matmul and its complex form, vecdot, the scalar
+  arctan2, fmax / fmin, np.evaluate's uint64 literal, numpy.char's number lists, the Python-number comparison's
+  float view): all go
+  through `Converts.ToDouble(ulong)` / `ToSingle(ulong)` now, and `UInt64RoundOnceRouteTests` pins them (9 of its
+  15 failed on net8.0 before the fix).
 - **Path reach.** `tools/cpu-path-reach/reach.py` runs every reachable profile under line coverage and maps the
   hits onto every CPU-dependent branch `find_gates.cs` finds (an `if` / `?:` / `switch` on a primitive or a
   derived capability, by Roslyn's semantic model): `Fuzz/Cpu/REACH.md` lists which profile reaches which

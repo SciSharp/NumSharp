@@ -566,6 +566,33 @@ namespace NumSharp.Tests.Fuzz
         [TestCategory("FuzzMatrix")]
         public void NanScan() => RunCorpus("nanscan.jsonl");
 
+        /// <summary>
+        ///     The long-run tier (<c>gen_oracle.py long_runs</c>): binary arithmetic and comparisons over 37 dtype pairs, the
+        ///     bitwise ops, every reduction with its NaN form (axes included), the scans, clip and all 169 casts, over
+        ///     operands long enough to run every vector body, remainder and scalar tail at 512, 256 and 128 bits — and
+        ///     matmul across each of SimdMatMul's blocking edges, the gemv route and long 1-D inner products.
+        /// </summary>
+        /// <remarks>
+        ///     The rest of the corpus is 97 % under 32 elements, so without this tier the CPU-profile replays
+        ///     (<c>Fuzz/Cpu/</c>) would mostly prove each width's scalar tail. Rows hold 5 * 64 bytes + 7 elements (int8 327,
+        ///     float32 87, float64 47, complex128 27), with the extremes planted late and tied, and late NaNs. The matmul
+        ///     operands are small integers, so every summation order (blocked or not, FMA or not, NumPy's BLAS) gives the
+        ///     same exact bits.
+        /// </remarks>
+        /// <exception cref="AssertFailedException">A case diverged from NumPy without a registered excuse.</exception>
+        [TestMethod]
+        [TestCategory("FuzzMatrix")]
+        public void LongRuns() => RunCorpus("long_runs.jsonl");
+
+        /// <summary>
+        ///     The long-run tier's libm-backed half: every unary ufunc over the long rows and divmod / power over the long
+        ///     pairs, pinned to the reference host's libm like the <c>unary</c> and <c>divmod_power</c> tiers.
+        /// </summary>
+        /// <exception cref="AssertFailedException">A case diverged from NumPy without a registered excuse.</exception>
+        [TestMethod]
+        [TestCategory("FuzzMatrix")]
+        public void LongRunsHost() => RunHostLibmCorpus("long_runs_host.jsonl");
+
         // np.unwrap: the phase-unwrapping composition (diff -> fused mod/where -> cumsum), swept over
         // the scan layouts x every dtype x {default period, float period, discont, integer period
         // even/odd} x axes. Values are pure arithmetic (subtract/mod/add/cumsum, no libm), so it is a
@@ -1376,6 +1403,8 @@ namespace NumSharp.Tests.Fuzz
             ["nanreduce.jsonl"] = 8300,   // + nanpercentile/nanquantile integer/bool degenerate lanes (dtype-spread gate)
             ["half_minmax.jsonl"] = 5800, // float16 max/min/nanmax/nanmin/ptp, distinct NaN payloads + ±0 ties x 45 layouts — 5,900 at delivery (2026-10-03; 1,180 per op)
             ["nanscan.jsonl"] = 525,   // nancumsum all 13 dtypes; nancumprod carves complex128 (host-FMA multiply)
+            ["long_runs.jsonl"] = 9800,        // the CPU-profile long-run tier: 12,262 at delivery (2026-12-17)
+            ["long_runs_host.jsonl"] = 3000,   // its host-libm half: 3,781 at delivery
             ["numpy_f32_kernels.jsonl"] = 140,
             ["numpy_f64_kernels.jsonl"] = 24,
             ["reduce_start.jsonl"] = 8300,   // reduction start rules through the sign of a zero result (2026-10-04): 7,942 at delivery (the uncarved 9,448-cell probe minus 1,506 carved cells); 8,586 once the identity-seeded add reduction fixed the sum / mean / nan-family / trapezoid / evaluate rules (862 carved cells left, pinned in NumSharp.Tests/OpenBugs.Reductions.cs)

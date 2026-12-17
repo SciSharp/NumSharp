@@ -24913,6 +24913,317 @@ def gen_nditer_protocol():
     return cases
 
 
+# ---- long runs: every vector body, remainder and tail at 512 / 256 / 128 bits (the CPU-profile tier) ------------------
+#
+# The layout catalog's operands hold 1..40 elements, so a four-times-unrolled 256-bit float32 loop (32 elements) or an
+# int8 one (128) never runs one iteration of its vector body there; 97 % of the corpus is under 32 elements and 1,272 of
+# its 1,455 op keys had no case of 64 or more (measured 2026-12-17). The CPU-profile replays (Fuzz/Cpu/) would then prove
+# only each width's scalar tail. These layouts hold 5 * 64 bytes + 7 elements per row: at 512 bits one unrolled
+# iteration, one single-vector remainder and a 7-element scalar tail, at 256 and 128 bits more iterations of each, for
+# every element size (int8 327 elements, int16 / float16 167, int32 / float32 87, int64 / float64 47, complex128 27).
+# They are registered only by the long_runs mode (each mode is its own process), so every other tier's file is unchanged.
+
+LONG_RUN_BYTES = 5 * 64
+
+
+def _long_n(dt):
+    """Elements per long row of dtype ``dt``: five 64-byte vectors plus a 7-element scalar tail.
+
+    :param dt: a NumPy dtype (or anything ``np.dtype`` accepts).
+    :returns: the row length.
+    """
+    return LONG_RUN_BYTES // np.dtype(dt).itemsize + 7
+
+
+def _long_finite(n, dt, seed):
+    """A deterministic length-n row of FINITE values with the extremes planted late and tied.
+
+    The unique-looking maximum sits at ``n - 9`` and again at ``n - 2`` (a tie: argmax must keep the first), the minimum
+    at ``n // 2 + 3`` and ``n - 4``, so a vector tournament has to carry them through the unrolled body and the
+    remainder, and choose by index. Floats also carry a +0.0 / -0.0 pair. Integers are full-range random bytes.
+
+    :param n: the row length.
+    :param dt: the dtype.
+    :param seed: the RNG seed (fixed per layout, so the corpus is deterministic).
+    :returns: a fresh 1-D array of dtype ``dt``.
+    """
+    rng = np.random.default_rng(seed)
+    dt = np.dtype(dt)
+    if dt.kind == "f":
+        a = (rng.standard_normal(n) * 100).astype(dt)
+        hi, lo = np.array(3.0e3, dt), np.array(-3.0e3, dt)
+    elif dt.kind == "c":
+        a = (rng.standard_normal(n) * 100 + 1j * rng.standard_normal(n) * 100).astype(dt)
+        hi, lo = np.array(3.0e3 + 1.0j, dt), np.array(-3.0e3 - 1.0j, dt)
+    elif dt.kind == "b":
+        return (rng.integers(0, 2, n) == 1).astype(dt)
+    else:
+        a = np.frombuffer(rng.bytes(n * dt.itemsize), dtype=dt).copy()
+        info = np.iinfo(dt)
+        hi, lo = np.array(info.max, dt), np.array(info.min, dt)
+    if n > 12:
+        a[n - 9] = hi
+        a[n - 2] = hi
+        a[n // 2 + 3] = lo
+        a[n - 4] = lo
+        if dt.kind == "f":
+            a[3] = 0.0
+            a[n - 6] = -0.0
+    return a
+
+
+def _long_nan_late(n, dt, seed):
+    """A finite long row with a NaN at ``n - 12`` and another at ``n - 3`` (float and complex dtypes).
+
+    The edge-pool rows put their first NaN at index 0, where "the first NaN wins" is decided before any vector runs;
+    here the NaN appears late, inside the body or the remainder at every width. Other dtypes get the finite row.
+
+    :param n: the row length.
+    :param dt: the dtype.
+    :param seed: the RNG seed.
+    :returns: a fresh 1-D array of dtype ``dt``.
+    """
+    a = _long_finite(n, dt, seed)
+    if np.dtype(dt).kind in "fc" and n > 12:
+        a[n - 12] = np.nan
+        a[n - 3] = np.nan
+    return a
+
+
+def _long_castsafe(n, dt):
+    """A long row of the integers 0..100 in dtype ``dt``: every value exact and in range for every destination dtype.
+
+    A float -> integer cast outside the destination's range (and any negative float -> unsigned) is undefined in C, and
+    NumPy's vectorized and scalar cast loops answer it differently, so the long astype cases use only defined values.
+
+    :param n: the row length.
+    :param dt: the source dtype.
+    :returns: a fresh 1-D array of dtype ``dt``.
+    """
+    v = (np.arange(n, dtype=np.int64) * 7 + 3) % 101
+    if np.dtype(dt).kind == "b":
+        return (v % 3 == 0).astype(dt)
+    return v.astype(dt)
+
+
+#: Long single-operand layouts: name -> builder(dt) returning (base, view), the layout_catalog contract.
+LONG_LAYOUTS = {
+    "long_c_1d": lambda dt: (lambda b: (b, b))(_fill(_long_n(dt), dt)),
+    "long_finite_1d": lambda dt: (lambda b: (b, b))(_long_finite(_long_n(dt), dt, 101)),
+    "long_nan_late_1d": lambda dt: (lambda b: (b, b))(_long_nan_late(_long_n(dt), dt, 102)),
+    "long_strided_1d": lambda dt: (lambda b: (b, b[::2]))(_long_finite(2 * _long_n(dt), dt, 103)),
+    "long_negstride_1d": lambda dt: (lambda b: (b, b[::-1]))(_long_finite(_long_n(dt), dt, 104)),
+    "long_c_2d": lambda dt: (lambda b: (b, b))(
+        np.ascontiguousarray(_long_nan_late(3 * _long_n(dt), dt, 105).reshape(3, _long_n(dt)))),
+    "long_f_2d": lambda dt: (lambda b: (b, b.T))(
+        np.ascontiguousarray(_long_finite(3 * _long_n(dt), dt, 106).reshape(_long_n(dt), 3))),
+    "long_castsafe_1d": lambda dt: (lambda b: (b, b))(_long_castsafe(_long_n(dt), dt)),
+    "long_castsafe_strided_1d": lambda dt: (lambda b: (b, b[::2]))(_long_castsafe(2 * _long_n(dt), dt)),
+    "long_castsafe_negstride_1d": lambda dt: (lambda b: (b, b[::-1]))(_long_castsafe(_long_n(dt), dt)),
+}
+
+
+def _long_pair_n(da, db):
+    """The row length for a pair: the longer of the two dtypes' long rows (the narrower dtype's), so both vector bodies run.
+
+    :param da: the left dtype.
+    :param db: the right dtype.
+    :returns: the shared row length.
+    """
+    return max(_long_n(da), _long_n(db))
+
+
+def _long_scalar(dt):
+    """A finite 0-d operand for the scalar-broadcast pair layouts (3 for integers, 1.5 for inexact, True for bool).
+
+    :param dt: the dtype.
+    :returns: a 0-d array.
+    """
+    dt = np.dtype(dt)
+    value = True if dt.kind == "b" else 3 if dt.kind in "iu" else 1.5
+    return np.array(value, dtype=dt).reshape(())
+
+
+#: Long pair layouts: name -> builder(da, db) returning (baseA, viewA, baseB, viewB), the PAIR_LAYOUTS contract.
+LONG_PAIR_LAYOUTS = {
+    "pp_long_contig": lambda da, db: (lambda n: (lambda a, b: (a, a, b, b))(
+        _long_finite(n, da, 201), _long_finite(n, db, 202)))(_long_pair_n(da, db)),
+    "pp_long_edges": lambda da, db: (lambda n: (lambda a, b: (a, a, b, b))(
+        _fill(n, da), _long_finite(n, db, 203)))(_long_pair_n(da, db)),
+    "pp_long_scalar_right": lambda da, db: (lambda a, b: (a, a, b, b))(
+        _long_finite(_long_pair_n(da, db), da, 204), _long_scalar(db)),
+    "pp_long_scalar_left": lambda da, db: (lambda a, b: (a, a, b, b))(
+        _long_scalar(da), _long_finite(_long_pair_n(da, db), db, 205)),
+    "pp_long_strided": lambda da, db: (lambda n: (lambda a, b: (a, a[::2], b, b))(
+        _long_finite(2 * n, da, 206), _long_finite(n, db, 207)))(_long_pair_n(da, db)),
+    "pp_long_rows": lambda da, db: (lambda n: (lambda a, b: (a, a, b, b))(
+        np.ascontiguousarray(_long_finite(3 * n, da, 208).reshape(3, n)), _long_finite(n, db, 209)))(_long_pair_n(da, db)),
+}
+
+LONG_VALUE_LAYOUTS = ["long_c_1d", "long_finite_1d", "long_nan_late_1d", "long_strided_1d", "long_negstride_1d"]
+LONG_REDUCE_LAYOUTS = LONG_VALUE_LAYOUTS + ["long_c_2d", "long_f_2d"]
+LONG_CAST_LAYOUTS = ["long_castsafe_1d", "long_castsafe_strided_1d", "long_castsafe_negstride_1d"]
+LONG_PAIR_NAMES = list(LONG_PAIR_LAYOUTS)
+
+
+def _long_carved_complex_power(case):
+    """True for a complex power / float_power case with a NON-integer exponent (the documented F5 class).
+
+    NumPy computes it through the host ``cpow`` (UCRT on win-amd64), NumSharp through ``Complex.Pow``; the difference is
+    excused up to 512 element-magnitude ULP in binary_divmod_power, but it grows with |w log z|, and the long rows'
+    |base| ~ 100 and exponents ~ ±100 reach 519 ULP. power_fast leaves the class out for the same reason; complex power has
+    no SIMD path, so leaving it out here hides no CPU path. Pin: ``OpenBugsFuzzGapsTests.ComplexPower_LargeMagnitude_*``.
+
+    :param case: a generated case.
+    :returns: True when the case belongs to the carved class.
+    """
+    if case["op"] not in ("power", "float_power") or len(case["operands"]) != 2:
+        return False
+    dtypes = [o["dtype"] for o in case["operands"]]
+    return "complex128" in dtypes and dtypes[1] in ("float16", "float32", "float64", "complex128")
+
+
+def _long_carved_complex_tanh(case):
+    """True for a complex128 tanh case where NumSharp's large-|re| branch differs from NumPy by MORE than 3 ULP.
+
+    For |re| >= 22 NumSharp computes msun's ``(sign(x), 4 sin(y) cos(y) exp(-|x|)^2)``; NumPy on win-amd64 calls the UCRT
+    ``ctanh``, whose tiny imaginary part differs by up to 4 ULP on the long rows (tanh(48.57 + 35.46i): 4 ULP). The
+    complex-unary excuse holds 3 ULP, so exactly the cases with an element past it are carved (the model below is
+    NumSharp's formula, evaluated in float64 as the C# code does). Pin:
+    ``OpenBugsFuzzGapsTests.ComplexTanh_LargeRealPart_ImaginaryUlps``.
+
+    :param case: a generated case.
+    :returns: True when the case is a complex tanh with an element more than 3 ULP from NumPy.
+    """
+    if case["op"] != "tanh" or case["operands"][0]["dtype"] != "complex128":
+        return False
+    op = case["operands"][0]
+    base = np.frombuffer(bytes.fromhex(op["buffer"]), dtype=np.complex128)
+    view = np.lib.stride_tricks.as_strided(base[op["offset"]:], shape=op["shape"],
+                                           strides=[s * 16 for s in op["strides"]]).ravel()
+    expected = np.frombuffer(bytes.fromhex(case["expected"]["buffer"]), dtype=np.complex128)
+    for v, e in zip(view, expected):
+        if np.isfinite(v.real) and np.isfinite(v.imag) and abs(v.real) >= 22:
+            m = np.exp(-abs(v.real))
+            im = 4.0 * np.sin(v.imag) * np.cos(v.imag) * m * m
+            a = np.array([im], dtype=np.float64).view(np.int64)[0]
+            b = np.array([e.imag], dtype=np.float64).view(np.int64)[0]
+            if abs(int(a) - int(b)) > 3:
+                return True
+    return False
+
+
+#: (M, K, N) for the long matmul family, each crossing one of SimdMatMul's edges (MR 8, NR 16 / NR_D 8, MC 64, KC 256,
+#: BLOCKING_THRESHOLD 128): M past the threshold and off the MR / MC panel edges with K = 9 (the k loop's remainder, whose
+#: FMA and mul + add bodies no other tier reaches); K past the threshold with K % 4 = 2; K past KC (a second k block of 3);
+#: N past the threshold off the NR panel edge; a float64 product past 16^3 (blocked below the threshold); the gemv route
+#: (N = 1 with the contraction axis contiguous: one SIMD dot per row).
+LONG_MATMUL_SHAPES = [(130, 9, 17), (5, 130, 7), (7, 259, 3), (9, 6, 131), (17, 19, 18), (37, 131, 1)]
+#: float32 / float64 take SimdMatMul; the integers take the stride-native generic kernel.
+LONG_MATMUL_DTYPES = ["float32", "float64", "int32", "int64"]
+
+
+def _long_matmul_operand(shape, dt, seed):
+    """Small integers in [-3, 3] as dtype ``dt``: every product and every partial sum is exact even in float32
+    (|sum| <= 259 * 9 < 2^24), so the blocked kernel, its FMA and mul + add bodies, the gemv route and NumPy's BLAS all
+    give the same bits whatever their summation order, and the case is portable.
+
+    :param shape: the operand shape.
+    :param dt: the dtype.
+    :param seed: the RNG seed (fixed per case, so the corpus is deterministic).
+    :returns: a fresh C-contiguous array.
+    """
+    return np.random.default_rng(seed).integers(-3, 4, size=shape).astype(dt)
+
+
+def _long_matmul_case(op, tag, dt, base_a, view_a, base_b, view_b, n):
+    """One matmul-tier case (the contract ``gen_matmul_half_depth`` writes), answered by NumPy.
+
+    :param op: ``"matmul"`` or ``"dot"``.
+    :param tag: the layout tag (``long_mm_CC`` ... ``long_mm_vec``).
+    :param dt: the dtype name, for the id.
+    :param base_a: the left operand's C-contiguous base.
+    :param view_a: the left operand as the op sees it.
+    :param base_b: the right operand's base.
+    :param view_b: the right operand's view.
+    :param n: the running case number, for the id.
+    :returns: the case dict.
+    """
+    r = np.asarray(_MATMUL_FNS[op](view_a, view_b))
+    dims = "x".join(str(d) for d in view_a.shape) + "@" + "x".join(str(d) for d in view_b.shape)
+    return {
+        "id": f"{op}/{tag}/{dt}/{dims}/{n}",
+        "op": op, "params": {},
+        "operands": [describe(base_a, view_a), describe(base_b, view_b)],
+        "expected": {"dtype": r.dtype.name, "shape": [int(d) for d in r.shape],
+                     "buffer": np.ascontiguousarray(r).tobytes().hex()},
+        "layout": tag, "valueclass": "exact_ints",
+    }
+
+
+def gen_long_matmul():
+    """The long matmul family: SimdMatMul's blocked kernel across each of its edges, the gemv route and long 1-D inner
+    products, over C / F operand layouts (the packers absorb the strides) with exact operands.
+
+    A 2-D ``np.dot`` takes the same ``MultiplyMatrix`` route as ``np.matmul``, so the matrices are matmul cases only;
+    the 1-D inner products are both (``np.dot``'s is its own fused kernel).
+
+    :returns: the cases (portable: ``RunCorpus`` replays them with the matmul tier's contract).
+    """
+    cases = []
+    n = 0
+    for m, k, cols in LONG_MATMUL_SHAPES:
+        for dt in LONG_MATMUL_DTYPES:
+            a = _long_matmul_operand((m, k), dt, 300 + n)
+            b = _long_matmul_operand((k, cols), dt, 301 + n)
+            for la, lb in (("C", "C"), ("F", "C"), ("C", "F")):
+                base_a, view_a = _mm_layout(a, la)
+                base_b, view_b = _mm_layout(b, lb)
+                cases.append(_long_matmul_case("matmul", f"long_mm_{la}{lb}", dt, base_a, view_a, base_b, view_b, n))
+                n += 1
+    for dt in LONG_MATMUL_DTYPES:
+        v1 = _long_matmul_operand((_long_n(dt),), dt, 500 + n)
+        v2 = _long_matmul_operand((_long_n(dt),), dt, 501 + n)
+        for op in ("matmul", "dot"):
+            cases.append(_long_matmul_case(op, "long_mm_vec", dt, v1, v1, v2, v2, n))
+            n += 1
+    return cases
+
+
+def gen_long_runs():
+    """The long-run tier: the SIMD op families over long operands, split by how their file is replayed.
+
+    Registers ``LONG_LAYOUTS`` / ``LONG_PAIR_LAYOUTS`` into the catalog's dicts (only in this mode's process) and runs
+    the ordinary tier builders over them, so every case has exactly the shape and contract of its source tier. Two
+    classes are carved from the host half, each pinned under [OpenBugs] (``_long_carved_complex_power``,
+    ``_long_carved_complex_tanh``); neither has a SIMD path.
+
+    :returns: ``(portable, host)``: the cases ``RunCorpus`` replays (binary arithmetic, comparisons, bitwise,
+        reductions with their NaN forms, scans, clip, astype, matmul / dot over exact operands) and the cases
+        ``RunHostLibmCorpus`` replays (the unary ufuncs and divmod / power, whose answers are the win-amd64 libm's).
+    """
+    LAYOUTS.update(LONG_LAYOUTS)
+    BINARY_PAIR_LAYOUTS.update(LONG_PAIR_LAYOUTS)
+    with np.errstate(all="ignore"):
+        portable = gen_binary({**BINARY_OPS, **COMPARISON_OPS}, DT_PAIRS, LONG_PAIR_NAMES)
+        portable += gen_binary(BITWISE_BIN_OPS, BITWISE_DT_PAIRS, LONG_PAIR_NAMES)
+        portable += gen_unary({**INVERT_OP, **BITWISE_COUNT_OP}, INT_BOOL_DTYPES, LONG_VALUE_LAYOUTS)
+        portable += gen_reduce(REDUCE_OPS, ALL_DTYPES, LONG_REDUCE_LAYOUTS)
+        portable += gen_reduce(NAN_REDUCE_OPS, NAN_REDUCE_DTYPES, LONG_REDUCE_LAYOUTS)
+        portable += gen_scan(SCAN_OPS, SCAN_DTYPES, LONG_REDUCE_LAYOUTS)
+        portable += gen_clip(CLIP_DTYPES, LONG_VALUE_LAYOUTS)
+        portable += gen_astype(ALL_DTYPES, ALL_DTYPES, LONG_CAST_LAYOUTS)
+        portable += gen_long_matmul()
+        host = gen_unary({**UNARY_OPS, **UNARY_EXTRA_OPS}, ALL_DTYPES, LONG_VALUE_LAYOUTS)
+        host += gen_binary(DIVMOD_POWER_OPS, DT_PAIRS, LONG_PAIR_NAMES)
+    carved = [c for c in host if _long_carved_complex_power(c) or _long_carved_complex_tanh(c)]
+    if carved:
+        print(f"  (carved {len(carved)} long-run cases: complex power with a non-integer exponent (F5) and complex tanh "
+              f"past 3 ULP; pinned in OpenBugsFuzzGapsTests)")
+    host = [c for c in host if not (_long_carved_complex_power(c) or _long_carved_complex_tanh(c))]
+    return portable, host
+
+
 def main():
     here = os.path.dirname(os.path.abspath(__file__))
     corpus_dir = os.path.normpath(os.path.join(here, "..", "NumSharp.Tests.Oracle", "Fuzz", "corpus"))
@@ -25056,6 +25367,12 @@ def main():
         cases += gen_scan_dtype(SCAN_DTYPES, SCAN_DTYPE_LAYOUTS, SCAN_DTYPE_LOOPS)  # cumsum / cumprod dtype=
         cases += char_tier("scan")
         write_jsonl(os.path.join(corpus_dir, "scan.jsonl"), cases)
+    elif mode == "long_runs":
+        # The CPU-profile tier: operands long enough for every vector body, remainder and tail at 512 / 256 / 128 bits
+        # (gen_long_runs). Two files because they replay differently: long_runs_host.jsonl holds the libm-backed ops.
+        portable, host = gen_long_runs()
+        write_jsonl(os.path.join(corpus_dir, "long_runs.jsonl"), portable)
+        write_jsonl(os.path.join(corpus_dir, "long_runs_host.jsonl"), host)
     elif mode == "nanscan":
         # nancumsum is complex ADD (portable, bit-exact); nancumprod is complex MULTIPLY, whose
         # win-amd64 NumPy result is MSVC-FMA-contracted (numpy computes in1r*in2i + in1i*in2r and MSVC

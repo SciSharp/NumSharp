@@ -39,7 +39,8 @@ OUT = REPO / "test" / "NumSharp.Tests.Oracle" / "Fuzz" / "Cpu" / "CPU_DRIFT.md"
 MODES = (
     "conversion creation ndarray multioutput iter nditer_construct nditer_protocol dtype_text out_where errors_full "
     "smoke astype_full cast_boundary binary divmod_power comparison unary reduce where place putmask matmul rounding "
-    "bitwise gcd unary_extra sinc i0 unwrap nanreduce half_minmax scan nanscan stat clip_pyint clip_ufunc reduce_kwargs "
+    "bitwise gcd unary_extra sinc i0 unwrap nanreduce half_minmax scan long_runs nanscan stat clip_pyint clip_ufunc "
+    "reduce_kwargs "
     "minmax_kwargs varstd nanvarstd mean_loops nanmean sum_identity logic modf manip sort tail params aliasing copyto "
     "copyto_full weak_scalar power_fast arange_full errors groupa nan_order reduce_start numpy_f32 matmul_parity "
     "linalg_parity linalg_empty axis_args poly einsum specials precision products random_parity generator_parity fft "
@@ -47,12 +48,24 @@ MODES = (
     "polyweight polypts polygauss polyinterp polyfit polyprint polyclass"
 ).split()
 
-#: The CPU levels compared with the reference: (label, NPY_DISABLE_CPU_FEATURES value). Disabling a feature the CPU lacks
-#: is a silent no-op in NumPy, so on an x86-64-v3 host "reference" is the corpus host's dispatch.
+#: The CPU levels compared with the reference: (label, NPY_DISABLE_CPU_FEATURES value, whether the UCRT's FMA3 routines
+#: are off). Disabling a feature the CPU lacks is a silent no-op in NumPy, so on an x86-64-v3 host "reference" is the
+#: corpus host's dispatch. NumPy's switch does not reach the C runtime: the x64 UCRT picks FMA3 versions of its
+#: transcendental functions (exp, sin, cos, tan, asin, acos, atan, sinh, cosh, tanh, ...) from CPUID by itself, and
+#: NumPy calls them for every float64 function it does not vectorize, so a CPU without FMA3 is only faithful with
+#: `_set_FMA3_enable(0)` as well (measured 2026-12-17 on this host, 400,000 random inputs each: float64 tan 2.6 %, asin
+#: 1.2 %, sin / cos ~1 %, acos 0.5 %, cosh 0.3 %, exp 0.15 % of the results change bits; log / log10 / log2 / pow / cbrt
+#: and the float32 functions but tanhf none).
 LEVELS = (
-    ("reference (x86-64-v3)", "X86_V4 AVX512_ICL AVX512_SPR"),
-    ("x86-64-v2 (no AVX2 / FMA)", "X86_V4 AVX512_ICL AVX512_SPR X86_V3"),
+    ("reference (x86-64-v3)", "X86_V4 AVX512_ICL AVX512_SPR", False),
+    ("x86-64-v2 (no AVX2 / FMA)", "X86_V4 AVX512_ICL AVX512_SPR X86_V3", True),
 )
+
+#: Runs gen_oracle.py (argv[1:] after the script path) with the UCRT's FMA3 routines off, process-wide: NumPy's own
+#: extension modules call the same ucrtbase.dll. The generators import their siblings, which the private tree's folder as
+#: the working directory resolves ('' heads sys.path under -c).
+UCRT_FMA3_OFF = ("import ctypes, runpy, sys; ctypes.cdll.ucrtbase._set_FMA3_enable(0); "
+                 "sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')")
 
 
 def make_tree(root: pathlib.Path) -> pathlib.Path:
@@ -74,13 +87,15 @@ def make_tree(root: pathlib.Path) -> pathlib.Path:
     return corpus
 
 
-def run_mode(tree: pathlib.Path, mode: str, disable: str) -> tuple[str, int, float, str]:
+def run_mode(tree: pathlib.Path, mode: str, disable: str, ucrt_fma3_off: bool) -> tuple[str, int, float, str]:
     """Runs one gen_oracle.py mode in the private tree under a NumPy CPU level.
 
     Args:
         tree: The private tree's root.
         mode: The gen_oracle.py mode.
         disable: The NPY_DISABLE_CPU_FEATURES value (read by NumPy at import, hence a fresh process per mode).
+        ucrt_fma3_off: Turn the UCRT's FMA3 routines off in the generator's process (Windows only: elsewhere the C
+            runtime is another libm with no such switch, and the flag is ignored).
 
     Returns:
         (mode, exit code, seconds, the last 400 characters of stderr for a failure report).
@@ -90,9 +105,12 @@ def run_mode(tree: pathlib.Path, mode: str, disable: str) -> tuple[str, int, flo
     # OpenBLAS changes eigvals' / lstsq's bits.
     env = dict(os.environ, NPY_DISABLE_CPU_FEATURES=disable,
                OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1", MKL_NUM_THREADS="1")
+    script = str(tree / "test" / "oracle" / "gen_oracle.py")
+    # The launcher form only where the switch exists; the plain form keeps sys.path[0] the script's own folder.
+    argv = ([sys.executable, "-c", UCRT_FMA3_OFF, script, mode] if ucrt_fma3_off and sys.platform == "win32"
+            else [sys.executable, script, mode])
     start = time.time()
-    proc = subprocess.run([sys.executable, str(tree / "test" / "oracle" / "gen_oracle.py"), mode],
-                          capture_output=True, text=True, env=env, cwd=tree / "test" / "oracle")
+    proc = subprocess.run(argv, capture_output=True, text=True, env=env, cwd=tree / "test" / "oracle")
     return mode, proc.returncode, time.time() - start, proc.stderr[-400:]
 
 
@@ -159,18 +177,23 @@ def compare(reference_dir: pathlib.Path, level_dir: pathlib.Path) -> tuple[colle
     return drift, total, examples, nonrepro
 
 
-def numpy_identity(disable: str) -> str:
-    """NumPy's version and the dispatch targets it actually enables under a level.
+def numpy_identity(disable: str, ucrt_fma3_off: bool) -> str:
+    """NumPy's version and the dispatch targets it actually enables under a level, and the UCRT's FMA3 state.
 
     Args:
         disable: The NPY_DISABLE_CPU_FEATURES value.
+        ucrt_fma3_off: Whether the level turns the UCRT's FMA3 routines off (reported as the UCRT then answers).
 
     Returns:
-        One line: version, baseline, enabled dispatch targets.
+        One line: version, baseline, enabled dispatch targets, and on Windows the UCRT's `_get_FMA3_enable()`.
     """
     code = ("import numpy as np; from numpy._core._multiarray_umath import __cpu_baseline__ as b, "
             "__cpu_dispatch__ as d, __cpu_features__ as f; "
-            "print(np.__version__, '| baseline', ' '.join(b), '| dispatch on', ' '.join(x for x in d if f.get(x)) or '(none)')")
+            "print(np.__version__, '| baseline', ' '.join(b), '| dispatch on', ' '.join(x for x in d if f.get(x)) or '(none)', end='')")
+    if sys.platform == "win32":
+        # Ask the UCRT itself, after the level's own switch: a wrong flag would otherwise read as a measured level.
+        code = (("import ctypes; ctypes.cdll.ucrtbase._set_FMA3_enable(0); " if ucrt_fma3_off else "import ctypes; ")
+                + code + "; print(' | UCRT FMA3', 'on' if ctypes.cdll.ucrtbase._get_FMA3_enable() else 'off')")
     return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                           env=dict(os.environ, NPY_DISABLE_CPU_FEATURES=disable)).stdout.strip()
 
@@ -189,17 +212,21 @@ def main() -> None:
     a = ap.parse_args()
     modes = a.modes.split(",") if a.modes else list(MODES)
 
-    ident = {label: numpy_identity(disable) for label, disable in LEVELS}
-    if "X86_V3" not in ident[LEVELS[0][0]].split("dispatch on", 1)[-1]:
+    ident = {label: numpy_identity(disable, fma3_off) for label, disable, fma3_off in LEVELS}
+    if "X86_V3" not in ident[LEVELS[0][0]].split("dispatch on", 1)[-1].split("|")[0]:
         raise SystemExit(f"the reference level must dispatch X86_V3 (the corpus host); this host: {ident[LEVELS[0][0]]}")
+    if sys.platform == "win32" and "UCRT FMA3 on" not in ident[LEVELS[0][0]]:
+        # The corpus host's UCRT ran its FMA3 routines; a reference level without them would hide the libm's drift.
+        raise SystemExit(f"the reference level must run the UCRT's FMA3 routines (the corpus host's); "
+                         f"this host: {ident[LEVELS[0][0]]}")
 
     work = pathlib.Path(tempfile.mkdtemp(prefix="numsharp-cpu-drift-"))
     dirs = {}
-    for label, disable in LEVELS:
+    for label, disable, fma3_off in LEVELS:
         tree = work / label.split()[0]
         corpus = make_tree(tree)
         with concurrent.futures.ThreadPoolExecutor(a.jobs) as pool:
-            results = list(pool.map(lambda m: run_mode(tree, m, disable), modes))
+            results = list(pool.map(lambda m: run_mode(tree, m, disable, fma3_off), modes))
         failed = [(m, code, err) for m, code, _, err in results if code != 0]
         print(f"{label}: {len(modes)} modes in {max(s for _, _, s, _ in results):.0f} s (longest mode)")
         if failed:
@@ -215,13 +242,19 @@ def main() -> None:
         "CPU below that level NumSharp and that machine's own NumPy can disagree on exactly these cases. Not a gate.",
         "Generated by `test/oracle/gen_cpu_drift.py`; do not edit by hand.",
         "",
+        "A lower level lowers NumPy's own dispatch (`NPY_DISABLE_CPU_FEATURES`) AND, on Windows, the C runtime's: the x64",
+        "UCRT picks FMA3 versions of its transcendental functions from CPUID by itself, and NumPy calls them for the",
+        "float64 functions it does not vectorize, so its `_set_FMA3_enable(0)` is what a CPU without FMA3 runs. Where",
+        "NumSharp answers through the same UCRT call (the host-libm tiers, `RunHostLibmCorpus`), its case changes on such",
+        "a CPU with NumPy's; the rest are NumPy's own kernels, which NumSharp does not follow.",
+        "",
         f"Host: {platform.processor() or platform.machine()} | {platform.system()} {platform.release()} | Python {platform.python_version()}",
         "",
     ]
-    for label, _ in LEVELS:
+    for label, _, _ in LEVELS:
         lines.append(f"- {label}: NumPy {ident[label]}")
     lines.append("")
-    for label, _ in LEVELS[1:]:
+    for label, _, _ in LEVELS[1:]:
         drift, total, examples, nonrepro = compare(dirs[ref_label], dirs[label])
         drifted = sum(drift.values())
         lines += [

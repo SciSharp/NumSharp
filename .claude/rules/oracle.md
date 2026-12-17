@@ -117,11 +117,29 @@ test/NumSharp.Tests.Oracle/Fuzz/      C# replay harness (no Python)
   reports a guard failure and a failing test.
 - Children skip `Layering` (source scans) and the replay class itself (no recursion). Knobs: `NUMSHARP_CPU_PROFILES`
   (`none` or a list), `NUMSHARP_CPU_PROFILE_FILTER`, `NUMSHARP_CPU_PROFILE_TIMEOUT_MINUTES`.
-- Path reach: `tools/cpu-path-reach/reach.py` (`find_gates.cs` + per-profile line coverage) → `Fuzz/Cpu/REACH.md`.
-  NumPy's own CPU drift: `test/oracle/gen_cpu_drift.py` → `Fuzz/Cpu/CPU_DRIFT.md` (documentation, not a gate).
+- The long-run tier (`gen_oracle.py long_runs` → `long_runs.jsonl` replayed by `LongRuns`, `long_runs_host.jsonl` by
+  `LongRunsHost`): the layout catalog's operands hold 1..40 elements (97 % of the corpus is under 32), so the profiles
+  would prove only each width's scalar tail. Its rows hold 5 × 64 bytes + 7 elements (one unrolled 512-bit iteration, one
+  remainder vector and a scalar tail; more iterations at 256 / 128 bits) for the binary / comparison / bitwise ufuncs, the
+  reductions and their NaN forms, scans, clip, astype, the unary ufuncs and divmod / power, over C / strided / reversed /
+  2-D C and F layouts with extremes and NaNs planted late, plus matmul across each SimdMatMul edge (blocking threshold,
+  KC, the k remainder's FMA body, panel edges, gemv) over small integers (exact in every order). It is registered only in
+  its own mode, so every other file is unchanged.
+- A profile switches every NumSharp path (NumSharp reads no CPUID of its own) but not the platform libm: the x64 UCRT
+  picks FMA3 versions of exp / sin / cos / tan / asin / acos / atan / sinh / cosh / tanh from CPUID itself (up to 2.6 %
+  of float64 results differ with `_set_FMA3_enable(0)`), so the host-libm tiers replay the reference libm under every
+  profile; a real CPU without FMA3 changes those answers for NumSharp and NumPy alike. `gen_cpu_drift.py` turns the
+  UCRT's FMA3 routines off at its x86-64-v2 level.
+- Path reach: `tools/cpu-path-reach/reach.py` (`find_gates.cs` + per-profile line coverage) → `Fuzz/Cpu/REACH.md`;
+  `--bin` replays a private build output (`dotnet build -c Release -f net10.0 -o DIR`). NumPy's own CPU drift:
+  `test/oracle/gen_cpu_drift.py` → `Fuzz/Cpu/CPU_DRIFT.md` (documentation, not a gate).
 - Traps: a `dotnet run` file-based app targets the newest SDK (.NET 11 here), whose switches differ: pin
   `#:property TargetFramework=net10.0` in a repro. Never rebuild the Oracle project while profile children run from its
-  output folder (they load its DLLs).
+  output folder (they load its DLLs): replay a private `-o` build instead, INSIDE the checkout (e.g.
+  `test/NumSharp.Tests.Oracle/bin/private/<tag>/<tfm>`: the random-surface inventory tests look for an ancestor holding
+  `test/oracle/gen_oracle.py` and fail from a folder outside it). A route the host never takes can still hold a
+  runtime-dependent conversion: the long tier's first net8.0 replay found np.mean / np.nanmean over uint64 one ulp off
+  under every profile without AVX2 (the scalar axis reducer's `(double)ulong`, `CLAUDE.md`'s uint64 trap).
 
 ## Tiers
 

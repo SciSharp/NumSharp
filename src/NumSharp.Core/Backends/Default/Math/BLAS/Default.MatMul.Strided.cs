@@ -575,7 +575,8 @@ namespace NumSharp.Backends
                 case NPTypeCode.Int32:   return ((int*)basePtr)[idx];
                 case NPTypeCode.UInt32:  return ((uint*)basePtr)[idx];
                 case NPTypeCode.Int64:   return ((long*)basePtr)[idx];
-                case NPTypeCode.UInt64:  return ((ulong*)basePtr)[idx];
+                // Rounded once like NumPy's cast: .NET 8's own (double)ulong rounds twice from 2^63 on.
+                case NPTypeCode.UInt64:  return Converts.ToDouble(((ulong*)basePtr)[idx]);
                 case NPTypeCode.Char:    return ((char*)basePtr)[idx];
                 case NPTypeCode.Half:    return (double)((Half*)basePtr)[idx];
                 case NPTypeCode.Single:  return ((float*)basePtr)[idx];
@@ -603,7 +604,7 @@ namespace NumSharp.Backends
                 case NPTypeCode.Int32:   return new Complex(((int*)basePtr)[idx], 0);
                 case NPTypeCode.UInt32:  return new Complex(((uint*)basePtr)[idx], 0);
                 case NPTypeCode.Int64:   return new Complex(((long*)basePtr)[idx], 0);
-                case NPTypeCode.UInt64:  return new Complex(((ulong*)basePtr)[idx], 0);
+                case NPTypeCode.UInt64:  return new Complex(Converts.ToDouble(((ulong*)basePtr)[idx]), 0);   // once, as above
                 case NPTypeCode.Char:    return new Complex(((char*)basePtr)[idx], 0);
                 case NPTypeCode.Half:    return new Complex((double)((Half*)basePtr)[idx], 0);
                 case NPTypeCode.Single:  return new Complex(((float*)basePtr)[idx], 0);

@@ -312,7 +312,8 @@ namespace NumSharp.Backends
                 NPTypeCode.Int32 => arr.GetInt32(Array.Empty<long>()),
                 NPTypeCode.UInt32 => arr.GetUInt32(Array.Empty<long>()),
                 NPTypeCode.Int64 => arr.GetInt64(Array.Empty<long>()),
-                NPTypeCode.UInt64 => arr.GetUInt64(Array.Empty<long>()),
+                // Rounded once like NumPy's cast: .NET 8's own (double)ulong rounds twice from 2^63 on.
+                NPTypeCode.UInt64 => NumSharp.Utilities.Converts.ToDouble(arr.GetUInt64(Array.Empty<long>())),
                 NPTypeCode.Char => arr.GetChar(Array.Empty<long>()),
                 NPTypeCode.Half => (double)arr.GetHalf(Array.Empty<long>()),
                 NPTypeCode.Single => arr.GetSingle(Array.Empty<long>()),

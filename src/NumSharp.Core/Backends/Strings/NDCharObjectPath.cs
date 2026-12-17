@@ -456,18 +456,21 @@ namespace NumSharp.Backends.Strings
 
             /// <summary>
             ///     A Python number of a list as a complex128 value — an int correctly rounded to the nearest double (through
-            ///     the 64-bit integer conversions: <c>(double)BigInteger</c> truncates), a bool as 0 / 1.
+            ///     the 64-bit integer conversions: <c>(double)BigInteger</c> truncates, and a uint64 past int64's range
+            ///     through <see cref="NumSharp.Utilities.Converts.ToDouble(ulong)"/>, as .NET 8's own conversion rounds it
+            ///     twice), a bool as 0 / 1.
             /// </summary>
             /// <param name="x">The number (one of the kinds <see cref="TryNumberList"/> accepts).</param>
             /// <returns>The value.</returns>
+            /// <exception cref="OverflowException">A BigInteger past uint64's range (the kinds accepted never carry one).</exception>
             private static Complex PythonComplex(object x) => x switch
             {
                 Complex c => c,
                 bool b => b ? 1.0 : 0.0,
                 float f => f,
                 double d => d,
-                ulong u => u,
-                BigInteger bi => bi >= long.MinValue && bi <= long.MaxValue ? (double)(long)bi : (double)(ulong)bi,
+                ulong u => NumSharp.Utilities.Converts.ToDouble(u),
+                BigInteger bi => bi >= long.MinValue && bi <= long.MaxValue ? (double)(long)bi : NumSharp.Utilities.Converts.ToDouble((ulong)bi),
                 _ => (double)System.Convert.ToInt64(x),
             };
 

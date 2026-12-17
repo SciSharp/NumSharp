@@ -14,7 +14,11 @@ Pipeline (each step can be reused with --reuse):
 
 Usage (from the repository root, after a Release build of the Oracle project):
   python tools/cpu-path-reach/reach.py [--framework net10.0] [--parallel 4] [--reuse] [--profiles a,b]
-                                       [--out test/NumSharp.Tests.Oracle/Fuzz/Cpu/REACH.md]
+                                       [--bin DIR] [--out test/NumSharp.Tests.Oracle/Fuzz/Cpu/REACH.md]
+--bin replays another build output of the Oracle project (`dotnet build -c Release -f net10.0 -o DIR`), so a
+long coverage run never holds the project's own bin/ while it is rebuilt or replayed elsewhere. Keep DIR inside the
+checkout (e.g. test/NumSharp.Tests.Oracle/bin/private/<tag>/net10.0): the random-surface inventory tests look for an
+ancestor holding test/oracle/gen_oracle.py.
 Requires the .NET SDK (find_gates.cs is a file-based app) and the Microsoft.CodeCoverage package the Oracle project
 already restores. Coverage runs are ~2x slower than plain ones; --parallel trades memory (~2-3 GB a run) for time.
 """
@@ -129,7 +133,10 @@ def run_profile(profile: dict, dll: pathlib.Path, work: pathlib.Path, adapter: p
          "--logger", "trx;LogFileName=run.trx", "--results-directory", str(pdir)],
         capture_output=True, text=True, cwd=pdir)
     (pdir / "run.log").write_text(proc.stdout + proc.stderr, encoding="utf-8")
-    cov = sorted(pdir.rglob("*.cobertura.xml"), key=lambda p: p.stat().st_mtime)
+    # Only THIS run's coverage: the folder keeps earlier runs' files, and a run that wrote none (a crash, a missing
+    # assembly) must report no coverage rather than the previous run's hits under its own name.
+    cov = sorted((p for p in pdir.rglob("*.cobertura.xml") if p.stat().st_mtime >= start),
+                 key=lambda p: p.stat().st_mtime)
     return {"name": profile["name"], "exit": proc.returncode, "seconds": round(time.time() - start),
             "coverage": str(cov[-1]) if cov else None, "summary": summary_line(proc.stdout)}
 
@@ -147,13 +154,16 @@ def summary_line(stdout: str) -> str:
     return m[-1].strip() if m else "(no summary line)"
 
 
-def hit_lines(cobertura: str) -> dict[str, set[int]]:
+def hit_lines(cobertura: str, known: dict[str, set[int]] | None = None) -> dict[str, set[int]]:
     """Maps each NumSharp.Core source file to its lines with a coverage hit.
 
     Streams the file (a whole-suite cobertura is tens of MB) and keeps only NumSharp.Core's classes.
 
     Args:
         cobertura: Path to a Microsoft.CodeCoverage cobertura XML.
+        known: When given, receives every EXECUTABLE line of each file (a line the coverage data lists at all, hit or
+            not): a statement with no IL of its own (a declaration without an initializer, a `switch` header, a brace)
+            never appears there, so an outcome is judged by the executable lines inside its span.
 
     Returns:
         {path relative to src/NumSharp.Core with forward slashes: set of 1-based line numbers with hits > 0}.
@@ -169,41 +179,80 @@ def hit_lines(cobertura: str) -> dict[str, set[int]]:
             f = el.get("filename", "").replace("\\", "/")
             current = f[len(core) + 1:] if f.lower().startswith(core + "/") else None
         elif event == "end" and el.tag == "line":
-            if current is not None and el.get("hits", "0") != "0":
-                hits[current].add(int(el.get("number")))
+            if current is not None:
+                number = int(el.get("number"))
+                if known is not None:
+                    known.setdefault(current, set()).add(number)
+                if el.get("hits", "0") != "0":
+                    hits[current].add(number)
             el.clear()
         elif event == "end" and el.tag == "class":
             el.clear()
     return hits
 
 
-def classify(gate: dict, outcome: dict) -> str:
-    """Why an outcome may be unreached here: the hardware it needs, or a corpus gap.
+def proof_lines(gate: dict, outcome: dict, known: dict[str, set[int]]) -> list[int]:
+    """The executable lines whose hit proves an outcome ran.
 
-    Text-based (the condition and the arm label), so it only sorts the report; it never decides a gate.
+    Every line the coverage data knows inside the outcome's span (first..last), excluding the gate's own line (it runs
+    whichever way the branch goes): a hit on any of them means that side executed.
+
+    Args:
+        gate: The gate from gates.json.
+        outcome: One of its outcomes (first / last span).
+        known: The executable lines per file (`hit_lines`' `known`).
+
+    Returns:
+        The proof lines, possibly empty (the outcome is then not measurable: no IL of its own, or it shares the gate's
+        line).
+    """
+    if outcome["first"] <= 0 or outcome["label"] == "same-line":
+        return []
+    executable = known.get(gate["file"], set())
+    return [n for n in range(outcome["first"], outcome["last"] + 1) if n in executable and n != gate["line"]]
+
+
+#: The report's classes of unreached outcomes, in report order.
+CLASSES = (
+    "needs AVX-512",
+    "needs arm64",
+    "path gap: the site runs, this side never does",
+    "site outside the oracle: no outcome of it runs",
+)
+
+
+def classify(gate: dict, outcome: dict, site_reached: bool) -> str:
+    """Why an outcome may be unreached here: the hardware it needs, a path gap, or code the oracle never runs.
+
+    Text-based for the hardware (the condition and the arm label), so it only sorts the report; it never decides a
+    gate. A site whose other outcome some profile reached is a PATH GAP (a CPU route the corpus never sends work down);
+    a site none of whose outcomes ran is code outside the oracle (an API the corpus does not call, or a dead route).
 
     Args:
         gate: A gate from gates.json.
         outcome: One of its outcomes.
+        site_reached: Whether any outcome of the same gate was reached by any profile.
 
     Returns:
-        "needs AVX-512", "needs arm64" or "not driven by the corpus".
+        One of `CLASSES`.
     """
     text = gate["condition"] + " " + outcome["label"]
     if re.search(r"512|Avx512|Avx10|UseX86_512", text):
-        return "needs AVX-512"
+        return CLASSES[0]
     if re.search(r"AdvSimd|Arm64|ArmBase", text):
-        return "needs arm64"
-    return "not driven by the corpus"
+        return CLASSES[1]
+    return CLASSES[2] if site_reached else CLASSES[3]
 
 
-def report(gates: dict, runs: list[dict], hits: dict[str, dict[str, set[int]]], out: pathlib.Path, host: str) -> None:
+def report(gates: dict, runs: list[dict], hits: dict[str, dict[str, set[int]]], known: dict[str, set[int]],
+           out: pathlib.Path, host: str) -> None:
     """Writes the reach report: per profile, per gate kind, and every unreached outcome with its source line.
 
     Args:
         gates: The parsed gates.json (find_gates.cs).
         runs: The profile runs (`run_profile` results), in table order.
         hits: Per profile name, the `hit_lines` map of its coverage.
+        known: The executable lines per file (the union over the runs' coverage data).
         out: The markdown file to write (its folder is created).
         host: One line naming this host's profile and the profiles it cannot reach.
     """
@@ -213,17 +262,22 @@ def report(gates: dict, runs: list[dict], hits: dict[str, dict[str, set[int]]], 
     unreached = []
     per_profile = collections.Counter()
     for g in gates["gates"]:
+        reached_here = []
         for o in g["outcomes"]:
-            if not o["lines"] or o["label"] == "same-line":
+            lines = proof_lines(g, o, known)
+            if not lines:
                 continue
             measurable += 1
-            by = [n for n in names if any(line in hits[n].get(g["file"], ()) for line in o["lines"])]
+            by = [n for n in names if any(line in hits[n].get(g["file"], ()) for line in lines)]
             for n in by:
                 per_profile[n] += 1
             if by:
                 reached_any += 1
-            else:
-                unreached.append((classify(g, o), g, o))
+            reached_here.append((o, bool(by)))
+        site_reached = any(r for _, r in reached_here)
+        for o, r in reached_here:
+            if not r:
+                unreached.append((classify(g, o, site_reached), g, o))
 
     lines = [
         "# CPU path reach",
@@ -247,13 +301,14 @@ def report(gates: dict, runs: list[dict], hits: dict[str, dict[str, set[int]]], 
         f"least one profile: {reached_any}; reached by none: {len(unreached)}"
         + (" (" + ", ".join(f"{n} {c}" for c, n in by_class.most_common()) + ")." if unreached else "."),
         "",
-        "An outcome is measurable when line coverage can see it: an `if` without `else` whose body does not leave the",
-        "block has no measurable \"else\", and a `?:` whose branches share one line has none of its own.",
+        "An outcome is reached when any executable line inside its span (a line the coverage data lists) has a hit; it",
+        "is measurable when its span holds such a line other than the gate's own: an `if` without `else` whose body",
+        "does not leave the block has no measurable \"else\", and a `?:` whose branches share one line has none.",
         "",
         "## Outcomes no profile reached",
         "",
     ]
-    for cls in ("needs AVX-512", "needs arm64", "not driven by the corpus"):
+    for cls in CLASSES:
         group = [(g, o) for c, g, o in unreached if c == cls]
         if not group:
             continue
@@ -273,7 +328,7 @@ def main() -> None:
 
     Raises:
         subprocess.CalledProcessError: find_gates.cs or the profile table could not be run.
-        SystemExit: The coverage collector is missing (see `coverage_adapter_dir`).
+        SystemExit: The Oracle build is missing, or the coverage collector is (see `coverage_adapter_dir`).
     """
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--framework", default="net10.0")
@@ -284,9 +339,17 @@ def main() -> None:
     ap.add_argument("--work", default=str(REPO / "test" / "NumSharp.Tests.Oracle" / "bin" / "cpu-path-reach"))
     ap.add_argument("--reuse", action="store_true", help="reuse gates.json and coverage files from --work")
     ap.add_argument("--out", default=str(ORACLE / "Fuzz" / "Cpu" / "REACH.md"))
+    ap.add_argument("--bin", default="", help="the build output to replay (default: the Oracle project's "
+                                              "bin/<configuration>/<framework>); its framework must be --framework")
     a = ap.parse_args()
 
-    dll = ORACLE / "bin" / a.configuration / a.framework / "NumSharp.Tests.Oracle.dll"
+    # The private-output form must still be the framework the report names (the line coverage and the profile table
+    # are per runtime), so --bin only replaces the directory, never the --framework label. Absolute, because every
+    # profile's `dotnet test` runs with its own work folder as the current directory.
+    bin_dir = pathlib.Path(a.bin).resolve() if a.bin else ORACLE / "bin" / a.configuration / a.framework
+    dll = bin_dir / "NumSharp.Tests.Oracle.dll"
+    if not dll.is_file():
+        raise SystemExit(f"no Oracle build at {dll}: build it first (see the usage notes)")
     work = pathlib.Path(a.work)
     work.mkdir(parents=True, exist_ok=True)
 
@@ -314,9 +377,10 @@ def main() -> None:
     for r in runs:
         print(f"{r['name']:13s} exit {r['exit']} {r['seconds']:5d} s  {r['summary']}")
 
-    hits = {r["name"]: hit_lines(r["coverage"]) for r in runs if r["coverage"]}
+    known: dict[str, set[int]] = {}
+    hits = {r["name"]: hit_lines(r["coverage"], known) for r in runs if r["coverage"]}
     unreachable = [p["name"] for p in table if not (p["reachable"] or p["current"])]
-    report(gates, runs, hits, pathlib.Path(a.out),
+    report(gates, runs, hits, known, pathlib.Path(a.out),
            f"{host} (.NET {a.framework}); not reachable here: {', '.join(unreachable) or 'none'}")
 
 

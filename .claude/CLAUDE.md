@@ -312,6 +312,10 @@ Create issues on `SciSharp/NumSharp` with `gh issue create` (`GH_TOKEN` through 
 - RyuJIT may swap the operands of a commutative operation, so the IL operand order proves nothing about which NaN wins:
   encode NaN priority explicitly (`kernels.md`). RyuJIT also rewrites `(-a) + b` into `b - a`, which changes a NaN's
   sign.
+- A C# conversion of a `ulong` to `double` / `float` (implicit ones too: `double d = u`, `new Complex(u, 0)`, a `switch`
+  arm) rounds twice on .NET 8 from 2^63 on (2^63 + 1025 → 2^63; NumPy's cast gives 2^63 + 2048), and its float32 one goes
+  through float64: convert through `Converts.ToDouble(ulong)` / `Converts.ToSingle(ulong)` (emitted IL:
+  `CachedMethods.ConvertsUInt64ToDouble`). The routes are pinned by `UInt64RoundOnceRouteTests`.
 - `Environment.SetEnvironmentVariable` does not reach a native `getenv` (.NET keeps its own table): go through the CRT
   (`ucrtbase!_putenv_s` / `libc!setenv`).
 - `/` on an integer NDArray is TRUE division: `(ar / 64 % 2) == 0` is not a run-of-64 mask; use `np.floor_divide`.

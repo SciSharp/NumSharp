@@ -1318,10 +1318,17 @@ namespace NumSharp.Backends.Kernels
         }
 
         /// <summary>ulong -> double (same magic bias trick as <see cref="WidenI64ToF64"/>, unsigned
-        /// magic constants). Bit-exact with (double)x over the whole uint64 range (verified incl.
-        /// ±MaxValue, 2^63, 2^53±1).</summary>
+        /// magic constants), rounded ONCE to nearest-even over the whole uint64 range like NumPy's C cast
+        /// (verified incl. ±MaxValue, 2^63, 2^53±1): hi·2³² − 2⁵² and 2⁵² + lo are exact, so the final add
+        /// is the only rounding. The scalar tail must give the same bits, so it goes through
+        /// <see cref="NumSharp.Utilities.Converts.ToDouble(ulong)"/>, not the language's (double)x — .NET 8
+        /// converts from 2⁶³ on as signed and adds 2⁶⁴, rounding twice, which put a column's mean one ulp off
+        /// whenever it fell in the tail.</summary>
         internal readonly unsafe struct WidenU64ToF64 : IWidenLoad<double>
         {
+            /// <summary>Four uint64 lanes as float64, each rounded once (AVX2: the caller gates on it).</summary>
+            /// <param name="p">The first of four contiguous uint64 elements (unaligned is fine).</param>
+            /// <returns>The four values, nearest-even.</returns>
             [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
             public static Vector256<double> Load4(byte* p)
             {
@@ -1331,8 +1338,11 @@ namespace NumSharp.Backends.Kernels
                 return Avx.Add(Avx.Subtract(hi, Vector256.Create(0x4530000000100000L).AsDouble()), lo);
             }
 
+            /// <summary>One uint64 as float64 for the tail, the same bits as a <see cref="Load4"/> lane.</summary>
+            /// <param name="p">The element.</param>
+            /// <returns>The value, rounded once to nearest-even.</returns>
             [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-            public static double LoadScalar(byte* p) => *(ulong*)p;
+            public static double LoadScalar(byte* p) => NumSharp.Utilities.Converts.ToDouble(*(ulong*)p);
         }
 
         /// <summary>short -> double (VPMOVSXWD + VCVTDQ2PD).</summary>
