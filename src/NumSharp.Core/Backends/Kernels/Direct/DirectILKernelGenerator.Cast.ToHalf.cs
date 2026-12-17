@@ -9,7 +9,7 @@ namespace NumSharp.Backends.Kernels
         // =====================================================================
         // DirectILKernelGenerator.Cast.ToHalf.cs
         //   X -> Half (float16) contiguous + strided casts for the SIMD-safe sources
-        //   {bool,u8,i8,i16,u16,char,i32,f32}.
+        //   (Boolean has its own normalized kernels in Cast.FromBool.cs).
         //
         //   Phase-0/Wave-7 left f16 as the ONLY losing DST column (geomean ~0.78): every
         //   X->f16 fell to the scalar generic emitter. There is NO F16C in this .NET (no
@@ -314,7 +314,7 @@ namespace NumSharp.Backends.Kernels
             return i;
         }
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
-        private static unsafe long BulkByteToHalf(void* s, void* d, long n)    // zero-extend bool/u8
+        private static unsafe long BulkByteToHalf(void* s, void* d, long n)    // zero-extend u8
         {
             byte* src = (byte*)s; ushort* dst = (ushort*)d; long i = 0;
             for (; i + 16 <= n; i += 16)
@@ -373,7 +373,7 @@ namespace NumSharp.Backends.Kernels
         { long i = BulkDoubleToHalf(s, d, n); double* p = (double*)s; ushort* o = (ushort*)d; for (; i < n; i++) o[i] = DoubleToHalfBits(p[i]); }
 
         /// <summary>
-        /// Contiguous <see cref="CastKernel"/> for {bool,u8,i8,i16,u16,char,i32,f32} -&gt; Half,
+        /// Contiguous <see cref="CastKernel"/> for numeric sources other than Boolean to Half,
         /// or null. Bit-exact with NumPy 2.4.2 (Giesen RTNE, sNaN-preserving).
         /// </summary>
         internal static unsafe CastKernel TryGetXToHalfKernel(NPTypeCode srcType, NPTypeCode dstType)
@@ -381,7 +381,6 @@ namespace NumSharp.Backends.Kernels
             if (dstType != NPTypeCode.Half || !Avx2.IsSupported) return null;
             switch (srcType)
             {
-                case NPTypeCode.Boolean:
                 case NPTypeCode.Byte: return CastByteToHalfContig;
                 case NPTypeCode.SByte: return CastSByteToHalfContig;
                 case NPTypeCode.Int16: return CastInt16ToHalfContig;
@@ -412,14 +411,13 @@ namespace NumSharp.Backends.Kernels
         private static unsafe void StridedDoubleToHalf(void* s, void* d, long* ss, long* ds, long* sh, int nd) => StridedNarrowDriver(s, d, ss, ds, sh, nd, 8, 2, &BulkDoubleToHalf, &ConvDoubleToHalf);
 
         /// <summary>
-        /// Strided <see cref="StridedCastKernel"/> for {bool,u8,i8,i16,u16,char,i32,f32} -&gt; Half, or null.
+        /// Strided <see cref="StridedCastKernel"/> for numeric sources other than Boolean to Half, or null.
         /// </summary>
         internal static unsafe StridedCastKernel TryGetXToHalfStridedKernel(NPTypeCode srcType, NPTypeCode dstType)
         {
             if (dstType != NPTypeCode.Half || !Avx2.IsSupported) return null;
             switch (srcType)
             {
-                case NPTypeCode.Boolean:
                 case NPTypeCode.Byte: return StridedByteToHalf;
                 case NPTypeCode.SByte: return StridedSByteToHalf;
                 case NPTypeCode.Int16: return StridedInt16ToHalf;

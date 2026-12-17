@@ -1,8 +1,9 @@
+using System.Numerics;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
 
 // =============================================================================
-// DirectILKernelGenerator.Cast.FromBool.cs - Boolean-source contig cast kernels
+// DirectILKernelGenerator.Cast.FromBool.cs - Boolean-source cast kernels
 // =============================================================================
 //
 // RESPONSIBILITY:
@@ -19,9 +20,8 @@ using System.Runtime.Intrinsics.X86;
 // every destination dtype. Scalar tails use the same `!= 0` test, so body and
 // tail agree on every byte value.
 //
-// Plain C# V256 helpers (the CountTrueSimdHelper / ArgMaxBoolHelper pattern) —
-// the CastKernel delegate binds them directly, no IL emission needed. Hosts
-// without V256 return null and keep the correct scalar path.
+// The CastKernel delegate binds these C# helpers directly. Half uses the runtime
+// vector width and a scalar tail. Other destinations require V256 here.
 //
 // =============================================================================
 
@@ -33,16 +33,18 @@ namespace NumSharp.Backends.Kernels
 
         /// <summary>
         /// Contig cast kernel for a Boolean SOURCE: normalized widen/convert to the integer and
-        /// float dtypes. Returns null for other destinations (Half/Complex/Decimal keep the
-        /// scalar normalize path) and on hosts without V256.
+        /// float dtypes. Complex and Decimal keep the scalar normalize path.
         /// </summary>
         internal static CastKernel TryGetBoolSourceKernel(NPTypeCode srcType, NPTypeCode dstType)
         {
-            if (srcType != NPTypeCode.Boolean || !Vector256.IsHardwareAccelerated)
+            if (srcType != NPTypeCode.Boolean)
                 return null;
 
             unsafe
             {
+                if (dstType == NPTypeCode.Half) return BoolCastF16;
+                if (!Vector256.IsHardwareAccelerated) return null;
+
                 return dstType switch
                 {
                     NPTypeCode.Byte or NPTypeCode.SByte => BoolCast1B,
@@ -139,6 +141,42 @@ namespace NumSharp.Backends.Kernels
             for (; i < count; i++)
                 d[i] = (ulong)(s[i] != 0 ? 1 : 0);
         }
+
+        // NumPy converts (x != 0) to float16. The only possible bit patterns are +0 and +1,
+        // so multiply normalized ushort lanes by the encoding of +1 (no floating-point arithmetic).
+        private const ushort HalfOneBits = 0x3c00;
+
+        [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
+        private static unsafe long BulkBoolToHalf(void* src, void* dst, long count)
+        {
+            if (!Vector.IsHardwareAccelerated) return 0;
+            byte* s = (byte*)src;
+            ushort* d = (ushort*)dst;
+            var one = new Vector<ushort>(HalfOneBits);
+            long i = 0;
+            for (long last = count - Vector<byte>.Count; i <= last; i += Vector<byte>.Count)
+            {
+                var normalized = Vector.Min(Vector.Load(s + i), Vector<byte>.One);
+                Vector.Widen(normalized, out var lo, out var hi);
+                (lo * one).Store(d + i);
+                (hi * one).Store(d + i + Vector<ushort>.Count);
+            }
+            return i;
+        }
+
+        [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
+        private static unsafe void ConvBoolToHalf(void* src, void* dst)
+            => *(ushort*)dst = *(byte*)src == 0 ? (ushort)0 : HalfOneBits;
+
+        [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
+        private static unsafe void BoolCastF16(void* src, void* dst, long count)
+        {
+            for (long i = BulkBoolToHalf(src, dst, count); i < count; i++)
+                ConvBoolToHalf((byte*)src + i, (ushort*)dst + i);
+        }
+
+        private static unsafe void StridedBoolToHalf(void* src, void* dst, long* ss, long* ds, long* shape, int ndim)
+            => StridedNarrowDriver(src, dst, ss, ds, shape, ndim, 1, 2, &BulkBoolToHalf, &ConvBoolToHalf);
 
         /// <summary>bool -> float32: widen to int32 lanes then vcvtdq2ps (0/1 are exact).</summary>
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]

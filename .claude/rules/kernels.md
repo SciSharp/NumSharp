@@ -67,6 +67,9 @@ Casts:
   the exponent-bias splice, one round-to-nearest-even rounding).
 - float16 through Giesen's bit tricks: f16→f32 keeps NaN payloads, f16→f64 keeps a signalling NaN signalling, X→f16
   keeps sNaN; int64/uint64→f16 clamps |v| ≥ 65520 to a ±70000 sentinel, packs the low 32 bits, converts, then narrows.
+- Boolean→float16 in `.Cast.FromBool` normalizes every nonzero storage byte to one before widening. A runtime-width
+  `Vector<ushort>` multiply by `0x3c00` produces the two possible binary16 encodings. The strided driver shares the
+  vector body and scalar conversion. `Casting/BooleanToHalfCastTests.cs` checks raw bytes and buffer boundaries.
 - complex128→{int, bool} through a real-part deinterleave; *→bool is `!= 0`, float16 truthiness is
   `(bits & 0x7fff) != 0` (±0 → False, NaN/inf → True).
 - Strided rows gather (4- and 8-byte elements) or stage gather → buffer → convert. 1- and 2-byte strided and reversed
