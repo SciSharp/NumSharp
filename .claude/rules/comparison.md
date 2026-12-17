@@ -85,14 +85,19 @@ paths:
 
 ## Close comparisons
 
-`Default.IsClose.cs` and `Default.AllClose.cs` share `Backends/Kernels/CloseScan.cs` for dense real
+`Default.IsClose.cs` and `Default.AllClose.cs` share `Backends/Kernels/CloseScan.cs` for dense numeric
 pairs with the same shape, order and supported precision. Float64 also accepts float64 scalars
 and float16 accepts strong float16 scalars. Keep the reference asymmetric. Only `b` must be finite for the tolerance comparison.
 Round the multiplication before adding `atol`. A difference of infinity passes an infinite tolerance,
 and exact equality handles equal infinities. `isclose` returns a typed view of the mask. `allclose`
 checks the lanes directly. `Default.ArrayEqual.cs` uses the exact comparison with paired NaNs for
-equal-shape float16, float32 or float64 operands of one dtype and order when `equal_nan` is set. Complex
-NaNs count by whole element and stay on the composition. See `Logic/CloseScanTests.cs`, the
+equal-shape float16, float32 or float64 operands of one dtype and order when `equal_nan` is set.
+Complex `array_equal` keeps its composition. For two dense complex128 arrays in a common order,
+`CloseScan.Complex.cs` skips equal blocks and computes four distances and reference magnitudes at
+a time on x86 with FMA. The ratio squared plus one inside each magnitude is fused. The tolerance
+stays two operations. Exceptional blocks, tails and other CPUs use `NDComplexMath.Abs`. A NaN in
+either component counts for the whole element. Complex scalars, mixed precision and broadcasts
+keep the composition. See `Logic/CloseScanTests.cs`, `Logic/ComplexCloseTests.cs`, the
 `logic` corpus and `docs/plans/default-engine-performance.md` for the scope and measurements.
 
 ## The comparison ufuncs

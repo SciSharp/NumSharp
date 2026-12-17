@@ -1,0 +1,153 @@
+#:project ../../../src/NumSharp.Core/NumSharp.Core.csproj
+#:property PublishAot=false
+// First run numpy_twins.py complex_close DIR. Use two frozen Release DLLs, then repeat with reverse.
+using System.Diagnostics;
+using System.Globalization;
+using System.Numerics;
+using System.Reflection;
+using System.Runtime.Loader;
+using System.Security.Cryptography;
+using NumSharp;
+
+internal static class ComplexCloseProbe
+{
+    private static volatile bool _all;
+
+    private static void Main(string[] args)
+    {
+        CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+        if (args.Length is < 3 or > 4) throw new ArgumentException("DIR BEFORE.dll AFTER.dll [reverse]");
+        if (Environment.GetEnvironmentVariable("NS_PROBE_AFFINITY") is { Length: > 0 } affinity)
+            Pin((IntPtr)Convert.ToInt64(affinity, 16));
+
+        bool reverse = args.Contains("reverse");
+        var before = Load(args[reverse ? 2 : 1]);
+        var after = Load(args[reverse ? 1 : 2]);
+        if (reverse) (before, after) = (after, before);
+        var rows = File.ReadAllLines(Path.Combine(args[0], "cases.tsv"));
+        if (reverse) Array.Reverse(rows);
+        Console.WriteLine("case,batch,before_us,after_us,before_managed_bytes,after_managed_bytes");
+        foreach (string row in rows)
+        {
+            var x = before(args[0], row);
+            var y = after(args[0], row);
+            try
+            {
+                string key = row.Split('\t')[0];
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                Measure(x.run, 4);
+                Measure(y.run, 4);
+                Thread.Sleep(30);
+                int nx = Calls(x.run), ny = Calls(y.run);
+                for (int i = 0; i < 12; i++)
+                {
+                    bool first = (i % 2 == 0) != reverse;
+                    var a = first ? Measure(x.run, nx) : default;
+                    var b = Measure(y.run, ny);
+                    if (!first) a = Measure(x.run, nx);
+                    Console.WriteLine($"{key},{i},{a.us:R},{b.us:R},{a.bytes},{b.bytes}");
+                }
+            }
+            finally
+            {
+                x.dispose();
+                y.dispose();
+            }
+        }
+    }
+
+    private static void Pin(IntPtr mask)
+    {
+        if (OperatingSystem.IsWindows() || OperatingSystem.IsLinux())
+        {
+            using var process = Process.GetCurrentProcess();
+            process.ProcessorAffinity = mask;
+            process.Refresh();
+            if (process.ProcessorAffinity != mask) throw new InvalidOperationException("Affinity failed.");
+            return;
+        }
+        throw new PlatformNotSupportedException("Processor affinity requires Windows or Linux.");
+    }
+
+    private static Func<string, string, (Action run, Action dispose)> Load(string path)
+    {
+        var context = new AssemblyLoadContext(path);
+        var core = context.LoadFromAssemblyPath(Path.GetFullPath(path));
+        Console.Error.WriteLine($"{core.Location} {core.ManifestModule.ModuleVersionId}");
+        var probe = context.LoadFromAssemblyPath(typeof(ComplexCloseProbe).Assembly.Location);
+        return probe.GetType(nameof(ComplexCloseProbe))!.GetMethod(nameof(Prepare))!
+            .CreateDelegate<Func<string, string, (Action, Action)>>();
+    }
+
+    public static (Action, Action) Prepare(string root, string row)
+    {
+        if (typeof(np).Assembly.GetCustomAttribute<DebuggableAttribute>()?.IsJITOptimizerDisabled == true)
+            throw new InvalidOperationException("Use Release builds.");
+        string[] fields = row.Split('\t'), parts = fields[0].Split('/');
+        string test = parts[1];
+        int n = int.Parse(parts[2]), side = (int)Math.Sqrt(n);
+        double rtol = double.Parse(fields[1]), atol = double.Parse(fields[2]);
+        bool equalNan = fields[3] == "1";
+        var owned = new List<NDArray>();
+        NDArray Own(NDArray item) { owned.Add(item); return item; }
+        NDArray Data(string which) => Own(np.load_npy(Path.Combine(root, $"{which}-{n}.npy")));
+        var a = Data("a");
+        var b = test switch { "same" => a, "equal" => Own(a.copy()), "random" => Data("b"), _ => Data("near") };
+        switch (test)
+        {
+            case "first": b.SetAtIndex(Complex.Zero, 0); break;
+            case "middle": b.SetAtIndex(Complex.Zero, n / 2); break;
+            case "last": b.SetAtIndex(Complex.Zero, n - 1); break;
+            case "paired-nan":
+                for (int i = 0; i < n; i += 97)
+                {
+                    a.SetAtIndex(new Complex(double.NaN, a.GetComplex(i).Imaginary), i);
+                    b.SetAtIndex(new Complex(b.GetComplex(i).Real, double.NaN), i);
+                }
+                break;
+            case "offset": a = Own(a["1:"]); b = Own(b["1:"]); break;
+            case "fortran":
+                a = Own(Own(a.reshape(side, side)).T);
+                b = Own(Own(b.reshape(side, side)).T);
+                break;
+            case "reverse": a = Own(a["::-1"]); b = Own(b["::-1"]); break;
+            case "broadcast": a = Own(a.reshape(side, side)); b = Own(b[$":{side}"]); break;
+            case "mixed": b = Own(Own(np.real(b)).copy()); break;
+            case "scalar": b = Own(np.array(b.GetComplex(0))); break;
+        }
+
+        NDArray Mask() => np.isclose(a, b, rtol, atol, equalNan);
+        bool All() => np.allclose(a, b, rtol, atol, equalNan);
+        using var mask = Mask();
+        if (mask.typecode != NPTypeCode.Boolean || string.Join(",", mask.shape) != fields[4] ||
+            string.Join(",", mask.Shape.Strides) != fields[5] || mask.flags.owndata || !mask.Shape.IsWriteable ||
+            !string.Equals(Convert.ToHexString(SHA256.HashData(mask.tobytes())), fields[6], StringComparison.OrdinalIgnoreCase) ||
+            All() != (fields[7] == "1"))
+            throw new InvalidOperationException($"NumPy mismatch on {fields[0]} in {typeof(np).Assembly.Location}");
+
+        void Release()
+        {
+            for (int i = owned.Count - 1; i >= 0; i--) owned[i].Dispose();
+        }
+        Action run = parts[0] == "isclose" ? () => Mask().Dispose() : () => _all = All();
+        return (run, Release);
+    }
+
+    // Separate batch sizes keep an early allclose exit above the timer's resolution.
+    private static int Calls(Action run)
+    {
+        double us = Measure(run, 4).us;
+        if (us < 10) us = Measure(run, 256).us;
+        return Math.Clamp((int)Math.Round(4000 / Math.Max(us, 0.01)), 1, 50000);
+    }
+
+    private static (double us, long bytes) Measure(Action run, int calls)
+    {
+        long allocated = GC.GetAllocatedBytesForCurrentThread();
+        long start = Stopwatch.GetTimestamp();
+        for (int i = 0; i < calls; i++) run();
+        double us = (Stopwatch.GetTimestamp() - start) * (1e6 / Stopwatch.Frequency) / calls;
+        return (us, (GC.GetAllocatedBytesForCurrentThread() - allocated) / calls);
+    }
+}
