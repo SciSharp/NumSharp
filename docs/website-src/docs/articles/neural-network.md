@@ -9,23 +9,23 @@ description: "Build a fully operational neural network using only NumSharp"
 
 <p class="ns-article-sub">Build a fully operational neural network using only NumSharp</p>
 
-<figure class="ns-figure"><img src="~/images/articles/neural-network/header-training.gif" alt="header training"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/neural-network/header-training.gif" title="Open the full-size picture"><img src="~/images/articles/neural-network/header-training.gif" alt="header training"></a></figure>
 
 <p>Using high-level frameworks like <a href="https://github.com/dotnet/TorchSharp">TorchSharp</a>, <a href="https://github.com/SciSharp/TensorFlow.NET">TensorFlow.NET</a> or <a href="https://dotnet.microsoft.com/en-us/apps/ai/ml-dotnet">ML.NET</a> allows us to build very complex models quickly. However, it is worth taking the time to look inside and understand underlying concepts. This time we will try to utilize our knowledge and build a fully operational <a href="https://en.wikipedia.org/wiki/Neural_network_(machine_learning)">neural network</a> using only <a href="https://github.com/SciSharp/NumSharp">NumSharp</a>. Finally, we will also test our model — solve simple <a href="https://en.wikipedia.org/wiki/Statistical_classification">classification problem</a> and compare its performance with NN built with TorchSharp.</p>
 
 <p><strong>Note:</strong> Obviously, today’s post will consist in large part of code snippets written in <a href="https://learn.microsoft.com/en-us/dotnet/csharp/">C#</a>. I hope, however, that the reading will not be too boring. :) You will also find short comments in places that I consider to be not clear or worthy of attention.</p>
 
-<figure class="ns-figure"><img src="~/images/articles/neural-network/fig1-architecture.png" alt="Figure 1. Example of dense neural network architecture"><figcaption><strong>Figure 1.</strong> Example of dense neural network architecture</figcaption></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/neural-network/fig1-architecture.png" title="Open the full-size picture"><img src="~/images/articles/neural-network/fig1-architecture.png" alt="Figure 1. Example of dense neural network architecture"></a><figcaption><strong>Figure 1.</strong> Example of dense neural network architecture</figcaption></figure>
 
 ### First things first
 
 <p>Before we start programming, let’s stop for a moment and prepare a basic roadmap. <strong>Our goal is to create a program capable of creating a densely connected neural network with the specified architecture (number and size of layers and appropriate <a href="https://en.wikipedia.org/wiki/Activation_function">activation function</a>).</strong> An example of such a network is presented in Figure 1. <strong>Above all, we must be able to train our network and make predictions using it.</strong></p>
 
-<figure class="ns-figure"><img src="~/images/articles/neural-network/fig2-blueprint.gif" alt="Figure 2. Neural network blueprint"><figcaption><strong>Figure 2.</strong> Neural network blueprint</figcaption></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/neural-network/fig2-blueprint.gif" title="Open the full-size picture"><img src="~/images/articles/neural-network/fig2-blueprint.gif" alt="Figure 2. Neural network blueprint"></a><figcaption><strong>Figure 2.</strong> Neural network blueprint</figcaption></figure>
 
 <p>Diagram above shows what operations will have to be performed during the training of our NN. It also shows how many parameters we will have to update and read at different stages of a single iteration. Building the right data structure and skillfully managing its state is one of the most difficult parts of our task. Due to time limits, I will not describe in detail the role of each of parameters shown in the figure.</p>
 
-<figure class="ns-figure"><img src="~/images/articles/neural-network/fig3-dimensions.png" alt="Figure 3. Dimensions of weight matrix W and bias vector b for layer l."><figcaption><strong>Figure 3.</strong> Dimensions of weight matrix <strong>W</strong> and bias vector <strong>b</strong> for layer l.</figcaption></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/neural-network/fig3-dimensions.png" title="Open the full-size picture"><img src="~/images/articles/neural-network/fig3-dimensions.png" alt="Figure 3. Dimensions of weight matrix W and bias vector b for layer l."></a><figcaption><strong>Figure 3.</strong> Dimensions of weight matrix <strong>W</strong> and bias vector <strong>b</strong> for layer l.</figcaption></figure>
 
 ### Initiation of neural network layers
 
@@ -75,7 +75,7 @@ Dictionary<string, NDArray> InitLayers(Layer[] nnArchitecture,
 
 <p>The use of small values increases the efficiency of our algorithm during first iterations. Looking at the graph of the <a href="https://en.wikipedia.org/wiki/Sigmoid_function">sigmoid function</a>, shown in Figure 4, we can see that it becomes almost flat for large values, what has significant effect on the speed of learning of our NN. All in all parameter initiation using small random numbers is simple approach, but it guarantees <strong>good enough</strong> starting point for our algorithm. Prepared parameters values are stored in a C# <a href="https://learn.microsoft.com/en-us/dotnet/api/system.collections.generic.dictionary-2">Dictionary</a> with a key that uniquely identifies their parent layer. The dictionary is returned at the end of the function, so we will have access to its contents in the next stages of our algorithm.</p>
 
-<figure class="ns-figure"><img src="~/images/articles/neural-network/fig4-activations.gif" alt="Figure 4. Activation functions used in the algorithm."><figcaption><strong>Figure 4.</strong> Activation functions used in the algorithm.</figcaption></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/neural-network/fig4-activations.gif" title="Open the full-size picture"><img src="~/images/articles/neural-network/fig4-activations.gif" alt="Figure 4. Activation functions used in the algorithm."></a><figcaption><strong>Figure 4.</strong> Activation functions used in the algorithm.</figcaption></figure>
 
 ### Activation functions
 
@@ -123,9 +123,9 @@ NDArray ReluBackward(NDArray dA, NDArray Z)
 
 <p>This part of the code is probably the most straightforward and easy to understand. Given input signal from the previous layer, we compute <a href="https://en.wikipedia.org/wiki/Affine_transformation">affine transformation</a> <strong>Z</strong> and then apply selected activation function. By using NumSharp, we can leverage <a href="https://en.wikipedia.org/wiki/Array_programming">vectorization</a> — performing matrix operations, for the whole layer and whole batch of examples at once. This eliminates iteration and significantly speeds up our calculations. In addition to the calculated matrix <strong>A</strong>, our function also returns an intermediate value <strong>Z</strong>. What for? The answer is shown in Figure 2. <strong>We will need Z during the backward step.</strong></p>
 
-<figure class="ns-figure"><img src="~/images/articles/neural-network/formula-forward.png" alt="formula forward"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/neural-network/formula-forward.png" title="Open the full-size picture"><img src="~/images/articles/neural-network/formula-forward.png" alt="formula forward"></a></figure>
 
-<figure class="ns-figure"><img src="~/images/articles/neural-network/fig5-forward-dims.png" alt="Figure 5. Dimensions of individual matrices used in a forward step."><figcaption><strong>Figure 5.</strong> Dimensions of individual matrices used in a forward step.</figcaption></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/neural-network/fig5-forward-dims.png" title="Open the full-size picture"><img src="~/images/articles/neural-network/fig5-forward-dims.png" alt="Figure 5. Dimensions of individual matrices used in a forward step."></a><figcaption><strong>Figure 5.</strong> Dimensions of individual matrices used in a forward step.</figcaption></figure>
 
 <p>Using a pre-prepared one layer step forward function, we can now easily build a whole forward propagation step. This is a slightly more complex function, whose role is not only to perform predictions but also to organize the collection of intermediate values. It returns, among other things, C# Dictionary, which contains <strong>A</strong> and <strong>Z</strong> values computed for particular layers.</p>
 
@@ -159,7 +159,7 @@ NDArray ReluBackward(NDArray dA, NDArray Z)
 
 <p>In order to monitor our progress and make sure that we are moving in right direction, we should routinely calculate the value of the <a href="https://en.wikipedia.org/wiki/Loss_function">loss function</a>. <strong>“Generally speaking, the loss function is designed to show how far we are from the ‘ideal’ solution.”</strong> It is selected according to the problem we plan to solve, and frameworks such as TorchSharp have many options to choose from. Because I am planning to test our NN for the classification of points between two classes, I decided to use <a href="https://en.wikipedia.org/wiki/Cross-entropy">binary crossentropy</a>, which is defined by the following formulas. To get more information about the learning process, I have also decided to implement a function that will calculate accuracy.</p>
 
-<figure class="ns-figure"><img src="~/images/articles/neural-network/formula-cost.png" alt="formula cost"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/neural-network/formula-cost.png" title="Open the full-size picture"><img src="~/images/articles/neural-network/formula-cost.png" alt="formula cost"></a></figure>
 
 ```csharp
 double GetCostValue(NDArray YHat, NDArray Y)
@@ -214,13 +214,13 @@ double GetAccuracyValue(NDArray YHat, NDArray Y)
 
 <p>Often people confuse backward propagation with <a href="https://en.wikipedia.org/wiki/Gradient_descent">gradient descent</a>, but in fact these are two separate matters. The purpose of the first one is to calculate the <a href="https://en.wikipedia.org/wiki/Gradient">gradient</a> effectively, whereas the second one is to use the calculated gradient to optimize. In NN, we calculate the gradient of the cost function (discussed earlier) in respect to parameters, but backpropagation can be used to calculate derivatives of any function. <strong>The essence of this algorithm is the recursive use of a <a href="https://en.wikipedia.org/wiki/Chain_rule">chain rule</a> known from differential calculus — calculate a derivative of functions created by assembling other functions, whose derivatives we already know.</strong> This process - for one network layer - is described by the following formulas. Unfortunately, due to the fact that this article focuses mainly on practical implementation, I’ll omit the derivation. Looking at the formulas, it becomes obvious why we decided to remember the values of the <strong>A</strong> and <strong>Z</strong> matrices for intermediate layers in a forward step.</p>
 
-<figure class="ns-figure"><img src="~/images/articles/neural-network/formula-backward.png" alt="formula backward"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/neural-network/formula-backward.png" title="Open the full-size picture"><img src="~/images/articles/neural-network/formula-backward.png" alt="formula backward"></a></figure>
 
-<figure class="ns-figure"><img src="~/images/articles/neural-network/fig6-single-layer.png" alt="Figure 6. Forward and backward propagation for a single layer."><figcaption><strong>Figure 6.</strong> Forward and backward propagation for a single layer.</figcaption></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/neural-network/fig6-single-layer.png" title="Open the full-size picture"><img src="~/images/articles/neural-network/fig6-single-layer.png" alt="Figure 6. Forward and backward propagation for a single layer."></a><figcaption><strong>Figure 6.</strong> Forward and backward propagation for a single layer.</figcaption></figure>
 
 <p>Just like in the case of forward propagation, I decided to split the calculations into two separate functions. The first one — shown in Snippet 7 — focuses on a single layer and boils down to rewriting above formulas in NumSharp. The second one, representing full backward propagation, deals primarily with key juggling to read and update values in three dictionaries. We start by calculating a derivative of the cost function with respect to the prediction vector — result of forward propagation. This is quite trivial as it only consists of rewriting the following formula. Then iterate through the layers of the network starting from the end and calculate the derivatives with respect to all parameters according to the diagram shown in Figure 6. Ultimately, function returns a C# Dictionary containing the gradient we are looking for.</p>
 
-<figure class="ns-figure"><img src="~/images/articles/neural-network/formula-dl-dyhat.png" alt="formula dl dyhat"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/neural-network/formula-dl-dyhat.png" title="Open the full-size picture"><img src="~/images/articles/neural-network/formula-dl-dyhat.png" alt="formula dl dyhat"></a></figure>
 
 ```csharp
 Dictionary<string, NDArray> FullBackwardPropagation(NDArray YHat,
@@ -258,7 +258,7 @@ Dictionary<string, NDArray> FullBackwardPropagation(NDArray YHat,
 
 <p>The goal of this method is to update network parameters using gradient optimisation. In this way, we try to bring our target function closer to a minimum. To accomplish this task, we will use two dictionaries provided as function arguments: <code>paramsValues</code>, which stores the current values of parameters, and <code>gradsValues</code>, which stores cost function derivatives calculated with respect to these parameters. Now you only need to apply the following equations for each layer. This is a very simple optimization algorithm, but I decided to use it because it is a great starting point for more advanced optimizers.</p>
 
-<figure class="ns-figure"><img src="~/images/articles/neural-network/formula-update.png" alt="formula update"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/neural-network/formula-update.png" title="Open the full-size picture"><img src="~/images/articles/neural-network/formula-update.png" alt="formula update"></a></figure>
 
 ```csharp
 Dictionary<string, NDArray> Update(
@@ -315,8 +315,8 @@ Dictionary<string, NDArray> Update(
 
 <p>It’s high time to see if our model can solve a simple classification problem. I generated a dataset consisting of points belonging to two classes, as shown in Figure 7. Let’s try to teach our model to classify points belonging to this distribution. For comparison, I also prepared a model in a high-level framework — TorchSharp. Both models have the same architecture and learning rate. Still, this is a really uneven fight, as the implementation that we have prepared is probably the simplest possible one. Ultimately, both the NumSharp and TorchSharp model achieved similar accuracy of 98% and 100% respectively on the test set. However, it took several dozen times longer for our model to reach such a result. In my opinion, this state has been caused primarily by a lack of appropriate optimisation.</p>
 
-<figure class="ns-figure"><img src="~/images/articles/neural-network/fig7-dataset.png" alt="Figure 7. Test dataset"><figcaption><strong>Figure 7.</strong> Test dataset</figcaption></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/neural-network/fig7-dataset.png" title="Open the full-size picture"><img src="~/images/articles/neural-network/fig7-dataset.png" alt="Figure 7. Test dataset"></a><figcaption><strong>Figure 7.</strong> Test dataset</figcaption></figure>
 
-<figure class="ns-figure"><img src="~/images/articles/neural-network/fig8-boundaries.gif" alt="Figure 8. Visualisation of the classification boundaries achieved with both models"><figcaption><strong>Figure 8.</strong> Visualisation of the classification boundaries achieved with both models</figcaption></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/neural-network/fig8-boundaries.gif" title="Open the full-size picture"><img src="~/images/articles/neural-network/fig8-boundaries.gif" alt="Figure 8. Visualisation of the classification boundaries achieved with both models"></a><figcaption><strong>Figure 8.</strong> Visualisation of the classification boundaries achieved with both models</figcaption></figure>
 
 <blockquote><p>Adapted, with the author’s permission, from Piotr Skalski’s “<a href="https://medium.com/data-science/lets-code-a-neural-network-in-plain-numpy-ae7e74410795">Let’s code a Neural Network in plain NumPy</a>” (2018).</p></blockquote>

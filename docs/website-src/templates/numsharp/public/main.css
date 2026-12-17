@@ -1393,6 +1393,10 @@ body[data-layout="landing"] > main:has(.ns-home) > .content {
   background:var(--bs-primary);color:#fff !important;text-decoration:none}
 .ns-article-read:hover{filter:brightness(1.08)}
 figure.ns-figure{margin:22px 0;text-align:center}
-figure.ns-figure img{max-width:100%;height:auto;border-radius:4px}
+/* A picture keeps its proportions inside the column AND under a height cap: the owner (2026-12-17) found tall ones
+   "wayyy too long" - the neural-network article's Figure 8 (720 x 1440) filled 1,380 px at the column's width, the
+   square charts 690 px. Each picture links to its full-size file, so the scaled-down ones lose no detail. */
+figure.ns-figure img{max-width:100%;max-height:min(560px,72vh);width:auto;height:auto;border-radius:4px}
+figure.ns-figure a.ns-figure-full{display:inline-block;line-height:0}
 figure.ns-figure figcaption{margin-top:6px;font-size:.875rem;color:var(--bs-secondary-color)}
 /* ---- end of Articles ---- */

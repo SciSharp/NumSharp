@@ -55,7 +55,7 @@ Console.WriteLine(y["48:52"]);
 [0 0 1 1]
 ```
 
-<figure class="ns-figure"><img src="~/images/articles/logistic-regression/plot-data.png" alt="Fig. 1 — Training data"><figcaption>Fig. 1 — Training data</figcaption></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/logistic-regression/plot-data.png" title="Open the full-size picture"><img src="~/images/articles/logistic-regression/plot-data.png" alt="Fig. 1 — Training data"></a><figcaption>Fig. 1 — Training data</figcaption></figure>
 
 <p>Fig. 1 comes from this <a href="https://plotly.net/">Plotly.NET</a> code:</p>
 
@@ -84,9 +84,9 @@ Chart.Combine([
 
 <p>A function takes inputs and returns outputs. To generate probabilities, logistic regression uses a function that gives outputs between 0 and 1 for all values of X. There are many functions that meet this description, but the one used in this case is the <a href="https://en.wikipedia.org/wiki/Logistic_function">logistic function</a>. From here we will refer to it as <a href="https://en.wikipedia.org/wiki/Sigmoid_function">sigmoid</a>.</p>
 
-<figure class="ns-figure"><img src="~/images/articles/logistic-regression/plot-sigmoid.png" alt="Fig. 2 — Logistic function"><figcaption>Fig. 2 — Logistic function</figcaption></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/logistic-regression/plot-sigmoid.png" title="Open the full-size picture"><img src="~/images/articles/logistic-regression/plot-sigmoid.png" alt="Fig. 2 — Logistic function"></a><figcaption>Fig. 2 — Logistic function</figcaption></figure>
 
-<figure class="ns-figure"><img src="~/images/articles/logistic-regression/formula-hypothesis.png" alt="Fig. 3 — Hypothesis"><figcaption>Fig. 3 — Hypothesis</figcaption></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/logistic-regression/formula-hypothesis.png" title="Open the full-size picture"><img src="~/images/articles/logistic-regression/formula-hypothesis.png" alt="Fig. 3 — Hypothesis"></a><figcaption>Fig. 3 — Hypothesis</figcaption></figure>
 
 ```csharp
 NDArray Sigmoid(NDArray z) => 1 / (1 + np.exp(-z));
@@ -122,7 +122,7 @@ Console.WriteLine(h["0:3"]);
 
 <p>Functions have parameters/weights (represented by theta in our notation) and we want to find the best values for them. To start we pick zeros and we need a way to measure how well the algorithm performs using those initial weights. That measure is computed using the <a href="https://en.wikipedia.org/wiki/Loss_function">loss function</a>, defined as:</p>
 
-<figure class="ns-figure"><img src="~/images/articles/logistic-regression/formula-loss.png" alt="Fig. 4 — Loss function"><figcaption>Fig. 4 — Loss function</figcaption></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/logistic-regression/formula-loss.png" title="Open the full-size picture"><img src="~/images/articles/logistic-regression/formula-loss.png" alt="Fig. 4 — Loss function"></a><figcaption>Fig. 4 — Loss function</figcaption></figure>
 
 ```csharp
 double Loss(NDArray h, NDArray y) =>
@@ -138,7 +138,7 @@ Console.WriteLine(Loss(h, y));
 
 <p>Our goal is to minimize the loss function and the way we have to achieve it is by increasing/decreasing the weights, i.e. fitting them. The question is, how do we know what parameters should be bigger and what parameters should be smaller? The answer is given by the <a href="https://en.wikipedia.org/wiki/Partial_derivative">derivative</a> of the loss function with respect to each weight. It tells us how loss would change if we modified the parameters.</p>
 
-<figure class="ns-figure"><img src="~/images/articles/logistic-regression/formula-gradient.png" alt="Fig. 5 — Partial derivative"><figcaption>Fig. 5 — Partial derivative</figcaption></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/logistic-regression/formula-gradient.png" title="Open the full-size picture"><img src="~/images/articles/logistic-regression/formula-gradient.png" alt="Fig. 5 — Partial derivative"></a><figcaption>Fig. 5 — Partial derivative</figcaption></figure>
 
 ```csharp
 var gradient = np.dot(X.T, h - y) / y.size;
@@ -260,7 +260,7 @@ Console.WriteLine(model.Theta);
 [-25.89066442  12.523156   -13.40150447]
 ```
 
-<figure class="ns-figure"><img src="~/images/articles/logistic-regression/plot-boundary.png" alt="Fig. 6 — Decision boundary"><figcaption>Fig. 6 — Decision boundary</figcaption></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/logistic-regression/plot-boundary.png" title="Open the full-size picture"><img src="~/images/articles/logistic-regression/plot-boundary.png" alt="Fig. 6 — Decision boundary"></a><figcaption>Fig. 6 — Decision boundary</figcaption></figure>
 
 <p>Fig. 6 comes from this Plotly.NET code:</p>
 

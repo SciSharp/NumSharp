@@ -9,7 +9,7 @@ description: "Vectorization trick is fairly well-known to data scientists and is
 
 <p class="ns-article-sub">Vectorization trick is fairly well-known to data scientists and is used routinely in coding, to speed up the overall data transformation, where simple mathematical transformations are performed over an iterable object e.g. a list. What is less appreciated is that it even pays to vectorize non-trivial code blocks such as conditional loops.</p>
 
-<figure class="ns-figure"><img src="~/images/articles/loops-to-vectors/header-waves.jpg" alt="header waves"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/loops-to-vectors/header-waves.jpg" title="Open the full-size picture"><img src="~/images/articles/loops-to-vectors/header-waves.jpg" alt="header waves"></a></figure>
 
 <p><a href="https://learn.microsoft.com/en-us/dotnet/csharp/">C#</a> is <a href="https://www.tiobe.com/tiobe-index/">one of the most widely used programming languages</a>. But unlike <a href="https://www.r-project.org/">R</a> or <a href="https://julialang.org/">Julia</a>, it is a general purpose language and does not have a functional syntax to start analyzing and transforming numerical data right out of the box. So, it needs specialized library.</p>
 
@@ -154,7 +154,7 @@ Time taken by np.vectorize method
 1000 loops, best of 3: 13.5 µs per loop
 ```
 
-<figure class="ns-figure"><img src="~/images/articles/loops-to-vectors/timing-chart.png" alt="timing chart"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/loops-to-vectors/timing-chart.png" title="Open the full-size picture"><img src="~/images/articles/loops-to-vectors/timing-chart.png" alt="timing chart"></a></figure>
 
 <p>Notice that I have used a small Timeit helper, C#’s stand-in for the<strong> %timeit</strong> <a href="http://ipython.readthedocs.io/en/stable/interactive/magics.html">Jupyter magic command</a>, everywhere: a C# <a href="https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/operators/lambda-expressions">lambda</a> can hold the whole for-loop too. That way I am effectively running at least 1000 loops of the same expression and averaging the execution time to avoid any random effect, after warm-up passes that let .NET’s <a href="https://en.wikipedia.org/wiki/Just-in-time_compilation">JIT compiler</a> optimize the code. Consequently, if you run this whole program, you may get a slightly different result for the first case i.e. plain vanilla for-loop execution, but the next three should give very consistent trend (based on your computer hardware).</p>
 

@@ -11,7 +11,7 @@ description: "Why np.sum(axis: 0) sums down the columns, explained with NumSharp
 
 <p><a class="ns-article-read" href="https://medium.com/@elibelash1/sum-axis-intuition-in-c-6eb492c42a47">Read it on Medium</a></p>
 
-<figure class="ns-figure"><img src="~/images/articles/sum-axis-intuition/axis-order.png" alt="Typical Axis Order Example: [Batch, Height, Width, Feature]"><figcaption>Typical Axis Order Example: [Batch, Height, Width, Feature]</figcaption></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/sum-axis-intuition/axis-order.png" title="Open the full-size picture"><img src="~/images/articles/sum-axis-intuition/axis-order.png" alt="Typical Axis Order Example: [Batch, Height, Width, Feature]"></a><figcaption>Typical Axis Order Example: [Batch, Height, Width, Feature]</figcaption></figure>
 
 <p>I’ve always thought that axis 0 is row-wise, and axis 1 is column-wise.</p>
 

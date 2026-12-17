@@ -9,7 +9,7 @@ description: "How to implement a Word2vec model with C# and NumSharp"
 
 <p class="ns-article-sub">How to implement a Word2vec model with C# and NumSharp</p>
 
-<figure class="ns-figure"><img src="~/images/articles/word2vec/visual-strips.png" alt="visual strips"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/word2vec/visual-strips.png" title="Open the full-size picture"><img src="~/images/articles/word2vec/visual-strips.png" alt="visual strips"></a></figure>
 
 ## Word Embedding
 
@@ -31,7 +31,7 @@ description: "How to implement a Word2vec model with C# and NumSharp"
 
 <p>As I have mentioned above, it is a supervised classification problem that the word2vec model tries to optimize. More specifically, <strong>given a “context word”, we want to train a model such that the model can predict a “target word”, one of the words appeared within a predefined window size from the context word.</strong></p>
 
-<figure class="ns-figure"><img src="~/images/articles/word2vec/fig-window.png" alt="fig window"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/word2vec/fig-window.png" title="Open the full-size picture"><img src="~/images/articles/word2vec/fig-window.png" alt="fig window"></a></figure>
 
 <p>Take the above sentence for example, given a context word “investing” and a window size of 5, we would like the model to generate one of the underlying words. (one of the words in [deduction, of, the costs, beating, stock, market, is] in the case.)</p>
 
@@ -39,11 +39,11 @@ description: "How to implement a Word2vec model with C# and NumSharp"
 
 <p>The following shows the original diagram presented in the paper by Mikolov et al., 2013.</p>
 
-<figure class="ns-figure"><img src="~/images/articles/word2vec/fig-skipgram.png" alt="fig skipgram"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/word2vec/fig-skipgram.png" title="Open the full-size picture"><img src="~/images/articles/word2vec/fig-skipgram.png" alt="fig skipgram"></a></figure>
 
 <p>I made another graph with a little bit more details</p>
 
-<figure class="ns-figure"><img src="~/images/articles/word2vec/fig-model.png" alt="fig model"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/word2vec/fig-model.png" title="Open the full-size picture"><img src="~/images/articles/word2vec/fig-model.png" alt="fig model"></a></figure>
 
 <p>The word embedding layer is essentially a matrix with a shape of (# of unique words in the corpus, word embedding size). <strong>Each row of the matrix represent a word in the corpus</strong>. Word embedding size is a <a href="https://en.wikipedia.org/wiki/Hyperparameter_(machine_learning)">hyper-parameter</a> to be decided and can be thought as <strong>how many features that we would like to use to represent each word</strong>. The latter part of the model is simply a <a href="https://en.wikipedia.org/wiki/Logistic_regression">logistic regression</a> in a neural network form.</p>
 
@@ -169,7 +169,7 @@ Dictionary<string, NDArray> InitializeParameters(int vocabSize,
 
 ### Forward pass
 
-<figure class="ns-figure"><img src="~/images/articles/word2vec/fig-forward.png" alt="The Upper part shows the forward propagation."><figcaption>The Upper part shows the forward propagation.</figcaption></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/word2vec/fig-forward.png" title="Open the full-size picture"><img src="~/images/articles/word2vec/fig-forward.png" alt="The Upper part shows the forward propagation."></a><figcaption>The Upper part shows the forward propagation.</figcaption></figure>
 
 <p>There are three steps in the forward propagation, <strong>obtaining input word’s vector representation from word embedding</strong>, <strong>passing the vector to the dense layer</strong> and then <strong>applying <a href="https://en.wikipedia.org/wiki/Softmax_function">softmax function</a></strong> to the output of the dense layer.</p>
 
@@ -179,11 +179,11 @@ Dictionary<string, NDArray> InitializeParameters(int vocabSize,
 
 <p>The following graph could be used to recall the main operation of the dense layer.</p>
 
-<figure class="ns-figure"><img src="~/images/articles/word2vec/fig-dense.png" alt="fig dense"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/word2vec/fig-dense.png" title="Open the full-size picture"><img src="~/images/articles/word2vec/fig-dense.png" alt="fig dense"></a></figure>
 
 <p>Afterwards, we apply softmax function to the output of the dense layer which gives us the probability of each word appearing near the given input word. The following equation could be used to remind what softmax function is.</p>
 
-<figure class="ns-figure"><img src="~/images/articles/word2vec/formula-softmax.png" alt="formula softmax"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/word2vec/formula-softmax.png" title="Open the full-size picture"><img src="~/images/articles/word2vec/formula-softmax.png" alt="formula softmax"></a></figure>
 
 <p>The following is code for forward propagation:</p>
 
@@ -237,7 +237,7 @@ NDArray Softmax(NDArray Z)
 
 <p>Here, we would use <a href="https://en.wikipedia.org/wiki/Cross-entropy">cross entropy</a> to calculate cost:</p>
 
-<figure class="ns-figure"><img src="~/images/articles/word2vec/formula-cost.png" alt="formula cost"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/word2vec/formula-cost.png" title="Open the full-size picture"><img src="~/images/articles/word2vec/formula-cost.png" alt="formula cost"></a></figure>
 
 <p>The following is code for cost computation:</p>
 
@@ -255,23 +255,23 @@ NDArray CrossEntropy(NDArray softmaxOut, NDArray Y)
 
 ### Backward pass (Back propagation)
 
-<figure class="ns-figure"><img src="~/images/articles/word2vec/fig-backward.png" alt="fig backward"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/word2vec/fig-backward.png" title="Open the full-size picture"><img src="~/images/articles/word2vec/fig-backward.png" alt="fig backward"></a></figure>
 
 <p>During the <a href="https://en.wikipedia.org/wiki/Backpropagation">back propagation</a> process, we would like to calculate <strong>gradients of the trainable weights with respect to the loss function</strong> and update the weight with its associated gradient. Back propagation is the methods used to calculate those gradients. It is nothing fancy but <a href="https://en.wikipedia.org/wiki/Chain_rule"><strong>chain rule</strong></a> in Calculus:</p>
 
-<figure class="ns-figure"><img src="~/images/articles/word2vec/formula-chain.png" alt="formula chain"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/word2vec/formula-chain.png" title="Open the full-size picture"><img src="~/images/articles/word2vec/formula-chain.png" alt="formula chain"></a></figure>
 
 <p>It is the weights in the dense layer and the word embedding layer that we would like to train. Therefore we need to calculate gradients for those weights:</p>
 
-<figure class="ns-figure"><img src="~/images/articles/word2vec/formula-dl-dz.png" alt="formula dl dz"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/word2vec/formula-dl-dz.png" title="Open the full-size picture"><img src="~/images/articles/word2vec/formula-dl-dz.png" alt="formula dl dz"></a></figure>
 
-<figure class="ns-figure"><img src="~/images/articles/word2vec/formula-dl-dw.png" alt="formula dl dw"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/word2vec/formula-dl-dw.png" title="Open the full-size picture"><img src="~/images/articles/word2vec/formula-dl-dw.png" alt="formula dl dw"></a></figure>
 
-<figure class="ns-figure"><img src="~/images/articles/word2vec/formula-dl-dwordvec.png" alt="formula dl dwordvec"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/word2vec/formula-dl-dwordvec.png" title="Open the full-size picture"><img src="~/images/articles/word2vec/formula-dl-dwordvec.png" alt="formula dl dwordvec"></a></figure>
 
 <p>The next step is to update the weights with the following formula:</p>
 
-<figure class="ns-figure"><img src="~/images/articles/word2vec/formula-update.png" alt="formula update"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/word2vec/formula-update.png" title="Open the full-size picture"><img src="~/images/articles/word2vec/formula-update.png" alt="formula update"></a></figure>
 
 <p>The following is code for backward propagation:</p>
 

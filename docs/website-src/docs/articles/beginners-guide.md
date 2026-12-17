@@ -622,7 +622,7 @@ Console.WriteLine(data["-2:"]);
 
 <p>You can visualize it this way:</p>
 
-<figure class="ns-figure"><img src="~/images/articles/beginners-guide/np_indexing.png" alt="np_indexing"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/beginners-guide/np_indexing.png" title="Open the full-size picture"><img src="~/images/articles/beginners-guide/np_indexing.png" alt="np_indexing"></a></figure>
 
 <p>You may want to take a section of your array or specific array elements to use in further analysis or additional operations. To do that, you'll need to subset, slice, and/or index your arrays.</p>
 
@@ -907,7 +907,7 @@ var b2 = a.copy();
 
 <p>Once you've created your arrays, you can start to work with them. Let's say, for example, that you've created two arrays, one called "data" and one called "ones"</p>
 
-<figure class="ns-figure"><img src="~/images/articles/beginners-guide/np_array_dataones.png" alt="np_array_dataones"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/beginners-guide/np_array_dataones.png" title="Open the full-size picture"><img src="~/images/articles/beginners-guide/np_array_dataones.png" alt="np_array_dataones"></a></figure>
 
 <p>You can add the arrays together with the plus sign.</p>
 
@@ -921,7 +921,7 @@ Console.WriteLine(data + ones);
 [2 3]
 ```
 
-<figure class="ns-figure"><img src="~/images/articles/beginners-guide/np_data_plus_ones.png" alt="np_data_plus_ones"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/beginners-guide/np_data_plus_ones.png" title="Open the full-size picture"><img src="~/images/articles/beginners-guide/np_data_plus_ones.png" alt="np_data_plus_ones"></a></figure>
 
 <p>You can, of course, do more than just addition!</p>
 
@@ -937,7 +937,7 @@ Console.WriteLine(data / data);
 [1. 1.]
 ```
 
-<figure class="ns-figure"><img src="~/images/articles/beginners-guide/np_sub_mult_divide.png" alt="np_sub_mult_divide"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/beginners-guide/np_sub_mult_divide.png" title="Open the full-size picture"><img src="~/images/articles/beginners-guide/np_sub_mult_divide.png" alt="np_sub_mult_divide"></a></figure>
 
 <p>Basic operations are simple with NumSharp. If you want to find the sum of the elements in an array, you'd use <code>sum()</code>. This works for 1D arrays, 2D arrays, and arrays in higher dimensions.</p>
 
@@ -994,7 +994,7 @@ Console.WriteLine(data * 1.6);
 [1.6 3.2]
 ```
 
-<figure class="ns-figure"><img src="~/images/articles/beginners-guide/np_multiply_broadcasting.png" alt="np_multiply_broadcasting"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/beginners-guide/np_multiply_broadcasting.png" title="Open the full-size picture"><img src="~/images/articles/beginners-guide/np_multiply_broadcasting.png" alt="np_multiply_broadcasting"></a></figure>
 
 <p>NumSharp understands that the multiplication should happen with each cell. That concept is called <strong>broadcasting</strong>. Broadcasting is a mechanism that allows NumSharp to perform operations on arrays of different shapes. The dimensions of your array must be compatible, for example, when the dimensions of both arrays are equal or when one of them is 1. If the dimensions are not compatible, you will get a <code>IncorrectShapeException</code>.</p>
 
@@ -1019,7 +1019,7 @@ Console.WriteLine(data.sum());
 6
 ```
 
-<figure class="ns-figure"><img src="~/images/articles/beginners-guide/np_aggregation.png" alt="np_aggregation"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/beginners-guide/np_aggregation.png" title="Open the full-size picture"><img src="~/images/articles/beginners-guide/np_aggregation.png" alt="np_aggregation"></a></figure>
 
 <p>Let's start with this array, called "a"</p>
 
@@ -1078,7 +1078,7 @@ Console.WriteLine(data);
  [5 6]]
 ```
 
-<figure class="ns-figure"><img src="~/images/articles/beginners-guide/np_create_matrix.png" alt="np_create_matrix"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/beginners-guide/np_create_matrix.png" title="Open the full-size picture"><img src="~/images/articles/beginners-guide/np_create_matrix.png" alt="np_create_matrix"></a></figure>
 
 <p>Indexing and slicing operations are useful when you're manipulating matrices:</p>
 
@@ -1095,7 +1095,7 @@ Console.WriteLine(data["0:2, 0"]);
 [1 3]
 ```
 
-<figure class="ns-figure"><img src="~/images/articles/beginners-guide/np_matrix_indexing.png" alt="np_matrix_indexing"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/beginners-guide/np_matrix_indexing.png" title="Open the full-size picture"><img src="~/images/articles/beginners-guide/np_matrix_indexing.png" alt="np_matrix_indexing"></a></figure>
 
 <p>You can aggregate matrices the same way you aggregated vectors:</p>
 
@@ -1111,7 +1111,7 @@ Console.WriteLine(data.sum());
 21
 ```
 
-<figure class="ns-figure"><img src="~/images/articles/beginners-guide/np_matrix_aggregation.png" alt="np_matrix_aggregation"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/beginners-guide/np_matrix_aggregation.png" title="Open the full-size picture"><img src="~/images/articles/beginners-guide/np_matrix_aggregation.png" alt="np_matrix_aggregation"></a></figure>
 
 <p>You can aggregate all the values in a matrix and you can aggregate them across columns or rows using the <code>axis</code> parameter. To illustrate this point, let's look at a slightly modified dataset:</p>
 
@@ -1130,7 +1130,7 @@ Console.WriteLine(data.max(axis: 1));
 [2 5 6]
 ```
 
-<figure class="ns-figure"><img src="~/images/articles/beginners-guide/np_matrix_aggregation_row.png" alt="np_matrix_aggregation_row"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/beginners-guide/np_matrix_aggregation_row.png" title="Open the full-size picture"><img src="~/images/articles/beginners-guide/np_matrix_aggregation_row.png" alt="np_matrix_aggregation_row"></a></figure>
 
 <p>Once you've created your matrices, you can add and multiply them using arithmetic operators if you have two matrices that are the same size.</p>
 
@@ -1145,7 +1145,7 @@ Console.WriteLine(data + ones);
  [4 5]]
 ```
 
-<figure class="ns-figure"><img src="~/images/articles/beginners-guide/np_matrix_arithmetic.png" alt="np_matrix_arithmetic"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/beginners-guide/np_matrix_arithmetic.png" title="Open the full-size picture"><img src="~/images/articles/beginners-guide/np_matrix_arithmetic.png" alt="np_matrix_arithmetic"></a></figure>
 
 <p>You can do these arithmetic operations on matrices of different sizes, but only if one matrix has only one column or one row. In this case, NumSharp will use its broadcast rules for the operation.</p>
 
@@ -1161,7 +1161,7 @@ Console.WriteLine(data + ones_row);
  [6 7]]
 ```
 
-<figure class="ns-figure"><img src="~/images/articles/beginners-guide/np_matrix_broadcasting.png" alt="np_matrix_broadcasting"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/beginners-guide/np_matrix_broadcasting.png" title="Open the full-size picture"><img src="~/images/articles/beginners-guide/np_matrix_broadcasting.png" alt="np_matrix_broadcasting"></a></figure>
 
 <p>Be aware that when NumSharp prints N-dimensional arrays, the last axis is looped over the fastest while the first axis is the slowest. For instance:</p>
 
@@ -1202,7 +1202,7 @@ Console.WriteLine(rng.random(3));  // may vary
 [0.79283416 0.19121655 0.67935084]
 ```
 
-<figure class="ns-figure"><img src="~/images/articles/beginners-guide/np_ones_zeros_random.png" alt="np_ones_zeros_random"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/beginners-guide/np_ones_zeros_random.png" title="Open the full-size picture"><img src="~/images/articles/beginners-guide/np_ones_zeros_random.png" alt="np_ones_zeros_random"></a></figure>
 
 <p>You can also use <code>ones()</code>, <code>zeros()</code>, and <code>random()</code> to create a 2D array if you give them a tuple describing the dimensions of the matrix:</p>
 
@@ -1224,7 +1224,7 @@ Console.WriteLine(rng.random((3, 2)));  // may vary
  [0.58769201 0.30220344]]
 ```
 
-<figure class="ns-figure"><img src="~/images/articles/beginners-guide/np_ones_zeros_matrix.png" alt="np_ones_zeros_matrix"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/beginners-guide/np_ones_zeros_matrix.png" title="Open the full-size picture"><img src="~/images/articles/beginners-guide/np_ones_zeros_matrix.png" alt="np_ones_zeros_matrix"></a></figure>
 
 <p>Read more about creating arrays, filled with <code>0</code>'s, <code>1</code>'s, other values or uninitialized, at <a href="https://scisharp.github.io/NumSharp/docs/fundamentals/array-creation.html">array creation routines</a>.</p>
 
@@ -1350,7 +1350,7 @@ Console.WriteLine(occurrence_count);
 
 <p>It's common to need to transpose your matrices. NumSharp arrays have the property <code>T</code> that allows you to transpose a matrix.</p>
 
-<figure class="ns-figure"><img src="~/images/articles/beginners-guide/np_transposing_reshaping.png" alt="np_transposing_reshaping"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/beginners-guide/np_transposing_reshaping.png" title="Open the full-size picture"><img src="~/images/articles/beginners-guide/np_transposing_reshaping.png" alt="np_transposing_reshaping"></a></figure>
 
 <p>You may also need to switch the dimensions of a matrix. This can happen when, for example, you have a model that expects a certain input shape that is different from your dataset. This is where the <code>reshape</code> method can be useful. You simply need to pass in the new dimensions that you want for the matrix.</p>
 
@@ -1367,7 +1367,7 @@ Console.WriteLine(data.reshape(3, 2));
  [5 6]]
 ```
 
-<figure class="ns-figure"><img src="~/images/articles/beginners-guide/np_reshape.png" alt="np_reshape"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/beginners-guide/np_reshape.png" title="Open the full-size picture"><img src="~/images/articles/beginners-guide/np_reshape.png" alt="np_reshape"></a></figure>
 
 <p>You can also use <code>.transpose()</code> to reverse or change the axes of an array according to the values you specify.</p>
 
@@ -1626,23 +1626,23 @@ Console.WriteLine(Double(a));
 
 <p>For example, this is the mean square error formula (a central formula used in supervised machine learning models that deal with regression):</p>
 
-<figure class="ns-figure"><img src="~/images/articles/beginners-guide/np_MSE_formula.png" alt="np_MSE_formula"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/beginners-guide/np_MSE_formula.png" title="Open the full-size picture"><img src="~/images/articles/beginners-guide/np_MSE_formula.png" alt="np_MSE_formula"></a></figure>
 
 <p>Implementing this formula is simple and straightforward in NumSharp:</p>
 
-<figure class="ns-figure"><img src="~/images/articles/beginners-guide/np_MSE_implementation.png" alt="np_MSE_implementation"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/beginners-guide/np_MSE_implementation.png" title="Open the full-size picture"><img src="~/images/articles/beginners-guide/np_MSE_implementation.png" alt="np_MSE_implementation"></a></figure>
 
 <p>What makes this work so well is that <code>predictions</code> and <code>labels</code> can contain one or a thousand values. They only need to be the same size.</p>
 
 <p>You can visualize it this way:</p>
 
-<figure class="ns-figure"><img src="~/images/articles/beginners-guide/np_mse_viz1.png" alt="np_mse_viz1"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/beginners-guide/np_mse_viz1.png" title="Open the full-size picture"><img src="~/images/articles/beginners-guide/np_mse_viz1.png" alt="np_mse_viz1"></a></figure>
 
 <p>In this example, both the predictions and labels vectors contain three values, meaning <code>n</code> has a value of three. After we carry out subtractions the values in the vector are squared. Then NumSharp sums the values, and your result is the error value for that prediction and a score for the quality of the model.</p>
 
-<figure class="ns-figure"><img src="~/images/articles/beginners-guide/np_mse_viz2.png" alt="np_mse_viz2"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/beginners-guide/np_mse_viz2.png" title="Open the full-size picture"><img src="~/images/articles/beginners-guide/np_mse_viz2.png" alt="np_mse_viz2"></a></figure>
 
-<figure class="ns-figure"><img src="~/images/articles/beginners-guide/np_MSE_explanation2.png" alt="np_MSE_explanation2"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/beginners-guide/np_MSE_explanation2.png" title="Open the full-size picture"><img src="~/images/articles/beginners-guide/np_MSE_explanation2.png" alt="np_MSE_explanation2"></a></figure>
 
 <p>Here is the whole computation as C# you can run:</p>
 
@@ -1837,7 +1837,7 @@ using Plotly.NET.CSharp;
 Chart.Line<long, int, string>(x: np.arange(a.size).ToArray<long>(), y: a.ToArray<int>()).Show();
 ```
 
-<figure class="ns-figure"><img src="~/images/articles/beginners-guide/plot1.png" alt="plot1"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/beginners-guide/plot1.png" title="Open the full-size picture"><img src="~/images/articles/beginners-guide/plot1.png" alt="plot1"></a></figure>
 
 <p><code>Show()</code> opens the chart in your browser, where you can zoom, pan and hover over the values.</p>
 
@@ -1853,7 +1853,7 @@ Chart.Combine([
 ]).Show();
 ```
 
-<figure class="ns-figure"><img src="~/images/articles/beginners-guide/plot2.png" alt="plot2"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/beginners-guide/plot2.png" title="Open the full-size picture"><img src="~/images/articles/beginners-guide/plot2.png" alt="plot2"></a></figure>
 
 <p>With Plotly.NET, you have access to an enormous number of visualization options.</p>
 
@@ -1868,7 +1868,7 @@ Chart.Surface<double, double, double, string>(zData: (double[][])Z.ToJaggedArray
                                               ColorScale: Plotly.NET.StyleParam.Colorscale.Viridis).Show();
 ```
 
-<figure class="ns-figure"><img src="~/images/articles/beginners-guide/plot3.png" alt="plot3"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/beginners-guide/plot3.png" title="Open the full-size picture"><img src="~/images/articles/beginners-guide/plot3.png" alt="plot3"></a></figure>
 
 <p>To read more about Plotly.NET and what it can do, take a look at <a href="https://plotly.net/">the official documentation</a>. For directions regarding installing Plotly.NET, see the official <a href="https://plotly.net/#Installation">installation section</a>.</p>
 

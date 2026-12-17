@@ -11,7 +11,7 @@ description: "How exactly are principal component analysis and singular value de
 
 <p><a class="ns-article-read" href="https://medium.com/@elibelash1/pca-and-svd-explained-in-c-bcfd5fb4ac65">Read it on Medium</a></p>
 
-<figure class="ns-figure"><img src="~/images/articles/pca-svd/plot-iris-pca.png" alt="plot iris pca"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/pca-svd/plot-iris-pca.png" title="Open the full-size picture"><img src="~/images/articles/pca-svd/plot-iris-pca.png" alt="plot iris pca"></a></figure>
 
 <p><a href="https://en.wikipedia.org/wiki/Principal_component_analysis">Principal component analysis</a> (PCA) and <a href="https://en.wikipedia.org/wiki/Singular_value_decomposition">singular value decomposition</a> (SVD) are commonly used <a href="https://en.wikipedia.org/wiki/Dimensionality_reduction">dimensionality reduction</a> approaches in <a href="https://en.wikipedia.org/wiki/Exploratory_data_analysis">exploratory data analysis</a> (EDA) and <a href="https://en.wikipedia.org/wiki/Machine_learning">Machine Learning</a>. They are both classical linear dimensionality reduction methods that attempt to find linear combinations of features in the original high dimensional data matrix to construct meaningful representation of the dataset. They are preferred by different fields when it comes to reducing the dimensionality: PCA are often used by biologists to analyze and visualize the source variances in datasets from population genetics, transcriptomics, proteomics and microbiome. Meanwhile, SVD, particularly its reduced version <a href="https://en.wikipedia.org/wiki/Singular_value_decomposition#Truncated_SVD">truncated SVD</a>, is more popular in the field of <a href="https://en.wikipedia.org/wiki/Natural_language_processing">natural language processing</a> to achieve a representation of the gigantic while sparse word frequency matrices.</p>
 
@@ -23,29 +23,29 @@ description: "How exactly are principal component analysis and singular value de
 
 <ul><li><a href="https://en.wikipedia.org/wiki/Transpose"><strong>Matrix transpose</strong></a>: reindex a 2-D matrix <em><strong>A</strong></em> to switch the row and column indices, effectively replacing all of its elements <em>a_{ij}</em> with <em>a_{ji}</em>. The notation for transpose is a superscripted ⊤ or <em>’</em> on the matrix. In NumSharp, you can call the <a href="https://scisharp.github.io/NumSharp/api/NumSharp.NDArray.html#NumSharp_NDArray_T">.T</a> or <a href="https://scisharp.github.io/NumSharp/api/NumSharp.NDArray.html#NumSharp_NDArray_transpose_">.transpose()</a> method of the NDArray object to transpose a matrix.</li><li><strong><a href="https://en.wikipedia.org/wiki/Dot_product">Dot product</a> and <a href="https://en.wikipedia.org/wiki/Matrix_multiplication">matrix multiplication</a></strong>: the product <em><strong>C</strong></em>=<em><strong>AB</strong></em> of two matrices <em><strong>A</strong></em> <em>(n×m)</em> and <em><strong>B</strong></em> <em>(m×p)</em> should have a shape of <em>n×p.</em> Two matrices can be multiplied only when the second dimension of the former matches the first dimension of the latter. The element <em>c_{ij}</em> in the resultant matrix <em><strong>C</strong></em> is computed as:</li></ul>
 
-<figure class="ns-figure"><img src="~/images/articles/pca-svd/formula-product.png" alt="Elements in the product matrix of two matrices are the dot products of the corresponding row vectors and column vectors"><figcaption>Elements in the product matrix of two matrices are the dot products of the corresponding row vectors and column vectors</figcaption></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/pca-svd/formula-product.png" title="Open the full-size picture"><img src="~/images/articles/pca-svd/formula-product.png" alt="Elements in the product matrix of two matrices are the dot products of the corresponding row vectors and column vectors"></a><figcaption>Elements in the product matrix of two matrices are the dot products of the corresponding row vectors and column vectors</figcaption></figure>
 
 <p>You may realize that the element in the product matrix <em><strong>C</strong></em> is the dot product of the corresponding row vector and column vector in matrices <em><strong>A</strong></em> and <em><strong>B</strong></em>, respectively.</p>
 
 <ul><li><a href="https://en.wikipedia.org/wiki/Invertible_matrix"><strong>Matrix inverse</strong></a>: only square matrices can be inverted, the product of a matrix <em><strong>A</strong></em> <em>(n×n)</em> with its inverse <em><strong>A^</strong></em><em>(-1)</em> is an <a href="https://en.wikipedia.org/wiki/Identity_matrix">identity matrix</a> <em><strong>I</strong></em>, where elements on the diagonal are 1’s everywhere else are 0’s. In NumSharp, a matrix can be inverted by <a href="https://scisharp.github.io/NumSharp/api/NumSharp.np.linalg.html#NumSharp_np_linalg_inv_">np.linalg.inv</a> function.</li><li><a href="https://en.wikipedia.org/wiki/Conjugate_transpose"><strong>Conjugate transpose</strong></a>: defined as the transpose of a conjugate matrix. Typically denoted with a * or <em>H</em> (<a href="https://en.wikipedia.org/wiki/Hermitian_matrix">Hermitian</a>) as superscript. A conjugate matrix is a matrix obtained from taking the <a href="https://en.wikipedia.org/wiki/Complex_conjugate">complex conjugate</a> of all the elements in the original matrix:</li></ul>
 
-<figure class="ns-figure"><img src="~/images/articles/pca-svd/formula-conjugate-transpose.png" alt="Conjugate transpose"><figcaption>Conjugate transpose</figcaption></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/pca-svd/formula-conjugate-transpose.png" title="Open the full-size picture"><img src="~/images/articles/pca-svd/formula-conjugate-transpose.png" alt="Conjugate transpose"></a><figcaption>Conjugate transpose</figcaption></figure>
 
 <p>Recall <a href="https://en.wikipedia.org/wiki/Complex_number">complex numbers</a>, where a number is composed of a real part and an imaginary part. For instance, <em>a + i b</em> is a complex number where <em>i</em> is the <a href="https://en.wikipedia.org/wiki/Imaginary_unit">imaginary unit</a> which equals to the square root of -1. The complex conjugate of <em>a + i b</em> is <em>a - i b.</em> Since most datasets we deal with are matrices of real numbers, the conjugate transpose of the matrix is equivalent to a ordinary transpose.</p>
 
-<figure class="ns-figure"><img src="~/images/articles/pca-svd/cartoon-i-pi.png" alt="cartoon i pi"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/pca-svd/cartoon-i-pi.png" title="Open the full-size picture"><img src="~/images/articles/pca-svd/cartoon-i-pi.png" alt="cartoon i pi"></a></figure>
 
 <ul><li><a href="https://en.wikipedia.org/wiki/Unitary_matrix"><strong>Unitary matrix</strong></a>: defined as a square matrix whose conjugate transpose is also its inverse. For a unitary matrix, we have its transpose equals its inverse:</li></ul>
 
-<figure class="ns-figure"><img src="~/images/articles/pca-svd/formula-unitary.png" alt="Unitary matrix, where the conjugate transpose equates the matrix inverse"><figcaption>Unitary matrix, where the conjugate transpose equates the matrix inverse</figcaption></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/pca-svd/formula-unitary.png" title="Open the full-size picture"><img src="~/images/articles/pca-svd/formula-unitary.png" alt="Unitary matrix, where the conjugate transpose equates the matrix inverse"></a><figcaption>Unitary matrix, where the conjugate transpose equates the matrix inverse</figcaption></figure>
 
 <ul><li><a href="https://en.wikipedia.org/wiki/Covariance_matrix"><strong>Covariance matrix</strong></a>: <a href="https://en.wikipedia.org/wiki/Covariance">covariance</a> quantifies the joint variability between two random variables <em>X</em> and <em>Y</em> and is calculated as:</li></ul>
 
-<figure class="ns-figure"><img src="~/images/articles/pca-svd/formula-covariance.png" alt="Covariance"><figcaption>Covariance</figcaption></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/pca-svd/formula-covariance.png" title="Open the full-size picture"><img src="~/images/articles/pca-svd/formula-covariance.png" alt="Covariance"></a><figcaption>Covariance</figcaption></figure>
 
 <p>A covariance matrix <em><strong>C</strong></em> is a square matrix of pairwise covariances of features from the data matrix <em><strong>X</strong></em> <em>(n samples × m features)</em>. Observe from the definition of covariance, if two random variables are both centered at 0, the <a href="https://en.wikipedia.org/wiki/Expected_value">expectations</a> of the random variables become 0's, and the covariance can be calculated as the dot product of the two feature vectors <em><strong>x</strong></em> and <em><strong>y</strong></em>. Therefore, the covariance matrix of a data matrix with all features centered can be computed as:</p>
 
-<figure class="ns-figure"><img src="~/images/articles/pca-svd/formula-covariance-matrix.png" alt="Covariance matrix of a 0-centered matrix X"><figcaption>Covariance matrix of a 0-centered matrix X</figcaption></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/pca-svd/formula-covariance-matrix.png" title="Open the full-size picture"><img src="~/images/articles/pca-svd/formula-covariance-matrix.png" alt="Covariance matrix of a 0-centered matrix X"></a><figcaption>Covariance matrix of a 0-centered matrix X</figcaption></figure>
 
 <p>Okay that brings some nice memories from college linear algebra. Now let’s get to know the protagonists of this post.</p>
 
@@ -53,17 +53,17 @@ description: "How exactly are principal component analysis and singular value de
 
 <p>PCA aims to find linearly uncorrelated orthogonal axes, which are also known as principal components (PCs) in the <em>m</em> dimensional space to project the data points onto those PCs. The first PC captures the largest <a href="https://en.wikipedia.org/wiki/Variance">variance</a> in the data. Let’s intuitively understand PCA by fitting it on a 2-D data matrix, which can be conveniently represented by a 2-D <a href="https://en.wikipedia.org/wiki/Scatter_plot">scatter plot</a>:</p>
 
-<figure class="ns-figure"><img src="~/images/articles/pca-svd/pca-rotation.gif" alt="Making sense of PCA by fitting on a 2-D dataset (source)"><figcaption>Making sense of PCA by fitting on a 2-D dataset (<a href="https://stats.stackexchange.com/questions/2691/making-sense-of-principal-component-analysis-eigenvectors-eigenvalues">source</a>)</figcaption></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/pca-svd/pca-rotation.gif" title="Open the full-size picture"><img src="~/images/articles/pca-svd/pca-rotation.gif" alt="Making sense of PCA by fitting on a 2-D dataset (source)"></a><figcaption>Making sense of PCA by fitting on a 2-D dataset (<a href="https://stats.stackexchange.com/questions/2691/making-sense-of-principal-component-analysis-eigenvectors-eigenvalues">source</a>)</figcaption></figure>
 
 <p>Since all the PCs are orthogonal to each other, we can use a pair of perpendicular lines in the 2-D space as the two PCs. To make the first PC capture the largest variance, we rotate our pair of PCs to make one of them optimally align with the spread of the data points. Next, all the data points can be projected onto the PCs, and their projections (red dots on PC1) are essentially the resultant dimensionality-reduced representation of the dataset. Voilà, we just reduced the matrix from 2-D to 1-D while retaining the largest variance!</p>
 
 <p>The PCs can be determined via <a href="https://en.wikipedia.org/wiki/Eigendecomposition_of_a_matrix">eigen decomposition</a> of the covariance matrix <em><strong>C</strong></em>. After all, the geometrical meaning of eigen decomposition is to find a new coordinate system of the <a href="https://en.wikipedia.org/wiki/Eigenvalues_and_eigenvectors">eigenvectors</a> for <em><strong>C</strong></em> through rotations.</p>
 
-<figure class="ns-figure"><img src="~/images/articles/pca-svd/formula-eigendecomposition.png" alt="Eigendecomposition of the covariance matrix C"><figcaption>Eigendecomposition of the covariance matrix C</figcaption></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/pca-svd/formula-eigendecomposition.png" title="Open the full-size picture"><img src="~/images/articles/pca-svd/formula-eigendecomposition.png" alt="Eigendecomposition of the covariance matrix C"></a><figcaption>Eigendecomposition of the covariance matrix C</figcaption></figure>
 
 <p>In the equation above, the covariance matrix <em><strong>C</strong></em><em>(m×m)</em> is decomposed to a matrix of eigenvectors <em><strong>W</strong></em><em>(m×m)</em> and a <a href="https://en.wikipedia.org/wiki/Diagonal_matrix">diagonal matrix</a> of <em>m</em> eigenvalues <em><strong>Λ</strong></em>. The eigenvectors, which are the column vectors in <em><strong>W</strong></em>, are in fact the PCs we are seeking. We can then use matrix multiplication to project the data onto the PC space. For the purpose of dimensionality reduction, we can project the data points onto the first <em>k</em> PCs as the representation of the data:</p>
 
-<figure class="ns-figure"><img src="~/images/articles/pca-svd/formula-projection.png" alt="Project data onto the first k PCs"><figcaption>Project data onto the first k PCs</figcaption></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/pca-svd/formula-projection.png" title="Open the full-size picture"><img src="~/images/articles/pca-svd/formula-projection.png" alt="Project data onto the first k PCs"></a><figcaption>Project data onto the first k PCs</figcaption></figure>
 
 <p>PCA can be very easily implemented with NumSharp as the key function performing eigen decomposition (<a href="https://scisharp.github.io/NumSharp/api/NumSharp.np.linalg.html#NumSharp_np_linalg_eigh_">np.linalg.eigh</a>) is already built-in. It runs on <a href="https://netlib.org/lapack/">LAPACK</a>, which NumSharp gets from the <a href="https://scisharp.github.io/NumSharp/docs/advanced/native-backends.html#the-flagship-backend-numsharpinteropopenblas">NumSharp.Interop.OpenBLAS</a> package: add the package and call <code>OpenBlasEngine.Enable()</code> once before the first decomposition.</p>
 
@@ -88,7 +88,7 @@ NDArray Pca(NDArray X)
 
 <p>SVD is another decomposition method for both real and complex matrices. It decomposes a matrix into the product of two unitary matrices (<em><strong>U</strong></em>, <em><strong>V</strong></em>*) and a rectangular diagonal matrix of <a href="https://en.wikipedia.org/wiki/Singular_value">singular values</a> (<em><strong>Σ</strong></em>):</p>
 
-<figure class="ns-figure"><img src="~/images/articles/pca-svd/svd-diagram.png" alt="Illustration of SVD, modified from source."><figcaption>Illustration of SVD, modified from <a href="https://en.wikipedia.org/wiki/Singular_value_decomposition#/media/File:Singular_value_decomposition_visualisation.svg">source</a>.</figcaption></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/pca-svd/svd-diagram.png" title="Open the full-size picture"><img src="~/images/articles/pca-svd/svd-diagram.png" alt="Illustration of SVD, modified from source."></a><figcaption>Illustration of SVD, modified from <a href="https://en.wikipedia.org/wiki/Singular_value_decomposition#/media/File:Singular_value_decomposition_visualisation.svg">source</a>.</figcaption></figure>
 
 <p>In most cases, we work with real matrix <em><strong>X</strong></em>, and the resultant unitary matrices <em><strong>U</strong></em> and <em><strong>V</strong></em> will also be real matrices. Hence, the conjugate transpose of the <em><strong>U</strong></em> is simply the regular transpose.</p>
 
@@ -114,11 +114,11 @@ NDArray Svd(NDArray X)
 
 <p>PCA and SVD are closely related approaches and can be both applied to decompose any rectangular matrices. We can look into their relationship by performing SVD on the covariance matrix <em><strong>C</strong></em>:</p>
 
-<figure class="ns-figure"><img src="~/images/articles/pca-svd/formula-pca-svd.png" alt="formula pca svd"></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/pca-svd/formula-pca-svd.png" title="Open the full-size picture"><img src="~/images/articles/pca-svd/formula-pca-svd.png" alt="formula pca svd"></a></figure>
 
 <p>From the above derivation, we notice that the result is in the same form with eigen decomposition of <em><strong>C</strong></em>, we can easily see the relationship between singular values (<em><strong>Σ</strong></em>) and eigenvalues (<em><strong>Λ</strong></em>):</p>
 
-<figure class="ns-figure"><img src="~/images/articles/pca-svd/formula-eigen-singular.png" alt="Relationship between eigenvalue and singular values"><figcaption>Relationship between eigenvalue and singular values</figcaption></figure>
+<figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/pca-svd/formula-eigen-singular.png" title="Open the full-size picture"><img src="~/images/articles/pca-svd/formula-eigen-singular.png" alt="Relationship between eigenvalue and singular values"></a><figcaption>Relationship between eigenvalue and singular values</figcaption></figure>
 
 <p>To confirm that with NumSharp:</p>
 
