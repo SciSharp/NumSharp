@@ -173,7 +173,7 @@ namespace NumSharp.Backends
                 }
             }
 
-            return ExecuteAxisReduction(arr, axis, keepdims, outputType, null, ReductionOp.Min);
+            return ExecuteAxisReduction(arr, axis, keepdims, outputType, ReductionOp.Min);
         }
     }
 }
