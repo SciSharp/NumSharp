@@ -59,7 +59,8 @@ index is `perm[mask]`. NumSharp's routes:
   the radix keys and then the sorted values. Raw keys order negative zero first on this route.
 - `TrySortUniqueDecimal` accepts a private copy of at least 4,096 decimals with the same scale, no
   negative zero, and coefficients whose absolute values fit in `Int64.MaxValue`. It validates the
-  whole line before writing. The two halves of the copy hold the alternating radix columns.
+  whole line before writing. An already sorted line keeps the identity permutation. Otherwise
+  the two halves of the copy hold the alternating radix columns.
   Expanding keys in the lower half works backward, in the upper half forward. The original scale
   is restored exactly. Other decimals use the BCL value comparer. When indices are needed the
   permutation moves with the values. The BCL sort is unstable, so the first index is the minimum

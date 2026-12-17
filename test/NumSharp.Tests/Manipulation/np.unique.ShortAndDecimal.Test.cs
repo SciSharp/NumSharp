@@ -117,6 +117,25 @@ namespace NumSharp.Tests.Manipulation
         }
 
         [TestMethod]
+        public void DecimalOrderedRuns_KeepIdentityOrderBeforeCompaction()
+        {
+            // np.unique_all(np.repeat([Decimal(i).scaleb(-2) for i in range(-1024, 1024)], 2))
+            var expected = Enumerable.Range(-1024, 2048).Select(i => i * 0.01m).ToArray();
+            using var a = np.array(expected.SelectMany(x => new[] { x, x }).ToArray());
+            var (values, indices, inverse, counts) = np.unique_all(a);
+            using (values)
+            using (indices)
+            using (inverse)
+            using (counts)
+            {
+                CollectionAssert.AreEqual(expected, values.ToArray<decimal>());
+                CollectionAssert.AreEqual(Enumerable.Range(0, 2048).Select(i => 2L * i).ToArray(), indices.ToArray<long>());
+                CollectionAssert.AreEqual(Enumerable.Range(0, 4096).Select(i => i / 2L).ToArray(), inverse.ToArray<long>());
+                CollectionAssert.AreEqual(Enumerable.Repeat(2L, 2048).ToArray(), counts.ToArray<long>());
+            }
+        }
+
+        [TestMethod]
         public void DecimalLastElementCanRejectTheWholeLine()
         {
             // np.unique_all(array([Decimal(i%3 + 1) for i in range(4096)] + [last], dtype=object))

@@ -38,13 +38,20 @@ namespace NumSharp.Backends
             // scales require the BCL comparison. Reject negative zero to retain its original sign.
             Span<int> bits = stackalloc int[4];
             byte scale = values[0].Scale;
+            bool ordered = true;
             for (int i = 0; i < n; i++)
             {
                 decimal.GetBits(values[i], bits);
                 if (bits[2] != 0 || bits[1] < 0 || (bits[3] & int.MaxValue) != (scale << 16) ||
                     (bits[3] < 0 && (bits[0] | bits[1]) == 0))
                     return false;
+                if (ordered && i > 0 && values[i] < values[i - 1]) ordered = false;
             }
+
+            // A nondecreasing line already has its final values and stable permutation.
+            if (order != null)
+                for (int i = 0; i < n; i++) order[i] = i;
+            if (ordered) return true;
 
             const ulong sign = 1UL << 63;
             ulong* keys = (ulong*)values;
@@ -70,7 +77,6 @@ namespace NumSharp.Backends
                 else
                 {
                     alternate = (long*)SizeBucketedBufferPool.Take(indexBytes);
-                    for (int i = 0; i < n; i++) order[i] = i;
                     long* indices = RadixSort.ArgSortU64(keys, tmp, order, alternate, n, hist, out sorted);
                     if (indices != order) Buffer.MemoryCopy(indices, order, indexBytes, indexBytes);
                 }
