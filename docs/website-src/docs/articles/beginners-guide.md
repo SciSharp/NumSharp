@@ -1327,8 +1327,7 @@ Console.WriteLine(unique_rows);
 <p>To get the unique rows, index position, and occurrence count, you can use:</p>
 
 ```csharp
-(unique_rows, var indices, occurrence_count) = np.unique(
-     a_2d, axis: 0, return_counts: true, return_index: true);
+(unique_rows, var indices, occurrence_count) = np.unique(a_2d, axis: 0, return_counts: true, return_index: true);
 Console.WriteLine(unique_rows);
 Console.WriteLine(indices);
 Console.WriteLine(occurrence_count);
@@ -1847,8 +1846,7 @@ Chart.Line<long, int, string>(x: np.arange(a.size).ToArray<long>(), y: a.ToArray
 var x = np.linspace(0, 5, 20);
 var y = np.linspace(0, 10, 20);
 Chart.Combine([
-    Chart.Line<double, double, string>(x: x.ToArray<double>(), y: y.ToArray<double>(),
-                                       LineColor: Plotly.NET.Color.fromString("purple")),  // line
+    Chart.Line<double, double, string>(x: x.ToArray<double>(), y: y.ToArray<double>(), LineColor: Plotly.NET.Color.fromString("purple")),  // line
     Chart.Point<double, double, string>(x: x.ToArray<double>(), y: y.ToArray<double>())   // dots
 ]).Show();
 ```
@@ -1864,8 +1862,7 @@ var Y = np.arange(-5, 5, 0.15);
 var R = np.sqrt(X * X + Y * Y);
 var Z = np.sin(R);
 
-Chart.Surface<double, double, double, string>(zData: (double[][])Z.ToJaggedArray<double>(),
-                                              ColorScale: Plotly.NET.StyleParam.Colorscale.Viridis).Show();
+Chart.Surface<double, double, double, string>(zData: (double[][])Z.ToJaggedArray<double>(), ColorScale: Plotly.NET.StyleParam.Colorscale.Viridis).Show();
 ```
 
 <figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/beginners-guide/plot3.png" title="Open the full-size picture"><img src="~/images/articles/beginners-guide/plot3.png" alt="plot3"></a></figure>

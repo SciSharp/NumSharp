@@ -67,15 +67,13 @@ using System.Text.RegularExpressions;
 List<string> Tokenize(string text)
 {
     // obtains tokens with at least 1 alphabet
-    var pattern = new Regex(
-        @"[A-Za-z]+[\w^\']*|[\w^\']*[A-Za-z]+[\w^\']*");
+    var pattern = new Regex(@"[A-Za-z]+[\w^\']*|[\w^\']*[A-Za-z]+[\w^\']*");
     var tokens = new List<string>();
     foreach (Match match in pattern.Matches(text.ToLower()))
         tokens.Add(match.Value);
     return tokens;
 }
-(Dictionary<string, int>, Dictionary<int, string>) Mapping(
-    List<string> tokens)
+(Dictionary<string, int>, Dictionary<int, string>) Mapping(List<string> tokens)
 {
     var wordToId = new Dictionary<string, int>();
     var idToWord = new Dictionary<int, string>();
@@ -88,8 +86,7 @@ List<string> Tokenize(string text)
     }
     return (wordToId, idToWord);
 }
-(NDArray, NDArray) GenerateTrainingData(List<string> tokens,
-    Dictionary<string, int> wordToId, int windowSize)
+(NDArray, NDArray) GenerateTrainingData(List<string> tokens, Dictionary<string, int> wordToId, int windowSize)
 {
     int N = tokens.Count;
     List<int> xs = [], ys = [];
@@ -112,8 +109,7 @@ List<string> Tokenize(string text)
     Y = np.expand_dims(Y, axis: 0);
     return (X, Y);
 }
-var doc = "After the deduction of the costs of investing, " +
-          "beating the stock market is a loser's game.";
+var doc = "After the deduction of the costs of investing, beating the stock market is a loser's game.";
 var tokens = Tokenize(doc);
 var (wordToId, idToWord) = Mapping(tokens);
 var (X, Y) = GenerateTrainingData(tokens, wordToId, 3);
@@ -142,8 +138,7 @@ YOneHot[Y.flatten(), np.arange(m)] = 1;
 NDArray InitializeWrdEmb(int vocabSize, int embSize)
 {
     // vocabSize: int. vocabulary size of your corpus or training data
-    // embSize: int. word embedding size. How many dimensions to
-    //     represent each vocabulary
+    // embSize: int. word embedding size. How many dimensions to represent each vocabulary
     var WRD_EMB = np.random.randn(vocabSize, embSize) * 0.01;
     return WRD_EMB;
 }
@@ -154,8 +149,7 @@ NDArray InitializeDense(int inputSize, int outputSize)
     var W = np.random.randn(outputSize, inputSize) * 0.01;
     return W;
 }
-Dictionary<string, NDArray> InitializeParameters(int vocabSize,
-    int embSize)
+Dictionary<string, NDArray> InitializeParameters(int vocabSize, int embSize)
 {
     // initialize all the training parameters
     var WRD_EMB = InitializeWrdEmb(vocabSize, embSize);
@@ -188,8 +182,7 @@ Dictionary<string, NDArray> InitializeParameters(int vocabSize,
 <p>The following is code for forward propagation:</p>
 
 ```csharp
-NDArray IndToWordVecs(NDArray inds,
-    Dictionary<string, NDArray> parameters)
+NDArray IndToWordVecs(NDArray inds, Dictionary<string, NDArray> parameters)
 {
     // inds: NDArray. shape: (1, m)
     // parameters: Dictionary. weights to be trained
@@ -199,8 +192,7 @@ NDArray IndToWordVecs(NDArray inds,
     Debug.Assert(wordVec.Shape == (WRD_EMB.shape[1], m));
     return wordVec;
 }
-(NDArray, NDArray) LinearDense(NDArray wordVec,
-    Dictionary<string, NDArray> parameters)
+(NDArray, NDArray) LinearDense(NDArray wordVec, Dictionary<string, NDArray> parameters)
 {
     // wordVec: NDArray. shape: (embSize, m)
     // parameters: Dictionary. weights to be trained
@@ -213,13 +205,11 @@ NDArray IndToWordVecs(NDArray inds,
 NDArray Softmax(NDArray Z)
 {
     // Z: output out of the dense layer. shape: (vocabSize, m)
-    var softmaxOut = np.divide(np.exp(Z),
-        np.sum(np.exp(Z), axis: 0, keepdims: true) + 0.001);
+    var softmaxOut = np.divide(np.exp(Z), np.sum(np.exp(Z), axis: 0, keepdims: true) + 0.001);
     Debug.Assert(softmaxOut.Shape == Z.Shape);
     return softmaxOut;
 }
-(NDArray, Dictionary<string, NDArray>) ForwardPropagation(
-    NDArray inds, Dictionary<string, NDArray> parameters)
+(NDArray, Dictionary<string, NDArray>) ForwardPropagation(NDArray inds, Dictionary<string, NDArray> parameters)
 {
     var wordVec = IndToWordVecs(inds, parameters);
     var (W, Z) = LinearDense(wordVec, parameters);
@@ -246,9 +236,7 @@ NDArray CrossEntropy(NDArray softmaxOut, NDArray Y)
 {
     // softmaxOut: output out of softmax. shape: (vocabSize, m)
     var m = softmaxOut.shape[1];
-    var cost = -(1.0 / m) * np.sum(np.sum(
-        Y * np.log(softmaxOut + 0.001), axis: 0, keepdims: true),
-        axis: 1);
+    var cost = -(1.0 / m) * np.sum(np.sum(Y * np.log(softmaxOut + 0.001), axis: 0, keepdims: true), axis: 1);
     return cost;
 }
 ```
@@ -284,12 +272,10 @@ NDArray SoftmaxBackward(NDArray Y, NDArray softmaxOut)
     Debug.Assert(dL_dZ.Shape == softmaxOut.Shape);
     return dL_dZ;
 }
-(NDArray, NDArray) DenseBackward(NDArray dL_dZ,
-    Dictionary<string, NDArray> caches)
+(NDArray, NDArray) DenseBackward(NDArray dL_dZ, Dictionary<string, NDArray> caches)
 {
     // dL_dZ: shape: (vocabSize, m)
-    // caches: Dictionary. results from each steps of forward
-    //     propagation
+    // caches: Dictionary. results from each steps of forward propagation
     var W = caches["W"];
     var wordVec = caches["word_vec"];
     var m = wordVec.shape[1];
@@ -299,8 +285,7 @@ NDArray SoftmaxBackward(NDArray Y, NDArray softmaxOut)
     Debug.Assert(wordVec.Shape == dL_dwordVec.Shape);
     return (dL_dW, dL_dwordVec);
 }
-Dictionary<string, NDArray> BackwardPropagation(NDArray Y,
-    NDArray softmaxOut, Dictionary<string, NDArray> caches)
+Dictionary<string, NDArray> BackwardPropagation(NDArray Y, NDArray softmaxOut, Dictionary<string, NDArray> caches)
 {
     var dL_dZ = SoftmaxBackward(Y, softmaxOut);
     var (dL_dW, dL_dwordVec) = DenseBackward(dL_dZ, caches);
@@ -310,8 +295,7 @@ Dictionary<string, NDArray> BackwardPropagation(NDArray Y,
     gradients["dL_dword_vec"] = dL_dwordVec;
     return gradients;
 }
-void UpdateParameters(Dictionary<string, NDArray> parameters,
-    Dictionary<string, NDArray> caches,
+void UpdateParameters(Dictionary<string, NDArray> parameters, Dictionary<string, NDArray> caches,
     Dictionary<string, NDArray> gradients, double learningRate)
 {
     var (vocabSize, embSize) = parameters["WRD_EMB"].Shape;
@@ -333,24 +317,18 @@ void UpdateParameters(Dictionary<string, NDArray> parameters,
 <p>The following is the code for training the model:</p>
 
 ```csharp
-Dictionary<string, NDArray> SkipgramModelTraining(NDArray X,
-    NDArray Y, int vocabSize, int embSize, double learningRate,
-    int epochs, int batchSize = 256,
-    Dictionary<string, NDArray>? parameters = null,
-    bool printCost = true, bool plotCost = true)
+Dictionary<string, NDArray> SkipgramModelTraining(NDArray X, NDArray Y, int vocabSize, int embSize, double learningRate, int epochs, int batchSize = 256,
+    Dictionary<string, NDArray>? parameters = null, bool printCost = true, bool plotCost = true)
 {
     // X: Input word indices. shape: (1, m)
-    // Y: One-hot encoding of output word indices.
-    //     shape: (vocabSize, m)
+    // Y: One-hot encoding of output word indices. shape: (vocabSize, m)
     // vocabSize: vocabulary size of your corpus or training data
-    // embSize: word embedding size. How many dimensions to
-    //     represent each vocabulary
+    // embSize: word embedding size. How many dimensions to represent each vocabulary
     // learningRate: alpha in the weight update formula
     // epochs: how many epochs to train the model
     // batchSize: size of mini batch
     // parameters: pre-trained or pre-initialized parameters
-    // printCost: whether or not to print costs during the
-    //     training process
+    // printCost: whether or not to print costs during the training process
     var costs = new List<double>();
     var m = X.shape[1];
     if (parameters is null)
@@ -364,30 +342,22 @@ Dictionary<string, NDArray> SkipgramModelTraining(NDArray X,
         {
             var XBatch = X[":", $"{i}:{i + batchSize}"];
             var YBatch = Y[":", $"{i}:{i + batchSize}"];
-            var (softmaxOut, caches) = ForwardPropagation(XBatch,
-                parameters);
-            var gradients = BackwardPropagation(YBatch, softmaxOut,
-                caches);
-            UpdateParameters(parameters, caches, gradients,
-                learningRate);
+            var (softmaxOut, caches) = ForwardPropagation(XBatch, parameters);
+            var gradients = BackwardPropagation(YBatch, softmaxOut, caches);
+            UpdateParameters(parameters, caches, gradients, learningRate);
             var cost = CrossEntropy(softmaxOut, YBatch);
             epochCost += (double)np.squeeze(cost);
         }
         costs.Add(epochCost);
         if (printCost && epoch % (epochs / 500) == 0)
-            Console.WriteLine(
-                $"Cost after epoch {epoch}: {epochCost}");
+            Console.WriteLine($"Cost after epoch {epoch}: {epochCost}");
         if (epoch % (epochs / 100) == 0)
             learningRate *= 0.98;
     }
     if (plotCost)
-        Chart.Line<int, double, string>(
-                x: np.arange(epochs).ToArray<int>(),
-                y: costs.ToArray())
-            .WithXAxisStyle<int, int, string>(
-                TitleText: "# of epochs")
-            .WithYAxisStyle<double, double, string>(
-                TitleText: "cost")
+        Chart.Line<int, double, string>(x: np.arange(epochs).ToArray<int>(), y: costs.ToArray())
+            .WithXAxisStyle<int, int, string>(TitleText: "# of epochs")
+            .WithYAxisStyle<double, double, string>(TitleText: "cost")
             .Show();
     return parameters;
 }
@@ -430,8 +400,7 @@ NDArray CrossEntropy(NDArray softmaxOut, NDArray Y)
 {
     // softmaxOut: output out of softmax. shape: (vocabSize, m)
     var m = softmaxOut.shape[1];
-    var cost = -(1.0 / m) * np.sum(np.log(
-        softmaxOut[Y.flatten(), np.arange(Y.shape[1])] + 0.001));
+    var cost = -(1.0 / m) * np.sum(np.log(softmaxOut[Y.flatten(), np.arange(Y.shape[1])] + 0.001));
     return cost;
 }
 NDArray SoftmaxBackward(NDArray Y, NDArray softmaxOut)

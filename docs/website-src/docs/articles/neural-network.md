@@ -50,8 +50,7 @@ Layer[] nnArchitecture =
 <p>If you’re familiar with this subject, you’ve probably already heard a voice in your head speaking with anxious tone: “Hey, hey! Something is wrong! Some of these fields are unnecessary…”. Yeah, your inner voice is right this time. The vector coming out of one layer is also the input for the next one, so in fact it is enough to know the size of only one of those vectors. However, I deliberately decided to use the following notation to keep the objects consistent across all layers and make the code easier to understand for those who encounter these topic for the first time.</p>
 
 ```csharp
-Dictionary<string, NDArray> InitLayers(Layer[] nnArchitecture,
-    int seed = 99)
+Dictionary<string, NDArray> InitLayers(Layer[] nnArchitecture, int seed = 99)
 {
     np.random.seed(seed);
     int numberOfLayers = nnArchitecture.Length;
@@ -62,10 +61,8 @@ Dictionary<string, NDArray> InitLayers(Layer[] nnArchitecture,
         int layerIdx = idx + 1;
         int layerInputSize = layer.InputDim;
         int layerOutputSize = layer.OutputDim;
-        paramsValues["W" + layerIdx] = np.random.randn(
-            layerOutputSize, layerInputSize) * 0.1;
-        paramsValues["b" + layerIdx] = np.random.randn(
-            layerOutputSize, 1) * 0.1;
+        paramsValues["W" + layerIdx] = np.random.randn(layerOutputSize, layerInputSize) * 0.1;
+        paramsValues["b" + layerIdx] = np.random.randn(layerOutputSize, 1) * 0.1;
     }
     return paramsValues;
 }
@@ -106,8 +103,7 @@ NDArray ReluBackward(NDArray dA, NDArray Z)
 <p>The designed neural network will have a simple architecture. The information flows in one direction — it is delivered in the form of an <strong>X</strong> matrix, and then travels through hidden units, resulting in the vector of predictions <strong>YHat</strong>. To make it easier to read, I split forward propagation into two separate functions — step forward for a single layer and step forward for the entire NN.</p>
 
 ```csharp
-(NDArray, NDArray) SingleLayerForwardPropagation(NDArray APrev,
-    NDArray WCurr, NDArray bCurr, string activation = "relu")
+(NDArray, NDArray) SingleLayerForwardPropagation(NDArray APrev, NDArray WCurr, NDArray bCurr, string activation = "relu")
 {
     var ZCurr = np.dot(WCurr, APrev) + bCurr;
     Func<NDArray, NDArray> activationFunc;
@@ -132,9 +128,7 @@ NDArray ReluBackward(NDArray dA, NDArray Z)
 <p>Using a pre-prepared one layer step forward function, we can now easily build a whole forward propagation step. This is a slightly more complex function, whose role is not only to perform predictions but also to organize the collection of intermediate values. It returns, among other things, C# Dictionary, which contains <strong>A</strong> and <strong>Z</strong> values computed for particular layers.</p>
 
 ```csharp
-(NDArray, Dictionary<string, NDArray>) FullForwardPropagation(
-    NDArray X, Dictionary<string, NDArray> paramsValues,
-    Layer[] nnArchitecture)
+(NDArray, Dictionary<string, NDArray>) FullForwardPropagation(NDArray X, Dictionary<string, NDArray> paramsValues, Layer[] nnArchitecture)
 {
     var memory = new Dictionary<string, NDArray>();
     var ACurr = X;
@@ -146,8 +140,7 @@ NDArray ReluBackward(NDArray dA, NDArray Z)
         var activFunctionCurr = layer.Activation;
         var WCurr = paramsValues["W" + layerIdx];
         var bCurr = paramsValues["b" + layerIdx];
-        (ACurr, var ZCurr) = SingleLayerForwardPropagation(APrev,
-            WCurr, bCurr, activFunctionCurr);
+        (ACurr, var ZCurr) = SingleLayerForwardPropagation(APrev, WCurr, bCurr, activFunctionCurr);
         memory["A" + idx] = APrev;
         memory["Z" + layerIdx] = ZCurr;
     }
@@ -167,8 +160,7 @@ NDArray ReluBackward(NDArray dA, NDArray Z)
 double GetCostValue(NDArray YHat, NDArray Y)
 {
     var m = YHat.shape[1];
-    var cost = -1.0 / m * (np.dot(Y, np.log(YHat).T)
-        + np.dot(1 - Y, np.log(1 - YHat).T));
+    var cost = -1.0 / m * (np.dot(Y, np.log(YHat).T) + np.dot(1 - Y, np.log(1 - YHat).T));
     return (double)np.squeeze(cost);
 }
 NDArray ConvertProbIntoClass(NDArray probs)
@@ -192,8 +184,7 @@ double GetAccuracyValue(NDArray YHat, NDArray Y)
 <p>Sadly, <a href="https://en.wikipedia.org/wiki/Backpropagation">backward propagation</a> is regarded by many inexperienced <a href="https://en.wikipedia.org/wiki/Deep_learning">deep learning</a> enthusiasts as algorithm that is intimidating and difficult to understand. The combination of <a href="https://en.wikipedia.org/wiki/Differential_calculus">differential calculus</a> and <a href="https://en.wikipedia.org/wiki/Linear_algebra">linear algebra</a> very often deters people who do not have a solid mathematical training. <strong>So don’t worry too much if you don’t understand everything right away. Trust me, we all went through it.</strong></p>
 
 ```csharp
-(NDArray, NDArray, NDArray) SingleLayerBackwardPropagation(
-    NDArray dACurr, NDArray WCurr, NDArray bCurr, NDArray ZCurr,
+(NDArray, NDArray, NDArray) SingleLayerBackwardPropagation(NDArray dACurr, NDArray WCurr, NDArray bCurr, NDArray ZCurr,
     NDArray APrev, string activation = "relu")
 {
     var m = APrev.shape[1];
@@ -225,16 +216,14 @@ double GetAccuracyValue(NDArray YHat, NDArray Y)
 <figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/neural-network/formula-dl-dyhat.png" title="Open the full-size picture"><img src="~/images/articles/neural-network/formula-dl-dyhat.png" alt="formula dl dyhat"></a></figure>
 
 ```csharp
-Dictionary<string, NDArray> FullBackwardPropagation(NDArray YHat,
-    NDArray Y, Dictionary<string, NDArray> memory,
+Dictionary<string, NDArray> FullBackwardPropagation(NDArray YHat, NDArray Y, Dictionary<string, NDArray> memory,
     Dictionary<string, NDArray> paramsValues, Layer[] nnArchitecture)
 {
     var gradsValues = new Dictionary<string, NDArray>();
     var m = Y.shape[1];
     Y = Y.reshape(YHat.shape);
     var dAPrev = -(np.divide(Y, YHat) - np.divide(1 - Y, 1 - YHat));
-    for (int layerIdxPrev = nnArchitecture.Length - 1;
-         layerIdxPrev >= 0; layerIdxPrev--)
+    for (int layerIdxPrev = nnArchitecture.Length - 1; layerIdxPrev >= 0; layerIdxPrev--)
     {
         var layer = nnArchitecture[layerIdxPrev];
         int layerIdxCurr = layerIdxPrev + 1;
@@ -244,9 +233,7 @@ Dictionary<string, NDArray> FullBackwardPropagation(NDArray YHat,
         var ZCurr = memory["Z" + layerIdxCurr];
         var WCurr = paramsValues["W" + layerIdxCurr];
         var bCurr = paramsValues["b" + layerIdxCurr];
-        (dAPrev, var dWCurr, var dbCurr) =
-            SingleLayerBackwardPropagation(dACurr, WCurr, bCurr,
-                ZCurr, APrev, activFunctionCurr);
+        (dAPrev, var dWCurr, var dbCurr) = SingleLayerBackwardPropagation(dACurr, WCurr, bCurr, ZCurr, APrev, activFunctionCurr);
         gradsValues["dW" + layerIdxCurr] = dWCurr;
         gradsValues["db" + layerIdxCurr] = dbCurr;
     }
@@ -263,18 +250,13 @@ Dictionary<string, NDArray> FullBackwardPropagation(NDArray YHat,
 <figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/neural-network/formula-update.png" title="Open the full-size picture"><img src="~/images/articles/neural-network/formula-update.png" alt="formula update"></a></figure>
 
 ```csharp
-Dictionary<string, NDArray> Update(
-    Dictionary<string, NDArray> paramsValues,
-    Dictionary<string, NDArray> gradsValues, Layer[] nnArchitecture,
+Dictionary<string, NDArray> Update(Dictionary<string, NDArray> paramsValues, Dictionary<string, NDArray> gradsValues, Layer[] nnArchitecture,
     double learningRate)
 {
-    for (int layerIdx = 1; layerIdx <= nnArchitecture.Length;
-         layerIdx++)
+    for (int layerIdx = 1; layerIdx <= nnArchitecture.Length; layerIdx++)
     {
-        paramsValues["W" + layerIdx] -=
-            learningRate * gradsValues["dW" + layerIdx];
-        paramsValues["b" + layerIdx] -=
-            learningRate * gradsValues["db" + layerIdx];
+        paramsValues["W" + layerIdx] -= learningRate * gradsValues["dW" + layerIdx];
+        paramsValues["b" + layerIdx] -= learningRate * gradsValues["db" + layerIdx];
     }
     return paramsValues;
 }
@@ -287,25 +269,20 @@ Dictionary<string, NDArray> Update(
 <p>We are finally ready. The most difficult part of the task is behind us — we have prepared all the necessary functions and now we just need to put them together in the correct order. To better understand the sequence of operations, it is worth looking again at the diagram in Figure 2. The function returns optimized weights obtained as a result of the training and the history of the metrics change during the training. In order to make a prediction, you only need to run a full forward propagation using the received weight matrix and a set of test data.</p>
 
 ```csharp
-(Dictionary<string, NDArray>, List<double>, List<double>) Train(
-    NDArray X, NDArray Y, Layer[] nnArchitecture, int epochs,
-    double learningRate)
+(Dictionary<string, NDArray>, List<double>, List<double>) Train(NDArray X, NDArray Y, Layer[] nnArchitecture, int epochs, double learningRate)
 {
     var paramsValues = InitLayers(nnArchitecture, 2);
     var costHistory = new List<double>();
     var accuracyHistory = new List<double>();
     for (int i = 0; i < epochs; i++)
     {
-        var (YHat, cashe) = FullForwardPropagation(X, paramsValues,
-            nnArchitecture);
+        var (YHat, cashe) = FullForwardPropagation(X, paramsValues, nnArchitecture);
         var cost = GetCostValue(YHat, Y);
         costHistory.Add(cost);
         var accuracy = GetAccuracyValue(YHat, Y);
         accuracyHistory.Add(accuracy);
-        var gradsValues = FullBackwardPropagation(YHat, Y, cashe,
-            paramsValues, nnArchitecture);
-        paramsValues = Update(paramsValues, gradsValues,
-            nnArchitecture, learningRate);
+        var gradsValues = FullBackwardPropagation(YHat, Y, cashe, paramsValues, nnArchitecture);
+        paramsValues = Update(paramsValues, gradsValues, nnArchitecture, learningRate);
     }
     return (paramsValues, costHistory, accuracyHistory);
 }

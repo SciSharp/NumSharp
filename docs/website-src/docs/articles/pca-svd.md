@@ -129,12 +129,9 @@ var C = np.dot(X.T, X) / (n - 1);
 var (eigenVals, eigenVecs) = np.linalg.eigh(C);
 eigenVals = eigenVals["::-1"];   // largest first
 // SVD
-var (U, Sigma, Vh) = np.linalg.svd(X,
-    full_matrices: false,
-    compute_uv: true);
+var (U, Sigma, Vh) = np.linalg.svd(X, full_matrices: false, compute_uv: true);
 // Relationship between singular values and eigen values:
-Console.WriteLine(np.allclose(np.square(Sigma) / (n - 1),
-    eigenVals)); // True
+Console.WriteLine(np.allclose(np.square(Sigma) / (n - 1), eigenVals)); // True
 ```
 
 <p>So what does this imply? It suggests that we can actually perform PCA using SVD, or vice versa. In fact, most implementations of PCA actually perform SVD under the hood rather than doing eigen decomposition on the covariance matrix because SVD can be much more efficient and is able to handle <a href="https://en.wikipedia.org/wiki/Sparse_matrix">sparse matrices</a>. In addition, there are reduced forms of SVD which are even more economic to compute.</p>

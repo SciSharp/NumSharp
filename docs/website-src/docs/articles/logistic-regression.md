@@ -36,8 +36,7 @@ using Plotly.NET.CSharp;
 <p><a href="https://scikit-learn.org/">scikit-learn</a> keeps the data set as a <a href="https://github.com/scikit-learn/scikit-learn/blob/1.6.1/sklearn/datasets/data/iris.csv">small CSV file</a>, which NumSharp’s <code>np.loadtxt</code> reads directly:</p>
 
 ```csharp
-var url = "https://raw.githubusercontent.com/scikit-learn/" +
-          "scikit-learn/1.6.1/sklearn/datasets/data/iris.csv";
+var url = "https://raw.githubusercontent.com/scikit-learn/scikit-learn/1.6.1/sklearn/datasets/data/iris.csv";
 using var http = new HttpClient();
 var csv = await http.GetStringAsync(url);
 await File.WriteAllTextAsync("iris.csv", csv);
@@ -65,10 +64,8 @@ var c1 = X[y == 1];
 var blue = Plotly.NET.Color.fromString("blue");
 var red = Plotly.NET.Color.fromString("red");
 Chart.Combine([
-    Chart.Point<double, double, string>(c0[":, 0"].ToArray<double>(),
-        c0[":, 1"].ToArray<double>(), Name: "0", MarkerColor: blue),
-    Chart.Point<double, double, string>(c1[":, 0"].ToArray<double>(),
-        c1[":, 1"].ToArray<double>(), Name: "1", MarkerColor: red)
+    Chart.Point<double, double, string>(c0[":, 0"].ToArray<double>(), c0[":, 1"].ToArray<double>(), Name: "0", MarkerColor: blue),
+    Chart.Point<double, double, string>(c1[":, 0"].ToArray<double>(), c1[":, 1"].ToArray<double>(), Name: "1", MarkerColor: red)
 ])
 .WithXAxisStyle<double, double, string>(TitleText: "X1")
 .WithYAxisStyle<double, double, string>(TitleText: "X2")
@@ -101,8 +98,7 @@ Console.WriteLine(Sigmoid(np.array([-5.0, 0.0, 5.0])));
 
 ```csharp
 var zs = np.linspace(-6, 6, 100);
-Chart.Line<double, double, string>(zs.ToArray<double>(),
-        Sigmoid(zs).ToArray<double>(), LineColor: blue)
+Chart.Line<double, double, string>(zs.ToArray<double>(), Sigmoid(zs).ToArray<double>(), LineColor: blue)
     .WithSize(Width: 900, Height: 600)
     .Show();
 ```
@@ -125,8 +121,7 @@ Console.WriteLine(h["0:3"]);
 <figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/logistic-regression/formula-loss.png" title="Open the full-size picture"><img src="~/images/articles/logistic-regression/formula-loss.png" alt="Fig. 4 — Loss function"></a><figcaption>Fig. 4 — Loss function</figcaption></figure>
 
 ```csharp
-double Loss(NDArray h, NDArray y) =>
-    (double)(-y * np.log(h) - (1 - y) * np.log(1 - h)).mean();
+double Loss(NDArray h, NDArray y) => (double)(-y * np.log(h) - (1 - y) * np.log(1 - h)).mean();
 Console.WriteLine(Loss(h, y));
 ```
 
@@ -168,10 +163,8 @@ Console.WriteLine(theta);
 <p>By calling the sigmoid function we get the probability that some input x belongs to class 1. Let’s take all probabilities ≥ 0.5 = class 1 and all probabilities &lt; 0.5 = class 0. This threshold should be defined depending on the business problem we were working on.</p>
 
 ```csharp
-NDArray PredictProbs(NDArray X, NDArray theta) =>
-    Sigmoid(np.dot(X, theta));
-NDArray Predict(NDArray X, NDArray theta, double threshold = 0.5) =>
-    PredictProbs(X, theta) >= threshold;
+NDArray PredictProbs(NDArray X, NDArray theta) => Sigmoid(np.dot(X, theta));
+NDArray Predict(NDArray X, NDArray theta, double threshold = 0.5) => PredictProbs(X, theta) >= threshold;
 Console.WriteLine(PredictProbs(X, theta)["48:52"]);
 Console.WriteLine(Predict(X, theta)["48:52"]);
 ```
@@ -185,8 +178,7 @@ Console.WriteLine(Predict(X, theta)["48:52"]);
 
 ```csharp
 /// <summary>Logistic regression by gradient descent.</summary>
-class LogisticRegression(double lr = 0.01, int numIter = 100000,
-    bool fitIntercept = true, bool verbose = false)
+class LogisticRegression(double lr = 0.01, int numIter = 100000, bool fitIntercept = true, bool verbose = false)
 {
     /// <summary>The weights; Theta[0] is the intercept.</summary>
     public NDArray Theta { get; private set; } = null!;
@@ -194,8 +186,7 @@ class LogisticRegression(double lr = 0.01, int numIter = 100000,
     /// <summary>Puts a column of ones in front of X.</summary>
     /// <param name="X">One row per sample.</param>
     /// <returns>X with one more column.</returns>
-    static NDArray AddIntercept(NDArray X) =>
-        np.concatenate([np.ones((X.shape[0], 1)), X], axis: 1);
+    static NDArray AddIntercept(NDArray X) => np.concatenate([np.ones((X.shape[0], 1)), X], axis: 1);
 
     /// <summary>The logistic function, 0 to 1.</summary>
     /// <param name="z">The scores X·Theta.</param>
@@ -206,8 +197,7 @@ class LogisticRegression(double lr = 0.01, int numIter = 100000,
     /// <param name="h">The predicted probabilities.</param>
     /// <param name="y">The 0/1 labels.</param>
     /// <returns>The loss.</returns>
-    static double Loss(NDArray h, NDArray y) =>
-        (double)(-y * np.log(h) - (1 - y) * np.log(1 - h)).mean();
+    static double Loss(NDArray h, NDArray y) => (double)(-y * np.log(h) - (1 - y) * np.log(1 - h)).mean();
 
     /// <summary>Learns Theta with numIter gradient steps.</summary>
     /// <param name="X">One row per sample.</param>
@@ -233,15 +223,13 @@ class LogisticRegression(double lr = 0.01, int numIter = 100000,
     /// <summary>The probability that each row is class 1.</summary>
     /// <param name="X">One row per sample.</param>
     /// <returns>One probability per row.</returns>
-    public NDArray PredictProb(NDArray X) =>
-        Sigmoid(np.dot(fitIntercept ? AddIntercept(X) : X, Theta));
+    public NDArray PredictProb(NDArray X) => Sigmoid(np.dot(fitIntercept ? AddIntercept(X) : X, Theta));
 
     /// <summary>Class 1 where the probability ≥ threshold.</summary>
     /// <param name="X">One row per sample.</param>
     /// <param name="threshold">The cut-off probability.</param>
     /// <returns>One true/false per row.</returns>
-    public NDArray Predict(NDArray X, double threshold = 0.5) =>
-        PredictProb(X) >= threshold;
+    public NDArray Predict(NDArray X, double threshold = 0.5) => PredictProb(X) >= threshold;
 }
 ```
 
@@ -270,12 +258,9 @@ var b2 = np.linspace(2.0, 4.4, 50);    // X2, from its min to its max
 var b1 = -(t[0] + t[2] * b2) / t[1];   // where the probability is 0.5
 var black = Plotly.NET.Color.fromString("black");
 Chart.Combine([
-    Chart.Point<double, double, string>(c0[":, 0"].ToArray<double>(),
-        c0[":, 1"].ToArray<double>(), Name: "0", MarkerColor: blue),
-    Chart.Point<double, double, string>(c1[":, 0"].ToArray<double>(),
-        c1[":, 1"].ToArray<double>(), Name: "1", MarkerColor: red),
-    Chart.Line<double, double, string>(b1.ToArray<double>(),
-        b2.ToArray<double>(), ShowLegend: false, LineColor: black)
+    Chart.Point<double, double, string>(c0[":, 0"].ToArray<double>(), c0[":, 1"].ToArray<double>(), Name: "0", MarkerColor: blue),
+    Chart.Point<double, double, string>(c1[":, 0"].ToArray<double>(), c1[":, 1"].ToArray<double>(), Name: "1", MarkerColor: red),
+    Chart.Line<double, double, string>(b1.ToArray<double>(), b2.ToArray<double>(), ShowLegend: false, LineColor: black)
 ])
 .WithSize(Width: 900, Height: 550)
 .Show();
@@ -295,8 +280,7 @@ for (int i = 0; i < X.shape[0]; i++)
         Label = y.GetInt64(i) == 1 });
 var irisData = ml.Data.LoadFromEnumerable(rows);
 var trainers = ml.BinaryClassification.Trainers;
-var trainer = trainers.LbfgsLogisticRegression(
-    l1Regularization: 0, l2Regularization: 0);
+var trainer = trainers.LbfgsLogisticRegression(l1Regularization: 0, l2Regularization: 0);
 var mlModel = trainer.Fit(irisData);
 var scored = mlModel.Transform(irisData);
 var metrics = ml.BinaryClassification.Evaluate(scored);

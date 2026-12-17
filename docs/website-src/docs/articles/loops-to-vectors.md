@@ -59,10 +59,8 @@ var lstResult = new List<double>();
 
 ```csharp
 // Optional plots of the data
-Chart.Histogram<double, double, string>(lstX.ToArray<double>(),
-    NBinsX: 20).Show();
-Chart.Histogram<double, double, string>(lstY.ToArray<double>(),
-    NBinsX: 20).Show();
+Chart.Histogram<double, double, string>(lstX.ToArray<double>(), NBinsX: 20).Show();
+Chart.Histogram<double, double, string>(lstY.ToArray<double>(), NBinsX: 20).Show();
 ```
 
 ```csharp
@@ -85,15 +83,13 @@ void Timeit(Action f)
         var us = Stopwatch.GetElapsedTime(t).TotalMicroseconds;
         best = Min(best, us / 1000);
     }
-    Console.WriteLine(
-        $"1000 loops, best of 3: {best:G3} µs per loop");
+    Console.WriteLine($"1000 loops, best of 3: {best:G3} µs per loop");
 }
 ```
 
 ```csharp
 // First, plain vanilla for-loop
-Console.WriteLine("\nTime taken by the plain vanilla for-loop\n" +
-    new string('-', 46));
+Console.WriteLine("\nTime taken by the plain vanilla for-loop\n" + new string('-', 46));
 Timeit(() =>
 {
     lstResult = new List<double>();
@@ -117,10 +113,8 @@ Timeit(() =>
 // List comprehension: a LINQ query
 var xs = lstX.ToArray<double>();
 var ys = lstY.ToArray<double>();
-Console.WriteLine("\nTime taken by LINQ query and Zip\n" +
-    new string('-', 40));
-Timeit(() => (from p in xs.Zip(ys)
-              select MyFunc(p.First, p.Second)).ToList());
+Console.WriteLine("\nTime taken by LINQ query and Zip\n" + new string('-', 40));
+Timeit(() => (from p in xs.Zip(ys) select MyFunc(p.First, p.Second)).ToList());
 ```
 
 ```csharp
@@ -131,8 +125,7 @@ Timeit(() => xs.Zip(ys, MyFunc).ToList());
 
 ```csharp
 // np.vectorize method
-Console.WriteLine("\nTime taken by np.vectorize method\n" +
-    new string('-', 40));
+Console.WriteLine("\nTime taken by np.vectorize method\n" + new string('-', 40));
 var vectfunc = np.vectorize<double, double, double>(MyFunc);
 Timeit(() => vectfunc(lstX, lstY).ToArray<double>());
 ```
