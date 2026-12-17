@@ -116,20 +116,24 @@ operation needs real float math, all bit-exact with NumPy:
 - Scalar widen-unary for 16 transcendentals (`EmitUnaryHalfViaFloat`: `(Half)MathF.X((float)h)`, NumPy's npy_half
   model).
 
-For dense float16 `exp` and `sin`, `TryTrivialContiguousUnaryOp` can select `HalfUnaryLookup`.
-Only a call of at least 262,144 elements builds the operation's 128 KiB table (tune with
-`NS_HALF_LOOKUP_MIN`). Once built, smaller dense calls can reuse it. Each table is initialized once
-per process and operation through `Lazy<T>` using the same `Half.Exp` / `Half.Sin` as the scalar IL.
-Index by all 16 input bits, including the sign of zero and NaN payloads. Preserve the ordinary
-iterator for strided views, supplied outputs and masks. See `HalfArgMathTests` and the
-`HalfExpSin_AllEncodings` oracle.
+`DenseUnaryLookup.For` selects `exp`, `sin`, `exp2`, `cosh`, `sinh`, `log10`, `tan` and `arctan` for
+fresh, unmasked dense results after dtype resolution. Strided views, supplied outputs and masks keep
+their ordinary routes. Each operation owns independent `Lazy<T>` tables.
 
-`DenseUnaryLookup` handles fresh, unmasked, dense `exp` and `sin` results after dtype resolution.
-The warm minimum length is 4,096. Boolean and byte inputs share a float16 table per operation
-that builds from 65,536 elements.
-Int16 and UInt16 (also Char) have separate float32 tables built with `NDFloatMath` from 262,144
-elements. Int32 through UInt64 use float64 tables on [−1024, 1023] from 524,288 inputs. Outside that interval `exp`
-already rounds to zero or infinity. `sin` falls back to the original kernel on a miss.
+For float16, `HalfUnaryLookup` runs the direct IL kernel in place on all 65,536 input encodings once,
+then indexes the 128 KiB result by all 16 bits, including the zero sign and NaN payload. AVX2
+gathers 32 bits at each 16-bit offset and narrows to the low word. Keep the extra trailing
+word in the backing array so index 0xffff is safe. Other CPUs and tails use scalar loads. A first
+call of 262,144 elements builds the table. The six operations added after `exp` and `sin` also build
+on the second call of at least 65,536 elements. A positive `NS_HALF_LOOKUP_MIN` sets a single
+construction threshold instead. Once built, every dense float16 length can reuse the table.
+See `HalfArgMathTests`, `UnaryTableTests` and `UnaryTableOracleTests`.
+
+For other dtypes the warm minimum is 4,096. Boolean and byte inputs share a float16 table per
+operation from 65,536 elements. Int16 and UInt16 (also Char) have separate float32 tables from
+262,144 elements. Preserve the promoting scalar loop even when the float32 array kernel uses SIMD.
+Int32 through UInt64 use float64 tables on [−1024, 1023] from 524,288 inputs. Outside that interval
+`exp` already rounds to zero or infinity. Every other operation retries the ordinary loop on a miss.
 Single, Double, Decimal and Complex compare equal raw runs of at least 16 values, use the ordinary
 kernel once per run, then resume the ordinary loop on an irregular suffix. The bit comparison keeps
 both zero signs and every NaN payload distinct. See `DenseArgMathTests` and `DenseArgMathOracleTests`.

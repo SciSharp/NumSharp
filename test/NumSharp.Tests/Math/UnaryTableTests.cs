@@ -77,6 +77,26 @@ namespace NumSharp.Tests.Math
         }
 
         [TestMethod]
+        public void LastTableEntryInEveryGatherLaneAndTail()
+        {
+            const int n = 262144 + 31;
+            var bits = new ushort[n];
+            Array.Fill(bits, ushort.MaxValue);
+            using var owner = np.array(bits);
+            using var raw = owner.view(np.float16);
+            using var warm = np.tan(raw);
+            for (int length = 1; length <= 33; length++)
+            {
+                using var x = raw[$"{n - length}:"];
+                using var result = np.tan(x);
+                Assert.AreEqual((long)length, result.size);
+                using var reference = np.empty_like(x);
+                Assert.AreSame(reference, np.tan(x, @out: reference));
+                CollectionAssert.AreEqual(reference.tobytes(), result.tobytes());
+            }
+        }
+
+        [TestMethod]
         public void MaskedReversedAndPromotedHalfKeepTheirSemantics()
         {
             using var x = np.array(new Half[] { (Half)1, (Half)(-1), Half.NegativeZero, Half.NaN });

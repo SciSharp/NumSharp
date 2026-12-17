@@ -1,6 +1,8 @@
 #nullable enable
 using System;
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 using System.Threading;
 
 namespace NumSharp.Backends.Kernels
@@ -11,7 +13,7 @@ namespace NumSharp.Backends.Kernels
         // A complete table costs 128 KiB and one ordinary pass over 65,536 values.
         // A single 100K log10 call can still lose. Wait for a second medium call
         // unless the user has explicitly set the first-use threshold.
-        private const int Medium = 1 << 16;
+        private const int DomainSize = 1 << 16;
         private static readonly long Override =
             long.TryParse(Environment.GetEnvironmentVariable("NS_HALF_LOOKUP_MIN"), out long n) && n > 0 ? n : 0;
         internal static readonly long BuildThreshold = Override > 0 ? Override : 262144;
@@ -32,7 +34,7 @@ namespace NumSharp.Backends.Kernels
         {
             if (_table.IsValueCreated || count >= BuildThreshold)
                 return _kernel;
-            if (_reuseMedium && count >= Medium && Interlocked.Exchange(ref _seenMedium, 1) != 0)
+            if (_reuseMedium && count >= DomainSize && Interlocked.Exchange(ref _seenMedium, 1) != 0)
                 return _kernel;
             return null;
         }
@@ -40,13 +42,16 @@ namespace NumSharp.Backends.Kernels
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static ushort[] Build(UnaryOp op)
         {
-            var bits = GC.AllocateUninitializedArray<ushort>(1 << 16);
-            for (int i = 0; i < bits.Length; i++)
+            // AVX2 gathers 32 bits starting at each 16-bit entry. The extra word
+            // keeps even a load from index 0xffff entirely within this array.
+            var bits = GC.AllocateUninitializedArray<ushort>(DomainSize + 1);
+            bits[DomainSize] = 0;
+            for (int i = 0; i < DomainSize; i++)
                 bits[i] = (ushort)i;
             // The direct kernel is below the lookup dispatcher. Running it once in
             // place keeps the exact Half -> float -> Half loop of this runtime.
             fixed (ushort* p = bits)
-                DenseUnaryLookup.Transform(op, NPTypeCode.Half, p, bits.Length);
+                DenseUnaryLookup.Transform(op, NPTypeCode.Half, p, DomainSize);
             return bits;
         }
 
@@ -57,6 +62,17 @@ namespace NumSharp.Backends.Kernels
             ushort* dst = (ushort*)output;
             fixed (ushort* values = _table.Value)
             {
+                if (Avx2.IsSupported)
+                {
+                    // Zero-extend the input bits to offsets, gather with a two-byte
+                    // scale, then discard the neighbouring high word in each lane.
+                    for (; count >= 16; count -= 16, src += 16, dst += 16)
+                    {
+                        var lo = Avx2.GatherVector256((uint*)values, Avx2.ConvertToVector256Int32(src), 2);
+                        var hi = Avx2.GatherVector256((uint*)values, Avx2.ConvertToVector256Int32(src + 8), 2);
+                        Vector256.Narrow(lo, hi).Store(dst);
+                    }
+                }
                 for (long i = 0; i < count; i++)
                     dst[i] = values[src[i]];
             }
