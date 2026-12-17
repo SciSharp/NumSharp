@@ -16,6 +16,7 @@
     python benchmark/nditer/probes/numpy_twins.py broadcast_unary DIR  # writes inputs for broadcast_unary_probe.cs
     python benchmark/nditer/probes/numpy_twins.py broadcast_cast [types|copies]  # twin of broadcast_cast_probe.cs
     python benchmark/nditer/probes/numpy_twins.py close [half]      # twin of close_probe.cs
+    python benchmark/nditer/probes/numpy_twins.py complex_close DIR # reference for complex_close_probe.cs
     python benchmark/nditer/probes/numpy_twins.py join before.tsv after.tsv [numpy.tsv]
 
 Run with OPENBLAS_NUM_THREADS=1 so nothing on the NumPy side fans out, and on a hybrid P/E-core host
@@ -1105,6 +1106,60 @@ def broadcast_cast():
             measure("i32-f64/9x32x8x32", multi, values, (8, 2304, 1, 72))
 
 
+def complex_close(directory):
+    """NumPy fixtures and timings for complex_close_probe.cs, including early exits."""
+    from hashlib import sha256
+    from pathlib import Path
+
+    root = Path(directory)
+    root.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for n in (33, 16384, 1048576):
+        rng = np.random.default_rng(4901 + 2 * n)
+        # The two halves of the original survey's complex input.
+        z = rng.random(2 * n) * .5 + .25 + (rng.random(2 * n) * .5 + .25) * 1j
+        a, b = z[:n].copy(), z[n:].copy()
+        near = a + complex(1e-8, -2e-8)
+        for key, values in (("a", a), ("b", b), ("near", near)):
+            np.save(root / f"{key}-{n}.npy", values)
+
+        def measure(case, x, y, rtol=1.e-5, atol=1.e-8, equal_nan=False):
+            mask = np.isclose(x, y, rtol, atol, equal_nan)
+            assert mask.dtype == np.bool_
+            all_match = np.allclose(x, y, rtol, atol, equal_nan)
+            assert all_match == mask.all()
+            shape = ",".join(map(str, mask.shape))
+            strides = ",".join(map(str, mask.strides))
+            digest = sha256(mask.tobytes()).hexdigest()
+            for fn in (np.isclose, np.allclose):
+                key = f"{fn.__name__}/{case}/{n}"
+                rows.append((key, repr(rtol), repr(atol), str(int(equal_nan)), shape, strides, digest, str(int(all_match))))
+                _nb_row(key, best_us(lambda: fn(x, y, rtol, atol, equal_nan)))
+
+        measure("random", a, b)
+        measure("same", a, a)
+        measure("equal", a, a.copy())
+        measure("near", a, near)
+        measure("custom", a, near, 2.e-8, 1.e-8)
+        for case, index in (("first", 0), ("middle", n // 2), ("last", n - 1)):
+            changed = near.copy()
+            changed[index] = 0
+            measure(case, a, changed)
+        left, right = a.copy(), near.copy()
+        left.real[::97], right.imag[::97] = np.nan, np.nan
+        measure("paired-nan", left, right, equal_nan=True)
+        measure("offset", a[1:], near[1:])
+        if n > 33:
+            side = int(np.sqrt(n))
+            measure("fortran", a.reshape(side, side).T, near.reshape(side, side).T)
+        if n == 16384:
+            measure("reverse", a[::-1], near[::-1])
+            measure("broadcast", a.reshape(128, 128), near[:128])
+            measure("mixed", a, near.real.copy())
+            measure("scalar", a, near[0])
+    (root / "cases.tsv").write_text("".join("\t".join(row) + "\n" for row in rows), encoding="utf-8")
+
+
 def close(half=False):
     """Full scans, early exits and layout controls for close_probe.cs, in µs."""
     def mask(key, a, b, expected=True, **kwargs):
@@ -1256,6 +1311,8 @@ if __name__ == "__main__":
             broadcast_cast()
     elif cmd == "close":
         close(half="half" in sys.argv[2:])
+    elif cmd == "complex_close":
+        complex_close(sys.argv[2])
     elif cmd == "bool_half":
         bool_half()
     elif cmd == "half_scans":
