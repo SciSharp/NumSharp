@@ -26,17 +26,18 @@ reference. They apply to the specified inputs only. Remeasure on `journey5` with
 ## Second survey on journey5
 
 The baseline is `e58b7b79`, after the float16 scan changes. Same-dtype broadcast copies are integrated.
-The next candidates are float16 axis `argmax` and `argmin`.
+The [float16 implementation and verification](#float16-arg-reductions-and-transcendental-functions)
+cover `argmax`, `argmin`, `exp` and `sin`.
 The ranking weighs time saved, how broadly a change applies and how much behavior needs new proof.
 Case counts describe this sample. We have no production frequency data.
 
-| Priority | Work item | Status | Prototype speedup at 1,048,576 inputs | Parity risk |
+| Priority | Work item | Status | Speedup at 1,048,576 inputs | Parity risk |
 |---|---|---|---|---|
 | 1 | [Copy a repeated row in output order](#same-dtype-broadcast-copies) | Integrated | 15.52–66.03× for `astype` in the prototype. Integrated median across 15 dtypes was 42.81× for `astype` and 36.30× for `np.copy`. | Low |
-| 2 | [Compare float16 bit patterns in axis arg reductions](#float16-arg-reductions) | Prototyped | 16.19× for `argmax`, 17.50× for `argmin` | Low to moderate |
+| 2 | [Compare float16 bit patterns in axis arg reductions](#float16-arg-reductions) | Verifying | Prototype gains of 16.19× for `argmax` and 17.50× for `argmin` | Low to moderate |
 | 3 | [Evaluate a broadcast unary operation once per row](#repeated-unary-inputs) | Prototyped | 134.27× for float16 `exp`, 6.84–13.91× for three other cases | Moderate |
 | 4 | [Extend the real close scan to views](#close-comparisons-on-views) | Prototyped | 11.03× for step two, 16.72× for reversed rows, 4.91× for a row operand | Moderate |
-| 5 | [Cache float16 `exp` and `sin` results](#float16-transcendental-tables) | Prototyped | 18.30–20.30× warm, 6.87–7.07× including table construction | Moderate |
+| 5 | [Cache float16 `exp` and `sin` results](#float16-transcendental-tables) | Verifying | Prototype gains of 18.30–20.30× warm, 6.87–7.07× including table construction | Moderate |
 | 6 | [Write repeated values directly into fresh storage](#repeat-with-a-scalar-count) | Prototyped | 4.07–5.95× for `repeat(a, 2)` on flat float64 and int32 | Low for allocation, moderate for SIMD |
 | 7 | [Reuse sorted float64 values in `unique`](#float64-unique-and-sort) | Prototyped | 1.20× on random data, about 24 MiB less managed allocation per call | Moderate |
 | 8 | [Fuse dense complex close comparisons](#complex-close-comparisons) | Prototyped | 1.38× for random `isclose`, 8.39× for equal `allclose` | Moderate to high |
@@ -170,15 +171,13 @@ control layouts. NumPy times appear only for matching inputs with a NumPy dtype 
 
 ### Float16 arg reductions
 
+At the survey baseline,
 [ArgReductionAxisHalf](../../src/NumSharp.Core/Backends/Default/Math/Reduction/Default.Reduction.ArgMax.cs)
-widens each half to double. The reduction and conversion together accounted for 98.2% of sampled time.
-For contiguous rows, compare 16 unsigned keys at a time, map both zeros to the same key and every NaN
-above the numbers. Locate the first equal key in a second pass. For `argmin`, flip the sign bit
-before mapping the key. On 1024² float16 values, `argmax` took 2.166 → 0.116 ms in the first pass.
-
-NumPy fixtures covered widths 1, 15, 16, 17, 31, 33 and 257, shuffled half bit patterns, zeros of both
-signs, all NaNs and repeated infinities. Check short rows, early NaNs, `out=`, `keepdims`, empty axes
-and the scalar fallback before choosing a cutoff. Avoid a second pass for a row that ends the search early.
+widened each half to double. The reduction and conversion together accounted for 98.2% of sampled time.
+The prototype compared 16 unsigned keys at a time, mapped both zeros to one key and placed NaNs
+above all numbers. For `argmin` it flipped the sign bit first. On 1024² float16 values, `argmax`
+took 2.166 → 0.116 ms in the first pass. The [shared implementation](#how-the-arg-reductions-work)
+reuses the existing float16 value reductions.
 
 ### Repeated unary inputs
 
@@ -208,9 +207,8 @@ The default timing range was [0.25, 0.75). A separate shuffled full-domain workl
 Table construction on every call cost about 0.5 ms. With 16,384 values both operations fell to 0.17×.
 For both operations the first winning size tested was 102,400 elements, with only 1.02–1.08× across
 the four measurements. At 65,536 inputs both lost. At 147,456 both won by at least 1.35×.
-Measure on both target runtimes before picking a cutoff. Verify that producing entries for absent
-values cannot introduce warnings or exceptions. Check concurrent initialization, memory lifetime and
-platform-specific NaN and rounding behavior. Prefer row reuse when only a short broadcast row is distinct.
+The [runtime tables](#how-the-tables-work) account for first-use costs and initialize independently.
+The repeated-row opportunity remains separate because broadcast inputs still use the iterator.
 
 ### Repeat with a scalar count
 
