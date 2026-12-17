@@ -7,7 +7,7 @@ reference. They apply to the specified inputs only. Remeasure on `journey5` with
 | Work item | Status | Original evidence | Parity checks |
 |---|---|---|---|
 | Reuse repeated rows in integer reductions | Integrated | 318× for `sum` of a 1024×1024 int32 broadcast row along axis 1 | Integer promotion and wraparound, output layout, masks, offsets and strides |
-| Cast each distinct value once and fill the output columns | Planned | 16–42× for repeated rows, depending on dtype and size | Preserve `order='K'`, conversion semantics, aliasing and writeability |
+| Cast each distinct value once and fill the output columns | Integrated | 16–42× for repeated rows, depending on dtype and size | Preserve `order='K'`, conversion semantics, aliasing and writeability |
 | Vectorize Boolean to float16 conversion | Planned | 127× for 1,048,576 contiguous values | Normalize all nonzero storage bytes, check SIMD tails and scalar fallback |
 | Fuse dense float64 `isclose` | Planned | 12–17× for 1–4 million values with default tolerances | Preserve reference-operand asymmetry, separate rounding, equal infinities and NaNs |
 | Reuse the predicate in `allclose` | Planned | The current implementation builds a full mask. Direct reduction remains unmeasured. | Validate inputs before early exit, preserve `equal_nan` and broadcasting |
@@ -196,3 +196,138 @@ Save the three outputs as tab-separated files. The `join` command of `numpy_twin
 optimized and NumPy files in that order. For the correctness checks run `RepeatedIntegerRowTests` with
 `NUMSHARP_DEBUG_GUARD_PAGES=1`, then repeat with `DOTNET_EnableHWIntrinsic=0`. Clear both variables before
 running the CI-filtered unit suite, `FuzzMatrix` and timings.
+
+## Broadcast casts
+
+The baseline is `journey5` at `a182d3df`. NumPy's `astype(order='K')` gives a row repeated R times
+input strides `(0, 1)` and output strides `(1, R)` in elements. Each output column is contiguous.
+The old iterator visited it one row at a time, converting each source value R times and writing at
+stride R. A broadcast column has the opposite layout.
+
+[NDIter.CopyAs](../../src/NumSharp.Core/Backends/Iterators/NDIter.cs) keeps the original allocation
+and inspects the result strides. The smallest stride on an axis that advances the source is the length
+of a consecutive run of identical inputs. For runs of at least 64 elements,
+[ConvertValue](../../src/NumSharp.Core/Backends/Iterators/NDIterCasting.cs) casts the first element and
+[ReplicateFirstElement](../../src/NumSharp.Core/Backends/Kernels/ILKernelGenerator.Reduction.cs) fills
+the whole run with those bits, starting at the first slot so that aligned columns stay aligned. A repeated
+row of width W now needs W conversions and still materializes R × W independent elements. There is no
+temporary row. A slice keeps its offset and signed strides, and several repeated axes can form one run.
+
+To see why this works, arrange the non-singleton axes by increasing destination stride. In a fresh dense
+array, each stride equals the product of all preceding lengths. Every axis before the first varying input
+axis has zero input stride. Traversing their full product therefore keeps the same input address. Stepping
+the varying axis advances the input by its signed stride. At the next block the code recovers each outer
+coordinate from the physical output index, so it also handles a transposed or partially broadcast source.
+
+Only fresh numeric outputs of a different dtype qualify. Short runs, scalar broadcasts, empty arrays,
+same-type copies and strings keep their existing routes. Assignments to existing storage still use the
+original overlap handling. On this host int32 → float64 repeated rows started winning at 16 repeats,
+while some byte outputs still lost at 32. `NS_BROADCAST_CAST_MIN_RUN` overrides the default for tuning.
+
+- [x] Check NumPy's memory order, dtype conversions and copy behavior.
+- [x] Specialize fresh numeric casts and retain existing handling for other layouts and assignments.
+- [x] Check values, flags, strides and ownership on both target frameworks, including under guard pages.
+- [x] Measure both prototype cases and control layouts relative to the baseline and NumPy.
+- [x] Integrate the verified change on `journey5`.
+
+### NumPy comparison
+
+- All **6,736** cases matched the previous engine in logical bytes, dtype, shape, element strides,
+  ownership, writeability and C/F contiguity. NumPy 2.4.2 and 2.5.4 agreed on all **6,272** cases with
+  a NumPy reference, using uint16 for Char. The 464 cases involving Decimal used the managed baseline.
+- The sweep crossed the 15 numeric types with ordinary values and, where applicable, extreme values.
+  It covered repeated rows of length 63, 64 and 65 along the broadcast axis, columns, transposes,
+  positive and negative steps, multiple broadcast axes, singleton and empty axes, scalar broadcasts
+  and all four order arguments. On .NET 8 and .NET 10, guard-page runs with default dispatch, AVX2
+  disabled and all intrinsics disabled matched with the shortcut both enabled and forced off.
+- Another **144** row and column casts agreed byte for byte with NumPy 2.5.4 and the fallback on
+  both targets. They included every float16 bit pattern, sampled float32, float64, int64, uint64
+  and complex128 bit patterns, and values adjacent to integer conversion limits.
+- A further 3,008 direct `CopyAs` checks under guard pages compared every output value with explicit
+  logical input traversal. They covered all permutations of ranks 2–4, positive and negative steps,
+  every nonempty proper subset of broadcast axes and all four orders. The run condition held for
+  752 K layouts and 274 each of C, F and A. All comparisons passed.
+- [BroadcastCastTests](../../test/NumSharp.Tests/Casting/BroadcastCastTests.cs) pins the cutoff,
+  casting errors, copy behavior, independent writes, exceptional float conversions, unsigned wraparound,
+  raw Boolean storage, NaN payloads, the 16-byte fill and layout of a reversed four-dimensional view.
+
+### Release checks on 17 December 2026
+
+| Gate | .NET 8 passed | .NET 10 passed | Failures |
+|---|---:|---:|---:|
+| Unit suite, CI filter | 24,330 | 24,336 | 0 |
+| `FuzzMatrix` | 238 | 238 | 0 |
+| Broadcast casts, repeated integer rows and `StridedCastFenceTests` with guard pages | 19 | 19 | 0 |
+| Broadcast casts and repeated rows with guard pages and intrinsics disabled | 16 | 16 | 0 |
+| Same two classes with guard pages and the original cast route forced | 16 | 16 | 0 |
+
+Each framework skipped nine unit tests and the nightly `RandomApiSoak` test.
+The shared fill also passed a repeat of the 14,720 integer reduction comparisons above in all six
+framework and SIMD configurations. The same 192 empty-input stride differences remain.
+
+An extra full run with guard pages and the cast shortcut forced off finished without a crash. On both
+targets it skipped the two alignment tests and failed the four pool-accounting checks listed in the
+[memory-safety guide](../../.claude/rules/tests.md#memory-safety-gates-fenced-memory-and-guard-pages).
+Guard pages bypass normal pooling. The same four tests failed on the unchanged engine with guard pages
+and passed under CI settings.
+
+### Matched performance measurements
+
+Times are **microseconds per allocating `astype` call** on the same Windows x64 i9-13900K, .NET 10
+Release and NumPy 2.5.4. Both processes used affinity `0x14` and one computation thread. Each probe
+checked shape, strides, dtype and all values before timing. The inputs were created once. The int32
+row runs from −W/2 to W/2 − 1. The float64 row adds 0.75 to exercise truncation on both sides of zero.
+
+Each time is the best warmed batch across six separate process runs. The two managed versions alternated
+first position. Speedup is before / after and NPY/NS is NumPy / after. Median gain divides the median
+of the six baseline batches by the corresponding optimized median. Ratios above 1 favor the new engine.
+Column, reversed-row and dense cases use 1024 × 1024 inputs.
+
+| Conversion and input | Before µs | After µs | NumPy µs | Speedup | NPY/NS | Median gain |
+|---|---:|---:|---:|---:|---:|---:|
+| int32 → float64 row 8×1024 | 7.593 | 7.265 | 5.068 | 1.05× | 0.70 | 1.02× |
+| int32 → float64 row 32×1024 | 42.093 | 41.148 | 12.214 | 1.02× | 0.30 | 1.02× |
+| int32 → float64 row 63×1024 | 53.303 | 54.020 | 20.163 | 0.99× | 0.37 | 1.00× |
+| int32 → float64 row 64×1024 | 80.181 | 10.094 | 21.141 | 7.94× | 2.09 | 8.18× |
+| int32 → float64 row 65×1024 | 56.768 | 13.013 | 20.990 | 4.36× | 1.61 | 4.47× |
+| int32 → float64 row 128×128 | 30.042 | 2.438 | 5.936 | 12.32× | 2.43 | 12.50× |
+| float64 → int64 row 128×128 | 46.753 | 2.505 | 5.499 | 18.67× | 2.20 | 23.08× |
+| int32 → float64 row 1024×1024 | 3,335.700 | 196.555 | 1,305.800 | 16.97× | 6.64 | 21.72× |
+| float64 → int64 row 1024×1024 | 8,111.300 | 200.714 | 1,311.100 | 40.41× | 6.53 | 39.94× |
+| int32 → float64 column | 364.713 | 188.629 | 1,299.300 | 1.93× | 6.89 | 1.90× |
+| float64 → int64 column | 1,426.600 | 190.547 | 1,343.000 | 7.49× | 7.05 | 7.17× |
+| int32 → complex128 column | 459.629 | 394.604 | 2,621.500 | 1.16× | 6.64 | 1.21× |
+| int32 → float64 reversed row | 3,698.650 | 193.582 | 1,323.900 | 19.11× | 6.84 | 22.04× |
+| int32 → float64 dense control | 259.042 | 250.381 | 1,373.900 | 1.03× | 5.49 | 1.09× |
+| int32 → float64 9×32×8×32 | 33.972 | 10.183 | 24.406 | 3.34× | 2.40 | 3.14× |
+| int32 → float64 row 2048×2048 | 18,493.900 | 1,207.640 | 5,758.100 | 15.31× | 4.77 | 10.02× |
+| float64 → int64 row 2048×2048 | 32,210.200 | 1,259.550 | 5,478.600 | 25.57× | 4.35 | 15.44× |
+
+The two 1024 × 1024 repeated rows reproduced the scale of the prototype. The 2048 × 2048 outputs
+each write 32 MiB, and their times varied more. The 63-row control took 0.72 µs longer by best time
+and was unchanged by median. Below 64 repeats the original route remains slower than NumPy on these
+inputs. The dense control stayed on its original kernel.
+
+Four alternating runs of the [integer reduction probe](../../benchmark/nditer/probes/repeated_rows_probe.cs)
+checked the shared fill against `a182d3df`. At 1024 × 1024, `sum` went from 0.406 to 0.352 µs and
+`prod` from 0.531 to 0.497 µs. At 65536 × 7 they improved by 1.42× and 1.24×. The 2 × 3 product
+took 16 ns longer (0.290 to 0.306 µs) and the 16 × 33 product took 8 ns longer. The two controls
+were within 2% of the baseline.
+
+### Reproduction
+
+Use separate checkouts at `a182d3df` and the optimized revision. Place the same
+[cast probe](../../benchmark/nditer/probes/broadcast_cast_probe.cs) in both. Set `NS_PROBE_AFFINITY=0x14`,
+`DOTNET_TC_CallCountingDelayMs=0` and `OPENBLAS_NUM_THREADS=1` on this host. Run the C# command in
+each checkout and the [NumPy twin](../../benchmark/nditer/probes/numpy_twins.py) in the optimized one.
+Save stdout as TSV and use `numpy_twins.py join before.tsv after.tsv numpy.tsv` to compare the runs.
+
+```powershell
+dotnet run -c Release --no-cache benchmark/nditer/probes/broadcast_cast_probe.cs
+python benchmark/nditer/probes/numpy_twins.py broadcast_cast
+```
+
+Run `BroadcastCastTests`, `RepeatedIntegerRowTests` and `StridedCastFenceTests` with
+`NUMSHARP_DEBUG_GUARD_PAGES=1`. For the first two classes repeat with `DOTNET_EnableHWIntrinsic=0`,
+then separately with `NS_BROADCAST_CAST_MIN_RUN=9223372036854775807` to force the original cast
+route. Clear all three variables before running the CI-filtered suite, `FuzzMatrix` and benchmarks.
