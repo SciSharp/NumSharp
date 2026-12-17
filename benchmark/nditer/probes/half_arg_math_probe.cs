@@ -1,6 +1,6 @@
 #:project ../../../src/NumSharp.Core/NumSharp.Core.csproj
 #:property PublishAot=false
-// Generate DIR with numpy_twins.py half_arg_math or arg_math_dtypes. Each DLL comes from its own pinned Release checkout.
+// Generate DIR with numpy_twins.py half_arg_math, arg_math_dtypes or unary_tables. Each DLL comes from its own pinned Release checkout.
 // Arguments: DIR BEFORE_DLL AFTER_DLL [--reverse] [--first=N]. First-use runs need a new process per size.
 using System.Diagnostics;
 using System.Globalization;
@@ -54,7 +54,13 @@ internal static class HalfArgMathProbe
         for (int i = 0; i < expected.Length; i++)
         {
             double x = (double)expected[i];
-            expected[i] = (decimal)(op == "exp" ? Math.Exp(x) : Math.Sin(x));
+            expected[i] = (decimal)(op switch
+            {
+                "exp" => Math.Exp(x), "sin" => Math.Sin(x), "exp2" => Math.Pow(2, x),
+                "sinh" => Math.Sinh(x), "cosh" => Math.Cosh(x), "arctan" => Math.Atan(x),
+                "tan" => Math.Tan(x), "log10" => Math.Log10(x),
+                _ => throw new ArgumentException(op)
+            });
         }
         if (!System.Runtime.InteropServices.MemoryMarshal.AsBytes(actual.AsSpan())
             .SequenceEqual(System.Runtime.InteropServices.MemoryMarshal.AsBytes(expected.AsSpan())))
@@ -70,7 +76,23 @@ internal static class HalfArgMathProbe
         bool arg = op is "argmax" or "argmin";
         var owned = new Stack<NDArray>();
         NDArray Own(NDArray x) { owned.Push(x); return x; }
-        var data = Own(matrix ? ReadTypedInput(root, parts[0], layout, arg, n) :
+        NDArray ReadHalf()
+        {
+            byte[] raw = new byte[sizeof(ushort) * (layout == "step2" ? 2 * n : n)];
+            if (layout == "domain")
+            {
+                var words = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, ushort>(raw.AsSpan());
+                for (int i = 0; i < n; i++) words[i] = unchecked((ushort)i);
+            }
+            else
+            {
+                using var file = File.OpenRead(Path.Combine(root, $"Half-{op}.bin"));
+                file.ReadExactly(raw);
+            }
+            return np.frombuffer(raw, NPTypeCode.Half);
+        }
+        bool halfTable = matrix && parts[0] == "Half" && !arg && op is not ("exp" or "sin");
+        var data = Own(halfTable ? ReadHalf() : matrix ? ReadTypedInput(root, parts[0], layout, arg, n) :
             np.load_npy(Path.Combine(root, layout == "domain" ? "domain.npy" : "finite.npy")));
         if (data.TensorEngine is not DefaultEngine || data.TensorEngine.Blas != null ||
             typeof(np).Assembly != AssemblyLoadContext.GetLoadContext(Assembly.GetExecutingAssembly())!
@@ -104,6 +126,12 @@ internal static class HalfArgMathProbe
             "argmin" => np.argmin(input, axis),
             "exp" => np.exp(input),
             "sin" => np.sin(input),
+            "exp2" => np.exp2(input),
+            "sinh" => np.sinh(input),
+            "cosh" => np.cosh(input),
+            "arctan" => np.arctan(input),
+            "tan" => np.tan(input),
+            "log10" => np.log10(input),
             _ => throw new ArgumentException(op)
         };
         long Flat() => op == "argmax" ? np.argmax(input) : np.argmin(input);
@@ -126,21 +154,29 @@ internal static class HalfArgMathProbe
                 throw new InvalidOperationException($"Result metadata mismatch for {fields[0]}");
             if (fields[^1] != "CLR" && !digest.Equals(fields[^1], StringComparison.OrdinalIgnoreCase))
             {
-                // The existing complex unary oracle allows 3 ULP per finite component on Windows.
-                // This finite sine fixture also requires exact before/after digests below.
-                if (expected != NPTypeCode.Complex || op != "sin")
+                // Only the existing finite complex and real exp2 tolerances apply.
+                // Before/after bytes must still match exactly for every case.
+                bool complex = expected == NPTypeCode.Complex;
+                if (!complex && !(op == "exp2" && parts[0] is "Single" or "Double"))
                     throw new InvalidOperationException($"NumPy mismatch for {fields[0]} in {typeof(np).Assembly.Location}");
-                var reference = File.ReadAllBytes(Path.Combine(root, $"sin-{layout}.bin"));
+                string file = op == "sin" ? $"sin-{layout}.bin" : $"{parts[0]}-{op}-{layout}.bin";
+                var reference = File.ReadAllBytes(Path.Combine(root, file));
                 if (reference.Length != bytes.Length ||
                     !Convert.ToHexString(SHA256.HashData(reference)).Equals(fields[^1], StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidOperationException("Bad complex sine fixture");
-                for (int i = 0; i < bytes.Length; i += sizeof(double))
+                    throw new InvalidOperationException("Bad NumPy reference");
+                int width = expected == NPTypeCode.Single ? 4 : 8;
+                long max = 0;
+                for (int i = 0; i < bytes.Length; i += width)
                 {
-                    long actual = BitConverter.ToInt64(bytes, i), target = BitConverter.ToInt64(reference, i);
-                    if ((actual ^ target) < 0 || !double.IsFinite(BitConverter.Int64BitsToDouble(actual)) ||
-                        !double.IsFinite(BitConverter.Int64BitsToDouble(target)) || Math.Abs(actual - target) > 3)
-                        throw new InvalidOperationException($"Complex sine mismatch at byte {i}");
+                    long actual = width == 4 ? BitConverter.ToInt32(bytes, i) : BitConverter.ToInt64(bytes, i);
+                    long target = width == 4 ? BitConverter.ToInt32(reference, i) : BitConverter.ToInt64(reference, i);
+                    bool Finite(long bits) => width == 4 ? float.IsFinite(BitConverter.Int32BitsToSingle((int)bits))
+                        : double.IsFinite(BitConverter.Int64BitsToDouble(bits));
+                    if ((actual ^ target) < 0 || !Finite(actual) || !Finite(target) || Math.Abs(actual - target) > (complex ? 3 : 1))
+                        throw new InvalidOperationException($"{fields[0]} mismatch at byte {i}, {actual - target} ULP");
+                    max = Math.Max(max, Math.Abs(actual - target));
                 }
+                Console.Error.WriteLine($"{fields[0]} max {max} ULP from NumPy");
             }
             return (us, digest);
         }
@@ -176,11 +212,14 @@ internal static class HalfArgMathProbe
         var cases = File.ReadLines(Path.Combine(root, "cases.tsv")).Select(line => line.Split('\t')).ToArray();
 
         bool matrix = cases[0].Length == 6;
-        if (matrix && first != null) throw new ArgumentException("--first requires the Half fixtures");
+        bool tables = cases[0][0].StartsWith("Half/exp2/");
+        if (matrix && !tables && first != null) throw new ArgumentException("--first requires the Half fixtures");
         // Compile the ordinary public path on small inputs first. A steady-state run also primes the tables.
-        if (!matrix)
+        if (!matrix || tables)
         {
-            foreach (string op in new[] { "exp", "sin" })
+            string[] prefix = tables ? ["Half/exp2", "Half/cosh", "Half/sinh", "Half/log10", "Half/tan", "Half/arctan"]
+                : ["exp", "sin"];
+            foreach (string op in prefix)
             foreach (var load in new[] { before, after })
             {
                 var warm = load(root, cases.Single(c => c[0] == op + "/flat/" + (first == null ? "262144" : "33")));
@@ -194,7 +233,8 @@ internal static class HalfArgMathProbe
         Console.WriteLine("case,before_us,after_us");
         foreach (var fields in cases)
         {
-            if (first != null && fields[0] != $"exp/flat/{first}" && fields[0] != $"sin/flat/{first}") continue;
+            if (first != null && !(tables ? fields[0].StartsWith("Half/") && fields[0].EndsWith($"/flat/{first}")
+                : fields[0] == $"exp/flat/{first}" || fields[0] == $"sin/flat/{first}")) continue;
             var a = before(root, fields);
             var b = after(root, fields);
             try
@@ -217,6 +257,13 @@ internal static class HalfArgMathProbe
                     }
                 }
                 Console.WriteLine($"{fields[0]},{old:R},{current:R}");
+                if (first != null && tables)
+                {
+                    var secondA = a.Check();
+                    var secondB = b.Check();
+                    if (secondA.Item2 != baseline || secondB.Item2 != baseline) throw new InvalidOperationException(fields[0]);
+                    Console.WriteLine($"{fields[0]}/second,{secondA.Item1:R},{secondB.Item1:R}");
+                }
             }
             finally
             {

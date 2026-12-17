@@ -11,6 +11,7 @@
     python benchmark/nditer/probes/numpy_twins.py half_scans DIR    # writes inputs for half_scans_probe.cs
     python benchmark/nditer/probes/numpy_twins.py half_arg_math DIR # writes inputs for half_arg_math_probe.cs
     python benchmark/nditer/probes/numpy_twins.py arg_math_dtypes DIR # all numeric types, half_arg_math_probe.cs
+    python benchmark/nditer/probes/numpy_twins.py unary_tables DIR [half] [scalar-reference] # six unary ufuncs, same C# probe
     python benchmark/nditer/probes/numpy_twins.py repeat_two DIR    # inputs for repeat_two_probe.cs
     python benchmark/nditer/probes/numpy_twins.py repeat_many DIR   # larger counts, same probe
     python benchmark/nditer/probes/numpy_twins.py integer_masks DIR # reference for integer_masks_probe.cs
@@ -1120,6 +1121,94 @@ def arg_math_dtypes(directory):
             print(*case, sep="\t", file=sink)
 
 
+def unary_tables(directory, half_only=False, scalar_reference=False):
+    """Six dense unary operations. Share input bytes and NumPy results with half_arg_math_probe.cs."""
+    from hashlib import sha256
+    from pathlib import Path
+
+    root = Path(directory)
+    root.mkdir(parents=True, exist_ok=True)
+    ops = ("exp2", "cosh", "sinh", "log10", "tan", "arctan")
+    differences = []
+    cases = []
+    output = {"f2": "Half", "f4": "Single", "f8": "Double", "c16": "Complex"}
+
+    def measure(name, op, layout, x):
+        key = f"{name}/{op}/{layout}/{x.size}"
+        if name == "Decimal":
+            cases.append((key, "", name, str(x.size), "1", "CLR"))
+            return
+        fn = getattr(np, op)
+        with np.errstate(all="ignore"):
+            result = fn(x)
+            assert result.shape == x.shape and result.strides == (result.itemsize,)
+            digest = sha256(result.tobytes()).hexdigest()
+            assert sha256(fn(x).tobytes()).hexdigest() == digest
+            if scalar_reference and name == "Half":
+                # NumPy's contiguous AVX-512 half loop can use SVML. The baseline engine
+                # follows its scalar libm loop. Record both digests and time the original x.
+                scalar = fn(np.repeat(x, 2)[::2])
+                assert np.array_equal(np.isnan(scalar), np.isnan(result))
+                delta = np.abs(scalar.view("u2").astype("i4") - result.view("u2"))
+                ulp = np.where(np.isnan(scalar), 0, delta)
+                scalar_hash = sha256(scalar.tobytes()).hexdigest()
+                differences.append((key, digest, scalar_hash, np.count_nonzero(ulp), ulp.max(),
+                                    np.count_nonzero(np.isnan(scalar) & (delta != 0))))
+                digest = scalar_hash
+            if name == "Complex" or (name in ("Single", "Double") and op == "exp2"):
+                result.tofile(root / f"{name}-{op}-{layout}.bin")
+            cases.append((key, "", output[result.dtype.str[1:]], str(x.size), "1", digest))
+            _nb_row(key, best_us(lambda: fn(x)))
+
+    # Use the ranges from the benchmark harness and prefix slices of identical bytes.
+    a = np.random.RandomState(42).rand(10_000_000)
+    for op in ops:
+        if op == "exp2":
+            values = a * 10
+        elif op in ("sinh", "cosh"):
+            values = a * 2 - 1
+        elif op == "log10":
+            values = a * 100 + 1
+        elif op == "tan":
+            values = (a * 4 - 2) * np.pi
+        else:
+            values = a * 8 - 4
+        data = values.astype("f2")
+        data.tofile(root / f"Half-{op}.bin")
+        for size in (33, 1000, 100_000, 262_144, 10_000_000):
+            measure("Half", op, "flat", data[:size])
+        measure("Half", op, "step2", data[1:200_000:2])
+        measure("Half", op, "domain", np.tile(np.arange(65536, dtype="u2"), 4).view("f2"))
+
+    if not half_only:
+        rng = np.random.default_rng(250461)
+        n = 524288
+        types = {"Boolean": "?", "Byte": "u1", "SByte": "i1", "Int16": "i2", "UInt16": "u2",
+                 "Char": "u2", "Int32": "i4", "UInt32": "u4", "Int64": "i8", "UInt64": "u8",
+                 "Single": "f4", "Double": "f8", "Decimal": "u4", "Complex": "c16"}
+        for name, dtype in types.items():
+            if name == "Decimal":
+                x = rng.integers(1, 9, n, dtype=dtype)
+            elif dtype[0] in "fc":
+                x = rng.uniform(.25, 1.25, n).astype(dtype)
+                if dtype == "c16":
+                    x += 0.125j
+            elif dtype in ("?", "i1", "u1", "i2", "u2"):
+                x = np.frombuffer(rng.bytes(n * np.dtype(dtype).itemsize), dtype=dtype)
+            else:
+                x = rng.integers(-1024 if dtype[0] == "i" else 0, 1024, n, dtype=dtype)
+            x.tofile(root / f"{name}-math.bin")
+            for op in ops:
+                measure(name, op, "flat", x)
+                if name in ("Single", "Double", "Complex", "Decimal"):
+                    measure(name, op, "runs", np.repeat(x[:n // 64], 64))
+    if differences:
+        header = "case\tdense_sha256\tscalar_sha256\tfinite_differences\tmax_ulp\tnan_bit_differences\n"
+        (root / "half-reference.tsv").write_text(
+            header + "".join("\t".join(map(str, row)) + "\n" for row in differences), encoding="utf8")
+    (root / "cases.tsv").write_text("".join("\t".join(row) + "\n" for row in cases), encoding="utf8")
+
+
 def half_arg_math(directory):
     """NumPy fixtures and timings for half_arg_math_probe.cs. Hold all four operations to exact bytes."""
     from hashlib import sha256
@@ -1562,6 +1651,8 @@ if __name__ == "__main__":
         half_arg_math(sys.argv[2])
     elif cmd == "arg_math_dtypes":
         arg_math_dtypes(sys.argv[2])
+    elif cmd == "unary_tables":
+        unary_tables(sys.argv[2], "half" in sys.argv[3:], "scalar-reference" in sys.argv[3:])
     elif cmd == "repeat_two":
         repeat_two(sys.argv[2])
     elif cmd == "repeat_many":
