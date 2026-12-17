@@ -19,7 +19,7 @@ reference. They apply to the specified inputs only. Remeasure on `journey5` with
 ## Repeated integer rows
 
 The baseline is `journey5` at `a3966da8`. The implementation is in `9f5d7233` and `7ad3b0bb`.
-For `sum` or `prod` along a single axis, the engine can reuse the result exactly when every retained axis
+For `sum` or `prod` along a single axis, every output reads the same row exactly when every retained axis
 longer than one has zero stride. The reduced axis keeps its full length and stride. In particular, summing
 along the repeated axis of a broadcast matrix must still count every repetition.
 
@@ -35,6 +35,83 @@ The shortcut requires integer input and accumulator types. Floating-point reduct
 - [x] Run the unit and oracle suites on both target frameworks and exercise guard pages.
 - [x] Measure the original and optimized managed paths and the matching NumPy calls.
 - [x] Integrate the verified change on `journey5`.
+- [x] Check each entry condition and test the limits of reuse for other dtypes.
+
+### Which conditions are necessary?
+
+At `fc30e9e1`, `ExecuteAxisReduction` reduces a single row as a 1-D array and copies the result bits to a dense
+output. That requires identical input rows, equivalent arithmetic and a destination safe to fill in memory order.
+
+For reduced axis `a`, element `k` of output coordinate `j` reads element offset
+`base + k * stride[a] + sum(j[d] * stride[d] for d != a)`. A singleton has only coordinate zero.
+For any other retained axis, moving just that coordinate from zero to one changes the address by its stride.
+Thus zero stride on **every** such axis is necessary and sufficient to prove identical address sequences
+without reading the values. The reduced stride can be positive, negative or zero.
+
+The check compared the helper with explicit address enumeration on 142,060 layouts and axis choices. Ranks were
+1–4, lengths 1–3, strides −3, −1, 0, 1 or 3, and reduced lengths at least two. All 9,480 accepted cases
+and all rejections agreed with the address test and the requirement of multiple results. Checking only
+`IsBroadcasted` and multiple results would have admitted 56,832 cases with different addresses.
+
+In a separate instrumented build, 67 of 764 calls took the shortcut. The probe covered all 15 numeric
+input types, default and explicit loop types, plus layout, mask and output controls. Each row below drops
+one condition, with every other condition unchanged. These are dispatch observations on that sample.
+
+| Condition omitted | Extra calls taking shortcut | Reason for the condition |
+|---|---:|---|
+| `shape.IsBroadcasted` | 0 | Cheap rejection for dense inputs. With multiple outputs the retained-stride test already implies it. |
+| `@out is null` | 0 | Defensive. [ReduceIntoOut](../../src/NumSharp.Core/Backends/Default/Math/Reduction/Default.Reduction.Out.cs) already computes into a fresh result and copies into the given view. Directly filling an arbitrary view could overwrite unrelated elements. |
+| `Sum` or `Prod` | 2 | Scope limit. Integer `Min` and `Max` with an explicit cast also passed, with unchanged results. |
+| Integer input | 13 | Conservative. Boolean and Char inputs can use integer accumulators. See below. |
+| Integer output | 0 | Specifies the arithmetic contract. Broadcast floating-point loops normally dispatch elsewhere before this check. |
+| More than one output | 1 | Avoids useless work. A single output has nothing to reuse. Empty reductions return earlier. |
+| Zero stride on every retained non-singleton | 2 | **Both results were wrong.** Summing `broadcast_to([2,3,5], (4,3))` on axis 0 yielded `[8,8,8]` instead of `[8,12,20]`. A partial 3-D broadcast lost its second distinct row. |
+
+### Other dtypes
+
+**Boolean and Char.** Explicit `dtype=Char` already uses the uint16 loop and benefits today. In the experiment,
+removing just the input-type check enabled the default Boolean → int64 and Char → uint64 loops. Integer sums
+and products preserve the accumulator bits modulo its width, including overflow. NumPy has no matching Char
+type, so the reference uses NumSharp's uint16 convention. All 2,112
+results matched the current implementation and NumPy 2.4.2 and 2.5.4 with hardware intrinsics enabled
+and again with them disabled. The .NET 10 Release checks used guard pages, noncanonical Boolean bytes,
+22 widths, four slice layouts, three axis placements, both operations and both `keepdims` settings.
+On a 1024×1024 broadcast, the instrumented A/B measured Boolean `sum` at 668 → 1.00 µs and Char `sum`
+at 658 → 0.42 µs. These timings describe the experiment only.
+
+**Floating point and complex.** Their broadcast reductions use separate iterator paths. Relaxing both dtype
+checks admitted exactly the same 13 extra calls. Replacing the iterator with a 1-D reduction can change the
+addition order or when rounding occurs. Both NumPy versions and NumSharp produced these results on this host.
+
+```python
+import numpy as np
+
+r = np.array([1e8, 1, -1e8, 1, 1, 1, 1, 1], np.float32)
+b = np.broadcast_to(r, (4, 8))
+assert np.all(b.sum(axis=1) == 4)
+assert np.all(b.T.sum(axis=0) == 5)
+
+h = np.broadcast_to(np.array([65504, 2, 0.5], np.float16), (4, 3))
+with np.errstate(over="ignore"):
+    assert np.all(h.prod(axis=1) == 65504)
+    assert np.all(np.isposinf(h.T.prod(axis=0)))
+```
+
+The same 4 vs 5 difference occurs with float64 and complex128 using `1e16`. Even a single orientation can
+produce **different bits across identical rows**. On this Windows x64 host, the vector body and tail choose
+different NaN payloads in NumPy 2.4.2 and 2.5.4.
+
+```python
+r = np.array([0x7fc00001, 0x7fc00002], np.uint32).view(np.float32)
+b = np.broadcast_to(r, (17, 2)).T
+for op in (np.sum, np.prod):
+    assert op(b, axis=0).view(np.uint32).tolist() == [0x7fc00002] * 16 + [0x7fc00001]
+```
+
+**Existing parity difference.** NumSharp `sum` matches the split. The [product iterator](../../src/NumSharp.Core/Backends/Default/Math/Reduction/Default.Reduction.AddMul.Keywords.cs)
+keeps the second payload throughout for both float32 (17 outputs) and float64 (9 outputs). The same difference
+appears at `a3966da8` and `fc30e9e1`. Neither operation reaches the integer shortcut in these examples.
+Decimal also runs through a separate iterator and has no native NumPy dtype for a direct comparison.
 
 ### NumPy comparison
 
