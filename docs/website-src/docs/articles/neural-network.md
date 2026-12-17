@@ -9,6 +9,8 @@ description: "Build a fully operational neural network using only NumSharp"
 
 <p class="ns-article-sub">Build a fully operational neural network using only NumSharp</p>
 
+<p><a class="ns-article-read" href="https://medium.com/@elibelash1/lets-code-a-neural-network-in-plain-numsharp-c-7c7cc9826e05">Read it on Medium</a></p>
+
 <figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/neural-network/header-training.gif" title="Open the full-size picture"><img src="~/images/articles/neural-network/header-training.gif" alt="header training"></a></figure>
 
 <p>Using high-level frameworks like <a href="https://github.com/dotnet/TorchSharp">TorchSharp</a>, <a href="https://github.com/SciSharp/TensorFlow.NET">TensorFlow.NET</a> or <a href="https://dotnet.microsoft.com/en-us/apps/ai/ml-dotnet">ML.NET</a> allows us to build very complex models quickly. However, it is worth taking the time to look inside and understand underlying concepts. This time we will try to utilize our knowledge and build a fully operational <a href="https://en.wikipedia.org/wiki/Neural_network_(machine_learning)">neural network</a> using only <a href="https://github.com/SciSharp/NumSharp">NumSharp</a>. Finally, we will also test our model — solve simple <a href="https://en.wikipedia.org/wiki/Statistical_classification">classification problem</a> and compare its performance with NN built with TorchSharp.</p>

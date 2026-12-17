@@ -9,6 +9,8 @@ description: "Vectorization trick is fairly well-known to data scientists and is
 
 <p class="ns-article-sub">Vectorization trick is fairly well-known to data scientists and is used routinely in coding, to speed up the overall data transformation, where simple mathematical transformations are performed over an iterable object e.g. a list. What is less appreciated is that it even pays to vectorize non-trivial code blocks such as conditional loops.</p>
 
+<p><a class="ns-article-read" href="https://medium.com/@elibelash1/data-science-with-c-turn-your-conditional-loops-to-numsharp-vectors-a1bc1fb9060c">Read it on Medium</a></p>
+
 <figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/loops-to-vectors/header-waves.jpg" title="Open the full-size picture"><img src="~/images/articles/loops-to-vectors/header-waves.jpg" alt="header waves"></a></figure>
 
 <p><a href="https://learn.microsoft.com/en-us/dotnet/csharp/">C#</a> is <a href="https://www.tiobe.com/tiobe-index/">one of the most widely used programming languages</a>. But unlike <a href="https://www.r-project.org/">R</a> or <a href="https://julialang.org/">Julia</a>, it is a general purpose language and does not have a functional syntax to start analyzing and transforming numerical data right out of the box. So, it needs specialized library.</p>
