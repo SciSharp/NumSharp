@@ -11,6 +11,7 @@
     python benchmark/nditer/probes/numpy_twins.py half_scans DIR    # writes inputs for half_scans_probe.cs
     python benchmark/nditer/probes/numpy_twins.py half_arg_math DIR # writes inputs for half_arg_math_probe.cs
     python benchmark/nditer/probes/numpy_twins.py integer_masks DIR # reference for integer_masks_probe.cs
+    python benchmark/nditer/probes/numpy_twins.py broadcast_unary DIR  # writes inputs for broadcast_unary_probe.cs
     python benchmark/nditer/probes/numpy_twins.py broadcast_cast [types|copies]  # twin of broadcast_cast_probe.cs
     python benchmark/nditer/probes/numpy_twins.py close [half]      # twin of close_probe.cs
     python benchmark/nditer/probes/numpy_twins.py join before.tsv after.tsv [numpy.tsv]
@@ -682,6 +683,60 @@ def integer_masks(directory):
     (root / "cases.tsv").write_text("".join("\t".join(r) + "\n" for r in rows), encoding="utf-8")
 
 
+def broadcast_unary(directory):
+    """Match the allocating broadcast_unary_probe.cs calls, including output bits and layout."""
+    from hashlib import sha256
+    from pathlib import Path
+
+    root = Path(directory)
+    root.mkdir(parents=True, exist_ok=True)
+    cases = []
+    for dtype in ("float16", "float32", "float64", "complex128"):
+        rng = np.random.default_rng(4917)
+        values = rng.random(8192) * .5 + .25
+        if dtype == "complex128":
+            values = values + (rng.random(values.size) * .5 + .25) * 1j
+        data = values.astype(dtype)
+        np.save(root / f"{dtype}.npy", data)
+
+        def measure(op, layout, repeats, width):
+            row = data[1:width + 1]
+            if layout == "reverse":
+                row = row[::-1]
+            if layout == "step":
+                row = data[1:2 * width:2]
+            a = np.broadcast_to(row, (repeats, width))
+            if layout == "column":
+                a = a.T
+            if layout == "dense":
+                a = a.copy()
+            fn = getattr(np, op)
+            key = f"{op}/{dtype}/{layout}/{repeats}x{width}"
+            y = fn(a)
+            assert y.flags.owndata and y.flags.writeable
+            strides = ",".join(str(s // y.itemsize) for s in y.strides)
+            cases.append((key, y.dtype.name, ",".join(map(str, y.shape)), strides, sha256(y.tobytes()).hexdigest()))
+            del y
+            _nb_row(key, best_us(lambda: fn(a)))
+
+        for op in (("abs",) if dtype == "complex128" else ("exp", "sin", "cos", "log", "sqrt")):
+            for layout in ("row", "column"):
+                measure(op, layout, 1024, 1024)
+        op = "abs" if dtype == "complex128" else "exp"
+        for layout in ("reverse", "step", "dense"):
+            measure(op, layout, 1024, 1024)
+        for n in (128, 2048):
+            measure(op, "row", n, n)
+        for repeats in (2, 63, 64, 65):
+            measure(op, "row", repeats, 257)
+            measure(op, "column", repeats, 257)
+        for width in (3, 17):
+            measure(op, "row", 4096, width)
+    with (root / "cases.tsv").open("w", encoding="ascii") as f:
+        for case in cases:
+            print(*case, sep="\t", file=f)
+
+
 def half_scans(directory):
     """Write inputs and NumPy prefix digests for half_scans_probe.cs, then time each call."""
     from hashlib import sha256
@@ -1068,6 +1123,8 @@ if __name__ == "__main__":
         half_arg_math(sys.argv[2])
     elif cmd == "integer_masks":
         integer_masks(sys.argv[2])
+    elif cmd == "broadcast_unary":
+        broadcast_unary(sys.argv[2])
     elif cmd == "join":
         join(*sys.argv[2:])
     else:
