@@ -41,7 +41,7 @@ Case counts describe this sample. We have no production frequency data.
 | 4 | [Extend the real close scan to views](#close-comparisons-on-views) | Prototyped | 11.03× for step two, 16.72× for reversed rows, 4.91× for a row operand | Moderate |
 | 5 | [Cache float16 `exp` and `sin` results](#float16-transcendental-tables) | Integrated | 25.99× for `exp` and 23.47× for `sin` on .NET 10 with warm tables | Moderate |
 | 6 | [Write repeated values directly into fresh storage](#repeat-two-across-dtypes) | Integrated | At 1,048,576 values, `repeat(a, 2)` gained 5.11× on int32 and 4.73× on float64. The median across 15 dtypes was 8.21× on .NET 10. | Low for allocation, moderate for SIMD |
-| 7 | [Reuse sorted storage across the numeric `unique` family](#float64-unique-and-sort) | Integrated | Float64 `unique` gained 1.20× on random distinct values and 1.38× on 201 repeated values. Managed allocations fell by 24 MiB per call. | Moderate |
+| 7 | [Reuse sorted storage across the numeric `unique` family](#float64-unique-and-sort) | Integrated | Float64 `unique` gained 1.20× on random distinct values and 1.38× on 201 repeated values. Managed allocations fell by 24 MiB per call. The [follow-up](#decimal-and-short-float64-follow-up) improved the four slower cases by 1.87–5.05×. | Moderate |
 | 8 | [Fuse dense complex close comparisons](#complex-close-comparisons) | Integrated | 1.38× and 8.39× in the prototype. Measured 6.36× for random `isclose` and 11.17× for `allclose` on distinct equal buffers | Moderate to high |
 | 8a | [Extend complex close comparisons to views, broadcasts, mixed dtypes and scalars](#complex-close-comparisons-on-views-and-mixed-inputs) | Integrated | All 200 rows improved on each runtime. Median full-scan gain of 3.45× on .NET 10 and 4.42× on .NET 8 | Moderate to high |
 | 9 | [Repeat with a uniform count of three or more](repeat-arg-unary.md#repeat-counts-above-two) | Integrated | For count three, the median across 15 numeric dtypes was 8.94× on .NET 10 and 9.63× on .NET 8. | Low to moderate |
@@ -432,6 +432,8 @@ Four cases took longer by best time. The 32-element float64 `unique_inverse` ros
 `unique_inverse` took 7.67 ms versus 7.54 ms, and reversed decimal `unique_values` took
 2.55 ms versus 2.52 ms. These four cases improved in the shared-core measurements.
 Only the allocation savings were consistent for them across both CPU pairs.
+See the [decimal and short float64 follow-up](#decimal-and-short-float64-follow-up)
+for the direct comparisons on these four inputs.
 
 #### Unique verification
 
@@ -483,6 +485,91 @@ dotnet run -c Release --no-cache $probe -- $fixtures $before $after
 python benchmark/nditer/probes/numpy_twins.py unique_family $fixtures
 dotnet run -c Release --no-cache $probe -- $fixtures $before $after reverse
 ```
+
+#### Decimal and short float64 follow-up
+
+**Integrated on 17 December 2026.** The initial results varied with machine load. In a replay
+of `c5bbcf19` against `04eca717`, only reversed decimal `unique_values` was slower in both
+orders. The follow-up compares the same inputs against two baselines.
+
+- [Decimal sorting](../../src/NumSharp.Core/Backends/Default/Manipulation/Default.Unique.Radix.cs)
+  uses integer keys on inputs of at least 4,096 elements when every value has the same scale,
+  every coefficient has magnitude at most `Int64.MaxValue` and no value is negative zero.
+  Ordering the signed coefficients is then exact.
+  An ordered input keeps its original values and identity permutation. Otherwise
+  the private copy provides both radix buffers. Expanding from the lower half runs backward
+  and expanding from the upper half runs forward so an unread key survives every write.
+  Restoring each coefficient at the original scale avoids floating-point conversions.
+  The first failed check leaves the whole input to the existing decimal comparer.
+- For a float64 index or inverse of at most 120 elements, the engine directly calls the
+  stable insertion sort already used at that size. A stack buffer of up to 960 bytes holds
+  keys. The zero signs compare equal, NaNs sort last in original order, and the gather
+  preserves the original bits. Longer inputs still use the axis sorter.
+
+**Choosing the decimal cutoff.** The [cutoff measurements](unique-decimal-cutoff.csv) compare
+`a40dd109` with the first implementation at `534a764f`. At 128–257 elements, converting keys
+and preparing the radix histogram outweighed the gain from sorting by integer coefficients.
+The eight initial cases ran at 0.55–0.83×. A further 68 cases covered random, sorted, constant,
+five-value and wide-coefficient inputs. Sorted `unique_inverse` was still at 0.88× at 2,048.
+At 4,096 every tested distribution improved in both run orders of that sweep. A second
+comparison at `ea2fafce` measured 78.93 µs for the sorted 4,096-element inverse versus
+77.43 µs before. The eligibility scan now detects nondecreasing values and skips the sort.
+Shorter decimal inputs keep the comparison sort. The regression tests exercise 4,095,
+4,096 and 4,097 elements.
+
+**Results.** All four cases were faster in both run orders against both baselines.
+The times and managed bytes below are from the [comparison with `35fd6a38`](unique-followup.csv).
+The last speedup column comes from a [separate paired comparison with `04eca717`](unique-followup-original.csv),
+the build before the storage optimization.
+
+| Case | Input | Before µs | After µs | Gain vs `35fd6a38` | Gain vs `04eca717` | Managed bytes per call |
+|---|---|---:|---:|---:|---:|---:|
+| decimal `unique` | random, 65,536 | 5,108.30 | 1,616.77 | 3.16× | 2.92× | 1,216 → 1,248 |
+| decimal `unique_inverse` | random, 65,536 | 5,527.30 | 1,849.10 | 2.99× | 3.01× | 3,048 → 3,112 |
+| decimal `unique_values` | reversed step two, 32,769 | 1,768.70 | 350.46 | 5.05× | 4.94× | 1,784 → 1,816 |
+| float64 `unique_inverse` | random, 32 | 2.04 | 1.09 | 1.87× | 3.34× | 4,592 → 2,456 |
+
+All 268 cases matched the reference checks in both orders. Every one of the 41 decimal and
+38 short float64 cases using the new paths improved in both orders, with median speedups of
+2.99× and 1.65× respectively. The sorted decimal inverse at 4,096 fell from 72.57 to
+33.25 µs (2.18×). The three target decimal calls added 32–64 managed bytes each. The pool
+also provides a 16 KiB histogram and, when indexing, an alternate 8-byte index per input
+on the radix path. The short float64 inverse saved 2,136 managed bytes.
+
+The remaining 189 controls had a median speedup of 0.995×. Individual measurements moved
+in both directions. The lowest ratio was 0.91× for 1,025 random decimal values on the
+comparison sort. These measurements do not establish a speedup outside the two new paths.
+
+**Verification.** The [regression tests](../../test/NumSharp.Tests/Manipulation/np.unique.ShortAndDecimal.Test.cs)
+check both radix buffers, a last-element rejection, signed zero, NaN payloads, views and
+the insertion cutoff. The [oracle cases](../../test/NumSharp.Tests.Oracle/Fuzz/UniqueStorageOracleTests.cs)
+extend NumPy's existing rank and count fixtures to the short float64 boundary and to
+decimal scales 0, 2 and 28. Under guard pages, all 213 focused unit tests and both
+focused oracle tests passed on .NET 8 and .NET 10. An additional local NumPy 2.5.4 check
+with RNG seed 7091 matched 706 inputs on each framework, including 464 decimal cases
+of 4,097 elements across scales 0–28 and 242 float64 inputs spanning lengths 1–121.
+
+After integrating the latest `journey5` changes, the Release unit filter
+`TestCategory!=OpenBugs&TestCategory!=HighMemory` passed 24,422 tests on .NET 8 and 24,428
+on .NET 10. Both skipped nine unrelated tests. An earlier .NET 8
+run hit the 10-second timeout in `ExtractShape_FromArray`. The isolated rerun took 21 ms
+on .NET 8 and 18 ms on .NET 10. Both complete suites then passed with the timeout unchanged. Release
+`TestCategory=FuzzMatrix` passed **251/251 on both frameworks with zero skips**.
+`RandomApiSoak` ran with fresh seeds `140701394, 428500091, 1218316035, 1401476132,
+1614045091, 2503055575, 2584763877, 2613889652, 3628621826, 3928292375`. The measured
+.NET 10 engine matched both test projects' DLLs by SHA-256.
+
+**Reproduction.** Use the commands above with `35fd6a38` as `$before` and `2d5490bc` as
+`$after`, adding `extended` after `$fixtures` on both Python calls. The first 126 inputs
+and reference digests match the original matrix. The extra 142 cover tied and distinct short float64 arrays, decimal
+cents around the length cutoff, scale 28, mixed scales and the cutoff sweep. The extended
+[NumPy twin](../../benchmark/nditer/probes/numpy_twins.py) computes decimal references
+using Python `decimal.Decimal` object arrays and sends exact int64 coefficients for comparison.
+There is no native NumPy decimal timing ratio. The C# probe verifies scale on fixed-scale
+fixtures and numerical equality on mixed scales where equivalent representations can tie.
+For the separate comparison with `04eca717`, use its DLL as `$before` and restrict
+`cases.tsv` to the four keys in [the original comparison](unique-followup-original.csv).
+Each comparison times its own candidate in both orders.
 
 ### Complex close comparisons
 
