@@ -9,6 +9,7 @@
     python benchmark/nditer/probes/numpy_twins.py repeated_rows [types]  # twin of repeated_rows_probe.cs
     python benchmark/nditer/probes/numpy_twins.py bool_half         # twin of bool_half_probe.cs
     python benchmark/nditer/probes/numpy_twins.py half_scans DIR    # writes inputs for half_scans_probe.cs
+    python benchmark/nditer/probes/numpy_twins.py half_arg_math DIR # writes inputs for half_arg_math_probe.cs
     python benchmark/nditer/probes/numpy_twins.py broadcast_cast [types]  # twin of broadcast_cast_probe.cs
     python benchmark/nditer/probes/numpy_twins.py close [half]      # twin of close_probe.cs
     python benchmark/nditer/probes/numpy_twins.py join before.tsv after.tsv [numpy.tsv]
@@ -669,6 +670,65 @@ def half_scans(directory):
             print(*case, sep="\t", file=f)
 
 
+def half_arg_math(directory):
+    """NumPy fixtures and timings for half_arg_math_probe.cs. Hold all four operations to exact bytes."""
+    from hashlib import sha256
+    from pathlib import Path
+
+    root = Path(directory)
+    root.mkdir(parents=True, exist_ok=True)
+    rng = np.random.default_rng(4901)
+    data = (rng.random(4194304) * .5 + .25).astype("f2")
+    np.save(root / "finite.npy", data)
+    words = np.tile(np.arange(65536, dtype="u2"), 16)
+    rng.shuffle(words)
+    np.save(root / "domain.npy", words.view("f2"))
+    cases = []
+
+    def measure(op, layout, a, axis=None):
+        fn = getattr(np, op)
+        call = (lambda: fn(a, axis=axis)) if op.startswith("arg") else (lambda: fn(a))
+        key = f"{op}/{layout}/{a.size}"
+        result = np.asarray(call())
+        assert result.dtype == (np.int64 if op.startswith("arg") else np.float16)
+        digest = sha256(result.tobytes()).hexdigest()
+        assert sha256(np.asarray(call()).tobytes()).hexdigest() == digest
+        shape = ",".join(map(str, result.shape))
+        strides = ",".join(str(s // result.itemsize) for s in result.strides)
+        cases.append((key, "" if axis is None else axis, shape, strides, digest))
+        _nb_row(key, best_us(call))
+
+    n = 1024 * 1024
+    m = data[:n].reshape(1024, 1024)
+    for op in ("argmax", "argmin"):
+        for size in (33, 4097, n, 4 * n):
+            measure(op, "flat", data[:size])
+        for width in (15, 16, 31, 32, 33, 64, 127, 1024, 4097):
+            rows = min(4096, n // width)
+            measure(op, f"rows{width}", data[:rows*width].reshape(rows, width), 1)
+        measure(op, "reverse_rows", m[::-1], 1)
+        measure(op, "transpose", m.T, 0)
+        measure(op, "outer", m, 0)
+        measure(op, "step2", data[1:2*n:2], 0)
+        for index in (0, 3, 100, 1023):
+            z = m.copy()
+            z[:, index] = np.nan
+            measure(op, f"nan{index}", z, 1)
+
+    with np.errstate(all="ignore"):
+        for op in ("exp", "sin"):
+            for size in (33, 16384, 65536, 131072, 262143, 262144, 262145, n, 4 * n):
+                measure(op, "flat", data[:size])
+            measure(op, "domain", words.view("f2"))
+            measure(op, "transpose", m.T)
+            measure(op, "step2", data[1:2*n:2])
+            measure(op, "offset", data[1:n+1])
+
+    with (root / "cases.tsv").open("w", encoding="ascii") as sink:
+        for case in cases:
+            print(*case, sep="\t", file=sink)
+
+
 def bool_half():
     """Twin of bool_half_probe.cs, comparing binary16 bits before timing."""
     def measure(key, a, order="K"):
@@ -910,6 +970,8 @@ if __name__ == "__main__":
         bool_half()
     elif cmd == "half_scans":
         half_scans(sys.argv[2])
+    elif cmd == "half_arg_math":
+        half_arg_math(sys.argv[2])
     elif cmd == "join":
         join(*sys.argv[2:])
     else:

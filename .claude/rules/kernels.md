@@ -114,7 +114,15 @@ operation needs real float math, all bit-exact with NumPy:
   round-to-nearest-even narrow, on every layout (row and column broadcasts, strided and reversed views gathered in
   256-element blocks, broadcast F sets walked in F order, `out=`).
 - Scalar widen-unary for 16 transcendentals (`EmitUnaryHalfViaFloat`: `(Half)MathF.X((float)h)`, NumPy's npy_half
-  model): conversion-bound, at parity with NumPy, which is the ceiling.
+  model).
+
+For dense float16 `exp` and `sin`, `TryTrivialContiguousUnaryOp` can select `HalfUnaryLookup`.
+Only a call of at least 262,144 elements builds the operation's 128 KiB table (tune with
+`NS_HALF_LOOKUP_MIN`). Once built, smaller dense calls can reuse it. Each table is initialized once
+per process and operation through `Lazy<T>` using the same `Half.Exp` / `Half.Sin` as the scalar IL.
+Index by all 16 input bits, including the sign of zero and NaN payloads. Preserve the ordinary
+iterator for strided views, supplied outputs and masks. See `HalfArgMathTests` and the
+`HalfExpSin_AllEncodings` oracle.
 
 `np.power` on float16 is NumPy's HALF_power: an exact widen (a signalling NaN stays signalling), the CRT `powf`,
 `npy_float_to_half`, and no scalar-exponent fast path (`HalfPower` runs a vector widen and narrow around one `MathF.Pow`

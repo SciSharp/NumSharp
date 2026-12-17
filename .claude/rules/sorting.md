@@ -73,10 +73,19 @@ oracle's argwhere / flatnonzero families, the string oracle (no layout excuse) a
   index written only for improved lanes.
 - AxisWalk: the axis is the tightest non-contiguous stride.
 
+Float16 has a separate shared row kernel in `DirectILKernelGenerator.Reduction.Arg.cs`.
+`HalfArgExtreme` handles the contiguous flat arg reductions and `ArgReductionAxisHalf`'s rows.
+On AVX2, a unit-stride row of at least 16 elements checks its leading vector for NaNs, then takes
+the first winning block of up to 4096 elements using `HalfMinMaxBitsCore`. That kernel preserves the
+first NaN's payload and the first zero's sign. A raw ushort search finds the first match in that
+block. Compare block winners numerically so the two zero signs tie across blocks. Flat non-C views
+still use NDIter in C order. See `HalfArgMathTests` and `HalfArgMathOracleTests`.
+
 NumPy's rule in logical axis order: the first occurrence (-0 == +0), the first NaN wins argmax AND argmin, integers
-strict, bool the first True/False (0 when none; bool slabs stop once every lane is decided). Bool, integers, Char (as
-u16), f32 and f64; Half/Decimal/Complex and rank > 64 decline (hooks `DefaultEngine.DisableFastAxisArg` /
-`FastAxisArgRuns`, thread-static).
+strict, bool the first True/False (0 when none; bool slabs stop once every lane is decided).
+`TryExecuteAxisArgFast` accepts bool, integers, Char (as u16), f32 and f64 up to rank 64.
+The separate Half path uses neither of its thread-static hooks (`DefaultEngine.DisableFastAxisArg` /
+`FastAxisArgRuns`).
 - The 64-bit flat row kernel is NumPy's single-pass tournament (`ArgMaxInt64Tournament` / `ArgMinInt64Tournament` in
   `DirectILKernelGenerator.Reduction.Arg.cs`, the port of `simd_argmax_{s64,u64}`): `Vector256.Max<long>/<ulong>` has no
   AVX2 instruction. A 32-bit tournament is slower in cache, so 8-, 16- and 32-bit lanes keep the two-pass kernel; the
