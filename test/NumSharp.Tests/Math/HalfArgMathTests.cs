@@ -159,7 +159,7 @@ namespace NumSharp.Tests.Math
 
                 // Once a large public call has populated the cache, smaller calls may reuse it.
                 if (HalfUnaryLookup.BuildThreshold <= size)
-                    Assert.IsNotNull(DenseUnaryLookup.For(exp ? UnaryOp.Exp : UnaryOp.Sin)!.HalfTable.GetKernel(17));
+                    Assert.IsNotNull(HalfUnaryLookup.For(exp ? UnaryOp.Exp : UnaryOp.Sin)!.GetKernel(17));
             }
             CollectionAssert.AreEqual(bits, storage.ToArray<ushort>());
         }

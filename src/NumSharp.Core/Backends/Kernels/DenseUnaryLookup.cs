@@ -34,7 +34,6 @@ namespace NumSharp.Backends.Kernels
 
         private const int Radius = 1024;
         private readonly UnaryOp _op;
-        internal readonly HalfUnaryLookup HalfTable;
         private readonly Lazy<Half[]> _bytes;
         private readonly Lazy<float[]> _shorts;
         private readonly Lazy<float[]> _ushorts;
@@ -43,7 +42,6 @@ namespace NumSharp.Backends.Kernels
         private DenseUnaryLookup(UnaryOp op)
         {
             _op = op;
-            HalfTable = new(op);
             _bytes = new(BuildBytes);
             _shorts = new(() => BuildShorts(true));
             _ushorts = new(() => BuildShorts(false));

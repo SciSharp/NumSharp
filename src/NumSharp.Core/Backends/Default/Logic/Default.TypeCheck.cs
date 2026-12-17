@@ -213,7 +213,6 @@ namespace NumSharp.Backends
         }
 
         /// <inheritdoc />
-        [NDScoped] // reclaims the np.imag view and the Scalar(0) temp the complex branch hands to np.not_equal
         public override NDArray Iscomplex(NDArray a)
         {
             if (a is null)
@@ -227,17 +226,21 @@ namespace NumSharp.Backends
             {
                 // NumPy returns `res[()]` of `res = zeros(shape, bool)`: for an array that is a VIEW of the fresh buffer
                 // (flags.owndata false), for a 0-d input the scalar; the view takes its own reference on the buffer.
-                var res = NewArray(NPTypeCode.Boolean, new Shape(a.Shape.dimensions, copy: false), true);
-                if (res.ndim == 0)
-                    return res;
-                var view = new NDArray(res.Storage.Alias(res.Shape));
-                res.Dispose();
-                return view;
+                // Build the owner storage directly. Only the returned wrapper needs
+                // an ARC reference. The alias retains the owner as its base.
+                var owner = GetStorage(DType.Boolean);
+                var shape = a.Shape.AsClean();
+                if ((shape._flags & (int)ArrayFlags.ALIGNED) == 0)
+                    shape = shape.WithFlags(flagsToSet: ArrayFlags.ALIGNED);
+                owner.Allocate(shape, DType.Boolean, fillZeros: true);
+                return new NDArray(a.ndim == 0 ? owner : owner.Alias(owner.Shape));
             }
 
             // Complex: the imaginary lane (a strided float64 view via np.imag) compared to zero.
             // IEEE `!=` gives NumPy's semantics exactly: -0.0 != 0 is False, NaN/Inf != 0 is True.
-            return NotEqual(NDArray.imag_(a), NewScalar(0d));
+            using var imaginary = NDArray.imag_(a);
+            using var zero = NewScalar(0d);
+            return NotEqual(imaginary, zero);
         }
 
         /// <summary>

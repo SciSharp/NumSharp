@@ -12,6 +12,13 @@ namespace NumSharp.Tests.Math
         private static readonly UnaryOp[] Ops =
             { UnaryOp.Exp2, UnaryOp.Cosh, UnaryOp.Sinh, UnaryOp.Log10, UnaryOp.Tan, UnaryOp.ATan };
 
+        private static readonly UnaryOp[] HalfOps =
+        [
+            .. Ops, UnaryOp.Exp, UnaryOp.Sin, UnaryOp.Expm1, UnaryOp.Log2, UnaryOp.Log, UnaryOp.Cos,
+            UnaryOp.ASin, UnaryOp.Cbrt, UnaryOp.ACos, UnaryOp.Tanh, UnaryOp.Atanh, UnaryOp.Log1p,
+            UnaryOp.Acosh, UnaryOp.Asinh, UnaryOp.Deg2Rad, UnaryOp.Rad2Deg, UnaryOp.Square, UnaryOp.Sqrt
+        ];
+
         private static NDArray Apply(UnaryOp op, NDArray x, NDArray dst = null, NDArray mask = null, DType dtype = null)
             => op switch
             {
@@ -21,6 +28,24 @@ namespace NumSharp.Tests.Math
                 UnaryOp.Log10 => np.log10(x, dst, mask, dtype),
                 UnaryOp.Tan => np.tan(x, dst, mask, dtype),
                 UnaryOp.ATan => np.arctan(x, dst, mask, dtype),
+                UnaryOp.Exp => np.exp(x, dst, mask, dtype),
+                UnaryOp.Sin => np.sin(x, dst, mask, dtype),
+                UnaryOp.Expm1 => np.expm1(x, dst, mask, dtype),
+                UnaryOp.Log2 => np.log2(x, dst, mask, dtype),
+                UnaryOp.Log => np.log(x, dst, mask, dtype),
+                UnaryOp.Cos => np.cos(x, dst, mask, dtype),
+                UnaryOp.ASin => np.arcsin(x, dst, mask, dtype),
+                UnaryOp.Cbrt => np.cbrt(x, dst, mask, dtype),
+                UnaryOp.ACos => np.arccos(x, dst, mask, dtype),
+                UnaryOp.Tanh => np.tanh(x, dst, mask, dtype),
+                UnaryOp.Atanh => np.arctanh(x, dst, mask, dtype),
+                UnaryOp.Log1p => np.log1p(x, dst, mask, dtype),
+                UnaryOp.Acosh => np.arccosh(x, dst, mask, dtype),
+                UnaryOp.Asinh => np.arcsinh(x, dst, mask, dtype),
+                UnaryOp.Deg2Rad => np.deg2rad(x, dst, mask, dtype),
+                UnaryOp.Rad2Deg => np.rad2deg(x, dst, mask, dtype),
+                UnaryOp.Square => np.square(x, dst, mask, dtype),
+                UnaryOp.Sqrt => np.sqrt(x, dst, mask, dtype),
                 _ => throw new ArgumentOutOfRangeException(nameof(op))
             };
 
@@ -36,7 +61,7 @@ namespace NumSharp.Tests.Math
                 Assert.IsNotNull(tuned.GetKernel(n));
                 return;
             }
-            foreach (var op in Ops)
+            foreach (var op in HalfOps)
             {
                 var table = new HalfUnaryLookup(op);
                 Assert.IsNull(table.GetKernel(65535));
@@ -44,8 +69,13 @@ namespace NumSharp.Tests.Math
                 Assert.IsNotNull(table.GetKernel(100000));
                 Assert.IsNull(new HalfUnaryLookup(op).GetKernel(262143));
                 Assert.IsNotNull(new HalfUnaryLookup(op).GetKernel(262144));
+                var small = new HalfUnaryLookup(op);
+                for (int i = 0; i < 131; i++)
+                    Assert.IsNull(small.GetKernel(1000));
+                Assert.IsNotNull(small.GetKernel(1000));
             }
             Assert.IsNull(DenseUnaryLookup.For(UnaryOp.Sqrt));
+            Assert.IsNull(HalfUnaryLookup.For(UnaryOp.Abs));
         }
 
         [TestMethod]
@@ -59,7 +89,7 @@ namespace NumSharp.Tests.Math
             using var x = raw["1:"];
             using var matrix = x.reshape(512, 512);
             using var transposed = matrix.T;
-            foreach (var op in Ops)
+            foreach (var op in HalfOps)
             {
                 // out= always takes the ordinary iterator, even after the table is warm.
                 using var dst = np.empty_like(x);
@@ -71,7 +101,7 @@ namespace NumSharp.Tests.Math
                 Assert.IsTrue(dst.tobytes().AsSpan().SequenceEqual(dense.tobytes()), op.ToString());
                 Assert.IsTrue(dst.tobytes().AsSpan().SequenceEqual(back.tobytes()), op.ToString());
                 if (HalfUnaryLookup.BuildThreshold <= size)
-                    Assert.IsNotNull(DenseUnaryLookup.For(op)!.HalfTable.GetKernel(17));
+                    Assert.IsNotNull(HalfUnaryLookup.For(op)!.GetKernel(17));
             }
             CollectionAssert.AreEqual(bits, owner.ToArray<ushort>());
         }
@@ -102,7 +132,7 @@ namespace NumSharp.Tests.Math
             using var x = np.array(new Half[] { (Half)1, (Half)(-1), Half.NegativeZero, Half.NaN });
             using var reversed = x["::-1"];
             using var mask = np.array(new[] { false, true, false, true });
-            foreach (var op in Ops)
+            foreach (var op in HalfOps)
             {
                 using var dst = np.full(4, (Half)2);
                 Assert.AreSame(dst, Apply(op, reversed, dst, mask));
@@ -115,6 +145,27 @@ namespace NumSharp.Tests.Math
                 }
                 using var promoted = Apply(op, x, dtype: np.float32);
                 Assert.AreEqual(NPTypeCode.Single, promoted.typecode);
+            }
+        }
+
+        [TestMethod]
+        public void HalfAbsAndConjugateKeepNanBitsAndOwnTheirResults()
+        {
+            var bits = Enumerable.Range(0, 65537).Select(i => unchecked((ushort)(i - 1))).ToArray();
+            using var storage = np.array(bits);
+            using var a = storage.view(np.float16);
+            foreach (int n in new[] { 1, 15, 16, 17, 63, 64, 65, 127, 128, 129, 65536 })
+            {
+                using var x = a[$"{bits.Length - n}:"];
+                using var abs = np.absolute(x);
+                using var conj = np.conj(x);
+                Assert.IsTrue(abs.flags.owndata && conj.flags.owndata);
+                Assert.IsTrue(x.tobytes().AsSpan().SequenceEqual(conj.tobytes()));
+                var y = abs.ToArray<Half>();
+                for (int i = 0; i < n; i++)
+                    Assert.AreEqual((ushort)(bits[bits.Length - n + i] & 0x7fff), BitConverter.HalfToUInt16Bits(y[i]));
+                conj.SetAtIndex(Half.One, 0);
+                Assert.AreEqual(bits[bits.Length - n], BitConverter.HalfToUInt16Bits(x.GetAtIndex<Half>(0)));
             }
         }
 

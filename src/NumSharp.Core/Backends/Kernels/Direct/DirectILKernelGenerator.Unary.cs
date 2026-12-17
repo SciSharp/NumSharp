@@ -149,6 +149,7 @@ namespace NumSharp.Backends.Kernels
                 switch (key.Op)
                 {
                     case UnaryOp.Sign:   return HalfSignContiguous;
+                    case UnaryOp.Conjugate: return HalfConjugateContiguous;
                     case UnaryOp.Negate: return HalfNegateContiguous;
                     case UnaryOp.Abs:
                     case UnaryOp.Fabs:   return HalfAbsContiguous;   // np.fabs(f16) — bit-level sign-bit clear, same as Abs

@@ -803,6 +803,7 @@ namespace NumSharp.Backends.Kernels
         /// <see cref="Half.Abs"/> call (the scalar/strided path keeps it — also a sign-bit mask, same
         /// result). Contiguous fast path only.
         /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static unsafe void HalfAbsContiguous(
             void* input, void* output, long* strides, long* shape, int ndim, long totalSize)
         {
@@ -813,10 +814,25 @@ namespace NumSharp.Backends.Kernels
             if (Avx2.IsSupported)
             {
                 var m7f = Vector256.Create((short)0x7fff);
+                for (; i <= n - 64; i += 64)
+                {
+                    Avx.Store((short*)(po + i), Avx2.And(Avx.LoadVector256((short*)(pi + i)), m7f));
+                    Avx.Store((short*)(po + i + 16), Avx2.And(Avx.LoadVector256((short*)(pi + i + 16)), m7f));
+                    Avx.Store((short*)(po + i + 32), Avx2.And(Avx.LoadVector256((short*)(pi + i + 32)), m7f));
+                    Avx.Store((short*)(po + i + 48), Avx2.And(Avx.LoadVector256((short*)(pi + i + 48)), m7f));
+                }
                 for (; i + 16 <= n; i += 16)
                     Avx.Store((short*)(po + i), Avx2.And(Avx.LoadVector256((short*)(pi + i)), m7f));
             }
             for (; i < n; i++) po[i] = (ushort)(pi[i] & 0x7fff);
+        }
+
+        // NumPy HALF_conjugate is a raw copy, including signaling NaNs.
+        private static unsafe void HalfConjugateContiguous(
+            void* input, void* output, long* strides, long* shape, int ndim, long totalSize)
+        {
+            long bytes = totalSize * sizeof(ushort);
+            Buffer.MemoryCopy(input, output, bytes, bytes);
         }
 
         #endregion

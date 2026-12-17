@@ -299,14 +299,13 @@ namespace NumSharp.Backends
             // (NumPy vectorizes exactly these in loops_unary_fp_le). Every other
             // (op, dtype) resolves through the general kernel as before.
             var key = new UnaryKernelKey(inputType, outputType, op, true);
-            var lookup = DenseUnaryLookup.For(op);
             UnaryKernel kernel;
             try
             {
                 kernel = outputType switch
                 {
                     NPTypeCode.Boolean => DirectILKernelGenerator.GetPredicateContiguousKernel(op, inputType),
-                    NPTypeCode.Half when inputType == NPTypeCode.Half => lookup?.HalfTable.GetKernel(s.size),
+                    NPTypeCode.Half when inputType == NPTypeCode.Half => HalfUnaryLookup.For(op)?.GetKernel(s.size),
                     _ => null
                 } ?? DirectILKernelGenerator.GetUnaryKernel(key);
             }
@@ -325,7 +324,7 @@ namespace NumSharp.Backends
             if (result.size == 0)
                 return result;
 
-            if (lookup != null && inputType != NPTypeCode.Half &&
+            if (inputType != NPTypeCode.Half && DenseUnaryLookup.For(op) is { } lookup &&
                 lookup.TryApply(inputType, outputType,
                     (byte*)nd.Address + s.offset * nd.dtypesize, (byte*)result.Address, result.size, kernel))
                 return result;

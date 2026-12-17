@@ -11,8 +11,8 @@ namespace NumSharp.Backends.Kernels
     internal sealed unsafe class HalfUnaryLookup
     {
         // A complete table costs 128 KiB and one ordinary pass over 65,536 values.
-        // A single 100K log10 call can still lose. Wait for a second medium call
-        // unless the user has explicitly set the first-use threshold.
+        // A single 100K log10 call can still lose. Amortize construction across
+        // repeated medium or small arrays unless a threshold was explicitly set.
         private const int DomainSize = 1 << 16;
         private static readonly long Override =
             long.TryParse(Environment.GetEnvironmentVariable("NS_HALF_LOOKUP_MIN"), out long n) && n > 0 ? n : 0;
@@ -20,21 +20,48 @@ namespace NumSharp.Backends.Kernels
 
         private readonly Lazy<ushort[]> _table;
         private readonly UnaryKernel _kernel;
-        private readonly bool _reuseMedium;
-        private int _seenMedium;
+        private long _seen;
+
+        // Independent of DenseUnaryLookup: eligibility for binary16 does not imply
+        // that a promoting integer, float32 or complex loop may use the same shortcut.
+        private static readonly HalfUnaryLookup?[] Tables = CreateTables();
+
+        private static HalfUnaryLookup?[] CreateTables()
+        {
+            var ops = Enum.GetValues<UnaryOp>();
+            var tables = new HalfUnaryLookup?[(int)ops[^1] + 1];
+            foreach (var op in ops)
+            {
+                if (op is UnaryOp.Exp or UnaryOp.Exp2 or UnaryOp.Expm1
+                    or UnaryOp.Log or UnaryOp.Log2 or UnaryOp.Log10 or UnaryOp.Log1p
+                    or UnaryOp.Sin or UnaryOp.Cos or UnaryOp.Tan
+                    or UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Tanh
+                    or UnaryOp.ASin or UnaryOp.ACos or UnaryOp.ATan
+                    or UnaryOp.Asinh or UnaryOp.Acosh or UnaryOp.Atanh
+                    or UnaryOp.Deg2Rad or UnaryOp.Rad2Deg
+                    or UnaryOp.Cbrt or UnaryOp.Square or UnaryOp.Sqrt)
+                    tables[(int)op] = new HalfUnaryLookup(op);
+            }
+            return tables;
+        }
+
+        internal static HalfUnaryLookup? For(UnaryOp op)
+            => (uint)op < (uint)Tables.Length ? Tables[(int)op] : null;
 
         internal HalfUnaryLookup(UnaryOp op)
         {
             _table = new(() => Build(op));
             _kernel = Apply;
-            _reuseMedium = Override == 0 && op is not (UnaryOp.Exp or UnaryOp.Sin);
         }
 
         internal UnaryKernel? GetKernel(long count)
         {
             if (_table.IsValueCreated || count >= BuildThreshold)
                 return _kernel;
-            if (_reuseMedium && count >= DomainSize && Interlocked.Exchange(ref _seenMedium, 1) != 0)
+            // Count at most one domain per call. Two 100K calls or 132 calls of
+            // 1K elements can warm a table even in a process with no large arrays.
+            if (Override == 0 && count >= 512 &&
+                Interlocked.Add(ref _seen, Math.Min(count, DomainSize)) >= 2 * DomainSize)
                 return _kernel;
             return null;
         }
