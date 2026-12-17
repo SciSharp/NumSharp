@@ -43,9 +43,9 @@ Case counts describe this sample. We have no production frequency data.
 | 6 | [Write repeated values directly into fresh storage](#repeat-two-across-dtypes) | Integrated | At 1,048,576 values, `repeat(a, 2)` gained 5.11× on int32 and 4.73× on float64. The median across 15 dtypes was 8.21× on .NET 10. | Low for allocation, moderate for SIMD |
 | 7 | [Reuse sorted storage across the numeric `unique` family](#float64-unique-and-sort) | Integrated | Float64 `unique` gained 1.20× on random distinct values and 1.38× on 201 repeated values. Managed allocations fell by 24 MiB per call. | Moderate |
 | 8 | [Fuse dense complex close comparisons](#complex-close-comparisons) | Integrated | 1.38× and 8.39× in the prototype. Measured 6.36× for random `isclose` and 11.17× for `allclose` on distinct equal buffers | Moderate to high |
-| 9 | Repeat with a uniform count of three or more | Verifying | For count three, the median across 15 numeric dtypes was 8.94× on .NET 10 and 9.63× on .NET 8. | Low to moderate |
-| 10 | Extend flat and row `argmax` and `argmin` across dtypes | Measuring | Compare with the existing SIMD kernels on `3c547bc8`. | Moderate |
-| 11 | Extend `exp` and `sin` across dtypes | Measuring | Check promotion, available lookup domains and the cost of building tables. | Moderate |
+| 9 | [Repeat with a uniform count of three or more](repeat-arg-unary.md#repeat-counts-above-two) | Integrated | For count three, the median across 15 numeric dtypes was 8.94× on .NET 10 and 9.63× on .NET 8. | Low to moderate |
+| 10 | [Extend flat and row arg reductions across dtypes](repeat-arg-unary.md#argmax-and-argmin) | Integrated | On .NET 10, median flat gains were 1.45× for `argmax` and 1.81× for `argmin`. Row medians were 1.08× and 1.14×. | Moderate |
+| 11 | [Extend `exp` and `sin` across dtypes](repeat-arg-unary.md#exp-and-sin) | Integrated | Warm .NET 10 medians were 4.75× for `exp` and 15.89× for `sin` with bounded 32/64-bit integer inputs. Full-range integer `sin` falls back. | Moderate |
 
 The original prototype estimates use the smaller of two runs' best-time speedups against the
 managed baseline. Integrated results are measured separately and documented under each item.
