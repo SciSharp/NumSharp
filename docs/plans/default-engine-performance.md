@@ -42,7 +42,7 @@ Case counts describe this sample. We have no production frequency data.
 | 5 | [Cache float16 `exp` and `sin` results](#float16-transcendental-tables) | Integrated | 25.99× for `exp` and 23.47× for `sin` on .NET 10 with warm tables | Moderate |
 | 6 | [Write repeated values directly into fresh storage](#repeat-two-across-dtypes) | Integrated | At 1,048,576 values, `repeat(a, 2)` gained 5.11× on int32 and 4.73× on float64. The median across 15 dtypes was 8.21× on .NET 10. | Low for allocation, moderate for SIMD |
 | 7 | [Reuse sorted float64 values in `unique`](#float64-unique-and-sort) | Prototyped | 1.20× on random data, about 24 MiB less managed allocation per call | Moderate |
-| 8 | [Fuse dense complex close comparisons](#complex-close-comparisons) | Prototyped | 1.38× for random `isclose`, 8.39× for equal `allclose` | Moderate to high |
+| 8 | [Fuse dense complex close comparisons](#complex-close-comparisons) | Integrated | 1.38× and 8.39× in the prototype. Measured 6.36× for random `isclose` and 11.17× for `allclose` on distinct equal buffers | Moderate to high |
 
 The original prototype estimates use the smaller of two runs' best-time speedups against the
 managed baseline. Integrated results are measured separately and documented under each item.
@@ -346,12 +346,123 @@ the planned sort scratch change lands.
 
 ### Complex close comparisons
 
-The complex absolute value kernel took 41.7% of `isclose` samples. Use the existing
-[complex magnitude](../../src/NumSharp.Core/Utilities/NDComplexMath.cs) and skip both magnitudes for
-already equal pairs. On 16,384 random pairs the trial lost time (0.91×). On 1,048,576 pairs the
-`allclose` measurement scanned equal values with the very same array on both sides. Measure
-distinct equal buffers and near-equal mismatches before generalizing. Require matched NaNs by whole
-element, infinities in either component and comparisons near the tolerance boundary.
+**Integrated on 17 December 2026.** [Engine change `d8efb0eb`](../../src/NumSharp.Core/Backends/Kernels/CloseScan.Complex.cs)
+and [paired benchmark `290d6cb3`](../../benchmark/nditer/probes/complex_close_probe.cs).
+The original survey assigned 41.7% of `isclose` samples to complex magnitude. Its trial gave
+1.38× on a million random pairs but 0.91× at 16,384. The integrated kernel measured 6.36× and
+3.33× respectively on .NET 10. The survey's equal-input `allclose` reused one array. Separate
+equal buffers and near-equal pairs are measured below.
+
+#### Eligibility and arithmetic
+
+- [CanFuseClose](../../src/NumSharp.Core/Backends/Default/Logic/Default.IsClose.cs) now admits
+  two nonempty complex128 arrays of the same shape that share C or F traversal order. Offsets are
+  applied independently. Complex scalars, mixed dtypes, broadcasts, noncontiguous views and custom
+  engines keep the existing composition. The real-valued eligibility rules are unchanged.
+- [CloseScan](../../src/NumSharp.Core/Backends/Kernels/CloseScan.cs) either writes the final Boolean
+  mask or returns false at the first failing block for `allclose`. It tests actual equality even
+  when both arguments refer to one array, since NaNs can make that comparison fail.
+- On x86 with FMA, a block contains four complex values. When all components compare equal, the
+  block passes without computing either magnitude. For other finite blocks the kernel evaluates
+  `abs(a - b) <= atol + rtol * abs(b)` and includes exactly equal lanes. It restores the original
+  lane order when packing the result bytes.
+- The vector norm follows NumPy's `simd_cabsolute_f64` in `loops_unary_complex.dispatch.c.src`.
+  With `hi` and `lo` the larger and smaller component magnitudes, the result is
+  `hi * sqrt(fma(lo / hi, lo / hi, 1))`. The zero vector uses a zero ratio. The tolerance
+  multiplication and addition round **separately**, as in `numpy/_core/numeric.py`.
+  JIT disassembly confirmed two fused instructions inside the norms and a separate multiply
+  and add for the tolerance.
+- Exceptional blocks, tails and hosts without x86 FMA use [NDComplexMath.Abs](../../src/NumSharp.Core/Utilities/NDComplexMath.cs).
+  Only the reference `b` must be finite for the tolerance comparison. A difference of infinity
+  can satisfy an infinite tolerance. Exact equality accepts equal infinities and either zero sign.
+  Under `equal_nan`, a NaN anywhere in each element is sufficient, even in opposite components.
+
+#### Parity and safety
+
+- [x] NumPy 2.4.2 and 2.5.4 produced byte-identical references for 11,928 cases and 3,905,298
+  mask elements per replay. Checks covered the Boolean dtype, shape, strides, ownership,
+  writeability, C/F flags, SHA-256 of every mask, `allclose` results and unchanged input bytes.
+- [x] All 119,280 comparisons passed under guard pages on .NET 8 and .NET 10. Each framework
+  ran with normal hardware and with AVX2, FMA, BMI2 or all hardware intrinsics requested off.
+  .NET 8 honored each switch. On this .NET 10 host the FMA and BMI2 switches alone retained
+  both features. Disabling AVX2 disabled both and exercised the scalar path.
+- [x] [ComplexCloseTests](../../test/NumSharp.Tests/Logic/ComplexCloseTests.cs) covers all 20,736
+  pairings of 144 complex edge values, two independent one-ULP rounding decisions, NaNs in
+  opposite components, end-of-buffer views and failures at every lane. The larger replay adds
+  arbitrary double bit patterns, adjacent tolerances, negative and infinite tolerances, overflow,
+  F order, offsets, permutations, broadcasting, mixed real inputs and strong and weak scalars.
+- [x] The baseline already matched the mask bytes and reductions. The fused layout corrected
+  24 singleton-stride differences. A further 264 cases repeated the same scalar ownership issue.
+  The shared `isclose` fallback now returns the owned, read-only scalar for a 0-d result and keeps
+  the array view for higher ranks, following NumPy's `result[()]`.
+- [x] All 42 focused tests passed in eight guard-page runs across both frameworks. The CI-filtered
+  unit suite passed 24,394 tests on .NET 8 and 24,400 on .NET 10, with nine skips per framework.
+  `FuzzMatrix` passed 245 tests per framework and skipped only the nightly `RandomApiSoak`.
+  Both suites finished with zero failures. The two engine builds had identical warning sets.
+
+#### Performance on dense complex128 inputs
+
+[.NET 10 measurements](complex-close.csv) and [.NET 8 measurements](complex-close-net8.csv)
+contain all 72 rows for each runtime. All 64 eligible cases improved by both best time and
+median paired ratio on each framework. The fewest wins for any eligible case were 21 of 24.
+The eight controls used reversed views, broadcasts, mixed real/complex arrays or a scalar.
+Their median best-time ratio was 0.995× on .NET 10 and 1.008× on .NET 8.
+
+The table shows 1,048,576 pairs. Times are milliseconds per call on .NET 10 and NumPy 2.5.4.
+Gain divides the best baseline batch by the best optimized batch. NPY/NS divides NumPy time
+by optimized NumSharp time. The final column uses the two .NET 8 builds. All ratios use
+unrounded measurements.
+
+| Operation | Input | Before | After | NumPy | Gain | NPY/NS | .NET 8 gain |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `isclose` | Random | 15.531 | 2.440 | 31.547 | 6.36× | 12.93 | 10.69× |
+| `isclose` | Equal, distinct buffers | 15.582 | 1.380 | 24.770 | 11.29× | 17.95 | 13.72× |
+| `isclose` | Near-equal | 17.041 | 2.438 | 21.686 | 6.99× | 8.90 | 8.17× |
+| `isclose` | Matched NaNs | 16.716 | 2.607 | 30.521 | 6.41× | 11.71 | 8.46× |
+| `isclose` | Near-equal, F order | 12.925 | 2.493 | 24.809 | 5.18× | 9.95 | 7.88× |
+| `allclose` | Same buffer | 14.553 | 0.560 | 24.031 | 26.01× | 42.95 | 19.90× |
+| `allclose` | Equal, distinct buffers | 13.427 | 1.202 | 24.036 | 11.17× | 19.99 | 14.36× |
+| `allclose` | Near-equal | 16.099 | 2.456 | 24.044 | 6.56× | 9.79 | 9.00× |
+| `allclose` | Matched NaNs | 17.601 | 2.686 | 33.071 | 6.55× | 12.31 | 8.07× |
+| `allclose` | Mismatch halfway | 14.467 | 1.142 | 24.698 | 12.67× | 21.62 | 17.78× |
+| `allclose` | Last pair differs | 14.819 | 2.430 | 23.520 | 6.10× | 9.68 | 8.66× |
+
+- **Full scans.** Near-equal arrays use distinct buffers with a nonzero component difference
+  at every position. The last-mismatch case changes only the last reference to zero. The NaN
+  case places a real NaN on the left and an imaginary NaN on the right every 97 positions.
+- **Early exits.** Random, first-mismatch and custom-tolerance `allclose` rows can stop in the
+  first few positions. Their ratios in the CSV reflect skipped work and should not be treated
+  as throughput gains. A midpoint mismatch and a last mismatch show how the cost grows.
+- **Allocation.** The median managed allocation per fused `allclose` call was zero bytes for
+  every eligible row. For `isclose` it was 872 or 912 bytes, down from 7,168–9,360 bytes. These
+  counters exclude unmanaged storage. The fused scan needs only the final one-byte-per-element
+  mask for `isclose` and no array-sized buffer for `allclose`.
+
+#### Reproduce the complex comparison
+
+Use detached worktrees at `3c547bc8` and `d8efb0eb`. Build `src/NumSharp.Core` in Release in
+each. From a checkout containing the probes, use the [NumPy twin](../../benchmark/nditer/probes/numpy_twins.py)
+and [C# probe](../../benchmark/nditer/probes/complex_close_probe.cs). The affinity below selects
+the measured i9-13900K's two P-cores. Set `$before` and `$after` to the respective absolute paths
+to `src/NumSharp.Core/bin/Release/net10.0/NumSharp.dll`.
+
+```powershell
+$env:NS_PROBE_AFFINITY = "0x14"
+$env:DOTNET_TC_CallCountingDelayMs = "0"
+$env:OPENBLAS_NUM_THREADS = "1"
+$fixtures = Join-Path $env:TEMP "numsharp-complex-close"
+python benchmark/nditer/probes/numpy_twins.py complex_close $fixtures
+dotnet run -c Release --no-cache benchmark/nditer/probes/complex_close_probe.cs -- $fixtures $before $after
+dotnet run -c Release --no-cache benchmark/nditer/probes/complex_close_probe.cs -- $fixtures $before $after reverse
+```
+
+The twin uses the survey's `default_rng(4901 + 2*n)` complex data and writes the input arrays
+and expected results. Both builds verify the complete mask and reduction before each timing row.
+The C# probe loads the two assemblies into separate contexts in one process, warms both, pauses
+for compilation, then calibrates each batch separately. It alternates run order for 12 batches.
+A second process reverses assembly load order, case order and which build runs first. The CSV's paired
+median is the median of 24 individual baseline/optimized time ratios. The NumPy times use the
+best of three warmed runs.
 
 ### Survey method and verification
 
