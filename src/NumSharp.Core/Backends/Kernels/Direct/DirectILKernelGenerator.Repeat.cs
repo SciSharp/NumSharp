@@ -3,13 +3,17 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
+using System.Runtime.Intrinsics.X86;
 
 // =============================================================================
 // DirectILKernelGenerator.Repeat — IL-generated kernels for np.repeat
 // =============================================================================
 //
-// Single entry point for every np.repeat dispatch. Callers compute the geometry
+// TryRepeatTwice handles a uniform two copies for poolable outputs. For the
+// remaining cases callers compute the geometry
 // (n_outer, n, chunkBytes, counts) and hand raw pointers to a cached kernel
 // generated for that chunk size. The kernel emits the canonical NumPy 3-loop
 // (mirrors `npy_fastrepeat_impl` in numpy/_core/src/multiarray/item_selection.c):
@@ -52,6 +56,91 @@ namespace NumSharp.Backends.Kernels
 {
     public static partial class DirectILKernelGenerator
     {
+        /// <summary>
+        /// Duplicate complete chunks in a C-contiguous stream. With a uniform count, the
+        /// outer and axis loops of npy_fastrepeat_impl collapse to one sequential pass.
+        /// Raw bytes keep noncanonical booleans, signed zeros, NaN payloads and decimal scales.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        internal static unsafe bool TryRepeatTwice(byte* src, byte* dst, long bytes, int chunkBytes)
+        {
+            if (bytes < 16 || !Vector128.IsHardwareAccelerated)
+                return false;
+
+            if (chunkBytes == 16)
+            {
+                for (long i = 0; i < bytes; i += 16)
+                {
+                    var value = Vector128.Load(src + i);
+                    if (Vector256.IsHardwareAccelerated)
+                        Vector256.Create(value, value).Store(dst + 2 * i);
+                    else
+                    {
+                        value.Store(dst + 2 * i);
+                        value.Store(dst + 2 * i + 16);
+                    }
+                }
+                return true;
+            }
+
+            if (!Ssse3.IsSupported && !AdvSimd.Arm64.IsSupported)
+                return false;
+
+            // The low half duplicates chunks from bytes 0..7. The high half does the
+            // same for bytes 8..15. AVX2 shuffles each 128-bit lane independently.
+            Vector128<byte> low;
+            switch (chunkBytes)
+            {
+                case 1: low = Vector128.Create((byte)0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7); break;
+                case 2: low = Vector128.Create((byte)0, 1, 0, 1, 2, 3, 2, 3, 4, 5, 4, 5, 6, 7, 6, 7); break;
+                case 4: low = Vector128.Create((byte)0, 1, 2, 3, 0, 1, 2, 3, 4, 5, 6, 7, 4, 5, 6, 7); break;
+                case 8: low = Vector128.Create((byte)0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7); break;
+                default: return false;
+            }
+
+            var high = low + Vector128.Create((byte)8);
+            // Every supported chunk divides 16. The last full vector may rewrite a
+            // few identical chunks, but neither its load nor its stores cross the end.
+            long last = bytes - 16;
+            if (Avx2.IsSupported)
+            {
+                var mask = Vector256.Create(low, high);
+                for (long i = 0; i < last; i += 16)
+                    RepeatTwo256(src + i, dst + 2 * i, mask);
+                RepeatTwo256(src + last, dst + 2 * last, mask);
+            }
+            else
+            {
+                for (long i = 0; i < last; i += 16)
+                    RepeatTwo128(src + i, dst + 2 * i, low, high);
+                RepeatTwo128(src + last, dst + 2 * last, low, high);
+            }
+            return true;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static unsafe void RepeatTwo256(byte* src, byte* dst, Vector256<byte> mask)
+        {
+            var value = Vector128.Load(src);
+            Avx2.Shuffle(Vector256.Create(value, value), mask).Store(dst);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static unsafe void RepeatTwo128(byte* src, byte* dst, Vector128<byte> low, Vector128<byte> high)
+        {
+            var value = Vector128.Load(src);
+            if (Ssse3.IsSupported)
+            {
+                Ssse3.Shuffle(value, low).Store(dst);
+                Ssse3.Shuffle(value, high).Store(dst + 16);
+            }
+            else
+            {
+                AdvSimd.Arm64.VectorTableLookup(value, low).Store(dst);
+                AdvSimd.Arm64.VectorTableLookup(value, high).Store(dst + 16);
+            }
+        }
+
         /// <summary>Broadcast variant — every j uses the same <paramref name="count"/>.</summary>
         public unsafe delegate void RepeatBroadcastKernel(
             byte* src,

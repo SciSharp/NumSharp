@@ -6,6 +6,7 @@ using NumSharp.Backends.Iteration;
 using NumSharp.Backends.Kernels;
 using NumSharp.Backends.Strings;
 using NumSharp.Backends.Unmanaged;
+using NumSharp.Backends.Unmanaged.Pooling;
 using NumSharp.Utilities;
 
 namespace NumSharp.Backends
@@ -1283,31 +1284,20 @@ namespace NumSharp.Backends
 
         // ============== axis=None (flatten) paths ==============
 
-        private static unsafe NDArray RepeatScalarFlat(NDArray a, long repeats)
+        private static NDArray RepeatScalarFlat(NDArray a, long repeats)
         {
             if (a.size == 0 || repeats == 0)
                 return new NDArray(a.dtype, Shape.Vector(0));
 
-            // ravel() returns a C-contig view (no copy when already contig) or a fresh contig copy.
-            NDArray src = a.ravel();
+            // The kernel already walks a C-contiguous source as one flat span.
+            NDArray src = a.Shape.IsContiguous ? a : a.ravel();
             long total = src.size * repeats;
-            var ret = new NDArray(a.dtype, Shape.Vector(total));
-
-            // Degenerate 3-loop: n_outer=1, n=size, chunk=elsize.
-            var kernel = DirectILKernelGenerator.GetRepeatBroadcastKernel(a.dtypesize);
-            kernel(
-                src: RepeatData(src),
-                dst: (byte*)ret.Address,
-                n_outer: 1,
-                n: src.size,
-                count: repeats);
-
-            return ret;
+            return RepeatResult(src, Shape.Vector(total), 1, src.size, 1, repeats);
         }
 
-        private static unsafe NDArray RepeatPerElementFlat(NDArray a, NDArray repeats)
+        private static NDArray RepeatPerElementFlat(NDArray a, NDArray repeats)
         {
-            NDArray src = a.ravel();
+            NDArray src = a.Shape.IsContiguous ? a : a.ravel();
             NDArray repFlat = repeats.ravel();
 
             // NumPy: scalar (0-d) or size-1 repeats broadcasts to a.size; anything else must match exactly.
@@ -1326,38 +1316,12 @@ namespace NumSharp.Backends
             if (total == 0)
                 return new NDArray(a.dtype, Shape.Vector(0));
 
-            var ret = new NDArray(a.dtype, Shape.Vector(total));
-
-            if (broadcast)
-            {
-                var kernel = DirectILKernelGenerator.GetRepeatBroadcastKernel(a.dtypesize);
-                kernel(
-                    src: RepeatData(src),
-                    dst: (byte*)ret.Address,
-                    n_outer: 1,
-                    n: src.size,
-                    count: broadcastVal);
-            }
-            else
-            {
-                var kernel = DirectILKernelGenerator.GetRepeatPerJKernel(a.dtypesize);
-                fixed (long* pCounts = counts)
-                {
-                    kernel(
-                        src: RepeatData(src),
-                        dst: (byte*)ret.Address,
-                        n_outer: 1,
-                        n: src.size,
-                        counts: pCounts);
-                }
-            }
-
-            return ret;
+            return RepeatResult(src, Shape.Vector(total), 1, src.size, 1, broadcastVal, counts);
         }
 
         // ============== axis-aware paths ==============
 
-        private static unsafe NDArray RepeatScalarAlongAxis(NDArray a, long repeats, int axis)
+        private static NDArray RepeatScalarAlongAxis(NDArray a, long repeats, int axis)
         {
             int ndim = a.ndim;
 
@@ -1383,26 +1347,11 @@ namespace NumSharp.Backends
 
             long[] outDims = (long[])inDims.Clone();
             outDims[normalizedAxis] = total;
-            var ret = new NDArray(a.dtype, new Shape(outDims, copy: false));
-
-            if (src.size == 0 || total == 0)
-                return ret;
-
-            ComputeAxisGeometry(inDims, normalizedAxis, out long n_outer, out long nel);
-            int chunkBytes = checked((int)(nel * a.dtypesize));
-
-            var kernel = DirectILKernelGenerator.GetRepeatBroadcastKernel(chunkBytes);
-            kernel(
-                src: RepeatData(src),
-                dst: (byte*)ret.Address,
-                n_outer: n_outer,
-                n: n,
-                count: repeats);
-
-            return ret;
+            ComputeAxisGeometry(inDims, normalizedAxis, out long outer, out long inner);
+            return RepeatResult(src, new Shape(outDims, copy: false), outer, n, inner, repeats);
         }
 
-        private static unsafe NDArray RepeatPerElementAlongAxis(NDArray a, NDArray repeats, int axis)
+        private static NDArray RepeatPerElementAlongAxis(NDArray a, NDArray repeats, int axis)
         {
             int ndim = a.ndim;
             // A 0-d input ravels to 1-D first (PyArray_CheckAxis): axis 0 / -1 fit, any other is reported against rank 1.
@@ -1435,39 +1384,44 @@ namespace NumSharp.Backends
 
             long[] outDims = (long[])inDims.Clone();
             outDims[normalizedAxis] = total;
-            var ret = new NDArray(a.dtype, new Shape(outDims, copy: false));
+            ComputeAxisGeometry(inDims, normalizedAxis, out long outer, out long inner);
+            return RepeatResult(src, new Shape(outDims, copy: false), outer, n, inner, broadcastVal, counts);
+        }
 
-            if (src.size == 0 || total == 0)
-                return ret;
+        // Like npy_fastrepeat, the flat case has one outer iteration and a one-element chunk.
+        // For an axis the chunk includes all trailing dimensions. Only a scalar / singleton
+        // count can use the constant-count path. Variable counts retain the per-j kernel.
+        [NDAnchored]
+        private static unsafe NDArray RepeatResult(NDArray src, Shape shape, long outer, long n, long inner,
+            long count, long[] counts = null)
+        {
+            // The pool excludes its 64 MiB upper bound. Outside the pool the write-once
+            // allocation stopped winning, so keep the existing allocation and kernel.
+            int itemSize = src.dtypesize;
+            bool twice = counts == null && count == 2 && itemSize > 0 && shape.size > 0 &&
+                         shape.size <= (SizeBucketedBufferPool.MaxPoolableBytes - 1) / itemSize;
+            var result = twice ? NDArray.ForOverwrite(src.dtype, shape) : new NDArray(src.dtype, shape);
+            if (result.size == 0)
+                return result;
 
-            ComputeAxisGeometry(inDims, normalizedAxis, out long n_outer, out long nel);
-            int chunkBytes = checked((int)(nel * a.dtypesize));
+            int chunkBytes = checked((int)(inner * itemSize));
+            byte* input = RepeatData(src);
+            byte* output = (byte*)result.Address;
+            if (twice && DirectILKernelGenerator.TryRepeatTwice(input, output, src.size * itemSize, chunkBytes))
+                return result;
 
-            if (broadcast)
+            if (counts == null)
             {
                 var kernel = DirectILKernelGenerator.GetRepeatBroadcastKernel(chunkBytes);
-                kernel(
-                    src: RepeatData(src),
-                    dst: (byte*)ret.Address,
-                    n_outer: n_outer,
-                    n: n,
-                    count: broadcastVal);
+                kernel(input, output, outer, n, count);
             }
             else
             {
                 var kernel = DirectILKernelGenerator.GetRepeatPerJKernel(chunkBytes);
                 fixed (long* pCounts = counts)
-                {
-                    kernel(
-                        src: RepeatData(src),
-                        dst: (byte*)ret.Address,
-                        n_outer: n_outer,
-                        n: n,
-                        counts: pCounts);
-                }
+                    kernel(input, output, outer, n, pCounts);
             }
-
-            return ret;
+            return result;
         }
 
         // ============== helpers ==============
