@@ -81,6 +81,90 @@ namespace NumSharp.Backends.Kernels
             // Result (long) is already on stack
         }
 
+        // Keep the second pass local to the first block attaining the extreme. The
+        // four independent accumulators break the long min/max dependency chain.
+        // Each block is int sized, but the absolute input position is always long.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe long ArgBlockExtreme<T, TOp>(T* src, long n)
+            where T : unmanaged, IComparable<T> where TOp : struct, ITypedReductionOp<T>
+        {
+            bool max = typeof(TOp) == typeof(MaxOp<T>);
+            bool floating = typeof(T) == typeof(float) || typeof(T) == typeof(double);
+            int lanes = Vector256<T>.Count;
+            int group = 4 * lanes;
+            TOp op = default;
+            T best = src[0];
+            long winner = 0;
+            int winnerSize = 0;
+
+            // A byte extreme often occurs near the start and can never be beaten.
+            if (sizeof(T) == 1)
+            {
+                T limit = max ? MaxValueOf<T>() : MinValueOf<T>();
+                int first = new ReadOnlySpan<byte>(src, (int)Math.Min(n, 1024)).IndexOf(*(byte*)&limit);
+                if (first >= 0) return first;
+            }
+
+            for (long start = 0; start < n;)
+            {
+                // The last block may be slightly larger to leave no short remainder.
+                int length = n - start < 4096 + group ? (int)(n - start) : 4096;
+                T* p = src + start;
+                var a = Vector256.Load(p);
+                var b = Vector256.Load(p + lanes);
+                var c = Vector256.Load(p + 2 * lanes);
+                var d = Vector256.Load(p + 3 * lanes);
+                int i = group;
+                while (i < length)
+                {
+                    // The final group may overlap its predecessor. Min and max are
+                    // idempotent, and the winning index is sought in logical order.
+                    int at = Math.Min(i, length - group);
+                    a = op.Combine256(a, Vector256.Load(p + at));
+                    b = op.Combine256(b, Vector256.Load(p + at + lanes));
+                    c = op.Combine256(c, Vector256.Load(p + at + 2 * lanes));
+                    d = op.Combine256(d, Vector256.Load(p + at + 3 * lanes));
+                    i += group;
+                }
+                var v = op.Combine256(op.Combine256(a, b), op.Combine256(c, d));
+                var h = op.Combine128(v.GetLower(), v.GetUpper());
+                h = op.Combine128(h, Sse2.ShiftRightLogical128BitLane(h.AsByte(), 8).As<byte, T>());
+                if (sizeof(T) <= 4) h = op.Combine128(h, Sse2.ShiftRightLogical128BitLane(h.AsByte(), 4).As<byte, T>());
+                if (sizeof(T) <= 2) h = op.Combine128(h, Sse2.ShiftRightLogical128BitLane(h.AsByte(), 2).As<byte, T>());
+                if (sizeof(T) == 1) h = op.Combine128(h, Sse2.ShiftRightLogical128BitLane(h.AsByte(), 1).As<byte, T>());
+                T value = h.ToScalar();
+                if ((typeof(T) == typeof(float) && float.IsNaN(*(float*)&value)) ||
+                    (typeof(T) == typeof(double) && double.IsNaN(*(double*)&value)))
+                {
+                    for (int j = 0; j < length; j += lanes)
+                    {
+                        int at = Math.Min(j, length - lanes);
+                        var x = Vector256.Load(p + at);
+                        uint bits = Vector256.ExtractMostSignificantBits(~Vector256.Equals(x, x));
+                        if (bits != 0) return start + at + BitOperations.TrailingZeroCount(bits);
+                    }
+                }
+                if (start == 0 || (max ? value.CompareTo(best) > 0 : value.CompareTo(best) < 0))
+                {
+                    best = value;
+                    winner = start;
+                    winnerSize = length;
+                    if (!floating && value.CompareTo(max ? MaxValueOf<T>() : MinValueOf<T>()) == 0)
+                        break;
+                }
+                start += length;
+            }
+            var target = Vector256.Create(best);
+            for (int j = 0; j < winnerSize; j += lanes)
+            {
+                int at = Math.Min(j, winnerSize - lanes);
+                var x = Vector256.Load(src + winner + at);
+                uint bits = Vector256.ExtractMostSignificantBits(Vector256.Equals(x, target));
+                if (bits != 0) return winner + at + BitOperations.TrailingZeroCount(bits);
+            }
+            return winner;
+        }
+
         /// <summary>
         /// SIMD helper for ArgMax reduction.
         /// Returns the index of the maximum element.
@@ -89,6 +173,9 @@ namespace NumSharp.Backends.Kernels
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
         internal static unsafe long ArgMaxSimdHelper<T>(void* input, long totalSize) where T : unmanaged, IComparable<T>
         {
+            if (Avx2.IsSupported && totalSize >= 512)
+                return ArgBlockExtreme<T, MaxOp<T>>((T*)input, totalSize);
+
             // 64-bit lanes take NumPy's single-pass tournament (see ArgMaxInt64Tournament): Vector256.Max<long>/<ulong>
             // below would be emulated. Only where 256-bit SIMD is accelerated — elsewhere (ARM64) the tournament would
             // run its scalar loop, while the Vector128 two-pass path below still vectorizes. Every test here folds per
@@ -234,6 +321,9 @@ namespace NumSharp.Backends.Kernels
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
         internal static unsafe long ArgMinSimdHelper<T>(void* input, long totalSize) where T : unmanaged, IComparable<T>
         {
+            if (Avx2.IsSupported && totalSize >= 512)
+                return ArgBlockExtreme<T, MinOp<T>>((T*)input, totalSize);
+
             // 64-bit lanes take NumPy's single-pass tournament (see ArgMinInt64Tournament): Vector256.Min<long>/<ulong>
             // below would be emulated. Only where 256-bit SIMD is accelerated — elsewhere (ARM64) the tournament would
             // run its scalar loop, while the Vector128 two-pass path below still vectorizes. Every test here folds per
@@ -399,6 +489,9 @@ namespace NumSharp.Backends.Kernels
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
         internal static unsafe long ArgMaxFloatNaNHelper(void* input, long totalSize)
         {
+            if (Avx2.IsSupported && totalSize >= 512)
+                return ArgBlockExtreme<float, MaxOp<float>>((float*)input, totalSize);
+
             if (totalSize == 0) return -1;
             if (totalSize == 1) return 0;
 
@@ -501,6 +594,9 @@ namespace NumSharp.Backends.Kernels
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
         internal static unsafe long ArgMinFloatNaNHelper(void* input, long totalSize)
         {
+            if (Avx2.IsSupported && totalSize >= 512)
+                return ArgBlockExtreme<float, MinOp<float>>((float*)input, totalSize);
+
             if (totalSize == 0) return -1;
             if (totalSize == 1) return 0;
 
@@ -600,6 +696,9 @@ namespace NumSharp.Backends.Kernels
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
         internal static unsafe long ArgMaxDoubleNaNHelper(void* input, long totalSize)
         {
+            if (Avx2.IsSupported && totalSize >= 512)
+                return ArgBlockExtreme<double, MaxOp<double>>((double*)input, totalSize);
+
             if (totalSize == 0) return -1;
             if (totalSize == 1) return 0;
 
@@ -696,6 +795,9 @@ namespace NumSharp.Backends.Kernels
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
         internal static unsafe long ArgMinDoubleNaNHelper(void* input, long totalSize)
         {
+            if (Avx2.IsSupported && totalSize >= 512)
+                return ArgBlockExtreme<double, MinOp<double>>((double*)input, totalSize);
+
             if (totalSize == 0) return -1;
             if (totalSize == 1) return 0;
 
