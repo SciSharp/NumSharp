@@ -147,10 +147,18 @@ jobs:
     # The differential-fuzz gate (FuzzMatrix) now lives in NumSharp.Tests.Oracle. Same category
     # filter — the Oracle project carries no OpenBugs/HighMemory tiers, but the filter is harmless and
     # keeps the two suites symmetric.
+    #
+    # These two steps also replay the oracle under every CPU profile the runner can reach
+    # (CpuProfileReplayTests, .claude/rules/oracle.md "CPU profiles"): one child `dotnet test` of the
+    # whole suite per profile — on an x64 runner AVX2 at 128 bits, AVX-only, SSE4.2, SSE2 and no SIMD
+    # (plus the two AVX-512 profiles when the runner happens to have AVX-512), on macOS arm64 without
+    # SIMD — run in parallel, one per vCPU (NUMSHARP_CPU_PROFILE_PARALLEL). Measured locally a child
+    # takes 6-8 min, so the steps get 60 minutes instead of 25; the "Test Oracle" log's
+    # CoveredProfiles_AreListed result names the profiles this runner covered.
     - name: Test Oracle (net8.0)
       if: ${{ !cancelled() && steps.build_oracle.outcome == 'success' }}
       shell: bash
-      timeout-minutes: 25
+      timeout-minutes: 60
       run: |
         FILTER="TestCategory!=OpenBugs&TestCategory!=HighMemory"
         if [[ "$RUNNER_OS" != "Windows" ]]; then
@@ -163,7 +171,7 @@ jobs:
     - name: Test Oracle (net10.0)
       if: ${{ !cancelled() && steps.build_oracle.outcome == 'success' }}
       shell: bash
-      timeout-minutes: 25
+      timeout-minutes: 60
       run: |
         FILTER="TestCategory!=OpenBugs&TestCategory!=HighMemory"
         if [[ "$RUNNER_OS" != "Windows" ]]; then

@@ -1,0 +1,324 @@
+"""CPU path reach: which outcome of every CPU-dependent branch in NumSharp.Core the oracle executes, under which CPU
+profile, and which outcome NO profile reaches.
+
+Pipeline (each step can be reused with --reuse):
+  1. find_gates.cs lists every gate (an if / ?: / switch on the CPU) and the source lines that prove each outcome ran.
+  2. The Oracle assembly prints its CPU profile table (`--numsharp-cpu-profiles`, the same switches the in-suite profile
+     replays use); every profile this host can reach is run: the whole oracle (CI's filter, minus the source-scanning
+     Layering tests and the profile replays themselves) under Microsoft.CodeCoverage line coverage, one `dotnet test`
+     per profile, its variables in a runsettings file.
+  3. An outcome is REACHED by a profile when any of its proof lines has a hit in that profile's coverage.
+  4. The report (markdown) lists per-profile reach and every outcome no profile reached, classified: an AVX-512 or arm64
+     outcome this host cannot reach, or a path the corpus does not drive (a gap: add a corpus case, or the outcome is
+     dead for every dtype the API accepts).
+
+Usage (from the repository root, after a Release build of the Oracle project):
+  python tools/cpu-path-reach/reach.py [--framework net10.0] [--parallel 4] [--reuse] [--profiles a,b]
+                                       [--out test/NumSharp.Tests.Oracle/Fuzz/Cpu/REACH.md]
+Requires the .NET SDK (find_gates.cs is a file-based app) and the Microsoft.CodeCoverage package the Oracle project
+already restores. Coverage runs are ~2x slower than plain ones; --parallel trades memory (~2-3 GB a run) for time.
+"""
+from __future__ import annotations
+
+import argparse
+import collections
+import concurrent.futures
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import time
+import xml.etree.ElementTree as ET
+
+REPO = pathlib.Path(__file__).resolve().parents[2]
+CORE = REPO / "src" / "NumSharp.Core"
+ORACLE = REPO / "test" / "NumSharp.Tests.Oracle"
+DEFAULT_FILTER = ("TestCategory!=OpenBugs&TestCategory!=HighMemory&TestCategory!=Layering"
+                  "&TestCategory!=CpuProfileReplay")
+
+
+def coverage_adapter_dir() -> pathlib.Path:
+    """The Microsoft.CodeCoverage collector folder for the version the Oracle project restored.
+
+    `dotnet test <dll>` (unlike `dotnet test <csproj>`) does not find the collector by itself, so its folder goes in
+    --test-adapter-path. The version comes from the project's assets file, the package from the NuGet cache.
+
+    Returns:
+        The package's `build/netstandard2.0` folder, which holds the data collector.
+
+    Raises:
+        SystemExit: The restored version is not in the NuGet cache (the Oracle project was never restored here).
+        StopIteration: The assets file lists no Microsoft.CodeCoverage (the test SDK reference changed).
+        FileNotFoundError: The Oracle project has no `obj/project.assets.json` (never restored).
+    """
+    assets = json.loads((ORACLE / "obj" / "project.assets.json").read_text(encoding="utf-8"))
+    version = next(k.split("/", 1)[1] for k in assets["libraries"] if k.lower().startswith("microsoft.codecoverage/"))
+    cache = pathlib.Path(os.environ.get("NUGET_PACKAGES", pathlib.Path.home() / ".nuget" / "packages"))
+    folder = cache / "microsoft.codecoverage" / version / "build" / "netstandard2.0"
+    if not folder.is_dir():
+        raise SystemExit(f"Microsoft.CodeCoverage {version} is not in {cache}; restore the Oracle project first")
+    return folder
+
+
+def profiles(dll: pathlib.Path) -> list[dict]:
+    """The profile table, read from the Oracle assembly in an unrestricted process (so `reachable` is the host's).
+
+    Inherited `DOTNET_Enable*` / `DOTNET_PreferredVectorBitWidth` switches are dropped first: a restricted process would
+    report fewer profiles reachable than the host really has.
+
+    Args:
+        dll: The built NumSharp.Tests.Oracle.dll.
+
+    Returns:
+        One dict per profile: name, architecture, variables, vectorBits, on, off, realCpus, reachable, current.
+
+    Raises:
+        subprocess.CalledProcessError: The assembly could not be run (not built, wrong framework installed).
+        json.JSONDecodeError: The assembly printed something else (an old build without `--numsharp-cpu-profiles`).
+    """
+    env = {k: v for k, v in os.environ.items()
+           if not (k.startswith("DOTNET_Enable") or k == "DOTNET_PreferredVectorBitWidth")}
+    out = subprocess.run(["dotnet", str(dll), "--numsharp-cpu-profiles"], capture_output=True, text=True, env=env,
+                         check=True).stdout
+    return json.loads(out)
+
+
+def runsettings(profile: dict) -> str:
+    """A runsettings document that starts the test host in `profile`.
+
+    Args:
+        profile: One row of the profile table.
+
+    Returns:
+        The XML text: the profile's variables plus NUMSHARP_CPU_PROFILE, which the in-process identity guard checks, so a
+        run whose switches the runtime ignored fails instead of measuring the wrong path.
+    """
+    items = dict(profile["variables"])
+    items["NUMSHARP_CPU_PROFILE"] = profile["name"]
+    body = "".join(f"<{k}>{v}</{k}>" for k, v in items.items())
+    return f"<RunSettings><RunConfiguration><EnvironmentVariables>{body}</EnvironmentVariables></RunConfiguration></RunSettings>\n"
+
+
+def run_profile(profile: dict, dll: pathlib.Path, work: pathlib.Path, adapter: pathlib.Path, test_filter: str) -> dict:
+    """Runs the oracle under one profile with line coverage.
+
+    A failing test does not stop the reach measurement (coverage is still written); the run's summary line is kept so
+    the report shows it, and the in-suite profile replays are the gate that fails on it.
+
+    Args:
+        profile: The profile table row to run under.
+        dll: The built NumSharp.Tests.Oracle.dll.
+        work: The work folder; the run writes into `<work>/<profile>/`.
+        adapter: The Microsoft.CodeCoverage collector folder (`coverage_adapter_dir`).
+        test_filter: The VSTest `--filter` expression.
+
+    Returns:
+        name, exit (the dotnet test exit code), seconds, coverage (the cobertura path, or None when none was written) and
+        summary (the run's Passed!/Failed! line).
+    """
+    pdir = work / profile["name"].replace("@", "_")
+    pdir.mkdir(parents=True, exist_ok=True)
+    rs = pdir / "profile.runsettings"
+    rs.write_text(runsettings(profile), encoding="utf-8")
+    start = time.time()
+    proc = subprocess.run(
+        ["dotnet", "test", str(dll), "--filter", test_filter, "--settings", str(rs),
+         "--collect", "Code Coverage;Format=cobertura", "--test-adapter-path", str(adapter),
+         "--logger", "trx;LogFileName=run.trx", "--results-directory", str(pdir)],
+        capture_output=True, text=True, cwd=pdir)
+    (pdir / "run.log").write_text(proc.stdout + proc.stderr, encoding="utf-8")
+    cov = sorted(pdir.rglob("*.cobertura.xml"), key=lambda p: p.stat().st_mtime)
+    return {"name": profile["name"], "exit": proc.returncode, "seconds": round(time.time() - start),
+            "coverage": str(cov[-1]) if cov else None, "summary": summary_line(proc.stdout)}
+
+
+def summary_line(stdout: str) -> str:
+    """The `Passed!` / `Failed!` line of a dotnet test run.
+
+    Args:
+        stdout: The run's console output.
+
+    Returns:
+        The last summary line, or a placeholder when the run printed none (it crashed before finishing).
+    """
+    m = re.findall(r"^(?:Passed|Failed)!.*$", stdout, re.MULTILINE)
+    return m[-1].strip() if m else "(no summary line)"
+
+
+def hit_lines(cobertura: str) -> dict[str, set[int]]:
+    """Maps each NumSharp.Core source file to its lines with a coverage hit.
+
+    Streams the file (a whole-suite cobertura is tens of MB) and keeps only NumSharp.Core's classes.
+
+    Args:
+        cobertura: Path to a Microsoft.CodeCoverage cobertura XML.
+
+    Returns:
+        {path relative to src/NumSharp.Core with forward slashes: set of 1-based line numbers with hits > 0}.
+
+    Raises:
+        xml.etree.ElementTree.ParseError: The file is truncated (a run killed while writing it).
+    """
+    core = str(CORE).replace("\\", "/").lower()
+    hits: dict[str, set[int]] = collections.defaultdict(set)
+    current = None
+    for event, el in ET.iterparse(cobertura, events=("start", "end")):
+        if event == "start" and el.tag == "class":
+            f = el.get("filename", "").replace("\\", "/")
+            current = f[len(core) + 1:] if f.lower().startswith(core + "/") else None
+        elif event == "end" and el.tag == "line":
+            if current is not None and el.get("hits", "0") != "0":
+                hits[current].add(int(el.get("number")))
+            el.clear()
+        elif event == "end" and el.tag == "class":
+            el.clear()
+    return hits
+
+
+def classify(gate: dict, outcome: dict) -> str:
+    """Why an outcome may be unreached here: the hardware it needs, or a corpus gap.
+
+    Text-based (the condition and the arm label), so it only sorts the report; it never decides a gate.
+
+    Args:
+        gate: A gate from gates.json.
+        outcome: One of its outcomes.
+
+    Returns:
+        "needs AVX-512", "needs arm64" or "not driven by the corpus".
+    """
+    text = gate["condition"] + " " + outcome["label"]
+    if re.search(r"512|Avx512|Avx10|UseX86_512", text):
+        return "needs AVX-512"
+    if re.search(r"AdvSimd|Arm64|ArmBase", text):
+        return "needs arm64"
+    return "not driven by the corpus"
+
+
+def report(gates: dict, runs: list[dict], hits: dict[str, dict[str, set[int]]], out: pathlib.Path, host: str) -> None:
+    """Writes the reach report: per profile, per gate kind, and every unreached outcome with its source line.
+
+    Args:
+        gates: The parsed gates.json (find_gates.cs).
+        runs: The profile runs (`run_profile` results), in table order.
+        hits: Per profile name, the `hit_lines` map of its coverage.
+        out: The markdown file to write (its folder is created).
+        host: One line naming this host's profile and the profiles it cannot reach.
+    """
+    names = [r["name"] for r in runs if r["coverage"]]
+    reached_any = 0
+    measurable = 0
+    unreached = []
+    per_profile = collections.Counter()
+    for g in gates["gates"]:
+        for o in g["outcomes"]:
+            if not o["lines"] or o["label"] == "same-line":
+                continue
+            measurable += 1
+            by = [n for n in names if any(line in hits[n].get(g["file"], ()) for line in o["lines"])]
+            for n in by:
+                per_profile[n] += 1
+            if by:
+                reached_any += 1
+            else:
+                unreached.append((classify(g, o), g, o))
+
+    lines = [
+        "# CPU path reach",
+        "",
+        "Which outcome of every CPU-dependent branch in NumSharp.Core (an `if` / `?:` / `switch` on `IsSupported`,",
+        "`IsHardwareAccelerated`, `VectorBits`, `Vector<T>.Count` or a capability derived from them) the oracle executes,",
+        "under which CPU profile. Generated by `tools/cpu-path-reach/reach.py`; do not edit by hand.",
+        "",
+        f"Host: {host}",
+        "",
+        "| profile | run | reached outcomes |",
+        "|---|---|---:|",
+    ]
+    for r in runs:
+        lines.append(f"| {r['name']} | {r['summary']} ({r['seconds']} s) | {per_profile.get(r['name'], 0)} |")
+    by_class = collections.Counter(c for c, _, _ in unreached)
+    lines += [
+        "",
+        f"Gate sites: {len(gates['gates'])} ({sum(1 for g in gates['gates'] if g['primary'])} on a CPU primitive directly,",
+        f"the rest on one of {len(gates['derived'])} derived capabilities). Measurable outcomes: {measurable}; reached by at",
+        f"least one profile: {reached_any}; reached by none: {len(unreached)}"
+        + (" (" + ", ".join(f"{n} {c}" for c, n in by_class.most_common()) + ")." if unreached else "."),
+        "",
+        "An outcome is measurable when line coverage can see it: an `if` without `else` whose body does not leave the",
+        "block has no measurable \"else\", and a `?:` whose branches share one line has none of its own.",
+        "",
+        "## Outcomes no profile reached",
+        "",
+    ]
+    for cls in ("needs AVX-512", "needs arm64", "not driven by the corpus"):
+        group = [(g, o) for c, g, o in unreached if c == cls]
+        if not group:
+            continue
+        lines += [f"### {cls} ({len(group)})", "", "| site | outcome | condition |", "|---|---|---|"]
+        for g, o in sorted(group, key=lambda t: (t[0]["file"], t[0]["line"])):
+            cond = g["condition"].replace("|", "\\|").replace("\n", " ")
+            lines.append(f"| `{g['file']}:{g['line']}` | {o['label'].replace('|', '/')} (line {o['first']}) | `{cond}` |")
+        lines.append("")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(f"wrote {out}: {measurable} measurable outcomes, {reached_any} reached, {len(unreached)} unreached "
+          f"({dict(by_class)})")
+
+
+def main() -> None:
+    """Command-line entry: find the gates, run every reachable profile under coverage, write the report.
+
+    Raises:
+        subprocess.CalledProcessError: find_gates.cs or the profile table could not be run.
+        SystemExit: The coverage collector is missing (see `coverage_adapter_dir`).
+    """
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--framework", default="net10.0")
+    ap.add_argument("--configuration", default="Release")
+    ap.add_argument("--parallel", type=int, default=max(1, min(4, (os.cpu_count() or 2) // 4)))
+    ap.add_argument("--profiles", default="", help="comma list; default: every profile this host can reach")
+    ap.add_argument("--filter", default=DEFAULT_FILTER)
+    ap.add_argument("--work", default=str(REPO / "test" / "NumSharp.Tests.Oracle" / "bin" / "cpu-path-reach"))
+    ap.add_argument("--reuse", action="store_true", help="reuse gates.json and coverage files from --work")
+    ap.add_argument("--out", default=str(ORACLE / "Fuzz" / "Cpu" / "REACH.md"))
+    a = ap.parse_args()
+
+    dll = ORACLE / "bin" / a.configuration / a.framework / "NumSharp.Tests.Oracle.dll"
+    work = pathlib.Path(a.work)
+    work.mkdir(parents=True, exist_ok=True)
+
+    gates_path = work / "gates.json"
+    if not (a.reuse and gates_path.exists()):
+        subprocess.run(["dotnet", "run", str(REPO / "tools" / "cpu-path-reach" / "find_gates.cs"), "--",
+                        str(CORE), str(gates_path)], check=True)
+    gates = json.loads(gates_path.read_text(encoding="utf-8"))
+
+    table = profiles(dll)
+    host = next((p["name"] for p in table if p["current"]), "(no profile)")
+    chosen = [p for p in table if p["reachable"] or p["current"]]
+    if a.profiles:
+        wanted = set(a.profiles.split(","))
+        chosen = [p for p in chosen if p["name"] in wanted]
+
+    runs_path = work / "runs.json"
+    if a.reuse and runs_path.exists():
+        runs = json.loads(runs_path.read_text(encoding="utf-8"))
+    else:
+        adapter = coverage_adapter_dir()
+        with concurrent.futures.ThreadPoolExecutor(a.parallel) as pool:
+            runs = list(pool.map(lambda p: run_profile(p, dll, work, adapter, a.filter), chosen))
+        runs_path.write_text(json.dumps(runs, indent=2), encoding="utf-8")
+    for r in runs:
+        print(f"{r['name']:13s} exit {r['exit']} {r['seconds']:5d} s  {r['summary']}")
+
+    hits = {r["name"]: hit_lines(r["coverage"]) for r in runs if r["coverage"]}
+    unreachable = [p["name"] for p in table if not (p["reachable"] or p["current"])]
+    report(gates, runs, hits, pathlib.Path(a.out),
+           f"{host} (.NET {a.framework}); not reachable here: {', '.join(unreachable) or 'none'}")
+
+
+if __name__ == "__main__":
+    main()

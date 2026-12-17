@@ -95,26 +95,180 @@ namespace NumSharp.Backends.Kernels
         /// split rule (<c>n2 = n/2; n2 -= n2 % 8</c>) reproduces <c>np.add.reduce</c> bit for bit. Used by the
         /// streaming (no-temp) fused reductions of <c>np.evaluate</c> (DefaultEngine.Evaluate.Stream.cs).
         /// </summary>
-        /// <returns>The typed fold, or null when the host has no SIMD pairwise kernel (the caller keeps its fallback).</returns>
+        /// <returns>
+        /// The emitted SIMD fold, or on a process that cannot emit it (no SIMD, IL generation disabled) the scalar port
+        /// <see cref="PairwiseFold{T}"/> — the same bits either way, never null.
+        /// </returns>
+        /// <remarks>
+        /// It used to return null there, and every caller had to carry its own fallback; not all of them were NumPy's
+        /// order (the oracle's x64-scalar profile found np.evaluate's flat sum throwing and complex sums 1 ULP off).
+        /// </remarks>
         internal static PairwiseFoldDouble TryGetPairwiseFoldDouble()
-            => TryGetPairwiseFold(NPTypeCode.Double, ref s_pwFoldDouble);
+            => TryGetPairwiseFold(NPTypeCode.Double, ref s_pwFoldDouble) ?? ScalarPairwiseFoldDouble;
 
         /// <summary>
         /// The float32 pairwise fold as a typed delegate (float32 accumulation, NumPy's <c>FLOAT_pairwise_sum</c>);
         /// same split rule and contract as <see cref="TryGetPairwiseFoldDouble"/>.
         /// </summary>
-        /// <returns>The typed fold, or null when unavailable on this host.</returns>
+        /// <returns>The emitted SIMD fold, or the scalar port where it cannot be emitted — never null.</returns>
         internal static PairwiseFoldSingle TryGetPairwiseFoldSingle()
-            => TryGetPairwiseFold(NPTypeCode.Single, ref s_pwFoldSingle);
+            => TryGetPairwiseFold(NPTypeCode.Single, ref s_pwFoldSingle) ?? ScalarPairwiseFoldSingle;
 
         /// <summary>
         /// The complex128 pairwise fold as a typed delegate. Its recursion splits a range of <c>nc</c> complexes as
         /// <c>left = (nc - nc % 8) / 2</c> (NumPy halves the interleaved DOUBLE count, keeping it a multiple of 8),
         /// which is NOT the real folds' rule — a caller combining sub-ranges must use this one.
         /// </summary>
-        /// <returns>The typed fold, or null when unavailable on this host.</returns>
+        /// <returns>The emitted SIMD fold, or the scalar port (<see cref="PairwiseFoldComplexScalar"/>) where it cannot
+        /// be emitted — never null.</returns>
         internal static PairwiseFoldComplex TryGetPairwiseFoldComplex()
-            => TryGetPairwiseFold(NPTypeCode.Complex, ref s_pwFoldComplex);
+            => TryGetPairwiseFold(NPTypeCode.Complex, ref s_pwFoldComplex) ?? ScalarPairwiseFoldComplex;
+
+        /// <summary>The scalar float64 fold behind <see cref="TryGetPairwiseFoldDouble"/> where no SIMD fold exists.</summary>
+        private static readonly unsafe PairwiseFoldDouble ScalarPairwiseFoldDouble =
+            (a, n, strideElements) => PairwiseFold((double*)a, n, strideElements);
+
+        /// <summary>The scalar float32 fold behind <see cref="TryGetPairwiseFoldSingle"/> where no SIMD fold exists.</summary>
+        private static readonly unsafe PairwiseFoldSingle ScalarPairwiseFoldSingle =
+            (a, n, strideElements) => PairwiseFold((float*)a, n, strideElements);
+
+        /// <summary>The scalar complex128 fold behind <see cref="TryGetPairwiseFoldComplex"/> where no SIMD fold exists.</summary>
+        private static readonly unsafe PairwiseFoldComplex ScalarPairwiseFoldComplex = (a, nComplex, strideBytes) =>
+        {
+            PairwiseFoldComplexScalar((byte*)a, nComplex, strideBytes, out double rr, out double ri);
+            // Vector128.Create works without hardware acceleration (a software struct); the callers only read lanes.
+            return Vector128.Create(rr, ri);
+        };
+
+        /// <summary>
+        /// The exact pairwise-sum per-chunk kernel for <paramref name="tc"/>: the emitted SIMD kernel
+        /// (<see cref="TryEmitPairwiseSumKernel"/>) where this process can build it, otherwise the scalar kernel with
+        /// the same NDInnerLoopFunc contract and the same bits.
+        /// </summary>
+        /// <param name="tc">Double, Single or Complex.</param>
+        /// <returns>The kernel, or null for any other dtype (no pairwise sum exists for it).</returns>
+        /// <remarks>
+        /// Use this, not <see cref="TryEmitPairwiseSumKernel"/>, wherever the result must be NumPy's: a null from the
+        /// emitter means "no SIMD here", not "no exact sum here". The scalar kernels: <see cref="PairwiseSumSameType{T}"/>
+        /// for the real dtypes (the pre-SIMD port, already NumPy's order) and <see cref="ComplexPairwiseSumScalarKernel"/>.
+        /// </remarks>
+        internal static unsafe NDInnerLoopFunc GetPairwiseSumKernel(NPTypeCode tc)
+        {
+            var emitted = TryEmitPairwiseSumKernel(tc);
+            if (emitted != null)
+                return emitted;
+            return tc switch
+            {
+                NPTypeCode.Double => PairwiseSumSameType<double>,
+                NPTypeCode.Single => PairwiseSumSameType<float>,
+                NPTypeCode.Complex => ComplexPairwiseSumScalarKernel,
+                _ => null,
+            };
+        }
+
+        /// <summary>
+        /// Scalar complex128 pairwise-sum kernel with the emitted kernel's contract: PINNED (output stride 0)
+        /// <c>*out += pairwise(in)</c>, SLAB <c>out[k] += in[k]</c> per complex.
+        /// </summary>
+        /// <param name="dataptrs">[input, output] base pointers.</param>
+        /// <param name="strides">[input, output] byte strides.</param>
+        /// <param name="count">Complex elements in this chunk.</param>
+        /// <param name="auxdata">Unused.</param>
+        /// <remarks>
+        /// Each add keeps the accumulator as the FIRST operand, as the emitted kernel's vector adds do, so a NaN in both
+        /// keeps the same one wherever RyuJIT keeps the IL order (reductions do not pin the NaN choice further: the
+        /// oracle compares a reduction's NaN as a token).
+        /// </remarks>
+        private static unsafe void ComplexPairwiseSumScalarKernel(void** dataptrs, long* strides, long count, void* auxdata)
+        {
+            byte* inp = (byte*)dataptrs[0]; long inS = strides[0];
+            byte* outp = (byte*)dataptrs[1]; long outS = strides[1];
+            if (outS == 0)
+            {
+                PairwiseFoldComplexScalar(inp, count, inS, out double rr, out double ri);
+                double* o = (double*)outp;
+                o[0] = o[0] + rr;
+                o[1] = o[1] + ri;
+                return;
+            }
+            for (long k = 0; k < count; k++)
+            {
+                double* s = (double*)(inp + k * inS);
+                double* d = (double*)(outp + k * outS);
+                d[0] = d[0] + s[0];
+                d[1] = d[1] + s[1];
+            }
+        }
+
+        /// <summary>
+        ///     Scalar port of NumPy's <c>CDOUBLE_pairwise_sum</c> (loops_utils.h.src), the one implementation every
+        ///     no-SIMD complex sum uses. NumPy counts DOUBLES: <c>n = 2·count</c>, a block of up to 128 doubles (64
+        ///     complexes) keeps four accumulators per part, and a longer range splits at <c>n/2</c> rounded down to a
+        ///     multiple of 8 doubles.
+        /// </summary>
+        /// <param name="a">First complex, as its real double.</param>
+        /// <param name="count">Complex count (0 gives <c>(-0.0, -0.0)</c>, NumPy's seed).</param>
+        /// <param name="strideBytes">Distance between consecutive complexes, in BYTES (16 = contiguous; may be negative).</param>
+        /// <param name="rr">Receives the real-part sum.</param>
+        /// <param name="ri">Receives the imaginary-part sum.</param>
+        /// <remarks>Byte strides, unlike the real folds' element strides, because a complex view's stride need not be a
+        /// multiple of 16 (a reinterpreted or sliced buffer).</remarks>
+        internal static unsafe void PairwiseFoldComplexScalar(byte* a, long count, long strideBytes, out double rr, out double ri)
+        {
+            long n = 2 * count;
+            if (n < 8)
+            {
+                rr = -0.0;
+                ri = -0.0;
+                for (long c = 0; c < count; c++)
+                {
+                    double* p = (double*)(a + c * strideBytes);
+                    rr += p[0];
+                    ri += p[1];
+                }
+
+                return;
+            }
+
+            if (n <= PairwiseBlock)
+            {
+                double* p0 = (double*)a, p1 = (double*)(a + strideBytes);
+                double* p2 = (double*)(a + 2 * strideBytes), p3 = (double*)(a + 3 * strideBytes);
+                double r0 = p0[0], r1 = p0[1], r2 = p1[0], r3 = p1[1];
+                double r4 = p2[0], r5 = p2[1], r6 = p3[0], r7 = p3[1];
+                long i = 8;
+                for (; i < n - (n % 8); i += 8)
+                {
+                    long c = i / 2;
+                    double* q0 = (double*)(a + c * strideBytes), q1 = (double*)(a + (c + 1) * strideBytes);
+                    double* q2 = (double*)(a + (c + 2) * strideBytes), q3 = (double*)(a + (c + 3) * strideBytes);
+                    r0 += q0[0]; r1 += q0[1];
+                    r2 += q1[0]; r3 += q1[1];
+                    r4 += q2[0]; r5 += q2[1];
+                    r6 += q3[0]; r7 += q3[1];
+                }
+
+                rr = (r0 + r2) + (r4 + r6);
+                ri = (r1 + r3) + (r5 + r7);
+                for (; i < n; i += 2)
+                {
+                    double* p = (double*)(a + (i / 2) * strideBytes);
+                    rr += p[0];
+                    ri += p[1];
+                }
+
+                return;
+            }
+
+            // Split NumPy's way: half the DOUBLE count, rounded down to a multiple of 8 doubles (4 complexes).
+            long n2 = n / 2;
+            n2 -= n2 % 8;
+            long split = n2 / 2;
+            PairwiseFoldComplexScalar(a, split, strideBytes, out double rr1, out double ri1);
+            PairwiseFoldComplexScalar(a + split * strideBytes, count - split, strideBytes, out double rr2, out double ri2);
+            rr = rr1 + rr2;
+            ri = ri1 + ri2;
+        }
 
         /// <summary>
         /// Build (once) and publish a typed delegate over the cached pairwise fold for <paramref name="tc"/>.

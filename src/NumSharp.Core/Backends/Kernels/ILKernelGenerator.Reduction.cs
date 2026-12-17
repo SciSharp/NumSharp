@@ -73,17 +73,15 @@ namespace NumSharp.Backends.Kernels
             // Complex: dedicated double-pair kernels (SIMD sum, lex min/max).
             if (key.InType == NPTypeCode.Complex && key.AccType == NPTypeCode.Complex)
             {
-                // Sum: prefer the IL-emitted Vector128 pairwise kernel (bit-exact NumPy
-                // complex128; the hand-written ComplexSumKernel is a flat accumulator that
-                // diverges in the low bits). Fall back to it only when emission is unavailable.
+                // Sum: NumPy's complex128 pairwise order on every CPU — the IL-emitted Vector128
+                // kernel, or its scalar port where it cannot be emitted (no SIMD). The hand-written
+                // ComplexSumKernel is a flat accumulator that diverges in the low bits: it used to
+                // be the no-SIMD fallback, and the oracle's x64-scalar profile measured complex
+                // sums 1 ULP off NumPy there, so Sum no longer reaches it.
                 if (key.Op == ReductionOp.Sum)
-                {
-                    var emitted = TryEmitPairwiseSumKernel(NPTypeCode.Complex);
-                    if (emitted != null) return emitted;
-                }
+                    return GetPairwiseSumKernel(NPTypeCode.Complex);
                 return key.Op switch
                 {
-                    ReductionOp.Sum  => ComplexSumKernel,
                     ReductionOp.Prod => ComplexProdKernel,
                     ReductionOp.Min  => ComplexMinKernel,
                     ReductionOp.Max  => ComplexMaxKernel,
@@ -606,7 +604,16 @@ namespace NumSharp.Backends.Kernels
 
         private const long ComplexBytes = 16; // sizeof(System.Numerics.Complex)
 
-        // out += sum(in)  — double-pair SIMD for the contiguous fast path.
+        /// <summary>
+        /// <c>out += sum(in)</c> for complex128 as a FLAT accumulator (double-pair SIMD on the contiguous path). Not
+        /// NumPy's pairwise order, so no reduction routes to it any more: <see cref="CreateReduceInnerLoop"/> sends
+        /// complex Sum to <see cref="GetPairwiseSumKernel"/> on every CPU. Kept as the sequential reference the complex
+        /// scan kernel mirrors (<c>ILKernelGenerator.Scan.cs</c>).
+        /// </summary>
+        /// <param name="dataptrs">[input, output] base pointers.</param>
+        /// <param name="strides">[input, output] byte strides.</param>
+        /// <param name="count">Complex elements in this chunk.</param>
+        /// <param name="auxdata">Unused.</param>
         [MethodImpl(OptimizeAndInline)]
         private static unsafe void ComplexSumKernel(void** dataptrs, long* strides, long count, void* auxdata)
         {

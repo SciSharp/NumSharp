@@ -434,8 +434,21 @@ namespace NumSharp.Backends.Kernels
         /// a Vector{N}.Shift* overload (so the SIMD scalar-shift kernel can be generated). Char
         /// is excluded (no Vector{N}&lt;char&gt;); it rides the scalar NDIter path instead.
         /// </summary>
+        /// <param name="t">The result (loop) dtype of the shift.</param>
+        /// <returns>
+        /// <see langword="true"/> when <see cref="GetShiftScalarKernel{T}"/> can produce a kernel for <paramref name="t"/> on
+        /// THIS process; <see langword="false"/> sends the caller to the scalar NDIter route.
+        /// </returns>
+        /// <remarks>
+        /// The kernel is emitted from <see cref="VectorBits"/>-wide vectors only, so a process without SIMD
+        /// (<c>VectorBits == 0</c>: <c>DOTNET_EnableHWIntrinsic=0</c>, an interpreter) cannot get one. Answering
+        /// <see langword="true"/> there made the caller throw <see cref="NotSupportedException"/> ("Shift SIMD kernel
+        /// unavailable") for every scalar-count shift; the oracle's x64-scalar profile found it.
+        /// </remarks>
         internal static bool IsShiftSimdSupported(NPTypeCode t)
         {
+            if (VectorBits == 0)
+                return false;
             switch (t)
             {
                 case NPTypeCode.Byte:

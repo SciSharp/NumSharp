@@ -848,16 +848,36 @@ namespace NumSharp.Utilities
         /// a TRUE <see cref="Fma.MultiplySubtractScalar"/> rather than
         /// <c>FusedMultiplyAdd(re, re, -(im*im))</c> so that a NaN <c>im*im</c> keeps its (positive) sign
         /// instead of being flipped by the explicit unary minus — matching NumPy 2.4.2 bit-for-bit on
-        /// NaN/inf-component inputs too. Off x86 (e.g. AArch64) there is no such intrinsic, so it uses
+        /// NaN/inf-component inputs too. Without that intrinsic (arm64, or an x86 CPU without FMA3) it uses
         /// the portable <see cref="Math.FusedMultiplyAdd(double,double,double)"/> — still a real fused
-        /// op, so the finite AND overflow results stay bit-identical to the x86 path (validated over 2M
-        /// random inputs plus the cancellation/overflow edges); only a NaN <c>im*im</c>'s sign differs
-        /// there, which is host-dependent off x86 and tokenized by the oracle (nanExact is x86-gated).
+        /// op, so the finite AND overflow results stay bit-identical to the FMA path (validated over 2M
+        /// random inputs plus the cancellation/overflow edges) — and restores the NaN the unary minus
+        /// would flip, so an x86 CPU without FMA returns the FMA path's NaN bits too.
         /// </summary>
+        /// <param name="z">The complex value to square.</param>
+        /// <returns><c>z * z</c> with NumPy's fused rounding, and on an x86 process NumPy's NaN bits on every CPU.</returns>
+        /// <remarks>
+        /// <para>
+        /// One answer on every x86 CPU (the oracle replays this under every CPU profile): the FMA route and
+        /// the route for a CPU without FMA (Sandy / Ivy Bridge, SSE-only CPUs, <c>DOTNET_EnableHWIntrinsic=0</c>)
+        /// return the same bits. The finite and infinite results agree because both routes fuse (hardware
+        /// <c>vfmsub</c> / <c>vfmadd</c>, or the correctly rounded <see cref="Math.FusedMultiplyAdd(double,double,double)"/>);
+        /// the NaNs agree because the no-FMA route restores the one NaN the portable spelling would flip (see
+        /// below), and because <c>re*im</c>'s two-NaN choice is pinned by <see cref="MulKeepFirstNaN"/>
+        /// instead of left to RyuJIT's operand order.
+        /// </para>
+        /// <para>
+        /// Off x86 (arm64) a NaN's sign is the CPU's (the oracle compares it as a token there); only the finite
+        /// and infinite bits are contractual.
+        /// </para>
+        /// </remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
         public static Complex Square(Complex z)
         {
             double re = z.Real, im = z.Imaginary;
+            // re*im and im*re are the same product, so which operand's NaN a two-NaN input keeps is the only thing
+            // the order decides: pin it to re's (the reference route's choice) on every CPU and every JIT tier.
+            double reIm = MulKeepFirstNaN(re, im);
             if (Fma.IsSupported)
             {
                 // Both lanes are the SAME fused op NumPy's `vfmaddsub` issues (real = re*re - im*im,
@@ -868,17 +888,23 @@ namespace NumSharp.Utilities
                 var reV = Vector128.CreateScalarUnsafe(re);
                 var imV = Vector128.CreateScalarUnsafe(im);
                 double reOut = Fma.MultiplySubtractScalar(reV, reV, Vector128.CreateScalarUnsafe(im * im)).ToScalar();
-                double imOut = Fma.MultiplyAddScalar(imV, reV, Vector128.CreateScalarUnsafe(re * im)).ToScalar();
+                double imOut = Fma.MultiplyAddScalar(imV, reV, Vector128.CreateScalarUnsafe(reIm)).ToScalar();
                 return new Complex(reOut, imOut);
             }
-            // Off x86 (e.g. AArch64): the SAME fused re*re-im*im / im*re+re*im via portable
-            // Math.FusedMultiplyAdd (hardware VFMA where present, correctly-rounded software FMA
-            // otherwise), so complex square is arch-consistent with the vfmaddsub path above — NOT
-            // the old re*re-im*im, whose separate rounding cancels 1e-20-1e-20 to 0 and overflows
-            // inf-inf to NaN, diverging from NumPy by thousands of ULP on cancellation/overflow.
-            return new Complex(
-                Math.FusedMultiplyAdd(re, re, -(im * im)),
-                Math.FusedMultiplyAdd(im, re, re * im));
+            // No hardware FMA (arm64, or an x86 CPU without FMA3): the SAME fused re*re-im*im / im*re+re*im via
+            // the portable Math.FusedMultiplyAdd (hardware VFMA where present, correctly-rounded software FMA
+            // otherwise), so complex square is arch-consistent with the vfmaddsub path above — NOT the old
+            // re*re-im*im, whose separate rounding cancels 1e-20-1e-20 to 0 and overflows inf-inf to NaN,
+            // diverging from NumPy by thousands of ULP on cancellation/overflow.
+            double imIm = im * im;
+            double real = Math.FusedMultiplyAdd(re, re, -imIm);
+            // The portable spelling has no fused SUBTRACT, so it negates im*im, and negating a NaN flips its sign
+            // bit. vfmsub never negates its NaN operand: when im*im is the only NaN (a finite or infinite re), the
+            // reference returns it as computed. Measured under the x64-avx / x64-v1 profiles: square(0 + NaN i)
+            // had a NEGATIVE real NaN here against NumPy's positive one.
+            if (double.IsNaN(imIm) && !double.IsNaN(re))
+                real = imIm;
+            return new Complex(real, Math.FusedMultiplyAdd(im, re, reIm));
         }
 
         /// <summary>
@@ -946,6 +972,16 @@ namespace NumSharp.Utilities
         /// flipped by an explicit unary minus. Bit-identical to NumPy 2.4.2 across finite, zero,
         /// infinite AND NaN-component inputs.
         /// </summary>
+        /// <param name="z">The complex value.</param>
+        /// <returns><c>1 / z</c> with NumPy's rounding, signed zeros and (on x86) NaN bits.</returns>
+        /// <remarks>
+        /// The add and multiply of <c>d</c> are commutative, so RyuJIT may emit them in either operand order, and
+        /// with TWO NaN operands the order decides which NaN survives. Measured under the x64-v1 profile (SSE2's
+        /// two-operand encodings, where the JIT swaps operands to save a register copy): (NaN, -NaN) gave
+        /// (NaN, -NaN) against NumPy's (NaN, NaN). <see cref="AddKeepFirstNaN"/> / <see cref="MulKeepFirstNaN"/>
+        /// pin NumPy's choice, the first operand's NaN, on every CPU and every JIT tier; on non-NaN operands they
+        /// compute exactly <c>a + b</c> / <c>a * b</c>.
+        /// </remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
         public static Complex Reciprocal(Complex z)
         {
@@ -953,15 +989,54 @@ namespace NumSharp.Utilities
             if (Math.Abs(im) <= Math.Abs(re))
             {
                 double r = im / re;
-                double d = re + im * r;
+                double d = AddKeepFirstNaN(re, MulKeepFirstNaN(im, r));
                 return new Complex(1.0 / d, (-r) / d);
             }
             else
             {
                 double r = re / im;
-                double d = re * r + im;
+                double d = AddKeepFirstNaN(MulKeepFirstNaN(re, r), im);
                 return new Complex(r / d, (-1.0) / d);
             }
+        }
+
+        /// <summary>
+        /// <c>a + b</c>, with x86's rule for two NaN operands pinned to the FIRST operand's NaN whatever order
+        /// RyuJIT emits the commutative add in.
+        /// </summary>
+        /// <param name="a">The first operand; its NaN (quieted) wins when it is NaN.</param>
+        /// <param name="b">The second operand.</param>
+        /// <returns><c>a + b</c>; when <paramref name="a"/> is NaN, <paramref name="a"/> quieted (sign and payload kept).</returns>
+        /// <remarks>
+        /// x86 <c>addsd</c> returns its first SOURCE operand's NaN, but the JIT chooses which C# operand is that source
+        /// (with legacy SSE encodings it swaps to avoid a register copy), so the IL order proves nothing. When only one
+        /// operand is NaN, or neither is, every order gives the same bits, so the guard only replaces the two-NaN case.
+        /// <c>a + a</c> quiets a signalling NaN exactly as the hardware does.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static double AddKeepFirstNaN(double a, double b)
+        {
+            double r = a + b;
+            if (double.IsNaN(a))
+                r = a + a;
+            return r;
+        }
+
+        /// <summary>
+        /// <c>a * b</c>, with x86's rule for two NaN operands pinned to the FIRST operand's NaN whatever order RyuJIT
+        /// emits the commutative multiply in.
+        /// </summary>
+        /// <param name="a">The first operand; its NaN (quieted) wins when it is NaN.</param>
+        /// <param name="b">The second operand.</param>
+        /// <returns><c>a * b</c>; when <paramref name="a"/> is NaN, <paramref name="a"/> quieted (sign and payload kept).</returns>
+        /// <remarks>See <see cref="AddKeepFirstNaN"/>; <c>a + a</c> is the quieting operation for a NaN <paramref name="a"/>.</remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static double MulKeepFirstNaN(double a, double b)
+        {
+            double r = a * b;
+            if (double.IsNaN(a))
+                r = a + a;
+            return r;
         }
 
         /// <summary>

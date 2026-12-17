@@ -210,6 +210,74 @@ namespace NumSharp.Tests.Backends.Kernels
             fails.Should().BeEmpty();
         }
 
+        /// <summary>
+        ///     The scalar float64 / float32 fold a process without SIMD gets from
+        ///     <see cref="ILKernelGenerator.TryGetPairwiseFoldDouble"/> (<see cref="ILKernelGenerator.PairwiseFold{T}"/>) is
+        ///     NumPy's pairwise sum too, at every length and stride the emitted folds are held to.
+        /// </summary>
+        /// <remarks>
+        ///     Called directly, so it is proven on a SIMD host as well, where the folds above never reach it. The
+        ///     oracle's x64-scalar CPU profile exercises the same route end to end.
+        /// </remarks>
+        [TestMethod]
+        public void ScalarRealFolds_TheNoSimdRoute_AreNumPysPairwiseSum()
+        {
+            var fails = new List<string>();
+            foreach (long s in Strides)
+                foreach (long n in Lengths())
+                {
+                    long extent = Extent(n, s);
+                    double* buf = WideDoubles(extent, (int)(n * 53 + s + 5000), 60);
+                    float* fbuf = (float*)NativeMemory.Alloc((nuint)(extent * sizeof(float)));
+                    try
+                    {
+                        for (long i = 0; i < extent; i++) fbuf[i] = (float)System.Math.ScaleB(buf[i], -40);
+                        double* a = buf + StartIndex(n, s, extent);
+                        float* fa = fbuf + StartIndex(n, s, extent);
+                        double expected = RefDouble(a, n, s), actual = ILKernelGenerator.PairwiseFold(a, n, s);
+                        if (BitConverter.DoubleToInt64Bits(expected) != BitConverter.DoubleToInt64Bits(actual))
+                            fails.Add($"float64 n={n} stride={s}: {expected:R} vs {actual:R}");
+                        float fExpected = RefSingle(fa, n, s), fActual = ILKernelGenerator.PairwiseFold(fa, n, s);
+                        if (BitConverter.SingleToInt32Bits(fExpected) != BitConverter.SingleToInt32Bits(fActual))
+                            fails.Add($"float32 n={n} stride={s}: {fExpected:R} vs {fActual:R}");
+                    }
+                    finally { NativeMemory.Free(buf); NativeMemory.Free(fbuf); }
+                }
+            fails.Should().BeEmpty();
+        }
+
+        /// <summary>
+        ///     The scalar complex128 fold a process without SIMD gets (<see cref="ILKernelGenerator.PairwiseFoldComplexScalar"/>,
+        ///     also behind <see cref="ILKernelGenerator.GetPairwiseSumKernel"/>) is NumPy's <c>CDOUBLE_pairwise_sum</c>, bit for
+        ///     bit, at every length and complex stride.
+        /// </summary>
+        /// <remarks>
+        ///     Before it existed, a no-SIMD complex sum fell back to a flat accumulator 1 ULP off NumPy (found by the
+        ///     oracle's x64-scalar CPU profile in complex mean / var / average / trapezoid).
+        /// </remarks>
+        [TestMethod]
+        public void ScalarComplexFold_TheNoSimdRoute_IsNumPysPairwiseSum()
+        {
+            var fails = new List<string>();
+            foreach (long s in Strides)
+                foreach (long n in Lengths())
+                {
+                    long extent = Extent(n, s);
+                    double* buf = WideDoubles(2 * extent, (int)(n * 59 + s + 6000), 60);
+                    try
+                    {
+                        double* a = buf + 2 * StartIndex(n, s, extent);
+                        var expected = RefComplex(a, n, s);
+                        ILKernelGenerator.PairwiseFoldComplexScalar((byte*)a, n, s * 16, out double re, out double im);
+                        if (BitConverter.DoubleToInt64Bits(expected.Re) != BitConverter.DoubleToInt64Bits(re)
+                            || BitConverter.DoubleToInt64Bits(expected.Im) != BitConverter.DoubleToInt64Bits(im))
+                            fails.Add($"n={n} stride={s}: ({expected.Re:R},{expected.Im:R}) vs ({re:R},{im:R})");
+                    }
+                    finally { NativeMemory.Free(buf); }
+                }
+            fails.Should().BeEmpty();
+        }
+
         [TestMethod]
         public void Complex128Fold_EveryRunKind_IsNumPysPairwiseSum()
         {

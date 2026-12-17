@@ -256,6 +256,7 @@ attribute):
 | `HighMemory` | `[HighMemory]` | needs 8 GB+ RAM | excluded |
 | `LargeMemoryTest` | `[LargeMemoryTest]` | memory-heavy non-bugs (OpenBugs + HighMemory) | excluded |
 | `FuzzMatrix` | `[TestCategory("FuzzMatrix")]` | the NumPy differential gate (`oracle.md`) | runs |
+| `CpuProfileReplay` | `[TestCategory("CpuProfileReplay")]` | the oracle re-run as a child per CPU profile the host can reach (AVX2 at 128 bits, AVX-only, SSE4.2, SSE2, no SIMD; AVX-512 / arm64 where present) (`oracle.md`) | runs (with FuzzMatrix) |
 
 Suite speed, the parallel rules, guard pages and the OpenBugs inventory: `tests.md`. CI, packaging and strong naming:
 `ci-release.md`.

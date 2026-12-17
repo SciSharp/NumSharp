@@ -91,6 +91,14 @@ Casts:
   2-D layouts, lengths around each kernel's vector group, and `np.zeros(new Shape(40 * 4096), NPTypeCode.Byte)["1::2"].copy()`).
 - Emit a per-element copy as a typed `Ldind`/`Stind` move for the dtype width, not `cpblk` of a runtime-tiny size
   (a memcpy call where a `mov` belongs is about 2× slower).
+- Every CPU path gives the same bits: a vector route and its fallback (narrower width, no FMA, `VectorBits == 0`) must
+  agree with the reference corpus, so a capability gate that answers "SIMD" must be able to emit at the process's
+  width (`CanUseUnarySimd`, `IsShiftSimdSupported` and `TryGetPairwiseFold*` check `VectorBits` / fall back to the
+  scalar port), and a scalar fallback keeps the fused rounding (`Math.FusedMultiplyAdd`) and NaN choice of the vector
+  route (`NDComplexMath.Square`'s no-FMA real part; `AddKeepFirstNaN` / `MulKeepFirstNaN` pin a commutative op's
+  two-NaN choice, which RyuJIT's operand order decides otherwise, and which differs between VEX and legacy SSE
+  encodings). Gate: the oracle's CPU profiles (`oracle.md`), which replay the whole suite at every x86-64 level and
+  without SIMD.
 
 ## float16
 

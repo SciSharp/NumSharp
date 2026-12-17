@@ -276,8 +276,24 @@ namespace NumSharp.Backends.Kernels
         /// <summary>
         /// Check if SIMD can be used for this unary operation.
         /// </summary>
+        /// <param name="key">The kernel key (op, input and output dtypes, layout).</param>
+        /// <returns>
+        /// <see langword="true"/> when the emitter may build the vector loop for <paramref name="key"/> on THIS process;
+        /// <see langword="false"/> keeps the scalar loop, which computes the same bits.
+        /// </returns>
+        /// <remarks>
+        /// Shared gate of the direct kernel, the strided gather kernel and the fused NDExpr path. A process without SIMD
+        /// (<c>VectorBits == 0</c>) has no vector width to emit at, so nothing qualifies there: before this check the
+        /// sqrt / reciprocal / negate / abs / square / positive / deg2rad / rad2deg / spacing branches below answered
+        /// <see langword="true"/> anyway, and the emitter threw "SIMD width 0 not supported" (found by the oracle's
+        /// x64-scalar profile through numpy.polynomial's companion matrices and roots, whose
+        /// <c>NDPolyAlgebra.SqrtInPlace</c> asks for the contiguous float64 sqrt kernel directly).
+        /// </remarks>
         internal static bool CanUseUnarySimd(UnaryKernelKey key)
         {
+            if (VectorBits == 0)
+                return false;
+
             // SIMD only for same-type operations
             if (!key.IsSameType)
                 return false;

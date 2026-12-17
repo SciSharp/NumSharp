@@ -99,6 +99,30 @@ test/NumSharp.Tests.Oracle/Fuzz/      C# replay harness (no Python)
   checks each against the compiler and NumPy's runtime (stubs and docstrings can misstate NumPy's keywords), and
   `parity_diff.py` writes the validated change list `docs/plans/API_PARITY_DIFF.md` (commands: `API_DIFF_GAP.md` §10).
 
+## CPU profiles (every CPU path, one reference)
+
+- NumSharp picks its kernels per process (`DirectILKernelGenerator.VectorBits` 512 / 256 / 128 / 0 from .NET's
+  `Vector*.IsHardwareAccelerated`, plus ~350 `Avx2` / `Avx` / `Fma` / `Sse*` / `Bmi2` / `Avx512F` branches; no NumSharp
+  switch), so an ordinary run proves only the host's path. Every CPU path reproduces the ONE committed corpus (the
+  owner's rule, 2026-12-17): a profile that diverges is a NumSharp bug in that path, fixed or pinned, never excused.
+- `Fuzz/Cpu/`: `CpuProfiles.All` (x64-v4, x64-v4@256, x64-v3, x64-v3@128, x64-avx, x64-v2, x64-v1, x64-scalar, arm64,
+  arm64-scalar: each a union of the .NET 8 / 10 `DOTNET_*` switch spellings and an expected identity);
+  `CpuProfileReplayTests.TheOracle_PassesUnder(<profile>)` (FuzzMatrix + `CpuProfileReplay`) re-runs this assembly's
+  suite as a child `dotnet test` per reachable profile, in parallel (`NUMSHARP_CPU_PROFILE_PARALLEL`); the host's own
+  profile is the in-process run; unreachable profiles (AVX-512 without it, arm64 on x64, x64-v1 on .NET 11+) are
+  Inconclusive with the reason (the runner lottery: an AVX-512 runner or worker2 adds the v4 profiles by itself).
+- Trust only a guarded child: `CpuProfileGuardTests` runs in every child and fails on a VectorBits / ISA mismatch,
+  because a switch is a silent no-op when a runtime ignores it (.NET 10 ignores `DOTNET_EnableFMA=0`; .NET 8's
+  `DOTNET_EnableAVX2=0` alone keeps FMA; .NET 11 cannot leave x86-64-v2). `CpuProfileRunnerSelfTests` proves the runner
+  reports a guard failure and a failing test.
+- Children skip `Layering` (source scans) and the replay class itself (no recursion). Knobs: `NUMSHARP_CPU_PROFILES`
+  (`none` or a list), `NUMSHARP_CPU_PROFILE_FILTER`, `NUMSHARP_CPU_PROFILE_TIMEOUT_MINUTES`.
+- Path reach: `tools/cpu-path-reach/reach.py` (`find_gates.cs` + per-profile line coverage) → `Fuzz/Cpu/REACH.md`.
+  NumPy's own CPU drift: `test/oracle/gen_cpu_drift.py` → `Fuzz/Cpu/CPU_DRIFT.md` (documentation, not a gate).
+- Traps: a `dotnet run` file-based app targets the newest SDK (.NET 11 here), whose switches differ: pin
+  `#:property TargetFramework=net10.0` in a repro. Never rebuild the Oracle project while profile children run from its
+  output folder (they load its DLLs).
+
 ## Tiers
 
 - `iter.jsonl`: materialized TRACES of `ndindex`/`ndenumerate`/`nditer`/`nested_iters`/`broadcast` (the value stream,

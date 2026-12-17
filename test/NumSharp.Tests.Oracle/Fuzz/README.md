@@ -177,6 +177,65 @@ AVX2 and AVX-512 machines, so the soak job (like `interop-test`'s ubuntu leg) pi
 next to NumPy's effective `X86_V4` dispatch. To regenerate a corpus on Linux locally, set the same
 variable, and use a real Linux interpreter: a WSL `python3` can be a shim to the Windows one.
 
+## CPU profiles — every NumSharp CPU path against the one reference (`Fuzz/Cpu/`)
+
+NumSharp picks its kernels per process from the CPU: `DirectILKernelGenerator.VectorBits` (512 / 256 /
+128 / 0, from .NET's `Vector512/256/128.IsHardwareAccelerated`) and about 350 `Avx2` / `Avx` / `Fma` /
+`Sse*` / `Bmi2` / `Avx512F` branches, with no NumSharp switch. An ordinary run therefore proves only the
+host's own path. The rule (the owner's, 2026-12-17): **every CPU path reproduces the ONE committed
+corpus** (NumPy's win-amd64 wheel on an x86-64-v3 host), so NumSharp answers the same on every CPU; a
+profile that diverges is a NumSharp bug in that path, fixed or pinned, never excused.
+
+`CpuProfileReplayTests.TheOracle_PassesUnder(<profile>)` (FuzzMatrix + `CpuProfileReplay`) starts this
+assembly's whole suite (CI's filter minus the source-scanning `Layering` tests) as a child `dotnet test`
+per profile the host can reach, the profile's `DOTNET_*` switches in the child's runsettings, all at once
+(`NUMSHARP_CPU_PROFILE_PARALLEL`, default the logical CPU count up to 6). The host's own profile is the
+ordinary in-process run. `CoveredProfiles_AreListed` prints what the run covered; a profile the host
+cannot reach is Inconclusive with the reason, never a silent pass.
+
+| profile | switches (one set serves net8.0 and net10.0) | VectorBits | stands for |
+|---|---|---:|---|
+| `x64-v4` | `DOTNET_PreferredVectorBitWidth=512` | 512 | AVX-512 CPUs (needs one: a CI runner that has it, or worker2) |
+| `x64-v4@256` | `DOTNET_PreferredVectorBitWidth=256` | 256 | the `Avx512F` branches that do not read VectorBits |
+| `x64-v3` | AVX-512 off | 256 | Haswell and later (the reference) |
+| `x64-v3@128` | `DOTNET_PreferredVectorBitWidth=128` | 128 | the x86 128-bit kernel route with AVX2 helpers on |
+| `x64-avx` | `EnableAVX2=0 EnableFMA=0 EnableBMI1=0 EnableBMI2=0 EnableLZCNT=0` | 128 | Sandy / Ivy Bridge |
+| `x64-v2` | `EnableAVX=0` | 128 | SSE4.2 CPUs |
+| `x64-v1` | `EnableSSE3=0 EnableSSE42=0` (.NET 10 and older) | 128 | SSE2 only |
+| `x64-scalar` | `EnableHWIntrinsic=0` | 0 | no SIMD: every scalar route |
+| `arm64` / `arm64-scalar` | — / `EnableHWIntrinsic=0` | 128 / 0 | Apple M, Graviton |
+
+- **Every child proves its profile first.** `CpuProfileGuardTests.ThisProcess_IsInTheCpuProfileItWasStartedFor`
+  runs in every child (the filter ORs it back in) and fails when VectorBits or the ISA set differs from the
+  profile's: the switches are a silent no-op when a runtime ignores them. Measured 2026-12-17: .NET 10 ignores
+  `DOTNET_EnableFMA=0` and every other per-ISA switch inside an x86-64 level (it switches whole levels),
+  .NET 8's `DOTNET_EnableAVX2=0` alone leaves FMA and BMI on, and .NET 11 ignores `EnableSSE3/SSE42=0`
+  (its baseline is x86-64-v2), hence one union set per profile and the guard.
+- **The runner can fail.** `CpuProfileRunnerSelfTests` starts a child under a profile name the table does not
+  know (the guard must fail it) and a child asked to fail a test (`NUMSHARP_CPU_PROFILE_SELFTEST_FAIL`), and
+  requires both to be reported as not clean.
+- **Host rules keep applying.** The corpus tests read the identity of the process they run in, so the existing
+  host rules hold per profile: a generated NaN's sign on arm64, the host-libm tiers, the NaN-operand-order tier
+  outside x86-64-v3 (`NaNOperandOrderHost`, which mirrors NumPy's own dispatch there).
+- **Knobs:** `NUMSHARP_CPU_PROFILES` (`none`, or a comma list), `NUMSHARP_CPU_PROFILE_FILTER` (narrow a local
+  investigation, e.g. `TestCategory=FuzzMatrix`), `NUMSHARP_CPU_PROFILE_TIMEOUT_MINUTES` (default 60). A child's
+  TRX and log are attached to its result when it fails.
+- **What the first replay found (2026-12-17), all fixed:** with no SIMD (`x64-scalar`), `np.sum` / `mean` /
+  `var` / `std` (and their nan forms, `np.evaluate`'s flat sums, `vector_norm`, the histogram estimators) threw
+  "No pairwise sum kernel", a scalar-count `left_shift` / `right_shift` threw "Shift SIMD kernel unavailable",
+  numpy.polynomial's companion matrices and roots threw "SIMD width 0 not supported", and complex128 sums were
+  a flat accumulator 1 ULP off NumPy (mean / var / average / trapezoid); without FMA (`x64-avx`, `x64-v2`,
+  `x64-v1`), complex128 `np.square` of a finite + NaN·i value flipped the real NaN's sign; without AVX's
+  three-operand encodings (`x64-v2`, `x64-v1`), complex128 `np.reciprocal`'s two-NaN choice followed RyuJIT's
+  operand order. `x64-v3@128` was clean.
+- **Path reach.** `tools/cpu-path-reach/reach.py` runs every reachable profile under line coverage and maps the
+  hits onto every CPU-dependent branch `find_gates.cs` finds (an `if` / `?:` / `switch` on a primitive or a
+  derived capability, by Roslyn's semantic model): `Fuzz/Cpu/REACH.md` lists which profile reaches which
+  outcome and every outcome none reaches.
+- **NumPy's own drift.** `test/oracle/gen_cpu_drift.py` regenerates every gen_oracle mode with NumPy's
+  dispatch lowered (`NPY_DISABLE_CPU_FEATURES`) and lists in `Fuzz/Cpu/CPU_DRIFT.md` the committed cases NumPy
+  itself answers differently there — where a user's local NumPy on such a CPU and NumSharp disagree. Not a gate.
+
 ## Scope gate — undisposed-intermediate detection (oracle-free)
 
 `UndisposedIntermediateTests` (`[FuzzMatrix]` + `[ScopeAudit]`, `[DoNotParallelize]`) replays the

@@ -2594,7 +2594,10 @@ namespace NumSharp.Backends
         /// stride-0 output makes the kernel fold the whole input into the single slot
         /// (<c>*dst += fold(src, n, 1)</c>) — so the result is bit-identical to NumPy's <c>pairwise_sum</c>.
         /// Only float32 / float64 / complex128 have a pairwise kernel; the flat-reduce divert gates on
-        /// exactly those, so a missing kernel here is a wiring bug, not a runtime input case.
+        /// exactly those, so a missing kernel here is a wiring bug, not a runtime input case. On a process
+        /// without SIMD the kernel is the scalar port (<see cref="ILKernelGenerator.GetPairwiseSumKernel"/>),
+        /// the same bits: this used to ask for the SIMD kernel alone and threw on every flat
+        /// <c>np.evaluate</c> sum / mean / var there (found by the oracle's x64-scalar profile).
         /// </summary>
         /// <param name="src">Base of the contiguous source buffer (logical element 0).</param>
         /// <param name="n">Element count (must be &gt; 0).</param>
@@ -2603,7 +2606,7 @@ namespace NumSharp.Backends
         /// <exception cref="NotSupportedException">No pairwise sum kernel exists for <paramref name="tc"/>.</exception>
         private static unsafe void PairwiseSumInto(byte* src, long n, NPTypeCode tc, byte* dst)
         {
-            var kernel = ILKernelGenerator.TryEmitPairwiseSumKernel(tc)
+            var kernel = ILKernelGenerator.GetPairwiseSumKernel(tc)
                 ?? throw new NotSupportedException($"No pairwise sum kernel for {tc}.");
             // The pairwise kernel is an NDInnerLoopFunc over operands [in, out]: a stride-0 OUTPUT
             // selects its PINNED route, which reduces the whole `n`-element contiguous input into the
