@@ -1138,7 +1138,7 @@ namespace NumSharp.Backends.Sorting
         /// </summary>
         /// <param name="v">A non-NaN value.</param>
         /// <returns>The monotonic unsigned key.</returns>
-        [MethodImpl(OptimizeAndInline)] private static ulong FArgKey64(double v) => FKey64(v == 0d ? 0d : v);
+        [MethodImpl(OptimizeAndInline)] internal static ulong FArgKey64(double v) => FKey64(v == 0d ? 0d : v);
 
         [MethodImpl(OptimizeAndInline)] internal static uint FKey32(float v) { uint b = BitConverter.SingleToUInt32Bits(v); return b ^ ((uint)((int)b >> 31) | 0x80000000u); }
         [MethodImpl(OptimizeAndInline)] internal static float FVal32(uint k) { uint b = k ^ (((k >> 31) - 1) | 0x80000000u); return BitConverter.UInt32BitsToSingle(b); }
