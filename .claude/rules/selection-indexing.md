@@ -456,8 +456,10 @@ rules apply to whatever class the callback returns.
 - `diagflat(v, k=0)` is `diag`'s 1-D branch for any rank: the input is raveled in logical C order first; 0-d → `(1,1)`.
   The statements of both and their diagonal scatter are `NDArray.diag` / `diagflat` (`Backends/NDArray.TwoDimBase.cs`,
   beside `NDArray.eye`); the `StringDType` route asks `HasReferences`.
-- `tri(N, M=None, k=0, dtype=float)`: ones at and below the k-th diagonal, written as a prefix of one pre-built ones row
-  per row; negative `N`/`M` give an empty axis.
+- `tri(N, M=None, k=0, dtype=float)` keeps the requested descriptor. Negative dimensions give an empty axis.
+  Numeric triangles use a single ones prefix sized to the final row. Validate the full size and rent the
+  prefix before the output to avoid pacing on a live matrix. Constant triangles skip the prefix.
+  Text triangles cast a Boolean mask for NumPy's True/False spelling and width. See `docs/plans/eye-tri.md`.
 - `tril(m, k=0)` / `triu(m, k=0)`: always a fresh writeable C-contiguous copy, the dtype kept, applied to the last two
   axes. A 1-D input yields a 2-D result (`tril([1,2,3])` → `[[1,0,0],[1,2,0],[1,2,3]]`), and a 0-d input raises NumPy's
   leaked `TypeError` `tri() missing 1 required positional argument: 'N'` (parity QA-03). Rows are filled directly (copy

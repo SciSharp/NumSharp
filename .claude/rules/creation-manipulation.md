@@ -168,6 +168,9 @@ the storage-lane fills `UnmanagedStorage.FullCore` / `FullFillElement` / `OnesCo
   casts the rest per element written).
 - The ones of np.ones and np.eye are the Python int 1 stored by the class's `setitem` (np.eye of a
   `StringDType(coerce=False)` raises, as NumPy's does); the `StringDType` routes ask `HasReferences`.
+- `np.eye` allocates the final C or F layout directly. Compute the first element and step from its actual
+  strides and widen `k` before negation. Only `k >= M` bypasses the assignment. An empty diagonal below
+  the matrix can still fail scalar conversion for strict StringDType.
 - np.eye checks in np.zeros' order (the order's letter, the device, the C-or-F rule, the dimensions); the `_like` forms
   check the order before the device.
 - Gates: the constructors' snapshot (`tools/facade-move/snapshot.cs`) and

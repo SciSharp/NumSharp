@@ -1,6 +1,6 @@
 #:project ../../../src/NumSharp.Core/NumSharp.Core.csproj
 #:property PublishAot=false
-// Usage: empty_allocation_probe.cs BEFORE_DLL AFTER_DLL [--reverse] [--quick] [--fills] [--rounds=15]
+// Usage: empty_allocation_probe.cs BEFORE_DLL AFTER_DLL [--reverse] [--quick] [--fills | --matrices] [--rounds=15]
 // Set NS_PROBE_AFFINITY to a hexadecimal CPU mask, or pin the whole process externally.
 using System.Diagnostics;
 using System.Globalization;
@@ -35,6 +35,9 @@ internal static class EmptyAllocationProbe
             "T" => np.dtypes.StringDType(),
             _ => (DType)Enum.Parse<NPTypeCode>(name)
         };
+        if (op is "eyeF" or "eyeC" or "tri" or "triWide" or "triZeros" or "triOnes" or "sumEyeF")
+            return PrepareMatrix(dt, n, op);
+
         NDArray? prototype = op.Contains("like") ? np.zeros(new Shape(n), dt) : null;
         NDArray Allocate() => op switch
         {
@@ -48,20 +51,7 @@ internal static class EmptyAllocationProbe
             "full_like0" => np.full_like(prototype!, 0),
             _ => throw new ArgumentException(op)
         };
-        bool Matches(object value)
-        {
-            int expected = op.StartsWith("ones") ? 1 : op.EndsWith("42") ? 42 : 0;
-            return value switch
-            {
-                byte[] b => System.Text.Encoding.ASCII.GetString(b) == expected.ToString(),
-                string text => text == expected.ToString(),
-                bool flag => flag == (expected != 0),
-                char c => c == expected,
-                Half h => h == (Half)expected,
-                System.Numerics.Complex z => z == expected,
-                _ => Convert.ToDouble(value) == expected
-            };
-        }
+        int expected = op.StartsWith("ones") ? 1 : op.EndsWith("42") ? 42 : 0;
         // Initial bytes of uninitialized storage are not part of the contract.
         using (var result = Allocate())
         {
@@ -72,7 +62,7 @@ internal static class EmptyAllocationProbe
                 !result.Shape.IsContiguous || !result.Shape.IsFContiguous ||
                 result.ndim != 1 || result.size != n || result.Shape.Strides[0] != 1 ||
                 (op.StartsWith("empty") ? name == "T" && (string)result.item(n - 1) != ""
-                    : !Matches(result.item(0)) || !Matches(result.item(n / 2)) || !Matches(result.item(n - 1))))
+                    : !Matches(result.item(0), expected) || !Matches(result.item(n / 2), expected) || !Matches(result.item(n - 1), expected)))
                 throw new InvalidOperationException($"Incorrect allocation for {name}, n={n}, op={op}");
         }
         void SumZero()
@@ -83,6 +73,58 @@ internal static class EmptyAllocationProbe
         }
         return (op == "sum_full0" ? SumZero : () => Allocate().Dispose(),
                 () => prototype?.Dispose(), () => Pool.PacedCollections, () => Pool.Hits, Pool.Clear);
+    }
+
+    private static bool Matches(object value, int expected)
+    {
+        return value switch
+        {
+            byte[] b => System.Text.Encoding.ASCII.GetString(b) == expected.ToString(),
+            string text => text == expected.ToString(),
+            bool flag => flag == (expected != 0),
+            char c => c == expected,
+            Half h => h == (Half)expected,
+            System.Numerics.Complex z => z == expected,
+            _ => Convert.ToDouble(value) == expected
+        };
+    }
+
+    // n is the side length. The wide triangle keeps the same element budget.
+    private static (Action, Action, Func<long>, Func<long>, Action) PrepareMatrix(DType dt, int n, string op)
+    {
+        bool fortran = op is "eyeF" or "sumEyeF";
+        bool eye = fortran || op == "eyeC";
+        int rows = op == "triWide" ? 16 : n;
+        int cols = op == "triWide" ? n * n / rows : n;
+        int k = op == "triZeros" ? -rows : op == "triOnes" ? cols - 1 : 0;
+        NDArray Allocate() => eye ? np.eye(rows, cols, k, dt, fortran ? 'F' : 'C') : np.tri(rows, cols, k, dt);
+
+        using (var a = Allocate())
+        {
+            if (typeof(np).Assembly != AssemblyLoadContext.GetLoadContext(Assembly.GetExecutingAssembly())!
+                    .Assemblies.Single(x => x.GetName().Name == "NumSharp") ||
+                a.TensorEngine is not DefaultEngine || a.TensorEngine.Blas != null ||
+                !a.dtype.Equals(dt) || !a.flags.owndata || !a.Shape.IsWriteable ||
+                !a.shape.SequenceEqual(new long[] { rows, cols }) ||
+                a.Shape.Strides[0] != (fortran ? 1 : cols) || a.Shape.Strides[1] != (fortran ? rows : 1))
+                throw new InvalidOperationException($"Incorrect layout for {op}, {dt}, side {n}");
+            foreach (int i in new[] { 0, rows / 2, rows - 1 })
+            foreach (int j in new[] { 0, i, Math.Min(i + 1, cols - 1), cols - 1 })
+            {
+                bool one = eye ? j == i + k : j <= i + k;
+                if (!Matches(a.item((long)i * cols + j), one ? 1 : 0))
+                    throw new InvalidOperationException($"Incorrect {op}, {dt}, side {n} at ({i}, {j})");
+            }
+        }
+
+        void SumEye()
+        {
+            using var a = Allocate();
+            using var sum = np.sum(a);
+            if (Convert.ToDouble(sum.item(0)) != n) throw new Exception("Wrong identity sum");
+        }
+        return (op == "sumEyeF" ? SumEye : () => Allocate().Dispose(),
+                () => { }, () => Pool.PacedCollections, () => Pool.Hits, Pool.Clear);
     }
 
     private static double Time(Action run, int calls)
@@ -134,11 +176,18 @@ internal static class EmptyAllocationProbe
         public void Close() { _release(); _clear(); }
     }
 
-    private static IEnumerable<(string Name, int Size)> Cases(bool quick, bool fills)
+    private static IEnumerable<(string Name, int Size)> Cases(bool quick, bool fills, bool matrices)
     {
         string[] names = quick ? ["Byte", "Half", "Single", "Double", "Complex"] :
             ["Boolean", "SByte", "Byte", "Int16", "UInt16", "Char", "Half", "Int32", "UInt32",
              "Single", "Int64", "UInt64", "Double", "Decimal", "Complex"];
+        if (matrices)
+        {
+            foreach (var name in names)
+                foreach (int side in quick ? new[] { 3162 } : new[] { 32, 316, 3162 })
+                    yield return (name, side);
+            yield break;
+        }
         foreach (var name in names)
             foreach (int n in quick ? new[] { 10000000 } : new[] { 1000, 100000, 10000000 })
                 yield return (name, n);
@@ -165,9 +214,11 @@ internal static class EmptyAllocationProbe
         var first = Load(args[reverse ? 1 : 0]);
         var second = Load(args[reverse ? 0 : 1]);
         bool fills = args.Contains("--fills");
-        string[] ops = fills ? ["ones", "ones_like", "full42", "full_like42", "full0", "full_like0", "sum_full0"]
+        bool matrices = args.Contains("--matrices");
+        string[] ops = matrices ? ["eyeF", "eyeC", "tri", "triWide", "triZeros", "triOnes", "sumEyeF"] :
+                       fills ? ["ones", "ones_like", "full42", "full_like42", "full0", "full_like0", "sum_full0"]
                              : ["empty", "empty_like"];
-        var cases = Cases(args.Contains("--quick"), fills).ToArray();
+        var cases = Cases(args.Contains("--quick"), fills, matrices).ToArray();
         if (reverse) Array.Reverse(cases);
         int rounds = int.Parse(args.FirstOrDefault(a => a.StartsWith("--rounds="))?[9..] ?? "15");
         Console.WriteLine("op,dtype,n,before_us,before_mean_us,before_calls,before_paced,before_gc0,before_gc2," +
@@ -176,6 +227,8 @@ internal static class EmptyAllocationProbe
         foreach (var (name, n) in cases)
         foreach (string op in ops)
         {
+            if (matrices && n != 3162 && op is not ("eyeF" or "eyeC" or "tri")) continue;
+            if (op == "sumEyeF" && name is not ("Single" or "Double" or "Int32" or "Int64")) continue;
             if (op == "sum_full0" && name is not ("Single" or "Double" or "Int32" or "Int64")) continue;
             if (fills && n is not (1000 or 100000 or 10000000) && op is not ("full42" or "full0" or "sum_full0")) continue;
             GC.Collect();
