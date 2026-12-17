@@ -25,15 +25,14 @@ reference. They apply to the specified inputs only. Remeasure on `journey5` with
 
 ## Second survey on journey5
 
-The baseline is `e58b7b79`, after the float16 scan changes. **Start with same-dtype broadcast copies.**
-They reuse a mechanism already tested for casts, need no arithmetic and close a measured gap to NumPy.
-For workloads without broadcasts, the first choice is float16 axis `argmax` and `argmin`.
+The baseline is `e58b7b79`, after the float16 scan changes. Same-dtype broadcast copies are integrated.
+The next candidates are float16 axis `argmax` and `argmin`.
 The ranking weighs time saved, how broadly a change applies and how much behavior needs new proof.
 Case counts describe this sample. We have no production frequency data.
 
 | Priority | Work item | Status | Prototype speedup at 1,048,576 inputs | Parity risk |
 |---|---|---|---|---|
-| 1 | [Copy a repeated row in output order](#same-dtype-broadcast-copies) | Prototyped | 15.52–66.03× for `astype` with an unchanged dtype | Low |
+| 1 | [Copy a repeated row in output order](#same-dtype-broadcast-copies) | Integrated | 15.52–66.03× for `astype` in the prototype. Integrated median across 15 dtypes was 42.81× for `astype` and 36.30× for `np.copy`. | Low |
 | 2 | [Compare float16 bit patterns in axis arg reductions](#float16-arg-reductions) | Prototyped | 16.19× for `argmax`, 17.50× for `argmin` | Low to moderate |
 | 3 | [Evaluate a broadcast unary operation once per row](#repeated-unary-inputs) | Prototyped | 134.27× for float16 `exp`, 6.84–13.91× for three other cases | Moderate |
 | 4 | [Extend the real close scan to views](#close-comparisons-on-views) | Prototyped | 11.03× for step two, 16.72× for reversed rows, 4.91× for a row operand | Moderate |
@@ -42,13 +41,13 @@ Case counts describe this sample. We have no production frequency data.
 | 7 | [Reuse sorted float64 values in `unique`](#float64-unique-and-sort) | Prototyped | 1.20× on random data, about 24 MiB less managed allocation per call | Moderate |
 | 8 | [Fuse dense complex close comparisons](#complex-close-comparisons) | Prototyped | 1.38× for random `isclose`, 8.39× for equal `allclose` | Moderate to high |
 
-These are **isolated experiments**. The library and its public API are unchanged. Each multiplier is
-the smaller of two runs' best-time speedups, measured against the current managed implementation.
+The original prototype estimates use the smaller of two runs' best-time speedups against the
+managed baseline. Integrated results are measured separately and documented under each item.
 That comparison answers a different question from `NPY/NS`, which divides NumPy time by NumSharp time.
 A route can already beat NumPy and still spend several milliseconds on avoidable work.
 The alternatives for broadcast and dense float16 `exp` overlap. Their speedups cannot be multiplied.
 
-### Current gaps to NumPy
+### Gaps to NumPy at the survey baseline
 
 Of 398 fixtures, 395 matched NumPy 2.5.4 on dtype, shape, element strides and a SHA-256 digest of the
 logical C-order bytes in both runs. Of those, 332 ran at least as fast as NumPy by best time. The
@@ -74,16 +73,100 @@ time in `AxisReductionScalarHelper`. Keep it planned. Constant integer masks hav
 
 ### Same-dtype broadcast copies
 
-[NDIter.CopyAs](../../src/NumSharp.Core/Backends/Iterators/NDIter.cs) declines a broadcast run when
-the source and destination dtypes match. `WordCopyStrided4B` accounted for 98.3% of samples on a repeated
-int32 row. A `(0, 1)` source has a `(1, 1024)` destination under `order='K'`. Copy one raw element into
-each column and use the existing `ReplicateFirstElement` to fill it. The int32 prototype reduced
-3.216 ms to 0.090 ms in the first pass. The follow-up measured
-`np.copy` itself at 31.48× for int32, 16.03× for float64 and 59.21× for float16.
+The original int32 trace spent 98.3% of sampled time in `WordCopyStrided4B`. The general copy
+walked a repeated row across columns even though `order='K'` put each column in contiguous
+storage. For a 1024² view the input strides are `(0, 1)` and the output strides are `(1, 1024)`.
+One raw element therefore supplies all 1024 slots of a column.
 
-Begin with fresh, fixed-width numeric results. Preserve offsets, negative strides, signed zeros, NaN
-payloads, raw Boolean bytes and independent writable storage. Exercise `copy=False`, explicit orders,
-short runs and partially broadcast views. Keep object-like storage and overlapping assignments separate.
+The change in `98e01545` extends [NDIter.CopyAs](../../src/NumSharp.Core/Backends/Iterators/NDIter.cs)
+to use the [broadcast cast traversal](#broadcast-casts) for matching numeric dtypes as well.
+[ConvertValue](../../src/NumSharp.Core/Backends/Iterators/NDIterCasting.cs) already copies raw bytes
+for equal types. [ReplicateFirstElement](../../src/NumSharp.Core/Backends/Kernels/ILKernelGenerator.Reduction.cs)
+fills the remaining slots without a temporary row or a new kernel. Dispatch reads the allocated strides,
+so a C-order copy of a repeated row still uses the existing row copy. The default minimum run is 64
+elements. Scalar broadcasts, empty inputs, strings, `copy=False` identity returns, and assignments
+into existing storage keep their original paths.
+
+#### Measured copy performance
+
+The [paired results](broadcast-copies.csv) compare `c7bb851f` with the engine in `98e01545`.
+Each call allocates and returns a fresh writable array. The table shows 1024² inputs, times in
+microseconds, and the speedup over the old engine. `NPY/NS` compares NumPy 2.5.4 with the new engine.
+
+| Operation | Dtype | Repeated input | Before µs | After µs | Speedup | NumPy µs | NPY/NS |
+|---|---|---|---:|---:|---:|---:|---:|
+| `np.copy` | int32 | Row | 3,923.5 | 108.09 | 36.30× | 1,014.3 | 9.38 |
+| `np.copy` | float16 | Row | 3,022.0 | 35.69 | 84.68× | 527.75 | 14.79 |
+| `np.copy` | float64 | Row | 4,627.4 | 207.85 | 22.26× | 1,786.1 | 8.59 |
+| `astype` | int32 | Row | 4,153.0 | 97.01 | 42.81× | 1,055.1 | 10.88 |
+| `astype` | float16 | Row | 2,575.6 | 38.54 | 66.83× | 488.35 | 12.67 |
+| `astype` | float64 | Row | 4,183.0 | 189.85 | 22.03× | 1,784.1 | 9.40 |
+| `np.copy` | int32 | Column | 135.29 | 104.48 | 1.29× | 949.0 | 9.08 |
+| `np.copy` | float16 | Column | 507.68 | 46.58 | 10.90× | 493.3 | 10.59 |
+| `np.copy` | float64 | Column | 223.69 | 210.44 | 1.06× | 1,829.6 | 8.69 |
+
+Across all 15 numeric dtypes, the median row speedups were **36.30×** for `np.copy` and
+**42.81×** for `astype`. Both passes improved all 30 row cases. Repeated columns already write
+in contiguous order. Their medians were **2.04×** and **1.78×**, with some 64-bit cases close
+to parity. In each operation 14 of 15 column cases won in both passes. Use the individual pass
+times when judging small differences. The independent standalone runs showed more variability.
+
+At 64 repeats, `np.copy` improved for all five storage widths in both orientations. The 1024²
+int32 test with a reversed source row gained 38.80× and explicit F order gained 40.75×.
+Setting `NS_BROADCAST_CAST_MIN_RUN` to `9223372036854775807` removed the row gain (1.04× for
+int32 `np.copy`, 1.01× for `astype`). Four extra passes measured 1.01× for dense and 1.03× for
+explicit C order. Some small differences reversed across passes. With 64 alternating batches
+in each of two further runs, int32 columns measured 1.01× at 32 repeats, 0.95× at 63
+(12.53 → 13.20 µs) and 1.45× at 64. Int64 columns at 1024² measured 0.97× in that follow-up.
+Treat wide columns as near parity. The 32- and 63-repeat inputs still take the general copy.
+
+#### Copy verification
+
+- The expanded [broadcast oracle](../../test/NumSharp.Tests.Oracle/Fuzz/BroadcastCastOracleTests.cs)
+  checks `np.copy` and `astype` against the same expected bytes at 63, 64 and 65 repeats, including
+  reversed sources and transposes. Char uses NumPy uint16. Decimal has independent .NET fixtures.
+- [Focused tests](../../test/NumSharp.Tests/Casting/BroadcastCastTests.cs) cover raw Boolean bytes,
+  signed zero, signaling NaNs, Decimal scale, offsets at the end of the buffer, independent writes,
+  multiple broadcast axes and `C/F/A/K`. Guard pages passed 18 unit and two oracle tests per target
+  at the default cutoff, with the minimum run set to 2, and with the shortcut disabled.
+- CI-filtered Release tests passed 24,359 on .NET 8 and 24,365 on .NET 10, with nine skips each.
+  The full Release `FuzzMatrix` oracle passed 241/241 on each framework, including `RandomApiSoak`
+  with ten fresh seeds.
+- A separate NumPy 2.5.4 sweep covered 6,756 copies, including all 65,536 float16 bit patterns,
+  all Boolean storage bytes and all Char codes. Dtypes, logical bytes, shape, C/F flags, ownership
+  and writeability matched in every case. Including every stride, 6,588 matched. The unchanged
+  baseline, optimized engine and both forced routes produced identical lists of 168 differences,
+  all confined to axes of length one.
+- [ ] Track singleton strides separately. In 84 cases `broadcast_to` kept a singleton input stride
+  where NumPy supplied zero, affecting KEEPORDER. With identical input strides all `np.copy` and
+  `ndarray.copy` cases matched. The other 84 were explicit-order `astype` results where
+  [RelayoutAstype](../../src/NumSharp.Core/Backends/NDArray.cs) accepted an already contiguous
+  layout with a different singleton stride. Neither issue affects which bytes a valid index reads.
+
+#### Reproduce the copy timings
+
+Use detached checkouts of `c7bb851f` and `98e01545` and put the same
+[C# probe](../../benchmark/nditer/probes/broadcast_cast_probe.cs) from `e75db72a` in both.
+Use the [NumPy twin](../../benchmark/nditer/probes/numpy_twins.py) from `e75db72a`.
+On this i9-13900K host set `NS_PROBE_AFFINITY=0x14`, `DOTNET_TC_CallCountingDelayMs=0`,
+`OPENBLAS_NUM_THREADS=1` and `OMP_NUM_THREADS=1`. Run both probes twice, alternating the two C#
+checkouts. Save each pass as `before.tsv`, `after.tsv` and `numpy.tsv` and use `join` for a
+side-by-side summary.
+
+```powershell
+dotnet run -c Release --no-cache benchmark/nditer/probes/broadcast_cast_probe.cs -- copies
+python benchmark/nditer/probes/numpy_twins.py broadcast_cast copies
+python benchmark/nditer/probes/numpy_twins.py join before.tsv after.tsv numpy.tsv
+```
+
+The standalone columns contain the best times from these probes. For the paired columns, load
+the two Release assemblies into separate .NET 10.0.1 assembly contexts in one process. Use
+`[0, 1, 2, 3, 7, 15, 31, 127]` repeated to the row width and transpose for the column input.
+Warm both paths, pause, warm again and time 12 alternating batches per case, disposing each
+result. Reverse the case and assembly load orders in a second process. Compare the best batch
+per side across the two runs. The CSV also retains each pass's minima and medians. `side` is the
+repeat count for a broadcast input. The remaining 68 paired rows cover other sizes, widths and
+control layouts. NumPy times appear only for matching inputs with a NumPy dtype or the Char proxy.
 
 ### Float16 arg reductions
 
@@ -473,9 +556,10 @@ axis has zero input stride. Traversing their full product therefore keeps the sa
 the varying axis advances the input by its signed stride. At the next block the code recovers each outer
 coordinate from the physical output index, so it also handles a transposed or partially broadcast source.
 
-Only fresh numeric outputs of a different dtype qualify. Short runs, scalar broadcasts, empty arrays,
-same-type copies and strings keep their existing routes. Assignments to existing storage still use the
-original overlap handling. On this host int32 → float64 repeated rows started winning at 16 repeats,
+The original change covered fresh numeric outputs of a different dtype. [Same-dtype copies](#same-dtype-broadcast-copies)
+now use the same traversal. Short runs, scalar broadcasts, empty arrays and strings keep their existing
+routes. Assignments to existing storage still use the original overlap handling.
+On this host int32 → float64 repeated rows started winning at 16 repeats,
 while some byte outputs still lost at 32. `NS_BROADCAST_CAST_MIN_RUN` overrides the default for tuning.
 
 - [x] Check NumPy's memory order, dtype conversions and copy behavior.
