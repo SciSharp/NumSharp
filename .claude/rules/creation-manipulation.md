@@ -425,6 +425,8 @@ trailing dimensions. A contiguous flat input already has C traversal order. Keep
 `RepeatResult` skips the zero fill only for a uniform count of two and an output strictly smaller than
 `SizeBucketedBufferPool.MaxPoolableBytes` (64 MiB). `DirectILKernelGenerator.TryRepeatTwice` duplicates
 1-, 2-, 4-, 8- and 16-byte chunks directly. Its final overlapping vector ends exactly at the last byte.
+AVX2 streams whole, aligned 64-byte cache lines for outputs from 16 MiB up to the pool limit, then
+executes `sfence`. A partial line uses the ordinary stores for the entire result.
 Other chunk widths, short runs and scalar hosts keep the generated broadcast kernel. Per-element counts
 still use the per-j kernel. `StringDType` must go through `NDVStringMove.Gather`, which duplicates the
 strings after applying the same selection to its temporary cells. See `RepeatTwoTests` and `RepeatTwoOracleTests`.

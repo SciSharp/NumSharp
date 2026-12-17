@@ -40,7 +40,7 @@ Case counts describe this sample. We have no production frequency data.
 | 3 | [Evaluate a broadcast unary operation once per distinct row or value](#repeated-unary-inputs) | Integrated | 134.27× for float16 `exp` in the prototype. Integrated medians across 14 pairs were 14.24× for rows and 18.34× for columns. | Moderate |
 | 4 | [Extend the real close scan to views](#close-comparisons-on-views) | Prototyped | 11.03× for step two, 16.72× for reversed rows, 4.91× for a row operand | Moderate |
 | 5 | [Cache float16 `exp` and `sin` results](#float16-transcendental-tables) | Integrated | 25.99× for `exp` and 23.47× for `sin` on .NET 10 with warm tables | Moderate |
-| 6 | [Write repeated values directly into fresh storage](#repeat-with-a-scalar-count) | Verifying | 4.07–5.95× for `repeat(a, 2)` on flat float64 and int32 in the prototype | Low for allocation, moderate for SIMD |
+| 6 | [Write repeated values directly into fresh storage](#repeat-two-across-dtypes) | Integrated | At 1,048,576 values, `repeat(a, 2)` gained 5.11× on int32 and 4.73× on float64. The median across 15 dtypes was 8.21× on .NET 10. | Low for allocation, moderate for SIMD |
 | 7 | [Reuse sorted float64 values in `unique`](#float64-unique-and-sort) | Prototyped | 1.20× on random data, about 24 MiB less managed allocation per call | Moderate |
 | 8 | [Fuse dense complex close comparisons](#complex-close-comparisons) | Prototyped | 1.38× for random `isclose`, 8.39× for equal `allclose` | Moderate to high |
 
@@ -380,6 +380,152 @@ element, infinities in either component and comparisons near the tolerance bound
 - Excluded three products with differing output bytes. The largest differences were 7 ULP for float32
   96², 17 ULP for float32 384² and 18 ULP for float64 384². The survey compared managed `matmul`
   with the installed NumPy wheel's BLAS path. Keep these as separate parity investigations.
+
+## Repeat two across dtypes
+
+The comparison uses `journey5` at `857510a5` and the repeat implementation at `1504448a`.
+The initial change is in `235dd499`. Both measured builds include the intervening broadcast-unary work.
+The [paired measurements](repeat-two.csv) report the public `np.repeat` call with an existing scalar
+count, fresh result allocation and disposal. Input generation and validation are outside the timer.
+Speedup divides the old managed time by the new managed time. `NPY/NS` divides NumPy time by the
+new NumSharp time. Both use the best time across the two passes. Larger is faster.
+
+### One million elements
+
+Flat inputs of 1,048,576 values, two copies each. Timings are in microseconds. Both runtime columns use the same inputs.
+
+| Input dtype | .NET 10 before | .NET 10 after | .NET 10 speedup | .NET 8 speedup | NPY/NS on .NET 10 |
+|---|---:|---:|---:|---:|---:|
+| bool | 1080.50 | 83.70 | 12.91× | 15.04× | 94.56 |
+| uint8 | 1204.13 | 64.23 | 18.75× | 14.88× | 94.44 |
+| int8 | 956.90 | 67.41 | 14.19× | 19.87× | 81.51 |
+| int16 | 1353.40 | 149.81 | 9.03× | 10.84× | 47.78 |
+| uint16 | 1189.47 | 136.63 | 8.71× | 9.35× | 51.11 |
+| Char | 1209.75 | 147.38 | 8.21× | 9.36× | 47.71 |
+| float16 | 1284.80 | 153.28 | 8.38× | 9.40× | 46.83 |
+| int32 | 2018.75 | 395.12 | 5.11× | 6.83× | 19.89 |
+| uint32 | 1939.70 | 305.92 | 6.34× | 7.23× | 26.97 |
+| float32 | 2042.60 | 387.40 | 5.27× | 6.27× | 20.55 |
+| int64 | 3969.60 | 632.24 | 6.28× | 6.48× | 15.97 |
+| uint64 | 4246.00 | 497.93 | 8.53× | 5.70× | 22.55 |
+| float64 | 4008.90 | 848.25 | 4.73× | 5.72× | 11.45 |
+| Decimal | 10136.20 | 1805.80 | 5.61× | 4.58× | — |
+| complex128 | 8847.30 | 1992.90 | 4.44× | 4.04× | 8.10 |
+
+All 15 flat inputs improved in both run orders on both runtimes. Median speedup across dtypes
+was **8.21×** on .NET 10 and **7.23×** on .NET 8. The original prototype targeted int32 and
+float64. Their public calls measured **5.11×** and **4.73×** on .NET 10. Repeating the last
+axis of a 1024 × 1024 array gave medians of 6.99× and 7.22× on .NET 10 and .NET 8 respectively.
+For short flat inputs of 33 values the medians were 1.53× and 1.59×.
+
+### Choice of allocation and kernel
+
+NumPy's `PyArray_Repeat` in `numpy/_core/src/multiarray/item_selection.c` first normalizes the
+operand to C order. A chunk holds the element and every dimension after the chosen axis.
+For example, repeating a matrix along axis 0 duplicates whole rows. Repeating along axis 1
+duplicates individual elements. A flat call can read an already C-contiguous input directly,
+including a slice's storage offset.
+
+[RepeatResult](../../src/NumSharp.Core/Backends/Unmanaged/UnmanagedStorage.ItemSelection.cs)
+shares allocation and dispatch across both count forms and both layouts. It selects
+`NDArray.ForOverwrite` for a nonempty output below 64 MiB when one scalar or singleton count
+of two applies everywhere. The kernel writes every byte. An array of individual counts retains
+the per-element loop even if each entry happens to be two. Validation still runs before selection.
+
+[TryRepeatTwice](../../src/NumSharp.Core/Backends/Kernels/Direct/DirectILKernelGenerator.Repeat.cs)
+processes 16 input bytes at a time. An AVX2 byte shuffle duplicates 1-, 2-, 4- or 8-byte chunks
+into 32 bytes. SSSE3 and Arm64 use two 128-bit shuffles. A 16-byte chunk is copied twice as a unit.
+A final full vector can overlap preceding output without changing it and ends exactly at the buffer
+boundary. Inputs shorter than 16 bytes, other chunk sizes and hosts without the required instructions
+use the original generated kernel. Other repeat counts retain their existing allocation strategy.
+
+For pooled results of at least 16 MiB, AVX2 uses non-temporal stores if the start and end both
+fall on a 64-byte cache-line boundary. This avoids fetching destination lines before overwriting
+them. A store fence completes the writes before the result is returned. A partial line keeps
+the whole call on ordinary stores so that an overlapping tail never mixes store types.
+
+In a separate .NET 10 allocation check, each of the 15 flat million-element cases ran seven
+times after warm-up. Pool hits rose from 0/105 to 105/105. For each dtype, the median number
+of managed bytes allocated on the calling thread fell from 1,656 to 1,168 per call. This
+excludes the native result buffer.
+The [pool](../../src/NumSharp.Core/Backends/Unmanaged/Pooling/SizeBucketedBufferPool.cs)
+accepts buffers strictly below 64 MiB. The write-once path stops there because the earlier
+prototype lost its advantage when every call required a fresh native allocation.
+
+### Layouts and controls
+
+- Repeating whole 1024-element rows of uint8, int32, float64 and complex128 improved by
+  2.36–6.42× on .NET 10. These wide chunks still use the generated kernel. Step-two,
+  reversed and transposed inputs improved by 2.24–14.82× across those four types.
+- Fixed byte and Unicode strings measured 2.26–12.44× on .NET 10 at 65,536 values.
+  Variable-length strings measured 1.67× at 4,096 values.
+- For float64, a 60.06 MiB result improved by 4.30× on .NET 10 and 4.25× on .NET 8.
+  At 64 MiB and 68.06 MiB the original allocation and kernel remain in use. Those cases
+  measured 1.01× and 1.11× on .NET 10 and 0.94× and 0.96× on .NET 8. The four count-three
+  controls ranged from 0.93× to 1.26× across both runtimes.
+- To check the slower controls, six more processes per runtime alternated the load order
+  and ran only count three and the two outputs at or above 64 MiB. Median speedups for
+  count three ranged from 0.978× to 1.043× on .NET 10 and 0.985× to 1.017× on .NET 8.
+  At 64 MiB and 68.06 MiB the medians were 0.97× and 1.04× on .NET 10 and 1.00× and
+  1.02× on .NET 8. Every control measured both faster and slower across the six runs.
+  No speedup is claimed for these cases.
+
+### NumPy parity and safety
+
+- [Oracle cases](../../test/NumSharp.Tests.Oracle/Fuzz/RepeatTwoOracleTests.cs) compare hashes of
+  NumPy 2.5.4 outputs for flat, negative last-axis and whole-row repeats on 5 × 53 inputs.
+  The raw bytes include noncanonical Boolean values. Char uses NumPy uint16. Decimal has no
+  NumPy numeric equivalent, so its independent CLR reference duplicates each decimal with sign
+  and scale intact. The timing harness uses NumPy `V16` for its raw byte reference and leaves
+  its NumPy time blank.
+- [Unit cases](../../test/NumSharp.Tests/Manipulation/RepeatTwoTests.cs) cover lengths 1–67 ending
+  at a buffer boundary for every numeric type, independent writable storage, offset, reversed,
+  transposed, stepped and broadcast views, negative axes, empty arrays, scalar inputs, three-dimensional
+  slabs, and varying counts. Fixed-width byte and Unicode data keep the descriptor. Variable-length
+  `StringDType` still goes through `NDVStringMove.Gather`, which duplicates owned strings. Tests read the
+  result after disposing the source, including a long non-inline string.
+- On Windows x64 the 99 selected tests passed under guard pages on each framework. A separate run
+  with AVX2 disabled exercised the 128-bit path. Another with hardware intrinsics disabled exercised
+  the fallback. Each passed all six new unit tests and both new oracle tests on both frameworks.
+  JIT disassembly showed `vpshufb` on 256-bit and 128-bit registers and `vmovntdq` followed by `sfence`
+  on the large AVX2 path. Arm64 was not run.
+- A separate guard-page comparison covered all 15 numeric types one element below, at and one
+  element above the 16 MiB output threshold. All 45 cases matched in both builds on both runtimes.
+- Release on `1504448a` passed 24,390 CI-filtered unit tests on .NET 10 and 24,384 on .NET 8,
+  with nine skips per runtime. All 246 `FuzzMatrix` tests passed on each, including a fresh
+  ten-seed random soak and both repeat cases. The 78 reference inputs and expected outputs
+  also matched byte for byte when regenerated with NumPy 2.4.2.
+- After merging the independent numeric predicate changes at `b76755c0`, the combined
+  build (`a08911de`) passed 184 selected unit tests and both repeat oracle tests per
+  runtime under guard pages. The repeat implementation and the measured probe are unchanged.
+
+### Reproduce the repeat comparison
+
+Use separate checkouts of `857510a5` and `1504448a`. Build `src/NumSharp.Core` in Release in each,
+then set `$before` and `$after` to their absolute `bin/Release/net10.0/NumSharp.dll` paths.
+From the checkout containing the [NumPy twin](../../benchmark/nditer/probes/numpy_twins.py) and
+[paired probe](../../benchmark/nditer/probes/repeat_two_probe.cs), use Python with NumPy 2.5.4.
+
+```powershell
+$env:NS_PROBE_AFFINITY = '0x14'
+$env:DOTNET_TC_CallCountingDelayMs = '0'
+$env:OPENBLAS_NUM_THREADS = '1'
+$env:OMP_NUM_THREADS = '1'
+$inputs = Join-Path $env:TEMP 'numsharp-repeat-two'
+$probe = 'benchmark/nditer/probes/repeat_two_probe.cs'
+python benchmark/nditer/probes/numpy_twins.py repeat_two $inputs > numpy.tsv
+dotnet run -c Release --no-cache $probe -- $inputs $before $after
+dotnet run -c Release $probe -- $inputs $before $after --reverse
+```
+
+For .NET 8, use the same probe without the two file-based app directives in a `net8.0` console
+project with implicit usings and a reference to `NumSharp.dll`. Supply the corresponding .NET 8
+assembly paths. Both managed builds load into separate assembly contexts in one process.
+The probe checks dtype, shape, strides, ownership, writeability and digest before each row,
+then alternates ten warmed batches and repeats with load and case order reversed.
+The 78 cases per framework include five text cases. StringDType uses the UTF-8 bytes of the
+logical strings because raw cells contain process-local references. Both Python and .NET used
+the same two P-cores of an i9-13900K with above-normal process priority. Host load varied.
 
 ## Float16 arg reductions and transcendental functions
 
