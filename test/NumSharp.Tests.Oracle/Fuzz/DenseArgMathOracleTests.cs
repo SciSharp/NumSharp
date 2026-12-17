@@ -16,18 +16,18 @@ namespace NumSharp.Tests.Fuzz
             // NumPy 2.5.4 on the complete byte and short domains in raw-bit order,
             // repeated to the lookup thresholds. The wide cases use the table's
             // endpoints and unsigned values outside it. Hash op(a).tobytes().
-            var bytes = Enumerable.Range(0, 4096).Select(i => unchecked((byte)i)).ToArray();
+            var bytes = Enumerable.Range(0, 65536).Select(i => unchecked((byte)i)).ToArray();
             var words = Enumerable.Range(0, 262144).Select(i => unchecked((ushort)i)).ToArray();
             var raw = System.Runtime.InteropServices.MemoryMarshal.AsBytes(words.AsSpan()).ToArray();
             Check(bytes, NPTypeCode.Boolean, NPTypeCode.Half,
-                "75b6c2a6b9cb4e3f9699692e8c9661b800c079b6553e13eaac31417e4725de73",
-                "7b5687beb30893d37375cb199f5150dbca2189b8ce58d841764a5d98e4d5a929");
+                "bd1d4cd30e468eec5ac01adc94a40c1866af367bb24d1b1f89e4f0b10f736385",
+                "c1e660cf6a86f1ee6127b08b5f6a21f9c9d3b6338a8b9453189ccea5fa24fa88");
             Check(bytes, NPTypeCode.Byte, NPTypeCode.Half,
-                "65233667d0a261e8addecd372ad58175a6a878bfd9c57198e2d82c4fea1073f5",
-                "0674cfa737751b81d4fdf660e09fb94ef27f4e172ce371ae039765692589d01f");
+                "007d06dab661a2b354b4273ba98f6e55db8e100db0c82aab02dbfa43d7fd07e0",
+                "95d4daed16677083dacfd6b3d5ed7c7a5c5918f3248bcc825dc40152978296b1");
             Check(bytes, NPTypeCode.SByte, NPTypeCode.Half,
-                "351edbbaf14a55a98f29c4c5ba00e81b1a08c7f7528ad48a78b7113fc7fab088",
-                "b9ac6b8904d5bfc02ef1f8c704ea9c435228f0e1c1dbdff355ad1af55a762c47");
+                "c210db9de4ac5bab0e6a151b63ad0af103aae6299212c18721443f56a770808d",
+                "f19d0ccca5eea426608b412fe52df4e3f7e3b1c9ff3aed940f0b96374c1f8824");
             Check(raw, NPTypeCode.Int16, NPTypeCode.Single,
                 "fe9046715d3d25185deb0a0da04546a74e78b1174e6ec14df8899ec8da849aea",
                 "76d69f38e5032cbe7869cc833b398e857253104b2af1e526faa9983d9d634093");
@@ -43,16 +43,16 @@ namespace NumSharp.Tests.Fuzz
             foreach (var type in new[] { NPTypeCode.Int32, NPTypeCode.Int64, NPTypeCode.UInt32, NPTypeCode.UInt64 })
             {
                 bool signed = type == NPTypeCode.Int32 || type == NPTypeCode.Int64;
-                var data = Enumerable.Range(0, 4096).Select(i => i % 2048 - (signed ? 1024 : 0)).ToArray();
+                var data = Enumerable.Range(0, 524288).Select(i => i % 2048 - (signed ? 1024 : 0)).ToArray();
                 var wide = data.Select(i => (long)i).ToArray();
                 var input = type == NPTypeCode.Int32 || type == NPTypeCode.UInt32
                     ? System.Runtime.InteropServices.MemoryMarshal.AsBytes(data.AsSpan()).ToArray()
                     : System.Runtime.InteropServices.MemoryMarshal.AsBytes(wide.AsSpan()).ToArray();
                 Check(input, type, NPTypeCode.Double,
-                    signed ? "bd4469a8f93144cae64577681d8ad6d9f96354471f736e578340563fb9251218"
-                           : "aff571dcb6429fa55b4cc383f9a7d619ffd50703154da29cc9707eb71f10c22e",
-                    signed ? "dc5dae81638454a6b37ad5a3b8c1d79606e51e1745659476abe53684211b97c8"
-                           : "07f78e7e597e2aea78ac70f9d95ae4f47f008b0d03f5898f9d25deae150bda74");
+                    signed ? "200a097f0e1f95aade0487831fc987c50cb7be481d56844c09978d0fa49fd42f"
+                           : "cbccc175421dd6e0b858a8165beaa207a96232ea0c52c8ac26d448e41311983f",
+                    signed ? "f451040bc22497cd0abe91846f59ba88b65ff2587ac772dd416221c31fdeb90a"
+                           : "872f3eed60fcbe6d467c2513981a4c2659cff109e92d267d65f1b315d6184fa3");
             }
 
             static void Check(byte[] data, NPTypeCode input, NPTypeCode output, string exp, string sin)

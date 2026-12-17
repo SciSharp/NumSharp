@@ -125,9 +125,10 @@ iterator for strided views, supplied outputs and masks. See `HalfArgMathTests` a
 `HalfExpSin_AllEncodings` oracle.
 
 `DenseUnaryLookup` handles fresh, unmasked, dense `exp` and `sin` results after dtype resolution.
-The minimum length is 4,096. Boolean and byte inputs index a shared float16 table per operation.
+The warm minimum length is 4,096. Boolean and byte inputs share a float16 table per operation
+that builds from 65,536 elements.
 Int16 and UInt16 (also Char) have separate float32 tables built with `NDFloatMath` from 262,144
-elements. Int32 through UInt64 use float64 tables on [−1024, 1023]. Outside that interval `exp`
+elements. Int32 through UInt64 use float64 tables on [−1024, 1023] from 524,288 inputs. Outside that interval `exp`
 already rounds to zero or infinity. `sin` falls back to the original kernel on a miss.
 Single, Double, Decimal and Complex compare equal raw runs of at least 16 values, use the ordinary
 kernel once per run, then resume the ordinary loop on an irregular suffix. The bit comparison keeps

@@ -152,14 +152,14 @@ namespace NumSharp.Tests.Math
         [TestMethod]
         public void WideIntegerMissAndDtypeOverride()
         {
-            var values = Enumerable.Repeat(1023UL, 4097).ToArray();
+            var values = Enumerable.Repeat(1023UL, 524289).ToArray();
             values[^1] = ulong.MaxValue;
             using var x = np.array(values);
             using var e = np.exp(x);
             using var s = np.sin(x);
-            Assert.AreEqual(double.PositiveInfinity, e.GetAtIndex<double>(4096));
-            Assert.AreEqual(System.Math.Sin((double)ulong.MaxValue), s.GetAtIndex<double>(4096));
-            Assert.AreEqual(System.Math.Sin(1023.0), s.GetAtIndex<double>(4095));
+            Assert.AreEqual(double.PositiveInfinity, e.GetAtIndex<double>(values.Length - 1));
+            Assert.AreEqual(System.Math.Sin((double)ulong.MaxValue), s.GetAtIndex<double>(values.Length - 1));
+            Assert.AreEqual(System.Math.Sin(1023.0), s.GetAtIndex<double>(values.Length - 2));
             using var bytes = np.array(Enumerable.Repeat((byte)3, 8192).ToArray());
             using var promoted = np.sin(bytes, dtype: np.float64);
             Assert.AreEqual(NPTypeCode.Double, promoted.typecode);

@@ -31,10 +31,19 @@ namespace NumSharp.Backends.Kernels
         private static float[] BuildShorts(bool signed, bool sin)
         {
             var table = new float[65536];
+            if (!sin)
+            {
+                // NumPy's float32 exp is +0 at and below -104 and +inf from 89.
+                // Leave the underflow entries zero and compute just the finite band.
+                table.AsSpan(89, (signed ? 32768 : 65536) - 89).Fill(float.PositiveInfinity);
+                for (int x = signed ? -103 : 0; x <= 88; x++)
+                    table[unchecked((ushort)x)] = NDFloatMath.Exp(x);
+                return table;
+            }
             for (int i = 0; i < table.Length; i++)
             {
                 float x = signed ? unchecked((short)i) : i;
-                table[i] = sin ? NDFloatMath.Sin(x) : NDFloatMath.Exp(x);
+                table[i] = NDFloatMath.Sin(x);
             }
             return table;
         }
@@ -56,7 +65,9 @@ namespace NumSharp.Backends.Kernels
             bool sin = op == UnaryOp.Sin;
             if (output == NPTypeCode.Half && input is NPTypeCode.Boolean or NPTypeCode.Byte or NPTypeCode.SByte)
             {
-                fixed (Half* table = (sin ? ByteSin : ByteExp).Value)
+                var lookup = sin ? ByteSin : ByteExp;
+                if (n < 65536 && !lookup.IsValueCreated) return false;
+                fixed (Half* table = lookup.Value)
                 {
                     Half* values = table + 128;
                     if (input == NPTypeCode.Boolean)
@@ -78,8 +89,12 @@ namespace NumSharp.Backends.Kernels
                     for (long i = 0; i < n; i++) ((float*)dst)[i] = values[((ushort*)src)[i]];
                 return true;
             }
-            if (output == NPTypeCode.Double)
+            if (output == NPTypeCode.Double &&
+                input is NPTypeCode.Int32 or NPTypeCode.UInt32 or NPTypeCode.Int64 or NPTypeCode.UInt64)
             {
+                // The first table and generic loop cost more than a small input's
+                // scalar math. Once the table exists, smaller calls can reuse it.
+                if (n < 524288 && !(sin ? IntSin : IntExp).IsValueCreated) return false;
                 switch (input)
                 {
                     case NPTypeCode.Int32: return Wide((int*)src, (double*)dst, n, sin);
@@ -106,6 +121,7 @@ namespace NumSharp.Backends.Kernels
         {
             if (sin)
             {
+                if (unchecked((ulong)(long.CreateSaturating(*src) + Radius)) >= 2 * Radius) return false;
                 // A miss leaves the ordinary loop in charge of the entire fresh output.
                 fixed (double* values = IntSin.Value)
                     for (long i = 0; i < n; i++)
