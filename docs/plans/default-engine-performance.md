@@ -10,7 +10,7 @@ reference. They apply to the specified inputs only. Remeasure on `journey5` with
 | [Extend row reuse to Boolean and Char](#boolean-and-char-results) | Integrated | Both operations faster across all 27 measured variants | Raw Boolean bytes, uint16 Char reference, accumulator width, tiny rows and output views |
 | Cast each distinct value once and fill the output columns | Integrated | 16–42× for repeated rows, depending on dtype and size | Preserve `order='K'`, conversion semantics, aliasing and writeability |
 | [Check broadcast casts across all numeric dtypes](#broadcast-casts-by-dtype) | Verified | Median speedup across 210 conversions of 54.99× for repeated rows and 5.06× for columns at 1024² | `FuzzMatrix` exercises both sides of the 64-repeat cutoff |
-| Vectorize Boolean to float16 conversion | Planned | 127× for 1,048,576 contiguous values | Normalize all nonzero storage bytes, check SIMD tails and scalar fallback |
+| [Vectorize Boolean to float16 conversion](#boolean-to-float16-conversion) | Integrated | 127× prototype, 134.46× measured for 1,048,576 contiguous values | All 256 storage bytes, strided views, SIMD tails and scalar fallback |
 | Fuse dense float64 `isclose` | Planned | 12–17× for 1–4 million values with default tolerances | Preserve reference-operand asymmetry, separate rounding, equal infinities and NaNs |
 | Reuse the predicate in `allclose` | Planned | The current implementation builds a full mask. Direct reduction remains unmeasured. | Validate inputs before early exit, preserve `equal_nan` and broadcasting |
 | Accelerate float16 cumulative sums and products | Planned | About 4× for contiguous inputs | Pin the first element's zero sign, rounding after every step, subnormals, overflow and NaN payloads |
@@ -497,7 +497,7 @@ eliminating the long stride between successive stores.
 The two column results below 1× were int64 ↔ uint64. Repeating the six closest or inconsistent
 column comparisons for eight alternating rounds of 15 longer batches gave median paired gains of
 1.020× and 1.022× for these two directions, with five and six wins out of eight. Treat them as ties.
-The benchmark covers long broadcasts only. The dense Boolean → float16 optimization is still open.
+The benchmark covers long broadcasts only. The [dense Boolean → float16 conversion](#boolean-to-float16-conversion) is measured separately.
 
 The sweep used the same .NET 10 Release binary with the general route forced and with the default
 cutoff, alternating the order across two rounds. Each C# run took the best of seven warmed batches
@@ -517,4 +517,92 @@ dotnet run -c Release --no-cache benchmark/nditer/probes/broadcast_cast_probe.cs
 $env:NS_BROADCAST_CAST_MIN_RUN = $null
 dotnet run -c Release --no-cache benchmark/nditer/probes/broadcast_cast_probe.cs -- types
 python benchmark/nditer/probes/numpy_twins.py broadcast_cast types
+```
+
+## Boolean to float16 conversion
+
+**Integrated on 17 December 2026.** The engine comparison is `70e6b562` against `c288cdd4` on `journey5`.
+The timed builds used the same engine sources before the broadcast oracle tests landed.
+NumPy's `lowlevel_strided_loops.c.src` converts Boolean storage to float16 using `x != 0`. This matters
+for `frombuffer` and foreign memory where true can be any of the 255 nonzero bytes. A numeric uint8
+conversion would give the wrong value for 254 of them.
+
+[The Boolean kernel](../../src/NumSharp.Core/Backends/Kernels/Direct/DirectILKernelGenerator.Cast.FromBool.cs)
+takes the unsigned minimum of each byte and 1, widens to 16-bit lanes, then multiplies by `0x3c00`, the
+binary16 encoding of +1. The only other output is `0x0000` (+0). This makes the conversion exact without a
+floating-point intermediate. The loop reads only complete vectors. Remaining elements use the same nonzero
+test, including the entire run when hardware intrinsics are disabled.
+
+Contiguous calls use the runtime SIMD width. The existing strided cast driver feeds the same kernel contiguous
+rows or gathers stepped and reversed input into a 4,096-byte buffer. Writes to a non-unit destination stride
+use the scalar conversion. Numeric byte casts keep their original meaning. Long broadcast runs still use
+[the shared broadcast fill](#broadcast-casts).
+
+### Verification
+
+- [x] NumPy 2.4.2 and 2.5.4 produced identical references for 7,304 cases. Both canonical Boolean data and
+  raw bytes were checked over 40 widths from 0 to 32,769, 11 layouts, all four memory orders, both `copy`
+  settings, scalar inputs, and masked and strided `copyto` destinations.
+- [x] On .NET 8 and .NET 10, run with normal dispatch, AVX2 disabled, all hardware intrinsics disabled,
+  and the direct kernel generator disabled. All 7,304 result signatures per configuration matched the
+  previous engine. Every float16 bit, dtype, shape, ownership, writeability and C/F flag matched NumPy.
+  The same 30 stride differences existed before and after (six empty destination buffers and 24 Fortran-order
+  casts with a singleton dimension).
+- [x] [BooleanToHalfCastTests](../../test/NumSharp.Tests/Casting/BooleanToHalfCastTests.cs) covers every
+  storage byte in a vector and as the last element of a 65-byte slice. It checks offset and reversed views,
+  the staging boundary, ownership, safe casts and untouched output words. All 22 focused tests, including
+  the [fenced cast tests](../../test/NumSharp.Tests/Backends/Kernels/StridedCastFenceTests.cs), passed with
+  guard pages on both frameworks under normal, AVX2-off and scalar dispatch.
+- [x] The CI-filtered unit suites passed 24,338 tests on .NET 8 and 24,344 on .NET 10, with nine skipped
+  per framework. `FuzzMatrix` passed 238 per framework and skipped the nightly soak. After integrating
+  `70e6b562`, both new broadcast oracle tests and four existing cast tests passed on each framework with
+  guard pages in four separate modes (normal, AVX2 off, intrinsics off, and broadcast fill disabled).
+- [x] JIT disassembly on both frameworks showed `vpminub`, `vpmovzxbw`, `vpmullw` and two vector stores
+  for both the contiguous function and the bulk function called by the strided driver. On this host the
+  default loop converts 32 bytes at a time. With AVX2 disabled it converts 16.
+
+### Matched performance
+
+Microseconds per allocating `astype` call on the i9-13900K, .NET 10 Release and NumPy 2.5.4. Each probe
+checks shape, dtype and every binary16 value before timing. Six runs alternated which frozen build ran first.
+The C# probe warms up, pauses for tiering, warms again and takes the best of 15 timed batches per run.
+The table uses the best times and ratios computed before rounding. Slices and matrix views contain 1,048,576
+logical elements. The contiguous cases use ordinary Boolean arrays. The views include raw storage bytes.
+
+| Input | Before | After | Speedup | NumPy | NPY/NS |
+|---|---:|---:|---:|---:|---:|
+| Contiguous 4,097 | 28.440 | 0.444 | 64.11× | 7.991 | 18.01 |
+| Contiguous 65,536 | 452.018 | 2.305 | 196.09× | 129.171 | 56.04 |
+| Contiguous 1,048,576 | 7292.300 | 54.233 | 134.46× | 2263.400 | 41.74 |
+| Offset slice | 7153.500 | 59.360 | 120.51× | 2262.300 | 38.11 |
+| Every second byte | 7250.600 | 250.500 | 28.94× | 2386.000 | 9.52 |
+| Reversed | 7224.800 | 238.500 | 30.29× | 2209.500 | 9.26 |
+| Every second row | 7360.900 | 66.041 | 111.46× | 2267.300 | 34.33 |
+| Transpose, order `K` | 7069.600 | 52.782 | 133.94× | 2291.000 | 43.40 |
+| Transpose, order `C` | 8290.800 | 810.227 | 10.23× | 2139.300 | 2.64 |
+
+All nine cases above improved in every run. For 1,048,576 contiguous elements the median speedup was 134.01×,
+compared with the original 127× prototype estimate. Two additional runs per configuration measured 44.74×
+on .NET 8, 129.87× on .NET 10 with AVX2 disabled and 2.45× with all intrinsics disabled.
+
+The 15-element first case showed startup noise. A separate same-process check loaded both builds in
+opposite orders and alternated batches at lengths 15, 16, 17, 31, 32, 33 and 65. For the ordinary and raw-byte
+patterns, each of the 14 cases won at least 56 of 64 pairs. The paired median gains ranged from 1.26×
+to 2.12×. Inputs shorter than the vector width benefit from the dedicated scalar loop.
+
+The two 1024×1024 broadcast controls use the existing fill. The `K` control measured 1.05× by best time
+and 1.00× by median. Explicit `C` order includes a separate layout copy. It measured 0.90× by best time
+and 1.10× by median, winning three of six runs. Neither control establishes an improvement from this change.
+
+### Reproduce the Boolean cast comparison
+
+Place the same [C# probe](../../benchmark/nditer/probes/bool_half_probe.cs) at the same relative path in
+both detached revisions. On this host set `NS_PROBE_AFFINITY=0x14`, `DOTNET_TC_CallCountingDelayMs=0`
+and `OPENBLAS_NUM_THREADS=1`. Run the C# command in each checkout and the
+[NumPy twin](../../benchmark/nditer/probes/numpy_twins.py) with NumPy 2.5.4. The `join` command takes
+the three saved TSV outputs in baseline, optimized, NumPy order.
+
+```powershell
+dotnet run -c Release --no-cache benchmark/nditer/probes/bool_half_probe.cs
+python benchmark/nditer/probes/numpy_twins.py bool_half
 ```

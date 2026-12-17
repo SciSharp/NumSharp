@@ -7,6 +7,7 @@
     python benchmark/nditer/probes/numpy_twins.py fancy_where [ABC] # twin of fancy_where_probe.cs (fancy index, where= runs, masked narrow rows; its section D is C#-only)
     python benchmark/nditer/probes/numpy_twins.py neighbours [EFG]  # twin of neighbours_probe.cs (fancy-index neighbours, where= neighbours, Tier 2 claims)
     python benchmark/nditer/probes/numpy_twins.py repeated_rows [types]  # twin of repeated_rows_probe.cs
+    python benchmark/nditer/probes/numpy_twins.py bool_half         # twin of bool_half_probe.cs
     python benchmark/nditer/probes/numpy_twins.py broadcast_cast [types]  # twin of broadcast_cast_probe.cs
     python benchmark/nditer/probes/numpy_twins.py join before.tsv after.tsv [numpy.tsv]
 
@@ -618,6 +619,36 @@ def repeated_rows():
             measure("sum/dense", lambda: np.sum(dense, 1), sums)
 
 
+def bool_half():
+    """Twin of bool_half_probe.cs, comparing binary16 bits before timing."""
+    def measure(key, a, order="K"):
+        def cast():
+            return a.astype(np.float16, order=order)
+        bits = np.where(a.view("u1") != 0, 0x3c00, 0).astype("u2")
+        np.testing.assert_array_equal(cast().view("u2"), bits, strict=True)
+        _nb_row(key, best_us(cast))
+
+    n = 1024 * 1024
+    x = np.arange(1, 2 * n + 1, dtype="u4") * np.uint32(0x9e3779b9)
+    x ^= x >> 16
+    raw = np.where((x & 1) == 0, 0, 1 + (x >> 8) % 255).astype("u1")
+    for length in (15, 16, 17, 31, 32, 33, 65, 4097, 65536, n):
+        measure(f"bool/contiguous/{length}", raw[:length] != 0)
+
+    source = raw.view("?")
+    offset = source[n - 1:2 * n - 1]
+    matrix = offset.reshape(1024, 1024)
+    broadcast = np.broadcast_to(matrix[0], matrix.shape)
+    measure("raw/offset", offset)
+    measure("raw/stride2", source[1::2])
+    measure("raw/reversed", offset[::-1])
+    measure("raw/rows", source.reshape(2048, 1024)[1::2])
+    measure("raw/transpose-K", matrix.T)
+    measure("raw/transpose-C", matrix.T, "C")
+    measure("raw/broadcast-C", broadcast, "C")
+    measure("control/broadcast-K", broadcast)
+
+
 def broadcast_cast_types():
     """All NumPy-backed dtype pairs. Char uses uint16. Decimal has no NumPy equivalent."""
     import warnings
@@ -739,6 +770,8 @@ if __name__ == "__main__":
             broadcast_cast_types()
         else:
             broadcast_cast()
+    elif cmd == "bool_half":
+        bool_half()
     elif cmd == "join":
         join(*sys.argv[2:])
     else:

@@ -28,7 +28,8 @@ namespace NumSharp.Tests.Casting
             // An odd multiplier permutes all 256 bytes. Interspersed zeros make lane ordering observable.
             byte[] raw = Enumerable.Repeat((byte)0, 64).Concat(
                 Enumerable.Range(0, 256).SelectMany(i => new byte[] { (byte)(i * 37), 0, 128 })).ToArray();
-            using var source = np.frombuffer(raw, NPTypeCode.Boolean);
+            // frombuffer shares its input. Keep the reference bytes independent of the cast.
+            using var source = np.frombuffer(raw.ToArray(), NPTypeCode.Boolean);
             Check(source, raw);
             // Each possible byte is also the last scalar of a 65-element slice.
             for (int i = 0; i < 256; i++)
@@ -47,7 +48,7 @@ namespace NumSharp.Tests.Casting
             foreach (int n in new[] { 0, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 4095, 4096, 4097 })
             {
                 byte[] raw = Enumerable.Range(0, 2 * n).Select(i => i % 5 == 1 ? (byte)0 : (byte)(i * 31)).ToArray();
-                using var source = np.frombuffer(raw, NPTypeCode.Boolean);
+                using var source = np.frombuffer(raw.ToArray(), NPTypeCode.Boolean);
                 using var offset = source[$"{n}:"];
                 using var stepped = source["1::2"];
                 using var reversed = source["::-2"];
@@ -62,7 +63,7 @@ namespace NumSharp.Tests.Casting
         public void TransposeAndBroadcast_KeepLogicalOrder()
         {
             byte[] raw = Enumerable.Range(0, 3 * 33).Select(i => i % 7 == 0 ? (byte)0 : (byte)(i + 128)).ToArray();
-            using var source = np.frombuffer(raw, NPTypeCode.Boolean);
+            using var source = np.frombuffer(raw.ToArray(), NPTypeCode.Boolean);
             using var matrix = source.reshape(3, 33);
             using var transpose = matrix.T;
             using var row = matrix[1];
@@ -81,7 +82,7 @@ namespace NumSharp.Tests.Casting
         public void CopyTo_ReversedDestination_PreservesUntouchedHalfWords()
         {
             byte[] raw = Enumerable.Range(0, 67).Select(i => i % 5 == 0 ? (byte)0 : (byte)i).ToArray();
-            using var source = np.frombuffer(raw, NPTypeCode.Boolean);
+            using var source = np.frombuffer(raw.ToArray(), NPTypeCode.Boolean);
             using var backing = np.array(Enumerable.Repeat((Half)(-2), 134).ToArray());
             using var target = backing["::-2"];
             np.copyto(target, source, casting: "safe");
