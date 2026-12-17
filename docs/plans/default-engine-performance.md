@@ -43,6 +43,9 @@ Case counts describe this sample. We have no production frequency data.
 | 6 | [Write repeated values directly into fresh storage](#repeat-two-across-dtypes) | Integrated | At 1,048,576 values, `repeat(a, 2)` gained 5.11× on int32 and 4.73× on float64. The median across 15 dtypes was 8.21× on .NET 10. | Low for allocation, moderate for SIMD |
 | 7 | [Reuse sorted float64 values in `unique`](#float64-unique-and-sort) | Prototyped | 1.20× on random data, about 24 MiB less managed allocation per call | Moderate |
 | 8 | [Fuse dense complex close comparisons](#complex-close-comparisons) | Prototyped | 1.38× for random `isclose`, 8.39× for equal `allclose` | Moderate to high |
+| 9 | Repeat with a uniform count of three or more | Verifying | For count three, the median across 15 numeric dtypes was 8.94× on .NET 10 and 9.63× on .NET 8. | Low to moderate |
+| 10 | Extend flat and row `argmax` and `argmin` across dtypes | Measuring | Compare with the existing SIMD kernels on `3c547bc8`. | Moderate |
+| 11 | Extend `exp` and `sin` across dtypes | Measuring | Check promotion, available lookup domains and the cost of building tables. | Moderate |
 
 The original prototype estimates use the smaller of two runs' best-time speedups against the
 managed baseline. Integrated results are measured separately and documented under each item.

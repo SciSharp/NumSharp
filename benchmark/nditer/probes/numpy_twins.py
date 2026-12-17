@@ -10,6 +10,7 @@
     python benchmark/nditer/probes/numpy_twins.py bool_half         # twin of bool_half_probe.cs
     python benchmark/nditer/probes/numpy_twins.py half_scans DIR    # writes inputs for half_scans_probe.cs
     python benchmark/nditer/probes/numpy_twins.py half_arg_math DIR # writes inputs for half_arg_math_probe.cs
+    python benchmark/nditer/probes/numpy_twins.py arg_math_dtypes DIR # all numeric types, half_arg_math_probe.cs
     python benchmark/nditer/probes/numpy_twins.py repeat_two DIR    # inputs for repeat_two_probe.cs
     python benchmark/nditer/probes/numpy_twins.py repeat_many DIR   # larger counts, same probe
     python benchmark/nditer/probes/numpy_twins.py integer_masks DIR # reference for integer_masks_probe.cs
@@ -944,6 +945,78 @@ def repeat_two(directory, many=False):
             print(*case, sep="\t", file=sink)
 
 
+def arg_math_dtypes(directory):
+    """Dense arg reductions and unary loops. Exchange raw storage, exact digests and result metadata."""
+    from hashlib import sha256
+    from pathlib import Path
+
+    root = Path(directory)
+    root.mkdir(parents=True, exist_ok=True)
+    n = 1024**2
+    rng = np.random.default_rng(250461)
+    types = {"Boolean": "?", "Byte": "u1", "SByte": "i1", "Int16": "i2", "UInt16": "u2",
+             "Char": "u2", "Half": "f2", "Int32": "i4", "UInt32": "u4", "Single": "f4",
+             "Int64": "i8", "UInt64": "u8", "Double": "f8", "Decimal": "u4", "Complex": "c16"}
+    output = {"f2": "Half", "f4": "Single", "f8": "Double", "c16": "Complex"}
+    cases = []
+
+    def measure(name, op, layout, src, axis=None):
+        key = f"{name}/{op}/{layout}/{src.size}"
+        arg = op.startswith("arg")
+        fn = getattr(np, op)
+        call = (lambda: fn(src, axis=axis)) if arg else (lambda: fn(src))
+        if name == "Decimal" and not arg:
+            # NumPy has no CLR decimal loop. The probe independently checks the CLR result.
+            cases.append((key, "", "Decimal", str(src.size), "1", "CLR"))
+            return
+        y = np.asarray(call())
+        typ = "Int64" if arg else output[y.dtype.str[1:]]
+        assert not arg or y.dtype == np.int64
+        if name == "Complex" and op == "sin":
+            y.tofile(root / f"sin-{layout}.bin")
+        digest = sha256(y.tobytes()).hexdigest()
+        assert sha256(np.asarray(call()).tobytes()).hexdigest() == digest
+        shape = ",".join(map(str, y.shape))
+        strides = ",".join(str(s // y.itemsize) for s in y.strides)
+        cases.append((key, "" if axis is None else axis, typ, shape, strides, digest))
+        if name != "Decimal":
+            _nb_row(key, best_us(call))
+
+    with np.errstate(all="ignore"):
+        for name, dtype in types.items():
+            dt = np.dtype(dtype)
+            if dt.kind in "iu":
+                a = rng.integers(0, 256, size=n*dt.itemsize, dtype="u1").view(dt)
+            elif dt.kind == "b":
+                a = rng.integers(0, 2, size=n, dtype="u1").view(dt)
+            elif dt.kind == "c":
+                a = rng.standard_normal(2*n).view(dt)
+            else:
+                a = (rng.random(n) * 8 - 4).astype(dt)
+            a.tofile(root / f"{name}-arg.bin")
+            for op in ("argmax", "argmin"):
+                measure(name, op, "flat", a)
+                measure(name, op, "rows", a.reshape(1024, 1024), 1)
+
+            # Use a bounded range for promoting wide integers and a separate full-range control.
+            if name == "Decimal":
+                x = rng.integers(0, 32, size=n, dtype=dt)
+            elif dt.kind in "iu" and dt.itemsize >= 4:
+                x = rng.integers(-512 if dt.kind == "i" else 0, 512, size=n, dtype=dt)
+            else:
+                x = a
+            x.tofile(root / f"{name}-math.bin")
+            for op in ("exp", "sin"):
+                measure(name, op, "dense", x)
+                if dt.kind in "iu" and dt.itemsize >= 4 and name != "Decimal":
+                    measure(name, op, "wide", a)
+                if name in ("Single", "Double", "Complex", "Decimal"):
+                    measure(name, op, "runs", np.repeat(x[:n//64], 64))
+    with (root / "cases.tsv").open("w", encoding="ascii") as sink:
+        for case in cases:
+            print(*case, sep="\t", file=sink)
+
+
 def half_arg_math(directory):
     """NumPy fixtures and timings for half_arg_math_probe.cs. Hold all four operations to exact bytes."""
     from hashlib import sha256
@@ -1280,6 +1353,8 @@ if __name__ == "__main__":
         half_scans(sys.argv[2])
     elif cmd == "half_arg_math":
         half_arg_math(sys.argv[2])
+    elif cmd == "arg_math_dtypes":
+        arg_math_dtypes(sys.argv[2])
     elif cmd == "repeat_two":
         repeat_two(sys.argv[2])
     elif cmd == "repeat_many":
