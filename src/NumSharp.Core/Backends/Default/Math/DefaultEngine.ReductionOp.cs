@@ -754,12 +754,17 @@ namespace NumSharp.Backends
         /// the Half struct). NumPy: first occurrence of the extremum; NaN propagates (argmax/argmin
         /// of an array containing NaN returns the index of the first NaN).
         ///
-        /// Routed through struct-generic ExecuteReducing with a running C-order index (~2× the old
+        /// C-contiguous inputs use the same contiguous scan as an axis reduction. Other layouts use
+        /// ExecuteReducing with a running C-order index (~2× the old
         /// per-element AsIterator). NPY_CORDER (NOT the KEEPORDER default) is mandatory: the
         /// returned index must be the C-order flat position even for transposed/strided views.
         /// </summary>
+        [NDAnchored]
         private unsafe long ArgMaxHalfFallback(NDArray arr)
         {
+            if (arr.Shape.IsContiguous)
+                return DirectILKernelGenerator.ArgMaxHalfNaNHelper((Half*)arr.Address + arr.Shape.offset, arr.size);
+
             using var iter = NDIterRef.New(arr, NDIterGlobalFlags.EXTERNAL_LOOP,
                 NPY_ORDER.NPY_CORDER, NPY_CASTING.NPY_SAFE_CASTING);
             var a = iter.ExecuteReducing<HalfArgMaxKernel, HalfArgAccumulator>(
@@ -767,8 +772,12 @@ namespace NumSharp.Backends
             return a.SawNaNIdx >= 0 ? a.SawNaNIdx : a.BestIdx;
         }
 
+        [NDAnchored]
         private unsafe long ArgMinHalfFallback(NDArray arr)
         {
+            if (arr.Shape.IsContiguous)
+                return DirectILKernelGenerator.ArgMinHalfNaNHelper((Half*)arr.Address + arr.Shape.offset, arr.size);
+
             using var iter = NDIterRef.New(arr, NDIterGlobalFlags.EXTERNAL_LOOP,
                 NPY_ORDER.NPY_CORDER, NPY_CASTING.NPY_SAFE_CASTING);
             var a = iter.ExecuteReducing<HalfArgMinKernel, HalfArgAccumulator>(

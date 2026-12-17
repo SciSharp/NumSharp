@@ -302,10 +302,12 @@ namespace NumSharp.Backends
             UnaryKernel kernel;
             try
             {
-                kernel = (outputType == NPTypeCode.Boolean
-                             ? DirectILKernelGenerator.GetPredicateContiguousKernel(op, inputType)
-                             : null)
-                         ?? DirectILKernelGenerator.GetUnaryKernel(key);
+                kernel = outputType switch
+                {
+                    NPTypeCode.Boolean => DirectILKernelGenerator.GetPredicateContiguousKernel(op, inputType),
+                    NPTypeCode.Half when inputType == NPTypeCode.Half => HalfUnaryLookup.GetKernel(op, s.size),
+                    _ => null
+                } ?? DirectILKernelGenerator.GetUnaryKernel(key);
             }
             catch (NotSupportedException)
             {
@@ -851,6 +853,7 @@ namespace NumSharp.Backends
         /// <remarks>Internal, not private: <c>LinAlgHelper.Conjugate</c> runs the conjugate kernel this way for a contiguous
         ///     operand, without the ufunc's argument handling.</remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+        [NDAnchored]
         internal static unsafe void ExecuteUnaryKernel(
             UnaryKernel kernel,
             NDArray input, NDArray result)

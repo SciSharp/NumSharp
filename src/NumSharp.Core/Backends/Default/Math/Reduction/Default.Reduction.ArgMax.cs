@@ -297,6 +297,7 @@ namespace NumSharp.Backends
         /// walks output coordinates and follows the axis stride directly via pointer arithmetic.
         /// NaN-propagating (first NaN on the axis wins) to match NumPy.
         /// </summary>
+        [NDAnchored]
         private unsafe NDArray ArgReductionAxisHalf(NDArray arr, int axis, bool keepdims, Shape outputShape, Shape axisedShape, ReductionOp op)
         {
             var shape = arr.Shape;
@@ -331,19 +332,8 @@ namespace NumSharp.Backends
                 for (int d = 0; d < outNdim; d++)
                     baseOffset += coords[d] * outStrides[d];
 
-                long bestIdx = 0;
-                double best = (double)*(basePtr + baseOffset);
-                bool nanSeen = double.IsNaN(best);
-                if (!nanSeen)
-                {
-                    for (long i = 1; i < axisSize; i++)
-                    {
-                        double v = (double)*(basePtr + baseOffset + i * axisStride);
-                        if (double.IsNaN(v)) { bestIdx = i; nanSeen = true; break; }
-                        if (isArgMax ? v > best : v < best) { best = v; bestIdx = i; }
-                    }
-                }
-                retPtr[outIdx] = bestIdx;
+                retPtr[outIdx] = DirectILKernelGenerator.HalfArgExtreme(
+                    basePtr + baseOffset, axisSize, axisStride, isArgMax);
 
                 // Advance C-order coords
                 for (int d = outNdim - 1; d >= 0; d--)

@@ -5,6 +5,8 @@ using System.Numerics;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
+using System.Runtime.CompilerServices;
 
 // =============================================================================
 // DirectILKernelGenerator.Reduction.Arg.cs - ArgMax/ArgMin Reductions
@@ -388,9 +390,8 @@ namespace NumSharp.Backends.Kernels
         // (it blocks the JIT from streaming), so — like NumPy's own repeat
         // macro — the compare direction is baked per method.
         //
-        // Half stays scalar below (no Vector256<Half> arithmetic in the BCL,
-        // and NumPy's f16 argmax is scalar too); integer types keep the
-        // generic ArgMaxSimdHelper<T> two-pass path.
+        // Half uses the raw-bit min/max kernels and searches the winning block.
+        // Integers keep the generic ArgMaxSimdHelper<T> two-pass path.
 
         /// <summary>
         /// ArgMax helper for float — SIMD tournament, first-NaN-wins (NumPy simd_argmax_f32).
@@ -963,56 +964,65 @@ namespace NumSharp.Backends.Kernels
             return bestIdx;
         }
 
-        /// <summary>
-        /// ArgMax helper for Half with NaN awareness.
-        /// NumPy behavior: first NaN always wins (considered "maximum").
-        /// </summary>
         internal static unsafe long ArgMaxHalfNaNHelper(void* input, long totalSize)
-        {
-            if (totalSize == 0) return -1;
-            if (totalSize == 1) return 0;
+            => HalfArgExtreme((Half*)input, totalSize, 1, isMax: true);
 
-            Half* src = (Half*)input;
-            Half bestValue = src[0];
-            long bestIndex = 0;
-
-            for (long i = 1; i < totalSize; i++)
-            {
-                Half val = src[i];
-                // NumPy: first NaN always wins
-                if (val > bestValue || (Half.IsNaN(val) && !Half.IsNaN(bestValue)))
-                {
-                    bestValue = val;
-                    bestIndex = i;
-                }
-            }
-            return bestIndex;
-        }
+        internal static unsafe long ArgMinHalfNaNHelper(void* input, long totalSize)
+            => HalfArgExtreme((Half*)input, totalSize, 1, isMax: false);
 
         /// <summary>
-        /// ArgMin helper for Half with NaN awareness.
-        /// NumPy behavior: first NaN always wins (considered "minimum").
+        /// NumPy's HALF_argmax / HALF_argmin. The first NaN wins in either direction.
+        /// The half min/max kernels keep the first zero's sign and the first NaN's payload,
+        /// so the first raw match in the winning block is exactly the required index.
         /// </summary>
-        internal static unsafe long ArgMinHalfNaNHelper(void* input, long totalSize)
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        internal static unsafe long HalfArgExtreme(Half* src, long n, long stride, bool isMax)
         {
-            if (totalSize == 0) return -1;
-            if (totalSize == 1) return 0;
+            if (n == 0) return -1;
+            if (Half.IsNaN(*src) || stride == 0) return 0;
 
-            Half* src = (Half*)input;
-            Half bestValue = src[0];
-            long bestIndex = 0;
-
-            for (long i = 1; i < totalSize; i++)
+            if (stride != 1 || n < 32 || !Avx2.IsSupported || !Sse41.IsSupported)
             {
-                Half val = src[i];
-                // NumPy: first NaN always wins
-                if (val < bestValue || (Half.IsNaN(val) && !Half.IsNaN(bestValue)))
+                double best = (double)*src;
+                long index = 0;
+                for (long i = 1; i < n; i++)
                 {
-                    bestValue = val;
-                    bestIndex = i;
+                    double value = (double)src[i * stride];
+                    if (double.IsNaN(value)) return i;
+                    if (isMax ? value > best : value < best)
+                    {
+                        best = value;
+                        index = i;
+                    }
+                }
+                return index;
+            }
+
+            // Bound the work after an early NaN and keep the second scan local. Only the
+            // block size is int-sized. The position in the original array is always long.
+            const int blockSize = 4096;
+            ushort* bits = (ushort*)src;
+            long winner = 0;
+            ushort bestBits = 0;
+            float extreme = 0;
+            for (long start = 0; start < n; start += blockSize)
+            {
+                int length = (int)Math.Min(n - start, blockSize);
+                ushort candidate = HalfMinMaxBitsCore(bits + start, length, isMin: !isMax, reverse: false);
+                if ((candidate & 0x7fff) > 0x7c00)
+                    return start + new ReadOnlySpan<ushort>(bits + start, length).IndexOf(candidate);
+
+                // Compare in float so opposite signed zeros tie even across blocks.
+                float value = (float)BitConverter.UInt16BitsToHalf(candidate);
+                if (start == 0 || (isMax ? value > extreme : value < extreme))
+                {
+                    winner = start;
+                    bestBits = candidate;
+                    extreme = value;
                 }
             }
-            return bestIndex;
+            int count = (int)Math.Min(n - winner, blockSize);
+            return winner + new ReadOnlySpan<ushort>(bits + winner, count).IndexOf(bestBits);
         }
 
         #endregion
