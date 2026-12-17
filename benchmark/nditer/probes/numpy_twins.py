@@ -11,6 +11,7 @@
     python benchmark/nditer/probes/numpy_twins.py half_scans DIR    # writes inputs for half_scans_probe.cs
     python benchmark/nditer/probes/numpy_twins.py half_arg_math DIR # writes inputs for half_arg_math_probe.cs
     python benchmark/nditer/probes/numpy_twins.py repeat_two DIR    # inputs for repeat_two_probe.cs
+    python benchmark/nditer/probes/numpy_twins.py repeat_many DIR   # larger counts, same probe
     python benchmark/nditer/probes/numpy_twins.py integer_masks DIR # reference for integer_masks_probe.cs
     python benchmark/nditer/probes/numpy_twins.py numeric_predicates DIR # reference for numeric_predicates_probe.cs
     python benchmark/nditer/probes/numpy_twins.py broadcast_unary DIR  # writes inputs for broadcast_unary_probe.cs
@@ -841,7 +842,7 @@ def half_scans(directory):
             print(*case, sep="\t", file=f)
 
 
-def repeat_two(directory):
+def repeat_two(directory, many=False):
     """Inputs and exact NumPy digests for repeat_two_probe.cs, with raw storage shared by width."""
     from hashlib import sha256
     from pathlib import Path
@@ -893,20 +894,36 @@ def repeat_two(directory):
         if name != "Decimal":
             _nb_row(key, best_us(fn))
 
-    for name in types:
-        measure(name, "flat", 33)
-        measure(name, "flat", m)
-        measure(name, "inner", m, axis=-1)
+    for name, dtype in types.items():
+        if many:
+            measure(name, "flat", m, 3)
+            measure(name, "inner", m, 3, axis=-1)
+            for count in (4, 5, 8, 17, 64, 129):
+                # Limit the larger cases to 16 MiB so they stay below the pool cutoff.
+                n = min(65536, (16*m) // (np.dtype(dtype).itemsize * count))
+                measure(name, f"flat{count}", n, count)
+        else:
+            measure(name, "flat", 33)
+            measure(name, "flat", m)
+            measure(name, "inner", m, axis=-1)
     for name in ("Byte", "Int32", "Double", "Complex"):
-        measure(name, "outer", m, axis=0)
-        measure(name, "singleton", 65537)
-        measure(name, "step2", 65537)
-        measure(name, "transpose", 65536, axis=0)
-        measure(name, "reversed", 65537)
-        measure(name, "control3", 65536, 3)
-    measure("Byte", "chunk3", 3*65536, axis=0)
-    for side in (1984, 2048, 2112):
-        measure("Double", "flat", side**2)
+        measure(name, "outer", m, 3 if many else 2, axis=0)
+        measure(name, "singleton", 65537, 5 if many else 2)
+        measure(name, "step2", 65537, 7 if many else 2)
+        measure(name, "transpose", 65536, 4 if many else 2, axis=0)
+        measure(name, "reversed", 65537, 3 if many else 2)
+        if many:
+            measure(name, "flat", 65536, 3)
+            measure(name, "control2", 65536, 2)
+        else:
+            measure(name, "control3", 65536, 3)
+    measure("Byte", "chunk3", 3*65536, 5 if many else 2, axis=0)
+    if many:
+        for n in (m-1, m, m+1):
+            measure("Complex", "flat4", n, 4)
+    else:
+        for side in (1984, 2048, 2112):
+            measure("Double", "flat", side**2)
 
     # Fixed-width S/U inputs compare raw bytes. StringDType contains process-local pointers,
     # so compare the UTF-8 encoding of its logical strings after duplication instead.
@@ -914,12 +931,13 @@ def repeat_two(directory):
         size = 4096 if name == "T" else 65536
         texts = ["Hi", "a rather long non-inline string", "abc" if name[0] == "S" else "λ😀", ""]
         a = np.array(texts * (size//4), dtype=name)
-        result = np.repeat(a, 2)
-        assert result.dtype == a.dtype and result.tolist() == [s for v in a.tolist() for s in (v, v)]
+        copies = 3 if many else 2
+        result = np.repeat(a, copies)
+        assert result.dtype == a.dtype and result.tolist() == [v for v in a.tolist() for _ in range(copies)]
         payload = "\n".join(result.tolist()).encode("utf8") if name == "T" else result.tobytes()
         key = f"{name}/flat/{size}"
-        cases.append((key, a.itemsize, 2, "", str(result.size), "1", sha256(payload).hexdigest()))
-        _nb_row(key, best_us(lambda: np.repeat(a, 2)))
+        cases.append((key, a.itemsize, copies, "", str(result.size), "1", sha256(payload).hexdigest()))
+        _nb_row(key, best_us(lambda: np.repeat(a, copies)))
 
     with (root / "cases.tsv").open("w", encoding="ascii") as sink:
         for case in cases:
@@ -1264,6 +1282,8 @@ if __name__ == "__main__":
         half_arg_math(sys.argv[2])
     elif cmd == "repeat_two":
         repeat_two(sys.argv[2])
+    elif cmd == "repeat_many":
+        repeat_two(sys.argv[2], many=True)
     elif cmd == "integer_masks":
         integer_masks(sys.argv[2])
     elif cmd == "numeric_predicates":
