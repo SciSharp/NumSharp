@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using NumSharp.Backends.Kernels;
@@ -9,6 +10,36 @@ namespace NumSharp.Tests.Math
     [TestClass]
     public class HalfArgMathTests
     {
+        [TestMethod]
+        public void ShortRowsCompareEveryEncodingAgainstItsOppositeAndBothZeros()
+        {
+            // NumPy 2.5.4, w = np.arange(65536, dtype='u2')
+            // np.column_stack((np.full_like(w,32768), w, w^32768, np.zeros_like(w), w)).view('f2')
+            var bits = new ushort[65536 * 5];
+            for (int i = 0; i < 65536; i++)
+            {
+                bits[i * 5] = 0x8000;
+                bits[i * 5 + 1] = bits[i * 5 + 4] = (ushort)i;
+                bits[i * 5 + 2] = (ushort)(i ^ 0x8000);
+            }
+            using var raw = np.array(bits);
+            using var values = raw.view(np.float16);
+            using var rows = values.reshape(65536, 5);
+            using var reversed = rows[":,::-1"];
+            Check(rows, "4135a8bec56f0100967db544aa9bdcb25142b20861b53898233afc46cea5c3a4",
+                  "266528ad4801256055a65601f4d1e1d91a23347970b6dbc0ef16d0be223270a6");
+            Check(reversed, "ef27388cb496350ec057823ecf4f0e79f7ce5176623fdffce9b0e55880a4fe4f",
+                  "1066d8e5e2b7e2cc078bbda039a605fc3a72a46def33fb431a4ad7c6879a845c");
+
+            static void Check(NDArray x, string high, string low)
+            {
+                using var max = np.argmax(x, axis: 1);
+                using var min = np.argmin(x, axis: 1);
+                Assert.AreEqual(high, Convert.ToHexString(SHA256.HashData(max.tobytes())).ToLowerInvariant());
+                Assert.AreEqual(low, Convert.ToHexString(SHA256.HashData(min.tobytes())).ToLowerInvariant());
+            }
+        }
+
         [TestMethod]
         public void FirstExtremeWinsAcrossLanesBlocksAndTails()
         {

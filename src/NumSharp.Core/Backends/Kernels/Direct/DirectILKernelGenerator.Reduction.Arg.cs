@@ -983,15 +983,22 @@ namespace NumSharp.Backends.Kernels
             if (stride == 1 && n >= Vector256<ushort>.Count && Avx2.IsSupported && Sse41.IsSupported)
                 return HalfArgContiguous((ushort*)src, n, isMax);
 
-            double best = (double)*src;
+            // Short, strided or non-AVX2 rows. Flip the sign to turn min into max.
+            // HalfKeyScalar complements negative words. Adding their sign bit maps
+            // -0 to the same key as +0 (0x8000) and preserves every other ordering.
+            ushort* words = (ushort*)src;
+            int flip = isMax ? 0 : 0x8000;
+            ushort first = (ushort)(words[0] ^ flip);
+            int best = HalfKeyScalar(first) + (first >> 15);
             long index = 0;
             for (long i = 1; i < n; i++)
             {
-                double value = (double)src[i * stride];
-                if (double.IsNaN(value)) return i;
-                if (isMax ? value > best : value < best)
+                ushort bits = (ushort)(words[i * stride] ^ flip);
+                if ((bits & 0x7fff) > 0x7c00) return i;
+                int key = HalfKeyScalar(bits) + (bits >> 15);
+                if (key > best)
                 {
-                    best = value;
+                    best = key;
                     index = i;
                 }
             }
