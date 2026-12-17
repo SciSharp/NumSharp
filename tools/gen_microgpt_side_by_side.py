@@ -112,75 +112,75 @@ SECTIONS = (
     )),
     ("dataset", "Let there be a Dataset", (
         ((14, 14), (16, 16), None, None),
-        ((15, 18), (17, 21), None, None),
-        ((19, 21), (22, 24), None, None),
+        ((15, 18), (17, 20), None, None),
+        ((19, 21), (21, 23), None, None),
     )),
     ("tokenizer", "Let there be a Tokenizer", (
-        ((23, 27), (26, 30), None, None),
+        ((23, 27), (25, 29), None, None),
     )),
     ("autograd", "Let there be Autograd", (
-        ((29, 31), (179, 181), "C# declares types after the top-level statements, so this class is at lines 179&ndash;"
-                               "225 of the C# file. The one change: a Value holds an NDArray (a vector, a matrix or a "
+        ((29, 31), (170, 171), "C# declares types after the top-level statements, so this class is at lines 170&ndash;"
+                               "214 of the C# file. The one change: a Value holds an NDArray (a vector, a matrix or a "
                                "number), not one float.", None),
-        ((33, 37), (182, 185), "A local derivative is a function of the node's gradient: a matrix product's derivative "
+        ((33, 37), (172, 175), "A local derivative is a function of the node's gradient: a matrix product's derivative "
                                "is not one number per element.", None),
-        ((39, 41), (187, 188), None, None),
-        ((43, 45), (190, 191), None, None),
-        ((47, 50), (193, 196), None, None),
-        ((51, 51), (197, 197), None, None),
-        ((52, 52), (198, 198), None, None),
-        ((53, 53), (199, 200), None, None),
-        ((54, 54), (201, 201), None, None),
-        ((55, 55), (202, 202), None, None),
-        ((56, 56), (203, 204), None, None),
-        ((57, 57), (205, 205), None, None),
-        ((59, 72), (207, 225), None, None),
+        ((39, 41), (177, 178), None, None),
+        ((43, 45), (180, 181), None, None),
+        ((47, 50), (183, 186), None, None),
+        ((51, 51), (187, 187), None, None),
+        ((52, 52), (188, 188), None, None),
+        ((53, 53), (189, 190), None, None),
+        ((54, 54), (191, 191), None, None),
+        ((55, 55), (192, 192), None, None),
+        ((56, 56), (193, 194), None, None),
+        ((57, 57), (195, 195), None, None),
+        ((59, 72), (197, 214), None, None),
     )),
     ("parameters", "Initialize the parameters", (
-        ((74, 79), (32, 37), None, None),
-        ((80, 88), (38, 48), None, None),
-        ((89, 90), (49, 50), None, None),
+        ((74, 79), (31, 36), None, None),
+        ((80, 88), (37, 46), None, None),
+        ((89, 90), (47, 48), None, None),
     )),
     ("model", "Define the model architecture", (
-        ((92, 93), (52, 53), None, None),
-        ((94, 95), (54, 55), "One matrix-vector product instead of a list of dot products.", None),
-        ((97, 101), (57, 62), None, None),
-        ((103, 106), (64, 68), None, None),
-        ((108, 112), (70, 74), None, None),
-        ((114, 123), (76, 86), None, None),
-        ((124, 126), (87, 90), None, None),
-        ((127, 128), (91, 92), "The keys and values so far, stacked into one matrix per head.", None),
-        ((129, 131), (93, 95), "The dot products and the weighted sum are matrix products.", None),
-        ((132, 134), (96, 99), None, None),
-        ((135, 141), (100, 107), None, None),
-        ((143, 144), (109, 111), None, None),
+        ((92, 93), (50, 51), None, None),
+        ((94, 95), (52, 53), "One matrix-vector product instead of a list of dot products.", None),
+        ((97, 101), (55, 60), None, None),
+        ((103, 106), (62, 66), None, None),
+        ((108, 112), (68, 72), None, None),
+        ((114, 123), (74, 83), None, None),
+        ((124, 126), (84, 86), None, None),
+        ((127, 128), (87, 88), "The keys and values so far, stacked into one matrix per head.", None),
+        ((129, 131), (89, 91), "The dot products and the weighted sum are matrix products.", None),
+        ((132, 134), (92, 95), None, None),
+        ((135, 141), (96, 103), None, None),
+        ((143, 144), (105, 107), None, None),
     )),
     ("adam", "Let there be Adam", (
-        ((146, 149), (113, 116), None, None),
+        ((146, 149), (109, 112), None, None),
     )),
     ("training", "Repeat in sequence", (
-        ((151, 153), (118, 121), None, None),
-        ((155, 158), (123, 126), None, None),
-        ((160, 168), (128, 138), None, None),
-        ((169, 169), (139, 139), "<code>1.0 / n</code>: with two C# integers, <code>1 / n</code> is 0.", None),
-        ((171, 172), (141, 142), None, None),
-        ((174, 175), (144, 145), None, None),
-        ((176, 182), (146, 154), None, None),
-        ((184, 184), (156, 157), None, None),
+        ((151, 153), (114, 116), None, None),
+        ((155, 158), (118, 121), None, None),
+        ((160, 168), (123, 132), None, None),
+        ((169, 169), (133, 133), "<code>1.0 / n</code>: with two C# integers, <code>1 / n</code> is 0.", None),
+        ((171, 172), (135, 136), None, None),
+        ((174, 175), (138, 139), None, None),
+        ((176, 182), (140, 147), None, None),
+        ((184, 184), (149, 150), None, None),
     )),
     ("inference", "Inference", (
-        ((186, 188), (159, 161), None, None),
-        ((189, 192), (162, 166), None, None),
-        ((193, 196), (167, 171), None, None),
-        ((197, 200), (172, 177), None, None),
+        ((186, 188), (152, 154), None, None),
+        ((189, 192), (155, 158), None, None),
+        ((193, 196), (159, 162), None, None),
+        ((197, 200), (163, 168), None, None),
     )),
     ("vector", "Only in C#: vector forms and Python's sum", (
-        (None, (227, 269), "Used by the rows above: <code>matmul</code> (linear, attention), indexing, slicing, "
+        (None, (216, 257), "Used by the rows above: <code>matmul</code> (linear, attention), indexing, slicing, "
                            "<code>sum</code>, <code>stack</code>, <code>concat</code>.",
          "His code does this one number at a time."),
     )),
     ("random", "Only in C#: Python's random", (
-        (None, (271, 366), "What <code>import random</code> gives Python, ported from CPython 3.12 so the same seed draws "
+        (None, (259, 348), "What <code>import random</code> gives Python, ported from CPython 3.12 so the same seed draws "
                            "the same numbers.", "Python's standard library, imported on line 11."),
     )),
 )
@@ -189,10 +189,10 @@ SECTIONS = (
 # brace lines are set aside (align() refuses one that does not). Adam comes first: the owner's pick, and the panel where
 # the two languages look most alike.
 PANELS = (
-    ("Adam", (174, 182), (144, 154)),
-    ("softmax and rmsnorm", (97, 106), (57, 68)),
-    ("Attention, one head at a time", (124, 134), (87, 99)),
-    ("Forward, loss, backward", (162, 172), (130, 142)),
+    ("Adam", (174, 182), (138, 147)),
+    ("softmax and rmsnorm", (97, 106), (55, 66)),
+    ("Attention, one head at a time", (124, 134), (84, 95)),
+    ("Forward, loss, backward", (162, 172), (125, 136)),
 )
 # The widest a poster column may grow, in characters; a longer line wraps with a hanging indent. 84 keeps the poster's
 # two columns inside about 1,500 CSS pixels, so it still reads when GitHub shrinks it to the README's width.
