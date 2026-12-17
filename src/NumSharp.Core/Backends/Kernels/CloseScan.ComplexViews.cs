@@ -45,7 +45,7 @@ namespace NumSharp.Backends.Kernels
             return iter.ExecuteReducing(new ComplexLoop(a, b, rtol, atol, equalNan, write), true);
         }
 
-        private readonly struct ComplexLoop : INDReducingInnerLoop<bool>
+        private readonly partial struct ComplexLoop : INDReducingInnerLoop<bool>
         {
             private readonly NPTypeCode _x, _y;
             private readonly double _rtol, _atol;
@@ -73,8 +73,9 @@ namespace NumSharp.Backends.Kernels
                 }
                 else
                 {
-                    _rtol = rtol;
-                    _atol = atol;
+                    // These scalar conversions precede the two ufuncs on abs(y).
+                    _rtol = _y == NPTypeCode.Half ? (double)(Half)rtol : rtol;
+                    _atol = _y == NPTypeCode.Half ? (double)(Half)atol : atol;
                 }
             }
 
@@ -83,8 +84,10 @@ namespace NumSharp.Backends.Kernels
             {
                 byte* x = (byte*)data[0], y = (byte*)data[1], dst = _write ? (byte*)data[2] : null;
                 long sx = strides[0], sy = strides[1], sd = _write ? strides[2] : 1;
-                if (_single || _scalars || _y is NPTypeCode.Half or NPTypeCode.Single)
+                if (_scalars)
                     return all = CompareRounded(x, y, dst, sx, sy, sd, count);
+                if (_single || (!_weakY && _y is NPTypeCode.Half or NPTypeCode.Single))
+                    return all = ScanNarrow(x, y, dst, sx, sy, sd, count);
                 if (_x == NPTypeCode.Complex && _y == NPTypeCode.Complex && sx == sizeof(Complex) && sy == sizeof(Complex) && sd == 1)
                     return all = ScanComplex((Complex*)x, (Complex*)y, count, _rtol, _atol, _equalNan, dst);
                 return all = ScanPacked(x, y, dst, sx, sy, sd, count);
@@ -142,7 +145,7 @@ namespace NumSharp.Backends.Kernels
                     bool finite = Complex.IsFinite(b);
                     double tolerance = _weakY ? _atol : _y switch
                     {
-                        NPTypeCode.Half => (double)((Half)_atol + (Half)_rtol * (Half)Math.Abs(b.Real)),
+                        NPTypeCode.Half => (float)(Half)((float)_atol + (float)(Half)((float)_rtol * MathF.Abs((float)b.Real))),
                         NPTypeCode.Single => (float)_atol + (float)_rtol * MathF.Abs((float)b.Real),
                         _ => _atol + _rtol * NDComplexMath.Abs(b),
                     };
