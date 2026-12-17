@@ -108,6 +108,52 @@ namespace NumSharp.Tests.Manipulation
         }
 
         [TestMethod]
+        public void EqualNanFalseKeepsEveryLaneAcrossVectorBoundaries()
+        {
+            // NumPy 2.5.4 unique_all(full(n, nan)) retains every input in stable order.
+            foreach (int n in new[] { 8, 17, 33, 65 })
+            foreach (var type in new[] { NPTypeCode.Single, NPTypeCode.Double })
+            {
+                using var raw = np.array(Enumerable.Repeat(double.NaN, n).ToArray());
+                using var a = raw.astype(type);
+                using var collapsed = np.unique(a).values;
+                Assert.AreEqual(1L, collapsed.size);
+                var (values, indices, inverse, counts) = np.unique_all(a);
+                using (values)
+                using (indices)
+                using (inverse)
+                using (counts)
+                {
+                    var order = Enumerable.Range(0, n).Select(i => (long)i).ToArray();
+                    CollectionAssert.AreEqual(a.tobytes(), values.tobytes());
+                    CollectionAssert.AreEqual(order, indices.ToArray<long>());
+                    CollectionAssert.AreEqual(order, inverse.ToArray<long>());
+                    CollectionAssert.AreEqual(Enumerable.Repeat(1L, n).ToArray(), counts.ToArray<long>());
+                }
+            }
+        }
+
+        [TestMethod]
+        public void IntegerCountsOnBothSidesOfRadixHandoff()
+        {
+            // np.unique_counts((np.arange(32768, dtype=np.int32) % k)[::-1])
+            const int n = 32768;
+            foreach (int k in new[] { 4095, 4096, 4097 })
+            {
+                using var raw = np.array(Enumerable.Range(0, n).Select(i => i % k).ToArray());
+                using var a = raw["::-1"];
+                var (values, counts) = np.unique_counts(a);
+                using (values)
+                using (counts)
+                {
+                    CollectionAssert.AreEqual(Enumerable.Range(0, k).ToArray(), values.ToArray<int>());
+                    var expected = Enumerable.Range(0, k).Select(i => n / k + (i < n % k ? 1L : 0L)).ToArray();
+                    CollectionAssert.AreEqual(expected, counts.ToArray<long>());
+                }
+            }
+        }
+
+        [TestMethod]
         public void RawBoolBytesGroupAllNonzeroEntries()
         {
             // np.array([255,1,0,0,2,1,128,0,3], np.uint8).view(np.bool_)
