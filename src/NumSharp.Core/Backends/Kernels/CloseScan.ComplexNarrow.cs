@@ -28,21 +28,36 @@ namespace NumSharp.Backends.Kernels
                     byte* realBuffer = stackalloc byte[8 * sizeof(float)];
                     Complex* complexBuffer = stackalloc Complex[8];
 
+                    // A broadcast column supplies one value per row. Read it and round
+                    // its tolerance once, even when the inner loop spans many vectors.
+                    var v = Vector256<float>.Zero;
+                    var tolerance = absolute;
+                    if (step == 0)
+                    {
+                        byte* p = _weakY ? x : y;
+                        float value = half ? (float)*(Half*)p : *(float*)p;
+                        v = Vector256.Create(value);
+                        if (!_weakY)
+                            tolerance = half ? Vector256.Create(HalfTolerance(value)) : absolute + relative * Vector256.Abs(v);
+                    }
+
                     for (; count >= 8; count -= 8, x += 8 * sx, y += 8 * sy)
                     {
-                        byte* real = _weakY ? x : y;
-                        int size = half ? sizeof(Half) : sizeof(float);
-                        if (step != size)
+                        if (step != 0)
                         {
-                            for (int i = 0; i < 8; i++)
-                                Unsafe.CopyBlockUnaligned(realBuffer + i * size, real + i * step, (uint)size);
-                            real = realBuffer;
+                            byte* real = _weakY ? x : y;
+                            int size = half ? sizeof(Half) : sizeof(float);
+                            if (step != size)
+                            {
+                                for (int i = 0; i < 8; i++)
+                                    Unsafe.CopyBlockUnaligned(realBuffer + i * size, real + i * step, (uint)size);
+                                real = realBuffer;
+                            }
+                            v = half
+                                ? DirectILKernelGenerator.HalfBitsToFloatExact(Avx2.ConvertToVector256Int32((ushort*)real))
+                                : Avx.LoadVector256((float*)real);
                         }
-                        var v = half
-                            ? DirectILKernelGenerator.HalfBitsToFloatExact(Avx2.ConvertToVector256Int32((ushort*)real))
-                            : Avx.LoadVector256((float*)real);
-                        var tolerance = absolute;
-                        if (!_weakY)
+                        if (!_weakY && step != 0)
                         {
                             var scaled = relative * Vector256.Abs(v);
                             if (half)
