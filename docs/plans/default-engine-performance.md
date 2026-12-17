@@ -34,10 +34,10 @@ Case counts describe this sample. We have no production frequency data.
 | Priority | Work item | Status | Speedup at 1,048,576 inputs | Parity risk |
 |---|---|---|---|---|
 | 1 | [Copy a repeated row in output order](#same-dtype-broadcast-copies) | Integrated | 15.52–66.03× for `astype` in the prototype. Integrated median across 15 dtypes was 42.81× for `astype` and 36.30× for `np.copy`. | Low |
-| 2 | [Compare float16 bit patterns in axis arg reductions](#float16-arg-reductions) | Verifying | Prototype gains of 16.19× for `argmax` and 17.50× for `argmin` | Low to moderate |
+| 2 | [Compare float16 bit patterns in axis arg reductions](#float16-arg-reductions) | Integrated | 41.48× for `argmax` and 43.51× for `argmin` on .NET 10, axis 1 | Low to moderate |
 | 3 | [Evaluate a broadcast unary operation once per row](#repeated-unary-inputs) | Prototyped | 134.27× for float16 `exp`, 6.84–13.91× for three other cases | Moderate |
 | 4 | [Extend the real close scan to views](#close-comparisons-on-views) | Prototyped | 11.03× for step two, 16.72× for reversed rows, 4.91× for a row operand | Moderate |
-| 5 | [Cache float16 `exp` and `sin` results](#float16-transcendental-tables) | Verifying | Prototype gains of 18.30–20.30× warm, 6.87–7.07× including table construction | Moderate |
+| 5 | [Cache float16 `exp` and `sin` results](#float16-transcendental-tables) | Integrated | 25.99× for `exp` and 23.47× for `sin` on .NET 10 with warm tables | Moderate |
 | 6 | [Write repeated values directly into fresh storage](#repeat-with-a-scalar-count) | Prototyped | 4.07–5.95× for `repeat(a, 2)` on flat float64 and int32 | Low for allocation, moderate for SIMD |
 | 7 | [Reuse sorted float64 values in `unique`](#float64-unique-and-sort) | Prototyped | 1.20× on random data, about 24 MiB less managed allocation per call | Moderate |
 | 8 | [Fuse dense complex close comparisons](#complex-close-comparisons) | Prototyped | 1.38× for random `isclose`, 8.39× for equal `allclose` | Moderate to high |
@@ -270,6 +270,141 @@ element, infinities in either component and comparisons near the tolerance bound
 - Excluded three products with differing output bytes. The largest differences were 7 ULP for float32
   96², 17 ULP for float32 384² and 18 ULP for float64 384². The survey compared managed `matmul`
   with the installed NumPy wheel's BLAS path. Keep these as separate parity investigations.
+
+## Float16 arg reductions and transcendental functions
+
+The final comparison is `journey5` at `41fd4dca` against `67090a6a`. The implementation is in
+`22ea69db`, `b87c104e` and `3f802394`. The benchmarks include the same integer classification and
+broadcast-copy changes in both builds.
+The [measurements](float16-arg-math.csv) cover the public calls and include result allocation.
+`Speedup` divides the old managed time by the new one. `NPY/NS` divides NumPy time by the new managed
+time. Both ratios use the best times in microseconds. Larger ratios are better.
+The table shows .NET 10. Host load varied, so the paired comparisons are more useful than
+absolute times from different sessions.
+
+| Operation and input | Before µs | After µs | Speedup | NumPy µs | NPY/NS |
+|---|---:|---:|---:|---:|---:|
+| `argmax`, 1024 × 1024, axis 1 | 3064.90 | 73.89 | 41.48× | 1509.60 | 20.43 |
+| `argmin`, 1024 × 1024, axis 1 | 2914.20 | 66.98 | 43.51× | 1870.80 | 27.93 |
+| `argmax`, 1,048,576 flat | 2805.70 | 32.76 | 85.63× | 1492.30 | 45.55 |
+| `argmin`, 1,048,576 flat | 2876.00 | 35.87 | 80.18× | 2228.90 | 62.14 |
+| `exp`, 1,048,576 flat, warm | 9011.10 | 346.76 | 25.99× | 8216.90 | 23.70 |
+| `sin`, 1,048,576 flat, warm | 7821.70 | 333.19 | 23.47× | 7531.10 | 22.60 |
+| `exp`, 1,048,576 flat, first use | 10266.00 | 2946.80 | 3.48× | 8216.90 | 2.79 |
+| `sin`, 1,048,576 flat, first use | 8093.70 | 2838.20 | 2.85× | 7531.10 | 2.65 |
+| `exp`, 1,048,576 shuffled encodings | 17280.60 | 364.58 | 47.40× | 18946.00 | 51.97 |
+| `sin`, 1,048,576 shuffled encodings | 18293.90 | 365.48 | 50.06× | 17886.10 | 48.94 |
+
+At the same sizes, [.NET 8](float16-arg-math-net8.csv) gained 43.96× and 49.61× on the two row reductions,
+and 55.22× and 37.81× on warm `exp` and `sin` respectively.
+
+### How the arg reductions work
+
+[HalfArgExtreme](../../src/NumSharp.Core/Backends/Kernels/Direct/DirectILKernelGenerator.Reduction.Arg.cs)
+handles C-contiguous flat inputs and rows along a chosen axis. A unit stride, at least 16 half values
+and AVX2 with SSE4.1 enable the vector path. Signed outer strides and zero outer strides are fine.
+A non-C flat input still goes through NDIter in logical C order. Short or non-unit rows and machines
+without the required SIMD instructions keep the scalar comparison. A zero-stride axis returns index zero.
+
+The initial scalar path widened each half and lost time on some short and strided rows. The revised
+comparison uses unsigned half ordering keys. For `argmin` it flips the sign before computing the key.
+Adding the sign bit to a negative value's complemented key makes both zeros map to `0x8000`.
+The first NaN still wins before the numerical comparison.
+
+NumPy's `HALF_argmax` and `HALF_argmin` in `arraytypes.c.src` stop at the first NaN and never replace
+a winner on a tie. The implementation checks the first vector for NaNs, then reuses
+[HalfMinMaxBitsCore](../../src/NumSharp.Core/Backends/Kernels/Direct/DirectILKernelGenerator.Reduction.MinMax.Half.cs)
+in blocks of up to 4096 elements. It preserves the first NaN's payload and the first zero's sign.
+Only a strictly better value replaces the winning block. Float32 represents every finite float16
+value exactly and gives `-0 == +0` across blocks. The first raw match within the winning block
+is therefore the first winning index. Only block lengths are narrowed to `int`.
+
+The initial version regressed when the fourth element was NaN. The leading vector check brought
+the 1024-row case to 3.18× for `argmax` and 4.23× for `argmin`.
+The corrected 15-element rows gained 1.47× and 1.59× for `argmax` and `argmin`, and the step-two
+axis reductions gained 2.18× and 2.82×. The step-two unary controls ran at 0.94× and 1.10× for `exp` and `sin`.
+These controls stay on the iterator. Step-two `exp` took 6.5% longer on .NET 10 in this run.
+
+### How the tables work
+
+[HalfUnaryLookup](../../src/NumSharp.Core/Backends/Kernels/HalfUnaryLookup.cs) builds each operation's
+table independently with the same runtime `Half.Exp` or `Half.Sin` as the scalar IL. Each table holds
+65,536 raw results, one for every 16-bit input. The retained data is 128 KiB per operation, 256 KiB
+if both are used. `Lazy<T>` publishes a fully initialized table to concurrent callers. No native backend
+or additional compute thread is required.
+
+The [unary dispatcher](../../src/NumSharp.Core/Backends/Default/Math/DefaultEngine.UnaryOp.cs)
+selects this route for a dense float16 input and float16 output in matching memory order. It keeps the
+usual validation, offset and fresh output layout. Masks, supplied outputs, scalar operands and strided
+or broadcast iteration retain their existing handling. The first qualifying call must have at least
+262,144 elements by default. `NS_HALF_LOOKUP_MIN` overrides the construction threshold for tuning.
+After construction smaller dense calls can reuse that operation's table. Calls that stay below the
+threshold throughout a process never pay to build it.
+
+The earlier prototype barely broke even around 102,400 elements including construction. The production
+cutoff also allows for JIT compilation on the first use. At 262,144 elements the first calls gained 1.98× and 1.89×
+for `exp` and `sin` on .NET 10 and 2.11× and 2.05× on .NET 8. At 262,143 elements both operations
+still use the ordinary loop if the cache is cold. This control ranged from 0.95× to 1.08× across
+both operations and frameworks. At or above the cutoff, first-use times include constructing the
+table and executing the first lookup. Process and library startup are excluded.
+
+### Verification on the integrated kernels
+
+- [Unit checks](../../test/NumSharp.Tests/Math/HalfArgMathTests.cs) cover offset views ending on the
+  last element, opposite signed zeros and ties across blocks, both signs of NaNs, early NaNs in each
+  of the first 32 positions, axis order, `keepdims`, strided outputs, broadcast views, concurrent calls,
+  C and F order, masks and promotion. Rows of five compare every half encoding to its opposite and both signed zeros
+  in forward and reversed order. 61 selected tests passed under guard pages on each framework.
+- [Oracle checks](../../test/NumSharp.Tests.Oracle/Fuzz/HalfArgMathOracleTests.cs) exercise mixed and
+  finite rows and compare the SHA-256 of all 65,536 `sin` and `exp` results repeated four times with
+  NumPy 2.5.4 on x64 Windows and Linux. The two NumPy hosts produced identical digests. Managed runs
+  here used Windows x64. On every host the unit test also checks every encoding against the scalar
+  Half operations. Seven unit and two oracle tests passed per framework with hardware intrinsics off
+  and table construction suppressed.
+- An extra guard-page run checked 34 cases against NumPy. Each encoding appeared
+  twice among signed zeros in a 33-element row. The same buffer was also checked at row lengths
+  16, 17, 31, 32, 63, 64, 65, 4095, 4096, 4097 and 8193. JIT disassembly confirmed AVX2 `vpmaxuw`
+  and `vpminuw` for the arg reductions and indexed 16-bit loads for the lookup loop.
+- The Release unit suites excluded `OpenBugs` and `HighMemory`. .NET 8 and .NET 10 respectively
+  passed 24,373 and 24,379 tests with nine skips and zero failures on each. Both frameworks passed
+  243/243 `FuzzMatrix` tests, including ten fresh random seeds. The replay assemblies were built while
+  resolving a benchmark script conflict, so they carry the preceding commit label `1d33544a`.
+  The compiler-recorded SHA-256 checksums of all 1,383 Core sources on .NET 8 and 1,382 on .NET 10
+  matched the merged tree. The paired timing and unit builds use the merged commit.
+
+### Reproduce the paired run
+
+Build `src/NumSharp.Core` in separate clean checkouts at `41fd4dca` and `67090a6a` using
+`dotnet build src/NumSharp.Core -c Release -f net10.0`. Run the
+[NumPy twin](../../benchmark/nditer/probes/numpy_twins.py) and
+[paired probe](../../benchmark/nditer/probes/half_arg_math_probe.cs) from the checkout containing
+the probes. Set `$before` and `$after` to the respective absolute `bin/Release/net10.0/NumSharp.dll`
+paths under each core project. Use Python with NumPy 2.5.4. Set `$env:DOTNET_TC_CallCountingDelayMs='0'`, `$env:OPENBLAS_NUM_THREADS='1'`
+and `$env:OMP_NUM_THREADS='1'`. On this i9-13900K both processes used CPU mask `0x14`.
+
+```powershell
+$env:NS_PROBE_AFFINITY = '0x14'
+$inputs = Join-Path $env:TEMP 'numsharp-half-arg-math'
+$probe = 'benchmark/nditer/probes/half_arg_math_probe.cs'
+python benchmark/nditer/probes/numpy_twins.py half_arg_math $inputs > numpy.tsv
+dotnet run -c Release --no-cache $probe -- $inputs $before $after
+dotnet run -c Release $probe -- $inputs $before $after --reverse
+dotnet run -c Release $probe -- $inputs $before $after --first=262144
+```
+
+The probe loads each build in its own assembly context and validates the dtype, shape, strides and
+raw digest of each output against NumPy. It alternates 12 warmed batches per build, then repeats
+with load and case order reversed. The steady-state series primes both tables. For first-use cost
+run the last command in seven fresh processes at each tested size. It warms only the ordinary path
+on 33 inputs, times the first large call and checks its result before reporting. The CSV includes
+the best times and first-use medians. Alternate the load order with `--reverse` on even runs.
+At 1,048,576 elements the .NET 10 first-use medians went from 15.43 to 4.58 ms for `exp`
+and 14.63 to 4.38 ms for `sin`.
+
+For .NET 8, build both libraries for `net8.0` and use a `net8.0` console project with implicit usings
+enabled. Use the same probe source without the two file-based app directives and reference the optimized
+`NumSharp.dll`. Pass the two .NET 8 assembly paths to that executable. The timing processes used
+above-normal priority on the same two logical CPUs to reduce preemption on this busy host.
 
 ## Repeated integer rows
 

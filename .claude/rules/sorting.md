@@ -78,8 +78,10 @@ Float16 has a separate shared row kernel in `DirectILKernelGenerator.Reduction.A
 On AVX2, a unit-stride row of at least 16 elements checks its leading vector for NaNs, then takes
 the first winning block of up to 4096 elements using `HalfMinMaxBitsCore`. That kernel preserves the
 first NaN's payload and the first zero's sign. A raw ushort search finds the first match in that
-block. Compare block winners numerically so the two zero signs tie across blocks. Flat non-C views
-still use NDIter in C order. See `HalfArgMathTests` and `HalfArgMathOracleTests`.
+block. Compare block winners numerically so the two zero signs tie across blocks. Short and strided
+rows compare `HalfKeyScalar(bits) + (bits >> 15)` after flipping the sign for argmin. The added sign
+bit gives both zeros the same key. Flat non-C views still use NDIter in C order.
+See `HalfArgMathTests` and `HalfArgMathOracleTests`.
 
 NumPy's rule in logical axis order: the first occurrence (-0 == +0), the first NaN wins argmax AND argmin, integers
 strict, bool the first True/False (0 when none; bool slabs stop once every lane is decided).
