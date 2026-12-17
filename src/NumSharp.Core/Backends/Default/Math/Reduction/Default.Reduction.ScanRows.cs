@@ -1,6 +1,8 @@
 using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics.X86;
+using NumSharp.Backends.Kernels;
 
 namespace NumSharp.Backends
 {
@@ -35,7 +37,8 @@ namespace NumSharp.Backends
         ///     memory order says, often outermost, and the per-position walk along the outermost axis of a dense array reads
         ///     one element per cache line per step (np.cumsum of a (100, 100, 100) C array along axis 0: 2–3 ms that way, the
         ///     memory bandwidth's ~0.6 ms by rows; NumPy runs the strided walk, ~6.8 ms).</para>
-        ///     <para>Types: the ten integer and float lanes <see cref="Vector{T}"/> has. float16, bool, char, decimal and
+        ///     <para>Types: the ten integer and float lanes <see cref="Vector{T}"/> has, plus the float16 AVX2 arithmetic
+        ///     kernel over independent positions. Bool, char, decimal and
         ///     complex keep their per-position kernels (complex128's product follows NumPy's contracted loop_scalar form,
         ///     which a component-wise vector product would not).</para>
         /// </remarks>
@@ -80,6 +83,7 @@ namespace NumSharp.Backends
                     case NPTypeCode.UInt32: ScanRows((uint*)src, (uint*)dst, outer, n, inner, multiply); break;
                     case NPTypeCode.Int64: ScanRows((long*)src, (long*)dst, outer, n, inner, multiply); break;
                     case NPTypeCode.UInt64: ScanRows((ulong*)src, (ulong*)dst, outer, n, inner, multiply); break;
+                    case NPTypeCode.Half: ScanRows((Half*)src, (Half*)dst, outer, n, inner, multiply); break;
                     case NPTypeCode.Single: ScanRows((float*)src, (float*)dst, outer, n, inner, multiply); break;
                     default: ScanRows((double*)src, (double*)dst, outer, n, inner, multiply); break;   // IsScanRowsType: Double
                 }
@@ -95,12 +99,12 @@ namespace NumSharp.Backends
             }
         }
 
-        /// <summary>The dtypes <see cref="TryScanRows"/> has a vector loop for: the <see cref="Vector{T}"/> lanes.</summary>
+        /// <summary>The dtypes for which <see cref="TryScanRows"/> has a vector loop.</summary>
         /// <param name="tc">The input (= accumulator) dtype.</param>
-        /// <returns>True for the eight integer widths, float32 and float64.</returns>
+        /// <returns>True for the eight integer widths, float32, float64 and float16 with AVX2.</returns>
         private static bool IsScanRowsType(NPTypeCode tc) => tc is NPTypeCode.Byte or NPTypeCode.SByte or NPTypeCode.Int16
             or NPTypeCode.UInt16 or NPTypeCode.Int32 or NPTypeCode.UInt32 or NPTypeCode.Int64 or NPTypeCode.UInt64
-            or NPTypeCode.Single or NPTypeCode.Double;
+            or NPTypeCode.Single or NPTypeCode.Double || (tc == NPTypeCode.Half && Avx2.IsSupported);
 
         /// <summary>
         ///     The row loop of <see cref="TryScanRows"/> over <c>outer</c> independent slabs of <c>n × inner</c> elements:
@@ -119,7 +123,6 @@ namespace NumSharp.Backends
             where T : unmanaged, INumber<T>
         {
             long block = n * inner;
-            int w = Vector<T>.Count;
             long rowBytes = inner * sizeof(T);
             for (long o = 0; o < outer; o++)
             {
@@ -132,6 +135,14 @@ namespace NumSharp.Backends
                     T* prev = d + (j - 1) * inner;
                     T* cur = d + j * inner;
                     T* x = s + j * inner;
+                    if (typeof(T) == typeof(Half))
+                    {
+                        // NumPy's HALF_add / HALF_multiply elementwise loop, including its NaN order.
+                        DirectILKernelGenerator.HalfArithRun((ushort*)prev, 1, (ushort*)x, 1, (ushort*)cur,
+                            inner, multiply ? BinaryOp.Multiply : BinaryOp.Add, null, null);
+                        continue;
+                    }
+                    int w = Vector<T>.Count;
                     long p = 0;
                     if (Vector.IsHardwareAccelerated)
                     {

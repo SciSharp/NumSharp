@@ -137,7 +137,8 @@ compiler picks the order). numpy 2.5.4 win-amd64 (MSVC 19.44, as 2.4.2):
 - subtract and divide keep the FIRST operand's NaN; float16 the second everywhere; scalar math (`np.float64`) the first;
 - reductions and scans run their own compiled orders, which NumSharp does not follow. `sum`/`prod` are pairwise (MSVC's
   leaf loop keeps the accumulator's NaN, its tree combine the second operand's); `cumsum`/`cumprod` keep the NEW
-  element's NaN at each step, where NumSharp's scan kernels keep the accumulator's (`DirectILKernelGenerator.Scan.cs`).
+  element’s NaN at each step. NumSharp's float16 scans match this explicitly (`ILKernelGenerator.Scan.Half.cs`).
+  The float32 and float64 scans still keep the accumulator's (`DirectILKernelGenerator.Scan.cs`).
 
 NumSharp encodes the order explicitly (`DirectILKernelGenerator.NaNOperandOrder.cs`), because RyuJIT may swap a
 commutative operation's operands, so the IL operand order proves nothing:

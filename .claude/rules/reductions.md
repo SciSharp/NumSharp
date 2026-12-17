@@ -125,8 +125,13 @@ makes is part of the answer:
   it is), then `out[j] = out[j-1] op in[j]` as a vector loop over each contiguous block of at least 32 positions. Each
   position sees NumPy's sequential scan, the running value first, so the bytes are the per-position kernels'; only the
   order across positions changes (np.cumsum of a (100, 100, 100) C array along axis 0: 0.6 ms by rows against 2.3 ms
-  for the per-position walk; NumPy, which walks per position, 6.8 ms). float16, bool, char, decimal and complex128 keep
+  for the per-position walk; NumPy, which walks per position, 6.8 ms). Bool, char, decimal and complex128 keep
   the per-position kernels (complex128's product is NumPy's contracted loop_scalar form).
+- Float16 accumulators (`Default.Reduction.ScanHalf.cs`, `ILKernelGenerator.Scan.Half.cs`) copy the first element's
+  bits, then store and carry a float16-rounded prefix after each float32 operation. A new NaN wins, quieted.
+  Flat scans use the result as the C-order cast buffer when needed. Both axis operations share the accumulate
+  iterator and, with AVX2, use `HalfArithRun` across independent positions in the dense row route.
+  `Math/HalfScanTests.cs` pins every binary16 encoding on both schedules.
 - `out=` of the wrong shape (parity QA-31; `DefaultEngine.StoreIntoMisfitOut`): the text depends on
   `PyUFunc_Accumulate`'s path. Its outer ITERATOR (an input of more than one dimension after CheckAxis's ravel, a loop
   dtype not equivalent to the input's or the out's, an unaligned operand, an out overlapping the input under
