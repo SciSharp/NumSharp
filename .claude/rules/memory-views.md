@@ -155,6 +155,12 @@ Gate: `Manipulation/TypedReshapeViewShapeTests.cs`.
   outstanding bytes and coarse GC pressure. A paced gen-0 collection does not guarantee that a
   promoted wrapper has been reclaimed. See `PoolPacingTests` and `docs/plans/empty-allocation.md`.
 
+- At 64 MiB and above, the typed scalar fill constructor uses zeroed storage only for an all-zero
+  bit pattern after conversion. Signed zero and Decimal scale matter. Repeated nonzero fills can
+  reuse one exact-size block across dtypes after the last owner releases it. The slot is separate
+  from the ordinary buckets. `NUMSHARP_FILL_CACHE_MB` caps retention, `NUMSHARP_STREAMING_FILL_MB`
+  controls aligned AVX stores, and zero disables each feature. See `docs/plans/creation-fill.md`.
+
 - Buffers of one page or more (`SizeBucketedBufferPool.AlignedMinBytes` = 4096) start on a 64-byte boundary
   (`BufferAlignment`), whether fresh, zeroed, reused from a bucket or outside the pooled window. The C allocator aligns to
   16 bytes, which makes every second 32-byte vector load cross a cache line in half of all buffers; a kernel can align

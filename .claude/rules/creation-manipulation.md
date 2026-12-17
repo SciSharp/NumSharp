@@ -448,8 +448,9 @@ Ported from NumPy's C (gates `Backends/AllocationGuardTests.cs`, `Manipulation/R
   NumPy's order (`(-1, 2^62)` is `negative dimensions are not allowed`, `(2^62, -1)` is `array is too big; ...`). There
   are two wrap points, the byte count (`(2^31, 2^31)`) and the element count itself (`(2^62, 2^62)`), so the guard keys
   off the dimensions, never `shape.size`. The fills behind `np.full` / `np.full_like` / `np.ones` allocate from
-  `shape.size` directly and carry the call explicitly (`UnmanagedStorage.FullCore` / `OnesCore`, `NDArray.full_like`);
-  `UnmanagedMemoryBlock<T>`'s two allocating constructors hold a byte-count backstop.
+  `shape.size` directly and check dimensions explicitly in `UnmanagedStorage.FullCore` and `OnesCore`.
+  Scalar `full_like` passes its resolved layout through `FullCore` so that `ForFreshAllocation` also zeroes
+  strides on empty outputs. The allocating constructors of `UnmanagedMemoryBlock<T>` check byte counts.
 - `ndarray.resize` follows `PyArray_Resize_int`, which differs on three points: it breaks at the first zero dim
   (`a.resize((0,-1))` is legal and gives shape `(0,-1)`), its text omits "are" (`negative dimensions not allowed`), and
   an overflowing product is a `MemoryError`. It allocates by element count and relabels.
