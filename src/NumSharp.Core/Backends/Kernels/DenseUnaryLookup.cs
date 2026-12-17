@@ -1,3 +1,4 @@
+#nullable enable
 using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
@@ -6,66 +7,114 @@ using NumSharp.Utilities;
 
 namespace NumSharp.Backends.Kernels
 {
-    /// <summary>Fresh, contiguous exp and sin loops after NumPy's dtype resolution.</summary>
-    internal static unsafe class DenseUnaryLookup
+    /// <summary>Per-operation caches for fresh dense results after NumPy's dtype resolution.</summary>
+    internal sealed unsafe class DenseUnaryLookup
     {
-        // Small integer domains use the very same functions as the scalar IL. In
-        // particular, NDFloatMath implements NumPy's float32 polynomials.
-        private static readonly Lazy<Half[]> ByteExp = new(() => BuildBytes(false));
-        private static readonly Lazy<Half[]> ByteSin = new(() => BuildBytes(true));
-        private static readonly Lazy<float[]> ShortExp = new(() => BuildShorts(true, false));
-        private static readonly Lazy<float[]> ShortSin = new(() => BuildShorts(true, true));
-        private static readonly Lazy<float[]> UShortExp = new(() => BuildShorts(false, false));
-        private static readonly Lazy<float[]> UShortSin = new(() => BuildShorts(false, true));
-        private static readonly Lazy<double[]> IntExp = new(() => BuildWide(false));
-        private static readonly Lazy<double[]> IntSin = new(() => BuildWide(true));
+        private static readonly DenseUnaryLookup Exp = new(UnaryOp.Exp);
+        private static readonly DenseUnaryLookup Sin = new(UnaryOp.Sin);
+        private static readonly DenseUnaryLookup Exp2 = new(UnaryOp.Exp2);
+        private static readonly DenseUnaryLookup Cosh = new(UnaryOp.Cosh);
+        private static readonly DenseUnaryLookup Sinh = new(UnaryOp.Sinh);
+        private static readonly DenseUnaryLookup Log10 = new(UnaryOp.Log10);
+        private static readonly DenseUnaryLookup Tan = new(UnaryOp.Tan);
+        private static readonly DenseUnaryLookup ATan = new(UnaryOp.ATan);
 
-        private static Half[] BuildBytes(bool sin)
+        internal static DenseUnaryLookup? For(UnaryOp op) => op switch
+        {
+            UnaryOp.Exp => Exp,
+            UnaryOp.Sin => Sin,
+            UnaryOp.Exp2 => Exp2,
+            UnaryOp.Cosh => Cosh,
+            UnaryOp.Sinh => Sinh,
+            UnaryOp.Log10 => Log10,
+            UnaryOp.Tan => Tan,
+            UnaryOp.ATan => ATan,
+            _ => null
+        };
+
+        private const int Radius = 1024;
+        private readonly UnaryOp _op;
+        internal readonly HalfUnaryLookup HalfTable;
+        private readonly Lazy<Half[]> _bytes;
+        private readonly Lazy<float[]> _shorts;
+        private readonly Lazy<float[]> _ushorts;
+        private readonly Lazy<double[]> _wide;
+
+        private DenseUnaryLookup(UnaryOp op)
+        {
+            _op = op;
+            HalfTable = new(op);
+            _bytes = new(BuildBytes);
+            _shorts = new(() => BuildShorts(true));
+            _ushorts = new(() => BuildShorts(false));
+            _wide = new(BuildWide);
+        }
+
+        // Use the ordinary generated loop once per domain. These contiguous
+        // same-width operations read each lane before overwriting it.
+        internal static void Transform(UnaryOp op, NPTypeCode type, void* data, long count)
+        {
+            var kernel = DirectILKernelGenerator.GetUnaryKernel(new UnaryKernelKey(type, type, op, true));
+            long stride = 1;
+            kernel(data, data, &stride, &count, 1, count);
+        }
+
+        private Half[] BuildBytes()
         {
             var table = new Half[384];
             for (int i = -128; i <= 255; i++)
-                table[i + 128] = sin ? Half.Sin((Half)i) : Half.Exp((Half)i);
+                table[i + 128] = (Half)i;
+            fixed (Half* p = table)
+                Transform(_op, NPTypeCode.Half, p, table.Length);
             return table;
         }
 
-        private static float[] BuildShorts(bool signed, bool sin)
+        private float[] BuildShorts(bool signed)
         {
             var table = new float[65536];
-            if (!sin)
+            if (_op == UnaryOp.Exp)
             {
                 // NumPy's float32 exp is +0 at and below -104 and +inf from 89.
-                // Leave the underflow entries zero and compute just the finite band.
                 table.AsSpan(89, (signed ? 32768 : 65536) - 89).Fill(float.PositiveInfinity);
                 for (int x = signed ? -103 : 0; x <= 88; x++)
                     table[unchecked((ushort)x)] = NDFloatMath.Exp(x);
                 return table;
             }
-            for (int i = 0; i < table.Length; i++)
-            {
-                float x = signed ? unchecked((short)i) : i;
-                table[i] = NDFloatMath.Sin(x);
-            }
+
+            // A promoting loop always uses the scalar float32 operation, even
+            // where float32 -> float32 has a distinct vector implementation.
+            var input = signed ? NPTypeCode.Int16 : NPTypeCode.UInt16;
+            var kernel = DirectILKernelGenerator.GetUnaryKernel(new UnaryKernelKey(input, NPTypeCode.Single, _op, true));
+            const int chunk = 512;
+            ushort* indices = stackalloc ushort[chunk];
+            long stride = 1, n = chunk;
+            fixed (float* values = table)
+                for (int start = 0; start < table.Length; start += chunk)
+                {
+                    for (int i = 0; i < chunk; i++)
+                        indices[i] = (ushort)(start + i);
+                    kernel(indices, values + start, &stride, &n, 1, chunk);
+                }
             return table;
         }
 
-        private const int Radius = 1024;
-
-        private static double[] BuildWide(bool sin)
+        private double[] BuildWide()
         {
             var table = new double[2 * Radius];
             for (int i = 0; i < table.Length; i++)
-                table[i] = sin ? Math.Sin(i - Radius) : Math.Exp(i - Radius);
+                table[i] = i - Radius;
+            fixed (double* p = table)
+                Transform(_op, NPTypeCode.Double, p, table.Length);
             return table;
         }
 
-        internal static bool TryApply(UnaryOp op, NPTypeCode input, NPTypeCode output,
+        internal bool TryApply(NPTypeCode input, NPTypeCode output,
             byte* src, byte* dst, long n, UnaryKernel kernel)
         {
             if (n < 4096) return false;
-            bool sin = op == UnaryOp.Sin;
             if (output == NPTypeCode.Half && input is NPTypeCode.Boolean or NPTypeCode.Byte or NPTypeCode.SByte)
             {
-                var lookup = sin ? ByteSin : ByteExp;
+                var lookup = _bytes;
                 if (n < 65536 && !lookup.IsValueCreated) return false;
                 fixed (Half* table = lookup.Value)
                 {
@@ -81,9 +130,7 @@ namespace NumSharp.Backends.Kernels
             }
             if (output == NPTypeCode.Single && input is NPTypeCode.Int16 or NPTypeCode.UInt16 or NPTypeCode.Char)
             {
-                var table = input == NPTypeCode.Int16
-                    ? (sin ? ShortSin : ShortExp)
-                    : (sin ? UShortSin : UShortExp);
+                var table = input == NPTypeCode.Int16 ? _shorts : _ushorts;
                 if (n < 262144 && !table.IsValueCreated) return false;
                 fixed (float* values = table.Value)
                     for (long i = 0; i < n; i++) ((float*)dst)[i] = values[((ushort*)src)[i]];
@@ -94,13 +141,13 @@ namespace NumSharp.Backends.Kernels
             {
                 // The first table and generic loop cost more than a small input's
                 // scalar math. Once the table exists, smaller calls can reuse it.
-                if (n < 524288 && !(sin ? IntSin : IntExp).IsValueCreated) return false;
+                if (n < 524288 && !_wide.IsValueCreated) return false;
                 switch (input)
                 {
-                    case NPTypeCode.Int32: return Wide((int*)src, (double*)dst, n, sin);
-                    case NPTypeCode.UInt32: return Wide((uint*)src, (double*)dst, n, sin);
-                    case NPTypeCode.Int64: return Wide((long*)src, (double*)dst, n, sin);
-                    case NPTypeCode.UInt64: return Wide((ulong*)src, (double*)dst, n, sin);
+                    case NPTypeCode.Int32: return Wide((int*)src, (double*)dst, n);
+                    case NPTypeCode.UInt32: return Wide((uint*)src, (double*)dst, n);
+                    case NPTypeCode.Int64: return Wide((long*)src, (double*)dst, n);
+                    case NPTypeCode.UInt64: return Wide((ulong*)src, (double*)dst, n);
                 }
             }
 
@@ -117,13 +164,13 @@ namespace NumSharp.Backends.Kernels
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        private static bool Wide<T>(T* src, double* dst, long n, bool sin) where T : unmanaged, IBinaryInteger<T>
+        private bool Wide<T>(T* src, double* dst, long n) where T : unmanaged, IBinaryInteger<T>
         {
-            if (sin)
+            if (_op != UnaryOp.Exp)
             {
                 if (unchecked((ulong)(long.CreateSaturating(*src) + Radius)) >= 2 * Radius) return false;
                 // A miss leaves the ordinary loop in charge of the entire fresh output.
-                fixed (double* values = IntSin.Value)
+                fixed (double* values = _wide.Value)
                     for (long i = 0; i < n; i++)
                     {
                         ulong at = unchecked((ulong)(long.CreateSaturating(src[i]) + Radius));
@@ -135,7 +182,7 @@ namespace NumSharp.Backends.Kernels
             {
                 // exp(-1024) is already zero and exp(1023) is already infinity.
                 // Saturating conversion also puts the upper half of uint64 on the correct side.
-                fixed (double* values = IntExp.Value)
+                fixed (double* values = _wide.Value)
                     for (long i = 0; i < n; i++)
                     {
                         long x = Math.Clamp(long.CreateSaturating(src[i]), -Radius, Radius - 1);
