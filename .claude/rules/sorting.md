@@ -88,10 +88,15 @@ strict, bool the first True/False (0 when none; bool slabs stop once every lane 
 `TryExecuteAxisArgFast` accepts bool, integers, Char (as u16), f32 and f64 up to rank 64.
 The separate Half path uses neither of its thread-static hooks (`DefaultEngine.DisableFastAxisArg` /
 `FastAxisArgRuns`).
-- The 64-bit flat row kernel is NumPy's single-pass tournament (`ArgMaxInt64Tournament` / `ArgMinInt64Tournament` in
-  `DirectILKernelGenerator.Reduction.Arg.cs`, the port of `simd_argmax_{s64,u64}`): `Vector256.Max<long>/<ulong>` has no
-  AVX2 instruction. A 32-bit tournament is slower in cache, so 8-, 16- and 32-bit lanes keep the two-pass kernel; the
-  routing is gated on `Vector256.IsHardwareAccelerated`.
+- AVX2 `ArgBlockExtreme` in `DirectILKernelGenerator.Reduction.Arg.cs` handles dense flat inputs and
+  contiguous rows from 512 elements for 8/16-bit integers, 4,096 for 32-bit integers and float32/64,
+  and 16,384 for 64-bit integers. Four vector accumulators find the winning block. Check for NaNs
+  before native min/max, then locate the first matching lane in the first winning block.
+  Shorter 64-bit integer rows keep NumPy's single-pass `ArgMaxInt64Tournament` / `ArgMinInt64Tournament`.
+- Contiguous complex flat and axis reductions share `ArgReduceAxisComplex`. Only skip four values
+  when every real part strictly loses and the imaginary parts contain no NaN. For Decimal,
+  `TryDecimalArg` verifies equal sign, scale and upper digits while reducing low words, falling
+  back to the ordinary decimal comparison on a mismatch. See `DenseArgMathTests`.
 - An out-of-range axis is NumPy's AxisError (`np.argmax(a2d, -3)`; a 0-d input is raveled first, `PyArray_CheckAxis`:
   `axis-arguments.md`). `out=` is `TensorEngine.ReduceArgMax` / `ReduceArgMin`'s contract (`Default.ArgOut.cs`: the out's
   shape, its safe cast to intp, then the unsafe copy; a text operand's out is checked before its comparison).
@@ -174,7 +179,7 @@ sort_complex}.Test.cs` and the `sort`/`nanreduce` tiers. Sources:
     conversion would otherwise bind a positional bool to `out`).
   - Axis validation runs first for every dtype path, with NumPy's rule that a 0-d array accepts axis 0/-1. NumPy's
     NaN+Inf tie caveats fall out of the composition identically.
-- Flat `argmax`/`argmin` engine facts: Decimal takes the `ExecuteReducing` fallback family (`DecimalArg{Max,Min}Kernel`;
+- Flat `argmax`/`argmin` engine facts: the Decimal fallback uses `ExecuteReducing` (`DecimalArg{Max,Min}Kernel`;
   the IL arg kernel's `Bgt`/`Blt` cannot compare a 16-byte struct); Char rides the zero-copy uint16 reinterpret its amax
   uses; the strided/scalar IL step compares floats with ORDERED `Bgt`/`Blt` (the unordered `_Un` branches also fire when
   the ACCUMULATOR holds NaN, so every later finite value would steal the index). The reduce tier generates the flat

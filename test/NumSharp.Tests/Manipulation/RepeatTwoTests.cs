@@ -76,7 +76,7 @@ namespace NumSharp.Tests.Manipulation
                 for (int len = 512 - width; len < 528; len += width)
                 {
                     using var input = owner[$"-{len / width}:"];
-                    for (int n = 3; n <= Math.Max(5, 32 / width + 1); n++)
+                    for (int n = 3; n <= System.Math.Max(5, 32 / width + 1); n++)
                     {
                         using var count = np.array(new short[] { (short)n });
                         using var result = np.repeat(input, count);

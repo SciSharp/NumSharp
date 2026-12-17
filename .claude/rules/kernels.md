@@ -124,6 +124,15 @@ Index by all 16 input bits, including the sign of zero and NaN payloads. Preserv
 iterator for strided views, supplied outputs and masks. See `HalfArgMathTests` and the
 `HalfExpSin_AllEncodings` oracle.
 
+`DenseUnaryLookup` handles fresh, unmasked, dense `exp` and `sin` results after dtype resolution.
+The minimum length is 4,096. Boolean and byte inputs index a shared float16 table per operation.
+Int16 and UInt16 (also Char) have separate float32 tables built with `NDFloatMath` from 262,144
+elements. Int32 through UInt64 use float64 tables on [−1024, 1023]. Outside that interval `exp`
+already rounds to zero or infinity. `sin` falls back to the original kernel on a miss.
+Single, Double, Decimal and Complex compare equal raw runs of at least 16 values, use the ordinary
+kernel once per run, then resume the ordinary loop on an irregular suffix. The bit comparison keeps
+both zero signs and every NaN payload distinct. See `DenseArgMathTests` and `DenseArgMathOracleTests`.
+
 `np.power` on float16 is NumPy's HALF_power: an exact widen (a signalling NaN stays signalling), the CRT `powf`,
 `npy_float_to_half`, and no scalar-exponent fast path (`HalfPower` runs a vector widen and narrow around one `MathF.Pow`
 loop per 256-element block).
