@@ -6,17 +6,25 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Numerics;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using NumSharp;
+using NumSharp.Utilities;
 
 internal static class BroadcastCastProbe
 {
-    static void Main()
+    static void Main(string[] args)
     {
         CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
         if (typeof(np).Assembly.GetCustomAttribute<DebuggableAttribute>()?.IsJITOptimizerDisabled == true)
             throw new InvalidOperationException("Use a Release build of NumSharp.Core.");
         if (Environment.GetEnvironmentVariable("NS_PROBE_AFFINITY") is { Length: > 0 } affinity)
             Pin((IntPtr)Convert.ToInt64(affinity, 16));
+
+        if (args.Contains("types"))
+        {
+            MeasureTypes();
+            return;
+        }
 
         foreach (var (rows, width) in new[] { (8, 1024), (32, 1024), (63, 1024), (64, 1024), (65, 1024),
                                               (128, 128), (1024, 1024), (2048, 2048) })
@@ -50,6 +58,67 @@ internal static class BroadcastCastProbe
         }
     }
 
+    // Small integers are exact in all 15 lanes. Build the input and reference bytes directly
+    // from CLR values, including a separate 0/1 reference for a Boolean source.
+    private static (string name, NPTypeCode code, byte[] values, byte[] truth) Samples<T>(
+        string name, Func<int, T> convert) where T : unmanaged
+    {
+        int[] pattern = [0, 1, 2, 3, 7, 15, 31, 127];
+        byte[] Bytes(bool truth) => MemoryMarshal.AsBytes(
+            pattern.Select(x => convert(truth && x != 0 ? 1 : x)).ToArray().AsSpan()).ToArray();
+        return (name, InfoOf<T>.NPTypeCode, Bytes(false), Bytes(true));
+    }
+
+    private static void MeasureTypes()
+    {
+        const int n = 1024;
+        var types = new[]
+        {
+            Samples("bool", x => x != 0), Samples("int8", x => (sbyte)x), Samples("uint8", x => (byte)x),
+            Samples("int16", x => (short)x), Samples("uint16", x => (ushort)x), Samples("int32", x => x),
+            Samples("uint32", x => (uint)x), Samples("int64", x => (long)x), Samples("uint64", x => (ulong)x),
+            Samples("char", x => (char)x), Samples("float16", x => (Half)x), Samples("float32", x => (float)x),
+            Samples("float64", x => (double)x), Samples("complex128", x => new Complex(x, 0)),
+            Samples("decimal", x => (decimal)x)
+        };
+        foreach (var src in types)
+        {
+            var values = Enumerable.Repeat(src.values, n / 8).SelectMany(x => x).ToArray();
+            using var row = np.frombuffer(values, src.code);
+            using var rows = np.broadcast_to(row, new Shape(n, n));
+            using var columns = rows.T;
+            foreach (var dst in types)
+            {
+                if (src.code == dst.code) continue;
+                var pattern = src.code == NPTypeCode.Boolean ? dst.truth : dst.values;
+                foreach (bool column in new[] { false, true })
+                {
+                    string key = $"{src.name}-{dst.name}/{(column ? "column" : "row")}";
+                    var input = column ? columns : rows;
+                    NDArray Cast() => input.astype(dst.code);
+                    using (var result = Cast())
+                    {
+                        long[] strides = column ? [n, 1] : [1, n];
+                        if (result.typecode != dst.code || !result.shape.SequenceEqual(input.shape) ||
+                            !result.Shape.Strides.SequenceEqual(strides))
+                            throw new InvalidOperationException(key);
+                        using var transposed = column ? null : result.T;
+                        var bytes = (transposed ?? result).tobytes();
+                        int size = result.dtypesize;
+                        for (int i = 0; i < n; i++)
+                        {
+                            var expected = pattern.AsSpan(i % 8 * size, size);
+                            for (int j = 0; j < n; j++)
+                                if (!bytes.AsSpan((i * n + j) * size, size).SequenceEqual(expected))
+                                    throw new InvalidOperationException($"{key} at {i}, copy {j}");
+                        }
+                    }
+                    Time(key, Cast, sweep: true);
+                }
+            }
+        }
+    }
+
     private static void Pin(IntPtr mask)
     {
         if (OperatingSystem.IsWindows() || OperatingSystem.IsLinux())
@@ -75,18 +144,23 @@ internal static class BroadcastCastProbe
                 throw new InvalidOperationException(name);
         }
 
+        Time(name, Cast);
+    }
+
+    private static void Time(string name, Func<NDArray> cast, bool sweep = false)
+    {
         var timer = Stopwatch.StartNew();
-        while (timer.ElapsedMilliseconds < 80) Cast().Dispose();
-        Thread.Sleep(30);
+        while (timer.ElapsedMilliseconds < (sweep ? 12 : 80)) cast().Dispose();
+        Thread.Sleep(sweep ? 5 : 30);
         timer.Restart();
         int pilot = 0;
-        do { Cast().Dispose(); pilot++; } while (timer.ElapsedMilliseconds < 20);
-        int calls = Math.Max(1, (int)Math.Round(pilot * 0.01 / timer.Elapsed.TotalSeconds));
+        do { cast().Dispose(); pilot++; } while (timer.ElapsedMilliseconds < (sweep ? 4 : 20));
+        int calls = Math.Max(1, (int)Math.Round(pilot * (sweep ? 0.001 : 0.01) / timer.Elapsed.TotalSeconds));
         double best = double.MaxValue;
-        for (int round = 0; round < 15; round++)
+        for (int round = 0; round < (sweep ? 7 : 15); round++)
         {
             timer.Restart();
-            for (int i = 0; i < calls; i++) Cast().Dispose();
+            for (int i = 0; i < calls; i++) cast().Dispose();
             best = Math.Min(best, timer.Elapsed.TotalMicroseconds / calls);
         }
         Console.WriteLine($"{name}\t{best:R}");

@@ -9,6 +9,7 @@ reference. They apply to the specified inputs only. Remeasure on `journey5` with
 | Reuse repeated rows in integer reductions | Integrated | 318× for `sum` of a 1024×1024 int32 broadcast row along axis 1 | Integer promotion and wraparound, output layout, masks, offsets and strides |
 | [Extend row reuse to Boolean and Char](#boolean-and-char-results) | Integrated | Both operations faster across all 27 measured variants | Raw Boolean bytes, uint16 Char reference, accumulator width, tiny rows and output views |
 | Cast each distinct value once and fill the output columns | Integrated | 16–42× for repeated rows, depending on dtype and size | Preserve `order='K'`, conversion semantics, aliasing and writeability |
+| [Check broadcast casts across all numeric dtypes](#broadcast-casts-by-dtype) | Verified | Median speedup across 210 conversions of 54.99× for repeated rows and 5.06× for columns at 1024² | `FuzzMatrix` exercises both sides of the 64-repeat cutoff |
 | Vectorize Boolean to float16 conversion | Planned | 127× for 1,048,576 contiguous values | Normalize all nonzero storage bytes, check SIMD tails and scalar fallback |
 | Fuse dense float64 `isclose` | Planned | 12–17× for 1–4 million values with default tolerances | Preserve reference-operand asymmetry, separate rounding, equal infinities and NaNs |
 | Reuse the predicate in `allclose` | Planned | The current implementation builds a full mask. Direct reduction remains unmeasured. | Validate inputs before early exit, preserve `equal_nan` and broadcasting |
@@ -413,3 +414,107 @@ Run `BroadcastCastTests`, `RepeatedIntegerRowTests` and `StridedCastFenceTests` 
 `NUMSHARP_DEBUG_GUARD_PAGES=1`. For the first two classes repeat with `DOTNET_EnableHWIntrinsic=0`,
 then separately with `NS_BROADCAST_CAST_MIN_RUN=9223372036854775807` to force the original cast
 route. Clear all three variables before running the CI-filtered suite, `FuzzMatrix` and benchmarks.
+
+### Broadcast casts by dtype
+
+The numeric path in `52c37afd` is shared by all 15 numeric storage types. Every change of
+dtype can use it, including casts to and from Boolean, Char, Half, Complex and Decimal.
+The same-dtype, text, short-run and scalar cases retain their existing handling.
+
+The standard `astype_full.jsonl` repeated row has only four repeats. It misses the new path.
+[BroadcastCastOracleTests](../../test/NumSharp.Tests.Oracle/Fuzz/BroadcastCastOracleTests.cs) reuses
+the committed input and golden output bytes, independently of the engine's conversion functions.
+The two new `FuzzMatrix` tests check every element at 63, 64 and 65 repeats, with forward and reversed
+inputs in both orientations. They require the exact result dtype, shape, element strides, ownership,
+writeability and bytes, including signed zeros and NaN payloads. No registry exception applies.
+
+| Reference | Vectors | Layouts per vector | Cases per run |
+|---|---:|---:|---:|
+| NumPy native dtypes, 13 × 13 including copies | 169 | 12 | 2,028 |
+| Char as uint16 on either or both sides | 27 | 12 | 324 |
+| Decimal on either or both sides, exactly representable zero and one | 29 | 12 | 348 |
+| Additional vectors from the independent CLR Decimal corpus | 13 | 12 | 156 |
+| Total | 238 | 12 | 2,856 |
+
+Direct calls to NumPy 2.5.4 and 2.4.2 agreed with the expanded golden bytes and layout for all
+2,028 native cases. NumPy has no Decimal counterpart. Both tests passed on .NET 8 and .NET 10
+under guard pages with default hardware dispatch, AVX2 disabled, all intrinsics disabled, and
+the original route forced in a separate process.
+
+#### Oracle result on 17 December 2026
+
+**Passed on both targets** using the `journey5` engine at `bc97496a` and the two new tests.
+The TRX reports each contain 241 passed tests, zero failures and zero skips. The standard cast
+tests (`Astype_Smoke`, `Astype_Full`, `Cast_Boundary` and `DecimalAstype`) reported no excused
+differences. Other families in the full suite retain their documented divergence rules.
+
+| Release gate | .NET 8 | .NET 10 |
+|---|---:|---:|
+| `TestCategory=FuzzMatrix` including `RandomApiSoak` | 241/241 | 241/241 |
+| Broadcast cases in each of the four guard-page configurations | 2,856/2,856 | 2,856/2,856 |
+| CI-filtered unit suite, run separately | 24,333 passed | 24,339 passed |
+
+The unit suites skipped nine tests each. With the oracle running concurrently, the separate
+`np.nonzero` timing check missed its 32 ms limit on both targets (54 ms and 36 ms respectively).
+Both complete unit suites passed when rerun separately with the original threshold.
+
+The optional soak replayed 24,254 cases from ten fresh seeds. Regenerate in a scratch directory
+with the pinned Windows and WSL NumPy 2.5.4 environments, as in
+[the nightly workflow](../../.github/workflows/fuzz-soak.yml). Use NumPy's matching OpenBLAS
+library for the backend tests. Leave guard pages, SIMD and cast overrides unset for the full suite.
+
+```powershell
+$seeds = '474840370,608081323,670103765,883785537,1245012034,1556228175,1805670847,2334411798,2360857411,2972442165'
+python test/oracle/gen_random_oracle.py --seeds $seeds --out outputs/cast-soak
+$env:NUMSHARP_RANDOM_SOAK_DIR = (Resolve-Path outputs/cast-soak).Path
+dotnet test test/NumSharp.Tests.Oracle -c Release --filter 'TestCategory=FuzzMatrix' --logger 'trx;LogFilePrefix=fuzz'
+```
+
+For the strict cast checks alone, use `--filter 'FullyQualifiedName~BroadcastCastOracleTests'`.
+These tests read the checked-in data and require no random corpus generation.
+
+#### Performance across all 210 directed conversions
+
+The [full measurements](broadcast-cast-dtypes.csv) cover every change of numeric dtype on 1024 × 1024
+inputs. All 210 repeated rows improved in both rounds. For columns, 208 improved by best time and
+205 won both rounds. The median speedups across pairs were **54.99× for rows** and **5.06× for columns**.
+The general path already writes repeated columns in contiguous order. Repeated rows also gain from
+eliminating the long stride between successive stores.
+
+| Input → output | Row speedup | Column speedup | Row NPY/NS | Column NPY/NS |
+|---|---:|---:|---:|---:|
+| bool → float16 | 205.37× | 203.91× | 55.29 | 53.15 |
+| int8 → uint16 | 65.08× | 12.29× | 14.17 | 13.82 |
+| int32 → float64 | 16.96× | 1.63× | 8.63 | 8.42 |
+| int64 → uint64 | 19.03× | 0.98× | 11.62 | 13.41 |
+| uint64 → int64 | 17.32× | 0.99× | 11.37 | 10.79 |
+| float16 → float32 | 81.70× | 7.36× | 18.17 | 17.70 |
+| float32 → float64 | 18.05× | 1.72× | 11.15 | 10.44 |
+| float64 → int64 | 45.15× | 7.29× | 8.11 | 8.15 |
+| complex128 → float64 | 22.65× | 1.38× | 8.47 | 8.88 |
+| Decimal → float64 | 35.02× | 9.37× | — | — |
+
+The two column results below 1× were int64 ↔ uint64. Repeating the six closest or inconsistent
+column comparisons for eight alternating rounds of 15 longer batches gave median paired gains of
+1.020× and 1.022× for these two directions, with five and six wins out of eight. Treat them as ties.
+The benchmark covers long broadcasts only. The dense Boolean → float16 optimization is still open.
+
+The sweep used the same .NET 10 Release binary with the general route forced and with the default
+cutoff, alternating the order across two rounds. Each C# run took the best of seven warmed batches
+per pair. The NumPy 2.5.4 twin took the best of its warmed batches in a separate process. Both used
+affinity `0x14` and one computation thread. Each call allocates a result. The inputs cycle through
+0, 1, 2, 3, 7, 15, 31 and 127, with nonzero values mapped to true for Boolean. The probes checked
+every output value, dtype and layout before timing. The CSV records microseconds per call and
+the number of paired rounds won by the optimization. Speedup is general / optimized, NPY/NS is
+NumPy / optimized. Char uses uint16 in NumPy. Empty NumPy cells denote Decimal.
+
+Run the following with the affinity and thread settings above, then repeat the two managed commands
+in reverse order, setting or clearing the cutoff for each invocation.
+
+```powershell
+$env:NS_BROADCAST_CAST_MIN_RUN = '9223372036854775807'
+dotnet run -c Release --no-cache benchmark/nditer/probes/broadcast_cast_probe.cs -- types
+$env:NS_BROADCAST_CAST_MIN_RUN = $null
+dotnet run -c Release --no-cache benchmark/nditer/probes/broadcast_cast_probe.cs -- types
+python benchmark/nditer/probes/numpy_twins.py broadcast_cast types
+```

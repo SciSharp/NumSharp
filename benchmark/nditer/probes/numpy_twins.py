@@ -7,7 +7,7 @@
     python benchmark/nditer/probes/numpy_twins.py fancy_where [ABC] # twin of fancy_where_probe.cs (fancy index, where= runs, masked narrow rows; its section D is C#-only)
     python benchmark/nditer/probes/numpy_twins.py neighbours [EFG]  # twin of neighbours_probe.cs (fancy-index neighbours, where= neighbours, Tier 2 claims)
     python benchmark/nditer/probes/numpy_twins.py repeated_rows [types]  # twin of repeated_rows_probe.cs
-    python benchmark/nditer/probes/numpy_twins.py broadcast_cast    # twin of broadcast_cast_probe.cs
+    python benchmark/nditer/probes/numpy_twins.py broadcast_cast [types]  # twin of broadcast_cast_probe.cs
     python benchmark/nditer/probes/numpy_twins.py join before.tsv after.tsv [numpy.tsv]
 
 Run with OPENBLAS_NUM_THREADS=1 so nothing on the NumPy side fans out, and on a hybrid P/E-core host
@@ -618,6 +618,32 @@ def repeated_rows():
             measure("sum/dense", lambda: np.sum(dense, 1), sums)
 
 
+def broadcast_cast_types():
+    """All NumPy-backed dtype pairs. Char uses uint16. Decimal has no NumPy equivalent."""
+    import warnings
+
+    names = ("bool", "int8", "uint8", "int16", "uint16", "int32", "uint32", "int64", "uint64",
+             "char", "float16", "float32", "float64", "complex128")
+    types = {name: np.dtype("uint16" if name == "char" else name) for name in names}
+    values = [0, 1, 2, 3, 7, 15, 31, 127] * 128
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", np.exceptions.ComplexWarning)
+        for src, source in types.items():
+            rows = np.broadcast_to(np.array(values, dtype=source), (1024, 1024))
+            for dst, target in types.items():
+                if src == dst:
+                    continue
+                data = list(map(bool, values)) if src == "bool" else values
+                expected = np.broadcast_to(np.array(data, dtype=target), rows.shape)
+                for layout, a, want, strides in (("row", rows, expected, (1, 1024)),
+                                                  ("column", rows.T, expected.T, (1024, 1))):
+                    result = a.astype(target)
+                    np.testing.assert_array_equal(result, want, strict=True)
+                    assert tuple(s // target.itemsize for s in result.strides) == strides
+                    del result
+                    _nb_row(f"{src}-{dst}/{layout}", best_us(lambda: a.astype(target)))
+
+
 def broadcast_cast():
     """Allocating KEEPORDER casts of repeated rows, columns and controls, in microseconds."""
     def measure(key, a, expected, strides):
@@ -709,7 +735,10 @@ if __name__ == "__main__":
         else:
             repeated_rows()
     elif cmd == "broadcast_cast":
-        broadcast_cast()
+        if "types" in sys.argv[2:]:
+            broadcast_cast_types()
+        else:
+            broadcast_cast()
     elif cmd == "join":
         join(*sys.argv[2:])
     else:
