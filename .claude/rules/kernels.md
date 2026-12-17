@@ -116,20 +116,25 @@ operation needs real float math, all bit-exact with NumPy:
 - Scalar widen-unary for 16 transcendentals (`EmitUnaryHalfViaFloat`: `(Half)MathF.X((float)h)`, NumPy's npy_half
   model).
 
-`DenseUnaryLookup.For` selects `exp`, `sin`, `exp2`, `cosh`, `sinh`, `log10`, `tan` and `arctan` for
-fresh, unmasked dense results after dtype resolution. Strided views, supplied outputs and masks keep
-their ordinary routes. Each operation owns independent `Lazy<T>` tables.
+For fresh, unmasked dense results, `HalfUnaryLookup.For` selects float16 → float16 tables
+independently of the other dtypes handled by `DenseUnaryLookup.For`. The float16 set includes
+the exponential and logarithm families, trig, hyperbolic and their inverses, angles, square,
+square root and cube root. The aliases use their underlying operation's table. Absolute value
+clears the sign bit (four AVX2 vectors at a time), and real float16 conjugation copies the bytes.
+Strided views, supplied outputs and masks keep their ordinary routes.
 
 For float16, `HalfUnaryLookup` runs the direct IL kernel in place on all 65,536 input encodings once,
 then indexes the 128 KiB result by all 16 bits, including the zero sign and NaN payload. AVX2
 gathers 32 bits at each 16-bit offset and narrows to the low word. Keep the extra trailing
 word in the backing array so index 0xffff is safe. Other CPUs and tails use scalar loads. A first
-call of 262,144 elements builds the table. The six operations added after `exp` and `sin` also build
-on the second call of at least 65,536 elements. A positive `NS_HALF_LOOKUP_MIN` sets a single
-construction threshold instead. Once built, every dense float16 length can reuse the table.
+call of 262,144 elements builds the table. Repeated calls of 512 elements or more count up to
+65,536 elements apiece toward a cumulative 131,072 threshold per operation. A positive
+`NS_HALF_LOOKUP_MIN` sets a single construction threshold instead. Once built, every dense
+float16 length can reuse the table. The table is published once through `Lazy<T>`.
 See `HalfArgMathTests`, `UnaryTableTests` and `UnaryTableOracleTests`.
 
-For other dtypes the warm minimum is 4,096. Boolean and byte inputs share a float16 table per
+For other dtypes only `exp`, `sin`, `exp2`, `cosh`, `sinh`, `log10`, `tan` and `arctan` participate.
+The warm minimum is 4,096. Boolean and byte inputs share a float16 table per
 operation from 65,536 elements. Int16 and UInt16 (also Char) have separate float32 tables from
 262,144 elements. Preserve the promoting scalar loop even when the float32 array kernel uses SIMD.
 Int32 through UInt64 use float64 tables on [−1024, 1023] from 524,288 inputs. Outside that interval
