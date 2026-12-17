@@ -9,6 +9,7 @@
     python benchmark/nditer/probes/numpy_twins.py repeated_rows [types]  # twin of repeated_rows_probe.cs
     python benchmark/nditer/probes/numpy_twins.py bool_half         # twin of bool_half_probe.cs
     python benchmark/nditer/probes/numpy_twins.py half_scans DIR    # writes inputs for half_scans_probe.cs
+    python benchmark/nditer/probes/numpy_twins.py integer_masks DIR # reference for integer_masks_probe.cs
     python benchmark/nditer/probes/numpy_twins.py broadcast_cast [types|copies]  # twin of broadcast_cast_probe.cs
     python benchmark/nditer/probes/numpy_twins.py close [half]      # twin of close_probe.cs
     python benchmark/nditer/probes/numpy_twins.py join before.tsv after.tsv [numpy.tsv]
@@ -621,6 +622,65 @@ def repeated_rows():
             measure("sum/dense", lambda: np.sum(dense, 1), sums)
 
 
+def integer_masks(directory):
+    """Reference metadata and timings for integer_masks_probe.cs. Each call returns or fills a mask."""
+    from hashlib import sha256
+    from pathlib import Path
+
+    root = Path(directory)
+    root.mkdir(parents=True, exist_ok=True)
+    inputs = dict(Boolean="?", SByte="i1", Byte="u1", Int16="i2", UInt16="u2", Char="u2",
+                  Int32="i4", UInt32="u4", Int64="i8", UInt64="u8")
+    outputs = dict(inputs, Half="f2", Single="f4", Double="f8", Complex="c16")
+    rows = []
+
+    def measure(name, layout, a, out=None, where=None):
+        for fn in (np.isnan, np.isinf, np.isfinite):
+            key = f"{fn.__name__}/{name}/{layout}/{a.size}"
+            if where is not None:
+                call = lambda: fn(a, out=out, where=where)
+            elif out is not None:
+                call = lambda: fn(a, out=out)
+            else:
+                call = lambda: fn(a)
+            value = fn is np.isfinite
+            if out is not None:
+                out.fill(not value)
+            result = call()
+            assert out is None or result is out
+            assert result.dtype == (np.bool_ if out is None else out.dtype)
+            assert np.all(result == (value if where is None else np.where(where, value, not value)))
+            shape = ",".join(map(str, result.shape))
+            strides = ",".join(str(s // result.itemsize) for s in result.strides)
+            rows.append((key, shape, strides, sha256(result.tobytes()).hexdigest()))
+            del result
+            _nb_row(key, best_us(call))
+
+    n = 1 << 20
+    x = np.arange(2 * n, dtype=np.int32)
+    for name, dtype in inputs.items():
+        a = x[:n].astype(dtype)
+        measure(name, "flat", a)
+        measure(name, "out-Boolean", a, np.empty(n, dtype=bool))
+    for size in (33, 4096, 4 * n):
+        measure("Int32", "flat", np.arange(size, dtype=np.int32))
+    a = x[:n]
+    measure("Int32", "reversed", a[::-1])
+    measure("Int32", "step2", x[1::2])
+    measure("Int32", "F", a.reshape(1024, 1024).T)
+    measure("Int32", "permuted", a.reshape(32, 128, 256).transpose(1, 2, 0))
+    measure("Int32", "broadcast", np.broadcast_to(a[:1024], (1024, 1024)))
+    measure("Int32", "offset-out", a, np.empty(n + 1, dtype=bool)[1:])
+    measure("Int32", "F-out", a.reshape(1024, 1024), np.empty((1024, 1024), dtype=bool, order="F"))
+    for name, dtype in outputs.items():
+        if name != "Boolean":
+            measure("Int32", f"out-{name}", a, np.empty(n, dtype=dtype))
+    # Controls for the iterator fallback.
+    measure("Int32", "strided-out", a, np.empty(2 * n, dtype=bool)[1::2])
+    measure("Int32", "where", a, np.empty(n, dtype=bool), a % 3 != 1)
+    (root / "cases.tsv").write_text("".join("\t".join(r) + "\n" for r in rows), encoding="utf-8")
+
+
 def half_scans(directory):
     """Write inputs and NumPy prefix digests for half_scans_probe.cs, then time each call."""
     from hashlib import sha256
@@ -944,6 +1004,8 @@ if __name__ == "__main__":
         bool_half()
     elif cmd == "half_scans":
         half_scans(sys.argv[2])
+    elif cmd == "integer_masks":
+        integer_masks(sys.argv[2])
     elif cmd == "join":
         join(*sys.argv[2:])
     else:
