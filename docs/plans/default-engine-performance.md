@@ -15,7 +15,7 @@ reference. They apply to the specified inputs only. Remeasure on `journey5` with
 | [Reuse the predicate in `allclose`](#fused-close-comparisons) | Integrated | 16.06× for a full scan of 1,048,576 float64 pairs | Validate inputs before early exit, preserve `equal_nan` and broadcasting |
 | [Fuse `array_equal(equal_nan=True)` on dense real arrays](#fused-close-comparisons) | Integrated | 2.92× for a full scan of 1,048,576 float64 pairs with matching NaNs | Match paired NaNs, signed zeros, infinities and exact equality |
 | [Extend close comparisons to float16](#float16-close-comparisons) | Integrated | Default full scans of 1,048,576 values sped up 42.63× for `isclose` and 58.35× for `allclose` | Half rounding, adjacent values, subnormals, overflow, signed zeros and NaN payloads |
-| Accelerate float16 cumulative sums and products | Planned | About 4× for contiguous inputs | Pin the first element's zero sign, rounding after every step, subnormals, overflow and NaN payloads |
+| [Accelerate float16 cumulative sums and products](#float16-cumulative-sums-and-products) | Integrated | 4.15× for `cumsum` and 4.05× for `cumprod` at 1,048,576 contiguous elements | First-element bits, every rounding boundary, subnormals, overflow and NaN payloads |
 | Reuse the float64 sort result as radix scratch | Planned | 1.25× for 4,194,304 random values, 27× for the strictly increasing shortcut at 1,048,576 | Pin signed zeros and NaN bits. Keep in-place and index sorts separate. |
 | Reduce integer rows in physical order when the outer stride is negative | Planned | 8.7× for 1024×1024 int32 | Preserve logical output order and view offsets |
 | Fill constant masks for integer `isnan`, `isinf` and `isfinite` | Planned | 10.9× for `isnan` on 1,048,576 int32 values | Preserve result type and order, `out=` and `where=` |
@@ -867,4 +867,120 @@ records microseconds on stdout and buffer requests and managed allocation bytes 
 ```powershell
 dotnet run -c Release --no-cache benchmark/nditer/probes/close_probe.cs -- half
 python benchmark/nditer/probes/numpy_twins.py close half
+```
+
+## Float16 cumulative sums and products
+
+**Integrated on 17 December 2026.** The engine change is `1163eef7`, with the benchmark in `ed10e1e2`.
+The [full results](float16-scans.csv) compare two frozen versions on `journey5`. All 25 measured cases
+improved by both best and median time.
+
+### How the scan preserves NumPy's rounding
+
+NumPy's `PyUFunc_Accumulate` in `umath/ufunc_object.c` copies the first input of each line. The
+elementwise `HALF_add` and `HALF_multiply` loops in `umath/loops.c.src` widen both operands to float32
+and round each answer back to float16. The next step consumes that rounded value. For example, the
+cumulative product of `[65504, 2, 0.5]` is `[65504, inf, inf]`, and the cumulative sum of 4096 ones stops at 2048.
+
+- [ScanHalfLine](../../src/NumSharp.Core/Backends/Kernels/ILKernelGenerator.Scan.Half.cs) copies the first
+  word verbatim, including negative zero and signaling NaNs. Each later operation prefers the new input's
+  NaN, preserving its sign and payload and setting the quiet bit.
+- For normal results, one round-to-nearest-even operation on the float32 bits gives both the stored
+  binary16 word and the exact next accumulator. Subnormals widen as integer multiples of 2⁻²⁴. An
+  intermediate float32 subnormal cost more than the original loop in the first prototype. To round a
+  tiny answer, the kernel uses float32 spacing at 0.5, then restores the sign. Magnitudes at or above
+  the overflow midpoint of 65520 become signed infinity.
+- [The scan dispatcher](../../src/NumSharp.Core/Backends/Default/Math/Reduction/Default.Reduction.ScanHalf.cs)
+  reads contiguous flat inputs and 1-D views directly, with their offsets and signed strides. If a flat
+  scan needs a cast or a C-order ravel, the new output buffer holds that copy and is scanned in place.
+  Along an axis, both operations share NumPy's accumulate layout and the existing iterator.
+- [The row kernel](../../src/NumSharp.Core/Backends/Default/Math/Reduction/Default.Reduction.ScanRows.cs)
+  uses AVX2 across independent positions when a dense step spans at least 32 elements. It copies the
+  first row, then combines the previous output row with each input row using the existing binary16
+  arithmetic kernel. Each position still sees its prefixes in sequence.
+- Flat `cumprod` of a singleton matrix now keeps shape `(1,)` for every dtype. The old code squeezed
+  this result to a scalar. The float16 negative-zero case moved from the open-bugs group to normal CI.
+
+### Correctness checks
+
+- [x] NumPy 2.4.2 and 2.5.4 produced identical reference files. The replay compared 7,776 cases per
+  configuration, covering 41,381,964 result and destination elements. It included all 65,536 float16
+  encodings, both operand orders against 19 selected values, conversion from all supported numeric
+  input types into float16, signed strides, offsets, transposes, permutations, broadcasts, empty
+  and scalar inputs, negative axes, `out=` views and in-place writes. Char uses uint16 as its reference
+  and the Decimal fixtures use integers that are exact in both representations.
+- [x] Every value, result shape, dtype and ownership, writeability and contiguity flag matched. The
+  ordinary baseline had 620 cases with different value bits and three singleton shape differences.
+  All were fixed. The six remaining stride differences were in empty backing arrays supplied to
+  `out=`. They already had different strides on construction (one element in NumSharp, zero in NumPy).
+  Giving NumPy the same initial stride eliminated all six differences. Neither engine changes the caller's layout.
+- [x] The eight .NET 8 and .NET 10 configurations used normal hardware, AVX2 off, all hardware intrinsics
+  off, and the direct kernel generator off, each under guard pages. All produced identical signatures
+  before and after rebasing the scan changes onto `04663edf`. JIT disassembly confirmed both the
+  sequential loop and the AVX2 row kernel, and the sequential fallback with intrinsics off.
+- [x] Checked 253,956 float32 inputs including all finite half values, adjacent midpoints, the neighboring
+  floats on either side, both signs, overflow and infinity. Both the stored bits and the next accumulator
+  matched NumPy on .NET 8 and .NET 10 with normal and scalar dispatch.
+- [x] [HalfScanTests](../../test/NumSharp.Tests/Math/HalfScanTests.cs) pins exact prefixes and four
+  NumPy digests over all half encodings. It includes inaccessible pages on both sides of the input,
+  aliasing and strided destinations. The existing row comparison now also covers float16. All 99
+  focused tests passed in each of six guard-page runs across both frameworks and three SIMD modes.
+- [x] On the combined `journey5` revision the CI-filtered unit suite passed 24,356 tests on .NET 8 and
+  24,362 on .NET 10, with nine skips per framework. `FuzzMatrix` passed 240 per framework and skipped
+  the nightly `RandomApiSoak` test. Neither suite reported a failure.
+
+### Measured performance
+
+Times are milliseconds per allocating call on the i9-13900K, .NET 10 Release, single-threaded and
+pinned to logical CPUs 2 and 4. Each result was checked against NumPy 2.5.4 before timing, including
+the SHA-256 digest of **every prefix in logical order**. Speedup is baseline time divided by optimized
+time. NPY/NS is NumPy time divided by optimized time. Ratios use unrounded times.
+
+| Workload | Baseline | Optimized | Speedup | NumPy | NPY/NS |
+|---|---:|---:|---:|---:|---:|
+| `cumsum`, flat 1,048,576 | 13.021 | 3.136 | 4.15× | 7.702 | 2.46 |
+| `cumprod`, flat 1,048,576 | 13.415 | 3.310 | 4.05× | 7.113 | 2.15 |
+| `cumsum`, 1024×1024, axis 1 | 15.841 | 3.082 | 5.14× | 8.442 | 2.74 |
+| `cumprod`, 1024×1024, axis 1 | 14.503 | 3.447 | 4.21× | 8.879 | 2.58 |
+| `cumsum`, 1024×1024, axis 0 | 19.215 | 1.166 | 16.47× | 10.328 | 8.85 |
+| `cumprod`, 1024×1024, axis 0 | 20.018 | 1.015 | 19.73× | 11.596 | 11.43 |
+| `cumsum`, subnormal, 1,048,576 | 13.401 | 3.285 | 4.08× | 15.026 | 4.57 |
+| `cumprod`, subnormal, 1,048,576 | 13.275 | 3.695 | 3.59× | 15.561 | 4.21 |
+| `cumsum`, flat 4,194,304 | 55.770 | 15.692 | 3.55× | 54.957 | 3.50 |
+| `cumprod`, flat 4,194,304 | 53.416 | 15.698 | 3.40× | 51.523 | 3.28 |
+
+The four separate-process rounds alternated the order of the two builds. Each C# round used two warm-ups
+with a pause for compilation, then the best of 15 timed batches. The table uses the best batch across
+rounds. The 23 cases with at least 16,384 elements won in all four rounds. Both 33-element cases won
+in three. The CSV includes the four individual times for each engine and NumPy. Its `sum` and `prod` labels
+mean `cumsum` and `cumprod` respectively.
+
+The flat sum input is seeded random float16 data in [0.25, 0.75]. The flat product uses factors ±1 so
+it cannot collapse to zero early. For 1,048,576 elements, a second pattern cycling through
+`[1.25, -0.8, -0.5, 2]` measured 3.85× for `cumsum` and 3.84× for `cumprod`. A product that underflows to zero measured
+3.51×. The subnormal sum adds the smallest positive half. The subnormal product starts at that value
+and multiplies by ones.
+
+Host load varied during the large runs. A second check loaded both frozen builds into separate .NET
+assembly contexts in one process, reversed the load order in a second process, and alternated 40 paired
+batches in total. At 1,048,576 flat elements the best-time gains were 4.04× and 4.45× for sum and
+product. At 4,194,304 they were 4.11× and 4.00×, with paired median gains of 3.09× and 3.05×.
+The 4× estimate depends on the workload and timing method.
+
+### Reproduce the scan comparison
+
+The timed builds were `698b3191` and `a1aa85af` before the unrelated float16 comparison work landed.
+A separate run on `04663edf` and `ed10e1e2` checked the same scan source and inputs after the rebase.
+All 25 timings improved in that run. Use the latter pair of detached checkouts.
+Put the same [C# probe](../../benchmark/nditer/probes/half_scans_probe.cs)
+at the same relative path in both. Set `NS_PROBE_AFFINITY=0x14`, `DOTNET_TC_CallCountingDelayMs=0` and
+`OPENBLAS_NUM_THREADS=1` on this host. Run the [Python twin](../../benchmark/nditer/probes/numpy_twins.py)
+in the optimized checkout first. It writes the input arrays and reference digests to the shared directory.
+Run the C# command in each checkout. Save the three stdout streams and use `numpy_twins.py join`
+with the baseline, optimized and NumPy TSVs in that order.
+
+```powershell
+$fixtures = Join-Path $env:TEMP "numsharp-half-scans"
+python benchmark/nditer/probes/numpy_twins.py half_scans $fixtures
+dotnet run -c Release --no-cache benchmark/nditer/probes/half_scans_probe.cs -- $fixtures
 ```
