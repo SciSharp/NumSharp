@@ -4983,9 +4983,8 @@ namespace NumSharp.Backends.Iteration
         ///     The unified allocate-and-fill core for copying, retyping, and casting. Allocates a
         ///     fresh array of <paramref name="dstType"/> whose physical layout follows
         ///     <paramref name="order"/> (NumPy C/F/A/K resolved via <see cref="OrderResolver"/>),
-        ///     then fills it from <paramref name="src"/> through the in-place <see cref="Copy(NDArray, NDArray)"/>
-        ///     primitive. Every elementwise concern — broadcast, arbitrary strides, transpose, and
-        ///     cross-dtype conversion — is absorbed by the NDIter copy core, so a single call covers
+        ///     then fills it from <paramref name="src"/>. A broadcast cast can fill a whole run per
+        ///     conversion. Other layouts use <see cref="Copy(NDArray, NDArray)"/>. A single call covers
         ///     <c>ndarray.copy()</c>, <c>astype()</c>, and <c>Clone()</c> alike.
         /// </summary>
         /// <param name="dstType">dtype DESCRIPTOR of the result (equal to <paramref name="src"/>'s for a plain copy/retype). A
@@ -5018,7 +5017,8 @@ namespace NumSharp.Backends.Iteration
             dst.TensorEngine = engine;
             try
             {
-                Copy(dst, src);
+                if (!src.Shape.IsBroadcasted || !TryCastBroadcastRuns(dst, src))
+                    Copy(dst, src);
             }
             catch
             {
@@ -5026,6 +5026,72 @@ namespace NumSharp.Backends.Iteration
                 throw;
             }
             return dst;
+        }
+
+        // A scalar conversion plus a vectorized fill loses to the strided kernels on short runs.
+        // The int32 -> float64 row crosses over near 16 repeats, some byte outputs only above 32.
+        private static readonly long BroadcastCastMinRun =
+            long.TryParse(Environment.GetEnvironmentVariable("NS_BROADCAST_CAST_MIN_RUN"), out var n) && n >= 2
+                ? n : 64;
+
+        /// <summary>
+        /// Cast a broadcast operand into the fresh dense result of <see cref="CopyAs"/>. NumPy's
+        /// KEEPORDER puts the zero-stride axes innermost. For example, source strides (0, 1) give
+        /// destination strides (1, rows), so one converted value fills one contiguous column.
+        /// </summary>
+        private static bool TryCastBroadcastRuns(NDArray dst, NDArray src)
+        {
+            var from = src.GetTypeCode;
+            var to = dst.GetTypeCode;
+            if (from == to || from == NPTypeCode.String || to == NPTypeCode.String)
+                return false;
+
+            var shape = src.Shape;
+            var dims = shape.dimensions;
+            var ss = shape.strides;
+            var ds = dst.Shape.strides;
+            // The fastest output axis that changes the source address starts a new run.
+            // Read the allocated strides so this also works for explicit C/F order and permutations.
+            int axis = -1;
+            long run = shape.size;
+            for (int d = 0; d < dims.Length; d++)
+            {
+                if (dims[d] > 1 && ss[d] != 0 && ds[d] < run)
+                {
+                    axis = d;
+                    run = ds[d];
+                }
+            }
+            if (axis < 0 || run < BroadcastCastMinRun)
+                return false; // Includes scalar broadcasts, already handled by Copy.
+
+            int srcBytes = src.dtypesize, dstBytes = dst.dtypesize;
+            long width = dims[axis], step = ss[axis] * srcBytes;
+            byte* output = (byte*)dst.Address;
+            for (long start = 0; start < shape.size; start += width * run)
+            {
+                // Decode only the outer coordinates, once per block. A single broadcast row
+                // or column has just the first block, with all outer coordinates zero.
+                long offset = shape.offset;
+                if (start != 0)
+                {
+                    for (int d = 0; d < dims.Length; d++)
+                    {
+                        if (ds[d] > run && dims[d] > 1 && ss[d] != 0)
+                            offset += start / ds[d] % dims[d] * ss[d];
+                    }
+                }
+
+                byte* input = (byte*)src.Address + offset * srcBytes;
+                for (long i = 0; i < width; i++)
+                {
+                    NDIterCasting.ConvertValue(input, output, from, to);
+                    ILKernelGenerator.ReplicateFirstElement(output, run, dstBytes);
+                    input += step;
+                    output += run * dstBytes;
+                }
+            }
+            return true;
         }
 
         /// <summary>
@@ -5051,7 +5117,7 @@ namespace NumSharp.Backends.Iteration
                 // True KEEPORDER (PyArray_NewLikeArray NPY_KEEPORDER): a neither-contiguous source
                 // allocates along its SORTED STRIDE PERM rather than collapsing to C — a 3-D
                 // transpose keeps its exact stride order (a neither-contiguous owned result) and a
-                // broadcast's stride-0 axes sort slowest (F-ish layout). Probed NumPy 2.4.2 via
+                // broadcast's stride-0 axes become the fastest output axes. Probed NumPy 2.4.2 via
                 // copy/astype/np.sort order='K'. Sources that ARE C- or F-contiguous fall through
                 // to the binary resolve below, which is exact for them.
                 return srcShape.KeepOrder();

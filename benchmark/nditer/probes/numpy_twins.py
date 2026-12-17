@@ -7,6 +7,7 @@
     python benchmark/nditer/probes/numpy_twins.py fancy_where [ABC] # twin of fancy_where_probe.cs (fancy index, where= runs, masked narrow rows; its section D is C#-only)
     python benchmark/nditer/probes/numpy_twins.py neighbours [EFG]  # twin of neighbours_probe.cs (fancy-index neighbours, where= neighbours, Tier 2 claims)
     python benchmark/nditer/probes/numpy_twins.py repeated_rows     # twin of repeated_rows_probe.cs
+    python benchmark/nditer/probes/numpy_twins.py broadcast_cast    # twin of broadcast_cast_probe.cs
     python benchmark/nditer/probes/numpy_twins.py join before.tsv after.tsv [numpy.tsv]
 
 Run with OPENBLAS_NUM_THREADS=1 so nothing on the NumPy side fans out, and on a hybrid P/E-core host
@@ -571,6 +572,39 @@ def repeated_rows():
             measure("sum/dense", lambda: np.sum(dense, 1), sums)
 
 
+def broadcast_cast():
+    """Allocating KEEPORDER casts of repeated rows, columns and controls, in microseconds."""
+    def measure(key, a, expected, strides):
+        dtype = expected.dtype
+        result = a.astype(dtype)
+        np.testing.assert_array_equal(result, expected, strict=True)
+        assert tuple(s // dtype.itemsize for s in result.strides) == strides
+        del result
+        _nb_row(key, best_us(lambda: a.astype(dtype)))
+
+    for rows, width in [(8, 1024), (32, 1024), (63, 1024), (64, 1024), (65, 1024),
+                        (128, 128), (1024, 1024), (2048, 2048)]:
+        row = np.arange(-width // 2, width // 2, dtype=np.int32)
+        a = np.broadcast_to(row, (rows, width))
+        exact = np.broadcast_to(row.astype(np.float64), a.shape)
+        measure(f"i32-f64/row/{rows}x{width}", a, exact, (1, rows))
+        if rows != width:
+            continue
+        fractions = row + 0.75
+        b = np.broadcast_to(fractions, a.shape)
+        truncated = np.broadcast_to(np.array([int(x) for x in fractions], dtype=np.int64), a.shape)
+        measure(f"f64-i64/row/{rows}x{width}", b, truncated, (1, rows))
+        if rows == 1024:
+            measure("i32-f64/column", a.T, exact.T, (rows, 1))
+            measure("f64-i64/column", b.T, truncated.T, (rows, 1))
+            measure("i32-c128/column", a.T, np.broadcast_to(row.astype(np.complex128), a.shape).T, (rows, 1))
+            measure("i32-f64/reversed", a[:, ::-1], exact[:, ::-1], (1, rows))
+            measure("i32-f64/dense", a.copy(), exact, (width, 1))
+            multi = np.broadcast_to(row.reshape(1, 32, 1, 32), (9, 32, 8, 32))
+            values = np.broadcast_to(row.astype(np.float64).reshape(1, 32, 1, 32), multi.shape)
+            measure("i32-f64/9x32x8x32", multi, values, (8, 2304, 1, 72))
+
+
 def join(before, after, numpy_tsv=None):
     def load(path):
         d = {}
@@ -625,6 +659,8 @@ if __name__ == "__main__":
         neighbours(sys.argv[2] if len(sys.argv) > 2 else "EFG")
     elif cmd == "repeated_rows":
         repeated_rows()
+    elif cmd == "broadcast_cast":
+        broadcast_cast()
     elif cmd == "join":
         join(*sys.argv[2:])
     else:

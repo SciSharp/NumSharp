@@ -480,13 +480,15 @@ namespace NumSharp.Backends.Kernels
         /// <exception cref="NotSupportedException"><paramref name="itemSize"/> is not a NumSharp element width.</exception>
         internal static unsafe void ReplicateFirstElement(byte* block, long n, int itemSize)
         {
+            // Include the seed in the fill. Skipping one element misaligns every vector store
+            // in an aligned output column and makes some stores cross cache lines.
             switch (itemSize)
             {
-                case 1: FillWith(block + 1, n - 1, *block); return;
-                case 2: FillWith((ushort*)block + 1, n - 1, *(ushort*)block); return;
-                case 4: FillWith((uint*)block + 1, n - 1, *(uint*)block); return;
-                case 8: FillWith((ulong*)block + 1, n - 1, *(ulong*)block); return;
-                case 16: FillWith((Block16*)block + 1, n - 1, *(Block16*)block); return;
+                case 1: FillWith(block, n, *block); return;
+                case 2: FillWith((ushort*)block, n, *(ushort*)block); return;
+                case 4: FillWith((uint*)block, n, *(uint*)block); return;
+                case 8: FillWith((ulong*)block, n, *(ulong*)block); return;
+                case 16: FillWith((Block16*)block, n, *(Block16*)block); return;
                 default: throw new NotSupportedException(string.Create(CultureInfo.InvariantCulture, $"ReplicateFirstElement: element size {itemSize}"));
             }
         }
