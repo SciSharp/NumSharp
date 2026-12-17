@@ -22,6 +22,30 @@ namespace NumSharp.Tests.Backends.Unmanaged
     public unsafe class PoolBufferAlignmentTests : TestClass
     {
         [TestMethod]
+        public void ClearRecycledChecksEveryLaneAndClearsPartialTails()
+        {
+            foreach (int n in new[] { 32767, 32768, 32769, 32895, 32896, 33023, 33024, 200000 })
+            {
+                var ptr = SizeBucketedBufferPool.Take(n);
+                try
+                {
+                    var bytes = new Span<byte>((void*)ptr, n);
+                    bytes.Clear();
+                    for (int lane = 0; lane < 256; lane++)
+                    {
+                        // The last full block is preceded by zeros. In guard mode
+                        // the last byte of the tail borders an inaccessible page.
+                        bytes[(n / 256 - 1) * 256 + lane] = (byte)(1 << (lane % 8));
+                        bytes[n - 1] |= 1;
+                        SizeBucketedBufferPool.ClearRecycled((byte*)ptr, n);
+                        Assert.AreEqual(-1, bytes.IndexOfAnyExcept((byte)0), $"{n}/{lane}");
+                    }
+                }
+                finally { SizeBucketedBufferPool.Return(ptr, n); }
+            }
+        }
+
+        [TestMethod]
         [DoNotParallelize]
         public void ZeroedHandoutsClearEveryByteOfReturnedBuffers()
         {

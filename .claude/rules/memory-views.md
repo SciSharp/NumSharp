@@ -155,6 +155,12 @@ Gate: `Manipulation/TypedReshapeViewShapeTests.cs`.
   outstanding bytes and coarse GC pressure. A paced gen-0 collection does not guarantee that a
   promoted wrapper has been reclaimed. See `PoolPacingTests` and `docs/plans/empty-allocation.md`.
 
+- Linux zeroed requests from 4 KiB through 1 MiB can take an exclusive exact-size pool hit.
+  `ClearRecycled` skips writes only over complete blocks whose bytes were all checked for zero.
+  It clears any other suffix in full. Never infer contents from a previous owner's flags or
+  dtype. Misses and other sizes retain calloc, and guard pages bypass reuse. The handout
+  increments `ZeroedAllocs` once. See `docs/plans/remaining-float16.md`.
+
 - At 64 MiB and above, the typed scalar fill constructor uses zeroed storage only for an all-zero
   bit pattern after conversion. Signed zero and Decimal scale matter. Repeated nonzero fills can
   reuse one exact-size block across dtypes after the last owner releases it. The slot is separate

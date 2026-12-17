@@ -3,6 +3,8 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 using System.Threading;
 
 namespace NumSharp.Backends.Unmanaged.Pooling
@@ -463,7 +465,7 @@ namespace NumSharp.Backends.Unmanaged.Pooling
         /// <summary>How many Return calls freed the buffer (bucket full / out-of-range).</summary>
         public static long ReturnsFreed => Interlocked.Read(ref _returnsFreed);
 
-        /// <summary>How many TakeZeroed calls went straight to calloc (the np.zeros fast path).</summary>
+        /// <summary>Number of zeroed handouts, including cleared Linux pool hits.</summary>
         public static long ZeroedAllocs => Interlocked.Read(ref _zeroedAllocs);
 
         /// <summary>How many gen-0 collections the pool has requested (pacing; see the class header).</summary>
@@ -586,7 +588,7 @@ namespace NumSharp.Backends.Unmanaged.Pooling
                     _buckets.TryGetValue(bytes, out var bucket) && bucket.Stack.TryPop(out ptr))
                 {
                     Interlocked.Decrement(ref bucket.Depth);
-                    NativeMemory.Clear((void*)ptr, (nuint)bytes);
+                    ClearRecycled((byte*)ptr, (int)bytes);
                 }
                 else
                     ptr = AllocFreshZeroed(bytes);
@@ -594,6 +596,41 @@ namespace NumSharp.Backends.Unmanaged.Pooling
             if (bytes > 0)
                 AccountTake(bytes);
             return ptr;
+        }
+
+        /// <summary>
+        /// A returned zero array (for example the imaginary part of a real input) can
+        /// still be all zeros. Check every byte of a prefix before skipping its stores.
+        /// At the first nonzero block clear that block and everything after it. No
+        /// state about the previous owner or its writeability is trusted.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        internal static void ClearRecycled(byte* p, int bytes)
+        {
+            // On worker2 a 200 KB zero buffer took 1.26 µs to check versus 3.58 µs
+            // to clear. For small buffers the ordinary memset is already cheap.
+            int i = 0;
+            if (bytes >= 32 * 1024 && Avx512BW.IsSupported)
+            {
+                for (; i <= bytes - 256; i += 256)
+                {
+                    var lo = Vector512.Load(p + i) | Vector512.Load(p + i + 64);
+                    var hi = Vector512.Load(p + i + 128) | Vector512.Load(p + i + 192);
+                    if ((lo | hi) != Vector512<byte>.Zero) break;
+                }
+            }
+            else if (bytes >= 32 * 1024 && Avx2.IsSupported)
+            {
+                for (; i <= bytes - 128; i += 128)
+                {
+                    var lo = Avx2.Or(Avx.LoadVector256(p + i), Avx.LoadVector256(p + i + 32));
+                    var hi = Avx2.Or(Avx.LoadVector256(p + i + 64), Avx.LoadVector256(p + i + 96));
+                    var bits = Avx2.Or(lo, hi);
+                    if (!Avx.TestZ(bits, bits)) break;
+                }
+            }
+            if (i < bytes)
+                NativeMemory.Clear(p + i, (nuint)(bytes - i));
         }
 
         /// <summary>Guard-mode allocation: a page-protected buffer, tracked for <see cref="Return"/>.</summary>
