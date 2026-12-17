@@ -22,6 +22,7 @@ reference. They apply to the specified inputs only. Remeasure on `journey5` with
 | Reuse the float64 sort result as radix scratch | Planned | 1.25× for 4,194,304 random values, 27× for the strictly increasing shortcut at 1,048,576 | Pin signed zeros and NaN bits. Keep in-place and index sorts separate. |
 | Reduce integer rows in physical order when the outer stride is negative | Planned | 8.7× for 1024×1024 int32 | Preserve logical output order and view offsets |
 | [Fill constant masks for integer `isnan`, `isinf` and `isfinite`](#constant-integer-classification-masks) | Integrated | 10.9× prototype, 10.87× paired and 9.65× in separate processes for `isnan` on 1,048,576 int32 values | Result dtype and order, scalar flags, `out=` identity, aliasing and `where=` |
+| [Extend classification to floating-point, complex and Decimal inputs](#floating-point-complex-and-decimal-classification) | Integrated | 3.13–3.54× for fresh float16 masks, 1.19–1.33× for fresh complex128 masks at 1,048,576 elements on the combined revision | NaN payloads, infinities, subnormals, component combinations, output overlap and masks |
 
 ## Second survey on journey5
 
@@ -1616,4 +1617,158 @@ $env:OPENBLAS_NUM_THREADS = "1"
 $fixtures = Join-Path $env:TEMP "numsharp-integer-masks"
 python benchmark/nditer/probes/numpy_twins.py integer_masks $fixtures
 dotnet run -c Release --no-cache benchmark/nditer/probes/integer_masks_probe.cs -- $fixtures
+```
+
+## Floating-point, complex and Decimal classification
+
+**Integrated on 17 December 2026.** The [CSV](numeric-predicates.csv) initially compares `edcbc46b`
+with `19a2cda1`. After rebasing on the broadcast-unary work at `857510a5`, the engine and tests
+are in `eb992cdf` and the benchmark in `f6c01806`. The broadcast shortcut covers other operations.
+All ten signature files were byte-identical after rebasing. Both updated builds on .NET 8 and
+.NET 10 also passed the same 180 benchmark fixtures.
+
+### How the predicates work
+
+- [ExecuteClassification](../../src/NumSharp.Core/Backends/Default/Math/DefaultEngine.UnaryOp.cs)
+  allocates the Boolean result directly in NumPy's output order. Decimal, like the integer types,
+  has no NaN or infinity. Its masks are constant for any input layout.
+- [The dense kernels](../../src/NumSharp.Core/Backends/Kernels/Direct/DirectILKernelGenerator.Unary.Classification.cs)
+  implement NumPy's `HALF` and `CDOUBLE` classification rules in `numpy/_core/src/umath/loops.c.src`.
+  Clearing the IEEE sign bit leaves an integer magnitude. It is less than the infinity encoding
+  for finite values, equal for infinity, and greater for all NaNs, including signaling NaNs.
+- On AVX2, each float16 step compares two vectors of 16 words and packs 32 Boolean bytes.
+  Each complex128 step tests the real and imaginary parts of eight values. Both must be finite.
+  Either can be NaN or infinite, so `complex(inf, nan)` satisfies both `isinf` and `isnan`.
+  The last partial block uses the same comparisons one element at a time.
+- Float32 and float64 already had vectorized value checks. A prototype replacing them gave mixed
+  results, so both keep those kernels. The new dispatch reuses them for a compatible `out`.
+- [The output path](../../src/NumSharp.Core/Backends/Default/Math/DefaultEngine.UfuncOut.cs)
+  performs the existing validation before choosing a kernel. A constant can fill any dense numeric
+  output, including a cast or an expanded shape. With value-dependent results, a dense linear write
+  requires a Boolean destination, the same element count after broadcasting, a common C or F traversal
+  order and disjoint byte ranges. Each base address includes its view offset. The iterator still handles
+  masked writes, overlap, casts and incompatible layouts.
+
+### Numeric predicate verification
+
+- [x] NumPy 2.4.2 and 2.5.4 produced identical references for 27,387 cases across all 15 numeric types.
+  The baseline and optimized code agreed with NumPy on result bytes, shapes, strides, dtype and flags,
+  supplied-output identity and writes to the backing arrays. Char uses uint16. NumPy has no direct
+  Decimal equivalent, so the replay uses integers exactly representable in float64 and Decimal.
+- [x] All 273,870 comparisons passed on the optimized code. Each framework ran five times under
+  guard pages with default hardware, AVX2 off, BMI2 requested off, all hardware intrinsics off and
+  direct IL off. Runtime flags confirmed the portable packing path on .NET 8 with AVX2 on and BMI2 off.
+  On this .NET 10 host the separate BMI2 switch left BMI2 enabled. Its AVX2-off run disabled both.
+- [x] [NumericPredicateTests](../../test/NumSharp.Tests/Logic/NumericPredicateTests.cs) pins NumPy
+  digests for all 65,536 float16 words and all 256 pairs of 16 selected double component encodings.
+  It also checks tails ending at the last input and output elements, overlapped Boolean aliases,
+  destination order and Decimal extremes. JIT disassembly confirmed the AVX2 loops and the existing
+  Single and Double predicate kernels.
+- [x] Text retains its own dispatch. The two NumPy versions agreed on 12 text controls. Both
+  NumSharp runtimes matched the values and error messages. For `StringDType`, `isinf` and
+  `isfinite` report NumSharp's `UFuncNoLoopError` subclass of `UFuncTypeError`. NumPy names
+  `UFuncTypeError`. `isnan` still recognizes a NaN-like missing value on the appropriate descriptor.
+- [x] All 102 focused tests passed in each of eight guard-page runs on the combined revision.
+  A clean checkout initially skipped 18 extra OpenBLAS packaging tests. After staging the local
+  Windows DLL verified against the repository's SHA-256 pin, the CI-filtered unit suite passed
+  24,383 tests on .NET 8 and 24,389 on .NET 10, with nine skips per framework.
+  `FuzzMatrix` passed 243 tests and skipped only the nightly `RandomApiSoak` per framework.
+  Both suites finished with zero failures.
+
+### Numeric predicate timings
+
+The i9-13900K ran .NET 10 Release and NumPy 2.5.4 on logical CPUs 2 and 4, with one compute
+thread. Every benchmark checked the full result digest, dtype, shape, strides and supplied-output
+identity before timing. A fresh mask includes allocation and disposal. Supplied buffers were reused.
+
+The 180 rows separate 129 cases using a new kernel or fill, 24 fresh Single and Double cases that
+keep their existing SIMD value checks, and 27 controls using `where` or a reversed non-Decimal
+input. The fresh Single and Double cases now allocate their typed result directly. Their million-element
+timings were mixed, so there is no general speedup claim for them. The controls had a 1.01× median
+best-time ratio across the first paired measurements.
+
+1. **Paired measurements.** Two assembly load contexts in the same process alternated which version
+   ran first. A second process reversed load order, giving 30 paired batches per row. Of the 129
+   cases with new computation, 128 improved by best time and 126 by median time.
+2. **Separate processes.** Two rounds reversed build order, each using the best of 11 C# batches
+   after warm-up. Comparing minima gave 127 wins. Host load varied. For example, complex128
+   `isnan` with an output buffer lost by this measure (0.85×) and won in the paired run (1.51×).
+3. **Longer repeat.** To investigate the discrepancies, we repeated every 33-element and
+   1,048,576-element flat and Boolean-output case plus every offset-output case. These 75 rows
+   used longer warm-up, 40 paired batches and fixed batch sizes (20,000 small calls or five large
+   calls). All 63 cases with new computation improved by both best and median time in this repeat.
+   The slowest median gain was 1.18×. The other 66 cases with new computation improved by both
+   measures in the original paired run. The CSV retains every measurement method.
+
+**1,048,576 contiguous elements**, microseconds per call before → after from the longer repeat.
+Speedup divides the best baseline time by the best optimized time. Ratios use unrounded times.
+
+| Input | Output | `isnan` | `isinf` | `isfinite` |
+|---|---|---:|---:|---:|
+| float16 | Fresh | 343.70 → 72.48 (4.74×) | 232.86 → 66.58 (3.50×) | 231.70 → 68.72 (3.37×) |
+| float16 | Boolean `out` | 343.94 → 61.80 (5.57×) | 341.38 → 61.06 (5.59×) | 443.48 → 68.90 (6.44×) |
+| float32 | Fresh | 106.26 → 105.12 (1.01×) | 108.78 → 120.20 (0.90×) | 109.08 → 109.22 (1.00×) |
+| float32 | Boolean `out` | 434.12 → 112.96 (3.84×) | 462.76 → 107.36 (4.31×) | 469.80 → 111.42 (4.22×) |
+| float64 | Fresh | 211.22 → 202.40 (1.04×) | 236.34 → 234.22 (1.01×) | 194.08 → 191.62 (1.01×) |
+| float64 | Boolean `out` | 601.26 → 194.52 (3.09×) | 728.58 → 198.16 (3.68×) | 362.86 → 199.64 (1.82×) |
+| complex128 | Fresh | 1711.68 → 1030.10 (1.66×) | 2094.20 → 1062.44 (1.97×) | 1863.28 → 1185.30 (1.57×) |
+| complex128 | Boolean `out` | 1686.66 → 1320.04 (1.28×) | 2196.36 → 1402.62 (1.57×) | 2319.98 → 942.94 (2.46×) |
+| Decimal | Fresh | 1059.74 → 14.74 (71.90×) | 966.32 → 15.90 (60.77×) | 997.92 → 15.46 (64.55×) |
+| Decimal | Boolean `out` | 699.98 → 15.04 (46.54×) | 1065.88 → 15.02 (70.96×) | 1208.12 → 14.94 (80.86×) |
+
+The following ratios use the separate-process runs, where the same fixtures were timed on NumPy 2.5.4.
+NPY/NS divides the fastest NumPy batch by the fastest optimized NumSharp batch. Higher is better.
+Decimal is absent because NumPy has no equivalent fixed-width decimal dtype.
+
+| Input | Output | `isnan` NPY/NS | `isinf` NPY/NS | `isfinite` NPY/NS |
+|---|---|---:|---:|---:|
+| float16 | Fresh | 13.99 | 10.35 | 13.02 |
+| float16 | Boolean `out` | 16.60 | 9.00 | 7.36 |
+| float32 | Fresh | 2.60 | 4.08 | 2.73 |
+| float32 | Boolean `out` | 0.78 | 0.97 | 0.78 |
+| float64 | Fresh | 9.30 | 7.60 | 2.26 |
+| float64 | Boolean `out` | 0.81 | 1.08 | 0.45 |
+| complex128 | Fresh | 5.34 | 1.88 | 1.76 |
+| complex128 | Boolean `out` | 1.09 | 3.43 | 2.35 |
+
+The CSV uses `baseline_us`, `optimized_us`, `numpy_us` and `gain` for separate-process minima,
+`paired_*` for the original paired comparison and `long_*` for the longer repeat. `median_gain` is
+the ratio of the separate process medians. Each paired median is the median of individual batch
+ratios. The three win counts are out of two, 30 and 40 respectively. Blank cells indicate a
+measurement that does not apply to that row.
+
+### Verification against the final journey5 parent
+
+After rebasing, we repeated 30 paired batches per row on `857510a5` and `f6c01806`, reversing
+the assembly load order after 15 batches. We checked all three predicates on all five input
+types, with fresh masks and Boolean `out`, at 4,096 and 1,048,576 elements. All 48 cases using
+a new kernel or fill improved by both best and median time. The median best-time gain across
+those cases was 4.66× at 4,096 elements and 3.32× at 1,048,576. The other 12 rows use the
+existing float32 and float64 value kernels. The CSV's `combined_*` columns hold this repeat.
+
+Best-time gains at 1,048,576 elements are shown below. The first three columns are fresh masks.
+
+| Input | `isnan` | `isinf` | `isfinite` | `isnan` with `out` | `isinf` with `out` | `isfinite` with `out` |
+|---|---:|---:|---:|---:|---:|---:|
+| float16 | 3.13× | 3.54× | 3.27× | 5.33× | 5.99× | 4.81× |
+| float32 | 0.93× | 1.05× | 0.97× | 4.23× | 2.82× | 3.37× |
+| float64 | 1.01× | 1.00× | 1.00× | 3.10× | 2.59× | 2.01× |
+| complex128 | 1.19× | 1.33× | 1.30× | 1.59× | 1.31× | 1.61× |
+| Decimal | 60.62× | 63.83× | 34.12× | 72.28× | 63.90× | 55.49× |
+
+### Reproduce the numeric predicate comparison
+
+Use detached checkouts of `857510a5` and `f6c01806`. Copy the
+[C# probe](../../benchmark/nditer/probes/numeric_predicates_probe.cs) to the same path on the baseline.
+Run the [NumPy twin](../../benchmark/nditer/probes/numpy_twins.py) once from the newer checkout.
+Then run the C# command on both builds. The affinity below selects the measured machine's two P-cores.
+Save the three output streams and use `numpy_twins.py join before.tsv after.tsv numpy.tsv`.
+
+```powershell
+$env:NS_PROBE_AFFINITY = "0x14"
+$env:DOTNET_TC_CallCountingDelayMs = "0"
+$env:OPENBLAS_NUM_THREADS = "1"
+$fixtures = Join-Path $env:TEMP "numsharp-numeric-predicates"
+python benchmark/nditer/probes/numpy_twins.py numeric_predicates $fixtures
+dotnet run -c Release --no-cache benchmark/nditer/probes/numeric_predicates_probe.cs -- $fixtures
 ```

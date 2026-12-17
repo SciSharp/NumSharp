@@ -987,13 +987,29 @@ namespace NumSharp.Backends
             if (target.size == 0)
                 return target;
 
-            // The validated out may expand the input or alias it. A constant needs
-            // no input reads. Fill packs it once and respects the view's offset.
-            if (where is null && IsClassification(op) && IsNumPyIntegerKind(inputType)
+            if (where is null && IsClassification(op)
                 && (target.Shape.IsContiguous || target.Shape.IsFContiguous))
             {
-                target.fill(op == UnaryOp.IsFinite);
-                return target;
+                // Constants need no reads, so expansion, casting and aliasing are all safe.
+                if (HasOnlyFiniteValues(inputType))
+                {
+                    target.fill(op == UnaryOp.IsFinite);
+                    return target;
+                }
+
+                // Shapes already broadcast together. Equal counts exclude expansion.
+                // A linear bool store must follow the input order and never overwrite
+                // unread input bytes (out may be a byte view of the input).
+                if (target.typecode == NPTypeCode.Boolean && nd.size == target.size
+                    && ((nd.Shape.IsContiguous && target.Shape.IsContiguous)
+                        || (nd.Shape.IsFContiguous && target.Shape.IsFContiguous))
+                    && DirectILKernelGenerator.Enabled
+                    && NDMemOverlap.SolveMayShareMemory(nd, target, 0) == MemOverlap.No
+                    && DirectILKernelGenerator.GetDenseClassificationKernel(op, inputType) is { } kernel)
+                {
+                    RunDenseClassification(kernel, nd, target);
+                    return target;
+                }
             }
 
             // Body construction — same decision tree as TryExecuteUnaryOpViaNDIter.

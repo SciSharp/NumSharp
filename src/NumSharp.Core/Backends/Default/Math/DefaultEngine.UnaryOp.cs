@@ -595,24 +595,43 @@ namespace NumSharp.Backends
             if (@out is not null || where is not null)
                 return ExecuteUnaryOp(nd, op, NPTypeCode.Boolean, @out, where);
 
-            bool constant = IsNumPyIntegerKind(nd.GetTypeCode);
+            bool constant = HasOnlyFiniteValues(nd.GetTypeCode);
+            UnaryKernel kernel = null;
             if (!constant && DirectILKernelGenerator.Enabled)
             {
-                using var result = ExecuteUnaryOp(nd, op, NPTypeCode.Boolean);
-                return result.AsGeneric<bool>();
+                if (nd.Shape.IsContiguous || nd.Shape.IsFContiguous)
+                    kernel = DirectILKernelGenerator.GetDenseClassificationKernel(op, nd.GetTypeCode);
+                if (kernel is null)
+                {
+                    using var result = ExecuteUnaryOp(nd, op, NPTypeCode.Boolean);
+                    return result.AsGeneric<bool>();
+                }
             }
 
-            // loops_autovec.dispatch.c.src: integer classification never reads the input.
-            // Allocate the typed result directly, including for a permuted view or 0-d scalar.
+            // Allocate the typed result in NumPy's order. Dense inputs and their fresh
+            // masks have the same traversal order, including for F-contiguous inputs.
             var mask = NewArray<bool>(ClassificationOutputShape(nd), false);
             if (constant)
-            {
                 mask.Storage.InternalArray.Fill(op == UnaryOp.IsFinite);
-                return mask.PyArray_Return();
-            }
+            else if (kernel is not null)
+                RunDenseClassification(kernel, nd, mask);
+            else
+                // Use the iterator's input-typed loop when debugging without direct IL.
+                return ExecuteUnaryUfuncInto(nd, op, nd.GetTypeCode, NPTypeCode.Boolean, mask, null).PyArray_Return();
+            return mask.PyArray_Return();
+        }
 
-            // Use the iterator's input-typed loop when debugging without direct IL.
-            return ExecuteUnaryUfuncInto(nd, op, nd.GetTypeCode, NPTypeCode.Boolean, mask, null).PyArray_Return();
+        // Like NumPy's integer and Boolean loops, System.Decimal has no NaN or infinity.
+        private static bool HasOnlyFiniteValues(NPTypeCode type)
+            => type == NPTypeCode.Decimal || IsNumPyIntegerKind(type);
+
+        private static unsafe void RunDenseClassification(UnaryKernel kernel, NDArray input, NDArray mask)
+        {
+            byte* src = (byte*)input.Address + input.Shape.offset * input.Storage.ItemBytes;
+            byte* dst = (byte*)mask.Address + mask.Shape.offset;
+            kernel(src, dst, null, null, 0, mask.size);
+            GC.KeepAlive(input);
+            GC.KeepAlive(mask);
         }
 
         private static bool IsClassification(UnaryOp op)

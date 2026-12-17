@@ -12,6 +12,7 @@
     python benchmark/nditer/probes/numpy_twins.py half_arg_math DIR # writes inputs for half_arg_math_probe.cs
     python benchmark/nditer/probes/numpy_twins.py repeat_two DIR    # inputs for repeat_two_probe.cs
     python benchmark/nditer/probes/numpy_twins.py integer_masks DIR # reference for integer_masks_probe.cs
+    python benchmark/nditer/probes/numpy_twins.py numeric_predicates DIR # reference for numeric_predicates_probe.cs
     python benchmark/nditer/probes/numpy_twins.py broadcast_unary DIR  # writes inputs for broadcast_unary_probe.cs
     python benchmark/nditer/probes/numpy_twins.py broadcast_cast [types|copies]  # twin of broadcast_cast_probe.cs
     python benchmark/nditer/probes/numpy_twins.py close [half]      # twin of close_probe.cs
@@ -738,6 +739,60 @@ def broadcast_unary(directory):
             print(*case, sep="\t", file=f)
 
 
+def numeric_predicates(directory):
+    """Generate classification cases for numeric_predicates_probe.cs, then time NumPy in µs."""
+    from hashlib import sha256
+    from pathlib import Path
+
+    root = Path(directory)
+    root.mkdir(parents=True, exist_ok=True)
+    rows = []
+
+    def measure(name, layout, a, out=None, where=None):
+        for fn in (np.isnan, np.isinf, np.isfinite):
+            key = f"{fn.__name__}/{name}/{layout}/{a.size}"
+            if where is not None:
+                call = lambda: fn(a, out=out, where=where)
+            elif out is not None:
+                call = lambda: fn(a, out=out)
+            else:
+                call = lambda: fn(a)
+            if out is not None:
+                out.fill(fn is not np.isfinite)
+            y = call()
+            assert y.shape == a.shape and y.dtype == np.bool_ and (out is None or y is out)
+            rows.append((key, ",".join(map(str, y.shape)), ",".join(map(str, y.strides)),
+                         sha256(y.tobytes()).hexdigest()))
+            del y
+            # Decimal fixtures contain small integers with exact float64 representations.
+            # NumPy has no corresponding dtype to time.
+            if name != "Decimal":
+                _nb_row(key, best_us(call))
+
+    n = 1 << 20
+    rng = np.random.default_rng(8754)
+    for name, dtype in (("Half", "f2"), ("Single", "f4"), ("Double", "f8"),
+                        ("Complex", "c16"), ("Decimal", "f8")):
+        if name == "Decimal":
+            x = rng.integers(-10000, 10000, n).astype(dtype)
+        else:
+            x = rng.standard_normal(n).astype(dtype)
+            x[::113], x[1::113], x[2::113] = np.nan, np.inf, -np.inf
+            if name == "Complex":
+                x.imag = rng.standard_normal(n)
+                x.imag[::127], x.imag[1::127] = np.inf, np.nan
+        np.save(root / f"{name}.npy", x)
+        for count in (33, 4096, 65536, n):
+            measure(name, "flat", x[:count])
+            measure(name, "out", x[:count], np.empty(count, dtype=bool))
+        m = x.reshape(1024, 1024).T
+        measure(name, "F-out", m, np.empty_like(m, dtype=bool))
+        measure(name, "offset-out", x[1:], np.empty(n, dtype=bool)[1:])
+        measure(name, "reversed", x[::-1])
+        measure(name, "where", x, np.empty(n, dtype=bool), np.arange(n) % 3 != 1)
+    (root / "cases.tsv").write_text("".join("\t".join(r) + "\n" for r in rows), encoding="utf-8")
+
+
 def half_scans(directory):
     """Write inputs and NumPy prefix digests for half_scans_probe.cs, then time each call."""
     from hashlib import sha256
@@ -1211,6 +1266,8 @@ if __name__ == "__main__":
         repeat_two(sys.argv[2])
     elif cmd == "integer_masks":
         integer_masks(sys.argv[2])
+    elif cmd == "numeric_predicates":
+        numeric_predicates(sys.argv[2])
     elif cmd == "broadcast_unary":
         broadcast_unary(sys.argv[2])
     elif cmd == "join":
