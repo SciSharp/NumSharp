@@ -191,6 +191,10 @@ mapped memory ends. Two tools make it fail:
   `SessionAuditOpenBugsTests` in `NumSharp.Tests.Build.Analyzer` (the gate lets a holder escape inside a tuple or an
   `out` parameter, whose arrays come back disposed; NDW012 on an `out=` call's result; the weave target's Inputs
   without the weaver; no `buildTransitive/` asset for transitive consumers; the interop packages without NDW020).
+  `Ndw012OpenBugsTests` in the same project holds the 2026-12-17 NDW012 survey's two: an array a method creates and
+  converts out of NDArray (`(double)np.sum(a)`, `(double[])`, `(List<double>)`) is never reported, because the analysis
+  follows every conversion as if it were the array itself; and both NDArray texts' titles still say "never disposed,
+  returned, stored, or scoped", the claim a91f2e73 took out of the message.
   `OpenBugs.NDExprReview.cs` holds the 2026-11-21 review of `NDExpr` / `np.evaluate` (64,000 random trees against NumPy
   2.5.4 through every internal route, and a read of the binding, typing and host code), each asserted with NumPy's
   printed answers. Still open: the vectorized fused kernel's stack frame grows about quadratically with the operand
