@@ -975,33 +975,39 @@ namespace NumSharp.Backends.Kernels
         /// The half min/max kernels keep the first zero's sign and the first NaN's payload,
         /// so the first raw match in the winning block is exactly the required index.
         /// </summary>
-        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static unsafe long HalfArgExtreme(Half* src, long n, long stride, bool isMax)
         {
             if (n == 0) return -1;
             if (Half.IsNaN(*src) || stride == 0) return 0;
+            if (stride == 1 && n >= Vector256<ushort>.Count && Avx2.IsSupported && Sse41.IsSupported)
+                return HalfArgContiguous((ushort*)src, n, isMax);
 
-            if (stride != 1 || n < 32 || !Avx2.IsSupported || !Sse41.IsSupported)
+            double best = (double)*src;
+            long index = 0;
+            for (long i = 1; i < n; i++)
             {
-                double best = (double)*src;
-                long index = 0;
-                for (long i = 1; i < n; i++)
+                double value = (double)src[i * stride];
+                if (double.IsNaN(value)) return i;
+                if (isMax ? value > best : value < best)
                 {
-                    double value = (double)src[i * stride];
-                    if (double.IsNaN(value)) return i;
-                    if (isMax ? value > best : value < best)
-                    {
-                        best = value;
-                        index = i;
-                    }
+                    best = value;
+                    index = i;
                 }
-                return index;
             }
+            return index;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe long HalfArgContiguous(ushort* bits, long n, bool isMax)
+        {
+            // NumPy stops at the first NaN. Check the first vector before scanning a block.
+            uint mask = HalfNaNMask(bits);
+            if (mask != 0) return BitOperations.TrailingZeroCount(mask) >> 1;
 
             // Bound the work after an early NaN and keep the second scan local. Only the
             // block size is int-sized. The position in the original array is always long.
             const int blockSize = 4096;
-            ushort* bits = (ushort*)src;
             long winner = 0;
             ushort bestBits = 0;
             float extreme = 0;

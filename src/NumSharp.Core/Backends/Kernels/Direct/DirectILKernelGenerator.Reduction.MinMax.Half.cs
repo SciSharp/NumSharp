@@ -277,6 +277,14 @@ namespace NumSharp.Backends.Kernels
         private static ushort HalfUnkeyScalar(ushort k)
             => (k & 0x8000) != 0 ? (ushort)(k ^ 0x8000) : (ushort)~k;
 
+        // Two bits per half. After masking the sign, both operands fit a signed comparison.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static unsafe uint HalfNaNMask(ushort* p)
+        {
+            var mag = Avx2.And(Avx.LoadVector256((short*)p), Vector256.Create((short)0x7fff));
+            return (uint)Avx2.MoveMask(Avx2.CompareGreaterThan(mag, Vector256.Create((short)0x7c00)).AsByte());
+        }
+
         /// <summary>
         /// First element whose magnitude exceeds +inf (i.e. any-sign NaN), verbatim bits.
         /// SIMD probe + movemask so an early NaN in a large array is found at scan speed;
@@ -288,15 +296,11 @@ namespace NumSharp.Backends.Kernels
             long i = 0;
             if (Avx2.IsSupported)
             {
-                var m7fff = Vector256.Create((short)0x7FFF);
-                var vinf = Vector256.Create((short)0x7C00);
                 for (; i + 16 <= n; i += 16)
                 {
-                    var mag = Avx2.And(Avx.LoadVector256((short*)(p + i)), m7fff);
-                    var isNan = Avx2.CompareGreaterThan(mag, vinf); // both ≤ 0x7fff: sign-safe
-                    int mask = Avx2.MoveMask(isNan.AsByte());
+                    uint mask = HalfNaNMask(p + i);
                     if (mask != 0)
-                        return p[i + (BitOperations.TrailingZeroCount((uint)mask) >> 1)];
+                        return p[i + (BitOperations.TrailingZeroCount(mask) >> 1)];
                 }
             }
             for (; i < n; i++)
@@ -341,15 +345,12 @@ namespace NumSharp.Backends.Kernels
             long i = n;
             if (Avx2.IsSupported)
             {
-                var m7fff = Vector256.Create((short)0x7FFF);
-                var vinf = Vector256.Create((short)0x7C00);
                 for (; i >= 16; i -= 16)
                 {
-                    var mag = Avx2.And(Avx.LoadVector256((short*)(p + i - 16)), m7fff);
-                    int mask = Avx2.MoveMask(Avx2.CompareGreaterThan(mag, vinf).AsByte());
+                    uint mask = HalfNaNMask(p + i - 16);
                     // Each 16-bit lane sets two mask bits; the highest set bit belongs to the highest NaN lane.
                     if (mask != 0)
-                        return p[i - 16 + ((31 - BitOperations.LeadingZeroCount((uint)mask)) >> 1)];
+                        return p[i - 16 + ((31 - BitOperations.LeadingZeroCount(mask)) >> 1)];
                 }
             }
             for (; i > 0; i--)

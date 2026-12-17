@@ -46,6 +46,28 @@ namespace NumSharp.Tests.Math
         }
 
         [TestMethod]
+        public void FirstNaNInAnyLaneWinsEvenOverInfinity()
+        {
+            const int width = 4097;
+            var values = new Half[32 * width];
+            for (int i = 0; i < 32; i++)
+            {
+                int offset = i * width;
+                values[offset] = Half.PositiveInfinity;
+                values[offset + 1] = Half.NegativeInfinity;
+                values[offset + i] = BitConverter.UInt16BitsToHalf((ushort)(i % 2 == 0 ? 0xfc01 : 0x7e47));
+                values[offset + i + 1] = Half.NaN;
+            }
+            using var flat = np.array(values);
+            using var a = flat.reshape(32, width);
+            using var max = np.argmax(a, axis: 1);
+            using var min = np.argmin(a, axis: 1);
+            long[] expected = Enumerable.Range(0, 32).Select(i => (long)i).ToArray();
+            CollectionAssert.AreEqual(expected, max.ToArray<long>());
+            CollectionAssert.AreEqual(expected, min.ToArray<long>());
+        }
+
+        [TestMethod]
         public void AxisOrderKeepdimsAndStridedOutput()
         {
             // NumPy: zeros((3, 65), 'f2') with two extremes and one NaN per the assignments below.

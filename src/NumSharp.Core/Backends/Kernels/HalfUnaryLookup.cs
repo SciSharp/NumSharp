@@ -11,10 +11,10 @@ namespace NumSharp.Backends.Kernels
     internal static unsafe class HalfUnaryLookup
     {
         // Including construction, both operations lost at 65,536 and barely won at 102,400.
-        // Only a large call pays for a table. Its 128 KiB are shared by all subsequent calls.
+        // Allow headroom for first-use JIT work. Each table costs 128 KiB, once per operation.
         internal static readonly long BuildThreshold =
             long.TryParse(Environment.GetEnvironmentVariable("NS_HALF_LOOKUP_MIN"), out long n) && n > 0
-                ? n : 131072;
+                ? n : 262144;
 
         private static readonly Lazy<ushort[]> ExpTable = new(() => Build(UnaryOp.Exp));
         private static readonly Lazy<ushort[]> SinTable = new(() => Build(UnaryOp.Sin));
