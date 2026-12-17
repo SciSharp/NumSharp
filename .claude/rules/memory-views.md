@@ -147,6 +147,14 @@ Gate: `Manipulation/TypedReshapeViewShapeTests.cs`.
 
 ## The buffer pool
 
+- On a miss or low-water hit, `SizeBucketedBufferPool` checks for net growth of at least
+  `PaceThresholdBytes` **before** charging the incoming buffer. `Take` and `TakeZeroed` charge only
+  after successful allocation. `Return` and `AccountForeignRelease` reduce that window with a
+  compare-and-swap loop, floored at zero because a finalizer may belong to an older window.
+  `BookForeign` / `ReturnForeign` use a separate growth window. All routes still balance the shared
+  outstanding bytes and coarse GC pressure. A paced gen-0 collection does not guarantee that a
+  promoted wrapper has been reclaimed. See `PoolPacingTests` and `docs/plans/empty-allocation.md`.
+
 - Buffers of one page or more (`SizeBucketedBufferPool.AlignedMinBytes` = 4096) start on a 64-byte boundary
   (`BufferAlignment`), whether fresh, zeroed, reused from a bucket or outside the pooled window. The C allocator aligns to
   16 bytes, which makes every second 32-byte vector load cross a cache line in half of all buffers; a kernel can align

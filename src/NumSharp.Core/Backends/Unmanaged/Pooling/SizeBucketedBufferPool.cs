@@ -39,13 +39,13 @@ namespace NumSharp.Backends.Unmanaged.Pooling
     ///     (measured: 1K float32 unary 16% hit-rate; 100K ~35 µs/op of soft
     ///     faults — 7× the kernel's own time).
     ///
-        ///     A miss or low bucket requests a blocking, non-compacting gen-0
-        ///     collection after a window of net growth in buffers still in use.
-        ///     Check BEFORE charging the new buffer. Its owner does not exist
-        ///     yet, so even one very large request cannot collect its own wrapper.
-        ///     A caller disposing one result before requesting the next therefore
-        ///     adds no pressure to this window. Dropped wrappers still accumulate
-        ///     until a collection queues their finalizers and refills the buckets.
+    ///     A miss or low bucket requests a blocking, non-compacting gen-0
+    ///     collection after a window of net growth in buffers still in use.
+    ///     Check BEFORE charging the new buffer. Its owner does not exist
+    ///     yet, so even one very large request cannot collect its own wrapper.
+    ///     A caller disposing one result before requesting the next therefore
+    ///     adds no pressure to this window. Dropped wrappers still accumulate
+    ///     until a collection queues their finalizers and refills the buckets.
     ///     Opt-out: <c>NUMSHARP_POOL_GC_PACING=0</c>; window:
     ///     <c>NUMSHARP_POOL_GC_PACING_MB</c> (default 16).
     ///
