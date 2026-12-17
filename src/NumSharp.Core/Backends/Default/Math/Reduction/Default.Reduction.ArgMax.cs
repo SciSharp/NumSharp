@@ -380,32 +380,14 @@ namespace NumSharp.Backends
             long* coords = stackalloc long[Math.Max(outNdim, 1)];
             for (int d = 0; d < outNdim; d++) coords[d] = 0;
 
-            bool isArgMax = op == ReductionOp.ArgMax;
             for (long outIdx = 0; outIdx < outputCount; outIdx++)
             {
                 long baseOffset = 0;
                 for (int d = 0; d < outNdim; d++)
                     baseOffset += coords[d] * outStrides[d];
 
-                long bestIdx = 0;
-                var best = *(basePtr + baseOffset);
-                bool nanSeen = double.IsNaN(best.Real) || double.IsNaN(best.Imaginary);
-                if (!nanSeen)
-                {
-                    for (long i = 1; i < axisSize; i++)
-                    {
-                        var v = *(basePtr + baseOffset + i * axisStride);
-                        if (double.IsNaN(v.Real) || double.IsNaN(v.Imaginary))
-                        {
-                            bestIdx = i; nanSeen = true; break;
-                        }
-                        bool wins = isArgMax
-                            ? (v.Real > best.Real || (v.Real == best.Real && v.Imaginary > best.Imaginary))
-                            : (v.Real < best.Real || (v.Real == best.Real && v.Imaginary < best.Imaginary));
-                        if (wins) { best = v; bestIdx = i; }
-                    }
-                }
-                retPtr[outIdx] = bestIdx;
+                retPtr[outIdx] = DirectILKernelGenerator.ArgReduceAxisComplex(
+                    basePtr + baseOffset, axisSize, axisStride, op);
 
                 for (int d = outNdim - 1; d >= 0; d--)
                 {

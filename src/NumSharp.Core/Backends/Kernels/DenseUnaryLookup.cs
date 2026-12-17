@@ -136,8 +136,8 @@ namespace NumSharp.Backends.Kernels
             long stride = 1, one = 1;
             for (int i = 0; i < n;)
             {
-                int end = i + 1;
-                while (end < n && src[end].Equals(src[i])) end++;
+                int offset = new ReadOnlySpan<T>(src + i, n - i).IndexOfAnyExcept(src[i]);
+                int end = offset < 0 ? n : i + offset;
                 if (end - i < 16)
                 {
                     // Mixed data: stop testing, and keep all subsequent work on the

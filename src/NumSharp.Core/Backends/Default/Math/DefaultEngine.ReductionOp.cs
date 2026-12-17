@@ -718,7 +718,6 @@ namespace NumSharp.Backends
                 // zero-copy reinterpret MaxElementwiseCharFallback rides (indices are unchanged
                 // by a view over the same layout). This case used to throw NotSupportedException.
                 NPTypeCode.Char => ExecuteElementReduction<long>(arr.view(typeof(ushort)), ReductionOp.ArgMax, NPTypeCode.UInt16),
-                // B12: Complex IL kernel tiebreak is wrong; fallback uses lexicographic compare.
                 NPTypeCode.Complex => ArgMaxComplexFallback(arr),
                 _ => throw new NotSupportedException($"ArgMax not supported for type {inputType}")
             };
@@ -733,6 +732,9 @@ namespace NumSharp.Backends
         /// </summary>
         private unsafe long ArgMaxDecimalFallback(NDArray arr)
         {
+            if (arr.Shape.IsContiguous && DirectILKernelGenerator.TryDecimalArg(
+                    (decimal*)arr.Address + arr.Shape.offset, arr.size, true, out long index))
+                return index;
             using var iter = NDIterRef.New(arr, NDIterGlobalFlags.EXTERNAL_LOOP,
                 NPY_ORDER.NPY_CORDER, NPY_CASTING.NPY_SAFE_CASTING);
             var a = iter.ExecuteReducing<DecimalArgMaxKernel, DecimalArgAccumulator>(
@@ -742,6 +744,9 @@ namespace NumSharp.Backends
 
         private unsafe long ArgMinDecimalFallback(NDArray arr)
         {
+            if (arr.Shape.IsContiguous && DirectILKernelGenerator.TryDecimalArg(
+                    (decimal*)arr.Address + arr.Shape.offset, arr.size, false, out long index))
+                return index;
             using var iter = NDIterRef.New(arr, NDIterGlobalFlags.EXTERNAL_LOOP,
                 NPY_ORDER.NPY_CORDER, NPY_CASTING.NPY_SAFE_CASTING);
             var a = iter.ExecuteReducing<DecimalArgMinKernel, DecimalArgAccumulator>(
@@ -799,6 +804,8 @@ namespace NumSharp.Backends
         /// </summary>
         private unsafe long ArgMaxComplexFallback(NDArray arr)
         {
+            if (arr.Shape.IsContiguous)
+                return DirectILKernelGenerator.ArgMaxComplexHelper((System.Numerics.Complex*)arr.Address + arr.Shape.offset, arr.size);
             using var iter = NDIterRef.New(arr, NDIterGlobalFlags.EXTERNAL_LOOP,
                 NPY_ORDER.NPY_CORDER, NPY_CASTING.NPY_SAFE_CASTING);
             var a = iter.ExecuteReducing<ComplexArgMaxKernel, ComplexArgAccumulator>(
@@ -808,6 +815,8 @@ namespace NumSharp.Backends
 
         private unsafe long ArgMinComplexFallback(NDArray arr)
         {
+            if (arr.Shape.IsContiguous)
+                return DirectILKernelGenerator.ArgMinComplexHelper((System.Numerics.Complex*)arr.Address + arr.Shape.offset, arr.size);
             using var iter = NDIterRef.New(arr, NDIterGlobalFlags.EXTERNAL_LOOP,
                 NPY_ORDER.NPY_CORDER, NPY_CASTING.NPY_SAFE_CASTING);
             var a = iter.ExecuteReducing<ComplexArgMinKernel, ComplexArgAccumulator>(
@@ -850,7 +859,6 @@ namespace NumSharp.Backends
                 NPTypeCode.Decimal => ArgMinDecimalFallback(arr),
                 // Char via the zero-copy uint16 reinterpret (total order is bit-identical).
                 NPTypeCode.Char => ExecuteElementReduction<long>(arr.view(typeof(ushort)), ReductionOp.ArgMin, NPTypeCode.UInt16),
-                // B12: Complex IL kernel tiebreak is wrong; fallback uses lexicographic compare.
                 NPTypeCode.Complex => ArgMinComplexFallback(arr),
                 _ => throw new NotSupportedException($"ArgMin not supported for type {inputType}")
             };
