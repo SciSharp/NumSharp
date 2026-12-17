@@ -54,23 +54,20 @@ Console.WriteLine($"num params: {@params.Sum(p => p.data.size)}");
 Value linear(Value x, Value w) =>
     w.matmul(x);
 
-Value softmax(Value logits)
-{
+Value softmax(Value logits) {
     var max_val = np.max(logits.data);
     var exps = (logits - max_val).exp();
     var total = exps.sum();
     return exps / total;
 }
 
-Value rmsnorm(Value x)
-{
+Value rmsnorm(Value x) {
     var ms = (x * x).sum() / x.data.size;
     var scale = (ms + 1e-5).pow(-0.5);
     return x * scale;
 }
 
-Value gpt(int token_id, int pos_id, List<List<Value>> keys, List<List<Value>> values)
-{
+Value gpt(int token_id, int pos_id, List<List<Value>> keys, List<List<Value>> values) {
     var tok_emb = state_dict["wte"][token_id]; // token embedding
     var pos_emb = state_dict["wpe"][pos_id]; // position embedding
     var x = tok_emb + pos_emb; // joint token and position embedding
@@ -207,12 +204,10 @@ partial class Value(NDArray data, Value[]? children = null, Func<NDArray, NDArra
     public static Value operator /(Value self, NDArray other) => self * np.power(other, -1.0);
     public static Value operator /(NDArray other, Value self) => other * self.pow(-1);
 
-    public void backward()
-    {
+    public void backward() {
         var topo = new List<Value>();
         var visited = new HashSet<Value>();
-        void build_topo(Value v)
-        {
+        void build_topo(Value v) {
             if (!visited.Contains(v))
             {
                 visited.Add(v);
@@ -232,8 +227,7 @@ partial class Value(NDArray data, Value[]? children = null, Func<NDArray, NDArra
 // Only in C#: the vector forms of his per-number list comprehensions, and Python's built-in sum
 partial class Value
 {
-    public Value matmul(Value other)
-    {
+    public Value matmul(Value other) {
         if (data.ndim == 2 && other.data.ndim == 1)
             // (m, k) @ (k,): d/dA = outer(g, b), d/db = A.T @ g
             return new(np.matmul(data, other.data), [this, other], [g => np.outer(g, other.data), g => np.matmul(data.T, g)]);
@@ -253,22 +247,19 @@ partial class Value
     static NDArray fit(NDArray g, Value operand) => operand.data.ndim == 0 && g.ndim != 0 ? np.sum(g) : g;
 
     // Python's sum: 0 + the first item, then left to right
-    public static Value sum(IEnumerable<Value> items)
-    {
+    public static Value sum(IEnumerable<Value> items) {
         Value? total = null;
         foreach (var item in items)
             total = total is null ? 0.0 + item : total + item;
         return total ?? throw new InvalidOperationException("sum() of no Values");
     }
 
-    public static Value stack(IEnumerable<Value> items)
-    {
+    public static Value stack(IEnumerable<Value> items) {
         var rows = items.ToArray();
         return new(np.stack(rows.Select(r => r.data).ToArray()), rows, [.. rows.Select((_, t) => (Func<NDArray, NDArray>)(g => g[t]))]);
     }
 
-    public static Value concat(IEnumerable<Value> items)
-    {
+    public static Value concat(IEnumerable<Value> items) {
         var parts = items.ToArray();
         var starts = new long[parts.Length + 1];
         for (int j = 0; j < parts.Length; j++)
@@ -286,8 +277,7 @@ sealed class PythonRandom
     int _next;
     double? _gauss_next;
 
-    public void seed(uint a)
-    {
+    public void seed(uint a) {
         _mt._legacy_seeding([a]);
         _words = [];
         _next = 0;
@@ -295,8 +285,7 @@ sealed class PythonRandom
     }
 
     // Python takes whole words in stream order, so reading them a twist (624) at a time gives the same stream.
-    uint genrand_uint32()
-    {
+    uint genrand_uint32() {
         if (_next == _words.Length)
         {
             using var raw = _mt.random_raw(new Shape(624));
@@ -306,8 +295,7 @@ sealed class PythonRandom
         return (uint)_words[_next++];
     }
 
-    public double random()
-    {
+    public double random() {
         var a = genrand_uint32() >> 5;
         var b = genrand_uint32() >> 6;
         return (a * 67108864.0 + b) * (1.0 / 9007199254740992.0);
@@ -315,8 +303,7 @@ sealed class PythonRandom
 
     long getrandbits(int k) => genrand_uint32() >> (32 - k);
 
-    int _randbelow(int n)
-    {
+    int _randbelow(int n) {
         var k = 32 - System.Numerics.BitOperations.LeadingZeroCount((uint)n);
         var r = getrandbits(k);
         while (r >= n)
@@ -324,8 +311,7 @@ sealed class PythonRandom
         return (int)r;
     }
 
-    public void shuffle<T>(List<T> x)
-    {
+    public void shuffle<T>(List<T> x) {
         for (int i = x.Count - 1; i >= 1; i--)
         {
             var j = _randbelow(i + 1);
@@ -333,8 +319,7 @@ sealed class PythonRandom
         }
     }
 
-    public double gauss(double mu = 0.0, double sigma = 1.0)
-    {
+    public double gauss(double mu = 0.0, double sigma = 1.0) {
         var z = _gauss_next;
         _gauss_next = null;
         if (z is null)
@@ -347,8 +332,7 @@ sealed class PythonRandom
         return mu + z.Value * sigma;
     }
 
-    public List<T> choices<T>(List<T> population, List<double> weights, int k = 1)
-    {
+    public List<T> choices<T>(List<T> population, List<double> weights, int k = 1) {
         var n = population.Count;
         var cum_weights = new List<double>(weights.Count);
         foreach (var w in weights)
