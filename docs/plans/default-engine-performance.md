@@ -47,6 +47,7 @@ Case counts describe this sample. We have no production frequency data.
 | 9 | [Repeat with a uniform count of three or more](repeat-arg-unary.md#repeat-counts-above-two) | Integrated | For count three, the median across 15 numeric dtypes was 8.94× on .NET 10 and 9.63× on .NET 8. | Low to moderate |
 | 10 | [Extend flat and row arg reductions across dtypes](repeat-arg-unary.md#argmax-and-argmin) | Integrated | On .NET 10, median flat gains were 1.45× for `argmax` and 1.81× for `argmin`. Row medians were 1.08× and 1.14×. | Moderate |
 | 11 | [Extend `exp` and `sin` across dtypes](repeat-arg-unary.md#exp-and-sin) | Integrated | Warm .NET 10 medians were 4.75× for `exp` and 15.89× for `sin` with bounded 32/64-bit integer inputs. Full-range integer `sin` falls back. | Moderate |
+| 12 | [Reduce GC pauses in `empty` and `empty_like`](empty-allocation.md) | Integrated | At 10M elements on worker2, median speedups across 15 numeric dtypes were 228.16× for `empty` and 219.69× for `empty_like`. | Moderate for pool pacing |
 
 The original prototype estimates use the smaller of two runs' best-time speedups against the
 managed baseline. Integrated results are measured separately and documented under each item.
