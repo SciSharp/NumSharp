@@ -2,6 +2,7 @@
 paths:
   - "src/NumSharp.Core/Logic/**"
   - "src/NumSharp.Core/Backends/Kernels/ComparisonRun.cs"
+  - "src/NumSharp.Core/Backends/Kernels/CloseScan.cs"
   - "src/NumSharp.Core/Backends/Kernels/Direct/*{Comparison,Predicate,TransposeTile,StridedMove}*.cs"
   - "src/NumSharp.Core/Backends/Default/Math/DefaultEngine.CompareOp*.cs"
   - "src/NumSharp.Core/Backends/Default/Logic/**"
@@ -70,6 +71,18 @@ paths:
   NumPy scalar becomes, though NumPy's own 0-d array answers False). Pinned divergences (NL11,
   `OpenBugs.NpLayer.cs`): a `Half` (NumPy's float16 scalar) and a `BigInteger` (a Python int) answer False, and a `Type`
   object of a primitive (`typeof(int)`) True, where NumPy's `isscalar(int)` is False.
+
+## Close comparisons
+
+`Default.IsClose.cs` and `Default.AllClose.cs` share `Backends/Kernels/CloseScan.cs` for dense real
+pairs with the same shape, order and supported precision, and for float64 arrays against float64
+scalars. Keep the reference asymmetric. Only `b` must be finite for the tolerance comparison.
+Round the multiplication before adding `atol`. A difference of infinity passes an infinite tolerance,
+and exact equality handles equal infinities. `isclose` returns a typed view of the mask. `allclose`
+checks the lanes directly. `Default.ArrayEqual.cs` uses the exact comparison with paired NaNs for
+equal-shape float32 or float64 operands of one dtype and order when `equal_nan` is set. Complex
+NaNs count by whole element and stay on the composition. See `Logic/CloseScanTests.cs`, the
+`logic` corpus and `docs/plans/default-engine-performance.md` for the scope and measurements.
 
 ## The comparison ufuncs
 

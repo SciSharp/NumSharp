@@ -1,0 +1,112 @@
+using System;
+using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
+
+namespace NumSharp.Backends.Kernels
+{
+    /// <summary>NumPy numeric.py's real-valued isclose predicate, with either a mask or an all reduction.</summary>
+    internal static unsafe class CloseScan
+    {
+        internal static bool SameLayout(NDArray a, NDArray b)
+        {
+            var x = a.Shape;
+            var y = b.Shape;
+            return x.size > 0 && x == y && ((x.IsContiguous && y.IsContiguous) ||
+                                           (x.IsFContiguous && y.IsFContiguous));
+        }
+
+        /// <summary>
+        /// Operands have a common dense order or one is a double scalar. Write to a fresh mask
+        /// in that order, or return false as soon as a lane fails when the mask is omitted.
+        /// </summary>
+        [NDAnchored]
+        internal static bool Run(NDArray a, NDArray b, double rtol, double atol, bool equalNan,
+                                 NDArray mask = null, bool exact = false)
+        {
+            byte* output = mask is null ? null : (byte*)mask.Address;
+            if (a.typecode == NPTypeCode.Single)
+                return Scan<float, float>(a, b, (float)rtol, (float)atol, equalNan, output, exact);
+            if (a.typecode == NPTypeCode.Int32 && b.typecode == NPTypeCode.Int32)
+                return Scan<int, double>(a, b, rtol, atol, equalNan, output, exact);
+
+            // Other real pairs accepted by the caller use the same float64 casts as the
+            // composition. Complete both conversions before any early return.
+            using var x = a.typecode == NPTypeCode.Double ? null : a.astype(NPTypeCode.Double);
+            using var y = b.typecode == NPTypeCode.Double ? null : b.astype(NPTypeCode.Double);
+            return Scan<double, double>(x ?? a, y ?? b, rtol, atol, equalNan, output, exact);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector256<T> Load<TIn, T>(TIn* p, bool scalar)
+            where TIn : unmanaged where T : unmanaged
+        {
+            if (typeof(TIn) == typeof(int))
+                return Avx.ConvertToVector256Double(Vector128.Load((int*)p)).As<double, T>();
+            return scalar ? Vector256.Create(*(T*)p) : Vector256.Load((T*)p);
+        }
+
+        [NDAnchored]
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static bool Scan<TIn, T>(NDArray a, NDArray b, T rtol, T atol, bool equalNan,
+                                         byte* output, bool exact)
+            where TIn : unmanaged, INumberBase<TIn>
+            where T : unmanaged, IFloatingPointIeee754<T>
+        {
+            TIn* x = (TIn*)a.Address + a.Shape.offset;
+            TIn* y = (TIn*)b.Address + b.Shape.offset;
+            int sx = a.ndim == 0 ? 0 : 1, sy = b.ndim == 0 ? 0 : 1;
+            long n = sx == 0 ? b.size : a.size;
+            long i = 0;
+            if (Vector256.IsHardwareAccelerated && BitConverter.IsLittleEndian &&
+                (typeof(TIn) != typeof(int) || Avx.IsSupported))
+            {
+                int width = Vector256<T>.Count;
+                var relative = Vector256.Create(rtol);
+                var absolute = Vector256.Create(atol);
+                var infinity = Vector256.Create(T.PositiveInfinity);
+                for (; i <= n - width; i += width, x += sx * width, y += sy * width)
+                {
+                    var u = Load<TIn, T>(x, sx == 0);
+                    var v = Load<TIn, T>(y, sy == 0);
+                    var match = Vector256.Equals(u, v);
+                    if (!exact)
+                    {
+                        // Only the reference must be finite. An infinite difference can be
+                        // within an infinite tolerance. Round the multiply before the add.
+                        var magnitude = Vector256.Abs(v);
+                        var scaled = relative * magnitude;
+                        var within = Vector256.LessThanOrEqual(Vector256.Abs(u - v), absolute + scaled);
+                        match |= within & Vector256.LessThan(magnitude, infinity);
+                    }
+                    if (equalNan)
+                        match |= ~(Vector256.Equals(u, u) | Vector256.Equals(v, v));
+
+                    uint bits = Vector256.ExtractMostSignificantBits(match);
+                    if (output == null)
+                    {
+                        if (bits != (1u << width) - 1) return false;
+                    }
+                    else
+                    {
+                        ulong bytes = DirectILKernelGenerator.SpreadBitsToBytes(bits);
+                        if (width == 8) Unsafe.WriteUnaligned(output + i, bytes);
+                        else Unsafe.WriteUnaligned(output + i, (uint)bytes);
+                    }
+                }
+            }
+
+            for (; i < n; i++, x += sx, y += sy)
+            {
+                T u = T.CreateChecked(*x);
+                T v = T.CreateChecked(*y);
+                bool match = u == v || (equalNan && T.IsNaN(u) && T.IsNaN(v)) ||
+                             (!exact && T.IsFinite(v) && T.Abs(u - v) <= atol + rtol * T.Abs(v));
+                if (output != null) output[i] = match ? (byte)1 : (byte)0;
+                else if (!match) return false;
+            }
+            return true;
+        }
+    }
+}

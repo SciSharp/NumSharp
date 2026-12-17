@@ -1,4 +1,6 @@
 ﻿using NumSharp.Generic;
+using NumSharp.Backends.Iteration;
+using NumSharp.Backends.Kernels;
 
 namespace NumSharp.Backends
 {
@@ -65,6 +67,15 @@ namespace NumSharp.Backends
         {
             // NumPy promotes y with a weak Python float first (text refuses), then a string x meets subtract with no loop.
             Strings.NDStringUfuncs.ThrowIfIsClose(a, b);
+            if (CanFuseClose(a, b))
+            {
+                // Keep NumPy's result[()] view, including its order and ownership flags.
+                var shape = a.ndim == 0 ? b.Shape : a.Shape;
+                var mask = NDArray.ForOverwrite(NPTypeCode.Boolean, NDIter.CopyAsShape(shape, 'K'), this);
+                CloseScan.Run(a, b, rtol, atol, equal_nan, mask);
+                return mask.MakeGeneric<bool>();
+            }
+
             // NumPy implementation (from numpy/_core/numeric.py):
             // result = (less_equal(abs(x - y), atol + rtol * abs(y))
             //           & isfinite(y)
@@ -149,6 +160,26 @@ namespace NumSharp.Backends
             var bothNan = nanX & nanY;
             var close2 = toleranceClose | bothNan;
             return close2.MakeGeneric<bool>();
+        }
+
+        // Keep overridden operators, weak mixed scalars and mismatched precision on the composition.
+        // A float32 reference computes its tolerance in float32 even beside float64.
+        private bool CanFuseClose(NDArray a, NDArray b)
+        {
+            if (a.size == 0 || b.size == 0 || GetType() != typeof(DefaultEngine) ||
+                b.TensorEngine.GetType() != typeof(DefaultEngine))
+                return false;
+            var type = InexactPromote(a.typecode);
+            if (type is not (NPTypeCode.Single or NPTypeCode.Double) || type != InexactPromote(b.typecode))
+                return false;
+            if (a.ndim == 0 || b.ndim == 0)
+            {
+                // A Python float reference evaluates its tolerance in double before comparison.
+                var array = a.ndim == 0 ? b : a;
+                return a.typecode == NPTypeCode.Double && b.typecode == NPTypeCode.Double &&
+                       array.ndim > 0 && (array.Shape.IsContiguous || array.Shape.IsFContiguous);
+            }
+            return CloseScan.SameLayout(a, b);
         }
 
         /// <summary>

@@ -6565,6 +6565,40 @@ ALLCLOSE_PAIRS = [("float64", "float64"), ("float32", "float32"), ("int32", "int
                   ("complex128", "complex128"), ("float64", "float32"), ("int32", "int64")]
 
 
+def gen_close_scans():
+    """Real-valued masks and reductions, including the first lane after a full SIMD block."""
+    cases = []
+
+    def check(tag, a, b, rtol, atol, equal_nan=False):
+        params = dict(rtol=rtol, atol=atol, equal_nan=equal_nan)
+        operands = [describe(a, a), describe(b, b)]
+        for op in ("isclose", "allclose", "array_equal"):
+            kw = dict(equal_nan=equal_nan) if op == "array_equal" else params
+            expected = _arr_expected(getattr(np, op)(a, b, **kw))
+            cases.append(_case(op, kw, operands, expected, "c_contiguous_1d", "close",
+                               cid=f"{op}/close/{a.dtype.name}/{tag}"))
+
+    for dt in (np.float32, np.float64):
+        # (1+eps)*(1-eps) rounds to 1. A contracted multiply-add rounds below eps,
+        # turning the inclusive comparison into False. The final position is a scalar tail.
+        eps = float(np.finfo(dt).eps)
+        check("rounding", np.full(9, 1-2*eps, dt), np.full(9, 1-eps, dt), 1+eps, -1+eps)
+        a = np.array([0., -0., np.inf, -np.inf, np.nan, 90, 100, -1, np.nan], dt)
+        b = np.array([-0., 0., np.inf, np.inf, np.nan, 100, 90, -1, 0], dt)
+        check("asymmetric", a, b, 0.1, 0, True)
+        check("nan_pairs", a, a.copy(), 0, 0, True)
+        b = a.copy()
+        b[-1] = 0
+        check("nan_tail", a, b, 0, 0, True)
+        limit = np.finfo(dt).max
+        check("overflow", np.full(9, limit, dt), np.full(9, -limit, dt), 3., 0.)
+    a = np.array([-2**31, 0, 2**31-1, -1, 90, 100, 1, 2, 2**24], np.int32)
+    b = a.copy()
+    b[-1] += 1
+    check("widen", a, b, 0, 0)
+    return cases
+
+
 def gen_sort(dtypes):
     """Value sort (np.sort) over distinct 1-D + 2-D arrays, axis in {-1,0,1}. Same dtype out."""
     cases = []
@@ -25148,6 +25182,7 @@ def main():
         cases += gen_binary(ALLCLOSE_OPS, ALLCLOSE_PAIRS, list(PAIR_LAYOUTS.keys()))     # Group A B3
         cases += gen_unary(ISCOMPLEX_OPS, ISCOMPLEX_DTYPES, list(LAYOUTS.keys()))         # G5 (full)
         cases += char_tier("logic")                                                       # G9
+        cases += gen_close_scans()
         write_jsonl(os.path.join(corpus_dir, "logic.jsonl"), cases)
     elif mode == "modf":
         cases = gen_modf(MODF_DTYPES, MODF_LAYOUTS)
