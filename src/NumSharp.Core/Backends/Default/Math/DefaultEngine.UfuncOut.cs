@@ -987,6 +987,15 @@ namespace NumSharp.Backends
             if (target.size == 0)
                 return target;
 
+            // The validated out may expand the input or alias it. A constant needs
+            // no input reads. Fill packs it once and respects the view's offset.
+            if (where is null && IsClassification(op) && IsNumPyIntegerKind(inputType)
+                && (target.Shape.IsContiguous || target.Shape.IsFContiguous))
+            {
+                target.fill(op == UnaryOp.IsFinite);
+                return target;
+            }
+
             // Body construction — same decision tree as TryExecuteUnaryOpViaNDIter.
             var key = new UnaryKernelKey(inputType, outputType, op, IsContiguous: true);
             bool simdViable = DirectILKernelGenerator.CanUseUnarySimd(key);
