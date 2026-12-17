@@ -154,7 +154,7 @@ namespace NumSharp.Tests.Math
             var bits = Enumerable.Range(0, 65537).Select(i => unchecked((ushort)(i - 1))).ToArray();
             using var storage = np.array(bits);
             using var a = storage.view(np.float16);
-            foreach (int n in new[] { 1, 15, 16, 17, 63, 64, 65, 127, 128, 129, 65536 })
+            foreach (int n in new[] { 1, 7, 8, 9, 15, 16, 17, 63, 64, 65, 127, 128, 129, 65536 })
             {
                 using var x = a[$"{bits.Length - n}:"];
                 using var abs = np.absolute(x);

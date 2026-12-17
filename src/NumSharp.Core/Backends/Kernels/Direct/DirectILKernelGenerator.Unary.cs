@@ -125,25 +125,14 @@ namespace NumSharp.Backends.Kernels
         /// <summary>
         /// Get or generate a unary kernel for the specified key.
         /// </summary>
-        public static UnaryKernel GetUnaryKernel(UnaryKernelKey key)
+        public static unsafe UnaryKernel GetUnaryKernel(UnaryKernelKey key)
         {
             if (!Enabled)
                 throw new InvalidOperationException("IL generation is disabled");
 
-            return _unaryCache.GetOrAdd(key, GenerateUnaryKernel);
-        }
-
-        /// <summary>
-        /// Generate a unary kernel for the specified key.
-        /// </summary>
-        private static unsafe UnaryKernel GenerateUnaryKernel(UnaryKernelKey key)
-        {
-            // Half sign-bit family — sign / negate / abs are defined ENTIRELY on the f16 bit
-            // pattern (no float32 round-trip), so they vectorize over raw ushort lanes and are the
-            // f16 ops that actually beat NumPy (everything else is capped by this runtime's lack of
-            // vectorized F16C). negate = bits ^ 0x8000, abs = bits & 0x7fff, sign = the select chain —
-            // all bit-identical to NumPy over every f16 value. Contiguous only; strided/broadcast keep
-            // the scalar bit helpers. Other dtypes are untouched (float/int negate/abs already SIMD).
+            // Hand-written contiguous Half loops already have static delegates.
+            // A dictionary lookup on every short abs or conjugate call costs a
+            // significant part of the loop. Only generated IL needs the cache.
             if (key.IsContiguous && key.InputType == NPTypeCode.Half && key.OutputType == NPTypeCode.Half)
             {
                 switch (key.Op)
@@ -169,6 +158,11 @@ namespace NumSharp.Backends.Kernels
                 }
             }
 
+            return _unaryCache.GetOrAdd(key, GenerateUnaryKernel);
+        }
+
+        private static unsafe UnaryKernel GenerateUnaryKernel(UnaryKernelKey key)
+        {
             // UnaryKernel signature:
             // void(void* input, void* output, long* strides, long* shape, int ndim, long totalSize)
             var dm = new DynamicMethod(

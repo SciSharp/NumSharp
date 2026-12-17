@@ -823,6 +823,11 @@ namespace NumSharp.Backends.Kernels
                 }
                 for (; i + 16 <= n; i += 16)
                     Avx.Store((short*)(po + i), Avx2.And(Avx.LoadVector256((short*)(pi + i)), m7f));
+                if (i + 8 <= n)
+                {
+                    Sse2.Store((short*)(po + i), Sse2.And(Sse2.LoadVector128((short*)(pi + i)), m7f.GetLower()));
+                    i += 8;
+                }
             }
             for (; i < n; i++) po[i] = (ushort)(pi[i] & 0x7fff);
         }
