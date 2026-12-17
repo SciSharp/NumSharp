@@ -9,7 +9,7 @@
     python benchmark/nditer/probes/numpy_twins.py repeated_rows [types]  # twin of repeated_rows_probe.cs
     python benchmark/nditer/probes/numpy_twins.py bool_half         # twin of bool_half_probe.cs
     python benchmark/nditer/probes/numpy_twins.py broadcast_cast [types]  # twin of broadcast_cast_probe.cs
-    python benchmark/nditer/probes/numpy_twins.py close             # twin of close_probe.cs
+    python benchmark/nditer/probes/numpy_twins.py close [half]      # twin of close_probe.cs
     python benchmark/nditer/probes/numpy_twins.py join before.tsv after.tsv [numpy.tsv]
 
 Run with OPENBLAS_NUM_THREADS=1 so nothing on the NumPy side fans out, and on a hybrid P/E-core host
@@ -709,7 +709,7 @@ def broadcast_cast():
             measure("i32-f64/9x32x8x32", multi, values, (8, 2304, 1, 72))
 
 
-def close():
+def close(half=False):
     """Full scans, early exits and layout controls for close_probe.cs, in µs."""
     def mask(key, a, b, expected=True, **kwargs):
         def op():
@@ -723,6 +723,41 @@ def close():
         _nb_row(key, best_us(op))
 
     size = 1024 * 1024
+    if half:
+        for n in (17, 33, size, 4 * size):
+            a = (np.arange(n) % 127 + 1).astype(np.float16)
+            b = a.copy()
+            mask(f"default/{n}", a, b)
+            reduce(f"allclose/default/{n}", lambda: np.allclose(a, b))
+            if n != size:
+                continue
+            reduce("array_equal/same", lambda: np.array_equal(a, b))
+            reduce("array_equiv/same", lambda: np.array_equiv(a, b))
+            mask("scalar", a, np.array(1, np.float16), a == 1)
+            matrix = a.reshape(1024, 1024).T
+            mask("fortran", matrix, matrix.copy(order="F"))
+            mask("reversed", a[::-1], a[::-1])
+
+            adjacent = np.nextafter(a, np.float16(np.inf))
+            mask("adjacent", a, adjacent, False)
+            mask("relative", a, adjacent, rtol=0.001, atol=0)
+            reduce("allclose/relative", lambda: np.allclose(a, adjacent, 0.001, 0))
+            within = adjacent - a <= np.float16(0.002) + np.float16(0.0005) * adjacent
+            mask("custom", a, adjacent, within, rtol=0.0005, atol=0.002)
+            reduce("allclose/custom", lambda: np.allclose(a, adjacent, 0.001, 0.002))
+
+            b[-1] = 0
+            reduce("allclose/last", lambda: np.allclose(a, b), False)
+            b[0] = 0
+            reduce("allclose/first", lambda: np.allclose(a, b), False)
+            b[-1] = a[-1]
+            a[::257] = np.nan
+            b.view(np.uint16)[::257] = 0x7c01
+            mask("paired_nan", a, b, equal_nan=True)
+            reduce("allclose/paired_nan", lambda: np.allclose(a, b, equal_nan=True))
+            reduce("array_equal/paired_nan", lambda: np.array_equal(a, b, equal_nan=True))
+        return
+
     for n in (17, size, 4 * size):
         x = (np.arange(n) % 127 + 1).astype(np.float64)
         y = x * 1.000001
@@ -821,7 +856,7 @@ if __name__ == "__main__":
         else:
             broadcast_cast()
     elif cmd == "close":
-        close()
+        close(half="half" in sys.argv[2:])
     elif cmd == "bool_half":
         bool_half()
     elif cmd == "join":

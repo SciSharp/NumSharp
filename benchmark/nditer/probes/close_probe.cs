@@ -1,7 +1,7 @@
 #:project ../../../src/NumSharp.Core/NumSharp.Core.csproj
 #:property AssemblyName=NumSharp.DotNetRunScript
 #:property PublishAot=false
-// Match numpy_twins.py close. Stdout is microseconds per call, stderr is allocation diagnostics.
+// Match numpy_twins.py close [half]. Stdout is microseconds per call, stderr is allocation diagnostics.
 using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
@@ -12,13 +12,19 @@ internal static class CloseProbe
 {
     const int N = 1024 * 1024;
 
-    static void Main()
+    static void Main(string[] args)
     {
         CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
         if (typeof(np).Assembly.GetCustomAttribute<DebuggableAttribute>()?.IsJITOptimizerDisabled == true)
             throw new InvalidOperationException("Use a Release build of NumSharp.Core.");
         if (Environment.GetEnvironmentVariable("NS_PROBE_AFFINITY") is { Length: > 0 } affinity)
             Pin((IntPtr)Convert.ToInt64(affinity, 16));
+
+        if (args.Contains("half"))
+        {
+            HalfComparisons();
+            return;
+        }
 
         foreach (int n in new[] { 17, N, 4 * N })
         {
@@ -75,6 +81,60 @@ internal static class CloseProbe
             if (code == NPTypeCode.Single)
                 Reduce("array_equal/float32/nan", () => np.array_equal(a, b, equal_nan: true), true);
         }
+    }
+
+    private static void HalfComparisons()
+    {
+        foreach (int n in new[] { 17, 33, N, 4 * N })
+        {
+            var data = Enumerable.Range(0, n).Select(i => (Half)(1 + i % 127)).ToArray();
+            using var a = np.array(data);
+            using var b = a.copy();
+            Mask($"isclose/default/{n}", () => np.isclose(a, b), n, _ => true);
+            Reduce($"allclose/default/{n}", () => np.allclose(a, b), true);
+            if (n != N) continue;
+
+            Reduce("array_equal/same", () => np.array_equal(a, b), true);
+            Reduce("array_equiv/same", () => np.array_equiv(a, b), true);
+            using var scalar = NDArray.Scalar((Half)1);
+            Mask("isclose/scalar", () => np.isclose(a, scalar), n, i => i % 127 == 0);
+            using var square = a.reshape(1024, 1024);
+            using var colMajor = square.T;
+            using var other = colMajor.copy('F');
+            Mask("isclose/fortran", () => np.isclose(colMajor, other), n, _ => true);
+            using var reverse = a["::-1"];
+            Mask("isclose/reversed", () => np.isclose(reverse, reverse), n, _ => true);
+
+            // The next half above each positive integer is outside the default band,
+            // but within 0.1% even when the absolute tolerance is zero.
+            using var next = np.array(data.Select(Half.BitIncrement).ToArray());
+            Mask("isclose/adjacent", () => np.isclose(a, next), n, _ => false);
+            Mask("isclose/relative", () => np.isclose(a, next, 0.001, 0), n, _ => true);
+            Reduce("allclose/relative", () => np.allclose(a, next, 0.001, 0), true);
+            Mask("isclose/custom", () => np.isclose(a, next, 0.0005, 0.002), n,
+                i => CustomClose(data[i]));
+            Reduce("allclose/custom", () => np.allclose(a, next, 0.001, 0.002), true);
+
+            b.SetAtIndex((Half)0, n - 1);
+            Reduce("allclose/last", () => np.allclose(a, b), false);
+            b.SetAtIndex((Half)0, 0);
+            Reduce("allclose/first", () => np.allclose(a, b), false);
+            b.SetAtIndex(data[n - 1], n - 1);
+            for (int i = 0; i < n; i += 257)
+            {
+                a.SetAtIndex(Half.NaN, i);
+                b.SetAtIndex(BitConverter.UInt16BitsToHalf(0x7c01), i);
+            }
+            Mask("isclose/paired_nan", () => np.isclose(a, b, equal_nan: true), n, _ => true);
+            Reduce("allclose/paired_nan", () => np.allclose(a, b, equal_nan: true), true);
+            Reduce("array_equal/paired_nan", () => np.array_equal(a, b, equal_nan: true), true);
+        }
+    }
+
+    private static bool CustomClose(Half x)
+    {
+        Half y = Half.BitIncrement(x);
+        return y - x <= (Half)0.002 + (Half)0.0005 * y;
     }
 
     private static void Pin(IntPtr mask)
