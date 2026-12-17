@@ -245,6 +245,13 @@ as CS0618 - with `-v q` the warnings are not printed).
   view casts added (past the knee where the import grows faster than the count; a synthetic type: 63 ms at 1,000,
   1.5 s at 5,000, 112 s at 60,000); each operator adds ~150 B of IL and 1.6-2.3 KB of XML docs. Never mix families
   whose targets share a covariant supertype: arrays of lists would make today's `(IEnumerable<int>[])a` CS0457.
+- A DISPOSED array is refused by every explicit conversion out of an NDArray - the array, list and view casts, the
+  scalar casts, `(string)a`, `(Array)a` - with `ObjectDisposedException` (`ThrowIfDisposedForCast`, one volatile read,
+  before the shape or any element; the owner's decision, 2026-12-17). Measured why: `Dispose()` returns the buffer to
+  the pool, the next same-size allocation takes it, and a cast (or `np.sum`, `ToString`, which still do not check) read
+  the new owner's values. Disposal is per array: a view of a disposed owner holds its own reference and stays castable.
+- A chararray (`NDCharArray`) casts as `tolist()` reads it: the stored text, trailing whitespace KEPT (NumPy's
+  `chararray.tolist()`; only its element indexing strips).
 - Gates: `Casting/NDArray.ExplicitManagedArrayCasts.Test.cs` (15 dtypes × 11 shapes by reflection, layouts, refusals),
   `Casting/NDArray.ExplicitManagedArrayCasts.Text.Test.cs` (the approved 36-cell text matrix and the edge shapes),
   `Casting/NDArray.ExplicitManagedArrayCasts.Coverage.Test.cs` (all 177 operators: null, ranks 0-7, astype bit for bit,
@@ -257,6 +264,16 @@ as CS0618 - with `-v q` the warnings are not printed).
   ranks 0-7, the array casts' values bit for bit, layouts, empty axes, text families, NA, `tolist()`, capacity,
   freshness, binding routes), `Casting/NDArray.ExplicitSpanViews.Test.cs` (all 60 views through a typed table: the
   buffer's own address, writes both ways, every refusal; the size refusal is `[HighMemory]`),
+  `Casting/NDArray.ExplicitCasts.StateMatrix.Test.cs` (every NDArray state × every cast family: the catalog of
+  `ExplicitCastStateSupport.NumberStates` / `TextStates` - ownership, C / F / neither, offset, negative and zero
+  strides, read-only, a writeable broadcast, misaligned and ALIGNED-cleared, 0-d, empty along every axis, 6-D,
+  `view(dtype)`, `.real` / `.imag`, `NDArray<T>`, `NDMatrix`, `NDCharArray` - plus a seeded fuzz of 400 composed
+  states; each copying cast equals its contiguous copy's (refusals included) and the `item(i)` oracle in the state's
+  shape, the views follow the state's flags, no cast changes the state, every cast of a disposed state refuses),
+  `Casting/NDArray.ExplicitCasts.TargetStates.Test.cs` (the results' own states: exact runtime type at every level,
+  zero-based / writable / fixed-size arrays that a covariant store cannot fool, each dtype's exact boxed CLR type,
+  tight mutable lists, spans and memories under slicing / Clear / Fill / CopyTo / Pin / TryGetArray / the memory
+  manager / AsMemory, empty, one-element and depth-6 edges; the view table in `ExplicitCastViewSupport.cs`),
   `Documentation/NDArrayDocExamplesTests.Interop_ExplicitArrayCasts`. Coverage: every line of the three generated files
   but the unreachable `default:` arms of the builders (and the view size refusal outside `[HighMemory]` runs).
 

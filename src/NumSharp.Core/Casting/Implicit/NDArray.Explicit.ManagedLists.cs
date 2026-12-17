@@ -56,11 +56,13 @@ namespace NumSharp
         ///     converters for any layout), and each innermost list receives its row by one block copy into its own backing
         ///     array - so a list cast holds exactly the values of the matching array cast, at the cost of the flat copy.
         /// </remarks>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first, before the buffer is read).</exception>
         private static object ToManagedList<T>(NDArray nd, int depth, string target) where T : unmanaged
         {
             // C# runs a user-defined conversion for a null source too: null in, null out, as the array casts do.
             if (nd is null)
                 return null;
+            ThrowIfDisposedForCast(nd);
 
             // Text stays text for the text units (char, byte) and parses for every other number: TextToList decides.
             if (nd.GetTypeCode == NPTypeCode.String)
@@ -149,10 +151,12 @@ namespace NumSharp
         /// <exception cref="UnicodeDecodeError">A bytes element with a byte at or above <c>0x80</c>.</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has more
         ///     elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first, before the buffer is read).</exception>
         private static object ToStringList(NDArray nd, int depth, string target)
         {
             if (nd is null)
                 return null;
+            ThrowIfDisposedForCast(nd);
             if (!ListRankFits(nd, depth))
                 throw new InvalidCastException(RankMismatchMessage(nd, target, depth));
             // Capacity before the elements are read or formatted (see TextToVector).
@@ -171,10 +175,12 @@ namespace NumSharp
         ///     <c>tolist()</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/> (checked before
         ///     <c>tolist()</c> reads an element).</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first, before the buffer is read).</exception>
         private static List<object> ToObjectList(NDArray nd)
         {
             if (nd is null)
                 return null;
+            ThrowIfDisposedForCast(nd);
 
             // The one capacity rule of every cast, before tolist() refuses an over-long axis with its own exception.
             ThrowIfAnyDimensionExceedsInt(nd.Shape.dimensions);
@@ -353,6 +359,8 @@ namespace NumSharp
         ///     flattens: use the nested list cast of its rank).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -377,6 +385,8 @@ namespace NumSharp
         ///     flattens).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -401,6 +411,8 @@ namespace NumSharp
         ///     flattens).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -425,6 +437,8 @@ namespace NumSharp
         ///     flattens).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -449,6 +463,8 @@ namespace NumSharp
         ///     flattens).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -474,6 +490,8 @@ namespace NumSharp
         ///     flattens).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -501,6 +519,8 @@ namespace NumSharp
         ///     flattens: use the nested list cast of its rank), or it is a text array.</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -528,6 +548,8 @@ namespace NumSharp
         ///     text, as <c>astype('S')</c> raises it).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -555,6 +577,8 @@ namespace NumSharp
         ///     text, as <c>astype('S')</c> raises it).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -582,6 +606,8 @@ namespace NumSharp
         ///     text, as <c>astype('S')</c> raises it).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -610,6 +636,8 @@ namespace NumSharp
         ///     text, as <c>astype('S')</c> raises it).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -638,6 +666,8 @@ namespace NumSharp
         ///     text, as <c>astype('S')</c> raises it).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -666,6 +696,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -692,6 +724,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -718,6 +752,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -745,6 +781,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -772,6 +810,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -799,6 +839,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -827,6 +869,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -853,6 +897,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -879,6 +925,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -906,6 +954,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -933,6 +983,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -960,6 +1012,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -988,6 +1042,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -1014,6 +1070,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -1040,6 +1098,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -1067,6 +1127,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -1094,6 +1156,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -1121,6 +1185,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -1149,6 +1215,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -1175,6 +1243,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -1201,6 +1271,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -1227,6 +1299,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -1254,6 +1328,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -1281,6 +1357,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -1309,6 +1387,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -1335,6 +1415,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -1361,6 +1443,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -1388,6 +1472,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -1415,6 +1501,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -1442,6 +1530,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -1470,6 +1560,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -1496,6 +1588,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -1522,6 +1616,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -1549,6 +1645,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -1576,6 +1674,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -1603,6 +1703,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -1631,6 +1733,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -1657,6 +1761,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -1683,6 +1789,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -1710,6 +1818,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -1737,6 +1847,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -1764,6 +1876,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -1791,6 +1905,8 @@ namespace NumSharp
         ///     an element that is not one character (two or more, or one above <c>U+FFFF</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -1817,6 +1933,8 @@ namespace NumSharp
         ///     above <c>U+FFFF</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -1843,6 +1961,8 @@ namespace NumSharp
         ///     above <c>U+FFFF</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -1869,6 +1989,8 @@ namespace NumSharp
         ///     above <c>U+FFFF</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -1895,6 +2017,8 @@ namespace NumSharp
         ///     above <c>U+FFFF</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -1922,6 +2046,8 @@ namespace NumSharp
         ///     above <c>U+FFFF</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -1948,6 +2074,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -1973,6 +2101,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -1998,6 +2128,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -2023,6 +2155,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -2049,6 +2183,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -2075,6 +2211,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -2101,6 +2239,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -2126,6 +2266,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -2151,6 +2293,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -2176,6 +2320,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -2202,6 +2348,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -2228,6 +2376,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -2254,6 +2404,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -2279,6 +2431,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -2304,6 +2458,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -2329,6 +2485,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -2355,6 +2513,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -2381,6 +2541,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -2408,6 +2570,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -2434,6 +2598,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -2460,6 +2626,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -2486,6 +2654,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -2513,6 +2683,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -2540,6 +2712,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -2566,6 +2740,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -2590,6 +2766,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -2614,6 +2792,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -2638,6 +2818,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -2663,6 +2845,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -2688,6 +2872,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     The same values as the matching array cast, in lists: one flat C-order copy, then one block copy per
         ///     innermost list. A cast to an interface (<c>IList&lt;T&gt;</c>, <c>IEnumerable&lt;T&gt;</c>) cannot bind
@@ -2715,6 +2901,8 @@ namespace NumSharp
         ///     <c>astype(str)</c> raises it).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A StringDType missing value whose NA object is not a string (None, NaN) is null; a string NA object
         ///     reads as itself, as <c>tolist()</c> returns it. The char and decimal dtypes read the C# way here, while
@@ -2741,6 +2929,8 @@ namespace NumSharp
         ///     <c>astype(str)</c> raises it).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A StringDType missing value whose NA object is not a string (None, NaN) is null; a string NA object
         ///     reads as itself, as <c>tolist()</c> returns it. The char and decimal dtypes read the C# way here, while
@@ -2767,6 +2957,8 @@ namespace NumSharp
         ///     <c>astype(str)</c> raises it).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A StringDType missing value whose NA object is not a string (None, NaN) is null; a string NA object
         ///     reads as itself, as <c>tolist()</c> returns it. The char and decimal dtypes read the C# way here, while
@@ -2793,6 +2985,8 @@ namespace NumSharp
         ///     <c>astype(str)</c> raises it).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A StringDType missing value whose NA object is not a string (None, NaN) is null; a string NA object
         ///     reads as itself, as <c>tolist()</c> returns it. The char and decimal dtypes read the C# way here, while
@@ -2820,6 +3014,8 @@ namespace NumSharp
         ///     <c>astype(str)</c> raises it).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A StringDType missing value whose NA object is not a string (None, NaN) is null; a string NA object
         ///     reads as itself, as <c>tolist()</c> returns it. The char and decimal dtypes read the C# way here, while
@@ -2847,6 +3043,8 @@ namespace NumSharp
         ///     <c>astype(str)</c> raises it).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has
         ///     more elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A StringDType missing value whose NA object is not a string (None, NaN) is null; a string NA object
         ///     reads as itself, as <c>tolist()</c> returns it. The char and decimal dtypes read the C# way here, while
@@ -2871,6 +3069,8 @@ namespace NumSharp
         ///     <c>tolist()</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a
         ///     list can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A 0-d array gives a one-element list holding its scalar (the vector rule of the other casts;
         ///     <c>tolist()</c> itself returns the bare scalar). Typed nested lists are the other list casts

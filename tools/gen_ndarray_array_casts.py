@@ -127,11 +127,13 @@ namespace NumSharp
         ///     array, so a same-dtype <c>(T[])nd</c> returns exactly the array it returned when C# compiled it to
         ///     <c>(Array)nd</c> plus a downcast.
         /// </remarks>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first, before the buffer is read).</exception>
         private static T[] ToManagedVector<T>(NDArray nd, string target) where T : unmanaged
         {
             // C# runs a user-defined conversion for a null source too: null in, null out, as NDArray(Array) does.
             if (nd is null)
                 return null;
+            ThrowIfDisposedForCast(nd);
 
             // Text stays text for the text units (char, byte) and parses for every other number: TextToVector decides.
             if (nd.GetTypeCode == NPTypeCode.String)
@@ -208,11 +210,13 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>.</exception>
         /// <exception cref="NotSupportedException">A dtype that is neither a number nor text, refused by
         ///     <c>(Array)nd</c> itself.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first, before the buffer is read).</exception>
         private static Array ToManagedJagged<T>(NDArray nd, int depth, string target) where T : unmanaged
         {
             // Null in, null out (see ToManagedVector).
             if (nd is null)
                 return null;
+            ThrowIfDisposedForCast(nd);
 
             if (nd.GetTypeCode == NPTypeCode.String)
                 return TextToJagged<T>(nd, depth, target);
@@ -298,11 +302,13 @@ namespace NumSharp
         ///     Copies through <see cref="ToMuliDimArray{T}"/>, the copy <c>(Array)nd</c> makes, so a same-dtype cast
         ///     returns exactly the array it returned through <c>(Array)nd</c> and a downcast.
         /// </remarks>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first, before the buffer is read).</exception>
         private static Array ToManagedRectangular<T>(NDArray nd, int rank, string target) where T : unmanaged
         {
             // Null in, null out (see ToManagedVector).
             if (nd is null)
                 return null;
+            ThrowIfDisposedForCast(nd);
 
             if (nd.GetTypeCode == NPTypeCode.String)
                 return TextToRectangular<T>(nd, rank, target);
@@ -366,11 +372,13 @@ namespace NumSharp
         /// <exception cref="UnicodeDecodeError">A bytes element with a byte at or above <c>0x80</c>.</exception>
         /// <exception cref="InvalidOperationException">The length exceeds <see cref="int.MaxValue"/> (checked before any
         ///     element is read or formatted).</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first, before the buffer is read).</exception>
         private static string[] ToStringVector(NDArray nd, string target)
         {
             // Null in, null out (see ToManagedVector).
             if (nd is null)
                 return null;
+            ThrowIfDisposedForCast(nd);
 
             // The rank is checked before any element is read or formatted, so a shape mistake costs nothing.
             if (nd.ndim > 1)
@@ -392,10 +400,12 @@ namespace NumSharp
         /// <exception cref="InvalidCastException">The rank is not <paramref name="depth"/>.</exception>
         /// <exception cref="UnicodeDecodeError">A bytes element with a byte at or above <c>0x80</c>.</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first, before the buffer is read).</exception>
         private static Array ToStringJagged(NDArray nd, int depth, string target)
         {
             if (nd is null)
                 return null;
+            ThrowIfDisposedForCast(nd);
             if (nd.ndim != depth)
                 throw new InvalidCastException(RankMismatchMessage(nd, target, depth));
             // Capacity before the elements are read or formatted (see TextToVector).
@@ -415,10 +425,12 @@ namespace NumSharp
         /// <exception cref="InvalidCastException">The rank is not <paramref name="rank"/>.</exception>
         /// <exception cref="UnicodeDecodeError">A bytes element with a byte at or above <c>0x80</c>.</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first, before the buffer is read).</exception>
         private static Array ToStringRectangular(NDArray nd, int rank, string target)
         {
             if (nd is null)
                 return null;
+            ThrowIfDisposedForCast(nd);
             if (nd.ndim != rank)
                 throw new InvalidCastException(RankMismatchMessage(nd, target, rank));
             // Capacity before the elements are read or formatted (see TextToVector).
@@ -507,10 +519,12 @@ namespace NumSharp
         ///     <c>tolist()</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/> (checked before
         ///     <c>tolist()</c> reads an element).</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first, before the buffer is read).</exception>
         private static object[] ToObjectArray(NDArray nd)
         {
             if (nd is null)
                 return null;
+            ThrowIfDisposedForCast(nd);
 
             // The one capacity rule of every cast, before tolist() refuses an over-long axis with its own exception.
             ThrowIfAnyDimensionExceedsInt(nd.Shape.dimensions);
@@ -555,6 +569,24 @@ namespace NumSharp
             var flat = new List<object>((int)Math.Min(nd.size, System.Array.MaxLength));
             AddElements(nd.tolist(), nd.ndim, flat);
             return flat.ToArray();
+        }
+
+        /// <summary>
+        ///     Refuses a cast of a disposed array before its buffer is read: the last <see cref="Dispose"/> returns the
+        ///     buffer to the pool, where the next allocation of its size takes it, so a cast would silently copy - and a
+        ///     view alias - another array's data (measured: a disposed arange read back as its successor's values). The
+        ///     owner's decision of 2026-12-17. A view of a disposed owner holds its own reference and stays castable.
+        /// </summary>
+        /// <param name="nd">The array (not null).</param>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed.</exception>
+        /// <remarks>
+        ///     One volatile read. Every explicit conversion out of an NDArray calls it first: the array, list and view
+        ///     casts here, the scalar casts (<c>(int)nd</c> ...), <c>(string)nd</c> and <c>(Array)nd</c>.
+        /// </remarks>
+        private static void ThrowIfDisposedForCast(NDArray nd)
+        {
+            if (nd.IsDisposed)
+                throw new ObjectDisposedException(nameof(NDArray), "Cannot cast a disposed NDArray: its buffer may already belong to another array.");
         }
 
         /// <summary>
@@ -877,11 +909,13 @@ namespace NumSharp
         ///     converters for any layout), and each innermost list receives its row by one block copy into its own backing
         ///     array - so a list cast holds exactly the values of the matching array cast, at the cost of the flat copy.
         /// </remarks>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first, before the buffer is read).</exception>
         private static object ToManagedList<T>(NDArray nd, int depth, string target) where T : unmanaged
         {
             // C# runs a user-defined conversion for a null source too: null in, null out, as the array casts do.
             if (nd is null)
                 return null;
+            ThrowIfDisposedForCast(nd);
 
             // Text stays text for the text units (char, byte) and parses for every other number: TextToList decides.
             if (nd.GetTypeCode == NPTypeCode.String)
@@ -970,10 +1004,12 @@ namespace NumSharp
         /// <exception cref="UnicodeDecodeError">A bytes element with a byte at or above <c>0x80</c>.</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has more
         ///     elements than one .NET array holds.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first, before the buffer is read).</exception>
         private static object ToStringList(NDArray nd, int depth, string target)
         {
             if (nd is null)
                 return null;
+            ThrowIfDisposedForCast(nd);
             if (!ListRankFits(nd, depth))
                 throw new InvalidCastException(RankMismatchMessage(nd, target, depth));
             // Capacity before the elements are read or formatted (see TextToVector).
@@ -992,10 +1028,12 @@ namespace NumSharp
         ///     <c>tolist()</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/> (checked before
         ///     <c>tolist()</c> reads an element).</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first, before the buffer is read).</exception>
         private static List<object> ToObjectList(NDArray nd)
         {
             if (nd is null)
                 return null;
+            ThrowIfDisposedForCast(nd);
 
             // The one capacity rule of every cast, before tolist() refuses an over-long axis with its own exception.
             ThrowIfAnyDimensionExceedsInt(nd.Shape.dimensions);
@@ -1119,11 +1157,13 @@ namespace NumSharp
         /// <returns>The view; an empty span for a null array (as for a null T[]).</returns>
         /// <exception cref="InvalidCastException">Another dtype, a non-C-contiguous array, or a read-only one.</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first, before the buffer is read).</exception>
         private static Span<T> ViewSpan<T>(NDArray nd, string element) where T : unmanaged
         {
             // A null array views as the empty span, as Span<T>'s own conversion of a null T[] does.
             if (nd is null)
                 return default;
+            ThrowIfDisposedForCast(nd);
             RequireView<T>(nd, "Span", element, writable: true);
             return nd.Unsafe.Span<T>();
         }
@@ -1139,10 +1179,12 @@ namespace NumSharp
         /// <returns>The view; an empty span for a null array.</returns>
         /// <exception cref="InvalidCastException">Another dtype, or a non-C-contiguous array.</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first, before the buffer is read).</exception>
         private static ReadOnlySpan<T> ViewReadOnlySpan<T>(NDArray nd, string element) where T : unmanaged
         {
             if (nd is null)
                 return default;
+            ThrowIfDisposedForCast(nd);
             RequireView<T>(nd, "ReadOnlySpan", element, writable: false);
             return nd.Unsafe.ReadOnlySpan<T>();
         }
@@ -1158,10 +1200,12 @@ namespace NumSharp
         /// <returns>The view; an empty memory for a null array.</returns>
         /// <exception cref="InvalidCastException">Another dtype, a non-C-contiguous array, or a read-only one.</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first, before the buffer is read).</exception>
         private static Memory<T> ViewMemory<T>(NDArray nd, string element) where T : unmanaged
         {
             if (nd is null)
                 return default;
+            ThrowIfDisposedForCast(nd);
             RequireView<T>(nd, "Memory", element, writable: true);
             return nd.Unsafe.Memory<T>();
         }
@@ -1177,10 +1221,12 @@ namespace NumSharp
         /// <returns>The view; an empty memory for a null array.</returns>
         /// <exception cref="InvalidCastException">Another dtype, or a non-C-contiguous array.</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first, before the buffer is read).</exception>
         private static ReadOnlyMemory<T> ViewReadOnlyMemory<T>(NDArray nd, string element) where T : unmanaged
         {
             if (nd is null)
                 return default;
+            ThrowIfDisposedForCast(nd);
             RequireView<T>(nd, "ReadOnlyMemory", element, writable: false);
             return nd.Unsafe.ReadOnlyMemory<T>();
         }
@@ -1658,6 +1704,9 @@ def render(summary, param, exceptions, remarks, probe, probe_tag, declaration, r
     lines.extend(wrap_doc(f"<returns>{returns}</returns>", "        /// ", "        ///     "))
     for exception in exceptions:
         lines.extend(wrap_doc(exception, "        /// ", "        ///     "))
+    # Every operator refuses a disposed array first (ThrowIfDisposedForCast): its buffer may belong to another array.
+    lines.extend(wrap_doc("<exception cref=\"ObjectDisposedException\"><paramref name=\"nd\"/> was disposed (checked "
+                          "first: its buffer may already belong to another array).</exception>", "        /// ", "        ///     "))
     lines.append("        /// <remarks>")
     lines.extend(wrap_doc(remarks, "        ///     "))
     lines.append("        /// </remarks>")

@@ -78,11 +78,13 @@ namespace NumSharp
         /// <returns>The view; an empty span for a null array (as for a null T[]).</returns>
         /// <exception cref="InvalidCastException">Another dtype, a non-C-contiguous array, or a read-only one.</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first, before the buffer is read).</exception>
         private static Span<T> ViewSpan<T>(NDArray nd, string element) where T : unmanaged
         {
             // A null array views as the empty span, as Span<T>'s own conversion of a null T[] does.
             if (nd is null)
                 return default;
+            ThrowIfDisposedForCast(nd);
             RequireView<T>(nd, "Span", element, writable: true);
             return nd.Unsafe.Span<T>();
         }
@@ -98,10 +100,12 @@ namespace NumSharp
         /// <returns>The view; an empty span for a null array.</returns>
         /// <exception cref="InvalidCastException">Another dtype, or a non-C-contiguous array.</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first, before the buffer is read).</exception>
         private static ReadOnlySpan<T> ViewReadOnlySpan<T>(NDArray nd, string element) where T : unmanaged
         {
             if (nd is null)
                 return default;
+            ThrowIfDisposedForCast(nd);
             RequireView<T>(nd, "ReadOnlySpan", element, writable: false);
             return nd.Unsafe.ReadOnlySpan<T>();
         }
@@ -117,10 +121,12 @@ namespace NumSharp
         /// <returns>The view; an empty memory for a null array.</returns>
         /// <exception cref="InvalidCastException">Another dtype, a non-C-contiguous array, or a read-only one.</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first, before the buffer is read).</exception>
         private static Memory<T> ViewMemory<T>(NDArray nd, string element) where T : unmanaged
         {
             if (nd is null)
                 return default;
+            ThrowIfDisposedForCast(nd);
             RequireView<T>(nd, "Memory", element, writable: true);
             return nd.Unsafe.Memory<T>();
         }
@@ -136,10 +142,12 @@ namespace NumSharp
         /// <returns>The view; an empty memory for a null array.</returns>
         /// <exception cref="InvalidCastException">Another dtype, or a non-C-contiguous array.</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first, before the buffer is read).</exception>
         private static ReadOnlyMemory<T> ViewReadOnlyMemory<T>(NDArray nd, string element) where T : unmanaged
         {
             if (nd is null)
                 return default;
+            ThrowIfDisposedForCast(nd);
             RequireView<T>(nd, "ReadOnlyMemory", element, writable: false);
             return nd.Unsafe.ReadOnlyMemory<T>();
         }
@@ -161,6 +169,8 @@ namespace NumSharp
         ///     <c>ReadOnlySpan&lt;bool&gt;</c>).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     span can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary (<c>(Span<bool>)np.arange(3)</c> can
@@ -183,6 +193,8 @@ namespace NumSharp
         ///     or broadcast: cast to an array or list for a copy).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     span can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary
@@ -207,6 +219,8 @@ namespace NumSharp
         ///     <c>ReadOnlyMemory&lt;bool&gt;</c>).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     memory can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary (<c>(Memory<bool>)np.arange(3)</c>
@@ -230,6 +244,8 @@ namespace NumSharp
         ///     or broadcast: cast to an array or list for a copy).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     memory can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary
@@ -256,6 +272,8 @@ namespace NumSharp
         ///     <c>ReadOnlySpan&lt;byte&gt;</c>).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     span can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary (<c>(Span<byte>)np.arange(3)</c> can
@@ -278,6 +296,8 @@ namespace NumSharp
         ///     or broadcast: cast to an array or list for a copy).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     span can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary
@@ -302,6 +322,8 @@ namespace NumSharp
         ///     <c>ReadOnlyMemory&lt;byte&gt;</c>).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     memory can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary (<c>(Memory<byte>)np.arange(3)</c>
@@ -325,6 +347,8 @@ namespace NumSharp
         ///     or broadcast: cast to an array or list for a copy).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     memory can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary
@@ -351,6 +375,8 @@ namespace NumSharp
         ///     <c>ReadOnlySpan&lt;sbyte&gt;</c>).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     span can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary (<c>(Span<sbyte>)np.arange(3)</c> can
@@ -373,6 +399,8 @@ namespace NumSharp
         ///     or broadcast: cast to an array or list for a copy).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     span can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary
@@ -397,6 +425,8 @@ namespace NumSharp
         ///     <c>ReadOnlyMemory&lt;sbyte&gt;</c>).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     memory can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary (<c>(Memory<sbyte>)np.arange(3)</c>
@@ -420,6 +450,8 @@ namespace NumSharp
         ///     or broadcast: cast to an array or list for a copy).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     memory can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary
@@ -446,6 +478,8 @@ namespace NumSharp
         ///     <c>ReadOnlySpan&lt;short&gt;</c>).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     span can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary (<c>(Span<short>)np.arange(3)</c> can
@@ -468,6 +502,8 @@ namespace NumSharp
         ///     or broadcast: cast to an array or list for a copy).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     span can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary
@@ -492,6 +528,8 @@ namespace NumSharp
         ///     <c>ReadOnlyMemory&lt;short&gt;</c>).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     memory can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary (<c>(Memory<short>)np.arange(3)</c>
@@ -515,6 +553,8 @@ namespace NumSharp
         ///     or broadcast: cast to an array or list for a copy).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     memory can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary
@@ -541,6 +581,8 @@ namespace NumSharp
         ///     <c>ReadOnlySpan&lt;ushort&gt;</c>).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     span can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary (<c>(Span<ushort>)np.arange(3)</c>
@@ -563,6 +605,8 @@ namespace NumSharp
         ///     or broadcast: cast to an array or list for a copy).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     span can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary
@@ -587,6 +631,8 @@ namespace NumSharp
         ///     <c>ReadOnlyMemory&lt;ushort&gt;</c>).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     memory can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary (<c>(Memory<ushort>)np.arange(3)</c>
@@ -610,6 +656,8 @@ namespace NumSharp
         ///     or broadcast: cast to an array or list for a copy).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     memory can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary
@@ -636,6 +684,8 @@ namespace NumSharp
         ///     <c>ReadOnlySpan&lt;int&gt;</c>).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     span can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary (<c>(Span<int>)np.arange(3)</c> can
@@ -658,6 +708,8 @@ namespace NumSharp
         ///     broadcast: cast to an array or list for a copy).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     span can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary
@@ -682,6 +734,8 @@ namespace NumSharp
         ///     <c>ReadOnlyMemory&lt;int&gt;</c>).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     memory can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary (<c>(Memory<int>)np.arange(3)</c> can
@@ -705,6 +759,8 @@ namespace NumSharp
         ///     broadcast: cast to an array or list for a copy).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     memory can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary
@@ -731,6 +787,8 @@ namespace NumSharp
         ///     <c>ReadOnlySpan&lt;uint&gt;</c>).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     span can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary (<c>(Span<uint>)np.arange(3)</c> can
@@ -753,6 +811,8 @@ namespace NumSharp
         ///     or broadcast: cast to an array or list for a copy).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     span can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary
@@ -777,6 +837,8 @@ namespace NumSharp
         ///     <c>ReadOnlyMemory&lt;uint&gt;</c>).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     memory can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary (<c>(Memory<uint>)np.arange(3)</c>
@@ -800,6 +862,8 @@ namespace NumSharp
         ///     or broadcast: cast to an array or list for a copy).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     memory can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary
@@ -826,6 +890,8 @@ namespace NumSharp
         ///     <c>ReadOnlySpan&lt;long&gt;</c>).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     span can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary (<c>(Span<long>)np.arange(3)</c> can
@@ -848,6 +914,8 @@ namespace NumSharp
         ///     or broadcast: cast to an array or list for a copy).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     span can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary
@@ -872,6 +940,8 @@ namespace NumSharp
         ///     <c>ReadOnlyMemory&lt;long&gt;</c>).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     memory can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary (<c>(Memory<long>)np.arange(3)</c>
@@ -895,6 +965,8 @@ namespace NumSharp
         ///     or broadcast: cast to an array or list for a copy).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     memory can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary
@@ -921,6 +993,8 @@ namespace NumSharp
         ///     <c>ReadOnlySpan&lt;ulong&gt;</c>).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     span can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary (<c>(Span<ulong>)np.arange(3)</c> can
@@ -943,6 +1017,8 @@ namespace NumSharp
         ///     or broadcast: cast to an array or list for a copy).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     span can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary
@@ -967,6 +1043,8 @@ namespace NumSharp
         ///     <c>ReadOnlyMemory&lt;ulong&gt;</c>).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     memory can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary (<c>(Memory<ulong>)np.arange(3)</c>
@@ -990,6 +1068,8 @@ namespace NumSharp
         ///     or broadcast: cast to an array or list for a copy).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     memory can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary
@@ -1017,6 +1097,8 @@ namespace NumSharp
         ///     is read-only (cast to <c>ReadOnlySpan&lt;char&gt;</c>).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     span can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary (<c>(Span<char>)np.arange(3)</c> can
@@ -1041,6 +1123,8 @@ namespace NumSharp
         ///     copy).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     span can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary
@@ -1066,6 +1150,8 @@ namespace NumSharp
         ///     is read-only (cast to <c>ReadOnlyMemory&lt;char&gt;</c>).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     memory can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary (<c>(Memory<char>)np.arange(3)</c>
@@ -1091,6 +1177,8 @@ namespace NumSharp
         ///     copy).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     memory can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary
@@ -1117,6 +1205,8 @@ namespace NumSharp
         ///     <c>ReadOnlySpan&lt;Half&gt;</c>).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     span can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary (<c>(Span<Half>)np.arange(3)</c> can
@@ -1139,6 +1229,8 @@ namespace NumSharp
         ///     or broadcast: cast to an array or list for a copy).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     span can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary
@@ -1163,6 +1255,8 @@ namespace NumSharp
         ///     <c>ReadOnlyMemory&lt;Half&gt;</c>).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     memory can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary (<c>(Memory<Half>)np.arange(3)</c>
@@ -1186,6 +1280,8 @@ namespace NumSharp
         ///     or broadcast: cast to an array or list for a copy).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     memory can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary
@@ -1212,6 +1308,8 @@ namespace NumSharp
         ///     <c>ReadOnlySpan&lt;float&gt;</c>).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     span can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary (<c>(Span<float>)np.arange(3)</c> can
@@ -1234,6 +1332,8 @@ namespace NumSharp
         ///     or broadcast: cast to an array or list for a copy).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     span can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary
@@ -1258,6 +1358,8 @@ namespace NumSharp
         ///     <c>ReadOnlyMemory&lt;float&gt;</c>).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     memory can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary (<c>(Memory<float>)np.arange(3)</c>
@@ -1281,6 +1383,8 @@ namespace NumSharp
         ///     or broadcast: cast to an array or list for a copy).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     memory can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary
@@ -1307,6 +1411,8 @@ namespace NumSharp
         ///     <c>ReadOnlySpan&lt;double&gt;</c>).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     span can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary (<c>(Span<double>)np.arange(3)</c>
@@ -1329,6 +1435,8 @@ namespace NumSharp
         ///     or broadcast: cast to an array or list for a copy).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     span can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary
@@ -1353,6 +1461,8 @@ namespace NumSharp
         ///     <c>ReadOnlyMemory&lt;double&gt;</c>).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     memory can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary (<c>(Memory<double>)np.arange(3)</c>
@@ -1376,6 +1486,8 @@ namespace NumSharp
         ///     or broadcast: cast to an array or list for a copy).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     memory can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary
@@ -1402,6 +1514,8 @@ namespace NumSharp
         ///     <c>ReadOnlySpan&lt;decimal&gt;</c>).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     span can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary (<c>(Span<decimal>)np.arange(3)</c>
@@ -1424,6 +1538,8 @@ namespace NumSharp
         ///     stepped or broadcast: cast to an array or list for a copy).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     span can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary
@@ -1448,6 +1564,8 @@ namespace NumSharp
         ///     <c>ReadOnlyMemory&lt;decimal&gt;</c>).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     memory can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary (<c>(Memory<decimal>)np.arange(3)</c>
@@ -1471,6 +1589,8 @@ namespace NumSharp
         ///     stepped or broadcast: cast to an array or list for a copy).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     memory can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary
@@ -1497,6 +1617,8 @@ namespace NumSharp
         ///     <c>ReadOnlySpan&lt;Complex&gt;</c>).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     span can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary (<c>(Span<Complex>)np.arange(3)</c>
@@ -1519,6 +1641,8 @@ namespace NumSharp
         ///     F-ordered, stepped or broadcast: cast to an array or list for a copy).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     span can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary
@@ -1543,6 +1667,8 @@ namespace NumSharp
         ///     <c>ReadOnlyMemory&lt;Complex&gt;</c>).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     memory can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary (<c>(Memory<Complex>)np.arange(3)</c>
@@ -1566,6 +1692,8 @@ namespace NumSharp
         ///     F-ordered, stepped or broadcast: cast to an array or list for a copy).</exception>
         /// <exception cref="InvalidOperationException">More than <see cref="int.MaxValue"/> elements, the longest a
         ///     memory can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     Footgun: the view ALIASES the array's unmanaged buffer and does not keep it alive. Keep the NDArray
         ///     referenced for as long as the view is used, never cast a temporary

@@ -633,6 +633,8 @@ ReadOnlySpan<long> middle = (ReadOnlySpan<long>)a["2:5"];   // [2, 3, 4], no cop
 
 A view does not keep the array alive: keep the `NDArray` referenced while the view is in use, never cast a temporary (`(Span<long>)np.arange(3)` can be collected under the span), and never use a view after `Dispose()`.
 
+Every cast - array, list, view, scalar, `(string)` and `(Array)` - refuses a disposed array with `ObjectDisposedException`: once disposed, its buffer may already belong to another array. A view of a disposed array keeps working, because the view holds its own reference to the buffer.
+
 For unsafe interop with native code, use `arr.Data<T>()` (gets the `ArraySlice<T>` handle) or the underlying `arr.Storage.Address` pointer. Contiguous-only; check `arr.Shape.IsContiguous` first or copy with `arr.copy()`.
 
 ---

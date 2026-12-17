@@ -66,11 +66,13 @@ namespace NumSharp
         ///     array, so a same-dtype <c>(T[])nd</c> returns exactly the array it returned when C# compiled it to
         ///     <c>(Array)nd</c> plus a downcast.
         /// </remarks>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first, before the buffer is read).</exception>
         private static T[] ToManagedVector<T>(NDArray nd, string target) where T : unmanaged
         {
             // C# runs a user-defined conversion for a null source too: null in, null out, as NDArray(Array) does.
             if (nd is null)
                 return null;
+            ThrowIfDisposedForCast(nd);
 
             // Text stays text for the text units (char, byte) and parses for every other number: TextToVector decides.
             if (nd.GetTypeCode == NPTypeCode.String)
@@ -147,11 +149,13 @@ namespace NumSharp
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>.</exception>
         /// <exception cref="NotSupportedException">A dtype that is neither a number nor text, refused by
         ///     <c>(Array)nd</c> itself.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first, before the buffer is read).</exception>
         private static Array ToManagedJagged<T>(NDArray nd, int depth, string target) where T : unmanaged
         {
             // Null in, null out (see ToManagedVector).
             if (nd is null)
                 return null;
+            ThrowIfDisposedForCast(nd);
 
             if (nd.GetTypeCode == NPTypeCode.String)
                 return TextToJagged<T>(nd, depth, target);
@@ -237,11 +241,13 @@ namespace NumSharp
         ///     Copies through <see cref="ToMuliDimArray{T}"/>, the copy <c>(Array)nd</c> makes, so a same-dtype cast
         ///     returns exactly the array it returned through <c>(Array)nd</c> and a downcast.
         /// </remarks>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first, before the buffer is read).</exception>
         private static Array ToManagedRectangular<T>(NDArray nd, int rank, string target) where T : unmanaged
         {
             // Null in, null out (see ToManagedVector).
             if (nd is null)
                 return null;
+            ThrowIfDisposedForCast(nd);
 
             if (nd.GetTypeCode == NPTypeCode.String)
                 return TextToRectangular<T>(nd, rank, target);
@@ -305,11 +311,13 @@ namespace NumSharp
         /// <exception cref="UnicodeDecodeError">A bytes element with a byte at or above <c>0x80</c>.</exception>
         /// <exception cref="InvalidOperationException">The length exceeds <see cref="int.MaxValue"/> (checked before any
         ///     element is read or formatted).</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first, before the buffer is read).</exception>
         private static string[] ToStringVector(NDArray nd, string target)
         {
             // Null in, null out (see ToManagedVector).
             if (nd is null)
                 return null;
+            ThrowIfDisposedForCast(nd);
 
             // The rank is checked before any element is read or formatted, so a shape mistake costs nothing.
             if (nd.ndim > 1)
@@ -331,10 +339,12 @@ namespace NumSharp
         /// <exception cref="InvalidCastException">The rank is not <paramref name="depth"/>.</exception>
         /// <exception cref="UnicodeDecodeError">A bytes element with a byte at or above <c>0x80</c>.</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first, before the buffer is read).</exception>
         private static Array ToStringJagged(NDArray nd, int depth, string target)
         {
             if (nd is null)
                 return null;
+            ThrowIfDisposedForCast(nd);
             if (nd.ndim != depth)
                 throw new InvalidCastException(RankMismatchMessage(nd, target, depth));
             // Capacity before the elements are read or formatted (see TextToVector).
@@ -354,10 +364,12 @@ namespace NumSharp
         /// <exception cref="InvalidCastException">The rank is not <paramref name="rank"/>.</exception>
         /// <exception cref="UnicodeDecodeError">A bytes element with a byte at or above <c>0x80</c>.</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first, before the buffer is read).</exception>
         private static Array ToStringRectangular(NDArray nd, int rank, string target)
         {
             if (nd is null)
                 return null;
+            ThrowIfDisposedForCast(nd);
             if (nd.ndim != rank)
                 throw new InvalidCastException(RankMismatchMessage(nd, target, rank));
             // Capacity before the elements are read or formatted (see TextToVector).
@@ -446,10 +458,12 @@ namespace NumSharp
         ///     <c>tolist()</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/> (checked before
         ///     <c>tolist()</c> reads an element).</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first, before the buffer is read).</exception>
         private static object[] ToObjectArray(NDArray nd)
         {
             if (nd is null)
                 return null;
+            ThrowIfDisposedForCast(nd);
 
             // The one capacity rule of every cast, before tolist() refuses an over-long axis with its own exception.
             ThrowIfAnyDimensionExceedsInt(nd.Shape.dimensions);
@@ -494,6 +508,24 @@ namespace NumSharp
             var flat = new List<object>((int)Math.Min(nd.size, System.Array.MaxLength));
             AddElements(nd.tolist(), nd.ndim, flat);
             return flat.ToArray();
+        }
+
+        /// <summary>
+        ///     Refuses a cast of a disposed array before its buffer is read: the last <see cref="Dispose"/> returns the
+        ///     buffer to the pool, where the next allocation of its size takes it, so a cast would silently copy - and a
+        ///     view alias - another array's data (measured: a disposed arange read back as its successor's values). The
+        ///     owner's decision of 2026-12-17. A view of a disposed owner holds its own reference and stays castable.
+        /// </summary>
+        /// <param name="nd">The array (not null).</param>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed.</exception>
+        /// <remarks>
+        ///     One volatile read. Every explicit conversion out of an NDArray calls it first: the array, list and view
+        ///     casts here, the scalar casts (<c>(int)nd</c> ...), <c>(string)nd</c> and <c>(Array)nd</c>.
+        /// </remarks>
+        private static void ThrowIfDisposedForCast(NDArray nd)
+        {
+            if (nd.IsDisposed)
+                throw new ObjectDisposedException(nameof(NDArray), "Cannot cast a disposed NDArray: its buffer may already belong to another array.");
         }
 
         /// <summary>
@@ -970,6 +1002,8 @@ namespace NumSharp
         ///     flattens: use the jagged or rectangular cast of its rank, or <c>ravel()</c> first).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     C# binds <c>(bool[])nd</c> here rather than to <c>(Array)nd</c> because this target is exact; a
         ///     same-dtype cast returns the very array the <c>(Array)</c> route gives. A generic <c>(T[])nd</c> whose T
@@ -993,6 +1027,8 @@ namespace NumSharp
         ///     <see cref="ToJaggedArray{T}"/> takes any rank).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -1018,6 +1054,8 @@ namespace NumSharp
         ///     <see cref="ToJaggedArray{T}"/> takes any rank).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -1043,6 +1081,8 @@ namespace NumSharp
         ///     <see cref="ToJaggedArray{T}"/> takes any rank).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -1068,6 +1108,8 @@ namespace NumSharp
         ///     <see cref="ToJaggedArray{T}"/> takes any rank).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -1094,6 +1136,8 @@ namespace NumSharp
         ///     <see cref="ToJaggedArray{T}"/> takes any rank).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -1119,6 +1163,8 @@ namespace NumSharp
         ///     <see cref="ToMuliDimArray{T}"/> takes any rank).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -1141,6 +1187,8 @@ namespace NumSharp
         ///     <see cref="ToMuliDimArray{T}"/> takes any rank).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -1163,6 +1211,8 @@ namespace NumSharp
         ///     <see cref="ToMuliDimArray{T}"/> takes any rank).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -1185,6 +1235,8 @@ namespace NumSharp
         ///     <see cref="ToMuliDimArray{T}"/> takes any rank).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -1207,6 +1259,8 @@ namespace NumSharp
         ///     <see cref="ToMuliDimArray{T}"/> takes any rank).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -1234,6 +1288,8 @@ namespace NumSharp
         ///     array.</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     C# binds <c>(byte[])nd</c> here rather than to <c>(Array)nd</c> because this target is exact; a
         ///     same-dtype cast returns the very array the <c>(Array)</c> route gives. A generic <c>(T[])nd</c> whose T
@@ -1262,6 +1318,8 @@ namespace NumSharp
         ///     text, as <c>astype('S')</c> raises it).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -1292,6 +1350,8 @@ namespace NumSharp
         ///     text, as <c>astype('S')</c> raises it).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -1322,6 +1382,8 @@ namespace NumSharp
         ///     text, as <c>astype('S')</c> raises it).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -1352,6 +1414,8 @@ namespace NumSharp
         ///     text, as <c>astype('S')</c> raises it).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -1382,6 +1446,8 @@ namespace NumSharp
         ///     text, as <c>astype('S')</c> raises it).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -1408,6 +1474,8 @@ namespace NumSharp
         ///     <see cref="ToMuliDimArray{T}"/> takes any rank), or it is a text array.</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -1431,6 +1499,8 @@ namespace NumSharp
         ///     <see cref="ToMuliDimArray{T}"/> takes any rank), or it is a text array.</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -1454,6 +1524,8 @@ namespace NumSharp
         ///     <see cref="ToMuliDimArray{T}"/> takes any rank), or it is a text array.</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -1477,6 +1549,8 @@ namespace NumSharp
         ///     <see cref="ToMuliDimArray{T}"/> takes any rank), or it is a text array.</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -1500,6 +1574,8 @@ namespace NumSharp
         ///     <see cref="ToMuliDimArray{T}"/> takes any rank), or it is a text array.</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -1527,6 +1603,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     C# binds <c>(sbyte[])nd</c> here rather than to <c>(Array)nd</c> because this target is exact; a
         ///     same-dtype cast returns the very array the <c>(Array)</c> route gives. A generic <c>(T[])nd</c> whose T
@@ -1553,6 +1631,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -1581,6 +1661,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -1609,6 +1691,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -1637,6 +1721,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -1665,6 +1751,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -1693,6 +1781,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -1718,6 +1808,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -1743,6 +1835,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -1768,6 +1862,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -1793,6 +1889,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -1820,6 +1918,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     C# binds <c>(short[])nd</c> here rather than to <c>(Array)nd</c> because this target is exact; a
         ///     same-dtype cast returns the very array the <c>(Array)</c> route gives. A generic <c>(T[])nd</c> whose T
@@ -1846,6 +1946,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -1874,6 +1976,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -1902,6 +2006,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -1930,6 +2036,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -1958,6 +2066,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -1986,6 +2096,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -2011,6 +2123,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -2036,6 +2150,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -2061,6 +2177,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -2086,6 +2204,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -2113,6 +2233,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     C# binds <c>(ushort[])nd</c> here rather than to <c>(Array)nd</c> because this target is exact; a
         ///     same-dtype cast returns the very array the <c>(Array)</c> route gives. A generic <c>(T[])nd</c> whose T
@@ -2139,6 +2261,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -2167,6 +2291,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -2195,6 +2321,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -2223,6 +2351,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -2251,6 +2381,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -2279,6 +2411,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -2304,6 +2438,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -2329,6 +2465,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -2354,6 +2492,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -2379,6 +2519,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -2406,6 +2548,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     C# binds <c>(int[])nd</c> here rather than to <c>(Array)nd</c> because this target is exact; a
         ///     same-dtype cast returns the very array the <c>(Array)</c> route gives. A generic <c>(T[])nd</c> whose T
@@ -2432,6 +2576,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -2460,6 +2606,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -2488,6 +2636,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -2516,6 +2666,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -2544,6 +2696,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -2572,6 +2726,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -2597,6 +2753,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -2622,6 +2780,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -2647,6 +2807,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -2672,6 +2834,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -2699,6 +2863,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     C# binds <c>(uint[])nd</c> here rather than to <c>(Array)nd</c> because this target is exact; a
         ///     same-dtype cast returns the very array the <c>(Array)</c> route gives. A generic <c>(T[])nd</c> whose T
@@ -2725,6 +2891,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -2753,6 +2921,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -2781,6 +2951,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -2809,6 +2981,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -2837,6 +3011,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -2865,6 +3041,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -2890,6 +3068,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -2915,6 +3095,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -2940,6 +3122,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -2965,6 +3149,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -2992,6 +3178,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     C# binds <c>(long[])nd</c> here rather than to <c>(Array)nd</c> because this target is exact; a
         ///     same-dtype cast returns the very array the <c>(Array)</c> route gives. A generic <c>(T[])nd</c> whose T
@@ -3018,6 +3206,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -3046,6 +3236,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -3074,6 +3266,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -3102,6 +3296,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -3130,6 +3326,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -3158,6 +3356,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -3183,6 +3383,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -3208,6 +3410,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -3233,6 +3437,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -3258,6 +3464,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -3285,6 +3493,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     C# binds <c>(ulong[])nd</c> here rather than to <c>(Array)nd</c> because this target is exact; a
         ///     same-dtype cast returns the very array the <c>(Array)</c> route gives. A generic <c>(T[])nd</c> whose T
@@ -3311,6 +3521,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -3339,6 +3551,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -3367,6 +3581,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -3395,6 +3611,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -3423,6 +3641,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -3451,6 +3671,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -3476,6 +3698,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -3501,6 +3725,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -3526,6 +3752,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -3551,6 +3779,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -3579,6 +3809,8 @@ namespace NumSharp
         ///     <c>U+FFFF</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     C# binds <c>(char[])nd</c> here rather than to <c>(Array)nd</c> because this target is exact; a
         ///     same-dtype cast returns the very array the <c>(Array)</c> route gives. A generic <c>(T[])nd</c> whose T
@@ -3605,6 +3837,8 @@ namespace NumSharp
         ///     an element that is not one character (two or more, or one above <c>U+FFFF</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -3633,6 +3867,8 @@ namespace NumSharp
         ///     an element that is not one character (two or more, or one above <c>U+FFFF</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -3661,6 +3897,8 @@ namespace NumSharp
         ///     an element that is not one character (two or more, or one above <c>U+FFFF</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -3689,6 +3927,8 @@ namespace NumSharp
         ///     an element that is not one character (two or more, or one above <c>U+FFFF</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -3717,6 +3957,8 @@ namespace NumSharp
         ///     an element that is not one character (two or more, or one above <c>U+FFFF</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -3745,6 +3987,8 @@ namespace NumSharp
         ///     an element that is not one character (two or more, or one above <c>U+FFFF</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -3770,6 +4014,8 @@ namespace NumSharp
         ///     an element that is not one character (two or more, or one above <c>U+FFFF</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -3795,6 +4041,8 @@ namespace NumSharp
         ///     an element that is not one character (two or more, or one above <c>U+FFFF</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -3820,6 +4068,8 @@ namespace NumSharp
         ///     an element that is not one character (two or more, or one above <c>U+FFFF</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -3845,6 +4095,8 @@ namespace NumSharp
         ///     an element that is not one character (two or more, or one above <c>U+FFFF</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -3870,6 +4122,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     C# binds <c>(Half[])nd</c> here rather than to <c>(Array)nd</c> because this target is exact; a
         ///     same-dtype cast returns the very array the <c>(Array)</c> route gives. A generic <c>(T[])nd</c> whose T
@@ -3895,6 +4149,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -3922,6 +4178,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -3949,6 +4207,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -3976,6 +4236,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -4003,6 +4265,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -4029,6 +4293,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -4052,6 +4318,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -4075,6 +4343,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -4098,6 +4368,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -4121,6 +4393,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -4146,6 +4420,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     C# binds <c>(float[])nd</c> here rather than to <c>(Array)nd</c> because this target is exact; a
         ///     same-dtype cast returns the very array the <c>(Array)</c> route gives. A generic <c>(T[])nd</c> whose T
@@ -4171,6 +4447,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -4198,6 +4476,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -4225,6 +4505,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -4252,6 +4534,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -4279,6 +4563,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -4305,6 +4591,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -4328,6 +4616,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -4351,6 +4641,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -4374,6 +4666,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -4397,6 +4691,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -4422,6 +4718,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     C# binds <c>(double[])nd</c> here rather than to <c>(Array)nd</c> because this target is exact; a
         ///     same-dtype cast returns the very array the <c>(Array)</c> route gives. A generic <c>(T[])nd</c> whose T
@@ -4447,6 +4745,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -4474,6 +4774,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -4501,6 +4803,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -4528,6 +4832,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -4555,6 +4861,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -4581,6 +4889,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -4604,6 +4914,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -4627,6 +4939,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -4650,6 +4964,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -4673,6 +4989,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -4699,6 +5017,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     C# binds <c>(decimal[])nd</c> here rather than to <c>(Array)nd</c> because this target is exact; a
         ///     same-dtype cast returns the very array the <c>(Array)</c> route gives. A generic <c>(T[])nd</c> whose T
@@ -4724,6 +5044,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -4751,6 +5073,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -4778,6 +5102,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -4805,6 +5131,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -4832,6 +5160,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -4859,6 +5189,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -4883,6 +5215,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -4907,6 +5241,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -4931,6 +5267,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -4955,6 +5293,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -4979,6 +5319,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     C# binds <c>(Complex[])nd</c> here rather than to <c>(Array)nd</c> because this target is exact; a
         ///     same-dtype cast returns the very array the <c>(Array)</c> route gives. A generic <c>(T[])nd</c> whose T
@@ -5003,6 +5345,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -5029,6 +5373,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -5055,6 +5401,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -5081,6 +5429,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -5107,6 +5457,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A generic cast to a jagged <c>T</c> type whose T is a type parameter cannot bind this operator: C# binds
         ///     the most specific candidate it can, <c>(object[])nd</c> (<c>tolist()</c>), plus a downcast, which always
@@ -5132,6 +5484,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -5154,6 +5508,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -5176,6 +5532,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -5198,6 +5556,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -5220,6 +5580,8 @@ namespace NumSharp
         ///     <c>astype</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A same-dtype cast returns the very array <c>(Array)nd</c> returns. A generic cast to a rectangular
         ///     <c>T</c> type whose T is a type parameter cannot bind this operator: it compiles to <c>(Array)nd</c>
@@ -5246,6 +5608,8 @@ namespace NumSharp
         ///     <c>astype(str)</c> raises it).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A StringDType missing value whose NA object is not a string (None, NaN) is null; a string NA object
         ///     reads as itself, as <c>tolist()</c> returns it. The char and decimal dtypes read the C# way here, while
@@ -5277,6 +5641,8 @@ namespace NumSharp
         ///     <c>astype(str)</c> raises it).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A StringDType missing value whose NA object is not a string (None, NaN) is null; a string NA object
         ///     reads as itself, as <c>tolist()</c> returns it. The char and decimal dtypes read the C# way here, while
@@ -5303,6 +5669,8 @@ namespace NumSharp
         ///     <c>astype(str)</c> raises it).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A StringDType missing value whose NA object is not a string (None, NaN) is null; a string NA object
         ///     reads as itself, as <c>tolist()</c> returns it. The char and decimal dtypes read the C# way here, while
@@ -5329,6 +5697,8 @@ namespace NumSharp
         ///     <c>astype(str)</c> raises it).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A StringDType missing value whose NA object is not a string (None, NaN) is null; a string NA object
         ///     reads as itself, as <c>tolist()</c> returns it. The char and decimal dtypes read the C# way here, while
@@ -5355,6 +5725,8 @@ namespace NumSharp
         ///     <c>astype(str)</c> raises it).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A StringDType missing value whose NA object is not a string (None, NaN) is null; a string NA object
         ///     reads as itself, as <c>tolist()</c> returns it. The char and decimal dtypes read the C# way here, while
@@ -5381,6 +5753,8 @@ namespace NumSharp
         ///     <c>astype(str)</c> raises it).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A StringDType missing value whose NA object is not a string (None, NaN) is null; a string NA object
         ///     reads as itself, as <c>tolist()</c> returns it. The char and decimal dtypes read the C# way here, while
@@ -5406,6 +5780,8 @@ namespace NumSharp
         ///     <c>astype(str)</c> raises it).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A StringDType missing value whose NA object is not a string (None, NaN) is null; a string NA object
         ///     reads as itself, as <c>tolist()</c> returns it. The char and decimal dtypes read the C# way here, while
@@ -5431,6 +5807,8 @@ namespace NumSharp
         ///     <c>astype(str)</c> raises it).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A StringDType missing value whose NA object is not a string (None, NaN) is null; a string NA object
         ///     reads as itself, as <c>tolist()</c> returns it. The char and decimal dtypes read the C# way here, while
@@ -5456,6 +5834,8 @@ namespace NumSharp
         ///     <c>astype(str)</c> raises it).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A StringDType missing value whose NA object is not a string (None, NaN) is null; a string NA object
         ///     reads as itself, as <c>tolist()</c> returns it. The char and decimal dtypes read the C# way here, while
@@ -5482,6 +5862,8 @@ namespace NumSharp
         ///     <c>astype(str)</c> raises it).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A StringDType missing value whose NA object is not a string (None, NaN) is null; a string NA object
         ///     reads as itself, as <c>tolist()</c> returns it. The char and decimal dtypes read the C# way here, while
@@ -5508,6 +5890,8 @@ namespace NumSharp
         ///     <c>astype(str)</c> raises it).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A StringDType missing value whose NA object is not a string (None, NaN) is null; a string NA object
         ///     reads as itself, as <c>tolist()</c> returns it. The char and decimal dtypes read the C# way here, while
@@ -5532,6 +5916,8 @@ namespace NumSharp
         ///     <c>tolist()</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, the longest a C#
         ///     array can be.</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may
+        ///     already belong to another array).</exception>
         /// <remarks>
         ///     A 0-d array gives a one-element array holding its scalar (the vector rule of the other casts;
         ///     <c>tolist()</c> itself returns the bare scalar). This exact target also keeps <c>(object[])nd</c>
