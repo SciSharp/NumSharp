@@ -25,7 +25,8 @@ reference. They apply to the specified inputs only. Remeasure on `journey5` with
 
 ## Second survey on journey5
 
-The baseline is `e58b7b79`, after the float16 scan changes. Same-dtype broadcast copies are integrated.
+The baseline is `e58b7b79`, after the float16 scan changes. Same-dtype broadcast copies and
+reuse of selected unary results are integrated.
 The [float16 implementation and verification](#float16-arg-reductions-and-transcendental-functions)
 cover `argmax`, `argmin`, `exp` and `sin`.
 The ranking weighs time saved, how broadly a change applies and how much behavior needs new proof.
@@ -35,7 +36,7 @@ Case counts describe this sample. We have no production frequency data.
 |---|---|---|---|---|
 | 1 | [Copy a repeated row in output order](#same-dtype-broadcast-copies) | Integrated | 15.52–66.03× for `astype` in the prototype. Integrated median across 15 dtypes was 42.81× for `astype` and 36.30× for `np.copy`. | Low |
 | 2 | [Compare float16 bit patterns in axis arg reductions](#float16-arg-reductions) | Integrated | 41.48× for `argmax` and 43.51× for `argmin` on .NET 10, axis 1 | Low to moderate |
-| 3 | [Evaluate a broadcast unary operation once per row](#repeated-unary-inputs) | Prototyped | 134.27× for float16 `exp`, 6.84–13.91× for three other cases | Moderate |
+| 3 | [Evaluate a broadcast unary operation once per distinct row or value](#repeated-unary-inputs) | Integrated | 134.27× for float16 `exp` in the prototype. Integrated medians across 14 pairs were 14.24× for rows and 18.34× for columns. | Moderate |
 | 4 | [Extend the real close scan to views](#close-comparisons-on-views) | Prototyped | 11.03× for step two, 16.72× for reversed rows, 4.91× for a row operand | Moderate |
 | 5 | [Cache float16 `exp` and `sin` results](#float16-transcendental-tables) | Integrated | 25.99× for `exp` and 23.47× for `sin` on .NET 10 with warm tables | Moderate |
 | 6 | [Write repeated values directly into fresh storage](#repeat-with-a-scalar-count) | Verifying | 4.07–5.95× for `repeat(a, 2)` on flat float64 and int32 in the prototype | Low for allocation, moderate for SIMD |
@@ -46,7 +47,7 @@ The original prototype estimates use the smaller of two runs' best-time speedups
 managed baseline. Integrated results are measured separately and documented under each item.
 That comparison answers a different question from `NPY/NS`, which divides NumPy time by NumSharp time.
 A route can already beat NumPy and still spend several milliseconds on avoidable work.
-The alternatives for broadcast and dense float16 `exp` overlap. Their speedups cannot be multiplied.
+The broadcast path and the dense float16 lookup apply to separate layouts. Each has its own timings.
 
 ### Gaps to NumPy at the survey baseline
 
@@ -182,11 +183,119 @@ reuses the existing float16 value reductions.
 
 ### Repeated unary inputs
 
-The float16 2-D `exp` loop took 98.7% of samples. Apply the same ufunc to one row, then copy that
-result into each row of the fresh C-order output. In the first pass float16 `exp` took 6.184 → 0.045 ms.
-The same strategy helped float64 `exp` and `sin` and complex128 → float64 `abs`. The output layout of
-these ufuncs differs from a KEEPORDER cast. Check each operation's vector and scalar tails, output dtype,
-signed zeros, signaling NaNs and warnings. Start with identical rows, no mask and no supplied output.
+On the original 1024² float16 `exp` case, 98.7% of samples were in the 2-D loop. A row
+broadcast through `np.broadcast_to(x, (1024, 1024))` has only 1024 source values. Computing
+the first result row and copying it saved most of the arithmetic in the prototype. The integrated
+change also handles repeated values within a row and rows with signed input strides.
+
+#### Which calls reuse results?
+
+[DefaultEngine](../../src/NumSharp.Core/Backends/Default/Math/DefaultEngine.UnaryOp.cs) decides
+after dtype resolution, output layout selection and dispatch of `out=` and `where=`. Only a fresh,
+unmasked result can qualify. The supported loops are `exp`, `sin`, `cos` and `log` on float16,
+float32 and float64 with unchanged dtype, `sqrt` on float16, and `abs` on complex128 producing
+float64. The initial comparison showed little or no benefit for float32 and float64 `sqrt`.
+Those loops and promoting casts keep their original paths.
+
+The [iterator](../../src/NumSharp.Core/Backends/Iterators/NDIter.Execution.Custom.cs) checks its
+coalesced strides in iteration order. It requires a contiguous inner output stride and uses
+the existing unary kernel. It needs no extra array.
+
+- **Repeated rows.** The input's next outer stride is zero and the output's is exactly one
+  row. [ForEachRows](../../src/NumSharp.Core/Backends/Iterators/NDIter.Execution.Rows.cs)
+  computes the first row of each block. The remaining rows get its bytes, preserving signed
+  zeros and NaN payloads. For a narrow row the copy doubles a prefix up to at least 4 KiB or
+  the end of the block, then keeps copying that prefix. Outer planes still advance independently.
+- **Repeated values.** A zero inner input stride means each value repeats across a row.
+  Compute the first element and use [ReplicateFirstElement](../../src/NumSharp.Core/Backends/Kernels/ILKernelGenerator.Reduction.cs)
+  to fill it. The default minimum run is 64 elements. `NS_BROADCAST_UNARY_MIN_RUN` tunes this
+  cutoff for repeated values only. A fully broadcast scalar can coalesce into one such run.
+- **Fallbacks.** A nonzero stride on both inner axes, a short inner broadcast, a mask, an
+  existing destination, a buffered conversion or an operation outside the list keeps the
+  general loop. Public custom iterator bodies retain their original invocation counts.
+
+#### Unary timings
+
+The [92 paired cases](broadcast-unary.csv) compare `edcbc46b` with `b69826b5`. The table uses
+1024² elements and microseconds per allocating call. Speedup is the old managed time divided
+by the new time. `NPY/NS` is the NumPy time divided by the new time.
+
+| Operation | Input | Layout | Before µs | After µs | Speedup | NumPy µs | NPY/NS |
+|---|---|---|---:|---:|---:|---:|---:|
+| `exp` | float16 | Row | 10,188.00 | 66.48 | 153.24× | 8,640.10 | 129.96 |
+| `exp` | float16 | Column | 7,562.40 | 44.16 | 171.26× | 8,414.00 | 190.55 |
+| `exp` | float32 | Row | 743.86 | 112.12 | 6.63× | 1,540.90 | 13.74 |
+| `exp` | float64 | Row | 4,323.30 | 268.78 | 16.09× | 6,796.10 | 25.29 |
+| `sin` | float64 | Row | 1,834.80 | 350.71 | 5.23× | 4,462.10 | 12.72 |
+| `cos` | float32 | Column | 1,169.10 | 150.33 | 7.78× | 1,809.10 | 12.03 |
+| `log` | float32 | Row | 1,350.80 | 140.12 | 9.64× | 2,122.50 | 15.15 |
+| `sqrt` | float16 | Row | 4,335.50 | 48.02 | 90.29× | 6,684.30 | 139.20 |
+| `abs` | complex128 | Row | 4,358.30 | 351.69 | 12.39× | 3,251.40 | 9.25 |
+| `abs` | complex128 | Column | 4,778.60 | 254.62 | 18.77× | 4,794.60 | 18.83 |
+
+All 76 eligible cases won in both passes by best batch time. At 1024² the median gain
+across 14 operation/dtype pairs was **14.24×** for repeated rows and **18.34×** for columns.
+All eight stepped or reversed row cases improved in both passes. The other 16 cases exercise
+fallbacks. They had a median of 1.02×, with individual ratios from 0.68× to 1.20×.
+
+Host load varied during testing. A separate four-pass check of the original four repeated-row
+workloads measured 133.05× for float16 `exp`, 14.15× for float64 `exp`, 6.89× for float64
+`sin` and 12.25× for complex128 `abs` by best times. The dense float16 `exp` control moved from
+0.89× in the full sweep to 1.09× in the follow-up. The 63-repeat complex `abs` column control
+moved from 0.68× to 1.04×. Neither uses the new path. Treat small differences as inconclusive.
+
+#### Verification of broadcast unary operations
+
+- [Unit tests](../../test/NumSharp.Tests/Backends/Iterators/BroadcastUnaryTests.cs) check
+  route selection, independent writes, a sliced input ending on the buffer boundary, complex
+  magnitudes on reversed planes, a permuted result, scalar and empty broadcasts, signed zero,
+  promotion, masks and strided output. The [oracle extension](../../test/NumSharp.Tests.Oracle/Fuzz/BroadcastUnaryOracleTests.cs)
+  repeats the existing NumPy inputs and expected bytes independently, covering 14 loop and
+  dtype pairs across 63, 64 and 65 repeats, including reversed rows and transposed columns.
+- With `NUMSHARP_DEBUG_GUARD_PAGES=1` the five focused unit tests and new oracle test passed
+  on both .NET 8 and .NET 10.
+- A separate sweep ran 7,066 cases per configuration with guard pages, including every float16 bit
+  pattern in both orientations for `exp`, `sin`, `cos`, `log` and `sqrt`. All matched NumPy 2.5.4
+  on raw logical bytes, dtype, shape, strides, ownership and writeability. The original assembly
+  and the new one agreed. The new path ran on 5,680 cases on both frameworks and on .NET 10
+  with hardware intrinsics disabled. Lowering the inner cutoff to 2 exercised it on all 7,066
+  cases. Disabling repeated-value fills left 4,289 row cases. Both runs also passed.
+- For float16 `exp` and `sin`, a separate check covered every binary16 encoding before and after
+  initializing the [dense tables](#how-the-tables-work). Broadcasting left cold tables uninitialized,
+  the dense call built them and subsequent broadcasts still used the iterator. All ten checks per
+  framework matched NumPy.
+- On the final base, Release `TestCategory=FuzzMatrix` passed 244/244 on both .NET 8 and
+  .NET 10, including the ten-seed random soak. The CI filter passed 24,378 tests on .NET 8 and
+  24,384 on .NET 10, with nine skips each. On the earlier `41fd4dca` base, the unrelated
+  `np.nonzero` timing test took 59 ms against its 32 ms limit once. It passed in isolation,
+  on a full rerun and on the final base without a change to that test or its limit.
+
+#### Reproduce the unary comparison
+
+Use separate detached checkouts for the two builds. Use the [C# probe](../../benchmark/nditer/probes/broadcast_unary_probe.cs)
+and [NumPy twin](../../benchmark/nditer/probes/numpy_twins.py) from `9706fd98`. The input directory holds
+the shared data and NumPy digests. Both C# paths check dtype, shape, element strides, flags and the
+SHA-256 digest of every output byte before timing. Two isolated assembly contexts load the libraries
+in the same process. The process warms both calls, pauses for tiering, warms again and alternates
+the order of 12 timed batches. Each call disposes its result. Reverse case and load order in the
+second process. Take the minimum time per side across the two runs. The CSV retains both pass
+times and the managed batch medians.
+
+Run from the benchmark checkout on the i9-13900K host with the paths to the two Release
+`net10.0/NumSharp.dll` files in `$before` and `$after`. Use Python with NumPy 2.5.4.
+
+```powershell
+$env:NS_PROBE_AFFINITY = '0x14'
+$env:DOTNET_TC_CallCountingDelayMs = '0'
+$env:OPENBLAS_NUM_THREADS = '1'
+$env:OMP_NUM_THREADS = '1'
+$fixtures = Join-Path $env:TEMP 'numsharp-broadcast-unary'
+$probe = 'benchmark/nditer/probes/broadcast_unary_probe.cs'
+python benchmark/nditer/probes/numpy_twins.py broadcast_unary $fixtures
+dotnet run -c Release --no-cache $probe -- $fixtures $before $after
+python benchmark/nditer/probes/numpy_twins.py broadcast_unary $fixtures
+dotnet run -c Release --no-cache $probe -- $fixtures $before $after reverse
+```
 
 ### Close comparisons on views
 
@@ -209,7 +318,8 @@ Table construction on every call cost about 0.5 ms. With 16,384 values both oper
 For both operations the first winning size tested was 102,400 elements, with only 1.02–1.08× across
 the four measurements. At 65,536 inputs both lost. At 147,456 both won by at least 1.35×.
 The [runtime tables](#how-the-tables-work) account for first-use costs and initialize independently.
-The repeated-row opportunity remains separate because broadcast inputs still use the iterator.
+[Broadcast operands](#repeated-unary-inputs) reuse results in the iterator, even with a warm lookup
+table. Dense operands still take the lookup path when eligible.
 
 ### Repeat with a scalar count
 

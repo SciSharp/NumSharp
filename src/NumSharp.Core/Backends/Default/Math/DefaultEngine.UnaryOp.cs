@@ -803,7 +803,8 @@ namespace NumSharp.Backends
 
                 if (bufferedPromoting)
                     iter.ExecuteElementWiseUnary(outputType, outputType, scalarBody, vectorBody, cacheKey);
-                else
+                else if (!nd.Shape.IsBroadcasted || !CanReuseBroadcastUnary(op, inputType, outputType) ||
+                         !iter.TryExecuteBroadcastUnary(scalarBody, vectorBody, cacheKey))
                     iter.ExecuteElementWiseUnary(inputType, outputType, scalarBody, vectorBody, cacheKey);
             }
             catch (NotSupportedException)
@@ -820,6 +821,18 @@ namespace NumSharp.Backends
 
             return result;
         }
+
+        // Only the allocating, unmasked path above can reuse a result. Keep casts, caller-owned
+        // outputs and user-supplied iterator bodies on their original schedules.
+        private static bool CanReuseBroadcastUnary(UnaryOp op, NPTypeCode input, NPTypeCode output)
+            => op switch
+            {
+                UnaryOp.Abs => input == NPTypeCode.Complex && output == NPTypeCode.Double,
+                UnaryOp.Sqrt => input == NPTypeCode.Half && output == NPTypeCode.Half,
+                UnaryOp.Exp or UnaryOp.Sin or UnaryOp.Cos or UnaryOp.Log =>
+                    input == output && input is NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Double,
+                _ => false
+            };
 
         /// <summary>
         /// Execute scalar unary operation using IL-generated delegate.
