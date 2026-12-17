@@ -6,8 +6,8 @@ using System.Runtime.Intrinsics.X86;
 
 namespace NumSharp.Backends.Kernels
 {
-    /// <summary>NumPy numeric.py's real-valued isclose predicate, with either a mask or an all reduction.</summary>
-    internal static unsafe class CloseScan
+    /// <summary>NumPy numeric.py's isclose predicate, with either a mask or an all reduction.</summary>
+    internal static unsafe partial class CloseScan
     {
         internal static bool SameLayout(NDArray a, NDArray b)
         {
@@ -26,6 +26,9 @@ namespace NumSharp.Backends.Kernels
                                  NDArray mask = null, bool exact = false)
         {
             byte* output = mask is null ? null : (byte*)mask.Address;
+            if (a.typecode == NPTypeCode.Complex)
+                return ScanComplex((Complex*)a.Address + a.Shape.offset, (Complex*)b.Address + b.Shape.offset,
+                    a.size, rtol, atol, equalNan, output);
             if (a.typecode == NPTypeCode.Half)
                 return DirectILKernelGenerator.HalfClose(
                     (ushort*)a.Address + a.Shape.offset, (ushort*)b.Address + b.Shape.offset,

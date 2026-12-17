@@ -144,22 +144,12 @@ namespace NumSharp.Backends
             // Combine: (within tolerance & y finite) | exact equality
             var toleranceMet = withinTolerance & yFinite;
 
-            // MakeGeneric<bool>() returns a typed alias that takes its own reference on the combined
-            // array's buffer: the weaver yields the alias, and releasing the backing temp with the rest
-            // of the scope leaves the returned buffer alive.
-            if (!equal_nan)
-            {
-                var close = toleranceMet | exactEqual;
-                return close.MakeGeneric<bool>();
-            }
+            var close = toleranceMet | exactEqual;
+            if (equal_nan)
+                close = close | (IsNan(x) & IsNan(y));
 
-            // Handle NaN comparison if requested: result | (isnan(x) & isnan(y))
-            var toleranceClose = toleranceMet | exactEqual;
-            var nanX = IsNan(x);
-            var nanY = IsNan(y);
-            var bothNan = nanX & nanY;
-            var close2 = toleranceClose | bothNan;
-            return close2.MakeGeneric<bool>();
+            // NumPy's result[()] is a view for arrays but an owned, immutable scalar for 0-d.
+            return close.ndim == 0 ? close.PyArray_Return().AsGeneric<bool>() : close.MakeGeneric<bool>();
         }
 
         // Keep overridden operators, weak mixed scalars and mismatched precision on the composition.
@@ -170,7 +160,8 @@ namespace NumSharp.Backends
                 b.TensorEngine.GetType() != typeof(DefaultEngine))
                 return false;
             var type = InexactPromote(a.typecode);
-            if (type is not (NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Double) || type != InexactPromote(b.typecode))
+            // CloseScan supports every dtype produced by InexactPromote.
+            if (type != InexactPromote(b.typecode))
                 return false;
             if (a.ndim == 0 || b.ndim == 0)
             {
