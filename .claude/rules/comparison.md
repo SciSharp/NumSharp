@@ -96,9 +96,18 @@ Complex `array_equal` keeps its composition. For two dense complex128 arrays in 
 `CloseScan.Complex.cs` skips equal blocks and computes four distances and reference magnitudes at
 a time on x86 with FMA. The ratio squared plus one inside each magnitude is fused. The tolerance
 stays two operations. Exceptional blocks, tails and other CPUs use `NDComplexMath.Abs`. A NaN in
-either component counts for the whole element. Complex scalars, mixed precision and broadcasts
-keep the composition. See `Logic/CloseScanTests.cs`, `Logic/ComplexCloseTests.cs`, the
-`logic` corpus and `docs/plans/default-engine-performance.md` for the scope and measurements.
+either component counts for the whole element, even when the other component is infinite.
+
+`CloseScan.ComplexViews.cs` uses unbuffered NDIter chunks for the other nonempty numeric pairs
+with a complex operand. A mask needs the layout of the final Boolean OR in `numeric.py`. A
+stride-zero reference can vote differently once `abs(y)` has materialized. Keep the shape-only
+calculation separate from `allclose`, which exits on a failed chunk. A 0-d result owns its
+immutable Boolean. A float16 or float32 reference rounds both tolerance operations in its own
+precision. A weak complex literal beside either dtype subtracts in complex64. A literal reference
+uses Python's scalar `abs` and double arithmetic for the tolerance. `CloseScan.ComplexNarrow.cs`
+vectorizes these low-precision cases with AVX2 and FMA. See `Logic/CloseScanTests.cs`,
+`Logic/ComplexCloseTests.cs`, `Logic/ComplexCloseViewTests.cs`, the `logic` corpus and
+`docs/plans/default-engine-performance.md` for the scope and measurements.
 
 ## The comparison ufuncs
 
