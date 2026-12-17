@@ -41,7 +41,6 @@ namespace NumSharp
         ///     negative (<c>negative dimensions are not allowed</c>, the allocation's text); or a dtype whose <c>setitem</c>
         ///     refuses the Python int 1 (a <c>StringDType(coerce=False)</c>), raised after the zeros are allocated and before
         ///     any diagonal element is written.</exception>
-        /// <remarks>An F-order result is the C result copied (<c>m.copy('F')</c>), so it costs a second allocation.</remarks>
         internal static unsafe NDArray eye(int N, int? M, int k, DType dtype, char order)
         {
             int cols = M ?? N;
@@ -50,52 +49,54 @@ namespace NumSharp
             // "negative dimensions are not allowed", for N or M alike).
             char physical = OrderResolver.Resolve(order);
 
-            var resolvedType = dtype ?? DType.Double;
-            var m = new NDArray(resolvedType, Shape.Matrix(N, cols), true);
-            if (N == 0 || cols == 0)
-                return physical == 'F' ? m.copy('F') : m;
+            // NumPy allocates zeros in the requested physical order. Walk the actual two
+            // strides so rectangular Fortran matrices need neither a transpose nor a copy.
+            var layout = physical == 'F' ? new Shape(new long[] { N, cols }, 'F', copy: false) : Shape.Matrix(N, cols);
+            var m = new NDArray(dtype ?? DType.Double, layout, true);
+            if (k >= cols)
+                return m;
 
-            // Diagonal element count: rows where 0 <= i < N and 0 <= i+k < cols
-            int rowStart = Math.Max(0, -k);
-            int rowEnd = Math.Min(N, cols - k);
-            if (rowEnd <= rowStart)
-                return physical == 'F' ? m.copy('F') : m;
-
-            // NumPy's `m[:M-k].flat[i::M+1] = 1`: the flat iterator's assignment converts the Python int 1 ONCE through the
-            // class's setitem (PyArray_Pack: True, 1, 1.0, 1+0j, '1' for text; a StringDType(coerce=False) refuses it, as
-            // NumPy's does) and copies that element into the other diagonal slots. Element (i, i+k) of the fresh C-ordered
-            // (N, cols) array is flat element i*cols + (i+k).
+            // Widen before negating k. Even int.MinValue is a valid out-of-range diagonal.
+            long row = Math.Max(0L, -(long)k);
+            long col = Math.Max(0, k);
+            long length = Math.Min(N - row, cols - col);
             var descr = m.dtype;
             var meta = descr.Meta;
-            long itemsize = descr.itemsize;
-            byte* data = m.Storage.Address;
             IArraySlice buffer = m.Storage.InternalArray;
-            byte* first = data + ((long)rowStart * cols + (rowStart + k)) * itemsize;
             try
             {
-                meta.setitem(descr, 1L, first, buffer);
-                // A class whose items hold references (PyDataType_REFCHK: StringDType, whose cell points into the array's
-                // allocator) makes its copies through the class too, as NumPy's copy loop for it allocates a string per
-                // element: each slot is stored by setitem. Every other class copies the converted element's bytes.
-                bool references = meta.HasReferences;
-                for (int i = rowStart + 1; i < rowEnd; i++)
+                if (length <= 0)
                 {
-                    byte* slot = data + ((long)i * cols + (i + k)) * itemsize;
+                    // NumPy still packs 1 for an empty flat assignment (unlike its k >= M
+                    // early return). StringDType with coercion disabled can reject it.
+                    if (meta.HasReferences)
+                        buffer.Slice(0, 0).Fill(1L);
+                    return m;
+                }
+
+                var strides = m.Shape.strides;
+                long itemsize = descr.itemsize;
+                long step = (strides[0] + strides[1]) * itemsize;
+                byte* first = m.Storage.Address + (row * strides[0] + col * strides[1]) * itemsize;
+                meta.setitem(descr, 1L, first, buffer);
+                // Reference cells belong to their allocator. All other dtypes can repeat
+                // the exact bytes of the first converted element, including fixed-width text.
+                bool references = meta.HasReferences;
+                for (long i = 1; i < length; i++)
+                {
+                    byte* slot = first + i * step;
                     if (references)
                         meta.setitem(descr, 1L, slot, buffer);
                     else
                         Buffer.MemoryCopy(first, slot, itemsize, itemsize);
                 }
+                return m;
             }
             catch
             {
-                // The class refused the one (a StringDType(coerce=False)): the zeros never reach the caller, as NumPy drops
-                // its m when the assignment raises.
                 m.Dispose();
                 throw;
             }
-
-            return physical == 'F' ? m.copy('F') : m;
         }
 
         /// <summary>
@@ -206,60 +207,39 @@ namespace NumSharp
 
         // ---------------------------- np.tri ----------------------------
 
-        /// <summary>
-        ///     NumPy's <c>np.tri</c> (<c>_twodim_base_impl.py</c>), the body of
-        ///     <see cref="np.tri(int, int?, int, DType)"/> once the dtype was read as its storage lane: an <c>(N, M)</c> array
-        ///     with ones at and below the <paramref name="k"/>-th diagonal and zeros elsewhere.
-        /// </summary>
-        /// <param name="N">The number of rows; a negative count is an empty axis (NumPy's <c>arange</c> of it), not an
-        ///     error.</param>
-        /// <param name="M">The number of columns, or null for <paramref name="N"/>; negative is an empty axis too.</param>
-        /// <param name="k">The diagonal at and below which the array is filled: 0 the main one, a positive value above it,
-        ///     a negative value below it.</param>
-        /// <param name="dtype">The storage lane of the result (the facade's dtype, float64 by default).</param>
-        /// <returns>A new, C-contiguous, writeable <c>(N, M)</c> array.</returns>
+        /// <summary>NumPy's triangular mask cast to the requested dtype.</summary>
         /// <remarks>
-        ///     <para>
-        ///     NumPy computes this as <c>greater_equal.outer(arange(N), arange(-k, M-k))</c>
-        ///     followed by an <c>astype</c> — two full N×M passes plus a bool temporary.
-        ///     Because row <c>i</c> is exactly <c>c_i = clamp(i + k + 1, 0, M)</c> ones followed
-        ///     by zeros, NumSharp instead allocates the (already zeroed) result and blits a
-        ///     prefix of a single pre-built ones row into each row. That is one
-        ///     <see cref="Buffer.MemoryCopy(void*, void*, long, long)"/> per row over an untouched zero tail — no
-        ///     comparison kernel, no mask temporary, and completely dtype-agnostic (the copy
-        ///     only ever sees bytes).
-        ///     </para>
-        ///     <para>
-        ///     Scoped by <c>[NDScoped]</c>: the pre-built ones row is released on return; the result is yielded. The
-        ///     allocation follows <see cref="SizeBucketedBufferPool.PrefersWriteOnce"/>: below its threshold a pooled
-        ///     buffer comes back dirty, so it is allocated uninitialised and every byte is written once.
-        ///     </para>
+        ///     NumPy computes greater_equal.outer(arange(N), arange(-k, M-k)).astype(dtype).
+        ///     For numeric elements we can write each row's run of ones and zeros directly.
+        ///     A text result needs the Boolean cast, including its width discovery and truncation.
         /// </remarks>
-        [NDScoped /* the ones row the rows are blitted from is released; the result is yielded */]
-        internal static unsafe NDArray tri(int N, int? M, int k, NPTypeCode dtype)
+        [NDScoped /* release the ones row or the temporary Boolean mask */]
+        internal static unsafe NDArray tri(int N, int? M, int k, DType dtype)
         {
-            // NumPy builds the row/column axes with arange, so a negative extent simply
-            // produces an empty axis rather than an error.
-            int rows = N < 0 ? 0 : N;
-            int cols = (M ?? N) < 0 ? 0 : (M ?? N);
+            if (dtype.Meta.HasReferences || Backends.Strings.NDStringStorage.IsString(dtype))
+            {
+                var mask = tri(N, M, k, NPTypeCode.Boolean);
+                return mask.astype(dtype, copy: false);
+            }
 
-            // np.zeros(shape, dtype)'s statement: a zero-filled allocation (NPTypeCode converts to its DType).
-            if (rows == 0 || cols == 0)
-                return new NDArray(dtype, Shape.Matrix(rows, cols), true);
+            // NumPy's arange of a negative extent is empty. Widen before adding k.
+            int rows = Math.Max(0, N);
+            int cols = Math.Max(0, M ?? N);
+            var shape = Shape.Matrix(rows, cols);
+            int elemSize = dtype.GetTypeCode().SizeOf();
+            long maxKeep = Math.Min(cols, (long)rows + k);
+            if (rows == 0 || maxKeep <= 0)
+                return new NDArray(dtype, shape, true);
+            if (k >= cols - 1)
+                return ones(shape, dtype);
 
-            int elemSize = dtype.SizeOf();
-            bool writeOnce = SizeBucketedBufferPool.PrefersWriteOnce((long)rows * cols * elemSize);
-
-            // Below the threshold the buffer comes back dirty, so pre-zeroing it would be a
-            // wasted pass — allocate uninitialised and write every byte exactly once (ones
-            // prefix, then zero suffix). Above it np.zeros is free, so only the ones prefix
-            // is written. See SizeBucketedBufferPool.PrefersWriteOnce.
-            var res = writeOnce
-                ? new NDArray(dtype, Shape.Matrix(rows, cols), false)
-                : new NDArray(dtype, Shape.Matrix(rows, cols), true);
-
-            // One row of ones, blitted as a prefix into every output row (np.ones' statement: the array object's ones).
-            var onesRow = ones(new Shape(cols), dtype);
+            // Validate the full output before allocating even a partial row. Allocate the
+            // longest prefix first so renting it cannot trigger a collection on behalf of
+            // a large output that is still live. The prefix never exceeds the last row.
+            AllocationGuard.CheckDimensions(shape.dimensions, elemSize);
+            var onesRow = ones(new Shape(maxKeep), dtype);
+            bool writeOnce = SizeBucketedBufferPool.PrefersWriteOnce(shape.size * elemSize);
+            var res = new NDArray(dtype, shape, !writeOnce);
             byte* src = onesRow.Storage.Address + onesRow.Shape.Offset * elemSize;
             byte* dst = res.Storage.Address + res.Shape.Offset * elemSize;
             long rowBytes = (long)cols * elemSize;
@@ -286,7 +266,7 @@ namespace NumSharp
 
         /// <summary>
         ///     Zero <paramref name="count"/> bytes at <paramref name="p"/>. Shared by the
-        ///     write-once triangular fills (<see cref="tri(int, int?, int, NPTypeCode)"/>,
+        ///     write-once triangular fills (<see cref="tri(int, int?, int, DType)"/>,
         ///     <see cref="tril"/>/<see cref="triu"/>), which allocate uninitialised and must
         ///     clear the dropped span themselves, and by numpy.polynomial's companion-matrix roots. Chunked because
         ///     <see cref="Span{T}"/> is int-length while a single row can in principle exceed 2 GB.
