@@ -16,6 +16,8 @@ internal static class RepeatedRowsProbe
             throw new InvalidOperationException("Use a Release build of NumSharp.Core.");
         if (Environment.GetEnvironmentVariable("NS_PROBE_AFFINITY") is { Length: > 0 } affinity)
         {
+            if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux())
+                throw new PlatformNotSupportedException("Processor affinity requires Windows or Linux.");
             using var process = Process.GetCurrentProcess();
             var mask = (IntPtr)Convert.ToInt64(affinity, 16);
             process.ProcessorAffinity = mask;

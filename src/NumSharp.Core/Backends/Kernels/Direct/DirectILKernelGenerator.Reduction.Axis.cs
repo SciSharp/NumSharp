@@ -102,9 +102,11 @@ namespace NumSharp.Backends.Kernels
                 if (key.InputType == NPTypeCode.Char) return CreateAxisReductionKernelTyped<ushort>(key);
             }
 
-            // For type promotion cases or non-SIMD types, use the general dispatcher.
-            // First try the widening SIMD fast path (int32->int64, float->double, etc).
-            if (key.InputType != key.AccumulatorType || !CanUseSimd(key.InputType))
+            // Same-type integer add and multiply must wrap at the loop width even without SIMD.
+            // The typed kernels below have scalar loops. The general conversion fallback would
+            // instead accumulate these pairs in double, losing low bits or saturating on overflow.
+            bool integerFold = key.Op is ReductionOp.Sum or ReductionOp.Prod && key.InputType.IsInteger();
+            if (key.InputType != key.AccumulatorType || (!integerFold && !CanUseSimd(key.InputType)))
             {
                 var wideningKernel = TryGetAxisReductionWideningKernel(key);
                 if (wideningKernel != null) return wideningKernel;
