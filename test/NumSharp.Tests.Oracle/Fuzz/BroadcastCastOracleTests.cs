@@ -92,26 +92,36 @@ namespace NumSharp.Tests.Fuzz
                 foreach (bool transpose in new[] { false, true })
                 {
                     var a = transpose ? columns : rows;
-                    using var result = a.astype(to);
                     string context = $"{from} -> {to}, repeats={repeats}, reversed={reverse}, transposed={transpose}";
-                    Assert.AreEqual(to, result.typecode, context);
-                    Assert.AreEqual(size, result.dtypesize, context);
-                    Assert.IsTrue(result.flags.owndata && result.Shape.IsWriteable, context);
-                    CollectionAssert.AreEqual(a.shape, result.shape, context);
-                    CollectionAssert.AreEqual(transpose ? new long[] { repeats, 1 } : new long[] { 1, repeats },
-                                              result.Shape.Strides, context);
-
-                    // tobytes() is in logical C order, independent of the physical runs.
-                    var bytes = result.tobytes();
-                    Assert.AreEqual(expected.Length * repeats, bytes.Length, context);
-                    for (int i = 0; i < width; i++)
+                    using var result = a.astype(to);
+                    Verify(result, context);
+                    if (from == to)
                     {
-                        var want = expected.AsSpan((reverse ? width - 1 - i : i) * size, size);
-                        for (int j = 0; j < repeats; j++)
+                        using var copy = np.copy(a);
+                        Verify(copy, "np.copy " + context);
+                    }
+
+                    void Verify(NDArray actual, string label)
+                    {
+                        Assert.AreEqual(to, actual.typecode, label);
+                        Assert.AreEqual(size, actual.dtypesize, label);
+                        Assert.IsTrue(actual.flags.owndata && actual.Shape.IsWriteable, label);
+                        CollectionAssert.AreEqual(a.shape, actual.shape, label);
+                        CollectionAssert.AreEqual(transpose ? new long[] { repeats, 1 } : new long[] { 1, repeats },
+                                                  actual.Shape.Strides, label);
+
+                        // tobytes() is in logical C order, independent of the physical runs.
+                        var bytes = actual.tobytes();
+                        Assert.AreEqual(expected.Length * repeats, bytes.Length, label);
+                        for (int i = 0; i < width; i++)
                         {
-                            int index = transpose ? i * repeats + j : j * width + i;
-                            if (!want.SequenceEqual(bytes.AsSpan(index * size, size)))
-                                Assert.Fail($"{context}, element {i}, copy {j}");
+                            var want = expected.AsSpan((reverse ? width - 1 - i : i) * size, size);
+                            for (int j = 0; j < repeats; j++)
+                            {
+                                int index = transpose ? i * repeats + j : j * width + i;
+                                if (!want.SequenceEqual(bytes.AsSpan(index * size, size)))
+                                    Assert.Fail($"{label}, element {i}, copy {j}");
+                            }
                         }
                     }
                 }
