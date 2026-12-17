@@ -43,6 +43,7 @@ Case counts describe this sample. We have no production frequency data.
 | 6 | [Write repeated values directly into fresh storage](#repeat-two-across-dtypes) | Integrated | At 1,048,576 values, `repeat(a, 2)` gained 5.11× on int32 and 4.73× on float64. The median across 15 dtypes was 8.21× on .NET 10. | Low for allocation, moderate for SIMD |
 | 7 | [Reuse sorted storage across the numeric `unique` family](#float64-unique-and-sort) | Integrated | Float64 `unique` gained 1.20× on random distinct values and 1.38× on 201 repeated values. Managed allocations fell by 24 MiB per call. | Moderate |
 | 8 | [Fuse dense complex close comparisons](#complex-close-comparisons) | Integrated | 1.38× and 8.39× in the prototype. Measured 6.36× for random `isclose` and 11.17× for `allclose` on distinct equal buffers | Moderate to high |
+| 8a | [Extend complex close comparisons to views, broadcasts, mixed dtypes and scalars](#complex-close-comparisons-on-views-and-mixed-inputs) | In verification | Check both operand orders, reference precision, output layout and full-scan speed | Moderate to high |
 
 The original prototype estimates use the smaller of two runs' best-time speedups against the
 managed baseline. Integrated results are measured separately and documented under each item.
@@ -491,10 +492,11 @@ equal buffers and near-equal pairs are measured below.
 
 #### Eligibility and arithmetic
 
-- [CanFuseClose](../../src/NumSharp.Core/Backends/Default/Logic/Default.IsClose.cs) now admits
+- [GetClosePath](../../src/NumSharp.Core/Backends/Default/Logic/Default.IsClose.cs) admits
   two nonempty complex128 arrays of the same shape that share C or F traversal order. Offsets are
-  applied independently. Complex scalars, mixed dtypes, broadcasts, noncontiguous views and custom
-  engines keep the existing composition. The real-valued eligibility rules are unchanged.
+  applied independently. The [follow-up](#complex-close-comparisons-on-views-and-mixed-inputs)
+  covers the remaining numeric complex cases. Custom engines keep the existing composition.
+  The real-valued eligibility rules are unchanged.
 - [CloseScan](../../src/NumSharp.Core/Backends/Kernels/CloseScan.cs) either writes the final Boolean
   mask or returns false at the first failing block for `allclose`. It tests actual equality even
   when both arguments refer to one array, since NaNs can make that comparison fail.
@@ -599,6 +601,45 @@ for compilation, then calibrates each batch separately. It alternates run order 
 A second process reverses assembly load order, case order and which build runs first. The CSV's paired
 median is the median of 24 individual baseline/optimized time ratios. The NumPy times use the
 best of three warmed runs.
+
+### Complex close comparisons on views and mixed inputs
+
+**In verification on 17 December 2026.** Follow-up to the [dense complex scan](#complex-close-comparisons).
+
+#### What changed
+
+- [The dispatcher](../../src/NumSharp.Core/Backends/Default/Logic/Default.IsClose.cs) keeps the
+  common C or F dense path. Other nonempty, broadcastable numeric pairs with at least one complex
+  operand go through [NDIter](../../src/NumSharp.Core/Backends/Kernels/CloseScan.ComplexViews.cs).
+  Custom engines, empty inputs and incompatible shapes retain the existing operator behavior.
+  String validation still comes first. Real-only comparisons and `array_equal` are unchanged.
+- The iterator supplies offsets and signed byte strides. Contiguous complex rows use the existing
+  scan directly. Other rows gather at most 128 pairs at a time, including zero-stride inputs.
+  `isclose` creates the Boolean mask in the order of NumPy's final OR. A broadcast reference can
+  change that order once `abs(y)` has materialized. The kernel replays the layout decisions with
+  shapes alone. `allclose` skips that work and stops on the first failing block.
+- The reference determines the precision of `atol + rtol * abs(b)`. Integer and Boolean references
+  promote to float64. Float16 and float32 round the product and sum separately in their own dtype.
+  A weak complex literal beside either of those dtypes produces a complex64 difference. A strong
+  zero-dimensional complex128 operand keeps the difference complex128. A weak reference evaluates
+  its tolerance with Python scalar arithmetic. A zero-dimensional output owns an immutable Boolean.
+- The first scalar implementation of the low-precision cases regressed in the pilot.
+  [The revised loop](../../src/NumSharp.Core/Backends/Kernels/CloseScan.ComplexNarrow.cs) handles
+  eight real lanes with AVX2 and FMA. Tails, exceptional blocks and unsupported hardware retain
+  the scalar formula. A NaN still counts when the other component is infinite.
+
+#### NumPy checks for views and scalars
+
+- NumPy 2.4.2 and 2.5.4 produced identical answers for **37,780 comparisons**. The first 29,908
+  cover arbitrary complex bits, signed and zero strides, offsets, C/F order, permutations, 1,400
+  randomized broadcast layouts, scalar forms, dtype pairs in both orders and early exits. The
+  other 7,872 target adjacent representable values around the low-precision cutoffs.
+  Char uses uint16 code units and Decimal uses exactly representable float64 values as proxies.
+  Neither extension has a corresponding NumPy numeric dtype.
+- [Regression tests](../../test/NumSharp.Tests/Logic/ComplexCloseViewTests.cs) cover the mask
+  values, strides, ownership, writeability and reduction. For example, for a float32 array `[1]`
+  and `rtol=0, atol=1e-9`, `isclose(1+1e-9j, array)` is true with a weak literal and false with
+  a strong 0-d complex array. The two differences have different precision.
 
 ### Survey method and verification
 
