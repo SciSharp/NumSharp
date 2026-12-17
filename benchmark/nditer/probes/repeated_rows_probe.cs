@@ -15,15 +15,7 @@ internal static class RepeatedRowsProbe
         if (typeof(np).Assembly.GetCustomAttribute<DebuggableAttribute>()?.IsJITOptimizerDisabled == true)
             throw new InvalidOperationException("Use a Release build of NumSharp.Core.");
         if (Environment.GetEnvironmentVariable("NS_PROBE_AFFINITY") is { Length: > 0 } affinity)
-        {
-            if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux())
-                throw new PlatformNotSupportedException("Processor affinity requires Windows or Linux.");
-            using var process = Process.GetCurrentProcess();
-            var mask = (IntPtr)Convert.ToInt64(affinity, 16);
-            process.ProcessorAffinity = mask;
-            process.Refresh();
-            if (process.ProcessorAffinity != mask) throw new InvalidOperationException("Affinity failed.");
-        }
+            Pin((IntPtr)Convert.ToInt64(affinity, 16));
 
         foreach (var (rows, width) in new[] { (2, 3), (16, 33), (1024, 1024), (2048, 2048), (65536, 7) })
         {
@@ -44,6 +36,19 @@ internal static class RepeatedRowsProbe
             Measure("sum/reduce_broadcast_axis", () => np.sum(a, 0), width, i => (long)rows * data[i]);
             Measure("sum/dense", () => np.sum(dense, 1), rows, _ => sum);
         }
+    }
+
+    private static void Pin(IntPtr mask)
+    {
+        if (OperatingSystem.IsWindows() || OperatingSystem.IsLinux())
+        {
+            using var process = Process.GetCurrentProcess();
+            process.ProcessorAffinity = mask;
+            process.Refresh();
+            if (process.ProcessorAffinity != mask) throw new InvalidOperationException("Affinity failed.");
+            return;
+        }
+        throw new PlatformNotSupportedException("Processor affinity requires Windows or Linux.");
     }
 
     private static void Measure(string name, Func<NDArray> op, int count, Func<int, long> expected)

@@ -76,6 +76,7 @@ which NumPy's methods refuse). A positional third argument is `dtype` and a four
   retained axis longer than one has stride zero, each output sees exactly the same row. Run the existing kernel once with
   the reduced axis's full length and signed stride, then `ReplicateFirstElement` over the fresh output. Even a zero
   stride on the reduced axis counts every copy. A varying retained axis or a per-row mask precludes this shortcut.
+  Without SIMD, same-type integer sums and products still use the typed kernel's scalar loop to keep modular arithmetic.
   Tests in `Math/RepeatedIntegerRowTests.cs`, timings in `benchmark/nditer/probes/repeated_rows_probe.cs`.
 
 ## `np.prod` / `np.cumprod`: the complex128 and float16 loops
