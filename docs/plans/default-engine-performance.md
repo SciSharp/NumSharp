@@ -38,7 +38,7 @@ Case counts describe this sample. We have no production frequency data.
 | 3 | [Evaluate a broadcast unary operation once per row](#repeated-unary-inputs) | Prototyped | 134.27× for float16 `exp`, 6.84–13.91× for three other cases | Moderate |
 | 4 | [Extend the real close scan to views](#close-comparisons-on-views) | Prototyped | 11.03× for step two, 16.72× for reversed rows, 4.91× for a row operand | Moderate |
 | 5 | [Cache float16 `exp` and `sin` results](#float16-transcendental-tables) | Integrated | 25.99× for `exp` and 23.47× for `sin` on .NET 10 with warm tables | Moderate |
-| 6 | [Write repeated values directly into fresh storage](#repeat-with-a-scalar-count) | Prototyped | 4.07–5.95× for `repeat(a, 2)` on flat float64 and int32 | Low for allocation, moderate for SIMD |
+| 6 | [Write repeated values directly into fresh storage](#repeat-with-a-scalar-count) | Verifying | 4.07–5.95× for `repeat(a, 2)` on flat float64 and int32 in the prototype | Low for allocation, moderate for SIMD |
 | 7 | [Reuse sorted float64 values in `unique`](#float64-unique-and-sort) | Prototyped | 1.20× on random data, about 24 MiB less managed allocation per call | Moderate |
 | 8 | [Fuse dense complex close comparisons](#complex-close-comparisons) | Prototyped | 1.38× for random `isclose`, 8.39× for equal `allclose` | Moderate to high |
 
@@ -213,15 +213,14 @@ The repeated-row opportunity remains separate because broadcast inputs still use
 
 ### Repeat with a scalar count
 
-[Repeat](../../src/NumSharp.Core/Backends/Unmanaged/UnmanagedStorage.ItemSelection.cs) allocates
-zeroed storage before writing every element. A trial allocating for overwrite and keeping the existing
+The original [repeat](../../src/NumSharp.Core/Backends/Unmanaged/UnmanagedStorage.ItemSelection.cs)
+allocated zeroed storage before writing every element. A trial allocating for overwrite and keeping the existing
 repeat kernel gained 2.55× on flat int32 and 2.87× on flat float64. Vector duplication for count two
 raised those gains to 5.95× and 4.07×. The trial fixes the count and layout and omits general validation.
 At 1984² float64 inputs (60.06 MiB output), duplication still gained 2.48×. At 2048² it lost
 (0.88–0.96× in the follow-up). At 2112² results were mixed. The [pool](../../src/NumSharp.Core/Backends/Unmanaged/Pooling/SizeBucketedBufferPool.cs)
-excludes allocations at or above 64 MiB. Keep that boundary in the tests.
-Verify count conversion, overflow, zero counts, empty axes and offset views. Only skip initialization
-when the kernel writes every byte and handles failures safely.
+excludes allocations at or above 64 MiB. The [implementation and verification](#repeat-two-across-dtypes)
+cover the cutoff and all 15 numeric storage types.
 
 ### Float64 unique and sort
 

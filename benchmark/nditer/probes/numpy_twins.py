@@ -10,6 +10,7 @@
     python benchmark/nditer/probes/numpy_twins.py bool_half         # twin of bool_half_probe.cs
     python benchmark/nditer/probes/numpy_twins.py half_scans DIR    # writes inputs for half_scans_probe.cs
     python benchmark/nditer/probes/numpy_twins.py half_arg_math DIR # writes inputs for half_arg_math_probe.cs
+    python benchmark/nditer/probes/numpy_twins.py repeat_two DIR    # inputs for repeat_two_probe.cs
     python benchmark/nditer/probes/numpy_twins.py integer_masks DIR # reference for integer_masks_probe.cs
     python benchmark/nditer/probes/numpy_twins.py broadcast_cast [types|copies]  # twin of broadcast_cast_probe.cs
     python benchmark/nditer/probes/numpy_twins.py close [half]      # twin of close_probe.cs
@@ -730,6 +731,91 @@ def half_scans(directory):
             print(*case, sep="\t", file=f)
 
 
+def repeat_two(directory):
+    """Inputs and exact NumPy digests for repeat_two_probe.cs, with raw storage shared by width."""
+    from hashlib import sha256
+    from pathlib import Path
+
+    root = Path(directory)
+    root.mkdir(parents=True, exist_ok=True)
+    m = 1024 * 1024
+    cases = []
+    types = {"Boolean": "?", "Byte": "u1", "SByte": "i1", "Int16": "i2", "UInt16": "u2",
+             "Char": "u2", "Half": "f2", "Int32": "i4", "UInt32": "u4", "Single": "f4",
+             "Int64": "i8", "UInt64": "u8", "Double": "f8", "Decimal": "V16", "Complex": "c16"}
+    rng = np.random.default_rng(710)
+    for width in (1, 2, 4, 8, 16):
+        size = 2112**2 if width == 8 else 2*m
+        data = rng.integers(0, 256, size*width, dtype="u1")
+        if width == 16:
+            # Valid CLR decimal flags (little-endian). V16 provides the byte-copy reference only.
+            i = np.arange(size, dtype="u4")
+            data.view("u4")[::4] = ((i % 29) << 16) | ((i & 1) << 31)
+        data.tofile(root / f"data-{width}.bin")
+
+    def measure(name, layout, n, count=2, axis=None):
+        dt = np.dtype(types[name])
+        source = np.fromfile(root / f"data-{dt.itemsize}.bin", dtype=dt,
+                             count=2*n if layout == "step2" else n)
+        a = source
+        if layout in ("inner", "outer", "transpose", "chunk3"):
+            width = 3 if layout == "chunk3" else 1024
+            a = a.reshape(-1, width)
+            if layout == "transpose":
+                a = a.T
+        if layout == "step2":
+            a = source[1::2]
+        if layout == "reversed":
+            a = source[::-1]
+        if layout == "singleton":
+            count = np.array([count], dtype="i2")
+        fn = lambda: np.repeat(a, count, axis=axis)
+        y = fn()
+        assert y.flags.c_contiguous and y.flags.owndata and y.flags.writeable and y.dtype == a.dtype
+        key = f"{name}/{layout}/{n}"
+        digest = sha256(y.tobytes()).hexdigest()
+        shape = ",".join(map(str, y.shape))
+        strides = ",".join(str(s // dt.itemsize) for s in y.strides)
+        cases.append((key, dt.itemsize, int(np.asarray(count).item()), "" if axis is None else axis,
+                      shape, strides, digest))
+        del y
+        assert sha256(fn().tobytes()).hexdigest() == digest
+        if name != "Decimal":
+            _nb_row(key, best_us(fn))
+
+    for name in types:
+        measure(name, "flat", 33)
+        measure(name, "flat", m)
+        measure(name, "inner", m, axis=-1)
+    for name in ("Byte", "Int32", "Double", "Complex"):
+        measure(name, "outer", m, axis=0)
+        measure(name, "singleton", 65537)
+        measure(name, "step2", 65537)
+        measure(name, "transpose", 65536, axis=0)
+        measure(name, "reversed", 65537)
+        measure(name, "control3", 65536, 3)
+    measure("Byte", "chunk3", 3*65536, axis=0)
+    for side in (1984, 2048, 2112):
+        measure("Double", "flat", side**2)
+
+    # Fixed-width S/U inputs compare raw bytes. StringDType contains process-local pointers,
+    # so compare the UTF-8 encoding of its logical strings after duplication instead.
+    for name in ("S3", "S4", "U3", "U4", "T"):
+        size = 4096 if name == "T" else 65536
+        texts = ["Hi", "a rather long non-inline string", "abc" if name[0] == "S" else "λ😀", ""]
+        a = np.array(texts * (size//4), dtype=name)
+        result = np.repeat(a, 2)
+        assert result.dtype == a.dtype and result.tolist() == [s for v in a.tolist() for s in (v, v)]
+        payload = "\n".join(result.tolist()).encode("utf8") if name == "T" else result.tobytes()
+        key = f"{name}/flat/{size}"
+        cases.append((key, a.itemsize, 2, "", str(result.size), "1", sha256(payload).hexdigest()))
+        _nb_row(key, best_us(lambda: np.repeat(a, 2)))
+
+    with (root / "cases.tsv").open("w", encoding="ascii") as sink:
+        for case in cases:
+            print(*case, sep="\t", file=sink)
+
+
 def half_arg_math(directory):
     """NumPy fixtures and timings for half_arg_math_probe.cs. Hold all four operations to exact bytes."""
     from hashlib import sha256
@@ -1066,6 +1152,8 @@ if __name__ == "__main__":
         half_scans(sys.argv[2])
     elif cmd == "half_arg_math":
         half_arg_math(sys.argv[2])
+    elif cmd == "repeat_two":
+        repeat_two(sys.argv[2])
     elif cmd == "integer_masks":
         integer_masks(sys.argv[2])
     elif cmd == "join":

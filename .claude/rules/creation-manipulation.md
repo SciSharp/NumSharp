@@ -416,6 +416,19 @@ plain statements would not apply.
   `VStringArraySlice` holds the allocator's lock once per run). Gates: `Manipulation/TolistTests.cs`,
   `Manipulation/TolistWalkTests.cs` (the per-element walk as the reference over every storage and layout kind).
 
+## Repeating elements and slabs
+
+`np.repeat` and `NDArray.repeat` share NumPy's `PyArray_Repeat` geometry in
+`Backends/Unmanaged/UnmanagedStorage.ItemSelection.cs`. A chunk consists of the repeated element and all
+trailing dimensions. A contiguous flat input already has C traversal order. Keep the offset in `RepeatData`.
+
+`RepeatResult` skips the zero fill only for a uniform count of two and an output strictly smaller than
+`SizeBucketedBufferPool.MaxPoolableBytes` (64 MiB). `DirectILKernelGenerator.TryRepeatTwice` duplicates
+1-, 2-, 4-, 8- and 16-byte chunks directly. Its final overlapping vector ends exactly at the last byte.
+Other chunk widths, short runs and scalar hosts keep the generated broadcast kernel. Per-element counts
+still use the per-j kernel. `StringDType` must go through `NDVStringMove.Gather`, which duplicates the
+strings after applying the same selection to its temporary cells. See `RepeatTwoTests` and `RepeatTwoOracleTests`.
+
 ## Allocation and reshape guards
 
 Ported from NumPy's C (gates `Backends/AllocationGuardTests.cs`, `Manipulation/ReshapeErrorParityTests.cs`,
