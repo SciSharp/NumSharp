@@ -319,7 +319,7 @@ namespace NumSharp.Backends
             // Reuse the input's canonical shape (offset 0, owns its buffer, right order)
             // rather than cloning dims + recomputing strides/flags. isF implies a strictly
             // column-major input (ndim > 1).
-            Shape resultShape = CanonicalResultShape(s, isF);
+            Shape resultShape = IsClassification(op) ? ClassificationOutputShape(nd) : CanonicalResultShape(s, isF);
             var result = NewArray(outputType, resultShape, false);
             if (result.size == 0)
                 return result;
@@ -588,13 +588,52 @@ namespace NumSharp.Backends
             }
         }
 
+        // The three public predicates have validated their loop dtype and any text operands.
+        // A plain call returns NDArray<bool>. A supplied out is returned in its own dtype.
+        private NDArray ExecuteClassification(NDArray nd, UnaryOp op, NDArray @out, NDArray where)
+        {
+            if (@out is not null || where is not null)
+                return ExecuteUnaryOp(nd, op, NPTypeCode.Boolean, @out, where);
+
+            bool constant = IsNumPyIntegerKind(nd.GetTypeCode);
+            if (!constant && DirectILKernelGenerator.Enabled)
+            {
+                using var result = ExecuteUnaryOp(nd, op, NPTypeCode.Boolean);
+                return result.AsGeneric<bool>();
+            }
+
+            // loops_autovec.dispatch.c.src: integer classification never reads the input.
+            // Allocate the typed result directly, including for a permuted view or 0-d scalar.
+            var mask = NewArray<bool>(ClassificationOutputShape(nd), false);
+            if (constant)
+            {
+                mask.Storage.InternalArray.Fill(op == UnaryOp.IsFinite);
+                return mask.PyArray_Return();
+            }
+
+            // Use the iterator's input-typed loop when debugging without direct IL.
+            return ExecuteUnaryUfuncInto(nd, op, nd.GetTypeCode, NPTypeCode.Boolean, mask, null).PyArray_Return();
+        }
+
+        private static bool IsClassification(UnaryOp op)
+            => op is UnaryOp.IsNan or UnaryOp.IsInf or UnaryOp.IsFinite;
+
+        // Classification reads the input dtype directly. A contiguous view can still
+        // have non-standard strides on length-one axes, which a fresh mask must drop.
+        private static Shape ClassificationOutputShape(NDArray nd)
+        {
+            var s = nd.Shape;
+            return Shape.UfuncOutputShape(s.dimensions, new ReadOnlySpan<Shape>(in s),
+                trivialLoopEligible: s.NDim < 2 || UfuncLoopOperand.IsAligned(nd));
+        }
+
         /// <summary>
         ///     Mirror of <c>DirectILKernelGenerator.IsPredicateOp</c> (private to
         ///     that partial) — the routing layer needs the same answer.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
         private static bool IsUnaryPredicateOp(UnaryOp op)
-            => op == UnaryOp.IsFinite || op == UnaryOp.IsNan || op == UnaryOp.IsInf
+            => IsClassification(op)
                || op == UnaryOp.IsPosInf || op == UnaryOp.IsNegInf || op == UnaryOp.SignBit;
 
         /// <summary>

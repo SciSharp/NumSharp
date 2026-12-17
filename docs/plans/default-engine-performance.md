@@ -21,7 +21,7 @@ reference. They apply to the specified inputs only. Remeasure on `journey5` with
 | [Accelerate float16 cumulative sums and products](#float16-cumulative-sums-and-products) | Integrated | 4.15× for `cumsum` and 4.05× for `cumprod` at 1,048,576 contiguous elements | First-element bits, every rounding boundary, subnormals, overflow and NaN payloads |
 | Reuse the float64 sort result as radix scratch | Planned | 1.25× for 4,194,304 random values, 27× for the strictly increasing shortcut at 1,048,576 | Pin signed zeros and NaN bits. Keep in-place and index sorts separate. |
 | Reduce integer rows in physical order when the outer stride is negative | Planned | 8.7× for 1024×1024 int32 | Preserve logical output order and view offsets |
-| Fill constant masks for integer `isnan`, `isinf` and `isfinite` | Planned | 10.9× for `isnan` on 1,048,576 int32 values | Preserve result type and order, `out=` and `where=` |
+| [Fill constant masks for integer `isnan`, `isinf` and `isfinite`](#constant-integer-classification-masks) | Integrated | 10.9× prototype, 10.87× paired and 9.65× in separate processes for `isnan` on 1,048,576 int32 values | Result dtype and order, scalar flags, `out=` identity, aliasing and `where=` |
 
 ## Second survey on journey5
 
@@ -69,8 +69,9 @@ logical C-order bytes in both runs. Of those, 332 ran at least as fast as NumPy 
 The largest absolute cost among million-element searches was float64 `searchsorted`, but it already
 finished in 67.48 ms against NumPy's 135.79 ms. Keep it behind the measured opportunities.
 The existing reversed int32 row reduction still takes 0.654 ms against 0.382 ms, with 97.3% of sampled
-time in `AxisReductionScalarHelper`. Keep it planned. Constant integer masks have lower priority.
-`isnan(int32)` takes 0.154 ms against 0.326 ms. The other pending item, float64 sort, also affects `unique`.
+time in `AxisReductionScalarHelper`. Keep it planned. At this survey baseline `isnan(int32)` took
+0.154 ms against 0.326 ms. See the [integer mask results](#constant-integer-classification-masks)
+for subsequent measurements. The other pending item, float64 sort, also affects `unique`.
 
 ### Same-dtype broadcast copies
 
@@ -1234,4 +1235,141 @@ with the baseline, optimized and NumPy TSVs in that order.
 $fixtures = Join-Path $env:TEMP "numsharp-half-scans"
 python benchmark/nditer/probes/numpy_twins.py half_scans $fixtures
 dotnet run -c Release --no-cache benchmark/nditer/probes/half_scans_probe.cs -- $fixtures
+```
+
+## Constant integer classification masks
+
+**Integrated on 17 December 2026.** The [timings](integer-masks.csv) compare `c1c145de` on `journey5`
+with `c2c29179`. The integer loop is in `7374f314`, with direct allocation of typed masks in `c2c29179`.
+
+### Which cases can use a fill?
+
+NumPy's `generate_umath.py` selects `loops_autovec.dispatch.c.src` for Boolean and integer inputs.
+The unsigned loops write false for `isnan` and `isinf`, true for `isfinite`. Signed and Boolean
+loops delegate to their unsigned counterparts. No value in the input can affect the answer.
+
+- [ExecuteClassification](../../src/NumSharp.Core/Backends/Default/Math/DefaultEngine.UnaryOp.cs)
+  runs after the public functions have checked the requested dtype and text operands. It uses
+  `IsNumPyIntegerKind` for the eight signed and unsigned widths, Boolean and Char (the uint16 proxy).
+  Half, Single, Double, Decimal and Complex keep their numeric kernels.
+- With no `out` or `where`, the engine allocates a typed Boolean mask and fills its storage once.
+  Input order affects the output strides, so `Shape.UfuncOutputShape` resolves them before the fill.
+  There is no input contiguity or size requirement. A zero-dimensional result goes through
+  `PyArray_Return` to make the scalar read-only.
+- [ExecuteUnaryUfuncInto](../../src/NumSharp.Core/Backends/Default/Math/DefaultEngine.UfuncOut.cs)
+  still checks writeability, the mask, casting and broadcasting first. A C- or F-contiguous numeric
+  `out` without `where` can use `fill` because it covers one window. That operation converts the
+  constant once and respects the offset. Overlap with the input is safe because the fill reads no
+  input values. Strided outputs and masked writes keep the iterator, and text destinations keep
+  their own conversion rules. With a fresh `where` result, only selected slots have specified values.
+- The first engine version lost time on 33-element calls. Creating the `NDArray<bool>` directly removes
+  a second wrapper. No small-array cutoff was needed.
+
+### NumPy verification
+
+- [x] NumPy 2.4.2 and 2.5.4 produced identical references for 23,625 cases, including 15,750 on the
+  ten integer and Boolean input types. Checks cover all 8-bit and 16-bit storage patterns, integer
+  extrema, noncanonical Boolean bytes, NaNs and infinities as controls, scalar and empty arrays,
+  offsets, strides in both directions, broadcasts, F order and permutations.
+- [x] Checked dtype, shape, element strides, ownership, writeability, C/F flags, the SHA-256 of the
+  logical result and the backing buffer for windowed writes. The replay checks supplied-output
+  identity, broadcast expansion, overlapping windows, in-place operations, mask selection and all
+  15 numeric destinations. Char uses uint16. Decimal uses exactly representable integers and a
+  float64 comparison of the resulting values.
+- [x] All 189,000 comparisons matched across eight guard-page runs. Each framework (.NET 8 and .NET 10)
+  ran normally, with AVX2 disabled, with all hardware intrinsics disabled and with direct IL disabled.
+  Release JIT disassembly showed `IArraySlice.Fill` for fresh masks and `FillWithScalar` for dense
+  supplied outputs.
+- [x] The earlier trivial loop could reuse nonstandard singleton-axis strides. On an F-allocated
+  `(2, 1, 1)` array both contiguity flags are set. NumPy gives the fresh result C strides `(1, 1, 1)`
+  even when the input has strides `(1, 2, 2)`. All 45 such discrepancies were corrected across the
+  three functions and 15 numeric dtypes. With direct IL disabled for debugging, the old version
+  raised 3,399 exceptions per framework. The new version also fills integer scalars and uses the
+  iterator for noninteger inputs in this mode. No calls in the matrix raised an exception.
+- [x] [IntegerPredicateTests](../../test/NumSharp.Tests/Logic/IntegerPredicateTests.cs) also checks
+  rejection order, error messages and unchanged outputs after invalid calls. All 91 focused
+  tests passed on each framework in all three hardware modes. The CI-filtered unit suite passed
+  24,366 tests on .NET 8 and 24,372 on .NET 10, with nine skips per framework.
+  `FuzzMatrix` passed 240 tests per framework and skipped only the nightly `RandomApiSoak`.
+  Neither suite had a failure.
+
+### Mask timings
+
+One compute thread on the i9-13900K, .NET 10 Release and NumPy 2.5.4, pinned to logical CPUs 2 and 4.
+Both C# builds checked the full result digest, shape, strides, dtype and supplied-output identity
+against the Python fixtures **before** timing each row. A fresh result includes allocation and disposal.
+
+The paired comparison alternated the builds in one process using separate assembly load contexts,
+with 15 paired batches per row, then reversed the load order in a second process. Both loops warmed up,
+paused for compilation and warmed again. The table shows microseconds per call at 1,048,576 contiguous
+int32 elements. Gain divides the best baseline batch by the best optimized batch. The median is over
+the 30 individual before/after ratios.
+
+| Operation | Output | Before (µs) | After (µs) | Gain | Median | Wins |
+|---|---|---:|---:|---:|---:|---:|
+| `isnan` | Fresh | 175.56 | 16.16 | 10.87× | 11.88× | 30/30 |
+| `isinf` | Fresh | 181.91 | 14.78 | 12.31× | 13.48× | 29/30 |
+| `isfinite` | Fresh | 172.74 | 16.01 | 10.79× | 10.84× | 30/30 |
+| `isnan` | Boolean `out` | 208.91 | 15.06 | 13.87× | 19.45× | 30/30 |
+| `isinf` | Boolean `out` | 213.60 | 14.59 | 14.64× | 18.62× | 30/30 |
+| `isfinite` | Boolean `out` | 200.36 | 14.34 | 13.97× | 14.30× | 30/30 |
+
+All 132 fill cases improved by both best and median paired time. Here are the best-time gains for
+each input dtype at the same size. The [CSV](integer-masks.csv) also covers other sizes, layouts,
+all 15 numeric destinations for int32 inputs and the six iterator controls.
+
+| Input | `isnan` | `isinf` | `isfinite` | `isnan` with `out` | `isinf` with `out` | `isfinite` with `out` |
+|---|---:|---:|---:|---:|---:|---:|
+| Boolean | 4.10× | 3.80× | 8.55× | 13.77× | 14.30× | 15.05× |
+| SByte | 8.95× | 9.66× | 9.52× | 14.75× | 14.07× | 14.23× |
+| Byte | 10.19× | 10.23× | 9.96× | 14.18× | 14.42× | 14.48× |
+| Int16 | 10.31× | 11.04× | 10.66× | 14.98× | 14.09× | 13.92× |
+| UInt16 | 10.08× | 10.34× | 11.29× | 14.62× | 14.18× | 14.12× |
+| Char | 10.25× | 13.95× | 11.71× | 14.01× | 14.23× | 14.81× |
+| Int32 | 10.87× | 12.31× | 10.79× | 13.87× | 14.64× | 13.97× |
+| UInt32 | 11.14× | 11.80× | 10.90× | 13.87× | 14.51× | 15.10× |
+| Int64 | 15.33× | 15.29× | 14.65× | 16.42× | 18.02× | 16.68× |
+| UInt64 | 14.24× | 17.60× | 15.02× | 17.07× | 17.75× | 27.77× |
+
+- At 33 elements the paired gains were 1.33–1.49×. The smallest win count was 16 of 30, so individual
+  tiny calls varied. At 4,096 elements the three gains were 2.93–3.03×.
+- The 42 non-Boolean destination cases gained 2.25–26.20×. The three Decimal rows used the paired
+  harness only. It converted the result back to float64 outside the timer to check exact zeros and
+  ones. NumPy has no matching decimal dtype.
+- The six controls used `where` or a noncontiguous output and stayed on the iterator. Best-time
+  ratios ranged from 0.96 to 1.06, with a median of 1.01. No speedup is claimed for these paths.
+
+Two separate-process rounds reversed the order of the C# builds. All 129 fill cases with a NumPy
+timing won in both rounds. Each C# process took the best of 11 batches per row after two warm-ups
+and a pause for compilation. The table takes the best across rounds. It gives a second estimate of
+the speedup for the same 1,048,576-element int32 inputs. Host load varied, so the exact multiplier
+depends on the timing method. NPY/NS divides NumPy time by optimized NumSharp time.
+
+| Fresh mask | Before (µs) | After (µs) | Gain | NumPy (µs) | NPY/NS |
+|---|---:|---:|---:|---:|---:|
+| `isnan` | 169.605 | 17.581 | 9.65× | 400.95 | 22.81 |
+| `isinf` | 160.648 | 17.617 | 9.12× | 423.15 | 24.02 |
+| `isfinite` | 170.726 | 17.837 | 9.57× | 414.10 | 23.22 |
+
+In the CSV, `wins` counts separate-process wins out of two. `median_gain` divides the two median
+times. `paired_median_gain` takes the median of the 30 ratios and `wins_of_30` counts those wins.
+The `out-Boolean` rows use a supplied dense mask, `strided-out` uses every other destination byte
+and `where` selects two of every three positions.
+
+### Reproduce the mask timings
+
+Use detached checkouts of `c1c145de` and `c2c29179`. Put the same
+[C# probe](../../benchmark/nditer/probes/integer_masks_probe.cs) at the same path in both.
+Run the [NumPy twin](../../benchmark/nditer/probes/numpy_twins.py) in the optimized checkout first.
+It writes expected result digests, shapes and strides into the shared fixture directory.
+Run the C# command in each checkout. Save all three output streams and pass them to
+`numpy_twins.py join before.tsv after.tsv numpy.tsv`. The affinity below selects the measured host's two P-cores.
+
+```powershell
+$env:NS_PROBE_AFFINITY = "0x14"
+$env:DOTNET_TC_CallCountingDelayMs = "0"
+$env:OPENBLAS_NUM_THREADS = "1"
+$fixtures = Join-Path $env:TEMP "numsharp-integer-masks"
+python benchmark/nditer/probes/numpy_twins.py integer_masks $fixtures
+dotnet run -c Release --no-cache benchmark/nditer/probes/integer_masks_probe.cs -- $fixtures
 ```
