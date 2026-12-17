@@ -19,9 +19,8 @@ namespace NumSharp.Backends
         //  NOT in its function map, so they fall through to the sort path. We mirror that
         //  structure: integers dedup through a purpose-built open-addressing table (then a
         //  sort of the typically-small unique set), which is far cheaper than the O(n log n)
-        //  sort of the whole array and beats NumPy's own hash on integers. Floats/half/
-        //  complex/decimal keep the existing sort path (their equal_nan=False NaN semantics,
-        //  -0.0 collapsing and NumPy's own float→sort fallback make bitwise-hash dedup wrong).
+        //  sort of the whole array for a small set. One-byte keys can index the table directly.
+        //  Complex has its own table below. Floats, half and decimal take the sort path.
         //
         //  Semantics are IDENTICAL to the sort path for integers: the output is the SORTED
         //  set of distinct values (counts aligned to it). Integer bit patterns are a bijection
@@ -98,8 +97,8 @@ namespace NumSharp.Backends
         ///     otherwise).</returns>
         /// <remarks>
         ///     <para>
-        ///     Past 131,072 distinct values the table stops (it no longer fits a core's L2) and an LSD radix sort of the
-        ///     whole extract finishes the job: the same sorted set. Past 2^28 elements the method hands the operand to
+        ///     When enough distinct values have been seen, an LSD radix sort of the whole line finishes the job.
+        ///     Past 2^28 elements the method hands the operand to
         ///     np.unique's flat path; that path's own hash routes stop at the same bound, so the two cannot recurse.
         ///     </para>
         /// </remarks>
@@ -124,17 +123,16 @@ namespace NumSharp.Backends
                 return (r[0], wantCounts ? r[1] : null);
             }
 
-            var data = ExtractKeysOnly<T>(a, n);   // resolves any layout (strided/transposed/reversed) to C-order
+            // A ravel owns or retains its buffer through the whole scan, including offset views.
+            using var flat = a.ravel();
+            T* data = (T*)flat.Address + flat.Shape.offset;
+            if (sizeof(T) == 1)
+                return UniqueByteKeys((byte*)data, (int)n, a.typecode, wantCounts);
 
-            // High-cardinality bail-out: once the distinct set grows past ~L2 the open-addressing
-            // table becomes a cache-miss per insert, so an LSD radix sort of `data` (sequential,
-            // comparison-free) overtakes it — exactly where NumPy's own std::unordered_set path
-            // thrashes (int32 2M-distinct: NumPy 1540ms). This is the "cheap cardinality sample
-            // cannot decide hash-vs-sort" problem solved by OBSERVING growth instead of guessing:
-            // low/medium cardinality never reaches the threshold (the array's own distinct count is
-            // the ceiling), so it keeps the hash; only a genuinely large distinct set bails, and the
-            // wasted inserts are bounded by the threshold. The radix result is the SAME sorted set.
-            const long HashBailoutThreshold = 1L << 17;   // ~131k distinct: table past L2, radix wins
+            // Stop growing the table when sorting the live entries would itself be a large
+            // comparison sort. Use observed distinct keys, with a floor for small sets and
+            // the original L2 limit on large arrays. The radix route returns the same sorted set.
+            long hashLimit = Math.Clamp(n / 8, 2048, 1L << 17);
 
             int cap = 1024;
             var table = new T[cap];
@@ -176,17 +174,21 @@ namespace NumSharp.Backends
                 table[h] = v;
                 if (wantCounts) cnt[h] = 1;
                 uniqueCount++;
-                if (uniqueCount >= HashBailoutThreshold)   // high cardinality — radix beats the hash from here
+                if (uniqueCount >= hashLimit)
                 {
-                    RadixSortValues(data, (int)n);
-                    return RadixDedupSortedInt<T>(data, (int)n, wantCounts);
+                    var sorted = flat.flatten();
+                    AxisSort.SortInPlace(sorted, 0);
+                    var outputs = EmitOutputs<T>(sorted, null, false, false, wantCounts, false);
+                    return (outputs[0], wantCounts ? outputs[1] : null);
                 }
                 matched: ;
             }
 
-            // Collect the live entries, then sort into NumPy's ascending value order.
-            var uv = new T[uniqueCount];
-            var uc = wantCounts ? new long[uniqueCount] : null;
+            // Sort the live entries directly in the result, carrying counts along.
+            var values = NDArray.ForOverwrite(a.dtype, Shape.Vector(uniqueCount), this);
+            var counts = wantCounts ? NDArray.ForOverwrite(NPTypeCode.Int64, Shape.Vector(uniqueCount), this) : null;
+            var uv = new Span<T>(values.Address, uniqueCount);
+            var uc = wantCounts ? new Span<long>(counts.Address, uniqueCount) : default;
             int j = 0;
             for (int s = 0; s < cap; s++)
             {
@@ -195,13 +197,49 @@ namespace NumSharp.Backends
                 if (wantCounts) uc[j] = cnt[s];
                 j++;
             }
+            if (wantCounts) uv.Sort(uc);
+            else uv.Sort();
+            return (values, counts);
+        }
 
-            if (wantCounts) System.Array.Sort(uv, uc);
-            else System.Array.Sort(uv);
-
-            var valuesArr = VectorFromManaged(uv, uniqueCount);
-            var countsArr = wantCounts ? VectorFromManaged(uc, uniqueCount) : null;
-            return (valuesArr, countsArr);
+        /// <summary>
+        ///     Direct-address table for one-byte keys. Visit the occupied slots in sorted order
+        ///     so no sort or copied keys are needed. The hash route is limited to 2^28 inputs.
+        /// </summary>
+        private unsafe (NDArray values, NDArray counts) UniqueByteKeys(byte* data, int n, NPTypeCode type, bool wantCounts)
+        {
+            Span<int> freq = stackalloc int[256];
+            freq.Clear();
+            for (int i = 0; i < n; i++) freq[data[i]]++;
+            // A bool view can hold any nonzero byte. NumPy keeps the smallest such byte
+            // after sorting and treats every nonzero entry as part of its true run.
+            if (type == NPTypeCode.Boolean)
+            {
+                int first = 1;
+                while (first < 256 && freq[first] == 0) first++;
+                if (first < 256)
+                {
+                    freq[first] = n - freq[0];
+                    freq[(first + 1)..].Clear();
+                }
+            }
+            int count = 0;
+            for (int i = 0; i < 256; i++)
+                if (freq[i] != 0) count++;
+            var values = NDArray.ForOverwrite(type, Shape.Vector(count), this);
+            var counts = wantCounts ? NDArray.ForOverwrite(NPTypeCode.Int64, Shape.Vector(count), this) : null;
+            byte* dst = (byte*)values.Address;
+            long* sizes = wantCounts ? (long*)counts.Address : null;
+            int sign = type == NPTypeCode.SByte ? 128 : 0;
+            for (int i = 0, j = 0; i < 256; i++)
+            {
+                int key = i ^ sign;
+                if (freq[key] == 0) continue;
+                dst[j] = (byte)key;
+                if (wantCounts) sizes[j] = freq[key];
+                j++;
+            }
+            return (values, counts);
         }
 
         /// <summary>
@@ -236,25 +274,6 @@ namespace NumSharp.Backends
             k = (k ^ (k >> 30)) * 0xBF58476D1CE4E5B9UL;
             k = (k ^ (k >> 27)) * 0x94D049BB133111EBUL;
             return k ^ (k >> 31);
-        }
-
-        /// <summary>Wraps a managed <typeparamref name="T"/><c>[]</c> as a fresh 1-D <see cref="NDArray"/> (unmanaged copy).</summary>
-        /// <typeparam name="T">The element type.</typeparam>
-        /// <param name="arr">The source; only its first <paramref name="count"/> elements are copied.</param>
-        /// <param name="count">The element count of the result.</param>
-        /// <returns>A fresh 1-D array that owns a copy of the elements (the managed array may be reused or dropped).</returns>
-        private unsafe NDArray VectorFromManaged<T>(T[] arr, long count) where T : unmanaged
-        {
-            var block = new UnmanagedMemoryBlock<T>(count);
-            if (count > 0)
-            {
-                fixed (T* src = arr)
-                {
-                    long bytes = count * SysUnsafe.SizeOf<T>();
-                    Buffer.MemoryCopy(src, block.Address, bytes, bytes);
-                }
-            }
-            return new NDArray(new ArraySlice<T>(block), Shape.Vector(count)) { TensorEngine = this };
         }
 
         // ============================================================================
@@ -312,7 +331,8 @@ namespace NumSharp.Backends
                 return (r[0], wantCounts ? r[1] : null);
             }
 
-            var data = ExtractKeysOnly<Complex>(a, n);
+            using var flat = a.ravel();
+            Complex* data = (Complex*)flat.Address + flat.Shape.offset;
             List<Complex> nans = null;
             // equal_nan: NumPy's hash_complex sends every value with a NaN part to bucket 0 and equal_complex calls two such
             // values equal, so the class keeps the first one inserted; its count is every NaN-part value.
@@ -378,55 +398,25 @@ namespace NumSharp.Backends
                 {
                     ComplexHashCheckpointHandOffs++;
                     // The same answer, faster from here; the extracted elements go along (no second copy of the line).
-                    return ArgsortedHashAnswer(a, n, wantCounts, equalNan, data);
+                    return ArgsortedHashAnswer(flat, n, wantCounts, equalNan);
                 }
                 stop = n;
             }
 
-            var uv = new Complex[uniqueCount]; var uc = wantCounts ? new long[uniqueCount] : null;
-            int j = 0;
-            for (int s = 0; s < cap; s++) { if (!used[s]) continue; uv[j] = table[s]; if (wantCounts) uc[j] = cnt[s]; j++; }
-            SortDistinctComplex(uv, uc, uniqueCount);
-            // NumPy sorts the whole hash result, so distinct NaN-part values come out in its complex order, not input order
-            // (np.unique([1+nanj, nan+2j], equal_nan=False) and the reverse input both give [1+nanj, nan+2j]).
-            if (!equalNan && nans is not null && nans.Count > 1)
-                SortNaNPartsInNumPyOrder(nans);
+            int total = uniqueCount + (nans?.Count ?? 0);
+            var values = NDArray.ForOverwrite(a.dtype, Shape.Vector(total), this);
+            var counts = wantCounts ? NDArray.ForOverwrite(NPTypeCode.Int64, Shape.Vector(total), this) : null;
+            var dst = new Span<Complex>(values.Address, total);
+            var freq = wantCounts ? new Span<long>(counts.Address, total) : default;
+            SortDistinctComplex(table, used, cnt, dst[..uniqueCount], wantCounts ? freq[..uniqueCount] : default);
 
-            var (values, counts) = AppendNaNsAndBuild(uv, uc, uniqueCount, nans, nans?.Count ?? 0, wantCounts);
-            // The collapsed NaN class counts every value with a NaN part (AppendNaNsAndBuild counts each NaN as 1).
-            if (equalNan && wantCounts && nans is not null)
-                counts.SetInt64(nanClassCount, uniqueCount);
-            return (values, counts);
-        }
-
-        /// <summary>Builds the value array (sorted finite set + each distinct NaN appended in the order given) and, when requested, aligned int64 counts (finite counts + 1 per NaN).</summary>
-        /// <typeparam name="T">The element type.</typeparam>
-        /// <param name="finite">The sorted finite values.</param>
-        /// <param name="finiteCnt">Their counts (read only when <paramref name="wantCounts"/>).</param>
-        /// <param name="finiteCount">How many entries of <paramref name="finite"/> are used.</param>
-        /// <param name="nans">The NaN values to append, in the order they go out (null when there are none).</param>
-        /// <param name="nanCount">How many of them.</param>
-        /// <param name="wantCounts">Also build the counts.</param>
-        /// <returns>The fresh 1-D values and, when <paramref name="wantCounts"/>, the aligned int64 counts (null
-        ///     otherwise).</returns>
-        private unsafe (NDArray values, NDArray counts) AppendNaNsAndBuild<T>(
-            T[] finite, long[] finiteCnt, int finiteCount, List<T> nans, int nanCount, bool wantCounts) where T : unmanaged
-        {
-            long total = (long)finiteCount + nanCount;
-            var vblock = new UnmanagedMemoryBlock<T>(total);
-            T* vp = vblock.Address;
-            for (int i = 0; i < finiteCount; i++) vp[i] = finite[i];
-            for (int i = 0; i < nanCount; i++) vp[finiteCount + i] = nans[i];
-            var values = new NDArray(new ArraySlice<T>(vblock), Shape.Vector(total)) { TensorEngine = this };
-
-            NDArray counts = null;
-            if (wantCounts)
+            // NumPy sorts NaN-part values after the finite set. A collapsed class keeps
+            // the first input representative, already picked while hashing.
+            if (nans is not null)
             {
-                var cblock = new UnmanagedMemoryBlock<long>(total);
-                long* cp = cblock.Address;
-                for (int i = 0; i < finiteCount; i++) cp[i] = finiteCnt[i];
-                for (int i = 0; i < nanCount; i++) cp[finiteCount + i] = 1;
-                counts = new NDArray(new ArraySlice<long>(cblock), Shape.Vector(total)) { TensorEngine = this };
+                if (!equalNan && nans.Count > 1) SortNaNPartsInNumPyOrder(nans);
+                for (int j = 0; j < nans.Count; j++) dst[uniqueCount + j] = nans[j];
+                if (wantCounts) freq[uniqueCount..].Fill(equalNan ? nanClassCount : 1);
             }
             return (values, counts);
         }
@@ -473,12 +463,10 @@ namespace NumSharp.Backends
         /// <param name="n">Its element count (positive, at most <see cref="Array.MaxLength"/>).</param>
         /// <param name="wantCounts">Also return the counts.</param>
         /// <param name="equalNan">NumPy's <c>equal_nan</c>.</param>
-        /// <param name="values">The elements in C order when the caller extracted them already; null extracts them.</param>
         /// <returns>The sorted values and, when <paramref name="wantCounts"/>, the aligned int64 counts (null otherwise).</returns>
-        private (NDArray values, NDArray counts) ArgsortedHashAnswer(NDArray a, long n, bool wantCounts, bool equalNan,
-            Complex[] values = null)
+        private (NDArray values, NDArray counts) ArgsortedHashAnswer(NDArray a, long n, bool wantCounts, bool equalNan)
         {
-            var r = uniqueFlatArgsorted<Complex>(a, n, false, false, wantCounts, equalNan, values);
+            var r = uniqueFlatArgsorted<Complex>(a, n, false, false, wantCounts, equalNan);
             if (equalNan)
                 KeepFirstNaNPartInCOrder(r[0], a);
             return (r[0], wantCounts ? r[1] : null);
@@ -493,34 +481,38 @@ namespace NumSharp.Backends
         private const int RadixDistinctComplexMin = 2048;
 
         /// <summary>
-        ///     Sorts the hash path's distinct complex values lexicographically (real part, then imaginary part), carrying
-        ///     their counts along. The values are NaN-free and pairwise unequal (the hash merged both zeros into one class),
-        ///     so every correct sort gives the same order: the comparison sort for few values, the stable radix argsort
-        ///     (<c>AxisSort.ArgSort</c>, whose complex order is lexicographic there) for many.
+        ///     Sort the NaN-free entries of the complex hash table directly into the output prefix.
+        ///     Small sets sort in place. For a large set, gather the radix order into the result,
+        ///     using the spent table's count column to carry the corresponding frequencies.
         /// </summary>
-        /// <param name="uv">The distinct values; sorted in place. Its length is <paramref name="count"/>.</param>
-        /// <param name="uc">Their counts, moved with them; null when no counts are wanted.</param>
-        /// <param name="count">The number of distinct values.</param>
-        private unsafe void SortDistinctComplex(Complex[] uv, long[] uc, int count)
+        private unsafe void SortDistinctComplex(Complex[] table, bool[] used, long[] counts,
+            Span<Complex> dst, Span<long> freq)
         {
-            if (count < RadixDistinctComplexMin)
+            bool radix = dst.Length >= RadixDistinctComplexMin;
+            using var keys = radix ? NDArray.ForOverwrite(NPTypeCode.Complex, Shape.Vector(dst.Length), this) : null;
+            var live = radix ? new Span<Complex>(keys.Address, dst.Length) : dst;
+            Span<long> sizes = radix ? counts.AsSpan() : freq;
+            for (int s = 0, j = 0; s < used.Length; s++)
             {
-                if (uc != null) System.Array.Sort(uv, uc, ComplexLexComparer); else System.Array.Sort(uv, ComplexLexComparer);
+                if (!used[s]) continue;
+                live[j] = table[s];
+                if (counts != null) sizes[j] = counts[s]; // j <= s, so no unread count is overwritten
+                j++;
+            }
+            if (!radix)
+            {
+                if (counts != null) dst.Sort(freq, ComplexLexComparer);
+                else dst.Sort(ComplexLexComparer);
                 return;
             }
-            // The radix argsort reads an NDArray: a copy of the values. Then the gather, the counts in step.
-            // np.array(uv)'s statement for a C# array: a 1-D array over a copy of it.
-            using var arr = new NDArray(Unmanaged.ArraySlice.FromArray(uv, true), Shape.Vector(uv.Length)) { TensorEngine = this };
-            using var perm = AxisSort.ArgSort(arr, null, NPY_SORTKIND.NPY_STABLESORT);
-            long* p = (long*)perm.Address;   // a fresh C-contiguous int64 array: its first element is at its base
-            var sorted = new Complex[count];
-            for (int i = 0; i < count; i++) sorted[i] = uv[p[i]];
-            sorted.CopyTo(uv, 0);
-            if (uc != null)
+
+            using var order = AxisSort.ArgSort(keys, 0, NPY_SORTKIND.NPY_STABLESORT);
+            long* perm = (long*)order.Address;
+            for (int i = 0; i < dst.Length; i++)
             {
-                var sortedCounts = new long[count];
-                for (int i = 0; i < count; i++) sortedCounts[i] = uc[p[i]];
-                sortedCounts.CopyTo(uc, 0);
+                int source = (int)perm[i];
+                dst[i] = live[source];
+                if (counts != null) freq[i] = sizes[source];
             }
         }
 

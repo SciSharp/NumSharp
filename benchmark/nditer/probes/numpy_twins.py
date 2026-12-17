@@ -16,6 +16,7 @@
     python benchmark/nditer/probes/numpy_twins.py integer_masks DIR # reference for integer_masks_probe.cs
     python benchmark/nditer/probes/numpy_twins.py numeric_predicates DIR # reference for numeric_predicates_probe.cs
     python benchmark/nditer/probes/numpy_twins.py broadcast_unary DIR  # writes inputs for broadcast_unary_probe.cs
+    python benchmark/nditer/probes/numpy_twins.py unique_family DIR  # writes inputs for unique_probe.cs
     python benchmark/nditer/probes/numpy_twins.py broadcast_cast [types|copies]  # twin of broadcast_cast_probe.cs
     python benchmark/nditer/probes/numpy_twins.py close [half]      # twin of close_probe.cs
     python benchmark/nditer/probes/numpy_twins.py complex_close DIR # reference for complex_close_probe.cs
@@ -686,6 +687,65 @@ def integer_masks(directory):
     measure("Int32", "strided-out", a, np.empty(2 * n, dtype=bool)[1::2])
     measure("Int32", "where", a, np.empty(n, dtype=bool), a % 3 != 1)
     (root / "cases.tsv").write_text("".join("\t".join(r) + "\n" for r in rows), encoding="utf-8")
+
+
+def unique_family(directory):
+    """NumPy inputs and byte checks for unique_probe.cs. Integer and complex unique_values are sets."""
+    from hashlib import sha256
+    from pathlib import Path
+
+    root = Path(directory)
+    root.mkdir(parents=True, exist_ok=True)
+    cases = []
+    ops = ("unique", "unique_values", "unique_counts", "unique_inverse", "unique_all")
+
+    def measure(dtype, layout, data, functions=ops):
+        name = f"{dtype}-{layout}"
+        np.save(root / f"{name}.npy", data)
+        a = data[::-2] if layout == "reversed" else data
+        for op in functions:
+            fn = getattr(np, op)
+            key = f"{op}/{dtype}/{layout}/{a.size}"
+            out = fn(a)
+            if op == "unique_values" and a.dtype.kind in "biuc":
+                out = np.sort(out)
+            fields = [key]
+            for result in ((out,) if isinstance(out, np.ndarray) else out):
+                fields.append(",".join(map(str, result.shape)) + ":" + sha256(result.tobytes()).hexdigest())
+            cases.append(fields)
+            del out
+            # NumPy has no CLR char/decimal. Validate these exact integer inputs via uint16/int64.
+            if dtype not in ("char", "decimal"):
+                _nb_row(key, best_us(lambda: fn(a)))
+
+    for dtype in ("bool", "uint8", "int8", "uint16", "int16", "uint32", "int32", "uint64", "int64",
+                  "char", "float16", "float32", "float64", "decimal", "complex128"):
+        rng = np.random.default_rng(4917)
+        dt = np.dtype({"char": "uint16", "decimal": "int64"}.get(dtype, dtype))
+        n = 65536
+        if dt.kind == "c":
+            data = rng.normal(size=n) + 1j * rng.normal(size=n)
+        elif dt.kind == "f":
+            data = rng.normal(size=n)
+        elif dt.kind == "b":
+            data = rng.integers(2, size=n)
+        else:
+            data = rng.integers(-n if dt.kind == "i" else 0, n, size=n)
+        measure(dtype, "random", data.astype(dt))
+        if dtype in ("float16", "float32", "float64", "complex128", "int32", "decimal"):
+            measure(dtype, "reversed", rng.integers(201, size=65537).astype(dt))
+        if dtype == "float64":
+            n = 1048576
+            measure(dtype, "distinct", rng.random(n))
+            measure(dtype, "ties", rng.integers(201, size=n).astype(dt))
+            measure(dtype, "sorted", np.arange(n, dtype=dt), ("unique",))
+            measure(dtype, "small", rng.normal(size=32))
+        if dtype == "int32":
+            measure(dtype, "distinct", rng.permutation(262144).astype(dt))
+
+    with (root / "cases.tsv").open("w", encoding="ascii") as f:
+        for case in cases:
+            print(*case, sep="\t", file=f)
 
 
 def broadcast_unary(directory):
@@ -1422,6 +1482,8 @@ if __name__ == "__main__":
         numeric_predicates(sys.argv[2])
     elif cmd == "broadcast_unary":
         broadcast_unary(sys.argv[2])
+    elif cmd == "unique_family":
+        unique_family(sys.argv[2])
     elif cmd == "join":
         join(*sys.argv[2:])
     else:

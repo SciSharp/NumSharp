@@ -279,19 +279,12 @@ namespace NumSharp.Backends
         /// <returns>[values, inverse_indices]; the inverse has <paramref name="x"/>'s shape.</returns>
         /// <exception cref="ValueError">A <c>StringDType</c> operand whose sort compares a None-like NA.</exception>
         /// <exception cref="MemoryError">A corrupt <c>StringDType</c> cell (NumPy's <c>MemoryError</c> text).</exception>
-        /// <remarks>Owns its scope (a public entry since the plan's phase PE). The flat inverse that the reshape views is
-        ///     not returned, so the scope disposes it at this method's return (np.unique_inverse's scope did, before);
-        ///     the view holds its own reference and keeps the buffer alive.</remarks>
+        /// <remarks>UniqueCompute already returns the inverse as a view of the input's shape, including
+        ///     scalar and empty operands. The engine scope yields that view with the other requested arrays.</remarks>
         [NDScoped]
         public override NDArray[] UniqueInverse(NDArray x)
-        {
-            // NumPy sorts text: text of every class computes in UniqueCompute below (this guard refuses only StringDType's
-            // structured axis path, which no axis-less call reaches).
-            ThrowIfTextUnique(x, null);
-            var r = UniqueCompute(x, return_index: false, return_inverse: true, return_counts: false,
-                            axis: null, equal_nan: false);
-            return new[] { r[0], ReshapeInverseToInput(r[1], x) };
-        }
+            => UniqueCompute(x, return_index: false, return_inverse: true, return_counts: false,
+                             axis: null, equal_nan: false);
 
         /// <summary>
         ///     DefaultEngine's <see cref="TensorEngine.UniqueAll"/>: <c>np.unique_all</c>'s statements after its class
@@ -302,32 +295,11 @@ namespace NumSharp.Backends
         /// <returns>[values, indices, inverse_indices, counts]; the inverse has <paramref name="x"/>'s shape.</returns>
         /// <exception cref="ValueError">A <c>StringDType</c> operand whose sort compares a None-like NA.</exception>
         /// <exception cref="MemoryError">A corrupt <c>StringDType</c> cell (NumPy's <c>MemoryError</c> text).</exception>
-        /// <remarks>Owns its scope (a public entry since the plan's phase PE). The flat inverse that the reshape views is
-        ///     not returned, so the scope disposes it at this method's return (np.unique_all's scope did, before); the
-        ///     view holds its own reference and keeps the buffer alive.</remarks>
+        /// <remarks>UniqueCompute already returns the inverse as a view of the input's shape, including
+        ///     scalar and empty operands. The engine scope yields that view with the other requested arrays.</remarks>
         [NDScoped]
         public override NDArray[] UniqueAll(NDArray x)
-        {
-            // NumPy sorts text: text of every class computes in UniqueCompute below (this guard refuses only StringDType's
-            // structured axis path, which no axis-less call reaches).
-            ThrowIfTextUnique(x, null);
-            var r = UniqueCompute(x, return_index: true, return_inverse: true, return_counts: true,
-                            axis: null, equal_nan: false);
-            return new[] { r[0], r[1], ReshapeInverseToInput(r[2], x), r[3] };
-        }
-
-        /// <summary>
-        ///     Reshapes the flat inverse-index array to the ORIGINAL input shape, matching NumPy's
-        ///     <c>inv_idx.reshape(ar.shape)</c> so the input can be reconstructed with
-        ///     <c>np.take(values, inverse_indices)</c>. The underlying kwargs path already yields the
-        ///     input shape for ndim ≥ 1; a 0-d input needs its <c>()</c> scalar shape restored (the flat
-        ///     path returns it as <c>(1,)</c>). Reshape is a zero-copy view over the freshly-allocated
-        ///     inverse array.
-        /// </summary>
-        /// <param name="inverse">The inverse the computation returned.</param>
-        /// <param name="x">The operand whose shape the inverse takes.</param>
-        /// <returns>A view of <paramref name="inverse"/> with <paramref name="x"/>'s shape.</returns>
-        private static NDArray ReshapeInverseToInput(NDArray inverse, NDArray x)
-            => inverse.reshape(new Shape(x.Shape.dimensions, copy: false));
+            => UniqueCompute(x, return_index: true, return_inverse: true, return_counts: true,
+                             axis: null, equal_nan: false);
     }
 }
