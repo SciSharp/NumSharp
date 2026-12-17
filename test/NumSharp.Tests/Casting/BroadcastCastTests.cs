@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using AwesomeAssertions;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
@@ -10,6 +11,64 @@ namespace NumSharp.Tests.Casting
     [TestClass]
     public class BroadcastCastTests
     {
+        [TestMethod]
+        public void SameDtypeCopy_PreservesRawBitsAndOwnsIndependentStorage()
+        {
+            // np.copy on a nonzero-offset view ending at the last element of the buffer.
+            // Include a negative signaling NaN, negative zero and a quiet NaN with a payload.
+            ulong[] bits = { 0, 0xfff0000000000003, 0, 0x8000000000000000, 0, 0x7ff8000000000042 };
+            using var source = np.frombuffer(MemoryMarshal.AsBytes(bits.AsSpan()).ToArray(), NPTypeCode.Double);
+            using var row = source["1::2"];
+            using var a = np.broadcast_to(row, new Shape(65, 3));
+            a.astype(NPTypeCode.Double, copy: false).Should().BeSameAs(a);
+            ulong[] expected = { bits[1], bits[3], bits[5] };
+            foreach (char order in "KCFA")
+            {
+                using var b = np.copy(a, order);
+                b.typecode.Should().Be(NPTypeCode.Double);
+                b.shape.Should().Equal(65L, 3L);
+                b.Shape.Strides.Should().Equal(order is 'K' or 'F' ? new long[] { 1, 65 } : new long[] { 3, 1 });
+                b.flags.owndata.Should().BeTrue();
+                b.Shape.IsWriteable.Should().BeTrue();
+                b.Shape.IsBroadcasted.Should().BeFalse();
+                MemoryMarshal.Cast<byte, ulong>(b.tobytes()).ToArray().Should()
+                    .Equal(Enumerable.Repeat(expected, 65).SelectMany(r => r));
+                b.SetAtIndex(42.0, 0);
+                MemoryMarshal.Cast<byte, ulong>(b.tobytes())[3].Should().Be(bits[1]);
+            }
+            a.Shape.IsWriteable.Should().BeFalse();
+            MemoryMarshal.Cast<byte, ulong>(source.tobytes()).ToArray().Should().Equal(bits);
+        }
+
+        [TestMethod]
+        public void SameDtypeCopy_MultipleBroadcastAxesPreserveNoncanonicalBoolBytes()
+        {
+            using var source = np.frombuffer(new byte[] { 0, 1, 2, 127, 128, 255 }, NPTypeCode.Boolean);
+            using var reversed = source["::-1"];
+            using var view = reversed.reshape(1, 2, 1, 3);
+            using var a = np.broadcast_to(view, new Shape(9, 2, 8, 3));
+            using var copy = a.copy('K');
+            copy.Shape.Strides.Should().Equal(8L, 216L, 1L, 72L);
+            byte[][] rows = { new byte[] { 255, 128, 127 }, new byte[] { 2, 1, 0 } };
+            copy.tobytes().Should().Equal(from i in Enumerable.Range(0, 9)
+                                          from row in rows
+                                          from j in Enumerable.Range(0, 8)
+                                          from x in row select x);
+        }
+
+        [TestMethod]
+        public void SameDtypeCopy_TransposedDecimalKeepsSignAndScale()
+        {
+            decimal[] values = { new decimal(0, 0, 0, true, 7), 1.0000m, decimal.MinValue };
+            using var row = np.array(values);
+            using var a = np.broadcast_to(row, new Shape(67, 3));
+            using var column = a.T;
+            using var copy = column.astype(NPTypeCode.Decimal);
+            copy.Shape.Strides.Should().Equal(67L, 1L);
+            var expected = values.SelectMany(x => Enumerable.Repeat(x, 67)).ToArray();
+            copy.tobytes().Should().Equal(MemoryMarshal.AsBytes(expected.AsSpan()).ToArray());
+        }
+
         [TestMethod]
         public void RepeatedRow_AcrossRunCutoff_PreservesOrderAndOwnsEveryCopy()
         {

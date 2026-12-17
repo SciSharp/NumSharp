@@ -5017,7 +5017,7 @@ namespace NumSharp.Backends.Iteration
             dst.TensorEngine = engine;
             try
             {
-                if (!src.Shape.IsBroadcasted || !TryCastBroadcastRuns(dst, src))
+                if (!src.Shape.IsBroadcasted || !TryCopyBroadcastRuns(dst, src))
                     Copy(dst, src);
             }
             catch
@@ -5035,15 +5035,15 @@ namespace NumSharp.Backends.Iteration
                 ? n : 64;
 
         /// <summary>
-        /// Cast a broadcast operand into the fresh dense result of <see cref="CopyAs"/>. NumPy's
+        /// Copy a broadcast operand into the fresh dense result of <see cref="CopyAs"/>. NumPy's
         /// KEEPORDER puts the zero-stride axes innermost. For example, source strides (0, 1) give
-        /// destination strides (1, rows), so one converted value fills one contiguous column.
+        /// destination strides (1, rows), so one source value fills one contiguous column.
         /// </summary>
-        private static bool TryCastBroadcastRuns(NDArray dst, NDArray src)
+        private static bool TryCopyBroadcastRuns(NDArray dst, NDArray src)
         {
             var from = src.GetTypeCode;
             var to = dst.GetTypeCode;
-            if (from == to || from == NPTypeCode.String || to == NPTypeCode.String)
+            if (from == NPTypeCode.String || to == NPTypeCode.String)
                 return false;
 
             var shape = src.Shape;
@@ -5085,6 +5085,7 @@ namespace NumSharp.Backends.Iteration
                 byte* input = (byte*)src.Address + offset * srcBytes;
                 for (long i = 0; i < width; i++)
                 {
+                    // Equal numeric dtypes take ConvertValue's raw copy, preserving even noncanonical bool bytes.
                     NDIterCasting.ConvertValue(input, output, from, to);
                     ILKernelGenerator.ReplicateFirstElement(output, run, dstBytes);
                     input += step;
