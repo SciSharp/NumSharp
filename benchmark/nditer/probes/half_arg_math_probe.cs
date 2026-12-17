@@ -1,6 +1,6 @@
 #:project ../../../src/NumSharp.Core/NumSharp.Core.csproj
 #:property PublishAot=false
-// Generate DIR with numpy_twins.py half_arg_math. Each DLL comes from its own pinned Release checkout.
+// Generate DIR with numpy_twins.py half_arg_math or arg_math_dtypes. Each DLL comes from its own pinned Release checkout.
 // Arguments: DIR BEFORE_DLL AFTER_DLL [--reverse] [--first=N]. First-use runs need a new process per size.
 using System.Diagnostics;
 using System.Globalization;
@@ -13,7 +13,7 @@ using NumSharp.Backends;
 internal static class HalfArgMathProbe
 {
     // Only framework types cross the load contexts. Input setup, validation and disposal run in their own build.
-    private static Func<string, string[], (Action Run, Func<double> Check, Action Release)> Load(string path)
+    private static Func<string, string[], (Action Run, Func<(double, string)> Check, Action Release)> Load(string path)
     {
         var context = new AssemblyLoadContext(path);
         var core = context.LoadFromAssemblyPath(Path.GetFullPath(path));
@@ -23,25 +23,63 @@ internal static class HalfArgMathProbe
                 throw new InvalidOperationException("Use Release builds.");
         Console.Error.WriteLine($"{core.Location} {core.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion}");
         return probe.GetType(nameof(HalfArgMathProbe))!.GetMethod(nameof(Prepare))!
-            .CreateDelegate<Func<string, string[], (Action, Func<double>, Action)>>();
+            .CreateDelegate<Func<string, string[], (Action, Func<(double, string)>, Action)>>();
     }
 
-    public static (Action, Func<double>, Action) Prepare(string root, string[] fields)
+    private static NDArray ReadTypedInput(string root, string name, string layout, bool arg, int n)
+    {
+        string kind = arg || layout == "wide" ? "arg" : "math";
+        var raw = File.ReadAllBytes(Path.Combine(root, $"{name}-{kind}.bin"));
+        if (name == "Decimal")
+        {
+            // The uint32 reference values are exactly representable as CLR decimals.
+            var values = new decimal[n];
+            for (int i = 0; i < n; i++)
+                values[i] = BitConverter.ToUInt32(raw, 4 * (layout == "runs" ? i / 64 : i));
+            return np.array(values);
+        }
+        if (layout == "runs")
+        {
+            int width = raw.Length / n;
+            for (int i = n - 1; i > 0; i--)
+                Buffer.BlockCopy(raw, i / 64 * width, raw, i * width, width);
+        }
+        return np.frombuffer(raw, Enum.Parse<NPTypeCode>(name));
+    }
+
+    private static void CheckDecimal(NDArray input, NDArray output, string op)
+    {
+        var actual = output.ToArray<decimal>();
+        var expected = input.ToArray<decimal>();
+        for (int i = 0; i < expected.Length; i++)
+        {
+            double x = (double)expected[i];
+            expected[i] = (decimal)(op == "exp" ? Math.Exp(x) : Math.Sin(x));
+        }
+        if (!System.Runtime.InteropServices.MemoryMarshal.AsBytes(actual.AsSpan())
+            .SequenceEqual(System.Runtime.InteropServices.MemoryMarshal.AsBytes(expected.AsSpan())))
+            throw new InvalidOperationException($"Decimal {op} mismatch");
+    }
+
+    public static (Action, Func<(double, string)>, Action) Prepare(string root, string[] fields)
     {
         var parts = fields[0].Split('/');
-        var (op, layout, n) = (parts[0], parts[1], int.Parse(parts[2]));
+        bool matrix = parts.Length == 4;
+        var (op, layout, n) = (parts[^3], parts[^2], int.Parse(parts[^1]));
         int? axis = fields[1] == "" ? null : int.Parse(fields[1]);
         bool arg = op is "argmax" or "argmin";
         var owned = new Stack<NDArray>();
         NDArray Own(NDArray x) { owned.Push(x); return x; }
-        var data = Own(np.load_npy(Path.Combine(root, layout == "domain" ? "domain.npy" : "finite.npy")));
+        var data = Own(matrix ? ReadTypedInput(root, parts[0], layout, arg, n) :
+            np.load_npy(Path.Combine(root, layout == "domain" ? "domain.npy" : "finite.npy")));
         if (data.TensorEngine is not DefaultEngine || data.TensorEngine.Blas != null ||
             typeof(np).Assembly != AssemblyLoadContext.GetLoadContext(Assembly.GetExecutingAssembly())!
                 .Assemblies.Single(a => a.GetName().Name == "NumSharp"))
             throw new InvalidOperationException("Unexpected engine or assembly");
-        var flat = Own(data[$":{n}"]);
+        var flat = matrix ? data : Own(data[$":{n}"]);
         NDArray input = flat;
-        if (layout.StartsWith("rows"))
+        if (layout == "rows") input = Own(data.reshape(n / 1024, 1024));
+        else if (layout.StartsWith("rows"))
         {
             int width = int.Parse(layout[4..]);
             input = Own(flat.reshape(n / width, width));
@@ -74,16 +112,37 @@ internal static class HalfArgMathProbe
             if (arg && axis == null) _ = Flat();
             else Compute().Dispose();
         }
-        double Check()
+        (double, string) Check()
         {
             long start = Stopwatch.GetTimestamp();
             using var result = arg && axis == null ? NDArray.Scalar(Flat()) : Compute();
             double us = Stopwatch.GetElapsedTime(start).TotalMicroseconds;
-            if (result.typecode != (arg ? NPTypeCode.Int64 : NPTypeCode.Half) ||
-                string.Join(",", result.shape) != fields[2] || string.Join(",", result.Shape.Strides) != fields[3] ||
-                !Convert.ToHexString(SHA256.HashData(result.tobytes())).Equals(fields[4], StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException($"NumPy mismatch for {fields[0]} in {typeof(np).Assembly.Location}");
-            return us;
+            var expected = matrix ? Enum.Parse<NPTypeCode>(fields[2]) : arg ? NPTypeCode.Int64 : NPTypeCode.Half;
+            if (fields[^1] == "CLR") CheckDecimal(input, result, op);
+            var bytes = result.tobytes();
+            string digest = Convert.ToHexString(SHA256.HashData(bytes));
+            if (result.typecode != expected ||
+                string.Join(",", result.shape) != fields[^3] || string.Join(",", result.Shape.Strides) != fields[^2])
+                throw new InvalidOperationException($"Result metadata mismatch for {fields[0]}");
+            if (fields[^1] != "CLR" && !digest.Equals(fields[^1], StringComparison.OrdinalIgnoreCase))
+            {
+                // The existing complex unary oracle allows 3 ULP per finite component on Windows.
+                // This finite sine fixture also requires exact before/after digests below.
+                if (expected != NPTypeCode.Complex || op != "sin")
+                    throw new InvalidOperationException($"NumPy mismatch for {fields[0]} in {typeof(np).Assembly.Location}");
+                var reference = File.ReadAllBytes(Path.Combine(root, $"sin-{layout}.bin"));
+                if (reference.Length != bytes.Length ||
+                    !Convert.ToHexString(SHA256.HashData(reference)).Equals(fields[^1], StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("Bad complex sine fixture");
+                for (int i = 0; i < bytes.Length; i += sizeof(double))
+                {
+                    long actual = BitConverter.ToInt64(bytes, i), target = BitConverter.ToInt64(reference, i);
+                    if ((actual ^ target) < 0 || !double.IsFinite(BitConverter.Int64BitsToDouble(actual)) ||
+                        !double.IsFinite(BitConverter.Int64BitsToDouble(target)) || Math.Abs(actual - target) > 3)
+                        throw new InvalidOperationException($"Complex sine mismatch at byte {i}");
+                }
+            }
+            return (us, digest);
         }
         void Release() { foreach (var x in owned) x.Dispose(); }
         return (Run, Check, Release);
@@ -116,14 +175,19 @@ internal static class HalfArgMathProbe
         var after = reverse ? left : right;
         var cases = File.ReadLines(Path.Combine(root, "cases.tsv")).Select(line => line.Split('\t')).ToArray();
 
+        bool matrix = cases[0].Length == 6;
+        if (matrix && first != null) throw new ArgumentException("--first requires the Half fixtures");
         // Compile the ordinary public path on small inputs first. A steady-state run also primes the tables.
-        foreach (string op in new[] { "exp", "sin" })
-        foreach (var load in new[] { before, after })
+        if (!matrix)
         {
-            var warm = load(root, cases.Single(c => c[0] == op + "/flat/" + (first == null ? "262144" : "33")));
-            warm.Check();
-            Batch(warm.Run, first == null ? 3 : 100);
-            warm.Release();
+            foreach (string op in new[] { "exp", "sin" })
+            foreach (var load in new[] { before, after })
+            {
+                var warm = load(root, cases.Single(c => c[0] == op + "/flat/" + (first == null ? "262144" : "33")));
+                warm.Check();
+                Batch(warm.Run, first == null ? 3 : 100);
+                warm.Release();
+            }
         }
         Thread.Sleep(80);
         if (reverse) Array.Reverse(cases);
@@ -135,8 +199,10 @@ internal static class HalfArgMathProbe
             var b = after(root, fields);
             try
             {
-                double old = a.Check(), current = b.Check();
-                if (first == null)
+                var (old, baseline) = a.Check();
+                var (current, candidate) = b.Check();
+                if (baseline != candidate) throw new InvalidOperationException($"Changed result for {fields[0]}");
+                if (first == null && !args.Contains("--check"))
                 {
                     Batch(a.Run, 4);
                     Batch(b.Run, 4);

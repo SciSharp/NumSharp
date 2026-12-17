@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 
 // =============================================================================
 // DirectILKernelGenerator.Reduction.Axis.Arg.cs - ArgMax/ArgMin Axis Reductions
@@ -145,6 +146,9 @@ namespace NumSharp.Backends.Kernels
             {
                 return ArgReduceAxisComplex((System.Numerics.Complex*)data, size, stride, op);
             }
+            if (typeof(T) == typeof(decimal) && stride == 1 &&
+                TryDecimalArg((decimal*)data, size, op == ReductionOp.ArgMax, out long index))
+                return index;
             // Handle boolean specially
             if (typeof(T) == typeof(bool))
             {
@@ -390,19 +394,81 @@ namespace NumSharp.Backends.Kernels
             return extremeIdx;
         }
 
+        // Decimal.GetBits and in-memory layout have different word orders. Only
+        // use the vector path after confirming the runtime's actual representation.
+        private static class DecimalArgLayout
+        {
+            internal static readonly bool Supported = Check();
+            private static unsafe bool Check()
+            {
+                decimal probe = new decimal(1, 2, 3, true, 7);
+                return Vector128.Load((uint*)&probe) == Vector128.Create(0x80070000u, 3u, 1u, 2u);
+            }
+        }
+
+        // Equal signs, scales and upper 64 bits reduce comparison to unsigned
+        // low words (reversed for negatives). Verify that condition on every
+        // pair while reducing. A mismatch leaves the exact decimal loop in charge.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        internal static unsafe bool TryDecimalArg(decimal* data, long n, bool max, out long index)
+        {
+            index = 0;
+            if (!Avx2.IsSupported || n < 64 || !DecimalArgLayout.Supported) return false;
+            var prefix = Vector256.Create(Vector128.Load((uint*)data), Vector128.Load((uint*)data));
+            var mask = Vector256.Create(uint.MaxValue, uint.MaxValue, 0u, uint.MaxValue,
+                                        uint.MaxValue, uint.MaxValue, 0u, uint.MaxValue);
+            bool greater = max ^ ((prefix.GetElement(0) >> 31) != 0);
+            var best = prefix;
+            for (long i = 0; i < n; i += 2)
+            {
+                var v = Vector256.Load((uint*)(data + Math.Min(i, n - 2)));
+                if (!Avx.TestZ(v ^ prefix, mask)) return false;
+                best = greater ? Avx2.Max(best, v) : Avx2.Min(best, v);
+            }
+            uint x = best.GetElement(2), y = best.GetElement(6);
+            uint target = greater ? Math.Max(x, y) : Math.Min(x, y);
+            for (; index < n; index++)
+                if (((uint*)(data + index))[2] == target) return true;
+            return false;
+        }
+
         /// <summary>
         /// ArgMax/ArgMin for Complex using lexicographic compare (real, then imag).
         /// NumPy propagates NaN: a Complex value with NaN in either component wins at its first occurrence.
         /// </summary>
-        private static unsafe long ArgReduceAxisComplex(System.Numerics.Complex* data, long size, long stride, ReductionOp op)
+        internal static unsafe long ArgReduceAxisComplex(System.Numerics.Complex* data, long size, long stride, ReductionOp op)
         {
+            if (size == 0) return -1;
             var extreme = data[0];
             long extremeIdx = 0;
             if (double.IsNaN(extreme.Real) || double.IsNaN(extreme.Imaginary))
                 return 0;
 
+            // Unpack four interleaved complex numbers. Skip only when every
+            // real part strictly loses and no imaginary part is NaN. A real
+            // tie, unordered comparison or improving value needs logical order.
+            bool vectorize = Avx.IsSupported && stride == 1 && size >= 64;
+            int dense = 0;
             for (long i = 1; i < size; i++)
             {
+                if (vectorize && i <= size - 4)
+                {
+                    var a = Vector256.Load((double*)(data + i));
+                    var b = Vector256.Load((double*)(data + i + 2));
+                    var re = Avx.UnpackLow(a, b);
+                    var im = Avx.UnpackHigh(a, b);
+                    var best = Vector256.Create(extreme.Real);
+                    var loses = op == ReductionOp.ArgMax
+                        ? Vector256.LessThan(re, best) : Vector256.GreaterThan(re, best);
+                    if (Avx.MoveMask(loses & Vector256.Equals(im, im)) == 15)
+                    {
+                        i += 3;
+                        dense = 0;
+                        continue;
+                    }
+                    // Real ties or sorted data can require almost every scalar comparison.
+                    if (++dense == 16) vectorize = false;
+                }
                 var val = data[i * stride];
                 if (double.IsNaN(val.Real) || double.IsNaN(val.Imaginary))
                     return i;

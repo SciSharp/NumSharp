@@ -12,8 +12,8 @@ using System.Runtime.Intrinsics.X86;
 // DirectILKernelGenerator.Repeat — IL-generated kernels for np.repeat
 // =============================================================================
 //
-// TryRepeatTwice handles a uniform two copies for poolable outputs. For the
-// remaining cases callers compute the geometry
+// Poolable constant counts can use TryRepeatTwice or TryRepeatShortRuns.
+// For the remaining cases callers compute the geometry
 // (n_outer, n, chunkBytes, counts) and hand raw pointers to a cached kernel
 // generated for that chunk size. The kernel emits the canonical NumPy 3-loop
 // (mirrors `npy_fastrepeat_impl` in numpy/_core/src/multiarray/item_selection.c):
@@ -161,6 +161,60 @@ namespace NumSharp.Backends.Kernels
                 AdvSimd.Arm64.VectorTableLookup(value, low).Store(dst);
                 AdvSimd.Arm64.VectorTableLookup(value, high).Store(dst + 16);
             }
+        }
+
+        // Below a full AVX2 vector per repeated chunk the generated kernel copies one
+        // chunk per iteration. Instead expand 16 input bytes into count vectors. Each
+        // byte in a shuffle mask selects the corresponding byte in the original chunk.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        internal static unsafe bool TryRepeatShortRuns(byte* src, byte* dst, long bytes, int width, long count)
+        {
+            if (!Avx2.IsSupported || bytes < 512 || width is not (1 or 2 or 4 or 8) ||
+                count < 3 || count > 31 / width)
+                return false;
+
+            int run = (int)count;
+            int step = run * 16;
+            byte* mask = stackalloc byte[step]; // At most 496 bytes, once for the entire array.
+            for (int j = 0; j < step; j++)
+                mask[j] = (byte)(j / (run * width) * width + j % width);
+
+            long last = bytes - 16;
+            if (run == 3)
+            {
+                var first = Vector256.Load(mask);
+                var tail = Vector128.Load(mask + 32);
+                for (long i = 0; i < last; i += 16)
+                    RepeatThree(src + i, dst + 3 * i, first, tail);
+                RepeatThree(src + last, dst + 3 * last, first, tail);
+                return true;
+            }
+
+            // As for count two, rewrite the last complete block on a non-multiple
+            // of 16. All supported widths divide 16, so the masks are unchanged.
+            for (long i = 0; i < last; i += 16)
+                RepeatBlock(src + i, dst + i * run, mask, step);
+            RepeatBlock(src + last, dst + last * run, mask, step);
+            return true;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static unsafe void RepeatThree(byte* src, byte* dst, Vector256<byte> first, Vector128<byte> tail)
+        {
+            var pair = Avx2.BroadcastVector128ToVector256(src);
+            Avx2.Shuffle(pair, first).Store(dst);
+            Ssse3.Shuffle(pair.GetLower(), tail).Store(dst + 32);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static unsafe void RepeatBlock(byte* src, byte* dst, byte* mask, int step)
+        {
+            var pair = Avx2.BroadcastVector128ToVector256(src);
+            int j = 0;
+            for (; j + 32 <= step; j += 32)
+                Avx2.Shuffle(pair, Vector256.Load(mask + j)).Store(dst + j);
+            if (j < step)
+                Ssse3.Shuffle(pair.GetLower(), Vector128.Load(mask + j)).Store(dst + j);
         }
 
         /// <summary>Broadcast variant — every j uses the same <paramref name="count"/>.</summary>

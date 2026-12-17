@@ -1398,17 +1398,26 @@ namespace NumSharp.Backends
             // The pool excludes its 64 MiB upper bound. Outside the pool the write-once
             // allocation stopped winning, so keep the existing allocation and kernel.
             int itemSize = src.dtypesize;
-            bool twice = counts == null && count == 2 && itemSize > 0 && shape.size > 0 &&
-                         shape.size <= (SizeBucketedBufferPool.MaxPoolableBytes - 1) / itemSize;
-            var result = twice ? NDArray.ForOverwrite(src.dtype, shape) : new NDArray(src.dtype, shape);
+            // A wrapped count product must never select a short buffer for a long copy.
+            if (counts == null && count > 0 && src.size > long.MaxValue / count)
+                throw new ValueError(AllocationGuard.TooBigMessage);
+            bool pooled = counts == null && count >= 2 && itemSize > 0 && shape.size > 0 &&
+                          shape.size <= (SizeBucketedBufferPool.MaxPoolableBytes - 1) / itemSize;
+            var result = pooled ? NDArray.ForOverwrite(src.dtype, shape) : new NDArray(src.dtype, shape);
             if (result.size == 0)
                 return result;
 
             int chunkBytes = checked((int)(inner * itemSize));
             byte* input = RepeatData(src);
             byte* output = (byte*)result.Address;
-            if (twice && DirectILKernelGenerator.TryRepeatTwice(input, output, src.size * itemSize, chunkBytes))
-                return result;
+            if (pooled)
+            {
+                long bytes = src.size * itemSize;
+                if (count == 2
+                    ? DirectILKernelGenerator.TryRepeatTwice(input, output, bytes, chunkBytes)
+                    : DirectILKernelGenerator.TryRepeatShortRuns(input, output, bytes, chunkBytes, count))
+                    return result;
+            }
 
             if (counts == null)
             {

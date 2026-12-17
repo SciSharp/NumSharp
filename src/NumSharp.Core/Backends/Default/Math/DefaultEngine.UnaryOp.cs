@@ -324,6 +324,11 @@ namespace NumSharp.Backends
             if (result.size == 0)
                 return result;
 
+            if (op is UnaryOp.Exp or UnaryOp.Sin &&
+                DenseUnaryLookup.TryApply(op, inputType, outputType,
+                    (byte*)nd.Address + s.offset * nd.dtypesize, (byte*)result.Address, result.size, kernel))
+                return result;
+
             ExecuteUnaryKernel(kernel, nd, result);
             return result;
         }

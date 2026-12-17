@@ -49,6 +49,50 @@ namespace NumSharp.Tests.Manipulation
         }
 
         [TestMethod]
+        public void HigherCountsAtShuffleBoundaries()
+        {
+            // End every source view at the guard page. Include the first count wide
+            // enough to return to the broadcast kernel and all possible vector tails.
+            foreach (var (type, width) in new[]
+                     {
+                         (NPTypeCode.Boolean, 1), (NPTypeCode.Byte, 1), (NPTypeCode.SByte, 1),
+                         (NPTypeCode.Int16, 2), (NPTypeCode.UInt16, 2), (NPTypeCode.Char, 2), (NPTypeCode.Half, 2),
+                         (NPTypeCode.Int32, 4), (NPTypeCode.UInt32, 4), (NPTypeCode.Single, 4),
+                         (NPTypeCode.Int64, 8), (NPTypeCode.UInt64, 8), (NPTypeCode.Double, 8),
+                         (NPTypeCode.Complex, 16), (NPTypeCode.Decimal, 16)
+                     })
+            {
+                var bytes = new byte[544];
+                for (int i = 0; i < bytes.Length; i++) bytes[i] = unchecked((byte)(i * 181 + i / 11));
+                if (type == NPTypeCode.Decimal)
+                    for (int i = 0; i < bytes.Length; i += 16)
+                    {
+                        bytes[i] = bytes[i + 1] = 0;
+                        bytes[i + 2] %= 29;
+                        bytes[i + 3] &= 128;
+                    }
+                using var storage = np.frombuffer(bytes, type);
+                using var owner = storage.copy();
+                for (int len = 512 - width; len < 528; len += width)
+                {
+                    using var input = owner[$"-{len / width}:"];
+                    for (int n = 3; n <= System.Math.Max(5, 32 / width + 1); n++)
+                    {
+                        using var count = np.array(new short[] { (short)n });
+                        using var result = np.repeat(input, count);
+                        Assert.AreEqual(type, result.typecode);
+                        Assert.IsTrue(result.flags.owndata && result.Shape.IsWriteable);
+                        byte[] actual = result.tobytes();
+                        Assert.AreEqual(len * n, actual.Length);
+                        for (int i = 0; i < actual.Length; i++)
+                            if (actual[i] != bytes[bytes.Length - len + i / (n * width) * width + i % width])
+                                Assert.Fail($"{type}, count {n}, length {len}, byte {i}");
+                    }
+                }
+            }
+        }
+
+        [TestMethod]
         public void WholeAndPartialCacheLinesAtStreamingThreshold()
         {
             // One 16 MiB output per call. Read it immediately, including the last chunk.
