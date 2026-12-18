@@ -67,13 +67,15 @@ namespace NumSharp
 
         private static unsafe NDArray SquareTriangle<T>(DType dtype, Shape shape, int side) where T : unmanaged
         {
-            // Match ones: pack the Python integer through the result class exactly once.
-            T one = default;
-            dtype.Meta.setitem(dtype, 1L, (byte*)&one, null);
             bool zeroed = false;
             var a = shape.size * sizeof(T) >= SizeBucketedBufferPool.MaxPoolableBytes
                 ? RentMatrix<T>(dtype, shape, out zeroed)
                 : new NDArray(dtype, shape, false);
+            // Pack once using the actual storage descriptor. A byte-swapped request
+            // still produces native storage, just like the generic ones-row route.
+            var descr = a.dtype;
+            T one = default;
+            descr.Meta.setitem(descr, 1L, (byte*)&one, null);
             SquareMatrixFill.Triangle((T*)a.Storage.Address, side, one, zeroed);
             return a;
         }

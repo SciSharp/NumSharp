@@ -21,7 +21,7 @@ namespace NumSharp
         /// </returns>
         /// <remarks>
         ///     https://numpy.org/doc/stable/reference/generated/numpy.tri.html
-        ///     Numeric rows use a prefix of a shared row of ones. Text dtypes cast a Boolean mask
+        ///     Main-diagonal squares can fill each row directly. Text dtypes cast a Boolean mask
         ///     to preserve NumPy's True and False spelling. Negative dimensions give empty axes.
         /// </remarks>
         public static NDArray tri(int N, int? M = null, int k = 0, DType dtype = null)
