@@ -1,6 +1,6 @@
 #:project ../../../src/NumSharp.Core/NumSharp.Core.csproj
 #:property PublishAot=false
-// First run numpy_twins.py complex_close DIR or complex_close_views DIR.
+// First run numpy_twins.py with complex_close, complex_close_views or real_close and a fixture directory.
 // Use two frozen Release DLLs, then repeat with reverse.
 using System.Diagnostics;
 using System.Globalization;
@@ -26,6 +26,8 @@ internal static class ComplexCloseProbe
         var after = Load(args[reverse ? 1 : 2]);
         if (reverse) (before, after) = (after, before);
         var rows = File.ReadAllLines(Path.Combine(args[0], "cases.tsv"));
+        bool real = rows[0].Contains("/real-", StringComparison.Ordinal);
+        int batchUs = real ? 2000 : 4000;
         if (reverse) Array.Reverse(rows);
         Console.WriteLine("case,batch,before_us,after_us,before_managed_bytes,after_managed_bytes");
         foreach (string row in rows)
@@ -39,9 +41,9 @@ internal static class ComplexCloseProbe
                 GC.WaitForPendingFinalizers();
                 Measure(x.run, 4);
                 Measure(y.run, 4);
-                Thread.Sleep(30);
-                int nx = Calls(x.run), ny = Calls(y.run);
-                for (int i = 0; i < 12; i++)
+                Thread.Sleep(real ? 20 : 30);
+                int nx = Calls(x.run, batchUs), ny = Calls(y.run, batchUs);
+                for (int i = 0; i < (real ? 10 : 12); i++)
                 {
                     bool first = (i % 2 == 0) != reverse;
                     var a = first ? Measure(x.run, nx) : default;
@@ -81,6 +83,62 @@ internal static class ComplexCloseProbe
             .CreateDelegate<Func<string, string, (Action, Action)>>();
     }
 
+    private static (NDArray, NDArray) RealInputs(string test, int n, NDArray data, Func<NDArray, NDArray> Own)
+    {
+        var spec = test.Split('-');
+        var left = Enum.Parse<NPTypeCode>(spec[2]);
+        var right = Enum.Parse<NPTypeCode>(spec[3]);
+        int side = (int)Math.Sqrt(n);
+        NDArray Ones(NPTypeCode type) => Own(np.ones(n, dtype: type));
+        NDArray Matrix(NDArray v) => Own(v.reshape(side, side));
+        bool sampled = spec[1] is "dense" or "step" or "reverse" or "row" or "mixedstep";
+        var a = sampled ? Own(data.astype(left)) : Ones(left);
+        var b = sampled ? Own(data.astype(right)) : Ones(right);
+        switch (spec[1])
+        {
+            case "dense": break;
+            case "step": a = Own(a["1::2"]); b = Own(b["1::2"]); break;
+            case "mixedstep": a = Own(a["::-2"]); b = Own(b["::-2"]); break;
+            case "reverse": a = Own(a["::-1"]); b = Own(b["::-1"]); break;
+            case "row":
+                a = Own(np.broadcast_to(Own(a[$":{side}"]), new Shape(side, side)));
+                b = Own(Own(np.broadcast_to(Own(b[$":{side}"]), new Shape(side, side))).copy('C'));
+                break;
+            case "mixedrow": a = Matrix(a); b = Own(b[$":{side}"]); break;
+            case "column": a = Matrix(a); b = Own(Matrix(b)[":,:1"]); break;
+            case "outer": a = Own(Matrix(a)[":,:1"]); b = Own(b[$":{side}"]); break;
+            case "c_f": a = Matrix(a); b = Own(Matrix(b).T); break;
+            case "pair": a = Own(a["0"]); b = Own(b["0"]); break;
+            case "strongL": a = Own(a["0"]); break;
+            case "strongR": b = Own(b["0"]); break;
+            case "weakL": a = Own((NDArray)1d); break;
+            case "weakR": b = Own((NDArray)1d); break;
+            case "nan":
+            case "first":
+                void Set(NDArray array, int index, double value)
+                {
+                    if (left == NPTypeCode.Half) array.SetAtIndex((Half)value, index);
+                    else if (left == NPTypeCode.Single) array.SetAtIndex((float)value, index);
+                    else array.SetAtIndex(value, index);
+                }
+                for (int i = 0; i < n; i += 97)
+                {
+                    Set(a, i, double.NaN);
+                    Set(b, i, double.NaN);
+                }
+                if (spec[1] == "first")
+                {
+                    Set(a, n - 1, 1);
+                    Set(b, n - 1, 0);
+                }
+                a = Own(a["::-1"]);
+                b = Own(b["::-1"]);
+                break;
+            default: throw new ArgumentException(test);
+        }
+        return (a, b);
+    }
+
     public static (Action, Action) Prepare(string root, string row)
     {
         if (typeof(np).Assembly.GetCustomAttribute<DebuggableAttribute>()?.IsJITOptimizerDisabled == true)
@@ -93,8 +151,14 @@ internal static class ComplexCloseProbe
         var owned = new List<NDArray>();
         NDArray Own(NDArray item) { owned.Add(item); return item; }
         NDArray Data(string which) => Own(np.load_npy(Path.Combine(root, $"{which}-{n}.npy")));
-        var a = Data("a");
-        var b = test switch { "same" => a, "equal" => Own(a.copy()), "random" => Data("b"), _ => Data("near") };
+        NDArray a, b;
+        if (test.StartsWith("real-", StringComparison.Ordinal))
+            (a, b) = RealInputs(test, n, Data("real"), Own);
+        else
+        {
+            a = Data("a");
+            b = test switch { "same" => a, "equal" => Own(a.copy()), "random" => Data("b"), _ => Data("near") };
+        }
         switch (test)
         {
             case "first": b.SetAtIndex(Complex.Zero, 0); break;
@@ -187,11 +251,11 @@ internal static class ComplexCloseProbe
     }
 
     // Separate batch sizes keep an early allclose exit above the timer's resolution.
-    private static int Calls(Action run)
+    private static int Calls(Action run, int batchUs)
     {
         double us = Measure(run, 4).us;
         if (us < 10) us = Measure(run, 256).us;
-        return Math.Clamp((int)Math.Round(4000 / Math.Max(us, 0.01)), 1, 50000);
+        return Math.Clamp((int)Math.Round(batchUs / Math.Max(us, 0.01)), 1, 50000);
     }
 
     private static (double us, long bytes) Measure(Action run, int calls)
