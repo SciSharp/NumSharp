@@ -225,13 +225,40 @@ page of every conversion (casts, NumPy's methods, rewrapping, `nd.Unsafe`) is
   `(IList[])a`, `(ICloneable[])a`, `(IEnumerable[])a`, `(object[][])a`) is CS0457.
 - Lists (the owner's choice, 2026-12-16, on a page of measured costs): `List<T>` and nested `List<List<T>>` to depth 6
   for the 15 dtypes and `string` with the jagged family's rules (rank = depth, `List<T>` also 0-d as one element,
-  numbers as `astype`, text stays text, a `List<byte>` leaf = a text element's bytes one level deeper, NA null), built
-  from ONE flat C-order copy (`ToArray<T>`, so a list holds exactly the array cast's values) with one block copy per
-  innermost list (`CollectionsMarshal.SetCount`); `(List<object>)a` IS `tolist()`. C# allows no operator to an
-  interface (CS0552), so `(IList<int>)a` / `(IEnumerable<int>)a` stay built-in reference conversions that always
-  throw; a class derived from `List<T>` binds `List<T>` + a downcast that fails; a generic `(List<T>)a` is CS0030. The
-  routes that flatten into one array refuse a total past `Array.MaxLength` (a broadcast of two int-sized axes) BEFORE
-  allocating - `ToArray`, and `ThrowIfMoreElementsThanAnArrayHolds` on the text / string / list-parse routes.
+  numbers as `astype`, text stays text, a `List<byte>` leaf = a text element's bytes one level deeper, NA null), each
+  innermost list's backing array written straight from the buffer by the jagged casts' own row sources
+  (`CollectionsMarshal.SetCount` + `AsSpan`, see the copy budget below), so a list holds exactly the array cast's
+  values; `(List<object>)a` IS `tolist()`. C# allows no operator to an interface (CS0552), so `(IList<int>)a` /
+  `(IEnumerable<int>)a` stay built-in reference conversions that always throw; a class derived from `List<T>` binds
+  `List<T>` + a downcast that fails; a generic `(List<T>)a` is CS0030. The routes whose result IS one .NET array (a
+  vector, a rectangular grid, `ToArray`) refuse a total past `Array.MaxLength` (a broadcast of two int-sized axes)
+  BEFORE allocating (`ThrowIfMoreElementsThanAnArrayHolds`); jagged and nested-list results have no total limit (each
+  leaf holds one row).
+- Copy budget - view where we can, copy only when necessary or must, and then write every element ONCE (the owner's
+  rule, 2026-12-18; the text element routes 2026-12-19). Every conversion that can share memory views: the span casts,
+  the splits, `np.asarray` (of a C# `T[]` too: pinned), `np.frombuffer` of any `Memory<byte>` (native included),
+  `astype(copy: false)`, `view(dtype)`, `np.asmatrix`, `MakeGeneric`. A copy is written straight into its result by a
+  ROW SOURCE in the generated `ManagedArrays.cs` (`IRowSource<T>.Fill(start, stride, span)`: readonly structs behind a
+  generic constraint, called once per innermost row in C order by `FillRowsInOrder` / `JaggedFromRows` /
+  `ListFromRows`, which walk storage element indexes): `ExactRows` / `ConvertedRows` (numbers, the jagged casts'
+  `RowConverter`), `ParsedTextRows` (S / U through `NDTextConversion.ParseRun`), `ParsedVStringRows` (StringDType
+  through `NDVStringCasting.TransferRun`, the allocator locked per row), `NumberStringRows` (`FormatRunToStrings`),
+  `TextStringRows` (str / StringDType via `GetItems` and ONE reused row buffer), `BytesStringRows` (S decoded from the
+  cells), `CharTextRows` (one UTF-32 unit, or a one-character UTF-8 text of 1-3 bytes, read from the cell; anything
+  else goes through element access and `CharOf`, so every refusal keeps its text; its one-slot `_position` counts the
+  C-order position the coordinates come from - FOOTGUN: Fill must be called once per row in C order), and
+  `ByteStringRows<TLeaf, TMaker>` (`byte[]` / `List<byte>` leaves made once from the cells; a text outside ASCII or an
+  NA object through element access and `BytesOf`). The flat vector / rectangular text parse goes straight into the
+  managed result (`ToArrayParsed` / `ToMuliDimArray`: `NDIter.Copy` into a non-owning `ArraySlice.Wrap` of it). These
+  element-by-element routes raise at the FIRST bad element in C order, whatever its kind (a refusal or the reader's
+  `SystemError` / `MemoryError`). The implicit conversion `NDArray a = arr` COPIES on purpose (the owner, 2026-12-18:
+  an aliasing implicit conversion would let a later write to `arr` silently change `a`); the view is asked for by name,
+  `np.asarray(arr)`. Gates: `Casting/ConversionCopyBudgetTests.cs` (`[DoNotParallelize]`: managed bytes within 4 KB of a
+  typed baseline that builds the same result from scratch, no pool take, a blocking collection before each measured
+  run - one inside it adds an 8 KB allocation quantum to the thread's count), `Casting/TextElementDirectReadTests.cs`
+  (every char / byte-string / StringDType-parse branch against `tolist()` and the flat parse, in every layout, the
+  first-bad-element rule; it and the text suites killed 5 of 5 planted mutants of the row sources), and the docs page's
+  measured claims in `Documentation/CastsAndConversionsDocTests.cs` (`(List<List<double>>)` of 10 x 100 = 8,696 bytes).
 - Views (same day): `(Span<T>)a`, `(ReadOnlySpan<T>)a`, `(Memory<T>)a`, `(ReadOnlyMemory<T>)a` for the 15 dtypes ALIAS
   the buffer - the views `nd.Unsafe` gives, on the owner's condition: only the array's own dtype (a view never
   converts), C-contiguous (an offset slice qualifies), at most `int.MaxValue` elements; the writable `Span` / `Memory`

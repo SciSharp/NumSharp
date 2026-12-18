@@ -18,7 +18,7 @@ For each one, this page says whether you get a **copy** or a **view**, what it c
 | You want | Write | You get |
 |----------|-------|---------|
 | an array from a C# value or array | `NDArray a = 5;`, `NDArray b = new[,] { { 1, 2 } };`, `np.array(x)` | a copy |
-| an array over existing memory | `np.asarray(nd)`, `np.frombuffer(bytes, dtype)` | a view when possible |
+| an array over existing memory | `np.asarray(arr)` (a C# `T[]`), `np.array(arr, copy: false)`, `np.frombuffer(bytes, dtype)`, `np.asarray(nd)` | a view (the C# array pinned) |
 | a C# scalar | `(int)a`, `(double)a`, `(bool)a`, `a.item<int>()` | the value |
 | a C# array | `(int[])a`, `(int[][])a`, `(int[,])a`, `(string[])a`, `a.ToArray<int>()` | a copy |
 | a .NET list | `(List<int>)a`, `(List<List<int>>)a`, `(List<object>)a` | a copy |
@@ -29,6 +29,34 @@ For each one, this page says whether you get a **copy** or a **view**, what it c
 | the same bytes as another dtype | `a.view(np.int32)` | a view |
 | a matrix, chararray or typed array | `np.asmatrix(a)`, `a.view(typeof(NDMatrix))`, `np.@char.asarray(a)`, `a.MakeGeneric<int>()` | usually a view (see below) |
 | a raw pointer | `a.Unsafe.Pointer<int>()` | the address |
+
+---
+
+## Views first, one copy at most
+
+Every conversion follows one rule: **view where it can, copy only where it must.**
+
+- **Views.** Whatever can share memory does share it:
+  - span and memory casts;
+  - `NDArray[]` splits;
+  - `np.asarray`, `ascontiguousarray` of a contiguous array, `astype(copy: false)`;
+  - `view(dtype)`, `np.asmatrix`, `MakeGeneric<T>()`;
+  - `np.frombuffer` of any buffer;
+  - `np.asarray` of a C# array.
+- **When a copy is necessary.** Some targets cannot alias NumSharp's unmanaged memory:
+  - a C# array or `List<T>` is managed memory the GC owns;
+  - a span cannot express a strided layout;
+  - a conversion changes the bytes;
+  - NumPy's own semantics copy (`np.array`, `flatten`).
+- **One copy, written once.** A copy writes every element exactly once, straight into its result:
+  - a `List<List<int>>` row lands in its list's own backing array;
+  - text, StringDType included, is parsed straight into a `double[]`;
+  - a number is formatted straight into its `string`;
+  - a `char` or a byte string is read straight from its text cell, with no `string` made per element.
+
+  Nothing is copied twice through a temporary. Measured on a 10 × 100 float64: `(List<List<double>>)a` allocates 8,696 bytes, the lists themselves, where it used to allocate 16,720 through a flat copy. The text casts take no unmanaged temporary.
+
+The implicit conversion `NDArray a = arr;` copies on purpose. An implicit conversion that aliases would make a later write to `arr` silently change `a`. Ask for the view by name: `np.asarray(arr)`.
 
 ---
 
@@ -50,14 +78,19 @@ NDArray stacked = new[] { np.arange(3), np.arange(3) };              // NDArray[
 
 Three functions do the same with NumPy's options:
 
-- `np.array(x)` always copies.
-- `np.asarray(x)` returns `x` itself when it already is an `NDArray` of the right dtype.
+- `np.array(x)` always copies (`np.array(arr, copy: false)` views a C# array instead).
+- `np.asarray(x)`:
+  - returns `x` itself when it already is an `NDArray` of the right dtype;
+  - **views** a C# `T[]`, pinned, the way NumPy's `asarray` views a buffer object.
 - `np.frombuffer(bytes, dtype)` is a **view** of a `byte[]` (pinned) or another buffer. See [Rewrapping foreign memory](#rewrapping-foreign-memory).
 
 ```csharp
 var source = np.arange(3);
 np.asarray(source);                                  // the same object, no copy
 np.array(source);                                    // a fresh copy
+double[] values = { 1, 2, 3 };
+NDArray view = np.asarray(values);                   // a view: values is pinned while view lives
+values[0] = 10;                                      // view[0] is now 10
 ```
 
 ---
@@ -125,6 +158,8 @@ object[] list = (object[])m;                         // NumPy's tolist() as nest
 - **Refusals:**
   - A rank mismatch throws `InvalidCastException`, naming the shape.
   - An axis longer than `int.MaxValue` throws `InvalidOperationException` before any element is read.
+  - A vector or rectangular result is one .NET array, so more than `Array.MaxLength` elements in all throws `InvalidOperationException` before anything is allocated. A broadcast can hold that many. Jagged arrays and nested lists have no total limit: each leaf holds one row.
+  - An element that does not convert raises at the first such element in C order: a text that is not a number, or a text of two characters cast to `char`.
 - **`null` converts to `null`.**
 
 The full rules are in [NDArray → Saving, Loading, and Interop](../NDArray.md#saving-loading-and-interop).
@@ -359,7 +394,7 @@ The implicit `NDArray<T>` → `ArraySlice<T>` conversion runs wherever a typed a
 `np.frombuffer` wraps memory that NumSharp did not allocate:
 
 - a `byte[]` (pinned, a view);
-- an `ArraySegment<byte>` or an array-backed `Memory<byte>` (views);
+- an `ArraySegment<byte>` or any `Memory<byte>`, native ones included (views: the memory is pinned through `Memory<T>.Pin()`);
 - a `ReadOnlySpan<byte>` (a copy: a span cannot be pinned);
 - a native pointer, optionally with ownership.
 

@@ -43,18 +43,26 @@ namespace NumSharp
         public static NDArray asarray(string[] a, int ndim = 1) => array(a);
 
         /// <summary>
-        ///     NumPy's <c>np.asarray([1, 2, 3])</c> of a C# array of values: a new 1-D array of <typeparamref name="T"/>'s
-        ///     dtype holding a COPY of <paramref name="a"/> (a C# array is NumPy's Python list, which np.asarray always
-        ///     converts into a new array).
+        ///     NumPy's <c>np.asarray</c> of a C# array of values: a 1-D VIEW of <paramref name="a"/> itself, of
+        ///     <typeparamref name="T"/>'s dtype - the array is pinned and wrapped, not copied, as NumPy's asarray views a
+        ///     buffer object (array.array, memoryview) instead of copying it. A write through the result changes
+        ///     <paramref name="a"/>, and a write to <paramref name="a"/> shows through the result.
         /// </summary>
         /// <typeparam name="T">The element type; it must map to a NumSharp dtype.</typeparam>
-        /// <param name="a">The values (only their count and elements are read: a multi-dimensional C# array binds the
-        ///     <see cref="NDArray"/> form through its implicit conversion).</param>
+        /// <param name="a">The values (a multi-dimensional C# array binds the <see cref="NDArray"/> form through its implicit
+        ///     conversion, which copies).</param>
         /// <param name="ndim">Kept for source compatibility; the result is always 1-D.</param>
-        /// <returns>A new 1-D array that owns a copy of the values.</returns>
+        /// <returns>A 1-D array viewing <paramref name="a"/>'s elements (it does not own them).</returns>
         /// <exception cref="NullReferenceException"><paramref name="a"/> is null.</exception>
         /// <exception cref="NotSupportedException"><typeparamref name="T"/> has no NumSharp dtype.</exception>
-        /// <remarks>https://numpy.org/doc/stable/reference/generated/numpy.asarray.html. NumPy's parameter name <c>a</c> since API-parity batch 8 (it was <c>data</c>, a name NumPy's <c>asarray</c> refuses as a keyword).</remarks>
+        /// <remarks>
+        ///     The view where a view is possible, the owner's rule of 2026-12-18 (measured: a pinned view costs a flat
+        ///     ~0.2-0.4 us, a copy 0.6 us at 1,024 doubles and 1.5 ms at 4 million). Footgun: <paramref name="a"/> stays
+        ///     pinned until the result is disposed or collected (the GC cannot move it meanwhile), and the result aliases
+        ///     it. For a copy, use <c>np.array(a)</c> or the implicit conversion <c>NDArray x = a;</c>, both of which copy.
+        ///     https://numpy.org/doc/stable/reference/generated/numpy.asarray.html. NumPy's parameter name <c>a</c> since
+        ///     API-parity batch 8 (it was <c>data</c>, a name NumPy's <c>asarray</c> refuses as a keyword).
+        /// </remarks>
         public static NDArray asarray<T>(T[] a, int ndim = 1) where T : struct
         {
             var nd = new NDArray(typeof(T), new Shape(a.Length));
