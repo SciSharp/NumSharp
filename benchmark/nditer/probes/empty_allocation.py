@@ -33,12 +33,12 @@ def measure(fn, rounds, fills):
     return min(values), sum(values) / len(values), rounds * count
 
 
-def cases(fills, matrices=False):
+def cases(fills, matrices=False, squares=False):
     types = {"Boolean": "?", "SByte": "i1", "Byte": "u1", "Int16": "i2", "UInt16": "u2",
              "Char": "u2", "Half": "f2", "Int32": "i4", "UInt32": "u4", "Single": "f4",
              "Int64": "i8", "UInt64": "u8", "Double": "f8", "Decimal": "V16", "Complex": "c16"}
     for name, dt in types.items():
-        for n in ((32, 316, 3162) if matrices else (1000, 100000, 10000000)):
+        for n in ((32, 316, 1024, 3162) if squares else (32, 316, 3162) if matrices else (1000, 100000, 10000000)):
             yield name, np.dtype(dt), n
     if matrices:
         return
@@ -50,16 +50,22 @@ def cases(fills, matrices=False):
             yield name, np.dtype(name), n
 
 
-def measure_matrices(name, dt, n, rounds):
+def measure_matrices(name, dt, n, rounds, squares):
     if name == "Decimal":
         return
-    for op in ("eyeF", "eyeC", "tri", "triWide", "triZeros", "triOnes", "sumEyeF"):
+    ops = (("tri", "eyeC", "eyeF", "sumTri", "sumEyeC", "sumEyeF") if squares else
+           ("eyeF", "eyeC", "tri", "triWide", "triZeros", "triOnes", "sumEyeF"))
+    for op in ops:
+        if squares and op not in ("tri", "sumTri") and name != "Single":
+            continue
+        if op == "sumTri" and name not in ("Byte", "Int16", "Single", "Double", "Complex"):
+            continue
         if n != 3162 and op not in ("eyeF", "eyeC", "tri"):
             continue
         if op == "sumEyeF" and name not in ("Single", "Double", "Int32", "Int64"):
             continue
         gc.collect()
-        eye = op in ("eyeC", "eyeF", "sumEyeF")
+        eye = op in ("eyeC", "eyeF", "sumEyeF", "sumEyeC")
         order = "F" if op in ("eyeF", "sumEyeF") else "C"
         rows, cols = (16, n * n // 16) if op == "triWide" else (n, n)
         k = -rows if op == "triZeros" else cols - 1 if op == "triOnes" else 0
@@ -71,9 +77,10 @@ def measure_matrices(name, dt, n, rounds):
             for j in (0, i, min(i + 1, cols - 1), cols - 1):
                 assert a[i, j] == (j == i + k if eye else j <= i + k)
         del a
-        if op == "sumEyeF":
-            fn = lambda: np.sum(np.eye(rows, cols, k, dt, order))
-            assert fn() == n
+        if op.startswith("sum"):
+            allocate = fn
+            fn = lambda: np.sum(allocate())
+            assert fn() == (n if eye else n * (n + 1) // 2)
         print(op, name, n, *measure(fn, rounds, True), sep=",", flush=True)
 
 
@@ -83,14 +90,15 @@ def main():
     print(f"NumPy {np.__version__}", file=sys.stderr)
     print("op,dtype,n,numpy_us,numpy_mean_us,numpy_calls")
     fills = "--fills" in sys.argv
-    matrices = "--matrices" in sys.argv
-    items = list(cases(fills, matrices))
+    squares = "--squares" in sys.argv
+    matrices = "--matrices" in sys.argv or squares
+    items = list(cases(fills, matrices, squares))
     ops = ("ones", "ones_like", "full42", "full_like42", "full0", "full_like0", "sum_full0") if fills else ("empty", "empty_like")
     if "--reverse" in sys.argv:
         items.reverse()
     for name, dt, n in items:
         if matrices:
-            measure_matrices(name, dt, n, rounds)
+            measure_matrices(name, dt, n, rounds, squares)
             continue
         if fills and name == "Decimal":
             continue

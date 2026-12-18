@@ -1,6 +1,6 @@
 #:project ../../../src/NumSharp.Core/NumSharp.Core.csproj
 #:property PublishAot=false
-// Usage: empty_allocation_probe.cs BEFORE_DLL AFTER_DLL [--reverse] [--quick] [--fills | --matrices] [--rounds=15]
+// Usage: empty_allocation_probe.cs BEFORE_DLL AFTER_DLL [--reverse] [--quick] [--fills | --matrices | --squares] [--rounds=15]
 // Set NS_PROBE_AFFINITY to a hexadecimal CPU mask, or pin the whole process externally.
 using System.Diagnostics;
 using System.Globalization;
@@ -35,7 +35,8 @@ internal static class EmptyAllocationProbe
             "T" => np.dtypes.StringDType(),
             _ => (DType)Enum.Parse<NPTypeCode>(name)
         };
-        if (op is "eyeF" or "eyeC" or "tri" or "triWide" or "triZeros" or "triOnes" or "sumEyeF")
+        if (op is "eyeF" or "eyeC" or "tri" or "triWide" or "triZeros" or "triOnes" or "sumEyeF" or "sumEyeC" or "sumTri"
+                or "coldTri" or "coldEyeF" or "coldEyeC")
             return PrepareMatrix(dt, n, op);
 
         NDArray? prototype = op.Contains("like") ? np.zeros(new Shape(n), dt) : null;
@@ -92,8 +93,8 @@ internal static class EmptyAllocationProbe
     // n is the side length. The wide triangle keeps the same element budget.
     private static (Action, Action, Func<long>, Func<long>, Action) PrepareMatrix(DType dt, int n, string op)
     {
-        bool fortran = op is "eyeF" or "sumEyeF";
-        bool eye = fortran || op == "eyeC";
+        bool fortran = op is "eyeF" or "sumEyeF" or "coldEyeF";
+        bool eye = fortran || op is "eyeC" or "sumEyeC" or "coldEyeC";
         int rows = op == "triWide" ? 16 : n;
         int cols = op == "triWide" ? n * n / rows : n;
         int k = op == "triZeros" ? -rows : op == "triOnes" ? cols - 1 : 0;
@@ -117,13 +118,13 @@ internal static class EmptyAllocationProbe
             }
         }
 
-        void SumEye()
+        void SumMatrix()
         {
             using var a = Allocate();
             using var sum = np.sum(a);
-            if (Convert.ToDouble(sum.item(0)) != n) throw new Exception("Wrong identity sum");
+            if (!Matches(sum.item(0), eye ? n : n * (n + 1) / 2)) throw new Exception("Wrong matrix sum");
         }
-        return (op == "sumEyeF" ? SumEye : () => Allocate().Dispose(),
+        return (op.StartsWith("sum") ? SumMatrix : () => Allocate().Dispose(),
                 () => { }, () => Pool.PacedCollections, () => Pool.Hits, Pool.Clear);
     }
 
@@ -150,15 +151,22 @@ internal static class EmptyAllocationProbe
             Time(_run, 4);
         }
 
-        public void Warm()
+        public void Warm(int batch = 0)
         {
+            if (batch != 0)
+            {
+                _batch = batch;
+                Time(_run, batch);
+                return;
+            }
             int probe = Math.Clamp((int)(2000 / Math.Max(0.01, Time(_run, 4) / 4)), 1, 8192);
             _batch = Math.Clamp((int)(4000 / Math.Max(0.01, Time(_run, probe) / probe)), 1, 16384);
             Time(_run, _batch);
         }
 
-        public void Measure()
+        public void Measure(bool cold)
         {
+            if (cold) _clear();
             long p = _paced(), h = _hits();
             int g0 = GC.CollectionCount(0), g2 = GC.CollectionCount(2);
             double us = Time(_run, _batch);
@@ -176,15 +184,16 @@ internal static class EmptyAllocationProbe
         public void Close() { _release(); _clear(); }
     }
 
-    private static IEnumerable<(string Name, int Size)> Cases(bool quick, bool fills, bool matrices)
+    private static IEnumerable<(string Name, int Size)> Cases(bool quick, bool fills, bool matrices, bool squares)
     {
         string[] names = quick ? ["Byte", "Half", "Single", "Double", "Complex"] :
             ["Boolean", "SByte", "Byte", "Int16", "UInt16", "Char", "Half", "Int32", "UInt32",
              "Single", "Int64", "UInt64", "Double", "Decimal", "Complex"];
-        if (matrices)
+        if (matrices || squares)
         {
+            int[] sides = quick ? [3162] : squares ? [32, 316, 1024, 3162] : [32, 316, 3162];
             foreach (var name in names)
-                foreach (int side in quick ? new[] { 3162 } : new[] { 32, 316, 3162 })
+                foreach (int side in sides)
                     yield return (name, side);
             yield break;
         }
@@ -215,18 +224,27 @@ internal static class EmptyAllocationProbe
         var second = Load(args[reverse ? 0 : 1]);
         bool fills = args.Contains("--fills");
         bool matrices = args.Contains("--matrices");
-        string[] ops = matrices ? ["eyeF", "eyeC", "tri", "triWide", "triZeros", "triOnes", "sumEyeF"] :
+        bool squares = args.Contains("--squares");
+        string[] ops = squares ? ["tri", "eyeC", "eyeF", "sumTri", "sumEyeC", "sumEyeF", "coldTri", "coldEyeC", "coldEyeF"] :
+                       matrices ? ["eyeF", "eyeC", "tri", "triWide", "triZeros", "triOnes", "sumEyeF"] :
                        fills ? ["ones", "ones_like", "full42", "full_like42", "full0", "full_like0", "sum_full0"]
                              : ["empty", "empty_like"];
-        var cases = Cases(args.Contains("--quick"), fills, matrices).ToArray();
+        var cases = Cases(args.Contains("--quick"), fills, matrices, squares).ToArray();
         if (reverse) Array.Reverse(cases);
         int rounds = int.Parse(args.FirstOrDefault(a => a.StartsWith("--rounds="))?[9..] ?? "15");
         Console.WriteLine("op,dtype,n,before_us,before_mean_us,before_calls,before_paced,before_gc0,before_gc2," +
                           "after_us,after_mean_us,after_calls,after_paced,after_gc0,after_gc2" +
-                          (fills ? ",before_hits,after_hits" : ""));
+                          (fills || squares ? ",before_hits,after_hits" : ""));
         foreach (var (name, n) in cases)
         foreach (string op in ops)
         {
+            bool cold = op.StartsWith("cold");
+            if (squares)
+            {
+                if (op is not ("tri" or "coldTri" or "sumTri") && name != "Single") continue;
+                if (op == "sumTri" && name is not ("Byte" or "Int16" or "Single" or "Double" or "Complex")) continue;
+                if ((cold || op.StartsWith("sum")) && n != 3162) continue;
+            }
             if (matrices && n != 3162 && op is not ("eyeF" or "eyeC" or "tri")) continue;
             if (op == "sumEyeF" && name is not ("Single" or "Double" or "Int32" or "Int64")) continue;
             if (op == "sum_full0" && name is not ("Single" or "Double" or "Int32" or "Int64")) continue;
@@ -236,16 +254,20 @@ internal static class EmptyAllocationProbe
             var a = new Side(first, name, n, op);
             var b = new Side(second, name, n, op);
             Thread.Sleep(20);
-            a.Warm();
-            b.Warm();
+            // Equal batch lengths keep both DLLs under the same cache pressure.
+            int batch = !squares ? 0 : cold || op.StartsWith("sum") ? 1 :
+                n == 32 ? 512 : n == 316 ? 32 :
+                n == 3162 && name is ("Int64" or "UInt64" or "Double" or "Decimal" or "Complex") ? 1 : 4;
+            a.Warm(batch);
+            b.Warm(batch);
             for (int i = 0; i < rounds; i++)
             {
-                if ((i & 1) == 0) a.Measure();
-                b.Measure();
-                if ((i & 1) != 0) a.Measure();
+                if ((i & 1) == 0) a.Measure(cold);
+                b.Measure(cold);
+                if ((i & 1) != 0) a.Measure(cold);
             }
             Console.WriteLine($"{op},{name},{n},{(reverse ? b : a).Stats()},{(reverse ? a : b).Stats()}" +
-                              (fills ? $",{(reverse ? b : a).Reused},{(reverse ? a : b).Reused}" : ""));
+                              (fills || squares ? $",{(reverse ? b : a).Reused},{(reverse ? a : b).Reused}" : ""));
             a.Close();
             b.Close();
         }
