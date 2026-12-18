@@ -8,9 +8,11 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using System.Text;
 using NumSharp.Backends;
 using NumSharp.Backends.Strings;
+using NumSharp.Backends.Unmanaged;
 using NumSharp.Utilities;
 
 namespace NumSharp
@@ -125,10 +127,9 @@ namespace NumSharp
             if (typeof(T) == typeof(char))
                 return (T[])(object)TextToChars(nd, target);
 
-            // NumPy's string-to-number casts (int("12"), float("1.5"), bool's truthiness): parse into a temporary of the
-            // target dtype, then copy it out by the number path. The temporary is never seen outside this frame.
-            using var parsed = nd.astype(InfoOf<T>.NPTypeCode);
-            return (T[])parsed.ToMuliDimArray<T>();
+            // NumPy's string-to-number casts (int("12"), float("1.5"), bool's truthiness), parsed straight into the
+            // result by ToMuliDimArray (astype's own text cast, in C order): one write, no astype temporary.
+            return (T[])nd.ToMuliDimArray<T>();
         }
 
         /// <summary>
@@ -202,9 +203,10 @@ namespace NumSharp
                 // one-element vector: the shape (Array)nd has always given a 0-d bytes array (byte[][] of one).
                 if (depth != Math.Max(nd.ndim, 1) + 1)
                     throw new InvalidCastException(TextBytesMessage(nd, target));
-                // Capacity before tolist() reads a single element (see TextToVector).
+                // Capacity before a single element is read (see TextToVector).
                 ThrowIfAnyDimensionExceedsInt(nd.Shape.dimensions);
-                return BuildJagged(TextToByteStrings(nd), nd.ndim == 0 ? new long[] { 1 } : nd.Shape.dimensions);
+                // Each element's byte[] made once, straight from its cell into its leaf (TextBytesJagged).
+                return TextBytesJagged(nd);
             }
 
             if (nd.ndim != depth)
@@ -214,11 +216,44 @@ namespace NumSharp
             ThrowIfAnyDimensionExceedsInt(nd.Shape.dimensions);
 
             if (typeof(T) == typeof(char))
-                return BuildJagged(TextToChars(nd, target), nd.Shape.dimensions);
+                return TextCharsJagged(nd, target);   // each character read once, straight into its leaf
 
-            // Parse into the target dtype (NumPy's string-to-number cast), then copy out by the number path.
-            using var parsed = nd.astype(InfoOf<T>.NPTypeCode);
-            return parsed.ToJaggedArray<T>();
+            // NumPy's string-to-number cast, each row parsed straight into its leaf (TextJaggedFromArray).
+            return TextJaggedFromArray<T>(nd, nd.Shape.dimensions);
+        }
+
+        /// <summary>
+        ///     The parse half of <see cref="TextToJagged{T}"/>: a text array parsed into a jagged result by NumPy's
+        ///     string-to-number cast, each row parsed straight into its leaf - one write of the values, no flat result laid
+        ///     out again: str and bytes rows by <see cref="ParsedTextRows{T}"/>, StringDType rows by NumPy's StringDType cast
+        ///     loop (<see cref="ParsedVStringRows{T}"/>).
+        /// </summary>
+        /// <typeparam name="T">The leaves' element type (a number other than char and byte).</typeparam>
+        /// <param name="nd">A text array (not null) whose rank equals the depth, every axis within int (checked by the
+        ///     caller).</param>
+        /// <param name="dims">The array's lengths (read, never written).</param>
+        /// <returns>The parsed jagged array.</returns>
+        /// <exception cref="ValueError">A text that is not a number literal, or a StringDType missing value.</exception>
+        /// <exception cref="OverflowError">An integer text that does not fit T.</exception>
+        /// <exception cref="SystemError">A str element holds a unit above U+10FFFF.</exception>
+        /// <exception cref="UnicodeDecodeError">A bytes element parsed as complex is not UTF-8.</exception>
+        /// <exception cref="MemoryError">A corrupt StringDType cell.</exception>
+        /// <remarks>
+        ///     Rows are parsed in C order, so a text with several bad elements reports the first in C order - as the
+        ///     C-ordered result of <c>ToArray</c> does. Nested, so no total limit (each leaf holds one row).
+        ///     <see cref="NDAnchoredAttribute"/>: the rows are read through raw pointers into this array's buffer, which only
+        ///     its own reference keeps alive.
+        /// </remarks>
+        [NDAnchored]
+        private static unsafe Array TextJaggedFromArray<T>(NDArray nd, long[] dims) where T : unmanaged
+        {
+            var storage = nd.Storage;
+            ref readonly Shape shape = ref storage.ShapeReference;
+            if (storage.IsVString)
+                return JaggedFromRows<T, ParsedVStringRows<T>>(new ParsedVStringRows<T>(storage.VStringSlice), shape.offset, dims,
+                    shape.strides);
+            return JaggedFromRows<T, ParsedTextRows<T>>(new ParsedTextRows<T>(storage.Address, storage.StringSlice), shape.offset, dims,
+                shape.strides);
         }
 
         /// <summary>
@@ -294,10 +329,10 @@ namespace NumSharp
             ThrowIfAnyDimensionExceedsInt(nd.Shape.dimensions);
 
             if (typeof(T) == typeof(char))
-                return BuildRectangular(TextToChars(nd, target), nd.Shape.dimensions);
+                return TextCharsRectangular(nd, target);   // each character read once, straight into the grid
 
-            using var parsed = nd.astype(InfoOf<T>.NPTypeCode);
-            return parsed.ToMuliDimArray<T>();
+            // Parsed straight into the rectangular result by ToMuliDimArray (astype's own text cast, in C order).
+            return nd.ToMuliDimArray<T>();
         }
 
         // ----- string and object targets -----
@@ -325,7 +360,7 @@ namespace NumSharp
             if (nd.ndim > 1)
                 throw new InvalidCastException(RankMismatchMessage(nd, target, 1));
 
-            // Capacity next, before tolist() or astype(str) touches the elements (see TextToVector).
+            // Capacity next, before any element is read or formatted (see TextToVector).
             ThrowIfAnyDimensionExceedsInt(nd.Shape.dimensions);
             return ElementsAsStrings(nd);
         }
@@ -351,7 +386,7 @@ namespace NumSharp
                 throw new InvalidCastException(RankMismatchMessage(nd, target, depth));
             // Capacity before the elements are read or formatted (see TextToVector).
             ThrowIfAnyDimensionExceedsInt(nd.Shape.dimensions);
-            return BuildJagged(ElementsAsStrings(nd), nd.Shape.dimensions);
+            return StringJagged(nd);
         }
 
         /// <summary>
@@ -376,7 +411,9 @@ namespace NumSharp
                 throw new InvalidCastException(RankMismatchMessage(nd, target, rank));
             // Capacity before the elements are read or formatted (see TextToVector).
             ThrowIfAnyDimensionExceedsInt(nd.Shape.dimensions);
-            return BuildRectangular(ElementsAsStrings(nd), nd.Shape.dimensions);
+            // One .NET array: refuse a total it cannot hold before it is allocated.
+            ThrowIfMoreElementsThanAnArrayHolds(nd);
+            return StringRectangular(nd);
         }
 
         /// <summary>
@@ -389,63 +426,74 @@ namespace NumSharp
         /// <returns>A fresh flat array of the strings; a StringDType missing value whose NA object is not a string is
         ///     null.</returns>
         /// <exception cref="UnicodeDecodeError">A bytes element with a byte at or above <c>0x80</c>.</exception>
+        /// <exception cref="SystemError">A str element holds a unit above <c>U+10FFFF</c>.</exception>
         /// <exception cref="InvalidOperationException">The array has more elements than one .NET array holds (checked
         ///     before any element is read or formatted).</exception>
         /// <remarks>
-        ///     NumSharp's two dtypes with no NumPy analog are read the C# way rather than through <c>astype(str)</c>: char
-        ///     holds UTF-16 code units, which <c>astype(str)</c> formats as the uint16 numbers they are stored as (<c>"72"</c>
-        ///     for <c>'H'</c>), and decimal prints every digit and its scale, which <c>astype(str)</c> rounds through a double
-        ///     (<c>"7.922816251426434e+28"</c> for <see cref="decimal.MaxValue"/>).
+        ///     Each string is made once, straight into the result (<see cref="FillStrings"/>: numbers formatted from the
+        ///     buffer, text read by <c>tolist()</c>'s reader a row at a time) - no <c>U</c> array, no flat copy of the values,
+        ///     no list of element objects between. NumSharp's two dtypes with no NumPy analog are read the C# way rather than
+        ///     through <c>astype(str)</c>: char holds UTF-16 code units, which <c>astype(str)</c> formats as the uint16
+        ///     numbers they are stored as (<c>"72"</c> for <c>'H'</c>), and decimal prints every digit and its scale, which
+        ///     <c>astype(str)</c> rounds through a double (<c>"7.922816251426434e+28"</c> for <see cref="decimal.MaxValue"/>).
+        ///     <see cref="NDAnchoredAttribute"/>: the elements are read from this array's buffer, which only its own
+        ///     reference keeps alive.
         /// </remarks>
+        [NDAnchored]
         private static string[] ElementsAsStrings(NDArray nd)
         {
-            // Every route below ends in ONE flat string[]: refuse a total no array holds before astype(str) or tolist()
-            // allocate for it (a broadcast of two axes that each fit an int can still hold 2^31 elements).
+            // The result is one array: refuse a total no array holds before any element is read or formatted (a broadcast
+            // of two axes that each fit an int can still hold 2^31 elements).
             ThrowIfMoreElementsThanAnArrayHolds(nd);
-            switch (nd.GetTypeCode)
-            {
-                case NPTypeCode.String:
-                {
-                    object[] elements = TextElements(nd);
-                    var strings = new string[elements.Length];
-                    for (int i = 0; i < strings.Length; i++)
-                    {
-                        strings[i] = elements[i] switch
-                        {
-                            string text => text,
-                            byte[] stored => DecodeAscii(stored),
-                            // A StringDType missing value whose NA object is not a string (None, NaN) has no text.
-                            _ => null,
-                        };
-                    }
-                    return strings;
-                }
-                case NPTypeCode.Char:
-                {
-                    char[] chars = nd.ToArray<char>();
-                    var strings = new string[chars.Length];
-                    for (int i = 0; i < strings.Length; i++)
-                        strings[i] = chars[i].ToString();
-                    return strings;
-                }
-                case NPTypeCode.Decimal:
-                {
-                    // decimal is NumSharp's own: every digit and the scale, as C# prints it (astype(str) formats it through
-                    // a double, which drops digits past the 17th: decimal.MaxValue became "7.922816251426434e+28"). The text
-                    // parses back to the same decimal through every text -> decimal route.
-                    decimal[] values = nd.ToArray<decimal>();
-                    var strings = new string[values.Length];
-                    for (int i = 0; i < strings.Length; i++)
-                        strings[i] = values[i].ToString(CultureInfo.InvariantCulture);
-                    return strings;
-                }
-                default:
-                {
-                    // NumPy's text of each value: the astype(str) cast, which NumSharp already matches byte for byte.
-                    using var text = nd.astype("U");
-                    return ElementsAsStrings(text);
-                }
-            }
+            var strings = new string[nd.size];
+            if (strings.Length != 0)
+                FillStrings(nd, strings);
+            return strings;
+        }
+
+        /// <summary>
+        ///     The body of every jagged string cast above the vector: each innermost row's strings made straight into its
+        ///     <c>string[]</c> leaf (<see cref="TextStringRows"/> or <see cref="NumberStringRows"/>), with no flat string
+        ///     array between.
+        /// </summary>
+        /// <param name="nd">The array (not null), its rank the depth, every axis within int (checked by the caller).</param>
+        /// <returns>The jagged strings.</returns>
+        /// <exception cref="UnicodeDecodeError">A bytes element with a byte at or above <c>0x80</c>.</exception>
+        /// <exception cref="SystemError">A str element holds a unit above <c>U+10FFFF</c>.</exception>
+        /// <remarks><see cref="NDAnchoredAttribute"/>: the rows are read from this array's buffer.</remarks>
+        [NDAnchored]
+        private static unsafe Array StringJagged(NDArray nd)
+        {
+            var storage = nd.Storage;
+            ref readonly Shape shape = ref storage.ShapeReference;
+            long[] dims = shape.dimensions;
+            if (storage.TypeCode != NPTypeCode.String)
+                return JaggedFromRows<string, NumberStringRows>(new NumberStringRows(storage.Address, storage.TypeCode), shape.offset,
+                    dims, shape.strides);
+            if (IsBytesText(nd))
+                return JaggedFromRows<string, BytesStringRows>(new BytesStringRows(storage.Address, storage.StringSlice.ItemSize),
+                    shape.offset, dims, shape.strides);
+            return JaggedFromRows<string, TextStringRows>(new TextStringRows(storage.InternalArray, (int)dims[dims.Length - 1]),
+                shape.offset, dims, shape.strides);
+        }
+
+        /// <summary>
+        ///     The body of every rectangular string cast: the rectangular array allocated with its static type and every
+        ///     string made straight into its elements, in C order (<see cref="FillStrings"/> over <see cref="ElementsOf{T}"/>).
+        /// </summary>
+        /// <param name="nd">The array (not null), its rank the target's, at most <see cref="System.Array.MaxLength"/>
+        ///     elements and every axis within int (checked by the caller).</param>
+        /// <returns>The rectangular strings.</returns>
+        /// <exception cref="UnicodeDecodeError">A bytes element with a byte at or above <c>0x80</c>.</exception>
+        /// <exception cref="SystemError">A str element holds a unit above <c>U+10FFFF</c>.</exception>
+        /// <remarks><see cref="NDAnchoredAttribute"/>: the rows are read from this array's buffer.</remarks>
+        [NDAnchored]
+        private static Array StringRectangular(NDArray nd)
+        {
+            Array grid = NewRectangular<string>(nd.Shape.dimensions);
+            if (grid.Length != 0)
+                FillStrings(nd, ElementsOf<string>(grid));
+            return grid;
         }
 
         /// <summary>
@@ -456,61 +504,64 @@ namespace NumSharp
         /// <param name="nd">The array being converted, or null.</param>
         /// <returns>The nested arrays (a 0-d array gives a one-element array holding its scalar), or null when
         ///     <paramref name="nd"/> is null.</returns>
-        /// <exception cref="SystemError">A str element holds a unit above <c>U+10FFFF</c> (raised by
-        ///     <c>tolist()</c>).</exception>
+        /// <exception cref="SystemError">A str element holds a unit above <c>U+10FFFF</c> (raised by its element
+        ///     read, as by <c>tolist()</c>).</exception>
         /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/> (checked before
-        ///     <c>tolist()</c> reads an element).</exception>
+        ///     any element is read).</exception>
         /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first, before the buffer is read).</exception>
+        /// <remarks>
+        ///     Built directly with <c>tolist()</c>'s own element reader (<see cref="IArraySlice.GetItems"/>, one call per
+        ///     innermost row straight into its <c>object[]</c>): each element is boxed once, and no <c>List&lt;object&gt;</c>
+        ///     level is built and then copied into an array, as the former route through <c>tolist()</c> did.
+        ///     <see cref="NDAnchoredAttribute"/>: the rows are read from this array's buffer, which only its own reference
+        ///     keeps alive.
+        /// </remarks>
+        [NDAnchored]
         private static object[] ToObjectArray(NDArray nd)
         {
             if (nd is null)
                 return null;
             ThrowIfDisposedForCast(nd);
 
-            // The one capacity rule of every cast, before tolist() refuses an over-long axis with its own exception.
+            // The one capacity rule of every cast, before any element is read.
             ThrowIfAnyDimensionExceedsInt(nd.Shape.dimensions);
 
-            object list = nd.tolist();
-            // tolist() of a 0-d array is the scalar itself; the cast keeps the vector rule: a one-element array.
-            return nd.ndim == 0 ? new object[] { list } : ObjectLevel((List<object>)list, nd.ndim);
+            var storage = nd.Storage;
+            // A 0-d array keeps the vector rule: a one-element array holding the scalar tolist() returns for it.
+            if (nd.ndim == 0)
+                return new object[] { storage.GetAtIndex(0) };
+            ref readonly Shape shape = ref storage.ShapeReference;
+            return ObjectLevel(storage.InternalArray, shape.dimensions, shape.strides, 0, shape.offset);
         }
 
-        /// <summary>One level of <see cref="ToObjectArray"/>: a <c>tolist()</c> list as an <c>object[]</c>.</summary>
-        /// <param name="rows">The list at this level.</param>
-        /// <param name="depth">The levels left, this one included; at 1 the items are elements, above it lists.</param>
+        /// <summary>
+        ///     One level of <see cref="ToObjectArray"/>: the <c>object[]</c> of the positions along <paramref name="axis"/>
+        ///     from storage element <paramref name="start"/> - NumPy's <c>recursive_tolist</c> with arrays: the boxed
+        ///     elements at the last axis, the next level's arrays above it.
+        /// </summary>
+        /// <param name="slice">The storage's elements, read as <see cref="IArraySlice.GetItems"/> reads them.</param>
+        /// <param name="dims">The array's dimensions (each within int: checked by the caller).</param>
+        /// <param name="strides">The array's element strides (0 on a broadcast axis, negative on a reversed one).</param>
+        /// <param name="axis">The axis this level spans.</param>
+        /// <param name="start">The storage index of the level's first element.</param>
         /// <returns>The level as a fresh array.</returns>
-        private static object[] ObjectLevel(List<object> rows, int depth)
+        /// <exception cref="SystemError">A str element holds a unit above <c>U+10FFFF</c>.</exception>
+        private static object[] ObjectLevel(IArraySlice slice, long[] dims, long[] strides, int axis, long start)
         {
-            var level = new object[rows.Count];
-            for (int i = 0; i < level.Length; i++)
+            var level = new object[(int)dims[axis]];
+            if (axis == dims.Length - 1)
             {
-                // The depth, not the item's type, says whether an item is a row: a StringDType NA object could be a list.
-                level[i] = depth > 1 ? ObjectLevel((List<object>)rows[i], depth - 1) : rows[i];
+                // An empty row never reaches the slice: an empty array's storage may hold no element at its offset.
+                if (level.Length != 0)
+                    slice.GetItems(start, strides[axis], level);
+                return level;
             }
+            for (int i = 0; i < level.Length; i++)
+                level[i] = ObjectLevel(slice, dims, strides, axis + 1, start + i * strides[axis]);
             return level;
         }
 
         // ----- text element readers -----
-
-        /// <summary>
-        ///     A text array's elements in logical C order, each as <c>tolist()</c> reads it: a <see cref="string"/> for
-        ///     str (trailing NULs stripped), a <c>byte[]</c> for bytes (trailing NULs stripped), the text or the NA object
-        ///     itself for StringDType.
-        /// </summary>
-        /// <param name="nd">A text array (not null); a 0-d array gives one element.</param>
-        /// <returns>A fresh flat array of the elements.</returns>
-        /// <exception cref="SystemError">A str element holds a unit above <c>U+10FFFF</c>.</exception>
-        /// <exception cref="InvalidOperationException">The array has more elements than one .NET array holds (checked
-        ///     before <c>tolist()</c> reads an element).</exception>
-        private static object[] TextElements(NDArray nd)
-        {
-            // The flat copy below is one array: refuse a total no array holds before tolist() builds a list for each element.
-            ThrowIfMoreElementsThanAnArrayHolds(nd);
-            // System.Array spelled out: inside NDArray the bare name Array is the instance property NDArray.Array.
-            var flat = new List<object>((int)Math.Min(nd.size, System.Array.MaxLength));
-            AddElements(nd.tolist(), nd.ndim, flat);
-            return flat.ToArray();
-        }
 
         /// <summary>
         ///     Refuses a cast of a disposed array before its buffer is read: the last <see cref="Dispose"/> returns the
@@ -538,8 +589,10 @@ namespace NumSharp
 
         /// <summary>
         ///     Refuses an array with more elements than one .NET array holds (<see cref="System.Array.MaxLength"/>), for the
-        ///     routes that read every element into one flat array or list. Each axis may fit an int while the total does
-        ///     not: a broadcast of shape (2, 2^30 + 1) holds 2^31 + 2 elements in one small buffer.
+        ///     routes whose result IS one .NET array - a vector, or a rectangular grid. Each axis may fit an int while the
+        ///     total does not: a broadcast of shape (2, 2^30 + 1) holds 2^31 + 2 elements in one small buffer. A nested
+        ///     result (jagged arrays, nested lists) is written row by row into leaves of one row each, so it has no total
+        ///     limit and no such check.
         /// </summary>
         /// <param name="nd">The array (not null).</param>
         /// <exception cref="InvalidOperationException">The element count exceeds <see cref="System.Array.MaxLength"/>.</exception>
@@ -548,22 +601,6 @@ namespace NumSharp
             if (nd.size > System.Array.MaxLength)
                 throw new InvalidOperationException(string.Create(CultureInfo.InvariantCulture,
                     $"Array size {nd.size} exceeds Array.MaxLength ({System.Array.MaxLength}); this cast reads every element into one .NET array, which cannot hold it."));
-        }
-
-        /// <summary>Appends a <c>tolist()</c> node's elements to <paramref name="into"/> in C order.</summary>
-        /// <param name="node">A nested list, or an element when <paramref name="depth"/> is 0.</param>
-        /// <param name="depth">The list levels below <paramref name="node"/>.</param>
-        /// <param name="into">The flat element list being built.</param>
-        private static void AddElements(object node, int depth, List<object> into)
-        {
-            // The depth, not the node's type, says whether a node is a list (a StringDType NA object could be one).
-            if (depth == 0)
-            {
-                into.Add(node);
-                return;
-            }
-            foreach (object child in (List<object>)node)
-                AddElements(child, depth - 1, into);
         }
 
         /// <summary>
@@ -577,61 +614,170 @@ namespace NumSharp
         /// <returns>A fresh flat array of the characters in logical C order.</returns>
         /// <exception cref="InvalidCastException">A bytes array, a missing value, or an element that is not one
         ///     character; the text names the element's coordinates.</exception>
+        /// <exception cref="SystemError">A str element holds a unit above <c>U+10FFFF</c>.</exception>
+        /// <exception cref="MemoryError">A corrupt StringDType cell.</exception>
+        /// <exception cref="InvalidOperationException">More elements than one .NET array holds (the result is one array;
+        ///     checked before any element is read).</exception>
+        /// <remarks>
+        ///     Each character is read once, straight from its cell into the result (<see cref="CharTextRows"/>): no string
+        ///     per element and no flat array of element objects between. The elements are read in C order, so the first one
+        ///     in C order that cannot become a char raises. <see cref="NDAnchoredAttribute"/>: the cells are read through
+        ///     raw pointers into this array's buffer, which only its own reference keeps alive.
+        /// </remarks>
+        [NDAnchored]
         private static char[] TextToChars(NDArray nd, string target)
         {
-            // A bytes element is a byte string, not a character: refuse the array before reading any element, and name
-            // the two casts that do read it.
-            if (IsBytesText(nd))
-                throw new InvalidCastException(string.Create(CultureInfo.InvariantCulture,
-                    $"Cannot convert a bytes ({nd.dtype}) array to {target}: its elements are byte strings, not characters; cast to string[] for their ASCII text, or to byte[][] for their bytes."));
+            ThrowIfBytesForChars(nd, target);
+            // The result is one array: refuse a total no array holds before any element is read.
+            ThrowIfMoreElementsThanAnArrayHolds(nd);
+            var chars = new char[nd.size];
+            if (chars.Length == 0)
+                return chars;
 
-            object[] elements = TextElements(nd);
-            var chars = new char[elements.Length];
-            for (int i = 0; i < chars.Length; i++)
-            {
-                switch (elements[i])
-                {
-                    case string { Length: 1 } one:
-                        chars[i] = one[0];
-                        break;
-                    case string { Length: 0 }:
-                        chars[i] = '\0';
-                        break;
-                    case string longer:
-                        throw new InvalidCastException(CharRefusalMessage(nd, target, i, longer));
-                    default:
-                        throw new InvalidCastException(string.Create(CultureInfo.InvariantCulture,
-                            $"Cannot convert to {target}: the missing value (NA) at {CoordinatesOf(i, nd)} has no character."));
-                }
-            }
+            ref readonly Shape shape = ref nd.Storage.ShapeReference;
+            // A 0-d array is one row of one element: its stride never steps.
+            long[] dims = nd.ndim == 0 ? new long[] { 1 } : shape.dimensions;
+            long[] strides = nd.ndim == 0 ? new long[] { 0 } : shape.strides;
+            FillRowsInOrder<char, CharTextRows>(new CharTextRows(nd, target), shape.offset, dims, strides, chars);
             return chars;
         }
 
         /// <summary>
-        ///     A text array's elements as byte strings: a bytes element as stored (trailing NULs stripped, as element
-        ///     access strips them), a str or StringDType element ASCII-encoded (CPython's <c>str.encode('ascii')</c>, the
-        ///     conversion <c>astype('S')</c> applies), and a StringDType missing value whose NA object is not a string as
-        ///     null.
+        ///     The char half of <see cref="TextToRectangular{T}"/>: a str or StringDType array's characters straight into a
+        ///     fresh rectangular array of its lengths (<see cref="CharTextRows"/> filling the grid's own elements), with
+        ///     <see cref="TextToChars"/>'s rules.
+        /// </summary>
+        /// <param name="nd">A text array (not null) of rank 2 or more, every axis within int (checked by the caller).</param>
+        /// <param name="target">The target's C# spelling, for refusal texts.</param>
+        /// <returns>The grid, statically typed as <see cref="Array"/> for the operator's downcast.</returns>
+        /// <exception cref="InvalidCastException">See <see cref="TextToChars"/>.</exception>
+        /// <exception cref="SystemError">See <see cref="TextToChars"/>.</exception>
+        /// <exception cref="MemoryError">See <see cref="TextToChars"/>.</exception>
+        /// <exception cref="InvalidOperationException">More elements than one .NET array holds (the grid is one array;
+        ///     checked before any element is read).</exception>
+        /// <remarks><see cref="NDAnchoredAttribute"/>: the cells are read through raw pointers into this array's
+        ///     buffer.</remarks>
+        [NDAnchored]
+        private static Array TextCharsRectangular(NDArray nd, string target)
+        {
+            ThrowIfBytesForChars(nd, target);
+            // The grid is one array: refuse a total no array holds before any element is read.
+            ThrowIfMoreElementsThanAnArrayHolds(nd);
+            ref readonly Shape shape = ref nd.Storage.ShapeReference;
+            Array grid = NewRectangular<char>(shape.dimensions);
+            // An empty grid has no row to fill (the row walk needs every length non-zero).
+            if (grid.Length != 0)
+                FillRowsInOrder<char, CharTextRows>(new CharTextRows(nd, target), shape.offset, shape.dimensions, shape.strides,
+                    ElementsOf<char>(grid));
+            return grid;
+        }
+
+        /// <summary>
+        ///     The char half of <see cref="TextToJagged{T}"/>: a str or StringDType array's characters straight into fresh
+        ///     jagged leaves (<see cref="CharTextRows"/>), with <see cref="TextToChars"/>'s rules. Nested, so no total limit:
+        ///     each leaf holds one row.
+        /// </summary>
+        /// <param name="nd">A text array (not null) whose rank is the depth, every axis within int (checked by the
+        ///     caller).</param>
+        /// <param name="target">The target's C# spelling, for refusal texts.</param>
+        /// <returns>The jagged characters, statically typed as <see cref="Array"/> for the operator's downcast.</returns>
+        /// <exception cref="InvalidCastException">See <see cref="TextToChars"/>.</exception>
+        /// <exception cref="SystemError">See <see cref="TextToChars"/>.</exception>
+        /// <exception cref="MemoryError">See <see cref="TextToChars"/>.</exception>
+        /// <remarks><see cref="NDAnchoredAttribute"/>: the cells are read through raw pointers into this array's
+        ///     buffer.</remarks>
+        [NDAnchored]
+        private static Array TextCharsJagged(NDArray nd, string target)
+        {
+            ThrowIfBytesForChars(nd, target);
+            ref readonly Shape shape = ref nd.Storage.ShapeReference;
+            return JaggedFromRows<char, CharTextRows>(new CharTextRows(nd, target), shape.offset, shape.dimensions, shape.strides);
+        }
+
+        /// <summary>
+        ///     The byte half of <see cref="TextToJagged{T}"/>: each element's bytes as a fresh <c>byte[]</c> one level deeper
+        ///     than the rank (a 0-d array as a one-element vector), made once straight from its cell
+        ///     (<see cref="ByteStringRows{TLeaf, TMaker}"/>): a bytes element as stored (trailing NULs stripped), a str or
+        ///     StringDType element ASCII-encoded (CPython's <c>str.encode('ascii')</c>, what <c>astype('S')</c> applies), and
+        ///     a StringDType missing value whose NA object is not a string as null.
+        /// </summary>
+        /// <param name="nd">A text array (not null) whose rank (at least 1) plus one is the target's depth, every axis
+        ///     within int (checked by the caller).</param>
+        /// <returns>The jagged byte strings, statically typed as <see cref="Array"/> for the operator's downcast.</returns>
+        /// <exception cref="UnicodeEncodeError">A str or StringDType element with a character outside ASCII.</exception>
+        /// <exception cref="SystemError">A str element holds a unit above <c>U+10FFFF</c>.</exception>
+        /// <exception cref="MemoryError">A corrupt StringDType cell.</exception>
+        /// <remarks>Nested, so no total limit. <see cref="NDAnchoredAttribute"/>: the cells are read through raw pointers
+        ///     into this array's buffer.</remarks>
+        [NDAnchored]
+        private static Array TextBytesJagged(NDArray nd)
+        {
+            var storage = nd.Storage;
+            ref readonly Shape shape = ref storage.ShapeReference;
+            // A 0-d array is a one-element vector of byte strings: one row of one element, its stride never stepping.
+            long[] dims = nd.ndim == 0 ? new long[] { 1 } : shape.dimensions;
+            long[] strides = nd.ndim == 0 ? new long[] { 0 } : shape.strides;
+            return JaggedFromRows<byte[], ByteStringRows<byte[], ByteArrayLeaf>>(new ByteStringRows<byte[], ByteArrayLeaf>(storage),
+                shape.offset, dims, strides);
+        }
+
+        /// <summary>
+        ///     Refuses a char cast of a bytes array before any element is read: a bytes element is a byte string, not a
+        ///     character. The text names the two casts that do read it.
         /// </summary>
         /// <param name="nd">A text array (not null).</param>
-        /// <returns>A fresh flat array of fresh byte strings, in logical C order.</returns>
-        /// <exception cref="UnicodeEncodeError">A str or StringDType element with a character outside ASCII.</exception>
-        private static byte[][] TextToByteStrings(NDArray nd)
+        /// <param name="target">The target's C# spelling.</param>
+        /// <exception cref="InvalidCastException"><paramref name="nd"/> is a bytes array.</exception>
+        private static void ThrowIfBytesForChars(NDArray nd, string target)
         {
-            object[] elements = TextElements(nd);
-            var bytes = new byte[elements.Length][];
-            for (int i = 0; i < bytes.Length; i++)
-            {
-                bytes[i] = elements[i] switch
-                {
-                    // tolist() reads every bytes element into a fresh byte[], so it is safe to hand out as it is.
-                    byte[] stored => stored,
-                    string text => EncodeAscii(text),
-                    _ => null,
-                };
-            }
-            return bytes;
+            if (IsBytesText(nd))
+                throw new InvalidCastException(string.Create(CultureInfo.InvariantCulture,
+                    $"Cannot convert a bytes ({nd.dtype}) array to {target}: its elements are byte strings, not characters; cast to string[] for their ASCII text, or to byte[][] for their bytes."));
         }
+
+        /// <summary>
+        ///     One element as element access reads it (a <see cref="string"/>, or a StringDType NA object) as a char - or the
+        ///     char casts' refusal: <c>""</c> is <c>'\0'</c>, one character is itself, and anything else is refused with the
+        ///     element's coordinates.
+        /// </summary>
+        /// <param name="element">The element object.</param>
+        /// <param name="nd">The array, whose shape turns <paramref name="position"/> into coordinates.</param>
+        /// <param name="target">The target's C# spelling.</param>
+        /// <param name="position">The element's flat C-order index.</param>
+        /// <returns>The character.</returns>
+        /// <exception cref="InvalidCastException">Two or more characters (one above <c>U+FFFF</c> included), or a missing
+        ///     value whose NA object is not a string.</exception>
+        private static char CharOf(object element, NDArray nd, string target, long position)
+        {
+            switch (element)
+            {
+                case string { Length: 1 } one:
+                    return one[0];
+                case string { Length: 0 }:
+                    return '\0';
+                case string longer:
+                    throw new InvalidCastException(CharRefusalMessage(nd, target, position, longer));
+                default:
+                    throw new InvalidCastException(string.Create(CultureInfo.InvariantCulture,
+                        $"Cannot convert to {target}: the missing value (NA) at {CoordinatesOf(position, nd)} has no character."));
+            }
+        }
+
+        /// <summary>
+        ///     One element as element access reads it, as a byte string: a bytes element as it is (element access made it
+        ///     fresh), a str or StringDType text ASCII-encoded (CPython's <c>str.encode('ascii')</c>, what <c>astype('S')</c>
+        ///     applies), and a missing value whose NA object is not a string as null.
+        /// </summary>
+        /// <param name="element">The element object.</param>
+        /// <returns>The bytes, or null.</returns>
+        /// <exception cref="UnicodeEncodeError">A text with a character outside ASCII.</exception>
+        private static byte[] BytesOf(object element)
+            => element switch
+            {
+                byte[] stored => stored,
+                string text => EncodeAscii(text),
+                _ => null,
+            };
 
         /// <summary>CPython's <c>str.encode('ascii')</c>: the text's bytes, or its <see cref="UnicodeEncodeError"/>.</summary>
         /// <param name="text">The text.</param>
@@ -700,11 +846,11 @@ namespace NumSharp
         /// <summary>The refusal text of a text element that is not one C# character.</summary>
         /// <param name="nd">The text array (not null).</param>
         /// <param name="target">The target's C# spelling.</param>
-        /// <param name="index">The element's flat index in logical C order.</param>
+        /// <param name="index">The element's flat index in logical C order (a long: a nested result has no total limit).</param>
         /// <param name="element">The element (two or more UTF-16 units long).</param>
         /// <returns>The message, naming the element's coordinates and, for a character above <c>U+FFFF</c>, its code
         ///     point.</returns>
-        private static string CharRefusalMessage(NDArray nd, string target, int index, string element)
+        private static string CharRefusalMessage(NDArray nd, string target, long index, string element)
         {
             // One code point above U+FFFF is a surrogate pair in .NET: a single character to NumPy, two to a C# char.
             if (element.Length == 2 && char.IsSurrogatePair(element[0], element[1]))
@@ -808,6 +954,842 @@ namespace NumSharp
                     throw new InvalidCastException(string.Create(CultureInfo.InvariantCulture, $"No rectangular cast has rank {dims.Length}."));
             }
         }
+
+        // ----- row sources: results written ONCE, straight from the source array -----
+        //
+        // A result made of rows - a List<T> per row, a jagged leaf, the rows of a flat or rectangular result - is filled row
+        // by row by a row source that reads the array's own buffer (or its text reader), so no flat copy of the whole array
+        // is made first (the owner's rule of 2026-12-18: view where we can, copy only when necessary). The levels walk
+        // ELEMENT INDEXES into the storage (the shape's offset plus index times stride, as tolist() walks), and each source
+        // turns an index into its own read. The sources are structs behind a generic constraint, so every Fill call is
+        // direct (no interface dispatch, no boxing).
+
+        /// <summary>
+        ///     Fills one innermost row of a cast result straight from the source array: the single write of that row's
+        ///     elements.
+        /// </summary>
+        /// <typeparam name="T">The row's element type.</typeparam>
+        private interface IRowSource<T>
+        {
+            /// <summary>Writes every element of <paramref name="destination"/> from the source row at storage element
+            ///     <paramref name="start"/>.</summary>
+            /// <param name="start">The row's first element, as an index into the storage (the shape's offset included).</param>
+            /// <param name="stride">The source's element stride along the row (any sign; 0 repeats one element).</param>
+            /// <param name="destination">The row's destination, exactly as long as the row (at least one element).</param>
+            void Fill(long start, long stride, Span<T> destination);
+        }
+
+        /// <summary>
+        ///     Rows of the result's own dtype: one block copy for adjacent elements, else the jagged casts' row gather
+        ///     (<see cref="GatherRow{T}"/>: a fill for a broadcast row, a reversed copy, or a strided gather).
+        /// </summary>
+        /// <typeparam name="T">The element type, the array's dtype.</typeparam>
+        private readonly unsafe struct ExactRows<T> : IRowSource<T> where T : unmanaged
+        {
+            /// <summary>The storage's element 0.</summary>
+            private readonly T* _base;
+
+            /// <summary>Reads the storage at <paramref name="address"/>.</summary>
+            /// <param name="address">The storage's element 0 (its address, before the shape's offset).</param>
+            public ExactRows(byte* address) => _base = (T*)address;
+
+            /// <inheritdoc/>
+            public void Fill(long start, long stride, Span<T> destination)
+            {
+                T* row = _base + start;
+                if (stride == 1)
+                    new ReadOnlySpan<T>(row, destination.Length).CopyTo(destination);
+                else
+                    GatherRow(row, stride, ref MemoryMarshal.GetReference(destination), destination.Length);
+            }
+        }
+
+        /// <summary>
+        ///     Rows of another number dtype: converted by the jagged casts' <see cref="RowConverter{T}"/> - astype's own
+        ///     cast kernels, row by row (casts are element-wise, so the bits equal a whole-array astype).
+        /// </summary>
+        /// <typeparam name="T">The result's element type.</typeparam>
+        private readonly unsafe struct ConvertedRows<T> : IRowSource<T> where T : unmanaged
+        {
+            /// <summary>The storage's element 0.</summary>
+            private readonly byte* _base;
+
+            /// <summary>The source's element size in bytes.</summary>
+            private readonly int _itemSize;
+
+            /// <summary>The call's converter (kernels resolved once, or one pre-converted value for a full broadcast).</summary>
+            private readonly RowConverter<T> _converter;
+
+            /// <summary>Reads the storage at <paramref name="address"/> through the call's converter.</summary>
+            /// <param name="address">The storage's element 0.</param>
+            /// <param name="itemSize">The source's element size in bytes.</param>
+            /// <param name="converter">The converter (not null).</param>
+            public ConvertedRows(byte* address, int itemSize, RowConverter<T> converter)
+            {
+                _base = address;
+                _itemSize = itemSize;
+                _converter = converter;
+            }
+
+            /// <inheritdoc/>
+            public void Fill(long start, long stride, Span<T> destination)
+            {
+                // The kernels write through a raw pointer: the destination is pinned for the row only.
+                fixed (T* d = destination)
+                    _converter.Convert(_base + start * _itemSize, stride, d, destination.Length);
+            }
+        }
+
+        /// <summary>
+        ///     Rows of fixed-width text (str or bytes) parsed into numbers by NumPy's string-to-number cast
+        ///     (<see cref="NDTextConversion.ParseRun"/>, the run astype parses with): int() / float() / complex(), or the
+        ///     truth of each text for bool.
+        /// </summary>
+        /// <typeparam name="T">The result's element type (a number; not char or byte, which read text as text).</typeparam>
+        private readonly unsafe struct ParsedTextRows<T> : IRowSource<T> where T : unmanaged
+        {
+            /// <summary>The storage's element 0.</summary>
+            private readonly byte* _base;
+
+            /// <summary>True for a str source, false for bytes.</summary>
+            private readonly bool _unicode;
+
+            /// <summary>The source's width in characters.</summary>
+            private readonly int _chars;
+
+            /// <summary>The source's element size in bytes.</summary>
+            private readonly int _itemSize;
+
+            /// <summary>The parse's work space (<see cref="NDTextParse.ScratchBytes"/> of the width), reused by every row.</summary>
+            private readonly byte[] _scratch;
+
+            /// <summary>Reads the text's width and class once per cast.</summary>
+            /// <param name="address">The storage's element 0.</param>
+            /// <param name="text">The source's fixed-width text slice.</param>
+            public ParsedTextRows(byte* address, StringArraySlice text)
+            {
+                _base = address;
+                _unicode = text.IsUnicode;
+                _chars = text.Chars;
+                _itemSize = text.ItemSize;
+                _scratch = new byte[NDTextParse.ScratchBytes(text.Chars)];
+            }
+
+            /// <inheritdoc/>
+            /// <exception cref="ValueError">A text that is not a number of T's kind (NumPy's texts, quoting the element).</exception>
+            /// <exception cref="OverflowError">An integer text that does not fit T.</exception>
+            /// <exception cref="SystemError">A str element holds a unit above U+10FFFF.</exception>
+            /// <exception cref="UnicodeDecodeError">A bytes element parsed as complex is not UTF-8.</exception>
+            public void Fill(long start, long stride, Span<T> destination)
+            {
+                // ParseRun writes through a raw pointer: the destination is pinned for the row only.
+                fixed (T* d = destination)
+                    NDTextConversion.ParseRun(_base + start * _itemSize, stride * _itemSize, _unicode, _chars, (byte*)d, sizeof(T),
+                        InfoOf<T>.NPTypeCode, destination.Length, _scratch, TextReprStyle.ArrayElement);
+            }
+        }
+
+        /// <summary>
+        ///     Rows of numbers as strings: NumPy's text of each value for bool, the integers, float16 / 32 / 64 and complex
+        ///     (<see cref="NDTextConversion.FormatRunToStrings"/>: the very str() <c>astype(str)</c> stores), and NumSharp's
+        ///     two own dtypes the C# way - a char as that character, a decimal as its exact C# text (astype(str) would print a
+        ///     char as its uint16 number, <c>"72"</c> for <c>'H'</c>, and round a decimal through a double).
+        /// </summary>
+        private readonly unsafe struct NumberStringRows : IRowSource<string>
+        {
+            /// <summary>The storage's element 0.</summary>
+            private readonly byte* _base;
+
+            /// <summary>The source's element size in bytes.</summary>
+            private readonly int _itemSize;
+
+            /// <summary>The source's dtype.</summary>
+            private readonly NPTypeCode _source;
+
+            /// <summary>Reads the storage at <paramref name="address"/> as <paramref name="source"/>.</summary>
+            /// <param name="address">The storage's element 0.</param>
+            /// <param name="source">The source's dtype (a number, not text).</param>
+            public NumberStringRows(byte* address, NPTypeCode source)
+            {
+                _base = address;
+                _source = source;
+                _itemSize = InfoOf.GetSize(source);
+            }
+
+            /// <inheritdoc/>
+            public void Fill(long start, long stride, Span<string> destination)
+            {
+                byte* row = _base + start * _itemSize;
+                long step = stride * _itemSize;
+                // Unaligned reads: a wrap of a caller's byte[] (np.frombuffer at an odd offset) may place any element anywhere.
+                // (System.Runtime.CompilerServices spelled out: inside NDArray, Unsafe is the instance property.)
+                switch (_source)
+                {
+                    case NPTypeCode.Char:
+                        for (int i = 0; i < destination.Length; i++)
+                            destination[i] = System.Runtime.CompilerServices.Unsafe.ReadUnaligned<char>(row + i * step).ToString();
+                        break;
+                    case NPTypeCode.Decimal:
+                        for (int i = 0; i < destination.Length; i++)
+                            destination[i] = System.Runtime.CompilerServices.Unsafe.ReadUnaligned<decimal>(row + i * step)
+                                .ToString(CultureInfo.InvariantCulture);
+                        break;
+                    default:
+                        NDTextConversion.FormatRunToStrings(row, step, _source, destination);
+                        break;
+                }
+            }
+        }
+
+        /// <summary>
+        ///     Rows of text as strings, read by <c>tolist()</c>'s own element reader (<see cref="IArraySlice.GetItems"/>): a
+        ///     str or StringDType element as its text, a bytes element ASCII-decoded (CPython's <c>bytes.decode('ascii')</c>,
+        ///     the conversion <c>astype(str)</c> applies), a StringDType missing value whose NA object is not a string as null.
+        /// </summary>
+        private readonly struct TextStringRows : IRowSource<string>
+        {
+            /// <summary>The storage's elements.</summary>
+            private readonly IArraySlice _slice;
+
+            /// <summary>One row of element objects, reused by every row: the reader's output, before each becomes a string.</summary>
+            private readonly object[] _row;
+
+            /// <summary>Reads <paramref name="slice"/>, rows of at most <paramref name="rowLength"/> elements.</summary>
+            /// <param name="slice">The text storage's elements.</param>
+            /// <param name="rowLength">The innermost axis' length.</param>
+            public TextStringRows(IArraySlice slice, int rowLength)
+            {
+                _slice = slice;
+                _row = new object[rowLength];
+            }
+
+            /// <inheritdoc/>
+            /// <exception cref="UnicodeDecodeError">A bytes element with a byte at or above <c>0x80</c>.</exception>
+            /// <exception cref="SystemError">A str element holds a unit above <c>U+10FFFF</c>.</exception>
+            public void Fill(long start, long stride, Span<string> destination)
+            {
+                Span<object> items = _row.AsSpan(0, destination.Length);
+                _slice.GetItems(start, stride, items);
+                for (int i = 0; i < destination.Length; i++)
+                {
+                    destination[i] = items[i] switch
+                    {
+                        string text => text,
+                        byte[] stored => DecodeAscii(stored),
+                        // A StringDType missing value whose NA object is not a string (None, NaN) has no text.
+                        _ => null,
+                    };
+                }
+            }
+        }
+
+        /// <summary>
+        ///     Rows of a bytes (<c>S</c>) array as strings, decoded straight from the cells: each element's bytes up to its
+        ///     trailing NULs (as element access and <c>tolist()</c> strip them), ASCII-decoded - CPython's
+        ///     <c>bytes.decode('ascii')</c>, the conversion <c>astype(str)</c> applies - with no <c>byte[]</c> per element
+        ///     between, as <see cref="TextStringRows"/> would make.
+        /// </summary>
+        private readonly unsafe struct BytesStringRows : IRowSource<string>
+        {
+            /// <summary>The storage's element 0.</summary>
+            private readonly byte* _base;
+
+            /// <summary>The element size in bytes (the dtype's width).</summary>
+            private readonly int _itemSize;
+
+            /// <summary>Reads the bytes cells at <paramref name="address"/>.</summary>
+            /// <param name="address">The storage's element 0.</param>
+            /// <param name="itemSize">The element size in bytes.</param>
+            public BytesStringRows(byte* address, int itemSize)
+            {
+                _base = address;
+                _itemSize = itemSize;
+            }
+
+            /// <inheritdoc/>
+            /// <exception cref="UnicodeDecodeError">An element with a byte at or above <c>0x80</c> (CPython's text, naming
+            ///     the first one).</exception>
+            public void Fill(long start, long stride, Span<string> destination)
+            {
+                for (int i = 0; i < destination.Length; i++)
+                {
+                    byte* cell = _base + (start + i * stride) * _itemSize;
+                    int length = _itemSize;
+                    // Only TRAILING NULs end a bytes element; an embedded NUL is part of it (NumPy's S semantics).
+                    while (length > 0 && cell[length - 1] == 0)
+                        length--;
+                    var stored = new ReadOnlySpan<byte>(cell, length);
+                    NDStringCodec.ThrowIfNotAscii(stored);
+                    destination[i] = Encoding.ASCII.GetString(stored);
+                }
+            }
+        }
+
+        /// <summary>
+        ///     Rows of a str or StringDType array as single characters, read straight from the cells: a str element's one
+        ///     UTF-32 unit (trailing NULs stripped, as element access strips them), a StringDType element's one-character
+        ///     UTF-8 text, and an empty element as <c>'\0'</c> (the NUL a one-character str stores for <c>""</c>) - no string
+        ///     per element and no flat array of element objects between. An element that is not plainly one character (two
+        ///     or more, a unit past <c>U+FFFF</c>, a StringDType missing value of a descriptor with an NA object, a corrupt
+        ///     cell) is read by element access and converted or refused by <see cref="CharOf"/>, exactly as element access
+        ///     reads it.
+        /// </summary>
+        /// <remarks>
+        ///     Each row is read and converted in C order, so the FIRST element in C order that cannot become a char raises,
+        ///     whatever stops it (a refusal, or the reader's own <see cref="SystemError"/> / <see cref="MemoryError"/>). A
+        ///     bytes array never reaches this source: <see cref="ThrowIfBytesForChars"/> refuses it before any element is
+        ///     read. Footgun: <see cref="Fill"/> must be called once per innermost row, in C order - as every level and
+        ///     <see cref="FillRowsInOrder{T, TRows}"/> call it - because a refusal's coordinates come from the count of
+        ///     elements filled so far.
+        /// </remarks>
+        private readonly unsafe struct CharTextRows : IRowSource<char>
+        {
+            /// <summary>The array, whose shape turns a refused element's C-order position into its coordinates.</summary>
+            private readonly NDArray _nd;
+
+            /// <summary>The target's C# spelling, for refusal texts.</summary>
+            private readonly string _target;
+
+            /// <summary>The storage's element reader, for the elements the plain reads do not cover.</summary>
+            private readonly IArraySlice _slice;
+
+            /// <summary>The storage's element 0.</summary>
+            private readonly byte* _base;
+
+            /// <summary>For str, the code points per element; 0 (unused) for StringDType.</summary>
+            private readonly int _chars;
+
+            /// <summary>For StringDType, the cells' slice (its allocator and NA rule); null for str.</summary>
+            private readonly VStringArraySlice _vstring;
+
+            /// <summary>One slot: the C-order position of the next element to fill. A reference, so the count advances for
+            ///     every copy of this struct.</summary>
+            private readonly long[] _position;
+
+            /// <summary>Reads the characters of <paramref name="nd"/>.</summary>
+            /// <param name="nd">A str or StringDType array (not null, not bytes: the caller refused those).</param>
+            /// <param name="target">The target's C# spelling, for refusal texts.</param>
+            public CharTextRows(NDArray nd, string target)
+            {
+                var storage = nd.Storage;
+                _nd = nd;
+                _target = target;
+                _slice = storage.InternalArray;
+                _vstring = storage.VStringSlice;
+                _base = _vstring is null ? storage.Address : _vstring.Address;
+                _chars = _vstring is null ? storage.StringSlice.Chars : 0;
+                _position = new long[1];
+            }
+
+            /// <inheritdoc/>
+            /// <exception cref="InvalidCastException">An element of two or more characters (one above <c>U+FFFF</c>
+            ///     included), or a missing value; the text names the element's coordinates.</exception>
+            /// <exception cref="SystemError">A str element holds a unit above <c>U+10FFFF</c>.</exception>
+            /// <exception cref="MemoryError">A corrupt StringDType cell.</exception>
+            public void Fill(long start, long stride, Span<char> destination)
+            {
+                long first = _position[0];
+                if (_vstring is null)
+                    FillUnicode(start, stride, destination, first);
+                else
+                    FillVString(start, stride, destination, first);
+                _position[0] = first + destination.Length;
+            }
+
+            /// <summary>A str row: each element's single UTF-32 unit.</summary>
+            /// <param name="start">The row's first element, as a storage index.</param>
+            /// <param name="stride">The element stride along the row.</param>
+            /// <param name="destination">The row's characters.</param>
+            /// <param name="first">The C-order position of the row's first element.</param>
+            /// <exception cref="InvalidCastException">See <see cref="Fill"/>.</exception>
+            /// <exception cref="SystemError">See <see cref="Fill"/>.</exception>
+            private void FillUnicode(long start, long stride, Span<char> destination, long first)
+            {
+                long itemSize = 4L * _chars;
+                for (int i = 0; i < destination.Length; i++)
+                {
+                    long index = start + i * stride;
+                    uint* units = (uint*)(_base + index * itemSize);
+                    // NumPy's trim of trailing NULs (UNICODE_getitem): the element's length in code points.
+                    int length = new ReadOnlySpan<uint>(units, _chars).LastIndexOfAnyExcept(0u) + 1;
+                    if (length == 0)
+                        destination[i] = '\0';
+                    else if (length == 1 && units[0] <= 0xFFFF)
+                        // One code point of the BMP is one C# char - a lone surrogate unit too, which Python and a char can
+                        // both hold, and which element access reads as a one-char string.
+                        destination[i] = (char)units[0];
+                    else
+                        // Two or more code points, or one that takes a surrogate pair (or is no code point at all): element
+                        // access makes the string (or raises SystemError), and CharOf refuses it with its coordinates.
+                        destination[i] = CharOf(_slice.GetIndex(index), _nd, _target, first + i);
+                }
+            }
+
+            /// <summary>A StringDType row: each element's one-character UTF-8 text, under one hold of the allocator.</summary>
+            /// <param name="start">The row's first element, as a storage index.</param>
+            /// <param name="stride">The element stride along the row.</param>
+            /// <param name="destination">The row's characters.</param>
+            /// <param name="first">The C-order position of the row's first element.</param>
+            /// <exception cref="InvalidCastException">See <see cref="Fill"/>.</exception>
+            /// <exception cref="MemoryError">See <see cref="Fill"/>.</exception>
+            private void FillVString(long start, long stride, Span<char> destination, long first)
+            {
+                var allocator = _vstring.Allocator;
+                bool naIsEmpty = !_vstring.HasNAObject;
+                // The allocator's lock for the whole row, as the slice's own run reader holds it: no store moves the arena or
+                // frees a heap text while a cell's pointer is followed. It is a Monitor, so element access below re-enters it.
+                allocator.acquire_allocator();
+                try
+                {
+                    byte* arena = allocator.ArenaBase;
+                    for (int i = 0; i < destination.Length; i++)
+                    {
+                        long index = start + i * stride;
+                        int isNull = NDVStringCells.Load(_base + index * VStringAllocator.SIZEOF_NPY_PACKED_STATIC_STRING, arena,
+                            out byte* buf, out long size);
+                        if (isNull == 0 && TryOneChar(buf, size, out char one))
+                            destination[i] = one;
+                        else if (isNull == 1 && naIsEmpty)
+                            // No NA object: element access reads a missing value as '', whose char is '\0'.
+                            destination[i] = '\0';
+                        else
+                            // Two or more characters, a missing value with an NA object, or a corrupt cell: element access
+                            // reads it (or raises MemoryError), and CharOf converts or refuses it.
+                            destination[i] = CharOf(_slice.GetIndex(index), _nd, _target, first + i);
+                    }
+                }
+                finally
+                {
+                    allocator.release_allocator();
+                }
+            }
+
+            /// <summary>A StringDType text as one C# char when it plainly is one: empty is <c>'\0'</c>, and one character of
+            ///     the BMP (one to three UTF-8 bytes) is itself.</summary>
+            /// <param name="buf">The text's first byte.</param>
+            /// <param name="size">Its size in bytes.</param>
+            /// <param name="one">Receives the character (<c>'\0'</c> when the result is false).</param>
+            /// <returns>False for anything else - two or more characters, one above <c>U+FFFF</c>, or bytes that are not
+            ///     UTF-8 - which the caller reads through element access.</returns>
+            private static bool TryOneChar(byte* buf, long size, out char one)
+            {
+                one = '\0';
+                if (size == 0)
+                    return true;
+                if (size == 1 && buf[0] < 0x80)
+                {
+                    one = (char)buf[0];
+                    return true;
+                }
+                if (size > 3)
+                    return false;
+                // Two or three bytes: one BMP character exactly when they are one valid UTF-8 sequence (strict: an invalid
+                // sequence is not replaced, so element access decides it).
+                char* decoded = stackalloc char[2];
+                var status = System.Text.Unicode.Utf8.ToUtf16(new ReadOnlySpan<byte>(buf, (int)size), new Span<char>(decoded, 2),
+                    out _, out int written, replaceInvalidSequences: false);
+                if (status != System.Buffers.OperationStatus.Done || written != 1)
+                    return false;
+                one = decoded[0];
+                return true;
+            }
+        }
+
+        /// <summary>
+        ///     Makes one byte-string leaf of a text cast - a <c>byte[]</c> or a <c>List&lt;byte&gt;</c> - and hands out its
+        ///     bytes to fill, so <see cref="ByteStringRows{TLeaf, TMaker}"/> writes each element's bytes once, straight into
+        ///     its leaf.
+        /// </summary>
+        /// <typeparam name="TLeaf">The leaf type.</typeparam>
+        private interface IByteStringLeaf<TLeaf>
+        {
+            /// <summary>A fresh leaf of <paramref name="length"/> bytes.</summary>
+            /// <param name="length">The byte count (0 or more).</param>
+            /// <param name="bytes">Receives the span the leaf's bytes are written through, exactly <paramref name="length"/>
+            ///     long.</param>
+            /// <returns>The leaf.</returns>
+            TLeaf Allocate(int length, out Span<byte> bytes);
+
+            /// <summary>The leaf of a byte string element access already made.</summary>
+            /// <param name="stored">The bytes (fresh, never shared), or null for a missing value without text.</param>
+            /// <returns>The leaf, or null.</returns>
+            TLeaf Adopt(byte[] stored);
+        }
+
+        /// <summary>A <c>byte[]</c> leaf: the array itself.</summary>
+        private readonly struct ByteArrayLeaf : IByteStringLeaf<byte[]>
+        {
+            /// <inheritdoc/>
+            public byte[] Allocate(int length, out Span<byte> bytes)
+            {
+                var leaf = new byte[length];
+                bytes = leaf;
+                return leaf;
+            }
+
+            /// <inheritdoc/>
+            public byte[] Adopt(byte[] stored) => stored;   // element access made it fresh: handed out as it is
+        }
+
+        /// <summary>A <c>List&lt;byte&gt;</c> leaf: its count and capacity the byte count, the bytes in its own backing
+        ///     array.</summary>
+        private readonly struct ByteListLeaf : IByteStringLeaf<List<byte>>
+        {
+            /// <inheritdoc/>
+            public List<byte> Allocate(int length, out Span<byte> bytes)
+            {
+                var leaf = new List<byte>(length);
+                // SetCount + AsSpan: the bytes land in the list's backing array, not `length` Add calls.
+                CollectionsMarshal.SetCount(leaf, length);
+                bytes = CollectionsMarshal.AsSpan(leaf);
+                return leaf;
+            }
+
+            /// <inheritdoc/>
+            public List<byte> Adopt(byte[] stored) => stored is null ? null : new List<byte>(stored);   // a missing value stays null
+        }
+
+        /// <summary>
+        ///     Rows of a text array as byte strings, each element's leaf made once straight from its cell: a bytes element's
+        ///     stored bytes up to its trailing NULs (as element access strips them), a str or StringDType element's ASCII
+        ///     text one byte per character (CPython's <c>str.encode('ascii')</c>, what <c>astype('S')</c> applies) - no string
+        ///     per element and no flat array between. An element the plain reads do not cover (a text outside ASCII, a
+        ///     StringDType missing value of a descriptor with an NA object, a corrupt cell) is read by element access and
+        ///     converted by <see cref="BytesOf"/>, exactly as the cast always converted it.
+        /// </summary>
+        /// <typeparam name="TLeaf">The leaf type (<c>byte[]</c> or <c>List&lt;byte&gt;</c>).</typeparam>
+        /// <typeparam name="TMaker">The leaf maker (a struct: its calls are direct).</typeparam>
+        /// <remarks>Each row is read in C order, so the first element in C order that cannot be encoded raises.</remarks>
+        private readonly unsafe struct ByteStringRows<TLeaf, TMaker> : IRowSource<TLeaf> where TMaker : struct, IByteStringLeaf<TLeaf>
+        {
+            /// <summary>The storage's element reader, for the elements the plain reads do not cover.</summary>
+            private readonly IArraySlice _slice;
+
+            /// <summary>The storage's element 0.</summary>
+            private readonly byte* _base;
+
+            /// <summary>For bytes and str, the element size in bytes; 0 (unused) for StringDType.</summary>
+            private readonly int _itemSize;
+
+            /// <summary>Whether a fixed-width text is str (UTF-32 units) rather than bytes.</summary>
+            private readonly bool _unicode;
+
+            /// <summary>For StringDType, the cells' slice (its allocator and NA rule); null for bytes and str.</summary>
+            private readonly VStringArraySlice _vstring;
+
+            /// <summary>Reads the byte strings of a text storage.</summary>
+            /// <param name="storage">A text storage: bytes, str or StringDType.</param>
+            public ByteStringRows(UnmanagedStorage storage)
+            {
+                _slice = storage.InternalArray;
+                _vstring = storage.VStringSlice;
+                if (_vstring is null)
+                {
+                    var text = storage.StringSlice;
+                    _base = storage.Address;
+                    _itemSize = text.ItemSize;
+                    _unicode = text.IsUnicode;
+                }
+                else
+                {
+                    _base = _vstring.Address;
+                    _itemSize = 0;
+                    _unicode = false;
+                }
+            }
+
+            /// <inheritdoc/>
+            /// <exception cref="UnicodeEncodeError">A str or StringDType element with a character outside ASCII (CPython's
+            ///     text, naming the first unencodable run).</exception>
+            /// <exception cref="SystemError">A str element holds a unit above <c>U+10FFFF</c>.</exception>
+            /// <exception cref="MemoryError">A corrupt StringDType cell.</exception>
+            public void Fill(long start, long stride, Span<TLeaf> destination)
+            {
+                if (_vstring is not null)
+                    FillVString(start, stride, destination);
+                else if (_unicode)
+                    FillUnicode(start, stride, destination);
+                else
+                    FillBytes(start, stride, destination);
+            }
+
+            /// <summary>A bytes row: each element's stored bytes, up to its trailing NULs.</summary>
+            /// <param name="start">The row's first element, as a storage index.</param>
+            /// <param name="stride">The element stride along the row.</param>
+            /// <param name="destination">The row's leaves.</param>
+            private void FillBytes(long start, long stride, Span<TLeaf> destination)
+            {
+                for (int i = 0; i < destination.Length; i++)
+                {
+                    byte* cell = _base + (start + i * stride) * _itemSize;
+                    // Only TRAILING NULs end a bytes element; an embedded NUL is part of it (NumPy's S semantics).
+                    int length = new ReadOnlySpan<byte>(cell, _itemSize).LastIndexOfAnyExcept((byte)0) + 1;
+                    destination[i] = default(TMaker).Allocate(length, out Span<byte> bytes);
+                    new ReadOnlySpan<byte>(cell, length).CopyTo(bytes);
+                }
+            }
+
+            /// <summary>A str row: each element's code points, one byte each when every one is ASCII.</summary>
+            /// <param name="start">The row's first element, as a storage index.</param>
+            /// <param name="stride">The element stride along the row.</param>
+            /// <param name="destination">The row's leaves.</param>
+            /// <exception cref="UnicodeEncodeError">See <see cref="Fill"/>.</exception>
+            /// <exception cref="SystemError">See <see cref="Fill"/>.</exception>
+            private void FillUnicode(long start, long stride, Span<TLeaf> destination)
+            {
+                int chars = _itemSize / 4;
+                for (int i = 0; i < destination.Length; i++)
+                {
+                    long index = start + i * stride;
+                    var units = new ReadOnlySpan<uint>(_base + index * _itemSize, chars);
+                    // NumPy's trim of trailing NULs (UNICODE_getitem): the element's code points.
+                    units = units.Slice(0, units.LastIndexOfAnyExcept(0u) + 1);
+                    if (units.IndexOfAnyInRange(0x80u, uint.MaxValue) < 0)
+                    {
+                        destination[i] = default(TMaker).Allocate(units.Length, out Span<byte> bytes);
+                        for (int j = 0; j < units.Length; j++)
+                            bytes[j] = (byte)units[j];
+                    }
+                    else
+                    {
+                        // A unit outside ASCII: element access makes the string (or raises SystemError past U+10FFFF), and
+                        // BytesOf raises CPython's UnicodeEncodeError for it.
+                        destination[i] = default(TMaker).Adopt(BytesOf(_slice.GetIndex(index)));
+                    }
+                }
+            }
+
+            /// <summary>A StringDType row: each element's UTF-8 bytes when all are ASCII, under one hold of the allocator.</summary>
+            /// <param name="start">The row's first element, as a storage index.</param>
+            /// <param name="stride">The element stride along the row.</param>
+            /// <param name="destination">The row's leaves.</param>
+            /// <exception cref="UnicodeEncodeError">See <see cref="Fill"/>.</exception>
+            /// <exception cref="MemoryError">See <see cref="Fill"/>.</exception>
+            private void FillVString(long start, long stride, Span<TLeaf> destination)
+            {
+                var allocator = _vstring.Allocator;
+                bool naIsEmpty = !_vstring.HasNAObject;
+                // The allocator's lock for the whole row (see CharTextRows); a Monitor, so element access re-enters it.
+                allocator.acquire_allocator();
+                try
+                {
+                    byte* arena = allocator.ArenaBase;
+                    for (int i = 0; i < destination.Length; i++)
+                    {
+                        long index = start + i * stride;
+                        int isNull = NDVStringCells.Load(_base + index * VStringAllocator.SIZEOF_NPY_PACKED_STATIC_STRING, arena,
+                            out byte* buf, out long size);
+                        if (isNull == 0 && size <= int.MaxValue && System.Text.Ascii.IsValid(new ReadOnlySpan<byte>(buf, (int)size)))
+                        {
+                            // ASCII UTF-8 is its own ASCII encoding: the bytes are copied as stored.
+                            destination[i] = default(TMaker).Allocate((int)size, out Span<byte> bytes);
+                            new ReadOnlySpan<byte>(buf, (int)size).CopyTo(bytes);
+                        }
+                        else if (isNull == 1 && naIsEmpty)
+                        {
+                            // No NA object: element access reads a missing value as '', whose bytes are none.
+                            destination[i] = default(TMaker).Allocate(0, out _);
+                        }
+                        else
+                        {
+                            // A text outside ASCII, a missing value with an NA object, or a corrupt cell: element access reads
+                            // it (or raises MemoryError), and BytesOf encodes it (or raises UnicodeEncodeError).
+                            destination[i] = default(TMaker).Adopt(BytesOf(_slice.GetIndex(index)));
+                        }
+                    }
+                }
+                finally
+                {
+                    allocator.release_allocator();
+                }
+            }
+        }
+
+        /// <summary>
+        ///     Rows of a StringDType array parsed into numbers by NumPy's own StringDType cast loop (<c>string_to_int</c> /
+        ///     <c>_float</c> / <c>_complex_float</c> / <c>_bool</c>: the run body astype applies,
+        ///     <see cref="NDVStringCasting.TransferRun"/>), each row straight into its leaf or list - one write of the
+        ///     values, no flat result laid out again.
+        /// </summary>
+        /// <typeparam name="T">The result's element type (a number other than char and byte).</typeparam>
+        /// <remarks>Rows are parsed in C order, so the first bad element in C order raises - as the C-ordered flat parse
+        ///     of <c>ToArray</c> reports it.</remarks>
+        private readonly unsafe struct ParsedVStringRows<T> : IRowSource<T> where T : unmanaged
+        {
+            /// <summary>The storage's cell 0.</summary>
+            private readonly byte* _base;
+
+            /// <summary>The cells' allocator, locked around each row as NumPy locks it around each loop call.</summary>
+            private readonly VStringAllocator _allocator;
+
+            /// <summary>The cast's run body for this descriptor and <typeparamref name="T"/>.</summary>
+            private readonly NDVStringCasting.RunAction _run;
+
+            /// <summary>Parses the cells of <paramref name="slice"/> into <typeparamref name="T"/>.</summary>
+            /// <param name="slice">The StringDType storage's cells.</param>
+            public ParsedVStringRows(VStringArraySlice slice)
+            {
+                _base = slice.Address;
+                _allocator = slice.Allocator;
+                _run = NDVStringCasting.TransferRun(slice.Descr, slice.Allocator, np.dtype(InfoOf<T>.NPTypeCode), null);
+            }
+
+            /// <inheritdoc/>
+            /// <exception cref="ValueError">A text that is not a number literal, or a missing value.</exception>
+            /// <exception cref="OverflowError">An integer text that does not fit <typeparamref name="T"/>.</exception>
+            /// <exception cref="MemoryError">A corrupt cell.</exception>
+            public void Fill(long start, long stride, Span<T> destination)
+            {
+                // NumPy's cast loops run with the allocator locked (NpyString_acquire_allocators around each call).
+                _allocator.acquire_allocator();
+                try
+                {
+                    fixed (T* d = destination)
+                        _run(_base + start * VStringAllocator.SIZEOF_NPY_PACKED_STATIC_STRING,
+                            stride * VStringAllocator.SIZEOF_NPY_PACKED_STATIC_STRING, (byte*)d, sizeof(T), destination.Length);
+                }
+                finally
+                {
+                    _allocator.release_allocator();
+                }
+            }
+        }
+
+        /// <summary>
+        ///     Fills <paramref name="destination"/> with the array's elements in C order, one innermost row at a time by
+        ///     <paramref name="rows"/> - the flat (and rectangular) results' single write.
+        /// </summary>
+        /// <typeparam name="T">The elements' type.</typeparam>
+        /// <typeparam name="TRows">The row source.</typeparam>
+        /// <param name="rows">The row source.</param>
+        /// <param name="start">The storage index of the array's logical element 0.</param>
+        /// <param name="dims">The lengths per axis (a 0-d array as one row of one element; none zero: the caller returns
+        ///     for an empty array).</param>
+        /// <param name="strides">The element strides per axis.</param>
+        /// <param name="destination">The result, exactly as long as the array.</param>
+        private static void FillRowsInOrder<T, TRows>(in TRows rows, long start, long[] dims, long[] strides, Span<T> destination)
+            where TRows : struct, IRowSource<T>
+        {
+            int last = dims.Length - 1;
+            int rowLength = (int)dims[last];
+            // The rows in C order: an odometer over the outer axes moves the row's start index (a carry steps back to the
+            // axis' start and advances the next axis out), so no per-row multiplication.
+            var index = new long[dims.Length];
+            long rowStart = start;
+            for (int position = 0; position < destination.Length; position += rowLength)
+            {
+                rows.Fill(rowStart, strides[last], destination.Slice(position, rowLength));
+                for (int a = last - 1; a >= 0; a--)
+                {
+                    if (++index[a] < dims[a])
+                    {
+                        rowStart += strides[a];
+                        break;
+                    }
+                    index[a] = 0;
+                    rowStart -= (dims[a] - 1) * strides[a];
+                }
+            }
+        }
+
+        /// <summary>
+        ///     The elements of a rectangular array (rank 2 and up) as one span in C order - how such an array lays them out -
+        ///     so a row source fills it in place, without a flat array to copy from.
+        /// </summary>
+        /// <typeparam name="T">The element type.</typeparam>
+        /// <param name="rectangular">An array of element type <typeparamref name="T"/>.</param>
+        /// <returns>The span over every element.</returns>
+        private static Span<T> ElementsOf<T>(Array rectangular)
+            => MemoryMarshal.CreateSpan(
+                ref System.Runtime.CompilerServices.Unsafe.As<byte, T>(ref MemoryMarshal.GetArrayDataReference(rectangular)),
+                rectangular.Length);
+
+        /// <summary>A fresh rectangular array of <paramref name="dims"/>' lengths (rank 2 and up), allocated with its static type.</summary>
+        /// <typeparam name="T">The element type.</typeparam>
+        /// <param name="dims">The lengths per axis, 2 to the highest rank with an operator, each within int (checked by the
+        ///     caller).</param>
+        /// <returns>The array, statically typed as <see cref="Array"/> for the operator's downcast.</returns>
+        /// <exception cref="InvalidCastException">A rank no operator produces (unreachable from the operators).</exception>
+        private static Array NewRectangular<T>(long[] dims)
+        {
+            switch (dims.Length)
+            {
+                case 2:
+                    return new T[(int)dims[0], (int)dims[1]];
+                case 3:
+                    return new T[(int)dims[0], (int)dims[1], (int)dims[2]];
+                case 4:
+                    return new T[(int)dims[0], (int)dims[1], (int)dims[2], (int)dims[3]];
+                case 5:
+                    return new T[(int)dims[0], (int)dims[1], (int)dims[2], (int)dims[3], (int)dims[4]];
+                case 6:
+                    return new T[(int)dims[0], (int)dims[1], (int)dims[2], (int)dims[3], (int)dims[4], (int)dims[5]];
+                default:
+                    throw new InvalidCastException(string.Create(CultureInfo.InvariantCulture, $"No rectangular cast has rank {dims.Length}."));
+            }
+        }
+
+        /// <summary>
+        ///     Builds a jagged result of <paramref name="dims"/>' depth with every leaf filled by <paramref name="rows"/>
+        ///     straight from the source - one write of the elements, no flat copy.
+        /// </summary>
+        /// <typeparam name="T">The leaves' element type.</typeparam>
+        /// <typeparam name="TRows">The row source (a struct: its Fill is called directly).</typeparam>
+        /// <param name="rows">The row source.</param>
+        /// <param name="start">The storage index of the array's logical element 0.</param>
+        /// <param name="dims">The lengths per level, 1 to the highest rank with an operator, each within int (checked by
+        ///     the caller).</param>
+        /// <param name="strides">The source's element strides, one per level.</param>
+        /// <returns>The jagged array, statically typed as <see cref="Array"/> for the operator's downcast.</returns>
+        /// <exception cref="InvalidCastException">A rank no operator produces (unreachable from the operators).</exception>
+        private static Array JaggedFromRows<T, TRows>(in TRows rows, long start, long[] dims, long[] strides)
+            where TRows : struct, IRowSource<T>
+        {
+            switch (dims.Length)
+            {
+                case 1:
+                    return RowJagged1<T, TRows>(in rows, start, dims, strides, 0);
+                case 2:
+                    return RowJagged2<T, TRows>(in rows, start, dims, strides, 0);
+                case 3:
+                    return RowJagged3<T, TRows>(in rows, start, dims, strides, 0);
+                case 4:
+                    return RowJagged4<T, TRows>(in rows, start, dims, strides, 0);
+                case 5:
+                    return RowJagged5<T, TRows>(in rows, start, dims, strides, 0);
+                case 6:
+                    return RowJagged6<T, TRows>(in rows, start, dims, strides, 0);
+                default:
+                    throw new InvalidCastException(string.Create(CultureInfo.InvariantCulture, $"No jagged cast has rank {dims.Length}."));
+            }
+        }
+
+        /// <summary>
+        ///     The elements of an array of any dtype as strings, in C order, straight into <paramref name="destination"/>: a
+        ///     text array through <see cref="TextStringRows"/>, a number array through <see cref="NumberStringRows"/>.
+        /// </summary>
+        /// <param name="nd">The array (not null, not empty, rooted by the caller).</param>
+        /// <param name="destination">The result, exactly as long as the array.</param>
+        /// <exception cref="UnicodeDecodeError">A bytes element with a byte at or above <c>0x80</c>.</exception>
+        /// <exception cref="SystemError">A str element holds a unit above <c>U+10FFFF</c>.</exception>
+        private static unsafe void FillStrings(NDArray nd, Span<string> destination)
+        {
+            var storage = nd.Storage;
+            ref readonly Shape shape = ref storage.ShapeReference;
+            // A 0-d array is one row of one element: its stride never steps.
+            long[] dims = nd.ndim == 0 ? new long[] { 1 } : shape.dimensions;
+            long[] strides = nd.ndim == 0 ? new long[] { 0 } : shape.strides;
+            if (storage.TypeCode != NPTypeCode.String)
+                FillRowsInOrder<string, NumberStringRows>(new NumberStringRows(storage.Address, storage.TypeCode), shape.offset,
+                    dims, strides, destination);
+            else if (IsBytesText(nd))
+                FillRowsInOrder<string, BytesStringRows>(new BytesStringRows(storage.Address, storage.StringSlice.ItemSize),
+                    shape.offset, dims, strides, destination);
+            else
+                FillRowsInOrder<string, TextStringRows>(new TextStringRows(storage.InternalArray, (int)dims[dims.Length - 1]),
+                    shape.offset, dims, strides, destination);
+        }
+
 
         /// <summary>The innermost level of <see cref="BuildJagged{TLeaf}"/>: one fresh leaf, copied from
         ///     <paramref name="flat"/> at <paramref name="offset"/>.</summary>
@@ -993,6 +1975,135 @@ namespace NumSharp
                                 for (int i5 = 0; i5 < grid.GetLength(5); i5++)
                                     grid[i0, i1, i2, i3, i4, i5] = flat[k++];
             return grid;
+        }
+
+        /// <summary>The innermost level of <see cref="JaggedFromRows{T, TRows}"/>: one fresh leaf, every element written by
+        ///     the row source.</summary>
+        /// <typeparam name="T">The leaves' element type.</typeparam>
+        /// <typeparam name="TRows">The row source (a struct: its Fill is called directly).</typeparam>
+        /// <param name="rows">The row source.</param>
+        /// <param name="start">The storage index of this level's first element.</param>
+        /// <param name="dims">The lengths per level (each within int: checked by the caller).</param>
+        /// <param name="strides">The source's element strides per level.</param>
+        /// <param name="axis">The level this one spans.</param>
+        /// <returns>The leaf.</returns>
+        private static T[] RowJagged1<T, TRows>(in TRows rows, long start, long[] dims, long[] strides, int axis)
+            where TRows : struct, IRowSource<T>
+        {
+            int length = (int)dims[axis];
+            // Every element is written by the row source, so a large leaf skips the GC's zeroing (the jagged casts' rule;
+            // a leaf of references is zeroed regardless). Unsafe spelled out: inside NDArray it is the instance property.
+            T[] leaf = (long)length * System.Runtime.CompilerServices.Unsafe.SizeOf<T>() >= UninitializedLeafBytes
+                ? GC.AllocateUninitializedArray<T>(length)
+                : new T[length];
+            if (length != 0)
+                rows.Fill(start, strides[axis], leaf);
+            return leaf;
+        }
+
+        /// <summary>A level of <see cref="JaggedFromRows{T, TRows}"/> 2 deep: one 1-deep child per index along
+        ///     <paramref name="axis"/>.</summary>
+        /// <typeparam name="T">The leaves' element type.</typeparam>
+        /// <typeparam name="TRows">The row source (a struct: its Fill is called directly).</typeparam>
+        /// <param name="rows">The row source.</param>
+        /// <param name="start">The storage index of this level's first element.</param>
+        /// <param name="dims">The lengths per level (each within int: checked by the caller).</param>
+        /// <param name="strides">The source's element strides per level.</param>
+        /// <param name="axis">The level this one spans.</param>
+        /// <returns>The level, typed <c>T[][]</c>.</returns>
+        private static T[][] RowJagged2<T, TRows>(in TRows rows, long start, long[] dims, long[] strides, int axis)
+            where TRows : struct, IRowSource<T>
+        {
+            int length = (int)dims[axis];
+            // Exact element type: the stores below need no covariance check.
+            var level = new T[length][];
+            for (int i = 0; i < length; i++)
+                level[i] = RowJagged1<T, TRows>(in rows, start + i * strides[axis], dims, strides, axis + 1);
+            return level;
+        }
+
+        /// <summary>A level of <see cref="JaggedFromRows{T, TRows}"/> 3 deep: one 2-deep child per index along
+        ///     <paramref name="axis"/>.</summary>
+        /// <typeparam name="T">The leaves' element type.</typeparam>
+        /// <typeparam name="TRows">The row source (a struct: its Fill is called directly).</typeparam>
+        /// <param name="rows">The row source.</param>
+        /// <param name="start">The storage index of this level's first element.</param>
+        /// <param name="dims">The lengths per level (each within int: checked by the caller).</param>
+        /// <param name="strides">The source's element strides per level.</param>
+        /// <param name="axis">The level this one spans.</param>
+        /// <returns>The level, typed <c>T[][][]</c>.</returns>
+        private static T[][][] RowJagged3<T, TRows>(in TRows rows, long start, long[] dims, long[] strides, int axis)
+            where TRows : struct, IRowSource<T>
+        {
+            int length = (int)dims[axis];
+            // Exact element type: the stores below need no covariance check.
+            var level = new T[length][][];
+            for (int i = 0; i < length; i++)
+                level[i] = RowJagged2<T, TRows>(in rows, start + i * strides[axis], dims, strides, axis + 1);
+            return level;
+        }
+
+        /// <summary>A level of <see cref="JaggedFromRows{T, TRows}"/> 4 deep: one 3-deep child per index along
+        ///     <paramref name="axis"/>.</summary>
+        /// <typeparam name="T">The leaves' element type.</typeparam>
+        /// <typeparam name="TRows">The row source (a struct: its Fill is called directly).</typeparam>
+        /// <param name="rows">The row source.</param>
+        /// <param name="start">The storage index of this level's first element.</param>
+        /// <param name="dims">The lengths per level (each within int: checked by the caller).</param>
+        /// <param name="strides">The source's element strides per level.</param>
+        /// <param name="axis">The level this one spans.</param>
+        /// <returns>The level, typed <c>T[][][][]</c>.</returns>
+        private static T[][][][] RowJagged4<T, TRows>(in TRows rows, long start, long[] dims, long[] strides, int axis)
+            where TRows : struct, IRowSource<T>
+        {
+            int length = (int)dims[axis];
+            // Exact element type: the stores below need no covariance check.
+            var level = new T[length][][][];
+            for (int i = 0; i < length; i++)
+                level[i] = RowJagged3<T, TRows>(in rows, start + i * strides[axis], dims, strides, axis + 1);
+            return level;
+        }
+
+        /// <summary>A level of <see cref="JaggedFromRows{T, TRows}"/> 5 deep: one 4-deep child per index along
+        ///     <paramref name="axis"/>.</summary>
+        /// <typeparam name="T">The leaves' element type.</typeparam>
+        /// <typeparam name="TRows">The row source (a struct: its Fill is called directly).</typeparam>
+        /// <param name="rows">The row source.</param>
+        /// <param name="start">The storage index of this level's first element.</param>
+        /// <param name="dims">The lengths per level (each within int: checked by the caller).</param>
+        /// <param name="strides">The source's element strides per level.</param>
+        /// <param name="axis">The level this one spans.</param>
+        /// <returns>The level, typed <c>T[][][][][]</c>.</returns>
+        private static T[][][][][] RowJagged5<T, TRows>(in TRows rows, long start, long[] dims, long[] strides, int axis)
+            where TRows : struct, IRowSource<T>
+        {
+            int length = (int)dims[axis];
+            // Exact element type: the stores below need no covariance check.
+            var level = new T[length][][][][];
+            for (int i = 0; i < length; i++)
+                level[i] = RowJagged4<T, TRows>(in rows, start + i * strides[axis], dims, strides, axis + 1);
+            return level;
+        }
+
+        /// <summary>A level of <see cref="JaggedFromRows{T, TRows}"/> 6 deep: one 5-deep child per index along
+        ///     <paramref name="axis"/>.</summary>
+        /// <typeparam name="T">The leaves' element type.</typeparam>
+        /// <typeparam name="TRows">The row source (a struct: its Fill is called directly).</typeparam>
+        /// <param name="rows">The row source.</param>
+        /// <param name="start">The storage index of this level's first element.</param>
+        /// <param name="dims">The lengths per level (each within int: checked by the caller).</param>
+        /// <param name="strides">The source's element strides per level.</param>
+        /// <param name="axis">The level this one spans.</param>
+        /// <returns>The level, typed <c>T[][][][][][]</c>.</returns>
+        private static T[][][][][][] RowJagged6<T, TRows>(in TRows rows, long start, long[] dims, long[] strides, int axis)
+            where TRows : struct, IRowSource<T>
+        {
+            int length = (int)dims[axis];
+            // Exact element type: the stores below need no covariance check.
+            var level = new T[length][][][][][];
+            for (int i = 0; i < length; i++)
+                level[i] = RowJagged5<T, TRows>(in rows, start + i * strides[axis], dims, strides, axis + 1);
+            return level;
         }
 
         // ----- bool -----

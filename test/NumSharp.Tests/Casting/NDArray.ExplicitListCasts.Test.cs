@@ -400,9 +400,12 @@ namespace NumSharp.Tests.Casting
 
         /// <summary>
         ///     An axis no list can hold is refused before any element is read on every list route; a total no single .NET
-        ///     array holds - a broadcast whose two axes each fit an int - is refused before anything is allocated, on the
-        ///     list routes and on the array casts' text and string routes alike (both read every element into one flat
-        ///     array).
+        ///     array holds - a broadcast whose two axes each fit an int - is refused before anything is allocated wherever
+        ///     every element lands in ONE .NET array: a rectangular result (strings, characters, numbers). Every nested
+        ///     result is written row by row straight from the buffer (2026-12-18/19: no flat copy, no staged element
+        ///     objects) - the number lists, the parse lists, the string lists and jagged strings, and the character and
+        ///     byte-string lists and jagged arrays - so it has no total limit, like the jagged number casts: each list or leaf
+        ///     holds at most int.MaxValue elements. Those are not run here: 2^31 + 2 elements would really be built.
         /// </summary>
         /// <exception cref="AssertFailedException">A route reads, allocates or refuses differently.</exception>
         [TestMethod]
@@ -418,15 +421,9 @@ namespace NumSharp.Tests.Casting
             // Two axes that fit an int, 2^31 + 2 elements in all, over a one-element buffer.
             var shape = new Shape(2, (1L << 30) + 1);
             var numbers = np.broadcast_to(np.array(1), shape);
-            new Action(() => _ = (List<List<int>>)numbers).Should().Throw<InvalidOperationException>().WithMessage("Array size 2147483650 exceeds int.MaxValue*");
             var text = np.broadcast_to(np.array(new[] { "a" }), shape);
             string maxLength = "Array size 2147483650 exceeds Array.MaxLength (2147483591)*";
-            foreach (var act in new Action[]
-            {
-                () => _ = (List<List<string>>)numbers, () => _ = (List<List<string>>)text, () => _ = (List<List<char>>)text,
-                () => _ = (List<List<List<byte>>>)text, () => _ = (List<List<int>>)text,
-                () => _ = (string[][])numbers, () => _ = (string[,])text, () => _ = (char[][])text, () => _ = (byte[][][])text,
-            })
+            foreach (var act in new Action[] { () => _ = (string[,])text, () => _ = (string[,])numbers, () => _ = (char[,])text })
                 act.Should().Throw<InvalidOperationException>().WithMessage(maxLength);
         }
 

@@ -9,6 +9,7 @@ using System.Globalization;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using NumSharp.Backends;
+using NumSharp.Backends.Iteration;
 using NumSharp.Utilities;
 
 namespace NumSharp
@@ -47,14 +48,14 @@ namespace NumSharp
         ///     parsing target (raised by <c>astype</c>).</exception>
         /// <exception cref="UnicodeEncodeError">A str or StringDType element with a character outside ASCII, for a
         ///     <c>byte</c> target.</exception>
-        /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has more
-        ///     elements than one .NET array holds (the elements pass through one flat copy).</exception>
+        /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>.</exception>
         /// <exception cref="NotSupportedException">A dtype that is neither a number nor text, refused by
         ///     <c>(Array)nd</c> itself.</exception>
         /// <remarks>
-        ///     The elements come from ONE flat C-order copy (<see cref="ToArray{T}"/>, which converts through astype's own
-        ///     converters for any layout), and each innermost list receives its row by one block copy into its own backing
-        ///     array - so a list cast holds exactly the values of the matching array cast, at the cost of the flat copy.
+        ///     Each innermost list's backing array is written ONCE, straight from the array's buffer
+        ///     (<see cref="ListFromArray{T}"/>: a block copy, a gather, or astype's own conversion row by row - the
+        ///     jagged casts' row primitives), so a list cast holds exactly the values of the matching array cast without a
+        ///     flat copy of the whole array between (the owner's rule of 2026-12-18: copy only when necessary).
         /// </remarks>
         /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first, before the buffer is read).</exception>
         private static object ToManagedList<T>(NDArray nd, int depth, string target) where T : unmanaged
@@ -77,10 +78,9 @@ namespace NumSharp
             if (!ListRankFits(nd, depth))
                 throw new InvalidCastException(RankMismatchMessage(nd, target, depth));
 
-            // Capacity before any element is read: an axis no list can hold refuses here; ToArray refuses a total past
-            // int.MaxValue before it allocates.
+            // Capacity before any element is read: an axis no list can hold refuses here.
             ThrowIfAnyDimensionExceedsInt(nd.Shape.dimensions);
-            return BuildList(nd.ToArray<T>(), ListDims(nd));
+            return ListFromArray<T>(nd, ListDims(nd));
         }
 
         /// <summary>
@@ -101,8 +101,15 @@ namespace NumSharp
         ///     ASCII (CPython's text, as <c>astype('S')</c> raises it).</exception>
         /// <exception cref="ValueError">For a parsing target, a text that is not a number literal or a StringDType missing
         ///     value.</exception>
-        /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has more
-        ///     elements than one .NET array holds (checked before any element is read or parsed).</exception>
+        /// <exception cref="SystemError">A str element holds a unit above <c>U+10FFFF</c>.</exception>
+        /// <exception cref="MemoryError">A corrupt StringDType cell.</exception>
+        /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/> (checked before any
+        ///     element is read or parsed). Nested lists have no total limit: each innermost list holds one row.</exception>
+        /// <remarks>
+        ///     Every route writes each element once, straight from its cell into its innermost list: the byte strings by
+        ///     <see cref="TextBytesList"/>, the characters by <see cref="TextCharsList"/>, the parsed numbers by
+        ///     <see cref="TextListFromArray{T}"/>.
+        /// </remarks>
         private static object TextToList<T>(NDArray nd, int depth, string target) where T : unmanaged
         {
             // typeof(T) tests fold to constants in each instantiation, so every operator keeps exactly one branch.
@@ -113,11 +120,7 @@ namespace NumSharp
                 if (depth != Math.Max(nd.ndim, 1) + 1)
                     throw new InvalidCastException(TextBytesMessage(nd, target, list: true));
                 ThrowIfAnyDimensionExceedsInt(nd.Shape.dimensions);
-                byte[][] strings = TextToByteStrings(nd);
-                var leaves = new List<byte>[strings.Length];
-                for (int i = 0; i < leaves.Length; i++)
-                    leaves[i] = strings[i] is null ? null : new List<byte>(strings[i]);   // a missing value stays null
-                return BuildList(leaves, ListDims(nd));
+                return TextBytesList(nd);
             }
 
             if (!ListRankFits(nd, depth))
@@ -127,21 +130,66 @@ namespace NumSharp
             ThrowIfAnyDimensionExceedsInt(nd.Shape.dimensions);
 
             if (typeof(T) == typeof(char))
-                return BuildList(TextToChars(nd, target), ListDims(nd));
+                return TextCharsList(nd, target);
 
-            // The parsed values pass through one flat array: refuse a total no array holds BEFORE astype allocates and
-            // parses all of it (a broadcast of one text to 2^31 elements would otherwise build gigabytes first).
-            ThrowIfMoreElementsThanAnArrayHolds(nd);
-            // Parse into the target dtype (NumPy's string-to-number cast), then copy out by the number path; the
-            // temporary never leaves this frame.
-            using var parsed = nd.astype(InfoOf<T>.NPTypeCode);
-            return BuildList(parsed.ToArray<T>(), ListDims(nd));
+            // NumPy's string-to-number cast, each row parsed straight into its list (TextListFromArray).
+            return TextListFromArray<T>(nd, ListDims(nd));
+        }
+
+        /// <summary>
+        ///     The byte half of <see cref="TextToList{T}"/>: each element's bytes as a fresh <c>List&lt;byte&gt;</c> one level
+        ///     deeper than the rank (a 0-d array as a one-element vector), its bytes written once straight from the cell into
+        ///     the list's own backing array (<see cref="ByteStringRows{TLeaf, TMaker}"/> with <see cref="ByteListLeaf"/>): a
+        ///     bytes element as stored (trailing NULs stripped), a str or StringDType element ASCII-encoded, and a missing
+        ///     value whose NA object is not a string as null.
+        /// </summary>
+        /// <param name="nd">A text array (not null) whose rank (at least 1) plus one is the target's depth, every axis
+        ///     within int (checked by the caller).</param>
+        /// <returns>The nested lists, statically typed as <see cref="object"/> for the operator's downcast.</returns>
+        /// <exception cref="UnicodeEncodeError">A str or StringDType element with a character outside ASCII.</exception>
+        /// <exception cref="SystemError">A str element holds a unit above <c>U+10FFFF</c>.</exception>
+        /// <exception cref="MemoryError">A corrupt StringDType cell.</exception>
+        /// <remarks><see cref="NDAnchoredAttribute"/>: the cells are read through raw pointers into this array's buffer,
+        ///     which only its own reference keeps alive.</remarks>
+        [NDAnchored]
+        private static object TextBytesList(NDArray nd)
+        {
+            var storage = nd.Storage;
+            ref readonly Shape shape = ref storage.ShapeReference;
+            // A 0-d array is one row of one element (ListDims gives it the length 1): its stride never steps.
+            long[] strides = nd.ndim == 0 ? new long[] { 0 } : shape.strides;
+            return ListFromRows<List<byte>, ByteStringRows<List<byte>, ByteListLeaf>>(
+                new ByteStringRows<List<byte>, ByteListLeaf>(storage), shape.offset, ListDims(nd), strides);
+        }
+
+        /// <summary>
+        ///     The char half of <see cref="TextToList{T}"/>: a str or StringDType array's characters straight into each
+        ///     innermost list's backing array (<see cref="CharTextRows"/>), with <see cref="TextToChars"/>'s rules.
+        /// </summary>
+        /// <param name="nd">A text array (not null) whose rank fits the depth, every axis within int (checked by the
+        ///     caller).</param>
+        /// <param name="target">The target's C# spelling, for refusal texts.</param>
+        /// <returns>The nested lists, statically typed as <see cref="object"/> for the operator's downcast.</returns>
+        /// <exception cref="InvalidCastException">A bytes array, a missing value, or an element that is not one character;
+        ///     the text names the element's coordinates.</exception>
+        /// <exception cref="SystemError">A str element holds a unit above <c>U+10FFFF</c>.</exception>
+        /// <exception cref="MemoryError">A corrupt StringDType cell.</exception>
+        /// <remarks><see cref="NDAnchoredAttribute"/>: the cells are read through raw pointers into this array's
+        ///     buffer.</remarks>
+        [NDAnchored]
+        private static object TextCharsList(NDArray nd, string target)
+        {
+            ThrowIfBytesForChars(nd, target);
+            ref readonly Shape shape = ref nd.Storage.ShapeReference;
+            // A 0-d array is one row of one element (ListDims gives it the length 1): its stride never steps.
+            long[] strides = nd.ndim == 0 ? new long[] { 0 } : shape.strides;
+            return ListFromRows<char, CharTextRows>(new CharTextRows(nd, target), shape.offset, ListDims(nd), strides);
         }
 
         /// <summary>
         ///     The body of every string list conversion (<c>(List&lt;string&gt;)nd</c> ... ): an array of the target's rank,
-        ///     its elements as strings (<see cref="ElementsAsStrings"/>: text as itself, numbers as NumPy's text, char and
-        ///     decimal the C# way) in fresh nested lists.
+        ///     its elements as strings (as <see cref="ElementsAsStrings"/> makes them: text as itself, numbers as NumPy's
+        ///     text, char and decimal the C# way) made straight into fresh nested lists (<see cref="StringList"/>).
         /// </summary>
         /// <param name="nd">The array being converted, or null.</param>
         /// <param name="depth">The target's nesting depth; the array's rank must equal it, or be 0 or 1 at depth 1.</param>
@@ -149,8 +197,7 @@ namespace NumSharp
         /// <returns>The nested lists, statically typed as <see cref="object"/> for the operator's downcast, or null.</returns>
         /// <exception cref="InvalidCastException">The rank does not fit the depth.</exception>
         /// <exception cref="UnicodeDecodeError">A bytes element with a byte at or above <c>0x80</c>.</exception>
-        /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>, or the array has more
-        ///     elements than one .NET array holds.</exception>
+        /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>.</exception>
         /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first, before the buffer is read).</exception>
         private static object ToStringList(NDArray nd, int depth, string target)
         {
@@ -161,7 +208,7 @@ namespace NumSharp
                 throw new InvalidCastException(RankMismatchMessage(nd, target, depth));
             // Capacity before the elements are read or formatted (see TextToVector).
             ThrowIfAnyDimensionExceedsInt(nd.Shape.dimensions);
-            return BuildList(ElementsAsStrings(nd), ListDims(nd));
+            return StringList(nd, ListDims(nd));
         }
 
         /// <summary>
@@ -205,140 +252,263 @@ namespace NumSharp
             => nd.ndim == 0 ? new long[] { 1 } : nd.Shape.dimensions;
 
         /// <summary>
-        ///     Nests a flat C-order element array into lists of <paramref name="dims"/>' depth: one fresh list per axis
-        ///     position, each level statically typed (no reflection, NativeAOT-safe).
+        ///     Builds nested lists of <paramref name="dims"/>' depth with every innermost list's backing array written by
+        ///     <paramref name="rows"/> straight from the source buffer - one write of the elements, no flat copy.
         /// </summary>
-        /// <typeparam name="TLeaf">The innermost lists' element type (a number, <see cref="char"/>, <see cref="string"/>, or
-        ///     <c>List&lt;byte&gt;</c> for byte strings, whose own bytes are then the last level).</typeparam>
-        /// <param name="flat">The elements in C order; copied, never kept.</param>
-        /// <param name="dims">The lengths per level, 1 to the highest depth with an operator.</param>
+        /// <typeparam name="T">The innermost lists' element type.</typeparam>
+        /// <typeparam name="TRows">The row source (a struct: its Fill is called directly).</typeparam>
+        /// <param name="rows">The row source.</param>
+        /// <param name="start">The storage index of the array's logical element 0.</param>
+        /// <param name="dims">The lengths per level, 1 to the highest depth with an operator, each within int (checked by
+        ///     the caller).</param>
+        /// <param name="strides">The source's element strides, one per level.</param>
         /// <returns>The nested lists, statically typed as <see cref="object"/> for the operator's downcast.</returns>
-        /// <exception cref="InvalidOperationException">A dimension exceeds <see cref="int.MaxValue"/>.</exception>
         /// <exception cref="InvalidCastException">A depth no operator produces (unreachable from the operators).</exception>
-        private static object BuildList<TLeaf>(TLeaf[] flat, long[] dims)
+        private static object ListFromRows<T, TRows>(in TRows rows, long start, long[] dims, long[] strides)
+            where TRows : struct, IRowSource<T>
         {
-            ThrowIfAnyDimensionExceedsInt(dims);
-            int offset = 0;
             switch (dims.Length)
             {
                 case 1:
-                    return ListLevel1(flat, dims, 0, ref offset);
+                    return RowList1<T, TRows>(in rows, start, dims, strides, 0);
                 case 2:
-                    return ListLevel2(flat, dims, 0, ref offset);
+                    return RowList2<T, TRows>(in rows, start, dims, strides, 0);
                 case 3:
-                    return ListLevel3(flat, dims, 0, ref offset);
+                    return RowList3<T, TRows>(in rows, start, dims, strides, 0);
                 case 4:
-                    return ListLevel4(flat, dims, 0, ref offset);
+                    return RowList4<T, TRows>(in rows, start, dims, strides, 0);
                 case 5:
-                    return ListLevel5(flat, dims, 0, ref offset);
+                    return RowList5<T, TRows>(in rows, start, dims, strides, 0);
                 case 6:
-                    return ListLevel6(flat, dims, 0, ref offset);
+                    return RowList6<T, TRows>(in rows, start, dims, strides, 0);
                 default:
                     throw new InvalidCastException(string.Create(CultureInfo.InvariantCulture, $"No list cast has depth {dims.Length}."));
             }
         }
 
-        /// <summary>The innermost level of <see cref="BuildList{TLeaf}"/>: one fresh list, filled from
-        ///     <paramref name="flat"/> at <paramref name="offset"/> by one block copy into its own backing array.</summary>
-        /// <typeparam name="TLeaf">The element type.</typeparam>
-        /// <param name="flat">The elements in C order.</param>
-        /// <param name="dims">The lengths per level (each fits an int: the caller checked).</param>
-        /// <param name="axis">The level this list spans (the last one).</param>
-        /// <param name="offset">The next unread position in <paramref name="flat"/>; advanced past the list.</param>
+        /// <summary>
+        ///     The number half of <see cref="ToManagedList{T}"/>: nested lists filled row by row straight from the array's
+        ///     buffer - a block copy or gather for the array's own dtype (<see cref="ExactRows{T}"/>), astype's conversion
+        ///     row by row for another (<see cref="ConvertedRows{T}"/>, exactly the jagged casts' converter: one value
+        ///     converted once for a full broadcast, the cast kernels otherwise).
+        /// </summary>
+        /// <typeparam name="T">The leaves' element type, one of the 15 dtypes.</typeparam>
+        /// <param name="nd">A number array (not null, not text) whose rank fits the depth, every axis within int (checked
+        ///     by the caller).</param>
+        /// <param name="dims">The lengths per level (<see cref="ListDims"/>: a 0-d array is one row of one element).</param>
+        /// <returns>The nested lists.</returns>
+        /// <remarks>
+        ///     <see cref="NDAnchoredAttribute"/>: the rows are read through raw pointers into this array's buffer, which only
+        ///     its own reference keeps alive, so the weaver roots <paramref name="nd"/> until the lists are built.
+        /// </remarks>
+        [NDAnchored]
+        private static unsafe object ListFromArray<T>(NDArray nd, long[] dims) where T : unmanaged
+        {
+            var storage = nd.Storage;
+            ref readonly Shape shape = ref storage.ShapeReference;
+            NPTypeCode source = storage.TypeCode;
+            NPTypeCode target = InfoOf<T>.NPTypeCode;
+            // A 0-d array is one row of one element: its stride never steps.
+            long[] strides = nd.ndim == 0 ? new long[] { 0 } : shape.strides;
+            if (source == target)
+                return ListFromRows<T, ExactRows<T>>(new ExactRows<T>(storage.Address), shape.offset, dims, strides);
+
+            int itemSize = InfoOf.GetSize(source);
+            RowConverter<T> converter;
+            if (shape.IsScalarBroadcast && shape.size > 0)
+            {
+                // One value everywhere: converted ONCE and replicated, as astype's copy core does for a scalar broadcast.
+                T value;
+                NDIterCasting.ConvertValue(storage.Address + shape.offset * itemSize, &value, source, target);
+                converter = new RowConverter<T>(value);
+            }
+            else
+                converter = new RowConverter<T>(source, target);
+            return ListFromRows<T, ConvertedRows<T>>(new ConvertedRows<T>(storage.Address, itemSize, converter), shape.offset, dims,
+                strides);
+        }
+
+        /// <summary>
+        ///     The parse half of <see cref="TextToList{T}"/>: a text array parsed into nested lists by NumPy's
+        ///     string-to-number cast, each row parsed straight into its list's backing array - one write of the values, no
+        ///     flat result laid out again: str and bytes rows by <see cref="ParsedTextRows{T}"/>, StringDType rows by NumPy's
+        ///     StringDType cast loop (<see cref="ParsedVStringRows{T}"/>).
+        /// </summary>
+        /// <typeparam name="T">The leaves' element type (a number other than char and byte).</typeparam>
+        /// <param name="nd">A text array (not null) whose rank fits the depth, every axis within int (checked by the
+        ///     caller).</param>
+        /// <param name="dims">The lengths per level (<see cref="ListDims"/>).</param>
+        /// <returns>The nested lists.</returns>
+        /// <exception cref="ValueError">A text that is not a number literal, or a StringDType missing value.</exception>
+        /// <exception cref="OverflowError">An integer text that does not fit T.</exception>
+        /// <exception cref="SystemError">A str element holds a unit above U+10FFFF.</exception>
+        /// <exception cref="UnicodeDecodeError">A bytes element parsed as complex is not UTF-8.</exception>
+        /// <exception cref="MemoryError">A corrupt StringDType cell.</exception>
+        /// <remarks>
+        ///     Rows are parsed in C order, so a text with several bad elements reports the first in C order. Nested, so no
+        ///     total limit. <see cref="NDAnchoredAttribute"/>: the rows are read through raw pointers into this array's
+        ///     buffer.
+        /// </remarks>
+        [NDAnchored]
+        private static unsafe object TextListFromArray<T>(NDArray nd, long[] dims) where T : unmanaged
+        {
+            var storage = nd.Storage;
+            ref readonly Shape shape = ref storage.ShapeReference;
+            // A 0-d array is one row of one element (ListDims gives it the length 1): its stride never steps.
+            long[] strides = nd.ndim == 0 ? new long[] { 0 } : shape.strides;
+            if (storage.IsVString)
+                return ListFromRows<T, ParsedVStringRows<T>>(new ParsedVStringRows<T>(storage.VStringSlice), shape.offset, dims,
+                    strides);
+            return ListFromRows<T, ParsedTextRows<T>>(new ParsedTextRows<T>(storage.Address, storage.StringSlice), shape.offset, dims,
+                strides);
+        }
+
+        /// <summary>
+        ///     The body of the string list casts' fill: each innermost list's strings made straight into its backing array
+        ///     (<see cref="TextStringRows"/> for text, <see cref="NumberStringRows"/> for numbers), with no flat string array
+        ///     between.
+        /// </summary>
+        /// <param name="nd">The array (not null) whose rank fits the depth, every axis within int (checked by the caller).</param>
+        /// <param name="dims">The lengths per level (<see cref="ListDims"/>: a 0-d array is one row of one element).</param>
+        /// <returns>The nested string lists.</returns>
+        /// <exception cref="UnicodeDecodeError">A bytes element with a byte at or above <c>0x80</c>.</exception>
+        /// <exception cref="SystemError">A str element holds a unit above <c>U+10FFFF</c>.</exception>
+        /// <remarks><see cref="NDAnchoredAttribute"/>: the rows are read from this array's buffer.</remarks>
+        [NDAnchored]
+        private static unsafe object StringList(NDArray nd, long[] dims)
+        {
+            var storage = nd.Storage;
+            ref readonly Shape shape = ref storage.ShapeReference;
+            long[] strides = nd.ndim == 0 ? new long[] { 0 } : shape.strides;
+            if (storage.TypeCode != NPTypeCode.String)
+                return ListFromRows<string, NumberStringRows>(new NumberStringRows(storage.Address, storage.TypeCode), shape.offset,
+                    dims, strides);
+            if (IsBytesText(nd))
+                return ListFromRows<string, BytesStringRows>(new BytesStringRows(storage.Address, storage.StringSlice.ItemSize),
+                    shape.offset, dims, strides);
+            return ListFromRows<string, TextStringRows>(new TextStringRows(storage.InternalArray, (int)dims[dims.Length - 1]),
+                shape.offset, dims, strides);
+        }
+
+        /// <summary>The innermost level of <see cref="ListFromRows{T, TRows}"/>: one fresh list, its backing array written by
+        ///     the row source.</summary>
+        /// <typeparam name="T">The leaves' element type.</typeparam>
+        /// <typeparam name="TRows">The row source (a struct: its Fill is called directly).</typeparam>
+        /// <param name="rows">The row source.</param>
+        /// <param name="start">The storage index of this level's first element.</param>
+        /// <param name="dims">The lengths per level (each within int: checked by the caller).</param>
+        /// <param name="strides">The source's element strides per level.</param>
+        /// <param name="axis">The level this one spans.</param>
         /// <returns>The list, its count and capacity both the row's length.</returns>
-        private static List<TLeaf> ListLevel1<TLeaf>(TLeaf[] flat, long[] dims, int axis, ref int offset)
+        private static List<T> RowList1<T, TRows>(in TRows rows, long start, long[] dims, long[] strides, int axis)
+            where TRows : struct, IRowSource<T>
         {
             int length = (int)dims[axis];
-            var leaf = new List<TLeaf>(length);
-            // SetCount + AsSpan: the row lands in the list's backing array in one block copy, not `length` Add calls.
+            var leaf = new List<T>(length);
+            // SetCount + AsSpan: the row source writes straight into the list's backing array - the row's only write.
             CollectionsMarshal.SetCount(leaf, length);
-            new ReadOnlySpan<TLeaf>(flat, offset, length).CopyTo(CollectionsMarshal.AsSpan(leaf));
-            offset += length;
+            if (length != 0)
+                rows.Fill(start, strides[axis], CollectionsMarshal.AsSpan(leaf));
             return leaf;
         }
 
-        /// <summary>A level of <see cref="BuildList{TLeaf}"/> 2 deep: one 1-deep child per index along
+        /// <summary>A level of <see cref="ListFromRows{T, TRows}"/> 2 deep: one 1-deep child per index along
         ///     <paramref name="axis"/>.</summary>
-        /// <typeparam name="TLeaf">The innermost element type.</typeparam>
-        /// <param name="flat">The elements in C order.</param>
-        /// <param name="dims">The lengths per level (each fits an int: the caller checked).</param>
-        /// <param name="axis">The level this list spans.</param>
-        /// <param name="offset">The next unread position in <paramref name="flat"/>; advanced past every list below.</param>
-        /// <returns>The level, typed <c>List&lt;List&lt;TLeaf&gt;&gt;</c>.</returns>
-        private static List<List<TLeaf>> ListLevel2<TLeaf>(TLeaf[] flat, long[] dims, int axis, ref int offset)
+        /// <typeparam name="T">The leaves' element type.</typeparam>
+        /// <typeparam name="TRows">The row source (a struct: its Fill is called directly).</typeparam>
+        /// <param name="rows">The row source.</param>
+        /// <param name="start">The storage index of this level's first element.</param>
+        /// <param name="dims">The lengths per level (each within int: checked by the caller).</param>
+        /// <param name="strides">The source's element strides per level.</param>
+        /// <param name="axis">The level this one spans.</param>
+        /// <returns>The level, typed <c>List&lt;List&lt;T&gt;&gt;</c>.</returns>
+        private static List<List<T>> RowList2<T, TRows>(in TRows rows, long start, long[] dims, long[] strides, int axis)
+            where TRows : struct, IRowSource<T>
         {
             int length = (int)dims[axis];
-            var level = new List<List<TLeaf>>(length);
+            var level = new List<List<T>>(length);
             for (int i = 0; i < length; i++)
-                level.Add(ListLevel1(flat, dims, axis + 1, ref offset));
+                level.Add(RowList1<T, TRows>(in rows, start + i * strides[axis], dims, strides, axis + 1));
             return level;
         }
 
-        /// <summary>A level of <see cref="BuildList{TLeaf}"/> 3 deep: one 2-deep child per index along
+        /// <summary>A level of <see cref="ListFromRows{T, TRows}"/> 3 deep: one 2-deep child per index along
         ///     <paramref name="axis"/>.</summary>
-        /// <typeparam name="TLeaf">The innermost element type.</typeparam>
-        /// <param name="flat">The elements in C order.</param>
-        /// <param name="dims">The lengths per level (each fits an int: the caller checked).</param>
-        /// <param name="axis">The level this list spans.</param>
-        /// <param name="offset">The next unread position in <paramref name="flat"/>; advanced past every list below.</param>
-        /// <returns>The level, typed <c>List&lt;List&lt;List&lt;TLeaf&gt;&gt;&gt;</c>.</returns>
-        private static List<List<List<TLeaf>>> ListLevel3<TLeaf>(TLeaf[] flat, long[] dims, int axis, ref int offset)
+        /// <typeparam name="T">The leaves' element type.</typeparam>
+        /// <typeparam name="TRows">The row source (a struct: its Fill is called directly).</typeparam>
+        /// <param name="rows">The row source.</param>
+        /// <param name="start">The storage index of this level's first element.</param>
+        /// <param name="dims">The lengths per level (each within int: checked by the caller).</param>
+        /// <param name="strides">The source's element strides per level.</param>
+        /// <param name="axis">The level this one spans.</param>
+        /// <returns>The level, typed <c>List&lt;List&lt;List&lt;T&gt;&gt;&gt;</c>.</returns>
+        private static List<List<List<T>>> RowList3<T, TRows>(in TRows rows, long start, long[] dims, long[] strides, int axis)
+            where TRows : struct, IRowSource<T>
         {
             int length = (int)dims[axis];
-            var level = new List<List<List<TLeaf>>>(length);
+            var level = new List<List<List<T>>>(length);
             for (int i = 0; i < length; i++)
-                level.Add(ListLevel2(flat, dims, axis + 1, ref offset));
+                level.Add(RowList2<T, TRows>(in rows, start + i * strides[axis], dims, strides, axis + 1));
             return level;
         }
 
-        /// <summary>A level of <see cref="BuildList{TLeaf}"/> 4 deep: one 3-deep child per index along
+        /// <summary>A level of <see cref="ListFromRows{T, TRows}"/> 4 deep: one 3-deep child per index along
         ///     <paramref name="axis"/>.</summary>
-        /// <typeparam name="TLeaf">The innermost element type.</typeparam>
-        /// <param name="flat">The elements in C order.</param>
-        /// <param name="dims">The lengths per level (each fits an int: the caller checked).</param>
-        /// <param name="axis">The level this list spans.</param>
-        /// <param name="offset">The next unread position in <paramref name="flat"/>; advanced past every list below.</param>
-        /// <returns>The level, typed <c>List&lt;List&lt;List&lt;List&lt;TLeaf&gt;&gt;&gt;&gt;</c>.</returns>
-        private static List<List<List<List<TLeaf>>>> ListLevel4<TLeaf>(TLeaf[] flat, long[] dims, int axis, ref int offset)
+        /// <typeparam name="T">The leaves' element type.</typeparam>
+        /// <typeparam name="TRows">The row source (a struct: its Fill is called directly).</typeparam>
+        /// <param name="rows">The row source.</param>
+        /// <param name="start">The storage index of this level's first element.</param>
+        /// <param name="dims">The lengths per level (each within int: checked by the caller).</param>
+        /// <param name="strides">The source's element strides per level.</param>
+        /// <param name="axis">The level this one spans.</param>
+        /// <returns>The level, typed <c>List&lt;List&lt;List&lt;List&lt;T&gt;&gt;&gt;&gt;</c>.</returns>
+        private static List<List<List<List<T>>>> RowList4<T, TRows>(in TRows rows, long start, long[] dims, long[] strides, int axis)
+            where TRows : struct, IRowSource<T>
         {
             int length = (int)dims[axis];
-            var level = new List<List<List<List<TLeaf>>>>(length);
+            var level = new List<List<List<List<T>>>>(length);
             for (int i = 0; i < length; i++)
-                level.Add(ListLevel3(flat, dims, axis + 1, ref offset));
+                level.Add(RowList3<T, TRows>(in rows, start + i * strides[axis], dims, strides, axis + 1));
             return level;
         }
 
-        /// <summary>A level of <see cref="BuildList{TLeaf}"/> 5 deep: one 4-deep child per index along
+        /// <summary>A level of <see cref="ListFromRows{T, TRows}"/> 5 deep: one 4-deep child per index along
         ///     <paramref name="axis"/>.</summary>
-        /// <typeparam name="TLeaf">The innermost element type.</typeparam>
-        /// <param name="flat">The elements in C order.</param>
-        /// <param name="dims">The lengths per level (each fits an int: the caller checked).</param>
-        /// <param name="axis">The level this list spans.</param>
-        /// <param name="offset">The next unread position in <paramref name="flat"/>; advanced past every list below.</param>
-        /// <returns>The level, typed <c>List&lt;List&lt;List&lt;List&lt;List&lt;TLeaf&gt;&gt;&gt;&gt;&gt;</c>.</returns>
-        private static List<List<List<List<List<TLeaf>>>>> ListLevel5<TLeaf>(TLeaf[] flat, long[] dims, int axis, ref int offset)
+        /// <typeparam name="T">The leaves' element type.</typeparam>
+        /// <typeparam name="TRows">The row source (a struct: its Fill is called directly).</typeparam>
+        /// <param name="rows">The row source.</param>
+        /// <param name="start">The storage index of this level's first element.</param>
+        /// <param name="dims">The lengths per level (each within int: checked by the caller).</param>
+        /// <param name="strides">The source's element strides per level.</param>
+        /// <param name="axis">The level this one spans.</param>
+        /// <returns>The level, typed <c>List&lt;List&lt;List&lt;List&lt;List&lt;T&gt;&gt;&gt;&gt;&gt;</c>.</returns>
+        private static List<List<List<List<List<T>>>>> RowList5<T, TRows>(in TRows rows, long start, long[] dims, long[] strides, int axis)
+            where TRows : struct, IRowSource<T>
         {
             int length = (int)dims[axis];
-            var level = new List<List<List<List<List<TLeaf>>>>>(length);
+            var level = new List<List<List<List<List<T>>>>>(length);
             for (int i = 0; i < length; i++)
-                level.Add(ListLevel4(flat, dims, axis + 1, ref offset));
+                level.Add(RowList4<T, TRows>(in rows, start + i * strides[axis], dims, strides, axis + 1));
             return level;
         }
 
-        /// <summary>A level of <see cref="BuildList{TLeaf}"/> 6 deep: one 5-deep child per index along
+        /// <summary>A level of <see cref="ListFromRows{T, TRows}"/> 6 deep: one 5-deep child per index along
         ///     <paramref name="axis"/>.</summary>
-        /// <typeparam name="TLeaf">The innermost element type.</typeparam>
-        /// <param name="flat">The elements in C order.</param>
-        /// <param name="dims">The lengths per level (each fits an int: the caller checked).</param>
-        /// <param name="axis">The level this list spans.</param>
-        /// <param name="offset">The next unread position in <paramref name="flat"/>; advanced past every list below.</param>
-        /// <returns>The level, typed <c>List&lt;List&lt;List&lt;List&lt;List&lt;List&lt;TLeaf&gt;&gt;&gt;&gt;&gt;&gt;</c>.</returns>
-        private static List<List<List<List<List<List<TLeaf>>>>>> ListLevel6<TLeaf>(TLeaf[] flat, long[] dims, int axis, ref int offset)
+        /// <typeparam name="T">The leaves' element type.</typeparam>
+        /// <typeparam name="TRows">The row source (a struct: its Fill is called directly).</typeparam>
+        /// <param name="rows">The row source.</param>
+        /// <param name="start">The storage index of this level's first element.</param>
+        /// <param name="dims">The lengths per level (each within int: checked by the caller).</param>
+        /// <param name="strides">The source's element strides per level.</param>
+        /// <param name="axis">The level this one spans.</param>
+        /// <returns>The level, typed <c>List&lt;List&lt;List&lt;List&lt;List&lt;List&lt;T&gt;&gt;&gt;&gt;&gt;&gt;</c>.</returns>
+        private static List<List<List<List<List<List<T>>>>>> RowList6<T, TRows>(in TRows rows, long start, long[] dims, long[] strides, int axis)
+            where TRows : struct, IRowSource<T>
         {
             int length = (int)dims[axis];
-            var level = new List<List<List<List<List<List<TLeaf>>>>>>(length);
+            var level = new List<List<List<List<List<List<T>>>>>>(length);
             for (int i = 0; i < length; i++)
-                level.Add(ListLevel5(flat, dims, axis + 1, ref offset));
+                level.Add(RowList5<T, TRows>(in rows, start + i * strides[axis], dims, strides, axis + 1));
             return level;
         }
 

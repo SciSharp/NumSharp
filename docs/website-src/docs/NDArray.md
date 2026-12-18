@@ -593,7 +593,7 @@ int[][] jag = (int[][])arr.ToJaggedArray<int>();
 NDArray fromMd = np.array(md);
 ```
 
-Or cast the array itself. `NDArray` converts explicitly to the C# arrays of the 15 dtypes and of `string`: the vector `T[]`, the jagged `T[][]` … `T[][][][][][]` and the rectangular `T[,]` … `T[,,,,,]`, each from an array of its own rank (a 0-d array casts to `T[]` as one element), copied from any layout in logical C order; `(object[])arr` is `tolist()` as nested `object[]` rows.
+Or cast the array itself. `NDArray` converts explicitly to the C# arrays of the 15 dtypes and of `string`: the vector `T[]`, the jagged `T[][]` … `T[][][][][][]` and the rectangular `T[,]` … `T[,,,,,]`, each from an array of its own rank (a 0-d array casts to `T[]` as one element), copied from any layout in logical C order, each element written once, straight into the result (see [Views first, one copy at most](fundamentals/casts-and-conversions.md#views-first-one-copy-at-most)); `(object[])arr` is `tolist()` as nested `object[]` rows.
 
 ```csharp
 var m = np.array(new[,] {{1, 2}, {3, 4}});
@@ -780,7 +780,7 @@ C# compound assignment reassigns the variable; it doesn't mutate. See [Compound 
 | `np.fromfile(path, dtype)` | raw | copy | Pair with `tofile` |
 | `np.frombuffer(byte[], …)` | in-memory | view (pins array) | Endian-prefix dtype strings trigger a copy |
 | `np.frombuffer(ArraySegment<byte>, …)` | in-memory | view | Uses segment's offset |
-| `np.frombuffer(Memory<byte>, …)` | in-memory | view if array-backed, else copy | |
+| `np.frombuffer(Memory<byte>, …)` | in-memory | view | Any `Memory<byte>`, native ones too: pinned through `Memory<T>.Pin()` |
 | `np.frombuffer(ReadOnlySpan<byte>, …)` | in-memory | copy | Spans can't be pinned |
 | `np.frombuffer(IntPtr, byteLength, …, dispose)` | native | view (optional ownership) | Pass `dispose` to transfer ownership |
 | `np.frombuffer<T>(T[], …)` | in-memory | view | Reinterpret typed array as different dtype |

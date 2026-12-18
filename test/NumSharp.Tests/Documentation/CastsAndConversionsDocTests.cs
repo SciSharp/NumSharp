@@ -4,6 +4,7 @@ using System.Linq;
 using System.Numerics;
 using System.Reflection;
 using NumSharp.Backends.Unmanaged;
+using NumSharp.Backends.Unmanaged.Pooling;
 using NumSharp.Generic;
 using NumSharp.Utilities;
 
@@ -48,6 +49,79 @@ namespace NumSharp.Tests.Documentation
             var from = np.arange(3);
             np.asarray(from).Should().BeSameAs(from, "np.asarray returns the array itself");
             np.shares_memory(np.array(from), from).Should().BeFalse("np.array copies");
+
+            // np.asarray of a C# array is a pinned view: writes go both ways. np.array(arr, copy: false) views it too, and
+            // np.array(arr) copies it.
+            double[] values = { 1, 2, 3 };
+            NDArray view = np.asarray(values);
+            values[0] = 10;
+            ((double)view[0]).Should().Be(10, "the view sees a write to the C# array");
+            view[1] = 20;
+            values[1].Should().Be(20, "and the C# array sees a write through the view");
+            NDArray alsoView = np.array(values, copy: false);
+            values[2] = 30;
+            ((double)alsoView[2]).Should().Be(30, "np.array(arr, copy: false) views the C# array");
+            NDArray copy = np.array(values);
+            values[2] = 31;
+            ((double)copy[2]).Should().Be(30, "np.array copies");
+        }
+
+        // ── Views first, one copy at most ─────────────────────────────────────────────────────────────
+
+        /// <summary>
+        ///     The rule's claims: every listed view shares memory; a copy writes each element once - the measured
+        ///     <c>(List&lt;List&lt;double&gt;&gt;)a</c> on a 10 x 100 float64 allocates exactly its lists' 8,696 bytes, a char
+        ///     cast its char[] and nothing per element - and the text casts take no unmanaged temporary.
+        /// </summary>
+        /// <remarks>Runs alone: the pool's take counters are process-wide.</remarks>
+        [TestMethod]
+        [DoNotParallelize]
+        public void ViewsFirst_OneCopyWrittenOnce()
+        {
+            var a = np.arange(1000).astype(np.float64).reshape(10, 100);
+            np.shares_memory(((NDArray[])a)[3], a).Should().BeTrue("NDArray[] rows are views");
+            np.shares_memory(np.ascontiguousarray(a), a).Should().BeTrue("ascontiguousarray of a contiguous array");
+            np.shares_memory(a.astype(np.float64, copy: false), a).Should().BeTrue("astype(copy: false) of the same dtype");
+            np.shares_memory(a.view(np.int64), a).Should().BeTrue("view(dtype)");
+            np.shares_memory(np.asmatrix(a), a).Should().BeTrue("np.asmatrix");
+            np.shares_memory(a.MakeGeneric<double>(), a).Should().BeTrue("MakeGeneric<T>()");
+            ((Span<double>)a.ravel())[0] = 7;
+            ((double)a[0, 0]).Should().Be(7, "a span cast aliases the buffer");
+            var bytes = new byte[16];
+            var wrapped = np.frombuffer(bytes, np.float64);
+            bytes[7] = 0x40;   // 2.0 in the first double's high byte
+            ((double)wrapped[0]).Should().Be(2.0, "np.frombuffer views its buffer");
+
+            // (List<List<double>>)a: 10 lists of 100 doubles (32 + 824 bytes each) and the outer list (32 + 104): 8,696.
+            Measure(() => (List<List<double>>)a).Managed.Should().Be(8_696, "the lists themselves, written once");
+
+            // A char cast makes its char[] and no string per element (100,000 single-character elements).
+            var digits = (np.arange(100_000) % 10).astype(NPTypeCode.Int32).astype(np.dtype("U1"));
+            Measure(() => (char[])digits).Managed.Should().BeLessThan(200_024 + 4096, "the char[] (200,024 bytes) and a few objects");
+
+            // The text casts take no unmanaged temporary: no astype array between the text and the result.
+            var texts = np.arange(1000).astype(NPTypeCode.Int32).astype(np.dtype("U8")).reshape(10, 100);
+            Measure(() => (double[,])texts).Takes.Should().Be(0);
+            Measure(() => (List<List<double>>)texts).Takes.Should().Be(0);
+            Measure(() => (string[][])a).Takes.Should().Be(0);
+            Measure(() => (byte[][][])texts).Takes.Should().Be(0);
+
+            static (long Managed, long Takes) Measure(Func<object> conversion)
+            {
+                // Two warm-ups (JIT, first-use caches), a blocking collection (no collection inside the measured run),
+                // then the measured run on this thread.
+                conversion();
+                conversion();
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: false);
+                GC.WaitForPendingFinalizers();
+                long takes = SizeBucketedBufferPool.Hits + SizeBucketedBufferPool.Misses + SizeBucketedBufferPool.ZeroedAllocs;
+                long managed = GC.GetAllocatedBytesForCurrentThread();
+                object result = conversion();
+                managed = GC.GetAllocatedBytesForCurrentThread() - managed;
+                takes = SizeBucketedBufferPool.Hits + SizeBucketedBufferPool.Misses + SizeBucketedBufferPool.ZeroedAllocs - takes;
+                result.Should().NotBeNull();   // used after the measurement: the run cannot be optimized away
+                return (managed, takes);
+            }
         }
 
         // ── Out of an NDArray: the casts ─────────────────────────────────────────────────────────────
@@ -108,6 +182,15 @@ namespace NumSharp.Tests.Documentation
             ((byte[])np.array(new[] { 300 })).Should().Equal((byte)44);
             new Action(() => _ = (int[])m).Should().Throw<InvalidCastException>();
             ((int[])(NDArray)null).Should().BeNull();
+
+            // A vector or rectangular result is one .NET array: a broadcast of 2^31 + 2 elements is refused before anything
+            // is allocated (its two axes each fit an int).
+            var huge = np.broadcast_to(np.array(new[] { "a" }), new Shape(2, (1L << 30) + 1));
+            new Action(() => _ = (char[,])huge).Should().Throw<InvalidOperationException>().WithMessage("Array size 2147483650 exceeds Array.MaxLength*");
+            // An element that does not convert raises at the first such element in C order.
+            new Action(() => _ = (double[])np.array(new[] { "1", "x", "y" })).Should().Throw<ValueError>().WithMessage("*'x'*");
+            new Action(() => _ = (char[][])np.array(new[,] { { "a", "bc" }, { "de", "f" } })).Should().Throw<InvalidCastException>()
+                .WithMessage("*element at (0, 1) (\"bc\")*");
         }
 
         /// <summary>The list casts and the interface cast that compiles and always throws.</summary>
@@ -312,7 +395,10 @@ namespace NumSharp.Tests.Documentation
 
         // ── Rewrapping foreign memory ───────────────────────────────────────────────────────────────
 
-        /// <summary>np.frombuffer over a byte[] is a view of it.</summary>
+        /// <summary>
+        ///     np.frombuffer over a byte[] is a view of it; so is any Memory&lt;byte&gt;, a native one included (pinned
+        ///     through Memory&lt;T&gt;.Pin()); a ReadOnlySpan&lt;byte&gt; is copied.
+        /// </summary>
         [TestMethod]
         public void RewrappingForeignMemory_FrombufferViewsTheBytes()
         {
@@ -321,6 +407,19 @@ namespace NumSharp.Tests.Documentation
             values.ToArray<double>().Should().Equal(1.5, 2.5);
             payload[0] ^= 1;
             ((double)values[0]).Should().NotBe(1.5, "the view sees the change");
+
+            // A native Memory<byte>: NumSharp's own unmanaged buffer, handed out by a memory manager (nd.Unsafe views never
+            // reinterpret, so the bytes come from a uint8 view of the float64 buffer). The source stays referenced below, so
+            // its buffer outlives the view (a Memory over an array's buffer does not keep it alive).
+            var source = np.arange(3).astype(np.float64);
+            NDArray native = np.frombuffer(source.view(np.uint8).Unsafe.Memory<byte>(), np.float64);
+            native[1] = 42.0;
+            ((double)source[1]).Should().Be(42.0, "a native Memory<byte> is viewed, not copied");
+            np.frombuffer(new ArraySegment<byte>(payload, 8, 8), np.float64).ToArray<double>().Should().Equal(2.5);
+            NDArray copied = np.frombuffer(new ReadOnlySpan<byte>(payload), np.float64);
+            payload[8] ^= 1;
+            ((double)copied[1]).Should().Be(2.5, "a span cannot be pinned, so it is copied");
+            ((double)source[0]).Should().Be(0.0);
         }
     }
 }
