@@ -153,7 +153,14 @@ namespace NumSharp.Backends
         private static unsafe void MatVecSame<T>(T* a, long rowStride, long columnStride,
             T* x, long stride, T* result, long rows, long depth) where T : unmanaged, INumber<T>
         {
-            if (Vector256.IsHardwareAccelerated && Vector256<T>.IsSupported && DirectILKernelGenerator.Enabled)
+            // .NET 8 lowers byte and 64-bit Vector256 products to expensive
+            // lane emulation. One scalar dot per row is faster on that runtime.
+#if NET8_0
+            bool fastProduct = sizeof(T) == 2 || sizeof(T) == 4;
+#else
+            const bool fastProduct = true;
+#endif
+            if (fastProduct && Vector256.IsHardwareAccelerated && Vector256<T>.IsSupported && DirectILKernelGenerator.Enabled)
             {
                 if (columnStride == 1 && stride == 1 && depth >= 4 * Vector256<T>.Count)
                 {
