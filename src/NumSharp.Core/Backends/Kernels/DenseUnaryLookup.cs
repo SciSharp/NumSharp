@@ -175,7 +175,9 @@ namespace NumSharp.Backends.Kernels
                     fixed (float* p = _small.Value)
                     {
                         float* values = p + 128;
-                        if (input == NPTypeCode.Int16)
+                        if (input == NPTypeCode.Int16 && _op is UnaryOp.Tanh or UnaryOp.Atanh)
+                            LookupSignedHyperbolic((short*)src, (float*)dst, n, values);
+                        else if (input == NPTypeCode.Int16)
                             for (long i = 0; i < n; i++)
                                 ((float*)dst)[i] = values[Math.Clamp((int)((short*)src)[i], -128, 127)];
                         else
@@ -246,6 +248,31 @@ namespace NumSharp.Backends.Kernels
             or UnaryOp.Tanh or UnaryOp.Atanh;
 
         private bool UseSmallDomain => _op is UnaryOp.Asinh or UnaryOp.Acosh or UnaryOp.Log2 or UnaryOp.Log1p;
+
+        // Signed words can hit either saturated tail with equal probability.
+        // Clamp eight indices before the gather, without branching on the sign.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static void LookupSignedHyperbolic(short* src, float* dst, long n, float* center)
+        {
+            long i = 0;
+            if (Avx2.IsSupported)
+            {
+                var lo = Vector256.Create(-128);
+                var hi = Vector256.Create(127);
+                for (; i <= n - 8; i += 8)
+                {
+                    var x = Avx2.ConvertToVector256Int32(Vector128.Load(src + i));
+                    var index = Avx2.Min(Avx2.Max(x, lo), hi);
+                    Avx2.GatherVector256(center, index, 4).Store(dst + i);
+                }
+            }
+            for (; i < n; i++)
+            {
+                // Complement negatives so -128 and +127 both map to 127.
+                int x = src[i], sign = x >> 31;
+                dst[i] = center[Math.Min(x ^ sign, 127) ^ sign];
+            }
+        }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private bool Wide<T>(T* src, double* dst, long n) where T : unmanaged, IBinaryInteger<T>
