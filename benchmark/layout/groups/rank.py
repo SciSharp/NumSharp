@@ -62,6 +62,23 @@ def matrix(screen, rows, statistic, limit):
         print(f"| {name} | {len(common)} | " + " | ".join(cells) + " |")
 
 
+def progress(include_ceiling, limit):
+    """Compare both builds on the same eligible cases from the ten original groups."""
+    eligible = {"valid", "ceiling"} if include_ceiling else {"valid"}
+    rows = [r for r in load("kernel-resurvey") if all(r[f"{h}_status"] in eligible for h in HOSTS)]
+    if not rows:
+        raise ValueError("No eligible cases for the replay")
+    print("Group                   Cases   Local old    new   gain   Worker2 old    new   gain")
+    for _, name, _, _, _, count in rank(rows, "baseline_ratio")[:limit]:
+        subset = [r for r in rows if r["group"] == name]
+        columns = []
+        for host in HOSTS:
+            old, new, gain = (mean(subset, f"{host}_{metric}", ("member", "dtype", "tier"))
+                              for metric in ("baseline_ratio", "ratio", "gain"))
+            columns.append(f"{old:7.3f} {new:6.3f} {gain:6.3f}")
+        print(f"{name:23} {count:5d}     " + "       ".join(columns))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", choices=("both", *HOSTS), default="both")
@@ -70,8 +87,13 @@ def main():
     layout = parser.add_mutually_exclusive_group()
     layout.add_argument("--matrix", action="store_true", help="print matched local / worker2 layout ratios")
     layout.add_argument("--layout", help="rank one separately measured layout, for example step")
+    layout.add_argument("--progress", action="store_true", help="compare both builds on matched group cases")
     parser.add_argument("--limit", type=int, default=10)
     args = parser.parse_args()
+    if args.progress:
+        if args.host != "both" or args.median:
+            parser.error("--progress shows both hosts and uses the best retained times")
+        return progress(args.include_ceiling, args.limit)
     accepted = {"ranked", "ceiling"} if args.include_ceiling else {"ranked"}
     statistic = "median" if args.median else "ratio"
     screen = [r for r in load("screen") if r["status"] in accepted]

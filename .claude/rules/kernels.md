@@ -140,8 +140,10 @@ table per operation. Int16 and UInt16 (also Char) use the compact float32 table 
 until an input of at least 262,144 elements builds the full signed or unsigned table. Test this
 threshold against the original length. Preserve the promoting scalar loop even when the float32
 array kernel uses SIMD. Int32 through UInt64 build float64 tables on [−1024, 1023] from 4,096
-inputs. Outside that interval `exp` already rounds to zero or infinity. The others resume the
-ordinary loop at the first miss. See `IntegerUnaryLookupTests`.
+inputs. These ten tables use the same scalar Math calls as the generated double kernel and
+defer generating IL for the wide integer input until a miss. Outside the interval `exp` already
+rounds to zero or infinity. The others resume the ordinary loop at the first miss.
+See `IntegerUnaryLookupTests` and [the cross-host measurements](../../docs/plans/cross-host-kernels.md).
 
 For `arctan2` the ordinary binary loop resolves the dtype. Equal integer dtypes, two dense inputs,
 a fresh result in their natural promotion tier and at least 512 elements permit `IntegerAtan2`.

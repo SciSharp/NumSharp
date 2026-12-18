@@ -18,6 +18,7 @@ python benchmark/layout/groups/rank.py --host local --median
 python benchmark/layout/groups/rank.py --include-ceiling
 python benchmark/layout/groups/rank.py --layout step
 python benchmark/layout/groups/rank.py --matrix
+python benchmark/layout/groups/rank.py --progress
 ```
 
 Smaller NPY/NS means a larger gap. The default report gives each canonical operation one vote.
@@ -25,6 +26,11 @@ Smaller NPY/NS means a larger gap. The default report gives each canonical opera
 and dtypes. For example, it tests the matrix products on rectangular inputs. Scores from the two
 experiments answer different questions. `--matrix` keeps the same member and dtype pairs in each
 applicable column within a group and prints local and worker2 ratios side by side.
+
+`--progress` reads the 326-case replay. Each before and after column uses NPY/NS.
+The gain column compares old and new NumSharp times directly. Both builds use the
+same rows, with both hosts above the time floor. Add `--include-ceiling` to include
+rows whose new ratio exceeds 20. The kernel report explains the exclusions.
 
 ## Run the probe
 

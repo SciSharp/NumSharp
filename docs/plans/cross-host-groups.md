@@ -1,10 +1,10 @@
 # Ten DefaultEngine performance gaps across two hosts
 
 **Measured December 18, 2026 on `journey5` at `5cb0b121`.** The screen compared the same managed
-NumSharp build with NumPy 2.5.4 on Windows and worker2. The first two experiments to implement
-are **float32 `arctan2` with a stepped operand** and **Fortran-order float32 `matvec`**.
-Both lose on both hosts, and both have a contiguous control that can catch a regression.
-This is a baseline. All ten implementation rows remain open.
+NumSharp build with NumPy 2.5.4 on Windows and worker2. The first experiments targeted
+**float32 `arctan2` with a stepped operand** and **Fortran-order float32 `matvec`**.
+The tables below preserve the original measurements. The [implementation report](cross-host-kernels.md)
+tracks the changes, reruns and remaining gaps for all ten groups.
 
 [Screen and exclusions](cross-host-screen.csv) · [Layout and edge cases](cross-host-layouts.csv) ·
 [Isolated confirmation](cross-host-confirmation.csv) · [Probe and replay instructions](../../benchmark/layout/groups/README.md)
@@ -110,11 +110,11 @@ in **38 of 62** cases locally and **61 of 62** on worker2. The confirmation file
 as `same_direction`. Use the individual timings to judge the magnitude. A change of leader near
 1× is a reason to repeat the measurement before choosing a kernel.
 
-## What to implement and how to accept it
+## Original experiments and acceptance criteria
 
-Each row is **measured, implementation open**. These are experiments to test. A timing difference
-alone does not establish a cause. Start with rows 1 and 8 for their confirmed layout effects,
-then row 2 for its cost on both hosts. Keep the working branch based on `journey5`.
+The [status table](cross-host-kernels.md#status-by-group) links each experiment to its measured
+outcome. Rows 1 and 8 came first because their layout effects reproduced on both machines.
+The original controls and acceptance procedure follow for future changes.
 
 | Rank | Group and first experiment | Required controls and numerical checks |
 |---:|---|---|
