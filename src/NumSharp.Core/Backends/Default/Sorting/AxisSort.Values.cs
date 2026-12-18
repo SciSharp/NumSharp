@@ -405,14 +405,15 @@ namespace NumSharp.Backends.Sorting
                 *(T*)(line + i * c->inStride) = result[i];
         }
 
-        // Radix wins on the 256-value line. Below that its fixed histogram and
-        // permutation costs can outweigh the comparisons.
-        private const int WideRadixMin = 256;
+        // A 128-value complex line already amortizes the histograms. Decimal's
+        // cheaper comparison needs a longer line before a permutation pays off.
+        private const int ComplexRadixMin = 128;
+        private const int DecimalRadixMin = 256;
 
         private static void SortLineComplex(byte* line, LineCtx* c)
         {
             int n = (int)c->n;
-            if (n < WideRadixMin && !c->stable)
+            if (n < ComplexRadixMin && !c->stable)
             {
                 SortLineScalar<Complex, ComplexCmp>(line, c);
                 return;
@@ -448,7 +449,7 @@ namespace NumSharp.Backends.Sorting
                 int first = i - 1;
                 while (i < n && result[i].Real == result[first].Real) i++;
                 int count = i - first;
-                if (count < WideRadixMin)
+                if (count < ComplexRadixMin)
                 {
                     new Span<Complex>(result + first, count).Sort(default(ComplexCmp));
                     continue;
@@ -469,7 +470,7 @@ namespace NumSharp.Backends.Sorting
         // times 10^9 fits a signed long. Never order a Decimal by a double cast.
         private static void SortLineDecimal(byte* line, LineCtx* c)
         {
-            if (c->n < WideRadixMin)
+            if (c->n < DecimalRadixMin)
             {
                 CompareDecimals(line, c);
                 return;
