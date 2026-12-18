@@ -1,0 +1,179 @@
+// One instance per Python process, running in that process's private temporary directory.
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text.Json;
+using NumSharp;
+
+record Case(string Op, string Dtype, string Layout, long[] Parent, long[] Shape, long[] Right, int K);
+
+sealed class Probe : IDisposable
+{
+    readonly Stack<NDArray> inputs = new();
+    Func<NDArray> call;
+
+    NDArray Keep(NDArray x)
+    {
+        inputs.Push(x);
+        return x;
+    }
+
+    public void Dispose()
+    {
+        call = null;
+        while (inputs.TryPop(out var x))
+            x.Dispose();
+    }
+
+    NDArray Input(string path, NPTypeCode type, long[] dims, string layout)
+    {
+        byte[] bytes = File.ReadAllBytes(path);
+        bool odd = layout == "unaligned";
+        using var buffer = np.frombuffer(bytes, type == NPTypeCode.Decimal ? NPTypeCode.Double : type,
+                                         offset: odd ? 1 : 0);
+        using var src = buffer.reshape(dims);
+        if (odd)
+            return Keep(src.view());
+
+        var x = Keep(type == NPTypeCode.Decimal ? src.astype(type) : src.copy(layout == "F" ? 'F' : 'C'));
+        if (layout == "readonly") x.setflags(write: false);
+        if (layout == "align-off") x.setflags(align: false);
+        return x;
+    }
+
+    static byte[] Bytes(NDArray x)
+    {
+        if (x.typecode != NPTypeCode.Decimal) return x.tobytes();
+        using var doubles = x.astype(NPTypeCode.Double);
+        return doubles.tobytes();
+    }
+
+    static object Describe(NDArray x)
+    {
+        var f = x.flags;
+        return new
+        {
+            shape = x.shape, strides = x.strides, dtype = x.typecode.ToString(),
+            flags = new[] { f.c_contiguous, f.f_contiguous, f.owndata, f.writeable, f.aligned },
+            hash = Convert.ToHexString(SHA256.HashData(Bytes(x)))
+        };
+    }
+
+    public object Prepare(Case c)
+    {
+        Dispose();
+        var type = Enum.Parse<NPTypeCode>(c.Dtype);
+        var root = Input("a.bin", type, c.Parent, c.Layout);
+        var a = c.Layout switch
+        {
+            "T" => Keep(root.T),
+            "step" => Keep(root["...,::2"]),
+            "offset" => Keep(root["...,1:"]),
+            "reverse" => Keep(root["...,::-1"]),
+            "outer-reverse" => Keep(root["::-1,..."]),
+            "row" or "column" or "scalar-broadcast" => Keep(np.broadcast_to(root, new Shape(c.Shape))),
+            _ => root
+        };
+        var b = c.Right == null ? null : Input("b.bin", type, c.Right, "C");
+        var before = Describe(a);
+        var right = b is null ? null : Describe(b);
+        int k = c.K;
+        call = c.Op switch
+        {
+            "exp" => () => np.exp(a),
+            "exp2" => () => np.exp2(a),
+            "expm1" => () => np.expm1(a),
+            "log" => () => np.log(a),
+            "log1p" => () => np.log1p(a),
+            "log2" => () => np.log2(a),
+            "log10" => () => np.log10(a),
+            "sin" => () => np.sin(a),
+            "cos" => () => np.cos(a),
+            "tan" => () => np.tan(a),
+            "arcsin" => () => np.arcsin(a),
+            "arccos" => () => np.arccos(a),
+            "arctan" => () => np.arctan(a),
+            "sinh" => () => np.sinh(a),
+            "cosh" => () => np.cosh(a),
+            "tanh" => () => np.tanh(a),
+            "arcsinh" => () => np.arcsinh(a),
+            "arccosh" => () => np.arccosh(a),
+            "arctanh" => () => np.arctanh(a),
+            "arctan2" => () => np.arctan2(a, b),
+            "fft.fft" => () => np.fft.fft(a),
+            "fft.ifft" => () => np.fft.ifft(a),
+            "fft.fft2" => () => np.fft.fft2(a),
+            "fft.ifft2" => () => np.fft.ifft2(a),
+            "fft.rfft" => () => np.fft.rfft(a),
+            "fft.irfft" => () => np.fft.irfft(a),
+            "fft.rfft2" => () => np.fft.rfft2(a),
+            "fft.irfft2" => () => np.fft.irfft2(a),
+            "fft.fftn" => () => np.fft.fftn(a),
+            "fft.ifftn" => () => np.fft.ifftn(a),
+            "fft.rfftn" => () => np.fft.rfftn(a),
+            "fft.irfftn" => () => np.fft.irfftn(a),
+            "fft.ihfft" => () => np.fft.ihfft(a),
+            "fft.hfft" => () => np.fft.hfft(a),
+            "matmul" => () => np.matmul(a, b),
+            "matvec" => () => np.matvec(a, b),
+            "tensordot" => () => np.tensordot(a, b, axes: 1),
+            "partition" => () => np.partition(a, k),
+            "argpartition" => () => np.argpartition(a, k),
+            "sort" => () => np.sort(a),
+            "argsort" => () => np.argsort(a),
+            "diag" => () => np.diag(a, k),
+            "diagflat" => () => np.diagflat(a, k),
+            "eye" => () => np.eye(k, dtype: type),
+            "identity" => () => np.identity(k, dtype: type),
+            "vander" => () => np.vander(a, k),
+            "arange" => () => np.arange(k, dtype: type),
+            "repeat" => () => np.repeat(a, k),
+            "tile" => () => np.tile(a, k),
+            "sum" => () => np.sum(a),
+            "prod" => () => np.prod(a),
+            _ => throw new ArgumentException(c.Op)
+        };
+
+        using var y = call();
+        File.WriteAllBytes("out.bin", Bytes(y));
+        if (JsonSerializer.Serialize(before) != JsonSerializer.Serialize(Describe(a)) ||
+            (b is not null && JsonSerializer.Serialize(right) != JsonSerializer.Serialize(Describe(b))))
+            throw new InvalidOperationException("input modified");
+        return new { input = before, right, dtype = y.typecode.ToString(), shape = y.shape };
+    }
+
+    public object Time(int calls)
+    {
+        long start = Stopwatch.GetTimestamp();
+        for (int i = 0; i < calls; i++)
+        {
+            using var output = call();
+        }
+        long ticks = Stopwatch.GetTimestamp() - start;
+        return new { ns = ticks * (1e9 / Stopwatch.Frequency) };
+    }
+}
+
+class Program
+{
+    static void Main()
+    {
+        foreach (var assembly in new[] { typeof(Program).Assembly, typeof(np).Assembly })
+            if (Attribute.GetCustomAttribute(assembly, typeof(DebuggableAttribute)) is DebuggableAttribute { IsJITOptimizerDisabled: true })
+                throw new InvalidOperationException("Build the probe and NumSharp in Release");
+
+        using var probe = new Probe();
+        while (Console.ReadLine() is { } line)
+        {
+            try
+            {
+                object result = int.TryParse(line, out int n)
+                    ? probe.Time(n) : probe.Prepare(JsonSerializer.Deserialize<Case>(line));
+                Console.WriteLine(JsonSerializer.Serialize(result));
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine(JsonSerializer.Serialize(new { error = ex.GetType().Name, message = ex.Message }));
+            }
+        }
+    }
+}
