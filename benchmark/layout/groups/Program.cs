@@ -134,23 +134,35 @@ sealed class Probe : IDisposable
             _ => throw new ArgumentException(c.Op)
         };
 
+        long start = Stopwatch.GetTimestamp();
         using var y = call();
+        long elapsed = Stopwatch.GetTimestamp() - start;
         File.WriteAllBytes("out.bin", Bytes(y));
         if (JsonSerializer.Serialize(before) != JsonSerializer.Serialize(Describe(a)) ||
             (b is not null && JsonSerializer.Serialize(right) != JsonSerializer.Serialize(Describe(b))))
             throw new InvalidOperationException("input modified");
-        return new { input = before, right, dtype = y.typecode.ToString(), shape = y.shape };
+        var flags = y.flags;
+        return new
+        {
+            input = before, right, dtype = y.typecode.ToString(), shape = y.shape,
+            outputFlags = new[] { flags.c_contiguous, flags.f_contiguous, flags.owndata, flags.writeable, flags.aligned },
+            outputStrides = y.strides,
+            decimalDigest = y.typecode == NPTypeCode.Decimal ? Convert.ToHexString(SHA256.HashData(y.tobytes())) : null,
+            firstNs = elapsed * (1e9 / Stopwatch.Frequency)
+        };
     }
 
     public object Time(int calls)
     {
+        long allocated = GC.GetAllocatedBytesForCurrentThread();
         long start = Stopwatch.GetTimestamp();
         for (int i = 0; i < calls; i++)
         {
             using var output = call();
         }
         long ticks = Stopwatch.GetTimestamp() - start;
-        return new { ns = ticks * (1e9 / Stopwatch.Frequency) };
+        return new { ns = ticks * (1e9 / Stopwatch.Frequency),
+                     managedBytes = GC.GetAllocatedBytesForCurrentThread() - allocated };
     }
 }
 

@@ -27,12 +27,19 @@ def samples(case):
             if not any(side.get("flags") for side in p.values())]
 
 
+def allocated(case):
+    sizes = [p["cs"]["managed_bytes"] / p["cs"]["calls"] for p in case.get("rounds", [])
+             if "managed_bytes" in p["cs"] and not any(side.get("flags") for side in p.values())]
+    return statistics.median(sizes) if sizes else ""
+
+
 def compare(before, after, out):
     if not before or before.keys() != after.keys():
         raise ValueError("Expected the same nonempty set of case numbers in both runs")
     writer = csv.writer(out, lineterminator="\n")
     writer.writerow(["id", "member", "dtype", "layout", "before_check", "after_check",
-                     "status", "best_gain", "median_gain", "before_ns", "after_ns"])
+                     "status", "best_gain", "median_gain", "before_ns", "after_ns",
+                     "before_managed_bytes", "after_managed_bytes"])
     failures = 0
     for i, a in sorted(before.items()):
         b = after[i]
@@ -41,10 +48,14 @@ def compare(before, after, out):
                 raise ValueError(f"Case {i} differs in {key}")
         row = [i, a["op"], a["dtype"], a["layout"], a["check"], b["check"]]
         x, y = samples(a), samples(b)
-        if a["check"] not in ACCEPT or b["check"] not in ACCEPT:
-            status = "excluded" if a["check"] == b["check"] else "review"
-        elif any(a.get(key) != b.get(key) for key in ("actual", "expected", "output", "check")):
+        if any(a.get(k) != b.get(k) for k in ("actual", "expected", "output", "check", "digest",
+                                              "output_flags", "output_strides", "numpy_error",
+                                              "managed_error", "error")):
             status = "review"
+        elif a["check"] not in ACCEPT:
+            status = "excluded"
+        elif "rounds" not in a and "rounds" not in b:
+            status = "verified"
         elif min(len(x), len(y)) < 3:
             status = "insufficient"
         else:
@@ -58,10 +69,10 @@ def compare(before, after, out):
                 status = "recheck"
             else:
                 status = "measured"
-            writer.writerow(row + [status, best, median, min(x), min(y)])
+            writer.writerow(row + [status, best, median, min(x), min(y), allocated(a), allocated(b)])
             continue
         failures += status in ("review", "insufficient")
-        writer.writerow(row + [status, "", "", "", ""])
+        writer.writerow(row + [status, "", "", "", "", "", ""])
     return failures
 
 

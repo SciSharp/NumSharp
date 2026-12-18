@@ -1,6 +1,7 @@
 # Cross-host DefaultEngine probes
 
 [Measurements and work plan](../../../docs/plans/cross-host-groups.md)
+· [Kernel results](../../../docs/plans/cross-host-kernels.md)
 
 Use this probe to reproduce the **layout and edge cases** or compare a proposed kernel with its baseline.
 The separate broad screen is a snapshot of the paired benchmark. Its group mapping and timings are
@@ -78,3 +79,42 @@ any change in result checks even if both pass their numerical thresholds. `reche
 below 0.95 in either time ratio. `floor` and `proxy` are diagnostic. Check very short calls and any
 change in allocation separately. These timings do not replace the bitwise oracle or the regression
 checks in the [work plan](../../../docs/plans/cross-host-groups.md).
+
+## Reproduce the kernel measurements
+
+`--expanded` keeps the first 2,456 identifiers and extends the probe to 5,035 cases. The
+additional inputs include all 15 numeric types, full-width integers, awkward vector lengths,
+integer table hits and misses, prime FFT lengths, repeated transform lanes, zero contraction
+lengths and diagonal allocation boundaries. The two final IDs exercise cold float16 tables.
+The [case report](../../../docs/plans/cross-host-kernel-cases.csv) identifies the timed subset.
+Use the same release of the probe for both builds. Keep one directory per fixed assembly
+with its `NumSharp.dll`, `GroupProbe.dll`, runtime configuration and dependencies.
+
+```sh
+python -c "import csv, pathlib; p=pathlib.Path('docs/plans/cross-host-kernel-cases.csv'); pathlib.Path('timed.txt').write_text(' '.join(r['id'] for r in csv.DictReader(p.open())))"
+python benchmark/layout/groups/run.py old.jsonl --expanded --dll old/GroupProbe.dll --ids timed.txt --cpus 2 4 --ms 6 --rounds 7
+python benchmark/layout/groups/run.py new.jsonl --expanded --dll new/GroupProbe.dll --ids timed.txt --cpus 2 4 --ms 6 --rounds 7
+python benchmark/layout/groups/compare.py --before old.jsonl --after new.jsonl > changes.csv
+```
+
+Repeat with new filenames, `--reverse`, and the new build first. For a complete correctness
+pass use `--expanded --check-only` without `--ids`. Compare the two files with the same command.
+Matching check-only pairs appear as `verified` or `excluded` in the report. The comparison
+checks the managed output digest, strides and flags, including raw Decimal bytes. The numerical
+comparison to NumPy still uses a float64 proxy for Decimal. The allocation fields count managed
+bytes per invocation on the timing thread. They exclude unmanaged result buffers.
+
+To include kernel compilation and lazy table construction, add `--fresh` with a small
+`--ids` selection. For example, select `4465 4481 4505 4570 4572 4642 4646 4810 4814 4822 4826 4834 5033 5034`.
+Each `validation_ns` then measures the first operation in a new managed worker, after input
+construction and before exporting the result. Without `--fresh`, previous cases may have warmed
+the same kernel. Warm timing rounds always exclude the validation call.
+
+[The dense math probe](../../nditer/probes/dense_math_floor.cs) compares the allocating engine
+with the same scalar operations writing into preallocated storage. It checks all result bytes
+before timing 11 alternating rounds. In PowerShell from the repository root, use
+
+```powershell
+$env:NUMSHARP_BENCHMARK_AFFINITY = '14'
+dotnet run -c Release --no-cache --file benchmark/nditer/probes/dense_math_floor.cs
+```

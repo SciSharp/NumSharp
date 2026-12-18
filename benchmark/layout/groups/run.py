@@ -1,11 +1,13 @@
 """Run after dotnet build -c Release. The Python controller is also the NumPy timing worker."""
 import argparse
 import ctypes
+import hashlib
 import json
 import os
 import subprocess
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 for key in ("OPENBLAS_NUM_THREADS", "BLIS_NUM_THREADS", "MKL_NUM_THREADS", "OMP_NUM_THREADS",
@@ -98,6 +100,10 @@ def validate(case, path, send, result):
         return "right", None
     ret = next(key for key, value in CODES.items() if value == reply["dtype"])
     result.update(expected=str(expected.dtype), actual=ret, output=reply["shape"])
+    result["digest"] = reply.get("decimalDigest") or hashlib.sha256((path / "out.bin").read_bytes()).hexdigest()
+    if "outputFlags" in reply:
+        result.update(output_flags=reply["outputFlags"], output_strides=reply["outputStrides"],
+                      validation_ns=reply["firstNs"])
     if list(expected.shape) != reply["shape"]:
         return "output-shape", None
     if np.dtype(dict(char="uint16", decimal="float64").get(ret, ret)) != expected.dtype:
@@ -110,7 +116,9 @@ def measure(fn, send, reverse, target, rounds):
     def batch(side, n):
         start = time.time()
         if side == "cs":
-            ns = send(n)["ns"]
+            result = send(n)
+            return dict(start=start, end=time.time(), ns=result["ns"], calls=n,
+                        managed_bytes=result["managedBytes"])
         else:
             tic = time.perf_counter_ns()
             for _ in range(n):
@@ -127,27 +135,44 @@ def measure(fn, send, reverse, target, rounds):
             for i in range(rounds)]
 
 
-def run(args, path, proc, output):
-    def send(msg):
-        proc.stdin.write(json.dumps(msg) + "\n")
-        proc.stdin.flush()
-        return json.loads(proc.stdout.readline())
+@contextmanager
+def worker(dll, path):
+    with subprocess.Popen(["dotnet", str(dll)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          cwd=path, text=True, encoding="utf-8") as proc:
+        def send(msg):
+            proc.stdin.write(json.dumps(msg) + "\n")
+            proc.stdin.flush()
+            return json.loads(proc.stdout.readline())
 
+        try:
+            yield send
+        finally:
+            proc.stdin.close()
+            if proc.wait():
+                raise RuntimeError("managed worker failed")
+
+
+def run(args, path, dll, output):
     np.seterr(all="ignore")
-    rows = list(enumerate(cases()))
+    rows = list(enumerate(cases(expanded=args.expanded)))
     if args.reverse:
         rows.reverse()
     selected = set(args.ids.read_text().split()) if args.ids else None
-    for i, case in rows:
-        if i % args.parts != args.part or (selected is not None and str(i) not in selected):
-            continue
-        profile, op, dtype, layout, shape, k = case
-        record = dict(id=i, profile=profile, op=op, layout=layout, k=k, cpus=args.cpus)
-        check, call = validate(case, path, send, record)
-        record["check"] = check
-        if check in ("exact", "ulp", "tolerance", "order") and not args.check_only:
-            record["rounds"] = measure(call, send, i + int(args.reverse), args.ms, args.rounds)
-        print(json.dumps(record, separators=(",", ":")), file=output, flush=True)
+    pending = [(i, c) for i, c in rows if i % args.parts == args.part
+               and (selected is None or str(i) in selected)]
+    if not pending:
+        return
+    batches = ([row] for row in pending) if args.fresh else [pending]
+    for batch in batches:
+        with worker(dll, path) as send:
+            for i, case in batch:
+                profile, op, dtype, layout, shape, k = case
+                record = dict(id=i, profile=profile, op=op, layout=layout, k=k, cpus=args.cpus)
+                check, call = validate(case, path, send, record)
+                record["check"] = check
+                if check in ("exact", "ulp", "tolerance", "order") and not args.check_only:
+                    record["rounds"] = measure(call, send, i + int(args.reverse), args.ms, args.rounds)
+                print(json.dumps(record, separators=(",", ":")), file=output, flush=True)
 
 
 if __name__ == "__main__":
@@ -160,16 +185,14 @@ if __name__ == "__main__":
     parser.add_argument("--ms", type=float, default=5)
     parser.add_argument("--ids", type=Path, help="Optional whitespace-separated case numbers")
     parser.add_argument("--check-only", action="store_true")
+    parser.add_argument("--fresh", action="store_true", help="start a fresh managed process for every selected case")
+    parser.add_argument("--expanded", action="store_true", help="include dtype, boundary and large tier cases")
+    parser.add_argument("--dll", type=Path, help="Release probe assembly from a fixed build")
     parser.add_argument("--reverse", action="store_true")
     args = parser.parse_args()
     if np.__version__ != "2.5.4":
         parser.error("Use NumPy 2.5.4 for these measurements")
     pin(args.cpus)
-    dll = Path(__file__).resolve().parent / "bin/Release/net10.0/GroupProbe.dll"
+    dll = args.dll.resolve() if args.dll else Path(__file__).resolve().parent / "bin/Release/net10.0/GroupProbe.dll"
     with tempfile.TemporaryDirectory() as folder, args.output.open("x") as stream:
-        with subprocess.Popen(["dotnet", str(dll)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                              cwd=folder, text=True, encoding="utf-8") as worker:
-            run(args, Path(folder), worker, stream)
-            worker.stdin.close()
-            if worker.wait():
-                raise RuntimeError("managed worker failed")
+        run(args, Path(folder), dll, stream)
