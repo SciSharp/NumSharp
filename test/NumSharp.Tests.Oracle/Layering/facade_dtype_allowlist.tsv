@@ -8,8 +8,8 @@ APIs/np.iinfo.cs	1	21	# stays (D): iinfo describes a dtype - each integer class'
 APIs/np.memoryview.cs	2	16	# stays (D): the buffer protocol's format characters of each dtype
 APIs/np.nditer.Typed.cs	0	1	# stays (C): nditer<T>'s C# element-type check (a typed ref needs the exact type)
 APIs/np.vectorize.cs	0	2	# stays (C): the C# delegate's return type and the output's dtype
-Casting/Implicit/NDArray.Explicit.ManagedArrays.cs	6	3	# stays (C) CLR array casts preserve text units, enforce ASCII and format char and decimal without losing code units or scale
-Casting/Implicit/NDArray.Explicit.ManagedLists.cs	1	0	# stays (C) the explicit List<T> cast distinguishes text units from parsed numeric elements
+Casting/Implicit/NDArray.Explicit.ManagedArrays.cs	18	2	# stays (C) CLR array casts write fixed-width and StringDType elements directly to the destination, check ASCII and preserve Char units and Decimal scale
+Casting/Implicit/NDArray.Explicit.ManagedLists.cs	2	0	# stays (C) CLR List<T> casts select text conversion for both the source array and direct storage reads
 Casting/Implicit/NDArray.Explicit.SpanViews.cs	0	1	# stays (C) a Span<T> or Memory<T> alias requires an exact match to the CLR element type
 Casting/Implicit/NDArray.Implicit.ValueTypes.cs	6	8	# stays (C) scalar CLR casts check integer ranges and complex truth or refusals (QA-42) and parse decimal directly from either text representation
 Casting/NDArray.ToString.cs	0	1	# stays (C): NumSharp's char dtype prints as text (no NumPy dtype)
