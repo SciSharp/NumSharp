@@ -457,12 +457,13 @@ namespace NumSharp.Backends.Sorting
                 nKth = ks.Length,
             };
 
-            // Only strided lines need a gather buffer. A single-kth float
-            // line rents its NaN stash lazily, on the first actual NaN.
+            // Strided lines gather values. A long Decimal line uses the
+            // same space for its keys and payload. Float lines rent a NaN
+            // stash lazily, only if single-kth compaction needs one.
             long lineBytes = N * elsize;
             try
             {
-                if (ctx.inStride != elsize || (tc == NPTypeCode.Decimal && ks.Length == 1 && N >= DecimalKeyMin))
+                if (ctx.inStride != elsize || (tc == NPTypeCode.Decimal && N >= DecimalKeyMin))
                     ctx.scratch = (byte*)SizeBucketedBufferPool.Take(lineBytes);
                 fixed (long* pk = ks)
                 {
@@ -576,8 +577,7 @@ namespace NumSharp.Backends.Sorting
         {
             long n = c->n;
             long s = c->inStride;
-            if (typeof(T) == typeof(decimal) && c->nKth == 1 && n >= DecimalKeyMin &&
-                SelectDecimal(line, null, c))
+            if (typeof(T) == typeof(decimal) && n >= DecimalKeyMin && SelectDecimal(line, null, c))
                 return;
             if (s == sizeof(T))
             {
@@ -714,7 +714,10 @@ namespace NumSharp.Backends.Sorting
             if (!AxisSort.TryDecimalKeys(line, c->inStride, c->n, keys, payload,
                     canonicalOnly: false, keepBits: indices == null))
                 return false;
-            QuickSelect.SelectSingleKth(keys, payload, c->n, c->kth[0]);
+            if (c->nKth == 1)
+                QuickSelect.SelectSingleKth(keys, payload, c->n, c->kth[0]);
+            else
+                QuickSelect.PartitionAtMany(keys, payload, c->n, c->kth, c->nKth);
             if (indices == null)
             {
                 for (long i = 0; i < c->n; i++)
@@ -754,7 +757,7 @@ namespace NumSharp.Backends.Sorting
 
         private static void ArgPartLine<T>(byte* inLine, byte* outLine, PartCtx* c) where T : unmanaged, IComparable<T>
         {
-            if (typeof(T) == typeof(decimal) && c->nKth == 1 && c->n >= DecimalKeyMin &&
+            if (typeof(T) == typeof(decimal) && c->nKth != 0 && c->n >= DecimalKeyMin &&
                 SelectDecimal(inLine, c->idx != null ? c->idx : (long*)outLine, c))
             {
                 ScatterIndices(outLine, c);
