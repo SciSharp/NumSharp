@@ -13,6 +13,8 @@ namespace NumSharp.Backends.Kernels
     {
         private static readonly DenseUnaryLookup Exp = new(UnaryOp.Exp);
         private static readonly DenseUnaryLookup Sin = new(UnaryOp.Sin);
+        private static readonly DenseUnaryLookup Cos = new(UnaryOp.Cos);
+        private static readonly DenseUnaryLookup Log = new(UnaryOp.Log);
         private static readonly DenseUnaryLookup Exp2 = new(UnaryOp.Exp2);
         private static readonly DenseUnaryLookup Cosh = new(UnaryOp.Cosh);
         private static readonly DenseUnaryLookup Sinh = new(UnaryOp.Sinh);
@@ -34,6 +36,8 @@ namespace NumSharp.Backends.Kernels
         {
             UnaryOp.Exp => Exp,
             UnaryOp.Sin => Sin,
+            UnaryOp.Cos => Cos,
+            UnaryOp.Log => Log,
             UnaryOp.Exp2 => Exp2,
             UnaryOp.Cosh => Cosh,
             UnaryOp.Sinh => Sinh,
@@ -149,13 +153,16 @@ namespace NumSharp.Backends.Kernels
         internal bool TryApply(NPTypeCode input, NPTypeCode output,
             byte* src, byte* dst, long n, UnaryKernel kernel)
         {
-            if (n < 4096 && (!(HasConstantTails || UseSmallDomain) || n < 512)) return false;
             if (_op == UnaryOp.Sign && input is not (NPTypeCode.Decimal or NPTypeCode.Complex))
                 return false;
+            if (n < 512) return false;
+            // Only extend the new operations to promoting integer loops. Keep
+            // the existing thresholds and dispatch for floating-point inputs.
+            if (input == output && (_op is UnaryOp.Cos or UnaryOp.Log ||
+                (n < 4096 && !(HasConstantTails || UseSmallDomain)))) return false;
             if (output == NPTypeCode.Half && input is NPTypeCode.Boolean or NPTypeCode.Byte or NPTypeCode.SByte)
             {
                 var lookup = _bytes;
-                if (n < 65536 && !lookup.IsValueCreated && !HasConstantTails && !UseSmallDomain) return false;
                 fixed (Half* table = lookup.Value)
                 {
                     Half* values = table + 128;
@@ -187,26 +194,31 @@ namespace NumSharp.Backends.Kernels
                     return true;
                 }
                 var table = input == NPTypeCode.Int16 ? _shorts : _ushorts;
-                if (UseSmallDomain && !table.IsValueCreated)
+                // Select the full table by the original call size. A short
+                // in-range prefix must not postpone construction on every call.
+                const int fullThreshold = 262144;
+                if (!table.IsValueCreated && (n < fullThreshold || UseSmallDomain))
                 {
                     // A signed word plus 128 wraps into [0, 255] exactly
                     // for [-128, 127]. UInt16 and Char must fit [0, 127].
-                    // On a miss the full table or ordinary loop rewrites
-                    // this fresh result from the beginning.
+                    // Avoid building either table for a short, full-range input.
                     int bias = input == NPTypeCode.Int16 ? 128 : 0;
-                    fixed (float* p = _small.Value)
+                    if (unchecked((ushort)(*(ushort*)src + bias)) < 128 + bias)
                     {
                         long i = 0;
-                        for (; i < n; i++)
-                        {
-                            int x = ((ushort*)src)[i];
-                            if (unchecked((ushort)(x + bias)) >= 128 + bias) break;
-                            ((float*)dst)[i] = p[128 + unchecked((short)x)];
-                        }
+                        fixed (float* p = _small.Value)
+                            for (; i < n; i++)
+                            {
+                                int x = ((ushort*)src)[i];
+                                if (unchecked((ushort)(x + bias)) >= 128 + bias) break;
+                                ((float*)dst)[i] = p[128 + unchecked((short)x)];
+                            }
                         if (i == n) return true;
+                        if (n < fullThreshold)
+                            return Finish(kernel, (ushort*)src + i, (float*)dst + i, n - i);
                     }
                 }
-                if (n < 262144 && !table.IsValueCreated) return false;
+                if (n < fullThreshold && !table.IsValueCreated) return false;
                 fixed (float* values = table.Value)
                     for (long i = 0; i < n; i++) ((float*)dst)[i] = values[((ushort*)src)[i]];
                 return true;
@@ -216,13 +228,13 @@ namespace NumSharp.Backends.Kernels
             {
                 // The first table and generic loop cost more than a small input's
                 // scalar math. Once the table exists, smaller calls can reuse it.
-                if (n < (HasConstantTails || UseSmallDomain ? 4096 : 524288) && !_wide.IsValueCreated) return false;
+                if (n < 4096 && !_wide.IsValueCreated) return false;
                 switch (input)
                 {
-                    case NPTypeCode.Int32: return Wide((int*)src, (double*)dst, n);
-                    case NPTypeCode.UInt32: return Wide((uint*)src, (double*)dst, n);
-                    case NPTypeCode.Int64: return Wide((long*)src, (double*)dst, n);
-                    case NPTypeCode.UInt64: return Wide((ulong*)src, (double*)dst, n);
+                    case NPTypeCode.Int32: return Wide((int*)src, (double*)dst, n, kernel);
+                    case NPTypeCode.UInt32: return Wide((uint*)src, (double*)dst, n, kernel);
+                    case NPTypeCode.Int64: return Wide((long*)src, (double*)dst, n, kernel);
+                    case NPTypeCode.UInt64: return Wide((ulong*)src, (double*)dst, n, kernel);
                 }
             }
 
@@ -274,18 +286,26 @@ namespace NumSharp.Backends.Kernels
             }
         }
 
+        // Only called for contiguous inputs and fresh outputs. A late miss
+        // leaves the already written prefix intact, including exact NaN bits.
+        private static bool Finish(UnaryKernel kernel, void* src, void* dst, long n)
+        {
+            long stride = 1;
+            kernel(src, dst, &stride, &n, 1, n);
+            return true;
+        }
+
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        private bool Wide<T>(T* src, double* dst, long n) where T : unmanaged, IBinaryInteger<T>
+        private bool Wide<T>(T* src, double* dst, long n, UnaryKernel kernel) where T : unmanaged, IBinaryInteger<T>
         {
             if (_op != UnaryOp.Exp && !HasConstantTails)
             {
                 if (unchecked((ulong)(long.CreateSaturating(*src) + Radius)) >= 2 * Radius) return false;
-                // A miss leaves the ordinary loop in charge of the entire fresh output.
                 fixed (double* values = _wide.Value)
                     for (long i = 0; i < n; i++)
                     {
                         ulong at = unchecked((ulong)(long.CreateSaturating(src[i]) + Radius));
-                        if (at >= 2 * Radius) return false;
+                        if (at >= 2 * Radius) return Finish(kernel, src + i, dst + i, n - i);
                         dst[i] = values[at];
                     }
             }

@@ -134,13 +134,23 @@ call of 262,144 elements builds the table. Repeated calls of 512 elements or mor
 float16 length can reuse the table. The table is published once through `Lazy<T>`.
 See `HalfArgMathTests`, `UnaryTableTests` and `UnaryTableOracleTests`.
 
-For other dtypes, `exp`, `sin`, `exp2`, `cosh`, `sinh`, `log10`, `tan` and `arctan` use a warm
-minimum of 4,096. Boolean and byte inputs share a float16 table per
-operation from 65,536 elements. Int16 and UInt16 (also Char) have separate float32 tables from
-262,144 elements. Preserve the promoting scalar loop even when the float32 array kernel uses SIMD.
-Int32 through UInt64 use float64 tables on [−1024, 1023] from 524,288 inputs. Outside that interval
-`exp` already rounds to zero or infinity. The other seven retry the ordinary loop on a miss.
-Single, Double, Decimal and Complex compare equal raw runs of at least 16 values, use the ordinary
+For `exp`, `sin`, `cos`, `log`, `exp2`, `cosh`, `sinh`, `log10`, `tan` and `arctan`, promoting
+integer loops use `DenseUnaryLookup` from 512 elements. Boolean and byte inputs share a float16
+table per operation. Int16 and UInt16 (also Char) use the compact float32 table on [−128, 127]
+until an input of at least 262,144 elements builds the full signed or unsigned table. Test this
+threshold against the original length. Preserve the promoting scalar loop even when the float32
+array kernel uses SIMD. Int32 through UInt64 build float64 tables on [−1024, 1023] from 4,096
+inputs. Outside that interval `exp` already rounds to zero or infinity. The others resume the
+ordinary loop at the first miss. See `IntegerUnaryLookupTests`.
+
+For `arctan2` the ordinary binary loop resolves the dtype. Equal integer dtypes, two dense inputs,
+a fresh result in their natural promotion tier and at least 512 elements permit `IntegerAtan2`.
+It checks both coordinates in their original width before indexing a 16 by 16 table. A miss
+resumes the dense mixed kernel at that element. A signed inner stride uses the chunk loop.
+See `StridedFloatTierTests`.
+
+For the eight unary operations above other than `cos` and `log`, Single, Double, Decimal and
+Complex use a 4,096 element minimum. They compare equal raw runs of at least 16 values, use the ordinary
 kernel once per run, then resume the ordinary loop on an irregular suffix. The bit comparison keeps
 both zero signs and every NaN payload distinct. See `DenseArgMathTests` and `DenseArgMathOracleTests`.
 
@@ -157,10 +167,9 @@ Only those two new kernels can clamp. For those kernels AVX2 clamps eight Int16 
 before gathering. Branching on the two tails slowed full-range signed data. The scalar
 tail complements negative values so both signs share a single upper bound of 127.
 The other four try the compact float32 table on
-Int16, UInt16 and Char. Unsigned inputs must fit [0, 127]. A miss retries the full line
-using the ordinary loop, or the complete 65,536-entry table if warm or at least 262,144
-elements long. Wide integers use [−1024, 1023] with a 4,096-element cold threshold.
-The fallback can overwrite a partial result because this route only receives a fresh output.
+Int16, UInt16 and Char. Unsigned inputs must fit [0, 127]. A miss resumes the ordinary loop
+at the first out-of-range word, or uses the complete 65,536-entry table if warm or at least
+262,144 elements long. Wide integers use [−1024, 1023] with a 4,096-element cold threshold.
 Identical raw runs on float32, float64, Decimal and complex128 reuse the original kernel.
 Irregular dense float64 `tanh` has an AVX2/FMA loop. See `SixMathTests`, `SixMathOracleTests`
 and [the six-function report](../../docs/plans/six-math.md).
