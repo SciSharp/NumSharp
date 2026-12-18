@@ -177,7 +177,10 @@ namespace NumSharp.Backends
                 if (array.Shape.IsContiguous || array.Shape.IsFContiguous)
                     return ClosePath.Dense;
             }
-            if (a.typecode == NPTypeCode.Decimal && a.ndim != 0 && InexactPromote(b.typecode) == NPTypeCode.Double)
+            // The operator composition needs generated kernels. Diagnostic
+            // runs with generation disabled can still use the iterator.
+            if (a.typecode == NPTypeCode.Decimal && a.ndim != 0 && InexactPromote(b.typecode) == NPTypeCode.Double &&
+                DirectILKernelGenerator.Enabled)
             {
                 // A Decimal outer broadcast amortizes casting the two inputs
                 // before expanding them. Repeating the cast for every pair lost.
