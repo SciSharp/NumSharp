@@ -9,6 +9,9 @@ rejections. Six additional int32 controls reproduce the earlier input distributi
 [All 150 operation and dtype combinations](worker2-top-10-dtypes-summary.csv) ·
 [Per-size timings, inputs and checks](worker2-top-10-dtypes.csv)
 
+The [follow-up on strided reductions](strided-integer-reductions.md) covers the
+column-sum gap below, products and reductions along a matrix axis.
+
 ## Where NumPy leads
 
 The table preserves the previous rank order. It compares native input dtypes
