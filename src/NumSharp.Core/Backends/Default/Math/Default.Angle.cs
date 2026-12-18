@@ -22,8 +22,8 @@ namespace NumSharp.Backends
         ///     never matrices or chararrays: the facade decides the class first, and the lanes, casts and scalars below are
         ///     plain arrays). The plan's phase PE (E1) made it this override of a <c>TensorEngine</c> member; it was an
         ///     internal static of DefaultEngine.</para>
-        ///     <para>The real path computes <c>arctan2</c> in float64 and casts to the tier: its only values are +0, pi and
-        ///     NaN, so the cast is exact and matches NumPy computing at the tier (verified against NumPy 2.4.2).</para>
+        ///     <para>Dense real inputs select +0, pi or NaN in the result tier directly. The general real path computes
+        ///     <c>arctan2</c> in float64 and casts to that tier.</para>
         /// </remarks>
         [NDScoped] // the lanes, the float64 cast, the 0-d zero and the float64 angle before the tier cast are this call's own
         public override NDArray Angle(NDArray z, bool deg = false)
@@ -35,7 +35,11 @@ namespace NumSharp.Backends
             if (Strings.NDStringUfuncs.IsString(z))
                 throw Strings.NDStringUfuncs.NotSupportedForInputTypes("arctan2");
             NDArray a;
-            if (z.typecode == NPTypeCode.Complex)
+            if (TryDenseAngle(z) is { } dense)
+            {
+                a = dense;
+            }
+            else if (z.typecode == NPTypeCode.Complex)
             {
                 // NumPy: a = arctan2(z.imag, z.real). Both lanes are float64 VIEWS onto the Complex
                 // storage (the FFT driver's strided complex->real read), so the product is float64 and
@@ -69,6 +73,38 @@ namespace NumSharp.Backends
             }
 
             return a;
+        }
+
+        // arctan2(+0, x) depends only on the sign bit and NaN payload. Avoid
+        // the intermediate double arrays when input and output can be walked
+        // in the same physical order. Keep scalar and nontrivial layouts on
+        // the ufunc path, including the iterator's singleton-axis strides.
+        private unsafe NDArray? TryDenseAngle(NDArray z)
+        {
+            var shape = z.Shape;
+            if (shape.size < 32 || shape.IsBroadcasted || (!shape.IsContiguous && !shape.IsFContiguous) ||
+                (shape.dimensions.Length > 1 && Array.IndexOf(shape.dimensions, 1L) >= 0) ||
+                GetType() != typeof(DefaultEngine) || !ReferenceEquals(this, TensorEngine.Default))
+                return null;
+
+            var input = z.typecode;
+            var layout = CanonicalResultShape(shape, !shape.IsContiguous);
+            bool zero = input is NPTypeCode.Boolean or NPTypeCode.Byte or NPTypeCode.UInt16 or NPTypeCode.Char
+                or NPTypeCode.UInt32 or NPTypeCode.UInt64;
+            var result = NewArray(input == NPTypeCode.Complex ? NPTypeCode.Double : AngleRealTier(input), layout, fillZeros: zero);
+            if (input == NPTypeCode.Complex)
+            {
+                // Load the two interleaved lanes directly. Use exactly the
+                // float64 arctan2 loop, including the signed zero quadrants.
+                var src = (System.Numerics.Complex*)z.Address + shape.offset;
+                var dst = (double*)result.Address;
+                for (long i = 0; i < shape.size; i++)
+                    dst[i] = Math.Atan2(src[i].Imaginary, src[i].Real);
+            }
+            else if (!zero)
+                Kernels.RealSign.Angle(input, (byte*)z.Address + shape.offset * z.dtypesize, result.Address, shape.size);
+            GC.KeepAlive(z);
+            return result;
         }
 
         /// <summary>

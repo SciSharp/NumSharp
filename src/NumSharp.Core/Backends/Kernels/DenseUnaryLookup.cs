@@ -3,6 +3,7 @@ using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 using NumSharp.Utilities;
 
 namespace NumSharp.Backends.Kernels
@@ -18,6 +19,10 @@ namespace NumSharp.Backends.Kernels
         private static readonly DenseUnaryLookup Log10 = new(UnaryOp.Log10);
         private static readonly DenseUnaryLookup Tan = new(UnaryOp.Tan);
         private static readonly DenseUnaryLookup ATan = new(UnaryOp.ATan);
+        private static readonly DenseUnaryLookup ASin = new(UnaryOp.ASin);
+        private static readonly DenseUnaryLookup ACos = new(UnaryOp.ACos);
+        private static readonly DenseUnaryLookup Expm1 = new(UnaryOp.Expm1);
+        private static readonly DenseUnaryLookup Sign = new(UnaryOp.Sign);
 
         internal static DenseUnaryLookup? For(UnaryOp op) => op switch
         {
@@ -29,6 +34,10 @@ namespace NumSharp.Backends.Kernels
             UnaryOp.Log10 => Log10,
             UnaryOp.Tan => Tan,
             UnaryOp.ATan => ATan,
+            UnaryOp.ASin => ASin,
+            UnaryOp.ACos => ACos,
+            UnaryOp.Expm1 => Expm1,
+            UnaryOp.Sign => Sign,
             _ => null
         };
 
@@ -69,6 +78,21 @@ namespace NumSharp.Backends.Kernels
 
         private float[] BuildShorts(bool signed)
         {
+            if (HasConstantTails)
+            {
+                // Only -1, 0, 1 are in-domain for the inverse trig functions.
+                // At -128 and +127 float32 expm1 is already -1 and +inf.
+                // Use the promoting kernel, including its NaN representation.
+                short* samples = stackalloc short[256];
+                for (int i = 0; i < 256; i++) samples[i] = (short)(i - 128);
+                var compact = new float[256];
+                var promote = DirectILKernelGenerator.GetUnaryKernel(
+                    new UnaryKernelKey(NPTypeCode.Int16, NPTypeCode.Single, _op, true));
+                long step = 1, count = 256;
+                fixed (float* p = compact)
+                    promote(samples, p, &step, &count, 1, count);
+                return compact;
+            }
             var table = new float[65536];
             if (_op == UnaryOp.Exp)
             {
@@ -109,11 +133,13 @@ namespace NumSharp.Backends.Kernels
         internal bool TryApply(NPTypeCode input, NPTypeCode output,
             byte* src, byte* dst, long n, UnaryKernel kernel)
         {
-            if (n < 4096) return false;
+            if (n < 4096 && (!HasConstantTails || n < 512)) return false;
+            if (_op == UnaryOp.Sign && input is not (NPTypeCode.Decimal or NPTypeCode.Complex))
+                return false;
             if (output == NPTypeCode.Half && input is NPTypeCode.Boolean or NPTypeCode.Byte or NPTypeCode.SByte)
             {
                 var lookup = _bytes;
-                if (n < 65536 && !lookup.IsValueCreated) return false;
+                if (n < 65536 && !lookup.IsValueCreated && !HasConstantTails) return false;
                 fixed (Half* table = lookup.Value)
                 {
                     Half* values = table + 128;
@@ -128,6 +154,20 @@ namespace NumSharp.Backends.Kernels
             }
             if (output == NPTypeCode.Single && input is NPTypeCode.Int16 or NPTypeCode.UInt16 or NPTypeCode.Char)
             {
+                if (HasConstantTails)
+                {
+                    fixed (float* p = _shorts.Value)
+                    {
+                        float* values = p + 128;
+                        if (input == NPTypeCode.Int16)
+                            for (long i = 0; i < n; i++)
+                                ((float*)dst)[i] = values[Math.Clamp((int)((short*)src)[i], -128, 127)];
+                        else
+                            for (long i = 0; i < n; i++)
+                                ((float*)dst)[i] = values[Math.Min((int)((ushort*)src)[i], 127)];
+                    }
+                    return true;
+                }
                 var table = input == NPTypeCode.Int16 ? _shorts : _ushorts;
                 if (n < 262144 && !table.IsValueCreated) return false;
                 fixed (float* values = table.Value)
@@ -139,7 +179,7 @@ namespace NumSharp.Backends.Kernels
             {
                 // The first table and generic loop cost more than a small input's
                 // scalar math. Once the table exists, smaller calls can reuse it.
-                if (n < 524288 && !_wide.IsValueCreated) return false;
+                if (n < (HasConstantTails ? 4096 : 524288) && !_wide.IsValueCreated) return false;
                 switch (input)
                 {
                     case NPTypeCode.Int32: return Wide((int*)src, (double*)dst, n);
@@ -161,10 +201,12 @@ namespace NumSharp.Backends.Kernels
             };
         }
 
+        private bool HasConstantTails => _op is UnaryOp.ASin or UnaryOp.ACos or UnaryOp.Expm1;
+
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private bool Wide<T>(T* src, double* dst, long n) where T : unmanaged, IBinaryInteger<T>
         {
-            if (_op != UnaryOp.Exp)
+            if (_op != UnaryOp.Exp && !HasConstantTails)
             {
                 if (unchecked((ulong)(long.CreateSaturating(*src) + Radius)) >= 2 * Radius) return false;
                 // A miss leaves the ordinary loop in charge of the entire fresh output.
@@ -178,14 +220,37 @@ namespace NumSharp.Backends.Kernels
             }
             else
             {
-                // exp(-1024) is already zero and exp(1023) is already infinity.
+                // At the table bounds exp has reached zero and +inf, expm1 has
+                // reached -1 and +inf, and asin/acos return the ordinary loop's
+                // out-of-domain NaN on each side of [-1, 1].
                 // Saturating conversion also puts the upper half of uint64 on the correct side.
                 fixed (double* values = _wide.Value)
-                    for (long i = 0; i < n; i++)
+                {
+                    long i = 0;
+                    if (HasConstantTails && Avx2.IsSupported)
+                    {
+                        // Clamp in the input type before treating the indices
+                        // as signed offsets from the middle of the table.
+                        T lo = T.CreateSaturating(-Radius), hi = T.CreateChecked(Radius - 1);
+                        if (sizeof(T) == 4)
+                            for (; i <= n - 4; i += 4)
+                            {
+                                var x = Vector128.Min(Vector128.Max(Vector128.Load(src + i), Vector128.Create(lo)), Vector128.Create(hi));
+                                Avx2.GatherVector256(values + Radius, x.AsInt32(), 8).Store(dst + i);
+                            }
+                        else
+                            for (; i <= n - 4; i += 4)
+                            {
+                                var x = Vector256.Min(Vector256.Max(Vector256.Load(src + i), Vector256.Create(lo)), Vector256.Create(hi));
+                                Avx2.GatherVector256(values + Radius, x.AsInt64(), 8).Store(dst + i);
+                            }
+                    }
+                    for (; i < n; i++)
                     {
                         long x = Math.Clamp(long.CreateSaturating(src[i]), -Radius, Radius - 1);
                         dst[i] = values[x + Radius];
                     }
+                }
             }
             return true;
         }

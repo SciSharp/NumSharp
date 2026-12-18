@@ -130,6 +130,10 @@ namespace NumSharp.Backends.Kernels
             if (!Enabled)
                 throw new InvalidOperationException("IL generation is disabled");
 
+            if (key.IsContiguous && key.Op == UnaryOp.Sign && key.InputType == key.OutputType &&
+                RealSign.Kernel(key.InputType) is { } sign)
+                return sign;
+
             // Hand-written contiguous Half loops already have static delegates.
             // A dictionary lookup on every short abs or conjugate call costs a
             // significant part of the loop. Only generated IL needs the cache.
