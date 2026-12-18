@@ -849,15 +849,19 @@ namespace NumSharp.Backends
             return result;
         }
 
-        // Only the allocating, unmasked path above can reuse a result. Keep casts, caller-owned
-        // outputs and user-supplied iterator bodies on their original schedules.
+        // Only the allocating, unmasked path above can reuse a result. The unbuffered
+        // inner loop includes any scalar conversion. Buffered casts keep their own schedule.
         private static bool CanReuseBroadcastUnary(UnaryOp op, NPTypeCode input, NPTypeCode output)
             => op switch
             {
                 UnaryOp.Abs => input == NPTypeCode.Complex && output == NPTypeCode.Double,
                 UnaryOp.Sqrt => input == NPTypeCode.Half && output == NPTypeCode.Half,
-                UnaryOp.Exp or UnaryOp.Sin or UnaryOp.Cos or UnaryOp.Log =>
-                    input == output && input is NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Double,
+                UnaryOp.Exp or UnaryOp.Exp2 or UnaryOp.Expm1 or
+                UnaryOp.Log or UnaryOp.Log1p or UnaryOp.Log2 or UnaryOp.Log10 or
+                UnaryOp.Sin or UnaryOp.Cos or UnaryOp.Tan or
+                UnaryOp.ASin or UnaryOp.ACos or UnaryOp.ATan or
+                UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Tanh or
+                UnaryOp.Asinh or UnaryOp.Acosh or UnaryOp.Atanh => true,
                 _ => false
             };
 

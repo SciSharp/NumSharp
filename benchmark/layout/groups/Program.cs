@@ -34,7 +34,8 @@ sealed class Probe : IDisposable
         if (odd)
             return Keep(src.view());
 
-        var x = Keep(type == NPTypeCode.Decimal ? src.astype(type) : src.copy(layout == "F" ? 'F' : 'C'));
+        using var converted = type == NPTypeCode.Decimal ? src.astype(type) : null;
+        var x = Keep((converted ?? src).copy(layout == "F" ? 'F' : 'C'));
         if (layout == "readonly") x.setflags(write: false);
         if (layout == "align-off") x.setflags(align: false);
         return x;

@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
 using NumSharp.Backends.Kernels;
 using NumSharp.Utilities;
 using NumSharp.Utilities.Maths;
@@ -105,8 +106,8 @@ namespace NumSharp.Backends
             // gemv: matrix @ column-vector (N == 1) with the contraction axis contiguous in
             // both operands (A's rows and x). The general GEMM degenerates here — a length-1
             // inner loop plus pointless packing — so route to a dedicated SIMD dot-per-row
-            // kernel (~6-7x). Non-contiguous K (e.g. a transposed A) falls through to the
-            // stride-aware GEMM below. Byte-identical to the general path for the small K the
+            // kernel (~6-7x). A contiguous column instead permits SIMD across output rows.
+            // Byte-identical to the general path for the small K the
             // matmul oracle pins (both are a sequential scalar dot there).
             if (N == 1 && aStride1 == 1 && bStride0 == 1)
             {
@@ -129,6 +130,9 @@ namespace NumSharp.Backends
                     float* a = (float*)left.Address   + lShape.offset;
                     float* b = (float*)right.Address  + rShape.offset;
                     float* c = (float*)result.Address + result.Shape.offset;
+                    if (N == 1 && aStride0 == 1 &&
+                        Vector256.IsHardwareAccelerated && SimdMatMul.TryColumnGemv(a, aStride1, b, bStride0, c, M, K))
+                        return true;
                     SimdMatMul.MatMulFloat(a, aStride0, aStride1, b, bStride0, bStride1, c, M, N, K);
                     return true;
                 }
@@ -138,6 +142,9 @@ namespace NumSharp.Backends
                     double* a = (double*)left.Address   + lShape.offset;
                     double* b = (double*)right.Address  + rShape.offset;
                     double* c = (double*)result.Address + result.Shape.offset;
+                    if (N == 1 && aStride0 == 1 &&
+                        Vector256.IsHardwareAccelerated && SimdMatMul.TryColumnGemv(a, aStride1, b, bStride0, c, M, K))
+                        return true;
                     SimdMatMul.MatMulDouble(a, aStride0, aStride1, b, bStride0, bStride1, c, M, N, K);
                     return true;
                 }

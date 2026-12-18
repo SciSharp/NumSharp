@@ -372,13 +372,10 @@ namespace NumSharp.Backends
             if (yScalar && xContiguous)
                 return ExecutionPath.SimdScalarLeft;
 
-            // Check for inner-contiguous (chunk-able)
-            long yInner = yStrides[ndim - 1];
-            long xInner = xStrides[ndim - 1];
-            if ((yInner == 1 || yInner == 0) && (xInner == 1 || xInner == 0))
-                return ExecutionPath.SimdChunk;
-
-            return ExecutionPath.General;
+            // The chunk kernel's scalar inner loop accepts both signed strides, including
+            // zero. Decompose the outer coordinates once per row, as in NumPy's BINARY_LOOP.
+            // Both callers have already handled empty operands and allocate a dense result.
+            return ExecutionPath.SimdChunk;
         }
 
         /// <summary>
