@@ -98,16 +98,26 @@ a time on x86 with FMA. The ratio squared plus one inside each magnitude is fuse
 stays two operations. Exceptional blocks, tails and other CPUs use `NDComplexMath.Abs`. A NaN in
 either component counts for the whole element, even when the other component is infinite.
 
-`CloseScan.ComplexViews.cs` uses unbuffered NDIter chunks for the other nonempty numeric pairs
-with a complex operand. A mask needs the layout of the final Boolean OR in `numeric.py`. A
+`CloseScan.RunViews` uses unbuffered NDIter chunks for nonempty numeric pairs selected by
+`GetClosePath`. A mask needs the layout of the final Boolean OR in `numeric.py`. A
 stride-zero reference can vote differently once `abs(y)` has materialized. Keep the shape-only
 calculation separate from `allclose`, which exits on a failed chunk. A 0-d result owns its
 immutable Boolean. A float16 or float32 reference rounds both tolerance operations in its own
 precision. A weak complex literal beside either dtype subtracts in complex64. A literal reference
 uses Python's scalar `abs` and double arithmetic for the tolerance. `CloseScan.ComplexNarrow.cs`
-vectorizes these low-precision cases with AVX2 and FMA. See `Logic/CloseScanTests.cs`,
-`Logic/ComplexCloseTests.cs`, `Logic/ComplexCloseViewTests.cs`, the `logic` corpus and
-`docs/plans/default-engine-performance.md` for the scope and measurements.
+vectorizes these low-precision cases with AVX2 and FMA.
+
+For real pairs, `CloseScan.RealViews.cs` promotes only the reference with `result_type(y, 1.)`
+before choosing the subtraction precision. An int8 array minus float16 subtracts in float16,
+int16 minus float16 in float32, and int32 minus float16 in float64. All three tolerances round
+in float16. For a Python reference only the completed tolerance is cast, and `isfinite` checks
+the original literal even if the cast overflowed. Keep Python integer equality exact when
+both operands are literals. `CloseScan.Double.cs` loads integer lanes directly into the double
+comparison and normalizes Boolean bytes. A small integer reference can use exact equality
+when the maximum tolerance is below one. The retained conversion and composition paths in
+`WidenInline` and `GetClosePath` come from the paired size sweep. See `Logic/RealCloseViewTests.cs`,
+`Logic/CloseScanTests.cs`, `Logic/ComplexCloseTests.cs`, `Logic/ComplexCloseViewTests.cs`, the
+`logic` corpus and `docs/plans/default-engine-performance.md` for verification and measurements.
 
 ## The comparison ufuncs
 
