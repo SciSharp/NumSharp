@@ -53,6 +53,7 @@ namespace NumSharp
             // strides so rectangular Fortran matrices need neither a transpose nor a copy.
             var layout = physical == 'F' ? new Shape(new long[] { N, cols }, 'F', copy: false) : Shape.Matrix(N, cols);
             if (k == 0 && N == cols && N >= 32 && layout.size < SizeBucketedBufferPool.MaxPoolableBytes / sizeof(float)
+                && layout.size <= SizeBucketedBufferPool.MaxFilledBytes / sizeof(float)
                 && dtype?.typecode == NPTypeCode.Single && !SizeBucketedBufferPool.GuardPagesEnabled)
                 return SingleEye(dtype, layout, N);
             var m = new NDArray(dtype ?? DType.Double, layout, true);

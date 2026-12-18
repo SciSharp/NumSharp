@@ -33,7 +33,10 @@ namespace NumSharp
         // still use the zero allocator and only touch the pages containing ones.
         private static unsafe NDArray SingleEye(DType dtype, Shape shape, int side)
         {
-            var a = RentMatrix<float>(dtype, shape, out bool zeroed);
+            bool zeroed = false;
+            var a = shape.size * sizeof(float) >= OsVirtualMemory.ThresholdBytes
+                ? RentMatrix<float>(dtype, shape, out zeroed)
+                : new NDArray(dtype, shape, false);
             float* p = (float*)a.Storage.Address;
             if (!zeroed)
                 SquareMatrixFill.ClearEye((byte*)p, (int)(shape.size * sizeof(float)));

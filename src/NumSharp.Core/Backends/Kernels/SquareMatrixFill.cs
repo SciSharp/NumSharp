@@ -9,10 +9,6 @@ namespace NumSharp.Backends.Kernels
     /// <summary>Dense numeric square constructors. Both callers bound the byte count before narrowing it.</summary>
     internal static unsafe class SquareMatrixFill
     {
-        // At 10 MB cached vectors won. At 20 and 40 MB streaming the two runs
-        // won on Windows. Worker2 favored cached stores throughout.
-        private static readonly long StreamingTriangleBytes = EnvVars.StreamingFillThreshold(16);
-
         // A recycled buffer can have any contents. In a previously diagonal matrix most
         // blocks are zero, so on Linux check all their bits before skipping their stores.
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
@@ -62,7 +58,9 @@ namespace NumSharp.Backends.Kernels
             new Span<T>(&ones, 32 / sizeof(T)).Fill(one);
             int rowBytes = side * sizeof(T);
             byte* row = (byte*)dst;
-            if (Avx.IsSupported && side * rowBytes >= StreamingTriangleBytes)
+            // Cached stores won the repeat at 16 and 20 MB, streaming won at 40 MB
+            // on Windows. Share the existing scalar-fill policy and its override.
+            if (Avx.IsSupported && side * rowBytes >= SizeBucketedBufferPool.StreamingFillBytes)
             {
                 for (int prefix = sizeof(T); prefix <= rowBytes; prefix += sizeof(T), row += rowBytes)
                 {

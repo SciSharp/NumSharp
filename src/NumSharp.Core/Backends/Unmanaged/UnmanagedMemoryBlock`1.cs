@@ -150,8 +150,7 @@ namespace NumSharp.Backends.Unmanaged
             BytesCount = count * InfoOf<T>.Size;
             var ptr = SizeBucketedBufferPool.TakeMatrix(BytesCount, out zeroed);
             Address = (T*)ptr;
-            _disposer = new Disposer(ptr, BytesCount, BytesCount >= SizeBucketedBufferPool.MaxPoolableBytes
-                ? Disposer.AllocationType.Filled : Disposer.AllocationType.Native);
+            _disposer = new Disposer(ptr, BytesCount, Disposer.AllocationType.Filled);
         }
 
         /// <summary>Allocate a dense buffer containing the same converted value in every element.</summary>
