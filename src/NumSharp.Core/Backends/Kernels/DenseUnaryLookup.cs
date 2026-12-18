@@ -143,6 +143,29 @@ namespace NumSharp.Backends.Kernels
         private double[] BuildWide()
         {
             var table = new double[2 * Radius];
+            // These are the double scalar calls in DirectILKernelGenerator.Unary.Math.
+            // Each table index is exactly representable in double. Keep kernels
+            // with their own numerical routines on the original generated path.
+            Func<double, double>? scalar = _op switch
+            {
+                UnaryOp.Exp => Math.Exp,
+                UnaryOp.Exp2 => static x => Math.Pow(2, x),
+                UnaryOp.Log => Math.Log,
+                UnaryOp.Log10 => Math.Log10,
+                UnaryOp.Sin => Math.Sin,
+                UnaryOp.Cos => Math.Cos,
+                UnaryOp.Tan => Math.Tan,
+                UnaryOp.ATan => Math.Atan,
+                UnaryOp.Cosh => Math.Cosh,
+                UnaryOp.Sinh => Math.Sinh,
+                _ => null
+            };
+            if (scalar != null)
+            {
+                for (int i = 0; i < table.Length; i++)
+                    table[i] = scalar(i - Radius);
+                return table;
+            }
             for (int i = 0; i < table.Length; i++)
                 table[i] = i - Radius;
             fixed (double* p = table)
@@ -215,27 +238,16 @@ namespace NumSharp.Backends.Kernels
                             }
                         if (i == n) return true;
                         if (n < fullThreshold)
-                            return Finish(kernel, (ushort*)src + i, (float*)dst + i, n - i);
+                        {
+                            Finish(kernel, (ushort*)src + i, (float*)dst + i, n - i);
+                            return true;
+                        }
                     }
                 }
                 if (n < fullThreshold && !table.IsValueCreated) return false;
                 fixed (float* values = table.Value)
                     for (long i = 0; i < n; i++) ((float*)dst)[i] = values[((ushort*)src)[i]];
                 return true;
-            }
-            if (output == NPTypeCode.Double &&
-                input is NPTypeCode.Int32 or NPTypeCode.UInt32 or NPTypeCode.Int64 or NPTypeCode.UInt64)
-            {
-                // The first table and generic loop cost more than a small input's
-                // scalar math. Once the table exists, smaller calls can reuse it.
-                if (n < 4096 && !_wide.IsValueCreated) return false;
-                switch (input)
-                {
-                    case NPTypeCode.Int32: return Wide((int*)src, (double*)dst, n, kernel);
-                    case NPTypeCode.UInt32: return Wide((uint*)src, (double*)dst, n, kernel);
-                    case NPTypeCode.Int64: return Wide((long*)src, (double*)dst, n, kernel);
-                    case NPTypeCode.UInt64: return Wide((ulong*)src, (double*)dst, n, kernel);
-                }
             }
 
             // Larger domains have no practical exhaustive table. Look for an actual
@@ -288,24 +300,42 @@ namespace NumSharp.Backends.Kernels
 
         // Only called for contiguous inputs and fresh outputs. A late miss
         // leaves the already written prefix intact, including exact NaN bits.
-        private static bool Finish(UnaryKernel kernel, void* src, void* dst, long n)
+        private static void Finish(UnaryKernel kernel, void* src, void* dst, long n)
         {
             long stride = 1;
             kernel(src, dst, &stride, &n, 1, n);
-            return true;
+        }
+
+        internal bool CanUseWide(long n) => _op != UnaryOp.Sign && n >= 512 && (n >= 4096 || _wide.IsValueCreated);
+
+        internal void ApplyWide(UnaryKernelKey key, byte* src, double* dst, long n)
+        {
+            long done = key.InputType switch
+            {
+                NPTypeCode.Int32 => Wide((int*)src, dst, n),
+                NPTypeCode.UInt32 => Wide((uint*)src, dst, n),
+                NPTypeCode.Int64 => Wide((long*)src, dst, n),
+                NPTypeCode.UInt64 => Wide((ulong*)src, dst, n),
+                _ => throw new ArgumentOutOfRangeException(nameof(key))
+            };
+            if (done < n)
+            {
+                int width = key.InputType is NPTypeCode.Int32 or NPTypeCode.UInt32 ? 4 : 8;
+                Finish(DirectILKernelGenerator.GetUnaryKernel(key), src + done * width, dst + done, n - done);
+            }
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        private bool Wide<T>(T* src, double* dst, long n, UnaryKernel kernel) where T : unmanaged, IBinaryInteger<T>
+        private long Wide<T>(T* src, double* dst, long n) where T : unmanaged, IBinaryInteger<T>
         {
             if (_op != UnaryOp.Exp && !HasConstantTails)
             {
-                if (unchecked((ulong)(long.CreateSaturating(*src) + Radius)) >= 2 * Radius) return false;
+                if (unchecked((ulong)(long.CreateSaturating(*src) + Radius)) >= 2 * Radius) return 0;
                 fixed (double* values = _wide.Value)
                     for (long i = 0; i < n; i++)
                     {
                         ulong at = unchecked((ulong)(long.CreateSaturating(src[i]) + Radius));
-                        if (at >= 2 * Radius) return Finish(kernel, src + i, dst + i, n - i);
+                        if (at >= 2 * Radius) return i;
                         dst[i] = values[at];
                     }
             }
@@ -343,7 +373,7 @@ namespace NumSharp.Backends.Kernels
                     }
                 }
             }
-            return true;
+            return n;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]

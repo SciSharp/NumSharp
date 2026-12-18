@@ -302,6 +302,16 @@ namespace NumSharp.Backends
             // (NumPy vectorizes exactly these in loops_unary_fp_le). Every other
             // (op, dtype) resolves through the general kernel as before.
             var key = new UnaryKernelKey(inputType, outputType, op, true);
+            // Wide integer tables contain exact results of the promoted double
+            // operation. Most calls can finish before compiling any IL.
+            if (outputType == NPTypeCode.Double && DirectILKernelGenerator.Enabled &&
+                inputType is NPTypeCode.Int32 or NPTypeCode.UInt32 or NPTypeCode.Int64 or NPTypeCode.UInt64 &&
+                DenseUnaryLookup.For(op) is { } wide && wide.CanUseWide(s.size))
+            {
+                var dense = NewArray(outputType, CanonicalResultShape(s, isF), false);
+                wide.ApplyWide(key, (byte*)nd.Address + s.offset * nd.dtypesize, (double*)dense.Address, s.size);
+                return dense;
+            }
             UnaryKernel kernel;
             try
             {
