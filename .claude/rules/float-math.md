@@ -154,8 +154,12 @@ sine polynomial), so `MathF.Exp`/`Log`/`Sin`/`Cos` differ from NumPy on many inp
   unary-ULP excuse at both widths (`NumPyPortedFloat64Kernels`).
 - The tanh coefficient fetch is a transpose, not a gather: a subinterval's 8 float32 coefficients are 8 consecutive
   floats (one `Vector256`), so the whole table read is 8 contiguous row loads and an 8×8 transpose, where a gather per
-  coefficient issues 8 `vgatherdps`. float64 stays scalar (its lookup would cost 18 gathers per 4 lanes). `Vector512` is
-  composed from two verified `Vector256` halves.
+  coefficient issues 8 `vgatherdps`. The float32 `Vector512` is composed from two verified `Vector256` halves.
+  Dense fresh float64 results of at least 512 elements can take `NDFloatMath.TanhDense` on AVX2/FMA.
+  It transposes four rows of 18 doubles in groups of four, using two adjacent values per row for the
+  offset and constant coefficient. This preserves the scalar Horner order without 18 gathers. A block
+  containing an exceptional exponent and the final one to three lanes use the scalar port. Keep
+  `SixMathOracleTests.DoubleTanhEveryIntervalIndexAndMixedMantissas` byte-exact.
 - Specials (mostly consequences of NumPy blanking NaN lanes before its range compares): any NaN (quiet, signalling,
   either sign, any payload) returns `0x7fc00000` (.NET's `float.NaN` is `0xffc00000`); `exp` saturates at
   `x ≥ 88.72283935546875` → `+inf` and `x ≤ -103.97208404541015625` → `+0`, the band between giving subnormals through

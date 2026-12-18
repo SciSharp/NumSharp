@@ -150,6 +150,21 @@ on each side. The float64 table builds from 4,096 elements. Clamp wide indices i
 signed or unsigned type before the AVX2 gather. Repeated-value detection also covers Decimal and
 complex `sign`. Keep the scalar, strided, `out=` and `where=` fallbacks.
 
+`arcsinh`, `arccosh`, `arctanh` (including `asinh`, `acosh`, `atanh`), `tanh`, `log1p` and `log2`
+also use `DenseUnaryLookup` starting at 512 elements. Half inputs retain `HalfUnaryLookup`.
+For integer `tanh` and `arctanh`, both tails are constant on each side of the compact range.
+Only those two new kernels can clamp. For those kernels AVX2 clamps eight Int16 lanes
+before gathering. Branching on the two tails slowed full-range signed data. The scalar
+tail complements negative values so both signs share a single upper bound of 127.
+The other four try the compact float32 table on
+Int16, UInt16 and Char. Unsigned inputs must fit [0, 127]. A miss retries the full line
+using the ordinary loop, or the complete 65,536-entry table if warm or at least 262,144
+elements long. Wide integers use [−1024, 1023] with a 4,096-element cold threshold.
+The fallback can overwrite a partial result because this route only receives a fresh output.
+Identical raw runs on float32, float64, Decimal and complex128 reuse the original kernel.
+Irregular dense float64 `tanh` has an AVX2/FMA loop. See `SixMathTests`, `SixMathOracleTests`
+and [the six-function report](../../docs/plans/six-math.md).
+
 `RealSign` handles native-width dense integer and float32/64 signs. Both zero signs return
 positive zero and NaN bits pass through. Dense real `angle` uses the sign bit, so negative zero
 maps to pi, and quiets signaling NaNs. The complex path calls `Math.Atan2` on interleaved lanes.
