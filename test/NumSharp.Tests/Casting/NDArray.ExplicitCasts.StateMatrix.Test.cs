@@ -15,8 +15,8 @@ namespace NumSharp.Tests.Casting
     ///     layout, flags, shape edges, reinterpretations, subclasses, disposal - for the 15 dtypes and the three text kinds,
     ///     the catalog plus a seeded fuzz of random compositions. Every copying cast must read the state's logical elements
     ///     (equal to the same cast of its C-contiguous copy, refusals included, and to the <c>item(i)</c> oracle), in its
-    ///     shape; every view must follow the state's own flags; no cast may change the state; and every cast of a disposed
-    ///     state must refuse.
+    ///     shape; every view must follow the state's own flags; no cast may change the state; and every copying, view or
+    ///     split cast of a disposed state must refuse (the scalar casts are exempt, by the owner's decision of 2026-12-18).
     /// </summary>
     [TestClass]
     public class ExplicitCastStateMatrixTests
@@ -307,9 +307,10 @@ namespace NumSharp.Tests.Casting
         }
 
         /// <summary>
-        ///     A disposed array is refused by EVERY explicit conversion before its buffer is read - the copying casts of
-        ///     every family, the views, the scalar casts, <c>(string)nd</c> and <c>(Array)nd</c> - for every number and text
-        ///     state; the buffer may already belong to another array (the owner's decision of 2026-12-17).
+        ///     A disposed array is refused by every explicit conversion that copies or aliases its elements before its buffer
+        ///     is read - the copying casts of every family, the views, the 11 splits, <c>(string)nd</c> and <c>(Array)nd</c> -
+        ///     for every number and text state; the buffer may already belong to another array (the owner's decisions of
+        ///     2026-12-17 and 2026-12-18). The scalar casts are exempt (ExplicitCastDisposalGuardTests pins that).
         /// </summary>
         /// <param name="dtype">The dtype under test.</param>
         /// <exception cref="AssertFailedException">A cast of a disposed array reads it, or refuses with another exception.</exception>
@@ -340,11 +341,9 @@ namespace NumSharp.Tests.Casting
                     new Action(() => view(state)).Should().Throw<ObjectDisposedException>($"{name} as {kind}<{code}>").WithMessage(refusal);
                 new Action(() => _ = (Array)state).Should().Throw<ObjectDisposedException>(name).WithMessage(refusal);
                 new Action(() => _ = (string)state).Should().Throw<ObjectDisposedException>(name).WithMessage(refusal);
-                // The scalar casts refuse before their own 0-d / size checks.
-                new Action(() => _ = (double)state).Should().Throw<ObjectDisposedException>(name).WithMessage(refusal);
-                new Action(() => _ = (int)state).Should().Throw<ObjectDisposedException>(name).WithMessage(refusal);
-                new Action(() => _ = (bool)state).Should().Throw<ObjectDisposedException>(name).WithMessage(refusal);
-                new Action(() => _ = (System.Numerics.Complex)state).Should().Throw<ObjectDisposedException>(name).WithMessage(refusal);
+                // The splits refuse before their own rank check: a 0-d state is refused as disposed, not as 0-d.
+                foreach (var (spelling, _, _, cast) in ExplicitSplitCastSupport.SplitCasts)
+                    new Action(() => cast(state)).Should().Throw<ObjectDisposedException>($"{name} as {spelling}").WithMessage(refusal);
             }
         }
 

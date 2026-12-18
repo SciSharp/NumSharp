@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes NDArray's explicit conversions into .NET collections, three files under src/NumSharp.Core/Casting/Implicit/:
+"""Writes NDArray's explicit conversions into .NET collections, four files under src/NumSharp.Core/Casting/Implicit/:
 - NDArray.Explicit.ManagedArrays.cs: C# arrays - the vector T[], the jagged T[][] ... T[][][][][][] and the rectangular
   T[,] ... T[,,,,,] for the 15 dtypes and for string, plus (object[])nd, NumPy's tolist() as C# arrays; and the helpers
   the other two files share.
@@ -7,6 +7,8 @@
   string (the jagged family's rules), plus (List<object>)nd, NumPy's tolist() itself.
 - NDArray.Explicit.SpanViews.cs: VIEWS, not copies - Span<T>, ReadOnlySpan<T>, Memory<T>, ReadOnlyMemory<T> for the 15
   dtypes, the views nd.Unsafe gives, refused unless T is the dtype and the array fits a span.
+- NDArray.Explicit.NDArrayArrays.cs: VIEWS too - NDArray[] ... NDArray[][][][][][] and NDArray[,] ... NDArray[,,,,,],
+  the array split along its leading axes by nested np.unstack (NumPy's list(arr)), the owner's choice of 2026-12-18.
 
 The rule every copying operator follows: numbers convert exactly as astype does, and text stays text - a text element
 cast to a text unit keeps it (char is a character, a byte[] / List<byte> leaf is the text's bytes, string is the text, a
@@ -20,9 +22,9 @@ Usage:
                                                        # lists each call site that binds one as CS0618; never commit it
 
 Why a generator: 15 dtypes and string x 11 array shapes = 176 operators (plus object[]), x 6 list depths = 96 (plus
-List<object>), and 15 dtypes x 4 views = 60, whose bodies and documentation differ only in the type spelling, the
-rank and the conversion clauses; one table here keeps them identical in everything else, and it also writes the
-rank-specialised builders the text paths and the lists use.
+List<object>), 15 dtypes x 4 views = 60, and the 11 NDArray[] shapes, whose bodies and documentation differ only in
+the type spelling, the rank and the conversion clauses; one table here keeps them identical in everything else, and it
+also writes the rank-specialised builders the text paths, the lists and the splits use.
 """
 
 import argparse
@@ -98,9 +100,11 @@ namespace NumSharp
         // exact operator (a jagged cast deeper than MAX_RANK, a generic (T[][])nd, (Exception[])nd): tolist() runs, then the
         // downcast fails, exactly as the (Array) route failed before.
         //
-        // Two sibling families share these helpers: the List<T> casts (NDArray.Explicit.ManagedLists.cs, the jagged
-        // family's rules with List levels, plus (List<object>)nd = tolist()) and the Span<T> / Memory<T> VIEWS
-        // (NDArray.Explicit.SpanViews.cs), which alias the buffer instead of copying it.
+        // Three sibling families share these helpers: the List<T> casts (NDArray.Explicit.ManagedLists.cs, the jagged
+        // family's rules with List levels, plus (List<object>)nd = tolist()), the Span<T> / Memory<T> VIEWS
+        // (NDArray.Explicit.SpanViews.cs), which alias the buffer instead of copying it, and the NDArray[] / NDArray[,]
+        // splits (NDArray.Explicit.NDArrayArrays.cs), views of sub-arrays laid out by the same jagged and rectangular
+        // builders.
 
         // ----- number targets -----
 
@@ -575,15 +579,21 @@ namespace NumSharp
         ///     Refuses a cast of a disposed array before its buffer is read: the last <see cref="Dispose"/> returns the
         ///     buffer to the pool, where the next allocation of its size takes it, so a cast would silently copy - and a
         ///     view alias - another array's data (measured: a disposed arange read back as its successor's values). The
-        ///     owner's decision of 2026-12-17. A view of a disposed owner holds its own reference and stays castable.
+        ///     owner's decisions of 2026-12-17 (every cast) and 2026-12-18 (every alias conversion too, the scalar casts
+        ///     exempted). A view of a disposed owner holds its own reference and stays castable.
         /// </summary>
         /// <param name="nd">The array (not null).</param>
         /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed.</exception>
         /// <remarks>
-        ///     One volatile read. Every explicit conversion out of an NDArray calls it first: the array, list and view
-        ///     casts here, the scalar casts (<c>(int)nd</c> ...), <c>(string)nd</c> and <c>(Array)nd</c>.
+        ///     One volatile read (0.29 ns measured). Called first by every conversion out of an NDArray that copies or
+        ///     aliases its elements: the array, list, view and <c>NDArray[]</c> casts here, <c>(string)nd</c>,
+        ///     <c>(Array)nd</c>, and the implicit alias conversions <c>NDArray&lt;T&gt;</c> → <c>ArraySlice&lt;T&gt;</c>,
+        ///     <c>NDArray</c> → <c>NDMaskedArray</c> and <c>NDArray</c> → <c>NDExpr</c> (hence internal, not private).
+        ///     NOT called by the scalar casts (<c>(int)nd</c>, <c>(double)nd</c>, <c>(bool)nd</c> ...): the owner exempted
+        ///     them so they stay as cheap as an element read, and a disposed array's scalar cast reads whatever its recycled
+        ///     buffer holds.
         /// </remarks>
-        private static void ThrowIfDisposedForCast(NDArray nd)
+        internal static void ThrowIfDisposedForCast(NDArray nd)
         {
             if (nd.IsDisposed)
                 throw new ObjectDisposedException(nameof(NDArray), "Cannot cast a disposed NDArray: its buffer may already belong to another array.");
@@ -800,8 +810,9 @@ namespace NumSharp
         ///     Nests a flat C-order element array into a jagged array of <paramref name="dims"/>' rank: one fresh leaf
         ///     per innermost row, each level statically typed. A one-axis shape returns <paramref name="flat"/> itself.
         /// </summary>
-        /// <typeparam name="TLeaf">The leaf element type (<see cref="string"/>, <see cref="char"/>, or <c>byte[]</c>
-        ///     for byte strings, whose own bytes are then the last level).</typeparam>
+        /// <typeparam name="TLeaf">The leaf element type (<see cref="string"/>, <see cref="char"/>, <c>byte[]</c> for
+        ///     byte strings, whose own bytes are then the last level, or <see cref="NDArray"/> for the split casts, whose
+        ///     leaves are views).</typeparam>
         /// <param name="flat">The elements in C order; owned by the result afterwards when the shape has one axis.</param>
         /// <param name="dims">The lengths per axis, 1 to the highest rank with an operator.</param>
         /// <returns>The jagged array, statically typed as <see cref="Array"/> for the operator's downcast.</returns>
@@ -823,7 +834,8 @@ namespace NumSharp
         ///     Copies a flat C-order element array into a rectangular array of <paramref name="dims"/>' lengths (rank 2
         ///     and up), allocated with its static type.
         /// </summary>
-        /// <typeparam name="TLeaf">The element type (<see cref="string"/> or <see cref="char"/>).</typeparam>
+        /// <typeparam name="TLeaf">The element type (<see cref="string"/>, <see cref="char"/>, or <see cref="NDArray"/>
+        ///     for the split casts).</typeparam>
         /// <param name="flat">The elements in C order.</param>
         /// <param name="dims">The lengths per axis, 2 to the highest rank with an operator.</param>
         /// <returns>The rectangular array, statically typed as <see cref="Array"/> for the operator's downcast.</returns>
@@ -848,6 +860,7 @@ FOOTER = """\
 
 LISTS_OUTPUT = OUTPUT.parent / "NDArray.Explicit.ManagedLists.cs"
 VIEWS_OUTPUT = OUTPUT.parent / "NDArray.Explicit.SpanViews.cs"
+SPLITS_OUTPUT = OUTPUT.parent / "NDArray.Explicit.NDArrayArrays.cs"
 
 BANNER = r"""// <generated>
 //     Generated by tools/gen_ndarray_array_casts.py from its DTYPES table and MAX_RANK. Edit the generator and re-run it
@@ -1232,6 +1245,160 @@ namespace NumSharp
         }
 """
 
+SPLITS_HEADER = BANNER + r"""
+using System;
+using System.Diagnostics;
+using System.Globalization;
+
+namespace NumSharp
+{
+    public partial class NDArray
+    {
+        // ===== NDArray -> NDArray[] ... NDArray[][][][][][] and NDArray[,] ... NDArray[,,,,,]: EXPLICIT, VIEWS =====
+        //
+        // NumPy's list(arr): an array is a sequence of its sub-arrays along the leading axis, and iterating it yields VIEWS
+        // (a write into a row reaches the array). (NDArray[])nd is np.unstack(nd) - NumPy's tuple(moveaxis(nd, 0, 0)), the
+        // same pieces - and every deeper level unstacks each piece of the level above, so (NDArray[][])nd is
+        // [list(r) for r in nd]. The rectangular forms hold the same leaves in one .NET array: ((NDArray[,])nd)[i, j] is
+        // ((NDArray[][])nd)[i][j]. The owner chose views (nested np.unstack) and both forms on 2026-12-18.
+        //
+        // The pieces are np.unstack's, so its rules hold at every level: views of the same memory (nothing is copied), a
+        // read-only array's pieces are read-only, a leaf holds its own reference to the buffer (it keeps working after the
+        // array's Dispose()), a full split of a plain array ends in 0-d views, and a subclass keeps NumPy's own iteration -
+        // a numpy.matrix's rows are 1 x N matrices at every level (a matrix stays 2-D), a chararray's are chararrays, a 1-d
+        // chararray's are its elements with the trailing whitespace stripped (read-only 0-d copies: NumPy yields str
+        // values, the one place a split copies). A cast splits at most as many levels as the array has axes (a 0-d array
+        // has none: NumPy's "iteration over a 0-d array"); the reverse conversion exists - NDArray s = rows; stacks them
+        // (NDArray(Array), NumPy's array of arrays).
+        //
+        // C# binding, Roslyn-checked: before these operators (NDArray[])nd bound the (object[]) cast plus a downcast that
+        // always failed at run time, and (NDArray[,])nd the (Array) cast plus one. Now each form binds its own; a cast to an
+        // array of a SUBCLASS ((NDMatrix[])nd) binds the NDArray[] operator through array covariance and fails at run time
+        // (the result is an NDArray[], whatever its leaves are); (object[,])nd, which bound the string[,] cast (a text copy),
+        // is ambiguous now (CS0457), as (object[][])nd already was.
+
+        /// <summary>
+        ///     The body of every <c>(NDArray[]...)nd</c> and <c>(NDArray[,...])nd</c> cast: splits the array along its
+        ///     <paramref name="levels"/> leading axes into nested <see cref="np.unstack"/> pieces - views, not copies - and
+        ///     lays them out as a jagged or a rectangular .NET array.
+        /// </summary>
+        /// <param name="nd">The array to split, or null.</param>
+        /// <param name="levels">How many leading axes to split, 1 to the highest rank with an operator (the target's
+        ///     jagged depth or rectangular rank).</param>
+        /// <param name="rectangular">True to lay the pieces out as one rank-<paramref name="levels"/> array (rank 2 and
+        ///     up), false as nested one-dimensional arrays.</param>
+        /// <param name="target">The target's C# spelling (<c>NDArray[][]</c>), used only in refusal texts.</param>
+        /// <returns>The nested pieces, statically typed as <see cref="Array"/> for the operator's downcast; null when
+        ///     <paramref name="nd"/> is null.</returns>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: the pieces would
+        ///     alias a buffer that may already belong to another array).</exception>
+        /// <exception cref="InvalidCastException">The array has fewer axes than <paramref name="levels"/> (a 0-d array
+        ///     has none).</exception>
+        /// <exception cref="InvalidOperationException">A split axis is longer than <see cref="int.MaxValue"/>, or the
+        ///     split axes make more pieces than one .NET array holds (<see cref="System.Array.MaxLength"/>).</exception>
+        /// <remarks>
+        ///     The capacity checks run on the shape before any piece is built, so a huge broadcast (a stride-0 view of
+        ///     billions of rows over a tiny buffer) is refused instead of allocating views until memory runs out.
+        /// </remarks>
+        private static Array SplitIntoArrays(NDArray nd, int levels, bool rectangular, string target)
+        {
+            // C# runs a user-defined conversion for a null source too: null in, null out, as every other cast here.
+            if (nd is null)
+                return null;
+            ThrowIfDisposedForCast(nd);
+            if (nd.ndim < levels)
+                throw new InvalidCastException(SplitRankMessage(nd, target, levels));
+
+            long[] dims = nd.Shape.dimensions;
+            long pieces = 1;
+            for (int d = 0; d < levels; d++)
+            {
+                if (dims[d] > int.MaxValue)
+                    throw new InvalidOperationException(string.Create(CultureInfo.InvariantCulture,
+                        $"Cannot convert an array of shape {TupleText(dims)} to {target}: axis {d} has length {dims[d]}, which exceeds int.MaxValue ({int.MaxValue}); .NET arrays are int-indexed."));
+                // An empty axis empties every level below it: no piece is built at all, whatever the other lengths.
+                if (dims[d] == 0)
+                    break;
+                // Overflow-safe running product: past Array.MaxLength the flat piece array below could not be allocated.
+                if (pieces > System.Array.MaxLength / dims[d])
+                    throw new InvalidOperationException(string.Create(CultureInfo.InvariantCulture,
+                        $"Cannot convert an array of shape {TupleText(dims)} to {target}: its {levels} leading axes make more than Array.MaxLength ({System.Array.MaxLength}) sub-arrays, more than this cast can build."));
+                pieces *= dims[d];
+            }
+
+            (NDArray[] leaves, long[] lengths) = UnstackLevels(nd, levels);
+            return rectangular ? BuildRectangular(leaves, lengths) : BuildJagged(leaves, lengths);
+        }
+
+        /// <summary>
+        ///     Splits <paramref name="nd"/> level by level with <see cref="np.unstack"/>: level 1 is <c>np.unstack(nd)</c>,
+        ///     and each further level unstacks every piece of the level above, in order - NumPy's nested <c>list()</c>.
+        /// </summary>
+        /// <param name="nd">The array (not null, not disposed, at least <paramref name="levels"/> axes, every split
+        ///     axis within the capacity checks of <see cref="SplitIntoArrays"/>).</param>
+        /// <param name="levels">How many levels to split, at least 1.</param>
+        /// <returns>The last level's pieces flat, in C order of their indices, and the length of every level (the
+        ///     .NET array lengths, which a matrix's 1 x N rows make differ from the shape below the first level).</returns>
+        /// <remarks>
+        ///     Every array of one level has the same shape and class, so np.unstack splits each into the same number of
+        ///     pieces, and the nested result is always rectangular. The intermediate levels' pieces are this method's own
+        ///     views (never <paramref name="nd"/>): their children hold their own references to the buffer, so each is
+        ///     disposed as soon as it is split instead of being left to the finalizer.
+        /// </remarks>
+        private static (NDArray[] Leaves, long[] Lengths) UnstackLevels(NDArray nd, int levels)
+        {
+            var lengths = new long[levels];
+            NDArray[] level = { nd };
+            for (int d = 0; d < levels; d++)
+            {
+                // An empty level has nothing to unstack: the remaining lengths come from the shape - exact for every class
+                // but a matrix, whose rows would split into one piece each, and the result holds no piece either way.
+                if (level.Length == 0)
+                {
+                    for (int rest = d; rest < levels; rest++)
+                        lengths[rest] = nd.Shape.dimensions[rest];
+                    break;
+                }
+
+                NDArray[] next = null;
+                for (int i = 0; i < level.Length; i++)
+                {
+                    // np.unstack, not a hand-made alias: it carries NumPy's subclass rules (matrix rows, chararray
+                    // elements) and the read-only flag of a broadcast or read-only array into every piece.
+                    NDArray[] pieces = np.unstack(level[i]);
+                    if (next is null)
+                    {
+                        lengths[d] = pieces.Length;
+                        // Bounded by SplitIntoArrays' product check (a matrix's levels only ever make fewer pieces).
+                        next = new NDArray[level.Length * pieces.Length];
+                    }
+                    Debug.Assert(pieces.Length == lengths[d], "np.unstack split two arrays of one level differently.");
+                    System.Array.Copy(pieces, 0, next, i * pieces.Length, pieces.Length);
+                    // Level 0 is the caller's array, never ours to release.
+                    if (d > 0)
+                        level[i].Dispose();
+                }
+                level = next;
+            }
+            return (level, lengths);
+        }
+
+        /// <summary>
+        ///     The refusal text of a split deeper than the array: names the array's rank and shape, the target and the
+        ///     deepest split it allows, where the runtime's own failure would name only two CLR types.
+        /// </summary>
+        /// <param name="nd">The array that was being converted (not null).</param>
+        /// <param name="target">The target's C# spelling.</param>
+        /// <param name="levels">How many leading axes the target splits.</param>
+        /// <returns>The message, formatted with the invariant culture.</returns>
+        private static string SplitRankMessage(NDArray nd, string target, int levels)
+            => nd.ndim == 0
+                ? string.Create(CultureInfo.InvariantCulture,
+                    $"Cannot convert a 0-D array to {target}: it splits an array along its leading axis, and a 0-d array has none (NumPy: iteration over a 0-d array); read its element with a scalar cast or item() instead.")
+                : string.Create(CultureInfo.InvariantCulture,
+                    $"Cannot convert a {nd.ndim}-D array of shape {TupleText(nd.Shape.dimensions)} to {target}, which splits {levels} leading axes: the array has {nd.ndim}; use a cast of at most {nd.ndim} level{(nd.ndim == 1 ? "" : "s")}.");
+"""
+
 
 def jagged_builders():
     """BuildJagged's dispatch arms and its typed levels, JaggedLevel1 .. JaggedLevel{MAX_RANK}."""
@@ -1487,6 +1654,68 @@ def view_block(cs, np_name, view, writable, what, probe):
                       "<paramref name=\"nd\"/> is null.")
 
 
+def split_spelling(levels, rectangular):
+    """The C# spelling of a split target: NDArray[] ... NDArray[][][][][][], or NDArray[,] ... NDArray[,,,,,]."""
+    return "NDArray[" + "," * (levels - 1) + "]" if rectangular else "NDArray" + "[]" * levels
+
+
+def split_block(levels, rectangular, probe):
+    """One split operator ((NDArray[]...)nd or (NDArray[,...])nd) with its documentation.
+
+    The facts it states were measured on journey5 (probe/unstack_probe.cs): np.unstack's pieces are writeable views of a
+    writeable array, read-only ones of a broadcast, 0-d views at the full depth of a plain array, NDMatrix (1, N) rows of
+    a matrix, NDCharArray rows of a chararray, plain NDArray rows of an NDArray<T>, and they survive the source's Dispose().
+    """
+    spelling = split_spelling(levels, rectangular)
+    axes = "axis" if levels == 1 else f"{levels} leading axes"
+    if rectangular:
+        index = ", ".join("ijklmn"[:levels])
+        nested = "".join(f"[{c}]" for c in "ijklmn"[:levels])
+        summary = (f"SPLITS the array along its {axes} into a rank-{levels} grid of VIEWS: "
+                   f"<c>(({spelling})nd)[{index}]</c> is <c>(({split_spelling(levels, False)})nd){nested}</c>, the "
+                   "nested <see cref=\"np.unstack\"/> pieces in one .NET array. No element is copied: a write into a piece "
+                   "reaches the array.")
+    elif levels == 1:
+        summary = ("SPLITS the array along its leading axis into VIEWS - NumPy's <c>list(arr)</c>, "
+                   "<c>np.unstack(nd)</c>: one sub-array per index, sharing the array's memory. No element is copied: a "
+                   "write into a piece reaches the array.")
+    else:
+        summary = (f"SPLITS the array along its {axes} into nested VIEWS - NumPy's <c>list(arr)</c> nested {levels} deep: "
+                   "the first level is <see cref=\"np.unstack\"/> of the array, every further level unstacks each piece "
+                   "of the level above. No element is copied: a write into a piece reaches the array.")
+    count = "one or more axes" if levels == 1 else f"at least {levels} axes"
+    param = f"An array of {count}, of any dtype (text included), layout and class; or null."
+    container = f"One rank-{levels} array" if rectangular else ("An array" if levels == 1 else "The nested arrays")
+    returns = (f"{container} of views of <paramref name=\"nd\"/>'s memory, each of shape <c>nd.shape[{levels}:]</c> for "
+               f"a plain array (0-d views when the array has exactly {'one axis' if levels == 1 else f'{levels} axes'}); "
+               "null when <paramref name=\"nd\"/> is null.")
+    refused = ("is 0-d" if levels == 1 else f"has fewer than {levels} axes (a 0-d array has none")
+    exceptions = [
+        f"<exception cref=\"InvalidCastException\"><paramref name=\"nd\"/> {refused}"
+        f"{' (' if levels == 1 else ': '}NumPy's <c>iteration over a 0-d array</c>).</exception>",
+        "<exception cref=\"InvalidOperationException\">A split axis is longer than <see cref=\"int.MaxValue\"/>, or the "
+        "split axes make more pieces than one .NET array holds (<see cref=\"System.Array.MaxLength\"/>).</exception>"]
+    remarks = ("Views, as NumPy's iteration gives them: a read-only (broadcast) array gives read-only pieces, and each "
+               "piece holds its own reference to the buffer, so it keeps working after the array's <c>Dispose()</c> - "
+               "dispose the pieces to release it, copy one (<c>.copy()</c>) to detach it. A subclass keeps NumPy's "
+               "iteration: a numpy.matrix's pieces are 1 x N matrices at every level (a matrix stays 2-D, so its levels "
+               "below the first hold one piece each), a chararray's are chararrays, and a 1-d chararray's are its "
+               "elements with the trailing whitespace stripped - read-only 0-d COPIES, the one place a split copies "
+               "(NumPy yields str values there); a typed <c>NDArray&lt;T&gt;</c> gives plain NDArray pieces. A cast "
+               "to an array of a subclass (<c>(NDMatrix[])nd</c>) binds this operator through array covariance and "
+               "fails at run time: the result is an <c>NDArray[]</c> whatever its pieces are.")
+    if levels == 1 and not rectangular:
+        remarks += (" The reverse conversion stacks the pieces: <c>NDArray s = pieces;</c> (NumPy's "
+                    "<c>np.array(list_of_arrays)</c>).")
+    if rectangular:
+        remarks += (" An empty split axis gives a grid with no piece, its remaining lengths taken from the array's "
+                    "shape.")
+    return render(summary, param, exceptions, remarks, probe, f"split:{spelling}",
+                  f"public static explicit operator {spelling}(NDArray nd) => ({spelling})SplitIntoArrays(nd, {levels}, "
+                  f"{'true' if rectangular else 'false'}, \"{spelling}\");",
+                  returns=returns)
+
+
 def number_clause(cs, np_name, kind):
     """How another number dtype converts into this target; it names the footgun each element kind has.
 
@@ -1740,7 +1969,8 @@ def wrap_doc(text, first_prefix, rest_prefix=None, width=120):
 
 
 def generate(probe):
-    """Every generated C# file, as {path: LF-terminated text}: the array casts, the list casts and the span views."""
+    """Every generated C# file, as {path: LF-terminated text}: the array casts, the list casts, the span views and the
+    NDArray[] splits."""
     jagged_arms, jagged_levels = jagged_builders()
     rect_arms, rect_fills = rectangular_builders()
     header = HEADER.replace("@@JAGGED_DISPATCH@@", jagged_arms).replace("@@RECT_DISPATCH@@", rect_arms)
@@ -1783,7 +2013,13 @@ def generate(probe):
         for view, writable, what in VIEW_KINDS:
             blocks.append(view_block(cs, np_name, view, writable, what, probe))
     views = VIEWS_HEADER + "\n" + "\n\n".join(blocks) + "\n" + FOOTER
-    return {OUTPUT: arrays, LISTS_OUTPUT: lists, VIEWS_OUTPUT: views}
+
+    blocks = ["        // ----- jagged: NDArray[] ... -----"]
+    blocks.extend(split_block(levels, False, probe) for levels in range(1, MAX_RANK + 1))
+    blocks.append("        // ----- rectangular: NDArray[,] ... -----")
+    blocks.extend(split_block(levels, True, probe) for levels in range(2, MAX_RANK + 1))
+    splits = SPLITS_HEADER + "\n" + "\n\n".join(blocks) + "\n" + FOOTER
+    return {OUTPUT: arrays, LISTS_OUTPUT: lists, VIEWS_OUTPUT: views, SPLITS_OUTPUT: splits}
 
 
 def main():

@@ -108,11 +108,14 @@ namespace NumSharp
         ///     real number, not 'complex'</c>) or a float target (<c>float() argument must be a string or a real number, not
         ///     'complex'</c>); or a string source to complex (NumPy's <c>Unable to convert dtype('&lt;U2') to
         ///     complex</c>).</exception>
-        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may already belong to another array).</exception>
+        /// <remarks>
+        ///     Deliberately NO disposal check (<see cref="ThrowIfDisposedForCast"/>), unlike every other conversion out of an
+        ///     NDArray: the owner exempted the scalar casts on 2026-12-18 so they stay as cheap as an element read. Footgun:
+        ///     a scalar cast of a disposed array reads whatever its recycled buffer now holds - possibly another array's
+        ///     element.
+        /// </remarks>
         private static void EnsureCastableToScalar(NDArray nd, NPTypeCode target)
         {
-            // A disposed array's buffer may already belong to another array: refuse before the shape or any element.
-            ThrowIfDisposedForCast(nd);
             if (nd.ndim != 0)
                 throw new TypeError("only 0-dimensional arrays can be converted to Python scalars");
             EnsureElementConvertible(nd, target);
@@ -221,7 +224,7 @@ namespace NumSharp
         ///     (<c>Python integer 3000000000 out of bounds for int32</c>; past the 64-bit C long, <c>Python int too large to
         ///     convert to C long</c>, except into the unsigned 32 / 64-bit types, which NumPy converts through C unsigned
         ///     long).</exception>
-        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may already belong to another array).</exception>
+        /// <remarks>Not checked for disposal, as no scalar cast is (see <see cref="EnsureCastableToScalar"/>).</remarks>
         private static T ToCheckedInteger<T>(NDArray nd, NPTypeCode target) where T : unmanaged
         {
             EnsureCastableToScalar(nd, target);
@@ -311,11 +314,11 @@ namespace NumSharp
         /// <exception cref="ValueError">More than one element (<c>The truth value of an array with more than one element is
         ///     ambiguous. Use a.any() or a.all()</c>) or none (<c>The truth value of an empty array is ambiguous. Use
         ///     `array.size &gt; 0` to check that an array is not empty.</c>).</exception>
-        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may already belong to another array).</exception>
+        /// <remarks>Footgun: not checked for disposal, by design (scalar casts stay as cheap as an element read): the truth
+        ///     of a disposed array is read from whatever its recycled buffer now holds.</remarks>
         public static explicit operator bool(NDArray nd)
         {
-            // A disposed array's buffer may already belong to another array: refuse before the size or the element.
-            ThrowIfDisposedForCast(nd);
+            // No disposal check here, unlike every non-scalar cast: the owner exempted the scalar casts (2026-12-18).
             // array_nonzero: n == 1 reads the element; anything else is ambiguous (NumPy 2.x made the empty case an
             // error too).
             if (nd.size != 1)
@@ -336,7 +339,8 @@ namespace NumSharp
         ///     Python scalars</c>), or a complex element.</exception>
         /// <exception cref="ValueError">A float NaN, or a text that is not an integer literal.</exception>
         /// <exception cref="OverflowError">A float infinity, or a value outside int8.</exception>
-        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may already belong to another array).</exception>
+        /// <remarks>Footgun: not checked for disposal, by design (scalar casts stay as cheap as an element read): a
+        ///     disposed array's cast reads whatever its recycled buffer now holds.</remarks>
         public static explicit operator sbyte(NDArray nd) => ToCheckedInteger<sbyte>(nd, NPTypeCode.SByte);
 
         /// <summary>NumPy's <c>int(arr)</c> as a uint8, checked (see <see cref="ToCheckedInteger{T}"/>): a negative value
@@ -347,7 +351,8 @@ namespace NumSharp
         ///     Python scalars</c>), or a complex element.</exception>
         /// <exception cref="ValueError">A float NaN, or a text that is not an integer literal.</exception>
         /// <exception cref="OverflowError">A float infinity, or a value outside uint8.</exception>
-        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may already belong to another array).</exception>
+        /// <remarks>Footgun: not checked for disposal, by design (scalar casts stay as cheap as an element read): a
+        ///     disposed array's cast reads whatever its recycled buffer now holds.</remarks>
         public static explicit operator byte(NDArray nd) => ToCheckedInteger<byte>(nd, NPTypeCode.Byte);
 
         /// <summary>NumPy's <c>int(arr)</c> as an int16, checked (see <see cref="ToCheckedInteger{T}"/>).</summary>
@@ -357,7 +362,8 @@ namespace NumSharp
         ///     Python scalars</c>), or a complex element.</exception>
         /// <exception cref="ValueError">A float NaN, or a text that is not an integer literal.</exception>
         /// <exception cref="OverflowError">A float infinity, or a value outside int16.</exception>
-        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may already belong to another array).</exception>
+        /// <remarks>Footgun: not checked for disposal, by design (scalar casts stay as cheap as an element read): a
+        ///     disposed array's cast reads whatever its recycled buffer now holds.</remarks>
         public static explicit operator short(NDArray nd) => ToCheckedInteger<short>(nd, NPTypeCode.Int16);
 
         /// <summary>NumPy's <c>int(arr)</c> as a uint16, checked (see <see cref="ToCheckedInteger{T}"/>).</summary>
@@ -367,7 +373,8 @@ namespace NumSharp
         ///     Python scalars</c>), or a complex element.</exception>
         /// <exception cref="ValueError">A float NaN, or a text that is not an integer literal.</exception>
         /// <exception cref="OverflowError">A float infinity, or a value outside uint16.</exception>
-        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may already belong to another array).</exception>
+        /// <remarks>Footgun: not checked for disposal, by design (scalar casts stay as cheap as an element read): a
+        ///     disposed array's cast reads whatever its recycled buffer now holds.</remarks>
         public static explicit operator ushort(NDArray nd) => ToCheckedInteger<ushort>(nd, NPTypeCode.UInt16);
 
         /// <summary>NumPy's <c>int(arr)</c> as an int32, checked (see <see cref="ToCheckedInteger{T}"/>):
@@ -378,7 +385,8 @@ namespace NumSharp
         ///     Python scalars</c>), or a complex element.</exception>
         /// <exception cref="ValueError">A float NaN, or a text that is not an integer literal.</exception>
         /// <exception cref="OverflowError">A float infinity, or a value outside int32.</exception>
-        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may already belong to another array).</exception>
+        /// <remarks>Footgun: not checked for disposal, by design (scalar casts stay as cheap as an element read): a
+        ///     disposed array's cast reads whatever its recycled buffer now holds.</remarks>
         public static explicit operator int(NDArray nd) => ToCheckedInteger<int>(nd, NPTypeCode.Int32);
 
         /// <summary>NumPy's <c>int(arr)</c> as a uint32, checked (see <see cref="ToCheckedInteger{T}"/>).</summary>
@@ -388,7 +396,8 @@ namespace NumSharp
         ///     Python scalars</c>), or a complex element.</exception>
         /// <exception cref="ValueError">A float NaN, or a text that is not an integer literal.</exception>
         /// <exception cref="OverflowError">A float infinity, or a value outside uint32.</exception>
-        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may already belong to another array).</exception>
+        /// <remarks>Footgun: not checked for disposal, by design (scalar casts stay as cheap as an element read): a
+        ///     disposed array's cast reads whatever its recycled buffer now holds.</remarks>
         public static explicit operator uint(NDArray nd) => ToCheckedInteger<uint>(nd, NPTypeCode.UInt32);
 
         /// <summary>NumPy's <c>int(arr)</c> as an int64, checked (see <see cref="ToCheckedInteger{T}"/>): uint64 max and
@@ -399,7 +408,8 @@ namespace NumSharp
         ///     Python scalars</c>), or a complex element.</exception>
         /// <exception cref="ValueError">A float NaN, or a text that is not an integer literal.</exception>
         /// <exception cref="OverflowError">A float infinity, or a value outside int64.</exception>
-        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may already belong to another array).</exception>
+        /// <remarks>Footgun: not checked for disposal, by design (scalar casts stay as cheap as an element read): a
+        ///     disposed array's cast reads whatever its recycled buffer now holds.</remarks>
         public static explicit operator long(NDArray nd) => ToCheckedInteger<long>(nd, NPTypeCode.Int64);
 
         /// <summary>NumPy's <c>int(arr)</c> as a uint64, checked (see <see cref="ToCheckedInteger{T}"/>).</summary>
@@ -409,7 +419,8 @@ namespace NumSharp
         ///     Python scalars</c>), or a complex element.</exception>
         /// <exception cref="ValueError">A float NaN, or a text that is not an integer literal.</exception>
         /// <exception cref="OverflowError">A float infinity, or a value outside uint64.</exception>
-        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may already belong to another array).</exception>
+        /// <remarks>Footgun: not checked for disposal, by design (scalar casts stay as cheap as an element read): a
+        ///     disposed array's cast reads whatever its recycled buffer now holds.</remarks>
         public static explicit operator ulong(NDArray nd) => ToCheckedInteger<ulong>(nd, NPTypeCode.UInt64);
 
         /// <summary>NumPy's <c>int(arr)</c> as a UTF-16 code unit, checked against uint16's range (NumSharp's char lane;
@@ -420,7 +431,8 @@ namespace NumSharp
         ///     Python scalars</c>), or a complex element.</exception>
         /// <exception cref="ValueError">A float NaN, or a text that is not an integer literal.</exception>
         /// <exception cref="OverflowError">A float infinity, or a value outside [0, 65535].</exception>
-        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may already belong to another array).</exception>
+        /// <remarks>Footgun: not checked for disposal, by design (scalar casts stay as cheap as an element read): a
+        ///     disposed array's cast reads whatever its recycled buffer now holds.</remarks>
         public static explicit operator char(NDArray nd) => ToCheckedInteger<char>(nd, NPTypeCode.Char);
 
         /// <summary>NumPy's <c>float(arr)</c> rounded to float32 (an out-of-range value is ±inf, as NumPy's float32 of a
@@ -431,7 +443,8 @@ namespace NumSharp
         ///     Python scalars</c>).</exception>
         /// <exception cref="TypeError">A complex element (CPython's <c>float()</c> text).</exception>
         /// <exception cref="ValueError">A text that is not a float literal.</exception>
-        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may already belong to another array).</exception>
+        /// <remarks>Footgun: not checked for disposal, by design (scalar casts stay as cheap as an element read): a
+        ///     disposed array's cast reads whatever its recycled buffer now holds.</remarks>
         public static explicit operator float(NDArray nd)
         {
             EnsureCastableToScalar(nd, NPTypeCode.Single);
@@ -445,7 +458,8 @@ namespace NumSharp
         ///     Python scalars</c>).</exception>
         /// <exception cref="TypeError">A complex element (CPython's <c>float()</c> text).</exception>
         /// <exception cref="ValueError">A text that is not a float literal.</exception>
-        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may already belong to another array).</exception>
+        /// <remarks>Footgun: not checked for disposal, by design (scalar casts stay as cheap as an element read): a
+        ///     disposed array's cast reads whatever its recycled buffer now holds.</remarks>
         public static explicit operator double(NDArray nd)
         {
             EnsureCastableToScalar(nd, NPTypeCode.Double);
@@ -461,7 +475,8 @@ namespace NumSharp
         ///     Python scalars</c>).</exception>
         /// <exception cref="TypeError">A complex element (CPython's <c>float()</c> text).</exception>
         /// <exception cref="ValueError">A text that is not a float literal.</exception>
-        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may already belong to another array).</exception>
+        /// <remarks>Footgun: not checked for disposal, by design (scalar casts stay as cheap as an element read): a
+        ///     disposed array's cast reads whatever its recycled buffer now holds.</remarks>
         public static explicit operator decimal(NDArray nd)
         {
             EnsureCastableToScalar(nd, NPTypeCode.Decimal);
@@ -475,7 +490,8 @@ namespace NumSharp
         ///     Python scalars</c>).</exception>
         /// <exception cref="TypeError">A complex element (CPython's <c>float()</c> text).</exception>
         /// <exception cref="ValueError">A text that is not a float literal.</exception>
-        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may already belong to another array).</exception>
+        /// <remarks>Footgun: not checked for disposal, by design (scalar casts stay as cheap as an element read): a
+        ///     disposed array's cast reads whatever its recycled buffer now holds.</remarks>
         public static explicit operator Half(NDArray nd)
         {
             EnsureCastableToScalar(nd, NPTypeCode.Half);
@@ -488,7 +504,8 @@ namespace NumSharp
         /// <exception cref="TypeError"><paramref name="nd"/> is not 0-d (<c>only 0-dimensional arrays can be converted to
         ///     Python scalars</c>).</exception>
         /// <exception cref="TypeError">A text element (<c>Unable to convert dtype('&lt;U2') to complex</c>).</exception>
-        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed (checked first: its buffer may already belong to another array).</exception>
+        /// <remarks>Footgun: not checked for disposal, by design (scalar casts stay as cheap as an element read): a
+        ///     disposed array's cast reads whatever its recycled buffer now holds.</remarks>
         public static explicit operator Complex(NDArray nd)
         {
             // Complex target: no source-type restriction. ndim==0 still required.
@@ -507,8 +524,14 @@ namespace NumSharp
         ///     belong to another array).</exception>
         /// <exception cref="NullReferenceException"><paramref name="d"/> is null (NumSharp's long-standing behavior for this
         ///     operator).</exception>
+        /// <remarks>
+        ///     Unlike the scalar casts, this one keeps the disposal check: it is no element read but a formatting of the whole
+        ///     array, whose cost dwarfs the check's one volatile read, and a printout of a recycled buffer would show another
+        ///     array's values as this one's.
+        /// </remarks>
         public static explicit operator string(NDArray d)
         {
+            // Kept although the scalar casts dropped it (2026-12-18): formatting reads every element of the buffer.
             ThrowIfDisposedForCast(d);
             return d.ToString(false);
         }

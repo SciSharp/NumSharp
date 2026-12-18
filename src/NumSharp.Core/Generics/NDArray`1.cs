@@ -446,8 +446,33 @@ namespace NumSharp.Generic
         }
 
 
+        /// <summary>
+        ///     Hands out the typed array's elements as an <see cref="ArraySlice{T}"/> - for a C-contiguous array (an offset
+        ///     slice included) an ALIAS of its unmanaged buffer narrowed to the array's own elements, so writes through the
+        ///     slice change the array; for any other layout (transposed, stepped, broadcast) a fresh C-order COPY that shares
+        ///     nothing. This is <see cref="UnmanagedStorage.GetData{T}"/>, what the protected <c>Array</c> property returns.
+        /// </summary>
+        /// <param name="nd">The typed array, or null.</param>
+        /// <returns>The slice; <c>default</c> (an empty slice of no buffer) when <paramref name="nd"/> is null, as a null
+        ///     array views as the empty span.</returns>
+        /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed: the alias would point into a buffer
+        ///     the pool may already have handed to another array (the owner's decision of 2026-12-18: every alias conversion
+        ///     refuses a disposed array).</exception>
+        /// <remarks>
+        ///     Footgun: implicit, so it runs wherever an <see cref="NDArray{TDType}"/> meets an <see cref="ArraySlice{T}"/>
+        ///     parameter, and the alias does NOT keep the array alive - keep the NDArray referenced while the slice is used,
+        ///     and never use the slice after <c>Dispose()</c>. Whether it aliases or copies depends on the layout, not on the
+        ///     call: check <c>nd.Shape.IsContiguous</c> when writes must reach the array.
+        /// </remarks>
         [MethodImpl(Inline)]
-        public static implicit operator ArraySlice<TDType>(NDArray<TDType> nd) => nd.Array;
+        public static implicit operator ArraySlice<TDType>(NDArray<TDType> nd)
+        {
+            // A null typed array converts to the empty slice instead of failing inside the property read.
+            if (nd is null)
+                return default;
+            ThrowIfDisposedForCast(nd);
+            return nd.Array;
+        }
 
         /// <summary>
         ///     A <typeparamref name="TDType"/> value as a 0-d array of its own type: what lets an element be assigned through

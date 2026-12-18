@@ -195,7 +195,29 @@ namespace NumSharp.Backends.Iteration
         /// </summary>
         public static NDExpr Arr(NDArray array) => new ArrayNode(array);
 
-        public static implicit operator NDExpr(NDArray array) => new ArrayNode(array);
+        /// <summary>
+        ///     Captures an NDArray as an expression leaf - the array itself, by reference (no copy): <c>np.evaluate</c> binds
+        ///     it to an iterator operand when the expression runs, so the values read are the array's at that time.
+        /// </summary>
+        /// <param name="array">The array to capture.</param>
+        /// <returns>An <see cref="ArrayNode"/> leaf referencing <paramref name="array"/>.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="array"/> is null (<see cref="ArrayNode"/>'s own
+        ///     check).</exception>
+        /// <exception cref="ObjectDisposedException"><paramref name="array"/> was disposed: the leaf would reference a
+        ///     buffer the pool may already have handed to another array (the owner's decision of 2026-12-18: every alias
+        ///     conversion refuses a disposed array).</exception>
+        /// <remarks>
+        ///     Footgun: the check runs at capture only. An array disposed AFTER the expression was built is not caught here,
+        ///     and <see cref="Arr"/> - a method, not a conversion - captures without the check, as every NumSharp entry point
+        ///     does.
+        /// </remarks>
+        public static implicit operator NDExpr(NDArray array)
+        {
+            // null keeps ArrayNode's ArgumentNullException; a disposed array is refused before it is captured.
+            if (array is not null)
+                NDArray.ThrowIfDisposedForCast(array);
+            return new ArrayNode(array);
+        }
         public static implicit operator NDExpr(double value) => Const(value);
         public static implicit operator NDExpr(float value) => Const(value);
         public static implicit operator NDExpr(int value) => Const(value);

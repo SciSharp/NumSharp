@@ -685,6 +685,33 @@ namespace NumSharp.Tests.Documentation
             GC.KeepAlive(a);
         }
 
+        /// <summary>
+        ///     The page's split block, line for line: <c>(NDArray[])t</c> gives the row VIEWS (a write into one lands in
+        ///     the array) and <c>(NDArray[,])t</c> the 0-d cell views; the scalar cast of a disposed view reads it unchecked
+        ///     while every other cast refuses it, as the paragraph after the block states.
+        /// </summary>
+        /// <exception cref="AssertFailedException">A documented result differs.</exception>
+        [TestMethod]
+        public void Interop_SplitCasts()
+        {
+            var t = np.arange(6).reshape(2, 3);
+            NDArray[] pieces = (NDArray[])t;
+            pieces.Should().HaveCount(2);
+            pieces[1][0] = 30;
+            ((long)t[1, 0]).Should().Be(30L);
+            NDArray[,] cells = (NDArray[,])t;
+            new[] { cells.GetLength(0), cells.GetLength(1) }.Should().Equal(2, 3);
+            cells[1, 2].ndim.Should().Be(0);
+            ((long)cells[1, 2]).Should().Be(5L);
+
+            // A disposed piece of the live t: its memory is still t's, so the exemption is observable deterministically.
+            var cell = cells[0, 2];
+            cell.Dispose();
+            new Action(() => _ = (long[])cell).Should().Throw<ObjectDisposedException>("every cast but the scalar ones refuses");
+            ((long)cell).Should().Be(2L, "a scalar cast reads without the disposal check");
+            t.IsDisposed.Should().BeFalse();
+        }
+
         // ── When Two Arrays Are "The Same" ─────────────────────────────────────────────────────────
 
         [TestMethod]

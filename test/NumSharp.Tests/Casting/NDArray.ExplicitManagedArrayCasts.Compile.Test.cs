@@ -20,7 +20,9 @@ namespace NumSharp.Tests.Casting
     ///     has its own operator. The list and view families bind exactly in C# 12 (a net8.0 consumer) and C# 14 alike; a
     ///     list subclass binds <c>List&lt;T&gt;</c> plus a downcast, an interface target stays a built-in conversion, a
     ///     generic <c>(List&lt;T&gt;)nd</c> is CS0030, and C# 14 turns <c>(Span&lt;string&gt;)nd</c> into the
-    ///     <c>(string[])</c> copy plus its implicit span conversion.
+    ///     <c>(string[])</c> copy plus its implicit span conversion. The split casts bind their own operators; an array of a
+    ///     subclass or of an interface NDArray implements binds them through covariance; a cast to a subclass itself is
+    ///     C#'s built-in downcast (no conversion may target a derived class).
     /// </summary>
     /// <remarks>
     ///     These are the statements the operators' XML documentation makes about C#'s binding, which no runtime test can
@@ -161,6 +163,19 @@ namespace NumSharp.Tests.Casting
                 ("(IList<int>)nd", null),
                 ("(IEnumerable<int>)nd", null),
                 ("(IReadOnlyList<string>)nd", null),
+                // The split casts: each form binds its own operator (before them, (NDArray[])nd bound (object[]) and
+                // (NDArray[,])nd bound (Array), each plus a downcast that always failed).
+                ("(NDArray[])nd", "exact"), ("(NDArray[][])nd", "exact"), ("(NDArray[][][][][][])nd", "exact"),
+                ("(NDArray[,])nd", "exact"), ("(NDArray[,,,,,])nd", "exact"),
+                // An array of a subclass binds the NDArray form through array covariance (a downcast that fails at run time);
+                // an array of an interface NDArray implements binds it too (and succeeds).
+                ("(NDMatrix[])nd", "NumSharp.NDArray[]"), ("(NDCharArray[][])nd", "NumSharp.NDArray[][]"),
+                ("(NumSharp.Generic.NDArray<int>[])nd", "NumSharp.NDArray[]"), ("(NDMatrix[,])nd", "NumSharp.NDArray[*,*]"),
+                ("(IDisposable[])nd", "NumSharp.NDArray[]"),
+                // Past the deepest split: a jagged one binds (object[]), a rank-7 grid (Array), as the element families do.
+                ("(NDArray[][][][][][][])nd", "object[]"), ("(NDArray[,,,,,,])nd", "System.Array"),
+                // No conversion can target a subclass (CS0553 / CS0554): a cast to one is C#'s built-in downcast.
+                ("(NDMatrix)nd", null), ("(NDCharArray)nd", null), ("(NumSharp.Generic.NDArray<int>)nd", null),
             };
             // Every binding holds for a net8.0 consumer (C# 12) as for C# 14.
             foreach (var version in new[] { LanguageVersion.Latest, LanguageVersion.CSharp12 })
@@ -194,15 +209,16 @@ namespace NumSharp.Tests.Casting
         }
 
         /// <summary>
-        ///     A cast to a type that two or more jagged targets convert into by array covariance is ambiguous (CS0457):
+        ///     A cast to a type that two or more targets convert into by array covariance is ambiguous (CS0457):
         ///     <c>Array[]</c>, <c>IList[]</c>, <c>ICloneable[]</c>, <c>IEnumerable[]</c>, <c>object[][]</c> - casts that
-        ///     compiled before the operators and could never succeed.
+        ///     compiled before the operators and could never succeed - and <c>object[,]</c>, which bound the <c>string[,]</c>
+        ///     cast (a text copy) until the <c>NDArray[,]</c> split became a second candidate.
         /// </summary>
         /// <exception cref="AssertFailedException">One of them compiles, or fails for another reason.</exception>
         [TestMethod]
         public void CovariantSupertypesOfTheJaggedTargets_AreAmbiguous()
         {
-            foreach (string cast in new[] { "(Array[])nd", "(IList[])nd", "(ICloneable[])nd", "(IEnumerable[])nd", "(object[][])nd" })
+            foreach (string cast in new[] { "(Array[])nd", "(IList[])nd", "(ICloneable[])nd", "(IEnumerable[])nd", "(object[][])nd", "(object[,])nd" })
                 Errors(Compile(cast)).Should().Contain(e => e.StartsWith("CS0457", StringComparison.Ordinal), cast);
         }
     }

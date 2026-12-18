@@ -37,9 +37,11 @@ namespace NumSharp
         // exact operator (a jagged cast deeper than MAX_RANK, a generic (T[][])nd, (Exception[])nd): tolist() runs, then the
         // downcast fails, exactly as the (Array) route failed before.
         //
-        // Two sibling families share these helpers: the List<T> casts (NDArray.Explicit.ManagedLists.cs, the jagged
-        // family's rules with List levels, plus (List<object>)nd = tolist()) and the Span<T> / Memory<T> VIEWS
-        // (NDArray.Explicit.SpanViews.cs), which alias the buffer instead of copying it.
+        // Three sibling families share these helpers: the List<T> casts (NDArray.Explicit.ManagedLists.cs, the jagged
+        // family's rules with List levels, plus (List<object>)nd = tolist()), the Span<T> / Memory<T> VIEWS
+        // (NDArray.Explicit.SpanViews.cs), which alias the buffer instead of copying it, and the NDArray[] / NDArray[,]
+        // splits (NDArray.Explicit.NDArrayArrays.cs), views of sub-arrays laid out by the same jagged and rectangular
+        // builders.
 
         // ----- number targets -----
 
@@ -514,15 +516,21 @@ namespace NumSharp
         ///     Refuses a cast of a disposed array before its buffer is read: the last <see cref="Dispose"/> returns the
         ///     buffer to the pool, where the next allocation of its size takes it, so a cast would silently copy - and a
         ///     view alias - another array's data (measured: a disposed arange read back as its successor's values). The
-        ///     owner's decision of 2026-12-17. A view of a disposed owner holds its own reference and stays castable.
+        ///     owner's decisions of 2026-12-17 (every cast) and 2026-12-18 (every alias conversion too, the scalar casts
+        ///     exempted). A view of a disposed owner holds its own reference and stays castable.
         /// </summary>
         /// <param name="nd">The array (not null).</param>
         /// <exception cref="ObjectDisposedException"><paramref name="nd"/> was disposed.</exception>
         /// <remarks>
-        ///     One volatile read. Every explicit conversion out of an NDArray calls it first: the array, list and view
-        ///     casts here, the scalar casts (<c>(int)nd</c> ...), <c>(string)nd</c> and <c>(Array)nd</c>.
+        ///     One volatile read (0.29 ns measured). Called first by every conversion out of an NDArray that copies or
+        ///     aliases its elements: the array, list, view and <c>NDArray[]</c> casts here, <c>(string)nd</c>,
+        ///     <c>(Array)nd</c>, and the implicit alias conversions <c>NDArray&lt;T&gt;</c> → <c>ArraySlice&lt;T&gt;</c>,
+        ///     <c>NDArray</c> → <c>NDMaskedArray</c> and <c>NDArray</c> → <c>NDExpr</c> (hence internal, not private).
+        ///     NOT called by the scalar casts (<c>(int)nd</c>, <c>(double)nd</c>, <c>(bool)nd</c> ...): the owner exempted
+        ///     them so they stay as cheap as an element read, and a disposed array's scalar cast reads whatever its recycled
+        ///     buffer holds.
         /// </remarks>
-        private static void ThrowIfDisposedForCast(NDArray nd)
+        internal static void ThrowIfDisposedForCast(NDArray nd)
         {
             if (nd.IsDisposed)
                 throw new ObjectDisposedException(nameof(NDArray), "Cannot cast a disposed NDArray: its buffer may already belong to another array.");
@@ -739,8 +747,9 @@ namespace NumSharp
         ///     Nests a flat C-order element array into a jagged array of <paramref name="dims"/>' rank: one fresh leaf
         ///     per innermost row, each level statically typed. A one-axis shape returns <paramref name="flat"/> itself.
         /// </summary>
-        /// <typeparam name="TLeaf">The leaf element type (<see cref="string"/>, <see cref="char"/>, or <c>byte[]</c>
-        ///     for byte strings, whose own bytes are then the last level).</typeparam>
+        /// <typeparam name="TLeaf">The leaf element type (<see cref="string"/>, <see cref="char"/>, <c>byte[]</c> for
+        ///     byte strings, whose own bytes are then the last level, or <see cref="NDArray"/> for the split casts, whose
+        ///     leaves are views).</typeparam>
         /// <param name="flat">The elements in C order; owned by the result afterwards when the shape has one axis.</param>
         /// <param name="dims">The lengths per axis, 1 to the highest rank with an operator.</param>
         /// <returns>The jagged array, statically typed as <see cref="Array"/> for the operator's downcast.</returns>
@@ -773,7 +782,8 @@ namespace NumSharp
         ///     Copies a flat C-order element array into a rectangular array of <paramref name="dims"/>' lengths (rank 2
         ///     and up), allocated with its static type.
         /// </summary>
-        /// <typeparam name="TLeaf">The element type (<see cref="string"/> or <see cref="char"/>).</typeparam>
+        /// <typeparam name="TLeaf">The element type (<see cref="string"/>, <see cref="char"/>, or <see cref="NDArray"/>
+        ///     for the split casts).</typeparam>
         /// <param name="flat">The elements in C order.</param>
         /// <param name="dims">The lengths per axis, 2 to the highest rank with an operator.</param>
         /// <returns>The rectangular array, statically typed as <see cref="Array"/> for the operator's downcast.</returns>

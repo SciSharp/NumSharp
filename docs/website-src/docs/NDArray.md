@@ -360,7 +360,7 @@ Rules (match NumPy 2.x):
 - Complex → non-complex throws `TypeError` (mirroring Python's `int(1+2j)` error). Use `np.real(arr)` first.
 - Numeric → numeric follows NEP 50 promotion: `int32 + float64 → float64`, `int32 * 1.0 → float64`, etc.
 
-To get a whole array out as a C# array (`(int[])arr`, `(double[][])arr`, `(string[])arr`), see [Saving, Loading, and Interop](#saving-loading-and-interop).
+To get a whole array out as a C# array (`(int[])arr`, `(double[][])arr`, `(string[])arr`), see [Saving, Loading, and Interop](#saving-loading-and-interop). Every way in and out of an `NDArray`, from these casts to `nd.Unsafe` pointers, is on one page: [Casts and conversions](fundamentals/casts-and-conversions.md).
 
 See [Dtypes](dtypes.md) for the full type table and conversion rules.
 
@@ -633,9 +633,18 @@ ReadOnlySpan<long> middle = (ReadOnlySpan<long>)a["2:5"];   // [2, 3, 4], no cop
 
 A view does not keep the array alive: keep the `NDArray` referenced while the view is in use, never cast a temporary (`(Span<long>)np.arange(3)` can be collected under the span), and never use a view after `Dispose()`.
 
-Every cast - array, list, view, scalar, `(string)` and `(Array)` - refuses a disposed array with `ObjectDisposedException`: once disposed, its buffer may already belong to another array. A view of a disposed array keeps working, because the view holds its own reference to the buffer.
+`(NDArray[])arr` splits an array into its sub-arrays along the first axis - NumPy's `list(arr)`, `np.unstack(arr)` - as VIEWS; `(NDArray[][])arr` … `(NDArray[][][][][][])arr` split that many leading axes, and `(NDArray[,])arr` … `(NDArray[,,,,,])arr` hold the same pieces in one .NET array:
 
-For unsafe interop with native code, use `arr.Data<T>()` (gets the `ArraySlice<T>` handle) or the underlying `arr.Storage.Address` pointer. Contiguous-only; check `arr.Shape.IsContiguous` first or copy with `arr.copy()`.
+```csharp
+var t = np.arange(6).reshape(2, 3);
+NDArray[] pieces = (NDArray[])t;                            // two (3,) row views
+pieces[1][0] = 30;                                          // t[1, 0] is now 30
+NDArray[,] cells = (NDArray[,])t;                           // 2 x 3 0-d views
+```
+
+Every cast but the scalar ones - array, list, view, `NDArray[]`, `(string)` and `(Array)` - refuses a disposed array with `ObjectDisposedException`: once disposed, its buffer may already belong to another array. The scalar casts skip the check to stay as cheap as an element read. A view of a disposed array keeps working, because the view holds its own reference to the buffer.
+
+For unsafe interop with native code, use `arr.Data<T>()` (the `ArraySlice<T>` handle: an alias of a C-contiguous array, a copy of any other layout) or the raw pointer `arr.Unsafe.Pointer<T>()` (logical element 0, any layout; walk it with `arr.strides`). Check `arr.Shape.IsContiguous` first or copy with `np.ascontiguousarray(arr)`. [Casts and conversions](fundamentals/casts-and-conversions.md#the-underlying-layers-ndunsafe-and-arrayslicet) lists the whole `nd.Unsafe` layer.
 
 ---
 
@@ -754,6 +763,8 @@ C# compound assignment reassigns the variable; it doesn't mutate. See [Compound 
 | `NDArray` → C# array | explicit | `T[]`, `T[][]` … `T[][][][][][]` and `T[,]` … `T[,,,,,]` for the 15 dtypes and `string`, plus `object[]` (`tolist()`); the rank must match; numbers convert as `astype` does, text stays text |
 | `NDArray` → `List` | explicit | `List<T>` … `List<List<List<List<List<List<T>>>>>>` for the 15 dtypes and `string` (the array casts' rules), plus `List<object>` (`tolist()`) |
 | `NDArray` → `Span` / `Memory` | explicit | `Span<T>`, `ReadOnlySpan<T>`, `Memory<T>`, `ReadOnlyMemory<T>` for the 15 dtypes: views of the buffer, the array's own dtype only, C-contiguous, writable views need a writeable array |
+| `NDArray` → `NDArray[]` | explicit | `NDArray[]` … `NDArray[][][][][][]` and `NDArray[,]` … `NDArray[,,,,,]`: the sub-arrays along the leading axes as views (nested `np.unstack`, NumPy's `list(arr)`); at most as many levels as axes |
+| `NDArray` → `NDMatrix` / `NDCharArray` / `NDArray<T>` | none | C# forbids a conversion to a subclass: `(NDMatrix)arr` is a type check; convert with `np.asmatrix`, `arr.view(typeof(NDMatrix))`, `np.@char.asarray`, `MakeGeneric<T>()` |
 
 ### Persistence & Buffers
 

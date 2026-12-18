@@ -24,10 +24,12 @@ namespace NumSharp.Tests.Casting
     public class ExplicitManagedArrayCastCoverageTests
     {
         /// <summary>
-        ///     All 177 array-returning conversions (15 dtypes and string in 11 shapes, plus <c>object[]</c>) turn a null
-        ///     NDArray into null - C# calls a user-defined conversion even for a null source.
+        ///     All 188 array-returning conversions - the 177 element casts (15 dtypes and string in 11 shapes, plus
+        ///     <c>object[]</c>) and the 11 <c>NDArray[]</c> / <c>NDArray[,]</c> splits - turn a null NDArray into null: C#
+        ///     calls a user-defined conversion even for a null source.
         /// </summary>
-        /// <exception cref="AssertFailedException">An operator throws or returns non-null.</exception>
+        /// <exception cref="AssertFailedException">An operator throws or returns non-null, or a family has another
+        ///     size.</exception>
         [TestMethod]
         public void EveryOperator_ConvertsNullToNull()
         {
@@ -35,7 +37,15 @@ namespace NumSharp.Tests.Casting
                 .Where(m => m.Name == "op_Explicit" && m.ReturnType.IsArray && m.GetParameters() is { Length: 1 } p
                             && p[0].ParameterType == typeof(NDArray))
                 .ToArray();
-            operators.Should().HaveCount(16 * 11 + 1);
+            // The splits are the operators whose innermost element type is NDArray itself.
+            static Type Innermost(Type type)
+            {
+                while (type.IsArray)
+                    type = type.GetElementType()!;
+                return type;
+            }
+            operators.Count(op => Innermost(op.ReturnType) != typeof(NDArray)).Should().Be(16 * 11 + 1, "the element casts");
+            operators.Count(op => Innermost(op.ReturnType) == typeof(NDArray)).Should().Be(11, "the splits");
             foreach (var op in operators)
                 op.Invoke(null, new object[] { null }).Should().BeNull(op.ReturnType.ToString());
         }

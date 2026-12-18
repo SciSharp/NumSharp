@@ -614,7 +614,22 @@ namespace NumSharp
         /// <param name="a">The array to wrap; null yields null.</param>
         /// <returns>A mask-less view of <paramref name="a"/>'s own data (writes reach <paramref name="a"/>), marked
         ///     <see cref="IsPlainArrayWrapper"/>.</returns>
-        public static implicit operator NDMaskedArray(NDArray a) => a is null ? null : new NDMaskedArray(a, null) { IsPlainArrayWrapper = true };
+        /// <exception cref="ObjectDisposedException"><paramref name="a"/> was disposed: the wrapper would alias a buffer the
+        ///     pool may already have handed to another array (the owner's decision of 2026-12-18: every alias conversion
+        ///     refuses a disposed array).</exception>
+        /// <remarks>
+        ///     Implicit, so the check also runs wherever a plain array is passed as an <see cref="NDMaskedArray"/> (an
+        ///     <c>np.ma</c> parameter or operator); the <c>new NDMaskedArray(a, null)</c> constructor itself stays unchecked,
+        ///     as every NumSharp entry point is.
+        /// </remarks>
+        public static implicit operator NDMaskedArray(NDArray a)
+        {
+            if (a is null)
+                return null;
+            // The wrapper aliases a's buffer: a disposed array's buffer may already be another array's.
+            NDArray.ThrowIfDisposedForCast(a);
+            return new NDMaskedArray(a, null) { IsPlainArrayWrapper = true };
+        }
 
         /// <summary>
         ///     True when this masked array is the wrapper the implicit conversion from <see cref="NDArray"/> built: a plain
