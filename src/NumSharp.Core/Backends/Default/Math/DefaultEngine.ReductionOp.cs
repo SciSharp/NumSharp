@@ -254,13 +254,12 @@ namespace NumSharp.Backends
                 // A gapped view can still have long, contiguous inner runs. Give the iterator the
                 // outer walk and let the existing one-dimensional kernels consume one run per call.
                 // Only modular integer arithmetic permits regrouping without changing result bits.
-                bool byRows = shape.NDim > 1 && op is ReductionOp.Sum or ReductionOp.Prod
-                    && accumType.IsInteger() && (inputType.IsInteger() || inputType is NPTypeCode.Boolean or NPTypeCode.Char);
+                bool byRows = shape.NDim > 1 && DirectILKernelGenerator.CanReduceIntegerRows(inputType, accumType, op);
                 using var iter = NDIterRef.New(arr, byRows ? NDIterGlobalFlags.EXTERNAL_LOOP : NDIterGlobalFlags.None);
                 if (byRows && iter.NDim > 1)
                 {
                     var rows = new DirectILKernelGenerator.IntegerReductionRows<TResult>(
-                        inputType, accumType, op, iter.GetInnerLoopElementStride(0));
+                        inputType, op, iter.GetInnerLoopElementStride(0));
                     return iter.ExecuteReducing(rows, op == ReductionOp.Sum ? TResult.Zero : TResult.One);
                 }
 

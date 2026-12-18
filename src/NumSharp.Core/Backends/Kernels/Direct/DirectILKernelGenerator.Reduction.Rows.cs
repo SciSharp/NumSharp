@@ -2,11 +2,17 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics.X86;
 using NumSharp.Backends.Iteration;
+using NumSharp.Utilities;
 
 namespace NumSharp.Backends.Kernels
 {
     public static partial class DirectILKernelGenerator
     {
+        // Do not reorder an inexact operation or a cast into an inexact accumulator.
+        internal static bool CanReduceIntegerRows(NPTypeCode input, NPTypeCode accumulator, ReductionOp op)
+            => (op is ReductionOp.Sum or ReductionOp.Prod) && accumulator.IsInteger()
+                && (input.IsInteger() || input is NPTypeCode.Boolean or NPTypeCode.Char);
+
         /// <summary>
         /// NumPy's external reduction loop for flat integer add and multiply. The iterator
         /// supplies the start of each run, including the view offset and any stride reversal.
@@ -19,12 +25,13 @@ namespace NumSharp.Backends.Kernels
             private readonly long _step;
             private readonly TypedElementReductionKernel<T> _kernel;
 
-            internal IntegerReductionRows(NPTypeCode input, NPTypeCode accumulator, ReductionOp op, long step)
+            internal IntegerReductionRows(NPTypeCode input, ReductionOp op, long step)
             {
                 _input = input;
                 _op = op;
                 _step = step;
-                _kernel = GetTypedElementReductionKernel<T>(new ElementReductionKernelKey(input, accumulator, op, step == 1));
+                var key = new ElementReductionKernelKey(input, InfoOf<T>.NPTypeCode, op, step == 1);
+                _kernel = GetTypedElementReductionKernel<T>(key);
             }
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -40,6 +47,16 @@ namespace NumSharp.Backends.Kernels
                 accumulator = unchecked(accumulator * row);
                 // Once the product is zero modulo the accumulator width it cannot change.
                 return accumulator != T.Zero;
+            }
+
+            /// <summary>
+            /// Reduce consecutive runs into a dense vector. The caller sets the first read
+            /// address to the low end of each run and retains the signed step between runs.
+            /// </summary>
+            internal void ReduceMatrix(byte* input, long rowStepBytes, long width, T* output, long rows)
+            {
+                for (long i = 0; i < rows; i++)
+                    output[i] = ReduceRow(input + i * rowStepBytes, width);
             }
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -71,7 +88,7 @@ namespace NumSharp.Backends.Kernels
                     }
                 }
 
-                // The direct kernel takes element strides, not the callback's byte strides.
+                // The direct kernel takes element strides. The callback's stride is in bytes.
                 long step = _step;
                 return _kernel(data, &step, &count, 1, count);
             }

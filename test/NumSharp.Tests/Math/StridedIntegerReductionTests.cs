@@ -57,6 +57,43 @@ namespace NumSharp.Tests.Math
         }
 
         [TestMethod]
+        public void ReversedRows_LogicalOrderSurvivesTransposeAndKeepDims()
+        {
+            // NumPy 2.5.4, v = x[::-1, :2:-1] on the same pattern as above, with
+            // the first retained column replaced by a distinct value in each row.
+            CheckRows<int, long>([int.MaxValue, 7, 1, 5, 3],
+                [135, 145, 133, 147, 2147483779],
+                [132970989941015625, 2585547026630859375, 44323663313671875, 3619765837283203125, -8728869712612857539]);
+            CheckRows<uint, ulong>([uint.MaxValue, 7, 1, 5, 3],
+                [135, 145, 133, 147, 4294967427],
+                [132970989941015625, 2585547026630859375, 44323663313671875, 3619765837283203125, 1033328311797508413]);
+            CheckRows<bool, long>([false, true, true, false, true], [35, 34, 35, 35, 34], [1, 0, 1, 1, 0]);
+        }
+
+        private static void CheckRows<T, TAcc>(T[] first, TAcc[] sums, TAcc[] products)
+            where T : unmanaged where TAcc : unmanaged
+        {
+            using var values = np.array(Enumerable.Range(0, 190).Select(i => 2 * (i % 4) + 1).ToArray());
+            using var typed = values.astype(typeof(T));
+            for (int i = 0; i < first.Length; i++)
+                typed.SetAtIndex(first[i], 38 * i + 3);
+
+            using var matrix = typed.reshape(5, 38);
+            using var v = matrix["::-1,:2:-1"];
+            using var transpose = v.T;
+            using var s = np.sum(v, axis: -1);
+            using var p = np.prod(v, axis: -1);
+            using var st = np.sum(transpose, axis: 0, keepdims: true);
+            using var pt = np.prod(transpose, axis: 0, keepdims: true);
+            s.ToArray<TAcc>().Should().Equal(sums);
+            p.ToArray<TAcc>().Should().Equal(products);
+            st.ToArray<TAcc>().Should().Equal(sums);
+            pt.ToArray<TAcc>().Should().Equal(products);
+            st.shape.Should().Equal(1L, 5L);
+            pt.Shape.Strides.Should().Equal(1L, 1L);
+        }
+
+        [TestMethod]
         public void NonUnitInnerStride_LastElementAndBroadcastMultiplicity()
         {
             // x = (2 * (np.arange(684) % 4) + 1).astype(np.int32).reshape(2, 9, 38)
@@ -93,6 +130,49 @@ namespace NumSharp.Tests.Math
             using var all = raw.reshape(7, 93);
             using var tail = all[":,3:"];
             AssertPair(tail, 630L, 1L);
+        }
+
+        [TestMethod]
+        public unsafe void BooleanRows_PartialVectorStaysBetweenGuardPages()
+        {
+            if (!FencedMemory.IsSupported)
+                Assert.Inconclusive("Fenced memory needs VirtualAlloc (Windows).");
+
+            using var fence = new FencedMemory(pages: 1);
+            foreach (bool atEnd in new[] { false, true })
+            for (int width = 2; width <= 65; width++)
+            {
+                // Three rows, one byte of padding on the side away from the fence.
+                int bytes = 3 * (width + 1);
+                byte* p = fence.Place(bytes, atEnd);
+                new Span<byte>(p, bytes).Fill(0x80);
+                for (int row = 0; row < 3; row++)
+                    p[row * (width + 1) + (atEnd ? 0 : width)] = 0;
+
+                using var source = np.frombuffer((IntPtr)p, bytes, NPTypeCode.Boolean);
+                using var matrix = source.reshape(3, width + 1);
+                using var v = matrix[atEnd ? ":,1:" : ":,:-1"];
+                AssertPair(v, 3L * width, 1L);
+            }
+        }
+
+        [TestMethod]
+        public void ColumnSlice_OffsetMaskAxisAndEmptyIdentities()
+        {
+            // x = (np.arange(651).reshape(7,93) % 3 + 1).astype('i4')[:, 3:]
+            using var values = np.array(Enumerable.Range(0, 651).Select(i => i % 93 < 3 ? 8 : i % 3 + 1).ToArray());
+            using var matrix = values.reshape(7, 93);
+            using var a = matrix[":,3:"];
+            using var sum = np.sum(a);
+            using var byRow = np.sum(a, axis: -1);
+            using var mask = a != 2;
+            using var output = np.zeros(new Shape(1, 1), np.int64);
+            np.sum(a, keepdims: true, @out: output, initial: 77, where: mask).Should().BeSameAs(output);
+            sum.GetAtIndex<long>(0).Should().Be(1260);
+            byRow.ToArray<long>().Should().Equal(Enumerable.Repeat(180L, 7));
+            output.GetAtIndex<long>(0).Should().Be(917);
+            using var empty = a[":,:0"];
+            AssertPair(empty, 0L, 1L);
         }
 
         [TestMethod]
