@@ -71,12 +71,12 @@ namespace NumSharp.Backends
             if (path != ClosePath.Composed)
             {
                 // Keep NumPy's result[()] view, including its order and ownership flags.
-                var shape = path == ClosePath.ComplexIterator
-                    ? CloseScan.ComplexMaskShape(a, b)
+                var shape = path == ClosePath.Iterator
+                    ? CloseScan.MaskShape(a, b)
                     : NDIter.CopyAsShape(a.ndim == 0 ? b.Shape : a.Shape, 'K');
                 var mask = NDArray.ForOverwrite(NPTypeCode.Boolean, shape, this);
-                if (path == ClosePath.ComplexIterator)
-                    CloseScan.RunComplexViews(a, b, rtol, atol, equal_nan, mask);
+                if (path == ClosePath.Iterator)
+                    CloseScan.RunViews(a, b, rtol, atol, equal_nan, mask);
                 else
                     CloseScan.Run(a, b, rtol, atol, equal_nan, mask);
                 return mask.ndim == 0 ? mask.PyArray_Return().AsGeneric<bool>() : mask.MakeGeneric<bool>();
@@ -158,35 +158,28 @@ namespace NumSharp.Backends
             return close.ndim == 0 ? close.PyArray_Return().AsGeneric<bool>() : close.MakeGeneric<bool>();
         }
 
-        private enum ClosePath { Composed, Dense, ComplexIterator }
+        private enum ClosePath { Composed, Dense, Iterator }
 
         private ClosePath GetClosePath(NDArray a, NDArray b)
         {
             if (a.size == 0 || b.size == 0 || GetType() != typeof(DefaultEngine) ||
                 b.TensorEngine.GetType() != typeof(DefaultEngine))
                 return ClosePath.Composed;
-            if (a.typecode == NPTypeCode.Complex || b.typecode == NPTypeCode.Complex)
+            if (a.typecode == b.typecode && a.typecode is NPTypeCode.Half or NPTypeCode.Single
+                    or NPTypeCode.Double or NPTypeCode.Int32 or NPTypeCode.Complex)
             {
-                if (a.typecode == b.typecode && a.ndim > 0 && CloseScan.SameLayout(a, b))
+                if (a.ndim > 0 && b.ndim > 0 && CloseScan.SameLayout(a, b))
                     return ClosePath.Dense;
-                // Leave nonnumeric operands and broadcast failures to the original operators.
-                return a.typecode.IsNumerical() && b.typecode.IsNumerical() && Shape.AreBroadcastable(a.Shape, b.Shape)
-                    ? ClosePath.ComplexIterator : ClosePath.Composed;
+                if ((a.ndim == 0) != (b.ndim == 0) && a.typecode is NPTypeCode.Half or NPTypeCode.Double)
+                {
+                    var array = a.ndim == 0 ? b : a;
+                    if (array.Shape.IsContiguous || array.Shape.IsFContiguous)
+                        return ClosePath.Dense;
+                }
             }
-            var type = InexactPromote(a.typecode);
-            if (type != InexactPromote(b.typecode))
-                return ClosePath.Composed;
-            if (a.ndim == 0 || b.ndim == 0)
-            {
-                // A Python float reference evaluates its tolerance in double before comparison.
-                var array = a.ndim == 0 ? b : a;
-                bool doubles = a.typecode == NPTypeCode.Double && b.typecode == NPTypeCode.Double;
-                bool halves = type == NPTypeCode.Half && !a.WasPythonLiteral && !b.WasPythonLiteral;
-                return (doubles || halves) &&
-                       array.ndim > 0 && (array.Shape.IsContiguous || array.Shape.IsFContiguous)
-                    ? ClosePath.Dense : ClosePath.Composed;
-            }
-            return CloseScan.SameLayout(a, b) ? ClosePath.Dense : ClosePath.Composed;
+            // Leave nonnumeric operands and broadcast failures to the original operators.
+            return a.typecode.IsNumerical() && b.typecode.IsNumerical() && Shape.AreBroadcastable(a.Shape, b.Shape)
+                ? ClosePath.Iterator : ClosePath.Composed;
         }
 
         /// <summary>

@@ -66,13 +66,26 @@ namespace NumSharp.Backends.Kernels
             TIn* y = (TIn*)b.Address + b.Shape.offset;
             int sx = a.ndim == 0 ? 0 : 1, sy = b.ndim == 0 ? 0 : 1;
             long n = sx == 0 ? b.size : a.size;
+            return ScanBlock<TIn, T, T>(x, y, sx, sy, n, rtol, atol, equalNan, output, exact);
+        }
+
+        // Subtraction runs in the common dtype T. NumPy's two tolerance operations
+        // run in the reference dtype TRef, which can be narrower than T.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static bool ScanBlock<TIn, T, TRef>(TIn* x, TIn* y, int sx, int sy, long n,
+                TRef rtol, TRef atol, bool equalNan, byte* output, bool exact = false)
+            where TIn : unmanaged, INumberBase<TIn>
+            where T : unmanaged, IFloatingPointIeee754<T>
+            where TRef : unmanaged, IFloatingPointIeee754<TRef>
+        {
             long i = 0;
             if (Vector256.IsHardwareAccelerated && BitConverter.IsLittleEndian &&
-                (typeof(TIn) != typeof(int) || Avx.IsSupported))
+                (typeof(TIn) != typeof(int) || Avx.IsSupported) &&
+                (typeof(TRef) == typeof(T) || Avx2.IsSupported))
             {
                 int width = Vector256<T>.Count;
-                var relative = Vector256.Create(rtol);
-                var absolute = Vector256.Create(atol);
+                var relative = Vector256.Create(T.CreateTruncating(rtol));
+                var absolute = Vector256.Create(T.CreateTruncating(atol));
                 var infinity = Vector256.Create(T.PositiveInfinity);
                 for (; i <= n - width; i += width, x += sx * width, y += sy * width)
                 {
@@ -84,8 +97,10 @@ namespace NumSharp.Backends.Kernels
                         // Only the reference must be finite. An infinite difference can be
                         // within an infinite tolerance. Round the multiply before the add.
                         var magnitude = Vector256.Abs(v);
-                        var scaled = relative * magnitude;
-                        var within = Vector256.LessThanOrEqual(Vector256.Abs(u - v), absolute + scaled);
+                        var tolerance = typeof(TRef) == typeof(T)
+                            ? absolute + relative * magnitude
+                            : NarrowTolerance(magnitude, rtol, atol);
+                        var within = Vector256.LessThanOrEqual(Vector256.Abs(u - v), tolerance);
                         match |= within & Vector256.LessThan(magnitude, infinity);
                     }
                     if (equalNan)
@@ -110,11 +125,33 @@ namespace NumSharp.Backends.Kernels
                 T u = T.CreateChecked(*x);
                 T v = T.CreateChecked(*y);
                 bool match = u == v || (equalNan && T.IsNaN(u) && T.IsNaN(v)) ||
-                             (!exact && T.IsFinite(v) && T.Abs(u - v) <= atol + rtol * T.Abs(v));
+                             (!exact && T.IsFinite(v) && T.Abs(u - v) <=
+                                T.CreateTruncating(atol + rtol * TRef.CreateTruncating(T.Abs(v))));
                 if (output != null) output[i] = match ? (byte)1 : (byte)0;
                 else if (!match) return false;
             }
             return true;
         }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector256<T> NarrowTolerance<T, TRef>(Vector256<T> magnitude, TRef rtol, TRef atol)
+            where T : unmanaged, IFloatingPointIeee754<T>
+            where TRef : unmanaged, IFloatingPointIeee754<TRef>
+        {
+            var v = typeof(T) == typeof(double)
+                ? Avx.ConvertToVector128Single(magnitude.As<T, double>()).ToVector256()
+                : magnitude.As<T, float>();
+            var product = Vector256.Create(float.CreateTruncating(rtol)) * v;
+            var absolute = Vector256.Create(float.CreateTruncating(atol));
+            var result = typeof(TRef) == typeof(Half)
+                ? RoundHalf(absolute + RoundHalf(product)) : absolute + product;
+            return typeof(T) == typeof(double)
+                ? Avx.ConvertToVector256Double(result.GetLower()).As<double, T>()
+                : result.As<float, T>();
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector256<float> RoundHalf(Vector256<float> value) =>
+            DirectILKernelGenerator.HalfBitsToFloatExact(DirectILKernelGenerator.FloatToHalfBits(value));
     }
 }

@@ -11,7 +11,7 @@ namespace NumSharp.Backends.Kernels
         // NumPy's result[()] inherits the order of the final OR. A broadcast reference can
         // contribute a different order after abs(y) materializes it. Replay just the shape
         // decisions of numeric.py, including the trivial loop's singleton-axis strides.
-        internal static Shape ComplexMaskShape(NDArray a, NDArray b)
+        internal static Shape MaskShape(NDArray a, NDArray b)
         {
             Shape x = a.Shape, y = b.Shape;
             long[] dims = Shape.SameDimensions(x.dimensions, y.dimensions)
@@ -36,13 +36,15 @@ namespace NumSharp.Backends.Kernels
             [NDIterPerOpFlags.READONLY, NDIterPerOpFlags.READONLY, NDIterPerOpFlags.WRITEONLY | NDIterPerOpFlags.NO_BROADCAST];
 
         [NDAnchored]
-        internal static bool RunComplexViews(NDArray a, NDArray b, double rtol, double atol, bool equalNan, NDArray mask = null)
+        internal static bool RunViews(NDArray a, NDArray b, double rtol, double atol, bool equalNan, NDArray mask = null)
         {
             bool write = mask is not null;
             using var iter = NDIterRef.MultiNew(write ? 3 : 2, write ? [a, b, mask] : [a, b],
                 NDIterGlobalFlags.EXTERNAL_LOOP, NPY_ORDER.NPY_KEEPORDER, NPY_CASTING.NPY_NO_CASTING,
                 write ? CloseWithMask : CloseInputs);
-            return iter.ExecuteReducing(new ComplexLoop(a, b, rtol, atol, equalNan, write), true);
+            if (a.typecode == NPTypeCode.Complex || b.typecode == NPTypeCode.Complex)
+                return iter.ExecuteReducing(new ComplexLoop(a, b, rtol, atol, equalNan, write), true);
+            return iter.ExecuteReducing(new RealLoop(a, b, rtol, atol, equalNan, write), true);
         }
 
         private readonly partial struct ComplexLoop : INDReducingInnerLoop<bool>
