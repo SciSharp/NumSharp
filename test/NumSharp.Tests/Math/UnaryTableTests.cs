@@ -107,15 +107,18 @@ namespace NumSharp.Tests.Math
         }
 
         [TestMethod]
-        public void LastTableEntryInEveryGatherLaneAndTail()
+        public void BothTableEndpointsInEveryGatherLaneAndTail()
         {
             const int n = 262144 + 31;
             var bits = new ushort[n];
-            Array.Fill(bits, ushort.MaxValue);
+            // Alternating 0xffff and 0x0000 requires the extra word at BOTH
+            // ends of the table. Moving the slice by one swaps the two lanes.
+            for (int i = 0; i < n; i += 2)
+                bits[i] = ushort.MaxValue;
             using var owner = np.array(bits);
             using var raw = owner.view(np.float16);
             using var warm = np.tan(raw);
-            for (int length = 1; length <= 33; length++)
+            for (int length = 1; length <= 65; length++)
             {
                 using var x = raw[$"{n - length}:"];
                 using var result = np.tan(x);
@@ -166,6 +169,25 @@ namespace NumSharp.Tests.Math
                     Assert.AreEqual((ushort)(bits[bits.Length - n + i] & 0x7fff), BitConverter.HalfToUInt16Bits(y[i]));
                 conj.SetAtIndex(Half.One, 0);
                 Assert.AreEqual(bits[bits.Length - n], BitConverter.HalfToUInt16Bits(x.GetAtIndex<Half>(0)));
+            }
+        }
+
+        [TestMethod]
+        public void LargeHalfAbsPreservesAllBitsExceptSignAtBufferEnd()
+        {
+            const int count = (1 << 20) + 65;
+            using var raw = np.empty(count, NPTypeCode.UInt16);
+            for (int i = 0; i < count; i++)
+                raw.SetAtIndex(unchecked((ushort)i), i);
+            using var half = raw.view(np.float16);
+            foreach (int offset in new[] { 0, 1, 65, 66 })
+            {
+                using var x = half[$"{offset}:"];
+                using var y = np.abs(x);
+                using var bits = y.view(np.uint16);
+                for (int i = offset; i < count; i++)
+                    if (bits.GetAtIndex<ushort>(i - offset) != (ushort)(i & 0x7fff))
+                        Assert.Fail($"Sign-bit mismatch at {i} for slice starting at {offset}");
             }
         }
 

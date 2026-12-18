@@ -1,6 +1,6 @@
 #:project ../../../src/NumSharp.Core/NumSharp.Core.csproj
 #:property PublishAot=false
-// Generate DIR with half_families.py. Use DIR BEFORE_DLL AFTER_DLL [--reverse] [--check] [--first=N] [--pinned].
+// Generate DIR with half_families.py. Use DIR BEFORE_DLL AFTER_DLL [--reverse] [--check] [--first=N] [--pinned] [--steady | --small].
 using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
@@ -145,6 +145,21 @@ internal static class HalfFamiliesProbe
         return Stopwatch.GetElapsedTime(t).TotalMicroseconds / iterations;
     }
 
+    // NumPy's twin repeatedly reads the same input. At 10M, alternating
+    // assemblies every invocation also alternates two 40 MB working sets.
+    // Measure repeated calls separately, still alternating the order of the
+    // builds between blocks. Leave the original paired comparison unchanged.
+    private static double SteadyBlock(Action run)
+    {
+        run();
+        var best = double.PositiveInfinity;
+        long start = Stopwatch.GetTimestamp();
+        do
+            best = Math.Min(best, Batch(run, 1));
+        while (Stopwatch.GetElapsedTime(start).TotalMilliseconds < 20);
+        return best;
+    }
+
     private static void Main(string[] args)
     {
         CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
@@ -158,6 +173,9 @@ internal static class HalfFamiliesProbe
         }
         bool reverse = args.Contains("--reverse");
         bool pinned = args.Contains("--pinned");
+        bool steady = args.Contains("--steady");
+        bool small = args.Contains("--small");
+        if (steady && small) throw new ArgumentException("Select one timing mode.");
         string? first = args.FirstOrDefault(x => x.StartsWith("--first="))?[8..];
         var left = Load(args[reverse ? 2 : 1]);
         var right = Load(args[reverse ? 1 : 2]);
@@ -167,6 +185,8 @@ internal static class HalfFamiliesProbe
         // Always prime the tables with the exhaustive, validated rows before warm timings.
         var domain = cases.Where(r => r[1] == "domain");
         var timed = cases.Where(r => r[1] != "domain");
+        if (steady) timed = timed.Where(r => r[2] == "10000000");
+        if (small) timed = timed.Where(r => r[2] == "1000");
         if (reverse) timed = timed.Reverse();
         Console.WriteLine("op,kind,n,before_us,after_us,finite_ulp1,nan_bits");
         foreach (var fields in first == null ? domain.Concat(timed) : timed.Where(r => r[2] == first))
@@ -180,17 +200,29 @@ internal static class HalfFamiliesProbe
                 if (hash != changed) throw new InvalidOperationException("Changed bytes for " + fields[0]);
                 if (first == null && fields[1] != "domain" && !args.Contains("--check"))
                 {
-                    a.Run();
-                    b.Run();
+                    // On 1K calls a single calibration sample can include tiering
+                    // and pick a tiny batch. Check with fixed, equal batches too.
+                    if (small)
+                    {
+                        Batch(a.Run, 4096);
+                        Batch(b.Run, 4096);
+                    }
+                    else
+                    {
+                        a.Run();
+                        b.Run();
+                    }
                     Thread.Sleep(25);
-                    static int Iterations(Action run) => Math.Clamp((int)(2500 / Math.Max(.1, Batch(run, 1))), 1, 20000);
+                    int Iterations(Action run) => small ? 4096 : steady ? 1 :
+                        Math.Clamp((int)(2500 / Math.Max(.1, Batch(run, 1))), 1, 20000);
                     int na = Iterations(a.Run), nb = Iterations(b.Run);
+                    double Sample(Action run, int n) => steady ? SteadyBlock(run) : Batch(run, n);
                     old = current = double.PositiveInfinity;
                     for (int i = 0; i < 8; i++)
                     {
-                        if (i % 2 == 0) old = Math.Min(old, Batch(a.Run, na));
-                        current = Math.Min(current, Batch(b.Run, nb));
-                        if (i % 2 != 0) old = Math.Min(old, Batch(a.Run, na));
+                        if (i % 2 == 0) old = Math.Min(old, Sample(a.Run, na));
+                        current = Math.Min(current, Sample(b.Run, nb));
+                        if (i % 2 != 0) old = Math.Min(old, Sample(a.Run, na));
                     }
                 }
                 Console.WriteLine($"{fields[0]},{fields[1]},{fields[2]},{old:R},{current:R},{finite},{nan}");

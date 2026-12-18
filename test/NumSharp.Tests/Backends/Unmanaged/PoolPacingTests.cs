@@ -85,7 +85,7 @@ namespace NumSharp.Tests.Backends.Unmanaged
 
         private static void ForceMiss()
         {
-            // Below one page TakeZeroed goes to the allocator even if its bucket is warm.
+            // This size goes to the allocator even if its bucket is warm.
             var ptr = Pool.TakeZeroed(64);
             Pool.Return(ptr, 64);
         }

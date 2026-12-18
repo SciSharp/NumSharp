@@ -72,6 +72,11 @@ namespace NumSharp.Backends
         internal static NPTypeCode? UfuncLoopCode(DType dtype, string ufunc, NDArray x1, NDArray x2 = null,
             NDArray @out = null, NDArray where = null)
         {
+            // No loop request, arguments to validate or text dispatch.
+            if (dtype is null && @out is null && where is null &&
+                x1?.typecode != NPTypeCode.String && x2?.typecode != NPTypeCode.String)
+                return null;
+
             var code = UfuncLoopCode(dtype);
             // NumPy parses out= and where= before it resolves any loop (convert_ufunc_arguments; _wheremask_converter), for
             // every operand: a read-only out is reported first, then a non-bool mask, then the loop's own refusals (probed

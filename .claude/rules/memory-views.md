@@ -147,6 +147,10 @@ Gate: `Manipulation/TypedReshapeViewShapeTests.cs`.
 
 ## The buffer pool
 
+- Each exact-size bucket holds its newest pointer in `_first` and older returns in `_overflow`.
+  Both count toward the same depth limit. A take can leave the slot empty above a nonempty stack.
+  Keep `PoolScan` in the ownership oracle synchronized with both fields.
+
 - On a miss or low-water hit, `SizeBucketedBufferPool` checks for net growth of at least
   `PaceThresholdBytes` **before** charging the incoming buffer. `Take` and `TakeZeroed` charge only
   after successful allocation. `Return` and `AccountForeignRelease` reduce that window with a
@@ -155,11 +159,12 @@ Gate: `Manipulation/TypedReshapeViewShapeTests.cs`.
   outstanding bytes and coarse GC pressure. A paced gen-0 collection does not guarantee that a
   promoted wrapper has been reclaimed. See `PoolPacingTests` and `docs/plans/empty-allocation.md`.
 
-- Linux zeroed requests from 4 KiB through 1 MiB can take an exclusive exact-size pool hit.
+- Zeroed requests can reuse exact-size buffers from 512 B through 1 MiB on Linux and from
+  512 B up to the 128 KiB VirtualAlloc threshold (exclusive) on Windows.
   `ClearRecycled` skips writes only over complete blocks whose bytes were all checked for zero.
   It clears any other suffix in full. Never infer contents from a previous owner's flags or
   dtype. Misses and other sizes retain calloc, and guard pages bypass reuse. The handout
-  increments `ZeroedAllocs` once. See `docs/plans/remaining-float16.md`.
+  increments `ZeroedAllocs` once. See `docs/plans/float16-110.md`.
 
 - At 64 MiB and above, the typed scalar fill constructor uses zeroed storage only for an all-zero
   bit pattern after conversion. Signed zero and Decimal scale matter. Repeated nonzero fills can

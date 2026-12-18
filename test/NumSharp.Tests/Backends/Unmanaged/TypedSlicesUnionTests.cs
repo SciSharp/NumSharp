@@ -99,6 +99,33 @@ namespace NumSharp.Tests.Backends.Unmanaged
         }
 
         [TestMethod]
+        public unsafe void EmptyAndZeroedAllocationsBindTheSameTypedAndBoxedLane()
+        {
+            var shape = new Shape(4, 251);
+            foreach (var tc in AllDtypes)
+            {
+                using var zeros = np.zeros(shape, tc, order: 'F');
+                using var dst = np.empty_like(zeros);
+                using var ones = np.ones(shape, tc);
+                np.copyto(dst, ones);
+                foreach (var array in new[] { zeros, dst })
+                {
+                    var st = array.Storage;
+                    Assert.AreEqual(tc, st.TypeCode);
+                    Assert.AreEqual(tc, st.InternalArray.TypeCode);
+                    Assert.AreEqual(1004L, st.InternalArray.Count);
+                    Assert.IsTrue(array.flags.owndata && array.Shape.IsFContiguous);
+                    Assert.AreEqual((IntPtr)st.Address, (IntPtr)st.InternalArray.Address);
+                    Assert.AreEqual(DirectGet(st, 3L, 250L), st.GetValue(3L, 250L));
+                }
+                Assert.AreNotEqual((IntPtr)zeros.Address, (IntPtr)dst.Address);
+                Assert.AreEqual(-1, zeros.tobytes().AsSpan().IndexOfAnyExcept((byte)0));
+                CollectionAssert.AreEqual(ones.tobytes(), dst.tobytes());
+                Assert.AreNotEqual(DirectGet(zeros.Storage, 3L, 250L), DirectGet(dst.Storage, 3L, 250L));
+            }
+        }
+
+        [TestMethod]
         public void AllDtypes_LaneAgreesWithAddress_OnOwnedAndSlicedStorage()
         {
             foreach (var tc in AllDtypes)

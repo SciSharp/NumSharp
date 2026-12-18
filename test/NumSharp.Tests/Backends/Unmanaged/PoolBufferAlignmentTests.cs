@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using AwesomeAssertions;
 using NumSharp.Backends.Unmanaged.Pooling;
 
@@ -49,7 +51,8 @@ namespace NumSharp.Tests.Backends.Unmanaged
         [DoNotParallelize]
         public void ZeroedHandoutsClearEveryByteOfReturnedBuffers()
         {
-            foreach (int size in new[] { 4095, 4096, 4097, 100000, 200000, 1048575, 1048576, 1048577 })
+            foreach (int size in new[] { 511, 512, 513, 1000, 2000, 4095, 4096, 4097, 100000,
+                         131071, 131072, 131073, 200000, 1048575, 1048576, 1048577 })
             {
                 var dirty = SizeBucketedBufferPool.Take(size);
                 try { new Span<byte>((void*)dirty, size).Fill(0xa5); }
@@ -71,6 +74,39 @@ namespace NumSharp.Tests.Backends.Unmanaged
                     finally { SizeBucketedBufferPool.Return(second, size); }
                 }
                 finally { SizeBucketedBufferPool.Return(first, size); }
+            }
+        }
+
+        [TestMethod]
+        [DoNotParallelize]
+        public void SimultaneousRentalsKeepExclusiveOwnershipAcrossPoolClears()
+        {
+            var active = new ConcurrentDictionary<IntPtr, byte>();
+            foreach (int size in new[] { 1000, 4097, 100000 })
+            {
+                Parallel.For(0, 8, worker =>
+                {
+                    for (int iteration = 0; iteration < 32; iteration++)
+                    {
+                        var ptr = SizeBucketedBufferPool.TakeZeroed(size);
+                        Assert.IsTrue(active.TryAdd(ptr, 0));
+                        try
+                        {
+                            var span = new Span<byte>((void*)ptr, size);
+                            Assert.AreEqual(-1, span.IndexOfAnyExcept((byte)0));
+                            byte value = (byte)(worker + 1);
+                            span.Fill(value);
+                            if (worker == 0 && iteration % 8 == 0)
+                                SizeBucketedBufferPool.Clear();
+                            Assert.AreEqual(-1, span.IndexOfAnyExcept(value));
+                        }
+                        finally
+                        {
+                            active.TryRemove(ptr, out _);
+                            SizeBucketedBufferPool.Return(ptr, size);
+                        }
+                    }
+                });
             }
         }
 
