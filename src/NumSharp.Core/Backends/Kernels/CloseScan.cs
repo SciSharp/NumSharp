@@ -94,7 +94,7 @@ namespace NumSharp.Backends.Kernels
                     (byte*)b.Address + b.Shape.offset * sy, sx, sy, a.size, rtol, atol, equalNan, output);
             }
 
-            // Retain the original conversion path outside the measured bands.
+            // Retain bulk conversion for Decimal and outside the measured bands.
             using var x = a.typecode == NPTypeCode.Double ? null : a.astype(NPTypeCode.Double);
             using var y = b.typecode == NPTypeCode.Double ? null : b.astype(NPTypeCode.Double);
             return Scan<double, double>(x ?? a, y ?? b, rtol, atol, equalNan, output, exact);

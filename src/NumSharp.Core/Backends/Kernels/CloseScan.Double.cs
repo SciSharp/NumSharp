@@ -14,12 +14,11 @@ namespace NumSharp.Backends.Kernels
         // consistently beat the original loop by 1.10x in the middle range.
         private const int SmallDenseCast = 4_096;
         internal const int LargeCast = 262_144;
-        private const int LargeDecimalPair = 1_048_576;
 
         private static bool WidenInline(NPTypeCode x, NPTypeCode y, long count)
         {
             if (x == NPTypeCode.Decimal || y == NPTypeCode.Decimal)
-                return x == y && count >= LargeDecimalPair;
+                return false;
             if (count <= SmallDenseCast || count >= LargeCast) return true;
             if (x == NPTypeCode.Double || y == NPTypeCode.Double) return false;
             return !(x is NPTypeCode.UInt16 or NPTypeCode.Char && y is NPTypeCode.UInt32 or NPTypeCode.UInt64);
