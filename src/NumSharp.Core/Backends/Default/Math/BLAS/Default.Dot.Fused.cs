@@ -739,6 +739,13 @@ namespace NumSharp.Backends
         {
             T* a = (T*)left.Address + left.Shape.offset;
             T* b = (T*)right.Address + right.Shape.offset;
+            return DotValues(a, b, sa, sb, n);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe T DotValues<T>(T* a, T* b, long sa, long sb, long n)
+            where T : unmanaged, INumberBase<T>
+        {
             T acc = T.Zero;
             if (sa == 1 && sb == 1)
                 for (long i = 0; i < n; i++) acc += a[i] * b[i];
@@ -766,6 +773,12 @@ namespace NumSharp.Backends
         {
             Half* a = (Half*)left.Address + left.Shape.offset;
             Half* b = (Half*)right.Address + right.Shape.offset;
+            return DotHalfValues(a, b, sa, sb, n);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe Half DotHalfValues(Half* a, Half* b, long sa, long sb, long n)
+        {
             float acc = 0f;
             if (sa == 1 && sb == 1)
                 for (long i = 0; i < n; i++) acc += (float)a[i] * (float)b[i];
@@ -783,6 +796,12 @@ namespace NumSharp.Backends
         {
             bool* a = (bool*)left.Address + left.Shape.offset;
             bool* b = (bool*)right.Address + right.Shape.offset;
+            return DotBoolValues(a, b, sa, sb, n);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static unsafe bool DotBoolValues(bool* a, bool* b, long sa, long sb, long n)
+        {
             for (long i = 0; i < n; i++)
                 if (a[i * sa] && b[i * sb]) return true;
             return false;

@@ -1,6 +1,8 @@
 using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
+using NumSharp.Backends.Kernels;
 using NumSharp.Utilities;
 
 // =============================================================================
@@ -132,8 +134,37 @@ namespace NumSharp.Backends
             T* a = (T*)left.Address   + left.Shape.offset;
             T* b = (T*)right.Address  + right.Shape.offset;
             T* c = (T*)result.Address + result.Shape.offset;
+            if (N == 1 && K > 0 && typeof(T) != typeof(float) && typeof(T) != typeof(double))
+            {
+                // A single column is one dot per row. Integer addition wraps in
+                // the result dtype, so the existing unrolled row kernel is exact.
+                // Char stores uint16 values and has no BCL vector representation.
+                if (typeof(T) == typeof(char))
+                    MatVecSame((ushort*)a, aStride0, aStride1, (ushort*)b, bStride0, (ushort*)c, M, K);
+                else
+                    MatVecSame(a, aStride0, aStride1, b, bStride0, c, M, K);
+                return;
+            }
             new UnmanagedSpan<T>(c, M * N).Clear();
             MatMulStridedSame(a, aStride0, aStride1, b, bStride0, bStride1, c, M, N, K);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe void MatVecSame<T>(T* a, long rowStride, long columnStride,
+            T* x, long stride, T* result, long rows, long depth) where T : unmanaged, INumber<T>
+        {
+            if (Vector256.IsHardwareAccelerated && Vector256<T>.IsSupported && DirectILKernelGenerator.Enabled)
+            {
+                if (columnStride == 1 && stride == 1 && depth >= 4 * Vector256<T>.Count)
+                {
+                    DirectILKernelGenerator.GemvHelperSameType<T>(a, rowStride, x, result, rows, depth);
+                    return;
+                }
+                if (rowStride == 1 && SimdMatMul.TryColumnGemv(a, columnStride, x, stride, result, rows, depth))
+                    return;
+            }
+            for (long i = 0; i < rows; i++)
+                result[i] = DotValues(a + i * rowStride, x, columnStride, stride, depth);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
@@ -145,6 +176,12 @@ namespace NumSharp.Backends
             bool* a = (bool*)left.Address   + left.Shape.offset;
             bool* b = (bool*)right.Address  + right.Shape.offset;
             bool* c = (bool*)result.Address + result.Shape.offset;
+            if (N == 1 && K > 0)
+            {
+                for (long i = 0; i < M; i++)
+                    c[i] = DotBoolValues(a + i * aStride0, b, aStride1, bStride0, K);
+                return;
+            }
             new UnmanagedSpan<bool>(c, M * N).Clear();
             MatMulStridedBool(a, aStride0, aStride1, b, bStride0, bStride1, c, M, N, K);
         }
@@ -164,6 +201,12 @@ namespace NumSharp.Backends
             Half* a = (Half*)left.Address   + left.Shape.offset;
             Half* b = (Half*)right.Address  + right.Shape.offset;
             Half* c = (Half*)result.Address + result.Shape.offset;
+            if (N == 1 && K > 0)
+            {
+                for (long i = 0; i < M; i++)
+                    c[i] = DotHalfValues(a + i * aStride0, b, aStride1, bStride0, K);
+                return;
+            }
             new UnmanagedSpan<Half>(c, M * N).Clear();
             if (M == 0 || N == 0 || K == 0)
                 return;                       // k == 0 is the empty sum: the cleared C is the answer
@@ -234,6 +277,12 @@ namespace NumSharp.Backends
             Complex* a = (Complex*)left.Address   + left.Shape.offset;
             Complex* b = (Complex*)right.Address  + right.Shape.offset;
             Complex* c = (Complex*)result.Address + result.Shape.offset;
+            if (N == 1 && K > 0)
+            {
+                for (long i = 0; i < M; i++)
+                    c[i] = DotValues(a + i * aStride0, b, aStride1, bStride0, K);
+                return;
+            }
             new UnmanagedSpan<Complex>(c, M * N).Clear();
             MatMulStridedComplex(a, aStride0, aStride1, b, bStride0, bStride1, c, M, N, K);
         }

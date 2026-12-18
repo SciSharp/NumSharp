@@ -11,6 +11,70 @@ namespace NumSharp.Tests.LinearAlgebra;
 public class ColumnGemvTests
 {
     [TestMethod]
+    public void AllNumericTypesMatchAnIndependentTwoColumnProduct()
+    {
+        foreach (var type in new[] { NPTypeCode.Boolean, NPTypeCode.Byte, NPTypeCode.SByte,
+            NPTypeCode.Int16, NPTypeCode.UInt16, NPTypeCode.Char, NPTypeCode.Int32, NPTypeCode.UInt32,
+            NPTypeCode.Int64, NPTypeCode.UInt64, NPTypeCode.Half, NPTypeCode.Single, NPTypeCode.Double,
+            NPTypeCode.Decimal, NPTypeCode.Complex })
+        {
+            using var seed = np.array(Enumerable.Range(0, 33 * 257).Select(i => (i * 13 % 19) - 9).ToArray());
+            using var data = seed.astype(type);
+            using var matrix = data.reshape(33, 257);
+            using var source = data.reshape(257, 33);
+            using var transpose = source.T;
+            using var reverse = matrix[":,::-1"];
+            using var rhs = data["1:515:2"];
+            using var vectors = data[":514"];
+            using var two = vectors.reshape(257, 2);
+            using var backward = rhs["::-1"];
+            using var twoBack = two["::-1,:"];
+            using var dense = rhs.copy();
+            foreach (var a in new[] { matrix, transpose, reverse })
+            {
+                Check(a, rhs, two);
+                Check(a, dense, two);
+                Check(a, backward, twoBack);
+            }
+            void Check(NDArray a, NDArray x, NDArray x2)
+            {
+                // N=2 never uses the one-column implementation. Select the same second vector.
+                using var pair = np.matmul(a, x2);
+                using var expected = pair[":,1"];
+                using var actual = np.matvec(a, x);
+                Assert.AreEqual(type, actual.typecode);
+                Assert.IsTrue(expected.tobytes().AsSpan().SequenceEqual(actual.tobytes()), type.ToString());
+            }
+        }
+    }
+
+    [TestMethod]
+    public void BooleanDotsUseTruthAndStopAfterTheFirstMatch()
+    {
+        using var data = np.frombuffer(new byte[] { 2, 0, 0, 3, 0, 0 }, NPTypeCode.Boolean);
+        using var rows = data.reshape(3, 2);
+        using var vector = np.frombuffer(new byte[] { 4, 6 }, NPTypeCode.Boolean);
+        using var product = np.matvec(rows, vector);
+        // np.matvec(data.view('?').reshape(3,2), vector.view('?')).view('u1')
+        CollectionAssert.AreEqual(new byte[] { 1, 1, 0 }, product.tobytes());
+    }
+
+    [TestMethod]
+    public void IntegerWrapAndHalfAccumulationMatchNumPy()
+    {
+        using var owner = np.full(new Shape(257, 65), int.MaxValue, np.int32);
+        using var a = owner.T;
+        using var x = np.full(new Shape(257), 3, np.int32);
+        using var wrapped = np.matvec(a, x);
+        CollectionAssert.AreEqual(Enumerable.Repeat(unchecked(257 * 3 * int.MaxValue), 65).ToArray(),
+            wrapped.ToArray<int>());
+        using var half = np.ones(new Shape(2, 4096), NPTypeCode.Half);
+        using var h = np.ones(new Shape(4096), NPTypeCode.Half);
+        using var sum = np.matvec(half, h);
+        CollectionAssert.AreEqual(new[] { (Half)4096, (Half)4096 }, sum.ToArray<Half>());
+    }
+
+    [TestMethod]
     public void ColumnMajorProductPreservesTheScalarOrderAcrossPanelAndVectorBoundaries()
     {
         foreach (int rows in new[] { 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 127, 128, 129 })

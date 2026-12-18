@@ -16,7 +16,7 @@ namespace NumSharp.Backends.Kernels
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static unsafe bool TryColumnGemv<T>(
             T* matrix, long columnStride, T* vector, long vectorStride, T* result, long rows, long depth)
-            where T : unmanaged, IFloatingPointIeee754<T>
+            where T : unmanaged, INumber<T>
         {
             int width = Vector256<T>.Count;
             if (rows < width || depth <= 0)
@@ -25,8 +25,9 @@ namespace NumSharp.Backends.Kernels
             // If the first load already contains a non-finite operand, use the
             // original kernel immediately. This avoids processing a full block
             // twice on invalid data. Still check every completed sum below.
-            if (!T.IsFinite(*vector) ||
-                !Vector256.LessThanAll(Vector256.Abs(Vector256.Load(matrix)), Vector256.Create(T.PositiveInfinity)))
+            bool floating = typeof(T) == typeof(float) || typeof(T) == typeof(double);
+            if (floating && (!T.IsFinite(*vector) ||
+                !Vector256.LessThanAll(Vector256.Abs(Vector256.Load(matrix)), Vector256.Create(T.CreateChecked(double.PositiveInfinity)))))
                 return false;
             long i = 0;
             // Reuse a broadcast of x[k] across four independent accumulation chains.
@@ -45,8 +46,8 @@ namespace NumSharp.Backends.Kernels
                     s2 += Vector256.Load(column + 2 * width) * x;
                     s3 += Vector256.Load(column + 3 * width) * x;
                 }
-                if (!Vector256.EqualsAll(s0, s0) || !Vector256.EqualsAll(s1, s1) ||
-                    !Vector256.EqualsAll(s2, s2) || !Vector256.EqualsAll(s3, s3))
+                if (floating && (!Vector256.EqualsAll(s0, s0) || !Vector256.EqualsAll(s1, s1) ||
+                    !Vector256.EqualsAll(s2, s2) || !Vector256.EqualsAll(s3, s3)))
                     return false;
                 s0.Store(result + i);
                 s1.Store(result + i + width);
@@ -59,7 +60,7 @@ namespace NumSharp.Backends.Kernels
                 var sum = Vector256<T>.Zero;
                 for (long k = 0; k < depth; k++)
                     sum += Vector256.Load(matrix + i + k * columnStride) * Vector256.Create(vector[k * vectorStride]);
-                if (!Vector256.EqualsAll(sum, sum))
+                if (floating && !Vector256.EqualsAll(sum, sum))
                     return false;
                 sum.Store(result + i);
             }
