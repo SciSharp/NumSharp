@@ -43,7 +43,9 @@ namespace NumSharp.Backends.Kernels
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static void Triangle<T>(T* dst, int side, T one, bool zeroed) where T : unmanaged
         {
-            if (!Vector256.IsHardwareAccelerated || zeroed)
+            // The aligned loop must start at an element boundary. Small malloc
+            // results can have less than 16-byte alignment on 32-bit systems.
+            if (!Vector256.IsHardwareAccelerated || zeroed || ((nuint)dst & (nuint)(sizeof(T) - 1)) != 0)
             {
                 for (int i = 1; i <= side; i++, dst += side)
                 {
