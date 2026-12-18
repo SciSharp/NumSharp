@@ -10,18 +10,19 @@ namespace NumSharp.Backends.Kernels
     {
         // Only for dense inputs promoted to float64. The size sweep in the
         // default-engine plan measured both operand orders and both runtimes.
-        // A single bulk cast is competitive in the middle of the range. Two
-        // integer casts cost enough to avoid at every measured size.
-        private const int SmallSingleCast = 4096;
-        internal const int LargeSingleCast = 262144;
-        private const int LargeDecimalPair = 1048576;
+        // A single bulk cast and unsigned 16-to-wide comparisons did not
+        // consistently beat the original loop by 1.10x in the middle range.
+        private const int SmallDenseCast = 4_096;
+        internal const int LargeCast = 262_144;
+        private const int LargeDecimalPair = 1_048_576;
 
         private static bool WidenInline(NPTypeCode x, NPTypeCode y, long count)
         {
             if (x == NPTypeCode.Decimal || y == NPTypeCode.Decimal)
                 return x == y && count >= LargeDecimalPair;
-            return (x != NPTypeCode.Double && y != NPTypeCode.Double) ||
-                   count <= SmallSingleCast || count >= LargeSingleCast;
+            if (count <= SmallDenseCast || count >= LargeCast) return true;
+            if (x == NPTypeCode.Double || y == NPTypeCode.Double) return false;
+            return !(x is NPTypeCode.UInt16 or NPTypeCode.Char && y is NPTypeCode.UInt32 or NPTypeCode.UInt64);
         }
 
         // Keep the type decisions out of the loop. The two switches instantiate

@@ -179,18 +179,20 @@ namespace NumSharp.Backends
             }
             // The operator composition needs generated kernels. Diagnostic
             // runs with generation disabled can still use the iterator.
-            if (a.typecode == NPTypeCode.Decimal && a.ndim != 0 && InexactPromote(b.typecode) == NPTypeCode.Double &&
+            if (a.typecode == NPTypeCode.Decimal && InexactPromote(b.typecode) == NPTypeCode.Double &&
                 DirectILKernelGenerator.Enabled)
             {
                 // A Decimal outer broadcast amortizes casting the two inputs
                 // before expanding them. Repeating the cast for every pair lost.
-                if (b.ndim != 0 && a.Shape.IsContiguous && b.Shape.IsContiguous)
+                if (!BroadcastsInto(a.Shape, b.Shape) && !BroadcastsInto(b.Shape, a.Shape))
                     return ClosePath.Composed;
-                // A scalar reference or a repeated Decimal row also lost the
-                // 1.10x margin at intermediate sizes in the paired sweep.
-                const int smallDecimal = 1024;
-                if (a.size > smallDecimal && a.size < CloseScan.LargeSingleCast &&
-                    (b.ndim == 0 || (a.Shape.IsBroadcasted && b.Shape.IsContiguous)))
+                // The paired size sweep also ruled out medium Decimal pairs
+                // and scalar references. A narrow reference still benefits
+                // from fusing its separately rounded tolerance.
+                const int smallDecimal = 1_024;
+                long size = System.Math.Max(a.size, b.size);
+                if (size > smallDecimal && size < CloseScan.LargeCast &&
+                    (b.typecode == NPTypeCode.Decimal || b.ndim == 0))
                     return ClosePath.Composed;
             }
             // Leave broadcast failures to the original operators.
