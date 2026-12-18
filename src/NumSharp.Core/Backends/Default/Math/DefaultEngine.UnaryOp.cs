@@ -81,7 +81,10 @@ namespace NumSharp.Backends
             // No unary numeric ufunc has a string loop: NumPy refuses before it looks at the size, so an empty or 0-d
             // string array raises too. The dtype= request is not known here (typeCode is the caller's resolved output
             // dtype), so this is the generic text; members that take dtype= run the guard themselves first.
-            Strings.NDStringUfuncs.ThrowIfUnary(UfuncName(op), nd, null, @out, where);
+            // Some op names require formatting an enum. Only text inputs need
+            // the name here, for NumPy's no-loop diagnostic.
+            if (nd.typecode == NPTypeCode.String)
+                Strings.NDStringUfuncs.ThrowIfUnary(UfuncName(op), nd, null, @out, where);
 
             if (nd.size == 0 && @out is null && where is null)
             {

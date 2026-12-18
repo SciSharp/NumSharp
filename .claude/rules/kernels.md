@@ -125,8 +125,9 @@ Strided views, supplied outputs and masks keep their ordinary routes.
 
 For float16, `HalfUnaryLookup` runs the direct IL kernel in place on all 65,536 input encodings once,
 then indexes the 128 KiB result by all 16 bits, including the zero sign and NaN payload. AVX2
-gathers 32 bits at each 16-bit offset and narrows to the low word. Keep the extra trailing
-word in the backing array so index 0xffff is safe. Other CPUs and tails use scalar loads. A first
+reads two indices per 32-bit lane. It gathers the even result in the low word, the odd result
+in the high word from a base shifted back one entry, and blends them in input order. Keep a
+padding word at each end for indices 0x0000 and 0xffff. Other CPUs and tails use scalar loads. A first
 call of 262,144 elements builds the table. Repeated calls of 512 elements or more count up to
 65,536 elements apiece toward a cumulative 131,072 threshold per operation. A positive
 `NS_HALF_LOOKUP_MIN` sets a single construction threshold instead. Once built, every dense

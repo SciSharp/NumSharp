@@ -109,6 +109,31 @@ namespace NumSharp.Tests.Fuzz
 
         [TestMethod]
         [TestCategory("FuzzMatrix")]
+        public void RepeatedHalfImagAndIscomplexStartWithIndependentZeros()
+        {
+            // NumPy 2.5.4, x = np.ones(1000, dtype='f2'). The last mask
+            // element is visible in mask.base even after dropping the view.
+            using var x = np.ones(1000, np.float16);
+            using var first = np.imag(x);
+            using var mask = np.iscomplex(x);
+            using var owner = mask.@base;
+            Assert.IsTrue(first.flags.owndata && !first.flags.writeable);
+            Assert.IsTrue(!mask.flags.owndata && mask.flags.writeable && owner.flags.owndata);
+            first.setflags(write: true);
+            first.SetAtIndex((Half)42, 999);
+            mask.SetAtIndex(true, 999);
+            mask.Dispose();
+            using var next = np.imag(x);
+            using var fresh = np.iscomplex(x);
+            Assert.AreEqual(Half.One, x.GetAtIndex<Half>(999));
+            Assert.AreEqual((Half)42, first.GetAtIndex<Half>(999));
+            Assert.IsTrue(owner.GetAtIndex<bool>(999));
+            CollectionAssert.AreEqual(new byte[2000], next.tobytes());
+            CollectionAssert.AreEqual(new byte[1000], fresh.tobytes());
+        }
+
+        [TestMethod]
+        [TestCategory("FuzzMatrix")]
         public void HalfDenseSpecialValues()
         {
             // NumPy 2.5.4: f(np.array([0., -0., 1., .25], 'f2')).view('u2').
