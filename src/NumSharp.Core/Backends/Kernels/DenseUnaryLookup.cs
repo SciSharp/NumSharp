@@ -22,6 +22,12 @@ namespace NumSharp.Backends.Kernels
         private static readonly DenseUnaryLookup ASin = new(UnaryOp.ASin);
         private static readonly DenseUnaryLookup ACos = new(UnaryOp.ACos);
         private static readonly DenseUnaryLookup Expm1 = new(UnaryOp.Expm1);
+        private static readonly DenseUnaryLookup Asinh = new(UnaryOp.Asinh);
+        private static readonly DenseUnaryLookup Acosh = new(UnaryOp.Acosh);
+        private static readonly DenseUnaryLookup Atanh = new(UnaryOp.Atanh);
+        private static readonly DenseUnaryLookup Tanh = new(UnaryOp.Tanh);
+        private static readonly DenseUnaryLookup Log1p = new(UnaryOp.Log1p);
+        private static readonly DenseUnaryLookup Log2 = new(UnaryOp.Log2);
         private static readonly DenseUnaryLookup Sign = new(UnaryOp.Sign);
 
         internal static DenseUnaryLookup? For(UnaryOp op) => op switch
@@ -37,6 +43,12 @@ namespace NumSharp.Backends.Kernels
             UnaryOp.ASin => ASin,
             UnaryOp.ACos => ACos,
             UnaryOp.Expm1 => Expm1,
+            UnaryOp.Asinh => Asinh,
+            UnaryOp.Acosh => Acosh,
+            UnaryOp.Atanh => Atanh,
+            UnaryOp.Tanh => Tanh,
+            UnaryOp.Log1p => Log1p,
+            UnaryOp.Log2 => Log2,
             UnaryOp.Sign => Sign,
             _ => null
         };
@@ -46,6 +58,7 @@ namespace NumSharp.Backends.Kernels
         private readonly Lazy<Half[]> _bytes;
         private readonly Lazy<float[]> _shorts;
         private readonly Lazy<float[]> _ushorts;
+        private readonly Lazy<float[]> _small;
         private readonly Lazy<double[]> _wide;
 
         private DenseUnaryLookup(UnaryOp op)
@@ -54,6 +67,7 @@ namespace NumSharp.Backends.Kernels
             _bytes = new(BuildBytes);
             _shorts = new(() => BuildShorts(true));
             _ushorts = new(() => BuildShorts(false));
+            _small = new(BuildSmall);
             _wide = new(BuildWide);
         }
 
@@ -76,23 +90,25 @@ namespace NumSharp.Backends.Kernels
             return table;
         }
 
+        // Use the promoting loop, including the host's choice of NaN bits.
+        // For integer inputs, tanh has saturated and atanh is out of domain
+        // on both sides of this table, just as asin, acos and expm1 have
+        // constant tails. Other operations must check the range first.
+        private float[] BuildSmall()
+        {
+            short* samples = stackalloc short[256];
+            for (int i = 0; i < 256; i++) samples[i] = (short)(i - 128);
+            var compact = new float[256];
+            var promote = DirectILKernelGenerator.GetUnaryKernel(
+                new UnaryKernelKey(NPTypeCode.Int16, NPTypeCode.Single, _op, true));
+            long step = 1, count = 256;
+            fixed (float* p = compact)
+                promote(samples, p, &step, &count, 1, count);
+            return compact;
+        }
+
         private float[] BuildShorts(bool signed)
         {
-            if (HasConstantTails)
-            {
-                // Only -1, 0, 1 are in-domain for the inverse trig functions.
-                // At -128 and +127 float32 expm1 is already -1 and +inf.
-                // Use the promoting kernel, including its NaN representation.
-                short* samples = stackalloc short[256];
-                for (int i = 0; i < 256; i++) samples[i] = (short)(i - 128);
-                var compact = new float[256];
-                var promote = DirectILKernelGenerator.GetUnaryKernel(
-                    new UnaryKernelKey(NPTypeCode.Int16, NPTypeCode.Single, _op, true));
-                long step = 1, count = 256;
-                fixed (float* p = compact)
-                    promote(samples, p, &step, &count, 1, count);
-                return compact;
-            }
             var table = new float[65536];
             if (_op == UnaryOp.Exp)
             {
@@ -133,13 +149,13 @@ namespace NumSharp.Backends.Kernels
         internal bool TryApply(NPTypeCode input, NPTypeCode output,
             byte* src, byte* dst, long n, UnaryKernel kernel)
         {
-            if (n < 4096 && (!HasConstantTails || n < 512)) return false;
+            if (n < 4096 && (!(HasConstantTails || UseSmallDomain) || n < 512)) return false;
             if (_op == UnaryOp.Sign && input is not (NPTypeCode.Decimal or NPTypeCode.Complex))
                 return false;
             if (output == NPTypeCode.Half && input is NPTypeCode.Boolean or NPTypeCode.Byte or NPTypeCode.SByte)
             {
                 var lookup = _bytes;
-                if (n < 65536 && !lookup.IsValueCreated && !HasConstantTails) return false;
+                if (n < 65536 && !lookup.IsValueCreated && !HasConstantTails && !UseSmallDomain) return false;
                 fixed (Half* table = lookup.Value)
                 {
                     Half* values = table + 128;
@@ -156,7 +172,7 @@ namespace NumSharp.Backends.Kernels
             {
                 if (HasConstantTails)
                 {
-                    fixed (float* p = _shorts.Value)
+                    fixed (float* p = _small.Value)
                     {
                         float* values = p + 128;
                         if (input == NPTypeCode.Int16)
@@ -169,6 +185,25 @@ namespace NumSharp.Backends.Kernels
                     return true;
                 }
                 var table = input == NPTypeCode.Int16 ? _shorts : _ushorts;
+                if (UseSmallDomain && !table.IsValueCreated)
+                {
+                    // A signed word plus 128 wraps into [0, 255] exactly
+                    // for [-128, 127]. UInt16 and Char must fit [0, 127].
+                    // On a miss the full table or ordinary loop rewrites
+                    // this fresh result from the beginning.
+                    int bias = input == NPTypeCode.Int16 ? 128 : 0;
+                    fixed (float* p = _small.Value)
+                    {
+                        long i = 0;
+                        for (; i < n; i++)
+                        {
+                            int x = ((ushort*)src)[i];
+                            if (unchecked((ushort)(x + bias)) >= 128 + bias) break;
+                            ((float*)dst)[i] = p[128 + unchecked((short)x)];
+                        }
+                        if (i == n) return true;
+                    }
+                }
                 if (n < 262144 && !table.IsValueCreated) return false;
                 fixed (float* values = table.Value)
                     for (long i = 0; i < n; i++) ((float*)dst)[i] = values[((ushort*)src)[i]];
@@ -179,7 +214,7 @@ namespace NumSharp.Backends.Kernels
             {
                 // The first table and generic loop cost more than a small input's
                 // scalar math. Once the table exists, smaller calls can reuse it.
-                if (n < (HasConstantTails ? 4096 : 524288) && !_wide.IsValueCreated) return false;
+                if (n < (HasConstantTails || UseSmallDomain ? 4096 : 524288) && !_wide.IsValueCreated) return false;
                 switch (input)
                 {
                     case NPTypeCode.Int32: return Wide((int*)src, (double*)dst, n);
@@ -192,6 +227,12 @@ namespace NumSharp.Backends.Kernels
             // Larger domains have no practical exhaustive table. Look for an actual
             // run of equal object representations, without equating +0 and -0 or NaNs.
             if (output != input || n > int.MaxValue) return false;
+            if (input == NPTypeCode.Double && _op == UnaryOp.Tanh && Avx2.IsSupported && Fma.IsSupported)
+            {
+                if (!Runs((ulong*)src, (ulong*)dst, (int)n, kernel))
+                    NDFloatMath.TanhDense((double*)src, (double*)dst, n);
+                return true;
+            }
             return input switch
             {
                 NPTypeCode.Single => Runs((uint*)src, (uint*)dst, (int)n, kernel),
@@ -201,7 +242,10 @@ namespace NumSharp.Backends.Kernels
             };
         }
 
-        private bool HasConstantTails => _op is UnaryOp.ASin or UnaryOp.ACos or UnaryOp.Expm1;
+        private bool HasConstantTails => _op is UnaryOp.ASin or UnaryOp.ACos or UnaryOp.Expm1
+            or UnaryOp.Tanh or UnaryOp.Atanh;
+
+        private bool UseSmallDomain => _op is UnaryOp.Asinh or UnaryOp.Acosh or UnaryOp.Log2 or UnaryOp.Log1p;
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private bool Wide<T>(T* src, double* dst, long n) where T : unmanaged, IBinaryInteger<T>
@@ -220,8 +264,8 @@ namespace NumSharp.Backends.Kernels
             }
             else
             {
-                // At the table bounds exp has reached zero and +inf, expm1 has
-                // reached -1 and +inf, and asin/acos return the ordinary loop's
+                // At the table bounds exp, expm1 and tanh have saturated.
+                // For asin, acos and atanh keep the ordinary loop's
                 // out-of-domain NaN on each side of [-1, 1].
                 // Saturating conversion also puts the upper half of uint64 on the correct side.
                 fixed (double* values = _wide.Value)
