@@ -159,6 +159,37 @@ namespace NumSharp.Tests.Sorting
         }
 
         [TestMethod]
+        public void LargeInt16_AllPatternsFourTimes()
+        {
+            const int n = 4 * 65536;
+            // An odd multiplier permutes the 16-bit domain. NumPy gives four
+            // consecutive copies of every representable value in numeric order.
+            var raw = new ushort[n];
+            var expected = new ushort[n];
+            var signed = new short[n];
+            var signedExpected = new short[n];
+            for (int i = 0; i < n; i++)
+            {
+                raw[i] = unchecked((ushort)(i * 353));
+                signed[i] = unchecked((short)raw[i]);
+                expected[i] = (ushort)(i / 4);
+                signedExpected[i] = (short)(short.MinValue + i / 4);
+            }
+            using var a = np.array(raw);
+            using var b = np.array(signed);
+            using var x = np.sort(a);
+            using var y = np.sort(b, stable: true);
+            AssertBytes(expected, x);
+            AssertBytes(signedExpected, y);
+        }
+
+        [TestMethod]
+        public void Complex_LongRealTiesSortByImaginaryComponent()
+        {
+            CheckLine(Enumerable.Range(0, 1025).Select(i => new Complex(i / 513, i % 513 - 256)).ToArray());
+        }
+
+        [TestMethod]
         public void StableComplex_AllNanClassesAndZeroTies()
         {
             double nan = BitConverter.UInt64BitsToDouble(0x7FF8000000000007);

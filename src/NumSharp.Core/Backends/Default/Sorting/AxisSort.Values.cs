@@ -201,6 +201,9 @@ namespace NumSharp.Backends.Sorting
         // byte value in NumPy, so bail out before changing the line if any exceed 1.
         private static bool TryBooleanSort(byte* line, LineCtx* c)
         {
+            // A short strided Boolean line usually needs just two output runs.
+            if (c->inStride != 1 && c->n < StridedByteMin)
+                return TryCountingSort<byte>(line, c);
             if (!Vector256.IsHardwareAccelerated || c->inStride != 1 || c->n < 64 || c->n > int.MaxValue)
                 return false;
             int n = (int)c->n, i = 0, ones = 0;
@@ -223,7 +226,6 @@ namespace NumSharp.Backends.Sorting
             return true;
         }
 
-
         // Use the same insertion base case as NumPy's quicksort on a short
         // contiguous integer row. No keys or scatter buffers are needed.
         private static bool TryIntegerLine<T>(byte* line, LineCtx* c)
@@ -245,12 +247,42 @@ namespace NumSharp.Backends.Sorting
                 }
                 return true;
             }
-            return TryMonotone<T>(line, c, strict: false) || TryCountingSort<T>(line, c);
+            // At 128 strided bytes the scattered output of a sparse histogram
+            // cost 13–23% more than one radix pass on worker2.
+            if (sizeof(T) == 1 && c->inStride != 1 && c->n < StridedByteMin) return false;
+            if (TryMonotone<T>(line, c, strict: false) || TryCountingSort<T>(line, c)) return true;
+            if (sizeof(T) == 2 && c->n >= Full16Min && c->n <= int.MaxValue)
+            {
+                CountFull16<T>(line, c);
+                return true;
+            }
+            return false;
         }
 
         // The histogram wins by 128 values on compact random inputs. A range
         // miss never writes the line, so a late outlier can still fall back.
         private const int CountingMin = 128;
+        private const int StridedByteMin = 256;
+        private const int Full16Bins = 1 << 16;
+        private const int Full16Min = 4 * Full16Bins;
+
+        // At least four entries per bin on average amortize the larger histogram.
+        // Every wide 16-bit row of this length takes this path, so the single
+        // workspace can be reused unchanged. Compact rows need no workspace.
+        private static void CountFull16<T>(byte* line, LineCtx* c)
+            where T : unmanaged, IBinaryInteger<T>, IMinMaxValue<T>
+        {
+            if (c->workspace == null)
+            {
+                c->workspaceBytes = Full16Bins * sizeof(int);
+                c->workspace = (byte*)SizeBucketedBufferPool.Take(c->workspaceBytes);
+            }
+            var counts = new Span<int>(c->workspace, Full16Bins);
+            counts.Clear();
+            int sign = typeof(T) == typeof(short) ? 0x8000 : 0;
+            for (int i = 0; i < c->n; i++) counts[*(ushort*)(line + i * c->inStride) ^ sign]++;
+            WriteCounts<T>(line, c, counts, ulong.CreateTruncating(T.MinValue));
+        }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static bool TryCountingSort<T>(byte* line, LineCtx* c)
@@ -274,8 +306,16 @@ namespace NumSharp.Backends.Sorting
                 if (bucket >= (ulong)bins) return false;
                 counts[(int)bucket]++;
             }
+            WriteCounts<T>(line, c, counts, origin);
+            return true;
+        }
+
+        private static void WriteCounts<T>(byte* line, LineCtx* c, ReadOnlySpan<int> counts, ulong origin)
+            where T : unmanaged, IBinaryInteger<T>
+        {
+            long stride = c->inStride;
             int written = 0;
-            for (int j = 0; j < bins; j++)
+            for (int j = 0; j < counts.Length; j++)
             {
                 int count = counts[j];
                 if (count == 0) continue;
@@ -285,11 +325,9 @@ namespace NumSharp.Backends.Sorting
                 else
                     for (int k = 0; k < count; k++) *(T*)(line + (written + k) * stride) = value;
                 written += count;
-                if (written == n) break;
+                if (written == c->n) break;
             }
-            return true;
         }
-
 
         // For ordinary binary16 values the float-flip mapping is reversible, so
         // two radix bytes suffice without widening through float or rounding.
@@ -409,7 +447,20 @@ namespace NumSharp.Backends.Sorting
                 if (result[i].Real != result[i - 1].Real) continue;
                 int first = i - 1;
                 while (i < n && result[i].Real == result[first].Real) i++;
-                new Span<Complex>(result + first, i - first).Sort(default(ComplexCmp));
+                int count = i - first;
+                if (count < WideRadixMin)
+                {
+                    new Span<Complex>(result + first, count).Sort(default(ComplexCmp));
+                    continue;
+                }
+                // A long run (e.g. pure imaginary input) can reuse the now-dead
+                // permutation columns for a second value sort on the imaginary part.
+                ulong* keys = (ulong*)c->idx;
+                for (int j = 0; j < count; j++) keys[j] = FKey64(result[first + j].Imaginary);
+                ulong* sorted = RadixSort.SortValues64(keys, (ulong*)c->it, count, c->count);
+                double real = result[first].Real;
+                for (int j = 0; j < count; j++)
+                    result[first + j] = new Complex(real, FVal64(sorted[j]));
             }
             StoreWide(line, c, result);
         }
