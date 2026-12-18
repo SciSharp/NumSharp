@@ -368,7 +368,7 @@ namespace NumSharp.Utilities
             for (int k = 0; k <= m; k++)
             {
                 long stop = k < m ? holes[k] : n;
-                EdgeFillIota(outLine, outStride, at, next, stop - next);
+                FillIota(outLine, outStride, at, next, stop - next);
                 at += stop - next;
                 next = stop + 1;
             }
@@ -397,7 +397,7 @@ namespace NumSharp.Utilities
         /// <param name="count">How many values; zero writes nothing.</param>
         [SkipLocalsInit]
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        private static unsafe void EdgeFillIota(byte* outLine, long outStride, long at, long first, long count)
+        internal static unsafe void FillIota(byte* outLine, long outStride, long at, long first, long count)
         {
             long k = 0;
             if (outStride == sizeof(long) && Vector.IsHardwareAccelerated && count >= 2L * Vector<long>.Count)

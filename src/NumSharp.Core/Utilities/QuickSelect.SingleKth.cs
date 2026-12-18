@@ -1,4 +1,5 @@
 using System;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 
 namespace NumSharp.Utilities
@@ -291,12 +292,12 @@ namespace NumSharp.Utilities
                 if (numL == 0)
                 {
                     startL = 0; baseL = ll;
-                    for (int i = 0; i < BlockSize; i++) { offL[numL] = (byte)i; numL += LtPtr(v + ll + i, pivot) ? 0 : 1; }
+                    numL = ScanBlock(v + ll, pivot, offL, right: false);
                 }
                 if (numR == 0)
                 {
                     startR = 0; baseR = hh;
-                    for (int i = 0; i < BlockSize; i++) { offR[numR] = (byte)i; numR += LtPtr(pivot, v + hh - i) ? 0 : 1; }
+                    numR = ScanBlock(v + hh, pivot, offR, right: true);
                 }
                 int num = Math.Min(numL, numR);
                 for (int i = 0; i < num; i++) Swap(v, baseL + offL[startL + i], baseR - offR[startR + i]);
@@ -488,12 +489,12 @@ namespace NumSharp.Utilities
                 if (numL == 0)
                 {
                     startL = 0; baseL = ll;
-                    for (int i = 0; i < BlockSize; i++) { offL[numL] = (byte)i; numL += LtPtr(v + ll + i, pivot) ? 0 : 1; }
+                    numL = ScanBlock(v + ll, pivot, offL, right: false);
                 }
                 if (numR == 0)
                 {
                     startR = 0; baseR = hh;
-                    for (int i = 0; i < BlockSize; i++) { offR[numR] = (byte)i; numR += LtPtr(pivot, v + hh - i) ? 0 : 1; }
+                    numR = ScanBlock(v + hh, pivot, offR, right: true);
                 }
                 int num = Math.Min(numL, numR);
                 for (int i = 0; i < num; i++) Swap(v, idx, baseL + offL[startL + i], baseR - offR[startR + i]);
@@ -522,6 +523,51 @@ namespace NumSharp.Utilities
             long p = ScalarPartitionFinish(v, idx, pivot, ll - 1, hh + 1);
             Swap(v, idx, low, p);   // move pivot from low into its final crossing position
             return p;
+        }
+
+        // A single complex kth uses the comparator select's median-of-three
+        // and stops at left >= right. Preserve its pivot placement and ties
+        // while letting the block scan inline NumPy's CDOUBLE_LT comparison.
+        internal static unsafe void SelectComplex(Complex* v, long* idx, long n, long kth, Comparison<Complex> cmp)
+        {
+            if (idx == null)
+                SelectComplex(v, default(ValueColumn<Complex>), null, n, kth, cmp);
+            else
+                SelectComplex(v, new IndexColumn<Complex>(idx), idx, n, kth, cmp);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe void SelectComplex<TCol>(Complex* v, TCol col, long* idx, long n, long kth, Comparison<Complex> cmp)
+            where TCol : struct, ILineColumn<Complex, TCol>
+        {
+            long lo = 0, hi = n - 1;
+            int depth = 2 * Log2(n);
+            var less = default(CDoubleLess);
+            while (hi - lo > 2 * BlockSize + 2 && depth > 0)
+            {
+                depth--;
+                long mid = lo + ((hi - lo) >> 1);
+                if (less.Lt(v + mid, v + lo)) col.Swap(v, lo, mid);
+                if (less.Lt(v + hi, v + lo)) col.Swap(v, lo, hi);
+                if (less.Lt(v + hi, v + mid)) col.Swap(v, mid, hi);
+                col.Swap(v, mid, hi - 1);
+                Complex* pivot = v + hi - 1;
+                long left = lo, right = hi - 1;
+                BlockScan<Complex, CDoubleLess, TCol>(v, col, pivot, ref left, ref right);
+                for (;;)
+                {
+                    while (less.Lt(v + ++left, pivot)) { }
+                    while (less.Lt(pivot, v + --right)) { }
+                    if (left >= right) break;
+                    col.Swap(v, left, right);
+                }
+                if (left != hi - 1) col.Swap(v, left, hi - 1);
+                if (left == kth) return;
+                if (left > kth) hi = left - 1;
+                else lo = left + 1;
+            }
+            if (idx == null) IntroSelect(v, lo, hi, kth, depth, cmp);
+            else IntroSelect(v, idx, lo, hi, kth, depth, cmp);
         }
     }
 }

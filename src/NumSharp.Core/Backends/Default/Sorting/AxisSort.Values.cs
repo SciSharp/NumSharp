@@ -476,27 +476,37 @@ namespace NumSharp.Backends.Sorting
                 return;
             }
             PrepareKeys(null, c, 8, indexed: true);
+            if (!TryDecimalKeys(line, c->inStride, c->n, c->k64, c->idx, canonicalOnly: !c->stable))
+            {
+                CompareDecimals(line, c);
+                return;
+            }
+            long* order = RadixSort.ArgSortU64(c->k64, c->t64, c->idx, c->it, c->n, c->count);
+            StoreWide(line, c, GatherWide<decimal>(line, c, order));
+        }
+
+        // A partition permutes the original Decimal representations alongside
+        // these keys, so equal keys need not have identical scale or zero sign.
+        internal static bool TryDecimalKeys(byte* line, long stride, long n, ulong* keys, long* payload,
+            bool canonicalOnly, bool keepBits = false)
+        {
             ReadOnlySpan<uint> factors = [1000000000, 100000000, 10000000, 1000000, 100000, 10000, 1000, 100, 10, 1];
             Span<int> words = stackalloc int[4];
-            for (int i = 0; i < c->n; i++)
+            for (long i = 0; i < n; i++)
             {
-                decimal.GetBits(*(decimal*)(line + i * c->inStride), words);
+                decimal.GetBits(*(decimal*)(line + i * stride), words);
                 int scale = (words[3] >> 16) & 255;
                 uint low = (uint)words[0];
                 // The default comparison sort can permute ties. Keep
                 // it for signed zero and non-minimal scales where this is visible.
                 if ((words[1] | words[2]) != 0 || scale >= factors.Length ||
-                    (!c->stable && !CanonicalDecimal(low, words[3])))
-                {
-                    CompareDecimals(line, c);
-                    return;
-                }
+                    (canonicalOnly && !CanonicalDecimal(low, words[3])))
+                    return false;
                 long v = (long)low * factors[scale];
-                c->k64[i] = (ulong)(words[3] < 0 ? -v : v) ^ 0x8000000000000000UL;
-                c->idx[i] = i;
+                keys[i] = (ulong)(words[3] < 0 ? -v : v) ^ 0x8000000000000000UL;
+                payload[i] = keepBits ? ((long)words[3] << 32) | low : i;
             }
-            long* order = RadixSort.ArgSortU64(c->k64, c->t64, c->idx, c->it, c->n, c->count);
-            StoreWide(line, c, GatherWide<decimal>(line, c, order));
+            return true;
         }
 
         private static void CompareDecimals(byte* line, LineCtx* c)
