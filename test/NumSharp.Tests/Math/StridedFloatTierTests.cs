@@ -7,6 +7,71 @@ namespace NumSharp.Tests.Math
     [TestClass]
     public class StridedFloatTierTests
     {
+        [TestMethod]
+        public void DenseIntegerAnglesMatchEveryCoordinatePairAndFullWidthMisses()
+        {
+            Check<bool>(i => (i & 1) != 0, false);
+            Check<sbyte>(i => (sbyte)(i - 8), sbyte.MinValue);
+            Check<byte>(i => (byte)(i % 8), byte.MaxValue);
+            Check<short>(i => (short)(i - 8), short.MinValue);
+            Check<ushort>(i => (ushort)(i % 8), ushort.MaxValue);
+            Check<char>(i => (char)(i % 8), char.MaxValue);
+            Check<int>(i => i - 8, int.MinValue);
+            Check<uint>(i => (uint)(i % 8), uint.MaxValue);
+            Check<long>(i => i - 8, 1L << 32);
+            Check<ulong>(i => (ulong)(i % 8), ulong.MaxValue);
+
+            static void Check<T>(Func<int, T> value, T outside) where T : unmanaged
+            {
+                foreach (int length in new[] { 511, 512, 513, 8193 })
+                {
+                    var a = new T[length + 1];
+                    var b = new T[length + 1];
+                    for (int i = 0; i < length; i++)
+                    {
+                        a[i + 1] = value(i / 16 % 16);
+                        b[i + 1] = value(i % 16);
+                    }
+                    Compare(a, b);
+                    a[^1] = outside;
+                    Compare(a, b);
+                    Compare(b, a);
+                    b[length / 2] = outside;
+                    Compare(a, b);
+                    Compare(b, a);
+                    b[1] = outside;
+                    Compare(a, b);
+                }
+            }
+
+            static void Compare<T>(T[] a, T[] b) where T : unmanaged
+            {
+                // Offset dense views reach the end of both parents. The opposite
+                // layout uses the ordinary mixed kernel with a signed inner stride.
+                using var yOwner = np.array(a);
+                using var xOwner = np.array(b);
+                using var y = yOwner["1:"];
+                using var x = xOwner["1:"];
+                using var backwards = np.array(b.Skip(1).Reverse().ToArray());
+                using var referenceX = backwards["::-1"];
+                using var expected = np.arctan2(y, referenceX);
+                using var actual = np.arctan2(y, x);
+                Assert.AreEqual(expected.typecode, actual.typecode);
+                Assert.IsTrue(expected.tobytes().AsSpan().SequenceEqual(actual.tobytes()), typeof(T).Name);
+            }
+        }
+
+        [TestMethod]
+        public void IntegerAnglesHonorExplicitWideningAndDoNotTruncateLargeInputs()
+        {
+            using var y = np.array(Enumerable.Repeat((short)1, 1025).ToArray());
+            using var x = np.array(Enumerable.Repeat((short)(-1), 1025).ToArray());
+            using var widened = np.arctan2(y, x, dtype: np.float64);
+            Assert.AreEqual(NPTypeCode.Double, widened.typecode);
+            // np.arctan2(np.int16(1), np.int16(-1), dtype='float64').
+            CollectionAssert.AreEqual(Enumerable.Repeat(2.356194490192345, 1025).ToArray(), widened.ToArray<double>());
+        }
+
         // NumPy 2.5.4 arctan2 loop resolution, with Char following uint16.
         [TestMethod]
         public void SignedStepsPreserveLoopDtypeAndReachTheEndOfTheBuffer()

@@ -87,8 +87,8 @@ namespace NumSharp.Backends
             // Determine result type using NumPy 2.x arctan2 rules.
             // Each input maps to its smallest supporting float target:
             //   bool / int8 / uint8        -> float16
-            //   int16 / uint16             -> float32
-            //   int32+ / int64+ / char     -> float64
+            //   int16 / uint16 / char      -> float32
+            //   int32+ / int64+            -> float64
             //   float16 / float32 / float64-> same
             //   decimal (NumSharp ext.)    -> decimal
             // The result is the larger of the two promotion targets.
@@ -117,6 +117,16 @@ namespace NumSharp.Backends
                 path = ClassifyATan2Path(yStrides, xStrides, shape, resultShape.NDim);
             }
 
+            long prefix = 0;
+            if (path == ExecutionPath.SimdFull && yType == xType && result.size >= 512 &&
+                yType is >= NPTypeCode.Boolean and <= NPTypeCode.UInt64 &&
+                resultType == PromoteATan2Single(yType))
+            {
+                prefix = IntegerAtan2.WritePrefix(y, x, result);
+                if (prefix == result.size)
+                    return result;
+            }
+
             // Get kernel key
             var key = new MixedTypeKernelKey(yType, xType, resultType, BinaryOp.ATan2, path);
 
@@ -125,8 +135,19 @@ namespace NumSharp.Backends
 
             if (kernel != null)
             {
-                // Execute IL kernel
-                ExecuteATan2Kernel(kernel, y, x, result, yShape, xShape);
+                if (prefix == 0)
+                    ExecuteATan2Kernel(kernel, y, x, result, yShape, xShape);
+                else
+                {
+                    // Both operands and the output are dense. Continue at the
+                    // first miss, even when it falls in the middle of a row.
+                    long remaining = result.size - prefix;
+                    long unit = 1;
+                    kernel((byte*)y.Address + (yShape.offset + prefix) * y.dtypesize,
+                           (byte*)x.Address + (xShape.offset + prefix) * x.dtypesize,
+                           (byte*)result.Address + prefix * result.dtypesize,
+                           &unit, &unit, &remaining, 1, remaining);
+                }
             }
             else
             {
