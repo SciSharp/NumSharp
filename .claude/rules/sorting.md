@@ -130,7 +130,19 @@ sort_complex}.Test.cs` and the `sort`/`nanreduce` tiers. Sources:
 `_replace_nan` and the arg reduction) and `Default.{Sort,LexSort}.cs`.
 - `partition(a, kth, axis=-1, kind='introselect', order=null)` and the in-place `ndarray.partition`: the kth element(s)
   land in their sorted position, the sides unordered. `Backends/Default/Sorting/AxisPartition.cs` drives one introselect
-  line kernel per 1-D lane through `AxisSort.DriveAllButAxis` (the NDIter IterAllButAxis loop the sorts use).
+  line kernel per lane. Vectors and matrices use the view offset and byte strides directly. Higher ranks
+  use `AxisSort.DriveAllButAxis` (the NDIter IterAllButAxis loop the sorts use).
+  - The two selects share `QuickSelect.BlockOffsets.cs`. On Vector256 hardware the scanner compares full
+    128-element blocks and expands each byte of comparison bits to offsets in encounter order. Right blocks
+    start at the highest address. Keep the scalar crossing rules and original swap order, including ties.
+    Boolean compares truth, Char uses uint16, and Half uses a signed magnitude key with equal signed zeros.
+    AVX2 complex blocks compare real parts first, then imaginary parts for ties. A NaN in either component
+    of the pivot or block sends the whole block to the scalar CDOUBLE_LT comparison.
+  - A contiguous value line is its own work buffer. Float lines have a vector NaN check. Only a single-kth
+    line containing NaNs needs the temporary NaN tail. Decimal lines of at least 256 elements try exact
+    billionths keys using `AxisSort.TryDecimalKeys`. Each coefficient must fit uint32 and each scale must be
+    at most nine. Values carry coefficient and flags alongside the keys so changing order preserves scale
+    and signed zeros. A failed conversion leaves the input intact for the Decimal comparison path.
   - Validation in NumPy's order with its texts: kind (`select kind must be 'introselect' (got '…')`) → order (`Cannot
     specify order when the array has no fields.`) → axis → writeable (`partition array is read-only`) → kth
     (`kth(=N) out of bounds (M)` with the post-wrap value; bounds are skipped for size-0 arrays; the kth list is sorted so
@@ -150,8 +162,8 @@ sort_complex}.Test.cs` and the `sort`/`nanreduce` tiers. Sources:
     before (NaN,1)) and is not compacted. NumPy runs `introselect_` for one kth too on bool / int8 / uint8 / complex128
     (every host) and on the 16-bit types without AVX-512; those single-kth arrangements are still the old select's.
   - An empty `int[]` kth is NumPy's `np.array([], intp)`: a valid no-op copy (Python's bare `[]` is float64 → TypeError;
-    a typed array carries no such ambiguity). The result is a fresh C-contiguous copy (NumPy's `copy(order='K')` keeps F
-    order for an F input; the values are identical).
+    a typed array carries no such ambiguity). The result uses NumPy's `copy(order='K')`, preserving F order for an
+    F input. A null axis flattens in C order.
   - The NDArray-kth overload (NumPy's array form, on np.partition/np.argpartition and the ndarray methods) makes NumPy's
     kth-dtype rejections reachable: a bool kth `Booleans unacceptable as partition index`, a non-integer (Decimal
     included) `Partition index must be integer` (TypeError), more than 1-D `object too deep for desired array`, with
@@ -159,7 +171,9 @@ sort_complex}.Test.cs` and the `sort`/`nanreduce` tiers. Sources:
     bool/integer dtype → wrap/bounds. Integer kth values cast to intp MODULARLY (uint64 2^63 wraps negative and its
     bounds error reports the wrapped value; 2^64−1 wraps to a legal −1); Char rides the integer route; 0-d and any layout
     are accepted.
-- `argpartition`: the same driver returning int64 indices; the source is only read (broadcast views are legal). Built on
+- `argpartition` uses the same driver and returns int64 indices. The source is only read (broadcast views are legal).
+  A contiguous output line is the working index column, initialized by `QuickSelect.FillIota` or the Decimal key
+  conversion. A strided output uses a scratch column and scatters into the output. Built on
   the index-tracking QuickSelect overloads (`PartitionAtMany(T*, long*, …)`: values and their original indices swap in
   lockstep, the `RadixSort.ArgSortU32/U64` pattern). A 0-d input ravels to `(1,)` FIRST (NumPy's arg-side
   `PyArray_CheckAxis`: axis/kth errors then report dimension/size 1, the result is `[0]`), while `np.partition(0-d)`
