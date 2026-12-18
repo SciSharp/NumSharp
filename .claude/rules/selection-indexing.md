@@ -457,8 +457,10 @@ rules apply to whatever class the callback returns.
   The statements of both and their diagonal scatter are `NDArray.diag` / `diagflat` (`Backends/NDArray.TwoDimBase.cs`,
   beside `NDArray.eye`); the `StringDType` route asks `HasReferences`.
 - `tri(N, M=None, k=0, dtype=float)` keeps the requested descriptor. Negative dimensions give an empty axis.
-  Numeric triangles use a single ones prefix sized to the final row. Validate the full size and rent the
-  prefix before the output to avoid pacing on a live matrix. Constant triangles skip the prefix.
+  For a main-diagonal square within the allocation limits, `SquareMatrixFill.Triangle` writes the two
+  runs directly. Pack one using the output descriptor so a swapped request has native storage.
+  Other numeric triangles rent a single ones prefix sized to the final row. Validate the full size and
+  rent the prefix before the output to avoid pacing on a live matrix. Constant triangles skip the prefix.
   Text triangles cast a Boolean mask for NumPy's True/False spelling and width. See `docs/plans/eye-tri.md`.
 - `tril(m, k=0)` / `triu(m, k=0)`: always a fresh writeable C-contiguous copy, the dtype kept, applied to the last two
   axes. A 1-D input yields a 2-D result (`tril([1,2,3])` → `[[1,0,0],[1,2,0],[1,2,3]]`), and a 0-d input raises NumPy's
@@ -484,8 +486,8 @@ rules apply to whatever class the callback returns.
   returns the same array instance in every slot (NumPy's `(idx,) * ndim` aliasing); `ndim <= 0` gives an
   empty array. `mask_indices`' arity follows the mask function's rank (`diag` yields one array). `tril_indices` /
   `triu_indices` emit the triangle's row/column runs directly in O(output), with no N×M bool mask.
-- The triangular fills pick their allocation by size: below 64 MiB (`SizeBucketedBufferPool.WriteOnceMaxBytes`) a pooled
-  buffer comes back dirty, so they allocate uninitialised and write every byte once; above it `np.zeros` rides free OS
-  zero pages and only the kept run is written.
+- Below 64 MiB the triangular fills overwrite every byte of a dirty buffer. Above that boundary they can leave
+  the zero run alone only on a known zeroed allocation. An eligible square `tri` can reuse the scalar fill slot
+  and must then write both runs. See `docs/plans/square-matrices.md`.
 - `diag` / `diagflat` construction allocates a fresh `n×n` buffer and faults about n scattered pages on the sparse
   diagonal write; NumPy's benchmark loop reuses a warm block, which NumSharp's allocator does not cache.

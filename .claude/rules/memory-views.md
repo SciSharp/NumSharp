@@ -167,6 +167,12 @@ Gate: `Manipulation/TypedReshapeViewShapeTests.cs`.
   from the ordinary buckets. `NUMSHARP_FILL_CACHE_MB` caps retention, `NUMSHARP_STREAMING_FILL_MB`
   controls aligned AVX stores, and zero disables each feature. See `docs/plans/creation-fill.md`.
 
+- The same single slot serves square `tri` from 64 MiB and square float32 `eye` from 128 KiB to below
+  64 MiB. `TakeMatrix` reports a known zeroed allocation on a miss. Treat every hit as dirty, even
+  for a previous diagonal matrix. Free a declined return directly so it cannot accumulate in an ordinary
+  bucket for each distinct side. View lifetime, pressure checks and the cap still apply.
+  See `docs/plans/square-matrices.md` and `SquareMatrixTests`.
+
 - Buffers of one page or more (`SizeBucketedBufferPool.AlignedMinBytes` = 4096) start on a 64-byte boundary
   (`BufferAlignment`), whether fresh, zeroed, reused from a bucket or outside the pooled window. The C allocator aligns to
   16 bytes, which makes every second 32-byte vector load cross a cache line in half of all buffers; a kernel can align
