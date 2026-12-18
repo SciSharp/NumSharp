@@ -3,12 +3,55 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
+using NumSharp.Backends.Iteration;
 
 namespace NumSharp.Backends.Kernels
 {
     /// <summary>NumPy numeric.py's isclose predicate, with either a mask or an all reduction.</summary>
     internal static unsafe partial class CloseScan
     {
+        // NumPy's result[()] inherits the order of the final OR. A broadcast reference can
+        // contribute a different order after abs(y) materializes it. Replay just the shape
+        // decisions of numeric.py, including the trivial loop's singleton-axis strides.
+        internal static Shape MaskShape(NDArray a, NDArray b)
+        {
+            Shape x = a.Shape, y = b.Shape;
+            long[] dims = Shape.SameDimensions(x.dimensions, y.dimensions)
+                ? x.dimensions : Shape.Broadcast(x, y).LeftShape.dimensions;
+            if (dims.Length <= 1 || (x.IsContiguous && y.IsContiguous))
+                return dims.Length == 0 ? Shape.NewScalar() : new Shape(dims, copy: false);
+
+            // Integer y is first cast to float64 in K order. Decimal uses a float64 proxy.
+            if (b.typecode.IsInteger() || b.typecode is NPTypeCode.Boolean or NPTypeCode.Char)
+                y = NDIter.CopyAsShape(y, 'K');
+            Shape Unary(Shape s) => Shape.UfuncOutputShape(s.dimensions, [s], true);
+            Shape Binary(Shape l, Shape r) => Shape.UfuncOutputShape(dims, [l, r], true);
+            var pair = Shape.UfuncOutputShape(dims, [x, y], a.typecode == b.typecode);
+            var reference = Unary(y);
+            var within = Binary(Unary(pair), Unary(reference));
+            return Binary(Binary(within, reference), pair);
+        }
+
+        private static readonly NDIterPerOpFlags[] CloseInputs =
+            [NDIterPerOpFlags.READONLY, NDIterPerOpFlags.READONLY];
+        private static readonly NDIterPerOpFlags[] CloseWithMask =
+            [NDIterPerOpFlags.READONLY, NDIterPerOpFlags.READONLY, NDIterPerOpFlags.WRITEONLY | NDIterPerOpFlags.NO_BROADCAST];
+
+        [NDAnchored]
+        internal static bool RunViews(NDArray a, NDArray b, double rtol, double atol, bool equalNan, NDArray mask = null)
+        {
+            bool complex = a.typecode == NPTypeCode.Complex || b.typecode == NPTypeCode.Complex;
+            if (!complex && (a.WasPythonLiteral || a.WasPythonBool) && (b.WasPythonLiteral || b.WasPythonBool))
+                return LiteralClose(a, b, rtol, atol, equalNan, mask);
+            bool write = mask is not null;
+            using var iter = NDIterRef.MultiNew(write ? 3 : 2, write ? [a, b, mask] : [a, b],
+                NDIterGlobalFlags.EXTERNAL_LOOP, NPY_ORDER.NPY_KEEPORDER, NPY_CASTING.NPY_NO_CASTING,
+                write ? CloseWithMask : CloseInputs);
+            if (complex)
+                return iter.ExecuteReducing(new ComplexLoop(a, b, rtol, atol, equalNan, write), true);
+            return iter.ExecuteReducing(new RealLoop(a, b, rtol, atol, equalNan, write), true);
+        }
+
         internal static bool SameLayout(NDArray a, NDArray b)
         {
             var x = a.Shape;
@@ -44,14 +87,14 @@ namespace NumSharp.Backends.Kernels
 
             // These arrays already share the same dense traversal. The typed
             // scan can load and widen directly without setting up an iterator.
-            if (!exact && (a.size >= 1048576 || (a.typecode != NPTypeCode.Decimal && b.typecode != NPTypeCode.Decimal)))
+            if (!exact && WidenInline(a.typecode, b.typecode, a.size))
             {
                 int sx = a.dtypesize, sy = b.dtypesize;
                 return DoubleScan(a.typecode, b.typecode)((byte*)a.Address + a.Shape.offset * sx,
                     (byte*)b.Address + b.Shape.offset * sy, sx, sy, a.size, rtol, atol, equalNan, output);
             }
 
-            // Retain the original conversion path for smaller Decimal buffers.
+            // Retain the original conversion path outside the measured bands.
             using var x = a.typecode == NPTypeCode.Double ? null : a.astype(NPTypeCode.Double);
             using var y = b.typecode == NPTypeCode.Double ? null : b.astype(NPTypeCode.Double);
             return Scan<double, double>(x ?? a, y ?? b, rtol, atol, equalNan, output, exact);
@@ -165,20 +208,16 @@ namespace NumSharp.Backends.Kernels
             var product = Vector256.Create(float.CreateTruncating(rtol)) * v;
             var absolute = Vector256.Create(float.CreateTruncating(atol));
             var result = typeof(TRef) != typeof(Half) ? absolute + product :
-                atol == TRef.Zero ? RoundHalfFast(product) : RoundHalfFast(absolute + RoundHalfFast(product));
+                atol == TRef.Zero ? RoundHalfTolerance(product) : RoundHalfTolerance(absolute + RoundHalfTolerance(product));
             return typeof(T) == typeof(double)
                 ? Avx.ConvertToVector256Double(result.GetLower()).As<double, T>()
                 : result.As<float, T>();
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static Vector256<float> RoundHalf(Vector256<float> value) =>
-            DirectILKernelGenerator.HalfBitsToFloatExact(DirectILKernelGenerator.FloatToHalfBits(value));
-
         // A binary16 subnormal product is common at the default rtol. Widen via
         // normal float32 values throughout, avoiding denormal arithmetic.
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static Vector256<float> RoundHalfFast(Vector256<float> value)
+        private static Vector256<float> RoundHalfTolerance(Vector256<float> value)
         {
             var h = DirectILKernelGenerator.FloatToHalfBits(value);
             var m = h & Vector256.Create(0x7fff);

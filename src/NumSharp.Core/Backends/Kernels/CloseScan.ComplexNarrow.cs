@@ -114,6 +114,10 @@ namespace NumSharp.Backends.Kernels
             }
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            private static Vector256<float> RoundHalf(Vector256<float> value) =>
+                DirectILKernelGenerator.HalfBitsToFloatExact(DirectILKernelGenerator.FloatToHalfBits(value));
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
             private static int CompareFour(Complex* a, Vector128<float> y, Vector128<float> tolerance)
             {
                 // Interleave real y with zero imaginary parts. Pair 0 with 2 and 1 with 3

@@ -2,6 +2,7 @@ using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 using NumSharp.Backends.Iteration;
 using NumSharp.Utilities;
 
@@ -203,11 +204,11 @@ namespace NumSharp.Backends.Kernels
             private static void Gather<T>(byte* src, long stride, T* dst, long n) where T : unmanaged
             {
                 int i = 0;
-                if (typeof(T) == typeof(float) && stride == -sizeof(float) && Vector256.IsHardwareAccelerated)
+                if (typeof(T) == typeof(float) && stride == -sizeof(float) && Avx2.IsSupported)
                 {
                     var reverse = Vector256.Create(7, 6, 5, 4, 3, 2, 1, 0);
                     for (; i <= n - 8; i += 8, src += 8 * stride)
-                        Vector256.Shuffle(Vector256.Load((float*)src - 7), reverse).Store((float*)dst + i);
+                        Avx2.PermuteVar8x32(Vector256.Load((float*)src - 7), reverse).Store((float*)dst + i);
                 }
                 for (; i < n; i++, src += stride) dst[i] = *(T*)src;
             }

@@ -8,48 +8,6 @@ namespace NumSharp.Backends.Kernels
 {
     internal static unsafe partial class CloseScan
     {
-        // NumPy's result[()] inherits the order of the final OR. A broadcast reference can
-        // contribute a different order after abs(y) materializes it. Replay just the shape
-        // decisions of numeric.py, including the trivial loop's singleton-axis strides.
-        internal static Shape MaskShape(NDArray a, NDArray b)
-        {
-            Shape x = a.Shape, y = b.Shape;
-            long[] dims = Shape.SameDimensions(x.dimensions, y.dimensions)
-                ? x.dimensions : Shape.Broadcast(x, y).LeftShape.dimensions;
-            if (dims.Length <= 1 || (x.IsContiguous && y.IsContiguous))
-                return dims.Length == 0 ? Shape.NewScalar() : new Shape(dims, copy: false);
-
-            // Integer y is first cast to float64 in K order. Decimal uses a float64 proxy.
-            if (b.typecode.IsInteger() || b.typecode is NPTypeCode.Boolean or NPTypeCode.Char)
-                y = NDIter.CopyAsShape(y, 'K');
-            Shape Unary(Shape s) => Shape.UfuncOutputShape(s.dimensions, [s], true);
-            Shape Binary(Shape l, Shape r) => Shape.UfuncOutputShape(dims, [l, r], true);
-            var pair = Shape.UfuncOutputShape(dims, [x, y], a.typecode == b.typecode);
-            var reference = Unary(y);
-            var within = Binary(Unary(pair), Unary(reference));
-            return Binary(Binary(within, reference), pair);
-        }
-
-        private static readonly NDIterPerOpFlags[] CloseInputs =
-            [NDIterPerOpFlags.READONLY, NDIterPerOpFlags.READONLY];
-        private static readonly NDIterPerOpFlags[] CloseWithMask =
-            [NDIterPerOpFlags.READONLY, NDIterPerOpFlags.READONLY, NDIterPerOpFlags.WRITEONLY | NDIterPerOpFlags.NO_BROADCAST];
-
-        [NDAnchored]
-        internal static bool RunViews(NDArray a, NDArray b, double rtol, double atol, bool equalNan, NDArray mask = null)
-        {
-            bool complex = a.typecode == NPTypeCode.Complex || b.typecode == NPTypeCode.Complex;
-            if (!complex && (a.WasPythonLiteral || a.WasPythonBool) && (b.WasPythonLiteral || b.WasPythonBool))
-                return LiteralClose(a, b, rtol, atol, equalNan, mask);
-            bool write = mask is not null;
-            using var iter = NDIterRef.MultiNew(write ? 3 : 2, write ? [a, b, mask] : [a, b],
-                NDIterGlobalFlags.EXTERNAL_LOOP, NPY_ORDER.NPY_KEEPORDER, NPY_CASTING.NPY_NO_CASTING,
-                write ? CloseWithMask : CloseInputs);
-            if (complex)
-                return iter.ExecuteReducing(new ComplexLoop(a, b, rtol, atol, equalNan, write), true);
-            return iter.ExecuteReducing(new RealLoop(a, b, rtol, atol, equalNan, write), true);
-        }
-
         private readonly partial struct ComplexLoop : INDReducingInnerLoop<bool>
         {
             private readonly NPTypeCode _x, _y;

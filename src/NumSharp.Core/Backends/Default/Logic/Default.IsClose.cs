@@ -177,6 +177,19 @@ namespace NumSharp.Backends
                 if (array.Shape.IsContiguous || array.Shape.IsFContiguous)
                     return ClosePath.Dense;
             }
+            if (a.typecode == NPTypeCode.Decimal && a.ndim != 0 && InexactPromote(b.typecode) == NPTypeCode.Double)
+            {
+                // A Decimal outer broadcast amortizes casting the two inputs
+                // before expanding them. Repeating the cast for every pair lost.
+                if (b.ndim != 0 && a.Shape.IsContiguous && b.Shape.IsContiguous)
+                    return ClosePath.Composed;
+                // A scalar reference or a repeated Decimal row also lost the
+                // 1.10x margin at intermediate sizes in the paired sweep.
+                const int smallDecimal = 1024;
+                if (a.size > smallDecimal && a.size < CloseScan.LargeSingleCast &&
+                    (b.ndim == 0 || (a.Shape.IsBroadcasted && b.Shape.IsContiguous)))
+                    return ClosePath.Composed;
+            }
             // Leave broadcast failures to the original operators.
             return Shape.AreBroadcastable(a.Shape, b.Shape) ? ClosePath.Iterator : ClosePath.Composed;
         }
