@@ -14,7 +14,7 @@ namespace NumSharp.Backends.Unmanaged.Pooling
     ///     exact byte size. Acts as a tcache-like front for
     ///     <see cref="NativeMemory.Alloc(nuint)"/> /
     ///     <see cref="NativeMemory.Free(void*)"/>: a successful Take is just
-    ///     a pop from a per-size <see cref="ConcurrentStack{T}"/>; a failed
+    ///     a pop from a per-size bucket. A failed
     ///     Take falls through to NativeMemory.Alloc.
     ///
     ///     WHY THIS EXISTS
@@ -415,10 +415,27 @@ namespace NumSharp.Backends.Unmanaged.Pooling
         /// </summary>
         private sealed class Bucket
         {
-            public readonly ConcurrentStack<IntPtr> Stack = new();
+            // Timely disposal usually alternates a take and a return. Keep the
+            // top entry inline so this case allocates no ConcurrentStack node.
+            // Depth includes both the slot and the overflow stack.
+            private IntPtr _first;
+            private readonly ConcurrentStack<IntPtr> _overflow = new();
             public readonly int Cap;
             public readonly int LowWater;
             public int Depth;
+
+            public void Push(IntPtr ptr)
+            {
+                IntPtr previous = Interlocked.Exchange(ref _first, ptr);
+                if (previous != IntPtr.Zero)
+                    _overflow.Push(previous);
+            }
+
+            public bool TryPop(out IntPtr ptr)
+            {
+                ptr = Interlocked.Exchange(ref _first, IntPtr.Zero);
+                return ptr != IntPtr.Zero || _overflow.TryPop(out ptr);
+            }
 
             public Bucket(long bytes)
             {
@@ -429,8 +446,7 @@ namespace NumSharp.Backends.Unmanaged.Pooling
             }
         }
 
-        // Bucket map keyed on exact byte size. ConcurrentStack gives lock-
-        // free Push/TryPop, which is the entire fast-path here.
+        // Bucket map keyed on exact byte size.
         private static readonly ConcurrentDictionary<long, Bucket> _buckets = new();
 
         // ---------------------------------------------------------------
@@ -513,7 +529,7 @@ namespace NumSharp.Backends.Unmanaged.Pooling
                 ptr = TakeGuarded(bytes);
             }
             else if (bytes >= MinPoolableBytes && bytes < MaxPoolableBytes &&
-                     _buckets.TryGetValue(bytes, out var bucket) && bucket.Stack.TryPop(out ptr))
+                     _buckets.TryGetValue(bytes, out var bucket) && bucket.TryPop(out ptr))
             {
                 int depth = Interlocked.Decrement(ref bucket.Depth);
                 Interlocked.Increment(ref _hits);
@@ -553,8 +569,9 @@ namespace NumSharp.Backends.Unmanaged.Pooling
         ///
         ///     On Linux, glibc can serve medium sizes from the heap. Reusing and
         ///     clearing an exact-size buffer took 3.8 µs at 200 KB on worker2,
-        ///     versus 8.5 µs for calloc. Keep calloc on misses and for larger
-        ///     allocations where it can supply untouched pages.
+        ///     versus 8.5 µs for calloc. Reuse exact sizes from 512 B through
+        ///     1 MiB. Keep calloc on misses and for larger allocations where
+        ///     it can supply untouched pages.
         ///
         ///     OWNERSHIP &amp; PRESSURE
         ///     ---------------------
@@ -584,8 +601,8 @@ namespace NumSharp.Backends.Unmanaged.Pooling
                 PaceIfStarved();
                 // Same exclusive pop and depth accounting as Take. Keep one
                 // zeroed handout in the counters, including on a bucket hit.
-                if (OperatingSystem.IsLinux() && bytes is >= AlignedMinBytes and <= 1024 * 1024 &&
-                    _buckets.TryGetValue(bytes, out var bucket) && bucket.Stack.TryPop(out ptr))
+                if (OperatingSystem.IsLinux() && bytes is >= 512 and <= 1024 * 1024 &&
+                    _buckets.TryGetValue(bytes, out var bucket) && bucket.TryPop(out ptr))
                 {
                     Interlocked.Decrement(ref bucket.Depth);
                     ClearRecycled((byte*)ptr, (int)bytes);
@@ -694,7 +711,7 @@ namespace NumSharp.Backends.Unmanaged.Pooling
                 return;
             }
 
-            bucket.Stack.Push(ptr);
+            bucket.Push(ptr);
             Interlocked.Increment(ref _returns);
         }
 
@@ -714,7 +731,7 @@ namespace NumSharp.Backends.Unmanaged.Pooling
             }
             foreach (var kv in _buckets)
             {
-                while (kv.Value.Stack.TryPop(out var ptr))
+                while (kv.Value.TryPop(out var ptr))
                 {
                     FreeFresh(ptr, kv.Key);   // a bucket's key is the size every buffer in it was taken with
                     Interlocked.Decrement(ref kv.Value.Depth);

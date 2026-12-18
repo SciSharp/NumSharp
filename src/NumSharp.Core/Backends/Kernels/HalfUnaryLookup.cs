@@ -69,17 +69,29 @@ namespace NumSharp.Backends.Kernels
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static ushort[] Build(UnaryOp op)
         {
-            // AVX2 gathers 32 bits starting at each 16-bit entry. The extra word
-            // keeps even a load from index 0xffff entirely within this array.
-            var bits = GC.AllocateUninitializedArray<ushort>(DomainSize + 1);
-            bits[DomainSize] = 0;
+            // Each AVX2 gather reads two adjacent words. Pad both ends for
+            // the low word at 0xffff and the high word at 0x0000.
+            var bits = GC.AllocateUninitializedArray<ushort>(DomainSize + 2);
+            bits[0] = bits[^1] = 0;
             for (int i = 0; i < DomainSize; i++)
-                bits[i] = (ushort)i;
+                bits[i + 1] = (ushort)i;
             // The direct kernel is below the lookup dispatcher. Running it once in
             // place keeps the exact Half -> float -> Half loop of this runtime.
             fixed (ushort* p = bits)
-                DenseUnaryLookup.Transform(op, NPTypeCode.Half, p, DomainSize);
+                DenseUnaryLookup.Transform(op, NPTypeCode.Half, p + 1, DomainSize);
             return bits;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void Lookup16(ushort* src, ushort* dst, ushort* values)
+        {
+            // Each dword holds two indices. Read the even result in the low
+            // word and the odd result in the high word by moving its base
+            // back one entry. A blend restores input order without packing.
+            var pairs = Vector256.Load((uint*)src);
+            var even = Avx2.GatherVector256((uint*)values, (pairs & Vector256.Create(0xffffu)).AsInt32(), 2);
+            var odd = Avx2.GatherVector256((uint*)(values - 1), Avx2.ShiftRightLogical(pairs, 16).AsInt32(), 2);
+            Avx2.Blend(even.AsInt16(), odd.AsInt16(), 0xaa).AsUInt16().Store(dst);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
@@ -87,18 +99,18 @@ namespace NumSharp.Backends.Kernels
         {
             ushort* src = (ushort*)input;
             ushort* dst = (ushort*)output;
-            fixed (ushort* values = _table.Value)
+            fixed (ushort* padded = _table.Value)
             {
+                ushort* values = padded + 1;
                 if (Avx2.IsSupported)
                 {
-                    // Zero-extend the input bits to offsets, gather with a two-byte
-                    // scale, then discard the neighbouring high word in each lane.
-                    for (; count >= 16; count -= 16, src += 16, dst += 16)
+                    for (; count >= 32; count -= 32, src += 32, dst += 32)
                     {
-                        var lo = Avx2.GatherVector256((uint*)values, Avx2.ConvertToVector256Int32(src), 2);
-                        var hi = Avx2.GatherVector256((uint*)values, Avx2.ConvertToVector256Int32(src + 8), 2);
-                        Vector256.Narrow(lo, hi).Store(dst);
+                        Lookup16(src, dst, values);
+                        Lookup16(src + 16, dst + 16, values);
                     }
+                    for (; count >= 16; count -= 16, src += 16, dst += 16)
+                        Lookup16(src, dst, values);
                 }
                 for (long i = 0; i < count; i++)
                     dst[i] = values[src[i]];
