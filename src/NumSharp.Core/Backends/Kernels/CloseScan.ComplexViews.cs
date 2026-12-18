@@ -38,11 +38,14 @@ namespace NumSharp.Backends.Kernels
         [NDAnchored]
         internal static bool RunViews(NDArray a, NDArray b, double rtol, double atol, bool equalNan, NDArray mask = null)
         {
+            bool complex = a.typecode == NPTypeCode.Complex || b.typecode == NPTypeCode.Complex;
+            if (!complex && (a.WasPythonLiteral || a.WasPythonBool) && (b.WasPythonLiteral || b.WasPythonBool))
+                return LiteralClose(a, b, rtol, atol, equalNan, mask);
             bool write = mask is not null;
             using var iter = NDIterRef.MultiNew(write ? 3 : 2, write ? [a, b, mask] : [a, b],
                 NDIterGlobalFlags.EXTERNAL_LOOP, NPY_ORDER.NPY_KEEPORDER, NPY_CASTING.NPY_NO_CASTING,
                 write ? CloseWithMask : CloseInputs);
-            if (a.typecode == NPTypeCode.Complex || b.typecode == NPTypeCode.Complex)
+            if (complex)
                 return iter.ExecuteReducing(new ComplexLoop(a, b, rtol, atol, equalNan, write), true);
             return iter.ExecuteReducing(new RealLoop(a, b, rtol, atol, equalNan, write), true);
         }

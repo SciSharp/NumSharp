@@ -8,8 +8,28 @@ namespace NumSharp.Backends.Kernels
 {
     internal static unsafe partial class CloseScan
     {
+        // Python converts an int reference to float before the formula, while
+        // x == y still compares an integer x to that float exactly.
+        private static bool LiteralClose(NDArray a, NDArray b, double rtol, double atol, bool equalNan, NDArray mask)
+        {
+            double x = NDIterCasting.ReadAsDouble(a.Address, a.typecode);
+            double y = NDIterCasting.ReadAsDouble(b.Address, b.typecode);
+            bool exact = x == y && (a.typecode switch
+            {
+                NPTypeCode.Int64 => (Int128)x == *(long*)a.Address,
+                NPTypeCode.UInt64 => (Int128)x == *(ulong*)a.Address,
+                _ => true,
+            });
+            bool match = exact || (equalNan && double.IsNaN(x) && double.IsNaN(y)) ||
+                         (double.IsFinite(y) && Math.Abs(x - y) <= atol + rtol * Math.Abs(y));
+            if (mask is null) return match;
+            *(bool*)mask.Address = match;
+            return true;
+        }
+
         private readonly struct RealLoop : INDReducingInnerLoop<bool>
         {
+            private readonly DoubleKernel _double;
             private readonly RealOperand _x, _y;
             private readonly NPTypeCode _precision, _reference;
             private readonly double _rtol, _atol;
@@ -30,13 +50,12 @@ namespace NumSharp.Backends.Kernels
                     _ => a.typecode,
                 };
                 var y = weakY ? x : b.typecode;
-                _reference = !weakX || !weakY
-                    ? y is NPTypeCode.Single or NPTypeCode.Half ? y : NPTypeCode.Double
-                    : NPTypeCode.Double;
+                _reference = y is NPTypeCode.Single or NPTypeCode.Half ? y : NPTypeCode.Double;
                 _precision = weakX || weakY || _reference == NPTypeCode.Double
                     ? _reference : NDIterCasting.PromoteTypes(x, _reference);
-                _x = new RealOperand(a, _precision);
-                _y = new RealOperand(b, _precision);
+                if (_reference == NPTypeCode.Double) _double = DoubleScan(a.typecode, b.typecode);
+                _x = new RealOperand(a, _precision, _double == null);
+                _y = new RealOperand(b, _precision, _double == null);
 
                 if (weakY)
                 {
@@ -64,6 +83,8 @@ namespace NumSharp.Backends.Kernels
             {
                 byte* x = (byte*)data[0], y = (byte*)data[1], dst = _write ? (byte*)data[2] : null;
                 long sx = strides[0], sy = strides[1], sd = _write ? strides[2] : 1;
+                if (sd == 1 && _double != null)
+                    return all = _double(x, y, sx, sy, count, _rtol, _atol, _equalNan, dst);
                 return all = _precision switch
                 {
                     NPTypeCode.Half => Walk<Half, Half>(x, y, dst, sx, sy, sd, count),
@@ -102,7 +123,7 @@ namespace NumSharp.Backends.Kernels
                     bool passed = typeof(T) == typeof(Half)
                         ? DirectILKernelGenerator.HalfClose((ushort*)a, (ushort*)b, sx == 0, sy == 0,
                             mask, n, (Half)_rtol, (Half)_atol, _equalNan, false)
-                        : ScanBlock<T, T, TRef>(a, b, sx == 0 ? 0 : 1, sy == 0 ? 0 : 1,
+                        : ScanBlock<T, T, T, TRef>(a, b, sx == 0 ? 0 : 1, sy == 0 ? 0 : 1,
                             n, relative, absolute, _equalNan, mask);
                     if (!passed) return false;
                     if (sd != 1)
@@ -123,12 +144,12 @@ namespace NumSharp.Backends.Kernels
             private readonly bool _native;
             private readonly DirectILKernelGenerator.CastKernel _cast;
 
-            public RealOperand(NDArray source, NPTypeCode precision)
+            public RealOperand(NDArray source, NPTypeCode precision, bool cast)
             {
                 _type = source.typecode;
                 _size = source.dtypesize;
                 _native = _type == precision;
-                if (!_native && source.ndim != 0)
+                if (cast && !_native && source.ndim != 0)
                     _cast = DirectILKernelGenerator.TryGetCastKernel(_type, precision);
             }
 

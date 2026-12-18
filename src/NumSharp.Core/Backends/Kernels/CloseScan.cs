@@ -47,12 +47,22 @@ namespace NumSharp.Backends.Kernels
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static Vector256<T> Load<TIn, T>(TIn* p, bool scalar)
+        private static Vector256<T> Load<TIn, T>(TIn* p, long stride)
             where TIn : unmanaged where T : unmanaged
         {
-            if (typeof(TIn) == typeof(int))
-                return Avx.ConvertToVector256Double(Vector128.Load((int*)p)).As<double, T>();
-            return scalar ? Vector256.Create(*(T*)p) : Vector256.Load((T*)p);
+            if (typeof(TIn) == typeof(T) && stride == 1)
+                return Vector256.Load((T*)p);
+            if (stride == 0) return Vector256.Create(Read<TIn,T>(p));
+            return LoadDoubles(p, stride).As<double, T>();
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static T Read<TIn, T>(TIn* p)
+            where TIn : unmanaged where T : unmanaged
+        {
+            if (typeof(TIn) == typeof(T)) return *(T*)p;
+            double v = ReadDouble(p);
+            return Unsafe.As<double, T>(ref v);
         }
 
         [NDAnchored]
@@ -66,21 +76,21 @@ namespace NumSharp.Backends.Kernels
             TIn* y = (TIn*)b.Address + b.Shape.offset;
             int sx = a.ndim == 0 ? 0 : 1, sy = b.ndim == 0 ? 0 : 1;
             long n = sx == 0 ? b.size : a.size;
-            return ScanBlock<TIn, T, T>(x, y, sx, sy, n, rtol, atol, equalNan, output, exact);
+            return ScanBlock<TIn, TIn, T, T>(x, y, sx, sy, n, rtol, atol, equalNan, output, exact);
         }
 
         // Subtraction runs in the common dtype T. NumPy's two tolerance operations
         // run in the reference dtype TRef, which can be narrower than T.
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        private static bool ScanBlock<TIn, T, TRef>(TIn* x, TIn* y, int sx, int sy, long n,
+        private static bool ScanBlock<TX, TY, T, TRef>(TX* x, TY* y, long sx, long sy, long n,
                 TRef rtol, TRef atol, bool equalNan, byte* output, bool exact = false)
-            where TIn : unmanaged, INumberBase<TIn>
+            where TX : unmanaged where TY : unmanaged
             where T : unmanaged, IFloatingPointIeee754<T>
             where TRef : unmanaged, IFloatingPointIeee754<TRef>
         {
             long i = 0;
             if (Vector256.IsHardwareAccelerated && BitConverter.IsLittleEndian &&
-                (typeof(TIn) != typeof(int) || Avx.IsSupported) &&
+                ((typeof(TX) == typeof(T) && typeof(TY) == typeof(T)) || Avx2.IsSupported) &&
                 (typeof(TRef) == typeof(T) || Avx2.IsSupported))
             {
                 int width = Vector256<T>.Count;
@@ -89,8 +99,8 @@ namespace NumSharp.Backends.Kernels
                 var infinity = Vector256.Create(T.PositiveInfinity);
                 for (; i <= n - width; i += width, x += sx * width, y += sy * width)
                 {
-                    var u = Load<TIn, T>(x, sx == 0);
-                    var v = Load<TIn, T>(y, sy == 0);
+                    var u = Load<TX, T>(x, sx);
+                    var v = Load<TY, T>(y, sy);
                     var match = Vector256.Equals(u, v);
                     if (!exact)
                     {
@@ -122,8 +132,8 @@ namespace NumSharp.Backends.Kernels
 
             for (; i < n; i++, x += sx, y += sy)
             {
-                T u = T.CreateChecked(*x);
-                T v = T.CreateChecked(*y);
+                T u = Read<TX, T>(x);
+                T v = Read<TY, T>(y);
                 bool match = u == v || (equalNan && T.IsNaN(u) && T.IsNaN(v)) ||
                              (!exact && T.IsFinite(v) && T.Abs(u - v) <=
                                 T.CreateTruncating(atol + rtol * TRef.CreateTruncating(T.Abs(v))));
@@ -143,8 +153,8 @@ namespace NumSharp.Backends.Kernels
                 : magnitude.As<T, float>();
             var product = Vector256.Create(float.CreateTruncating(rtol)) * v;
             var absolute = Vector256.Create(float.CreateTruncating(atol));
-            var result = typeof(TRef) == typeof(Half)
-                ? RoundHalf(absolute + RoundHalf(product)) : absolute + product;
+            var result = typeof(TRef) != typeof(Half) ? absolute + product :
+                atol == TRef.Zero ? RoundHalfFast(product) : RoundHalfFast(absolute + RoundHalfFast(product));
             return typeof(T) == typeof(double)
                 ? Avx.ConvertToVector256Double(result.GetLower()).As<double, T>()
                 : result.As<float, T>();
@@ -153,5 +163,19 @@ namespace NumSharp.Backends.Kernels
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static Vector256<float> RoundHalf(Vector256<float> value) =>
             DirectILKernelGenerator.HalfBitsToFloatExact(DirectILKernelGenerator.FloatToHalfBits(value));
+
+        // A binary16 subnormal product is common at the default rtol. Widen via
+        // normal float32 values throughout, avoiding denormal arithmetic.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector256<float> RoundHalfFast(Vector256<float> value)
+        {
+            var h = DirectILKernelGenerator.FloatToHalfBits(value);
+            var m = h & Vector256.Create(0x7fff);
+            var normal = (m << 13) + Vector256.Create(112 << 23);
+            var sub = Vector256.ConvertToSingle(m) * Vector256.Create(1f / 16777216f);
+            var bits = Vector256.ConditionalSelect(Vector256.LessThan(m, Vector256.Create(0x400)), sub.AsInt32(), normal);
+            bits |= Vector256.GreaterThan(m, Vector256.Create(0x7bff)) & Vector256.Create(0x7f800000);
+            return (bits | ((h & Vector256.Create(0x8000)) << 16)).AsSingle();
+        }
     }
 }
