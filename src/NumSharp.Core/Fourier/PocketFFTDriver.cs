@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Numerics;
 using NumSharp.Fourier;
 using NumSharp.Backends.Iteration;
+using NumSharp.Backends.Kernels;
 
 // =============================================================================
 // The umath driver (port of numpy fft/_pocketfft_umath.cpp's fft_loop /
@@ -21,6 +22,14 @@ namespace NumSharp
 {
     public static unsafe class PocketFFTDriver
     {
+        private static bool HasOneSignal(in Shape shape, int axis)
+        {
+            for (int d = 0; d < shape.NDim; d++)
+                if (d != axis && shape.dimensions[d] > 1 && shape.strides[d] != 0)
+                    return false;
+            return true;
+        }
+
         /// <summary>
         /// Run a 1-D pocketfft transform along <paramref name="axis"/> of <paramref name="a"/>.
         /// </summary>
@@ -138,6 +147,17 @@ namespace NumSharp
             for (int d = 0; d < ndim; d++) if (d != ax) lanes *= src.Shape.dimensions[d];
             if (lanes == 0) return castTarget ?? result; // an empty non-axis dimension: nothing to do
 
+            // A broadcast of one signal has identical input at every batch coordinate.
+            // Inspect the original strides: a dtype conversion may have materialized it.
+            // A zero stride on the transform axis alone does NOT make the lanes equal.
+            long copies = 1;
+            if (@out is null && lanes > 1 && (outAxisStride == 1 || outAxisStride == lanes) && a.Shape.IsBroadcasted &&
+                HasOneSignal(a.Shape, ax))
+            {
+                copies = lanes;
+                lanes = 1;
+            }
+
             // Compute mode for a float32/float16-precision transform (numpy parity — see the docs on
             // `floatPrec`). numpy runs a SINGLE-precision loop when the operand already matches one WITHOUT
             // a real->complex128 promotion — i.e. a complex64-precision operand (fft/ifft/irfft of an N-D
@@ -155,20 +175,39 @@ namespace NumSharp
             if (floatPrec && !useSingle)
                 roundTo = (isReal && !isForward && a.typecode == NPTypeCode.Half) ? NPTypeCode.Half : NPTypeCode.Single;
 
+            // NumPy's pocketfft gufunc uses the output lane as its work buffer when
+            // its stride is one. Keep the scratch buffer for supplied outputs (which
+            // may alias the input), strided outputs and the narrower float engine.
+            bool direct = @out is null && outAxisStride == 1;
             if (!isReal)
             {
                 if (useSingle) RunC2CF(src, result, ax, ndim, n, nin, inAxisStride, outAxisStride, inStrides, outStrides, inBase0, outBase0, lanes, isForward, (float)fct);
-                else RunC2C(src, result, ax, ndim, n, nin, inAxisStride, outAxisStride, inStrides, outStrides, inBase0, outBase0, lanes, isForward, fct);
+                else RunC2C(src, result, ax, ndim, n, nin, inAxisStride, outAxisStride, inStrides, outStrides, inBase0, outBase0, lanes, isForward, fct, direct);
             }
             else if (isForward)
             {
                 if (useSingle) RunR2CF(src, result, ax, ndim, n, nin, inAxisStride, outAxisStride, inStrides, outStrides, inBase0, outBase0, lanes, (float)fct);
-                else RunR2C(src, result, ax, ndim, n, nin, inAxisStride, outAxisStride, inStrides, outStrides, inBase0, outBase0, lanes, fct);
+                else RunR2C(src, result, ax, ndim, n, nin, inAxisStride, outAxisStride, inStrides, outStrides, inBase0, outBase0, lanes, fct, direct);
             }
             else
             {
                 if (useSingle) RunC2RF(src, result, ax, ndim, n, nin, inAxisStride, outAxisStride, inStrides, outStrides, inBase0, outBase0, lanes, (float)fct);
-                else RunC2R(src, result, ax, ndim, n, nin, inAxisStride, outAxisStride, inStrides, outStrides, inBase0, outBase0, lanes, fct);
+                else RunC2R(src, result, ax, ndim, n, nin, inAxisStride, outAxisStride, inStrides, outStrides, inBase0, outBase0, lanes, fct, direct);
+            }
+
+            if (copies > 1)
+            {
+                byte* data = (byte*)result.Address;
+                int itemSize = result.itemsize;
+                if (outAxisStride == 1)
+                    NDIterRef.RepeatContiguousRow(data, nout * itemSize, copies);
+                else
+                {
+                    // KEEPORDER puts broadcast batch axes first in physical memory
+                    // for a repeated row. Each output frequency has adjacent copies.
+                    for (long k = 0; k < nout; k++)
+                        ILKernelGenerator.ReplicateFirstElement(data + k * copies * itemSize, copies, itemSize);
+                }
             }
 
             if (roundTo.HasValue)
@@ -210,35 +249,44 @@ namespace NumSharp
             }
         }
 
+        // Same layout as copy_input in _pocketfft_umath.cpp. All transform lengths
+        // originate in the Int32 n argument, including the padded half-spectrum.
+        private static void CopyInput<T>(T* src, long stride, T* dst, long count, long length) where T : unmanaged
+        {
+            var output = new Span<T>(dst, (int)length);
+            if (stride == 1)
+                new ReadOnlySpan<T>(src, (int)count).CopyTo(output);
+            else if (stride == 0 && count != 0)
+                output[..(int)count].Fill(*src);
+            else
+                for (long k = 0; k < count; k++)
+                    dst[k] = src[k * stride];
+            output[(int)count..].Clear();
+        }
+
         private static void RunC2C(NDArray src, NDArray result, int ax, int ndim, long n, long nin,
             long inAxisStride, long outAxisStride, long[] inStrides, long[] outStrides,
-            long inBase0, long outBase0, long lanes, bool fwd, double fct)
+            long inBase0, long outBase0, long lanes, bool fwd, double fct, bool direct)
         {
             var plan = Fourier.PocketFFTPlanCache.GetComplex(n);
             Complex* ipAddr = (Complex*)src.Address;
             Complex* opAddr = (Complex*)result.Address;
-            var bufArr = new Cmplx[n];
+            var bufArr = direct ? null : new Cmplx[n];
             var idx = new long[ndim];
             long inBase = inBase0, outBase = outBase0;
             long ncopy = nin <= n ? nin : n;
-            fixed (Cmplx* buf = bufArr)
+            fixed (Cmplx* scratch = bufArr)
             {
                 for (long lane = 0; lane < lanes; lane++)
                 {
-                    for (long k = 0; k < ncopy; k++)
-                    {
-                        Complex v = ipAddr[inBase + k * inAxisStride];
-                        buf[k] = new Cmplx(v.Real, v.Imaginary);
-                    }
-                    for (long k = ncopy; k < n; k++) buf[k] = new Cmplx(0.0, 0.0);
-
+                    // Complex and Cmplx both store a real double followed by an imaginary double.
+                    Cmplx* buf = direct ? (Cmplx*)(opAddr + outBase) : scratch;
+                    CopyInput((Cmplx*)(ipAddr + inBase), inAxisStride, buf, ncopy, n);
                     plan.Exec(buf, fct, fwd);
 
-                    for (long k = 0; k < n; k++)
-                    {
-                        Cmplx v = buf[k];
-                        opAddr[outBase + k * outAxisStride] = new Complex(v.r, v.i);
-                    }
+                    if (!direct)
+                        for (long k = 0; k < n; k++)
+                            opAddr[outBase + k * outAxisStride] = new Complex(buf[k].r, buf[k].i);
                     if (lane + 1 < lanes) Advance(idx, ndim, ax, src, inStrides, outStrides, ref inBase, ref outBase);
                 }
             }
@@ -246,31 +294,39 @@ namespace NumSharp
 
         private static void RunR2C(NDArray src, NDArray result, int ax, int ndim, long npts, long nin,
             long inAxisStride, long outAxisStride, long[] inStrides, long[] outStrides,
-            long inBase0, long outBase0, long lanes, double fct)
+            long inBase0, long outBase0, long lanes, double fct, bool direct)
         {
             var plan = Fourier.PocketFFTPlanCache.GetReal(npts);
             double* ipAddr = (double*)src.Address;
             Complex* opAddr = (Complex*)result.Address;
-            var bufArr = new double[npts];
+            var bufArr = direct ? null : new double[npts];
             var idx = new long[ndim];
             long inBase = inBase0, outBase = outBase0;
             long ncopy = nin <= npts ? nin : npts;
             long half = (npts - 1) / 2;
-            fixed (double* buf = bufArr)
+            fixed (double* scratch = bufArr)
             {
                 for (long lane = 0; lane < lanes; lane++)
                 {
-                    for (long k = 0; k < ncopy; k++) buf[k] = ipAddr[inBase + k * inAxisStride];
-                    for (long k = ncopy; k < npts; k++) buf[k] = 0.0;
-
+                    // Offset packed R0,R1,I1,... by one double. R1 and the remaining
+                    // pairs then land at their final addresses, even for odd lengths.
+                    double* buf = direct ? (double*)(opAddr + outBase) + 1 : scratch;
+                    CopyInput(ipAddr + inBase, inAxisStride, buf, ncopy, npts);
                     plan.Exec(buf, fct, true);
 
-                    // pack FFTPACK half-complex R0,R1,I1,... into complex128
                     opAddr[outBase] = new Complex(buf[0], 0.0);
-                    for (long kk = 1; kk <= half; kk++)
-                        opAddr[outBase + kk * outAxisStride] = new Complex(buf[2 * kk - 1], buf[2 * kk]);
-                    if ((npts & 1) == 0)
-                        opAddr[outBase + (npts / 2) * outAxisStride] = new Complex(buf[npts - 1], 0.0);
+                    if (direct)
+                    {
+                        if ((npts & 1) == 0)
+                            buf[npts] = 0.0; // imaginary part of the Nyquist bin
+                    }
+                    else
+                    {
+                        for (long kk = 1; kk <= half; kk++)
+                            opAddr[outBase + kk * outAxisStride] = new Complex(buf[2 * kk - 1], buf[2 * kk]);
+                        if ((npts & 1) == 0)
+                            opAddr[outBase + (npts / 2) * outAxisStride] = new Complex(buf[npts - 1], 0.0);
+                    }
 
                     if (lane + 1 < lanes) Advance(idx, ndim, ax, src, inStrides, outStrides, ref inBase, ref outBase);
                 }
@@ -279,43 +335,35 @@ namespace NumSharp
 
         private static void RunC2R(NDArray src, NDArray result, int ax, int ndim, long nout, long nin,
             long inAxisStride, long outAxisStride, long[] inStrides, long[] outStrides,
-            long inBase0, long outBase0, long lanes, double fct)
+            long inBase0, long outBase0, long lanes, double fct, bool direct)
         {
             var plan = Fourier.PocketFFTPlanCache.GetReal(nout);
             Complex* ipAddr = (Complex*)src.Address;
             double* opAddr = (double*)result.Address;
-            var bufArr = new double[nout];
+            var bufArr = direct ? null : new double[nout];
             var idx = new long[ndim];
             long inBase = inBase0, outBase = outBase0;
             long half = (nout - 1) / 2;
             long ncopy = nin - 1; if (ncopy > half) ncopy = half; if (ncopy < 0) ncopy = 0;
-            fixed (double* buf = bufArr)
+            fixed (double* scratch = bufArr)
             {
                 for (long lane = 0; lane < lanes; lane++)
                 {
+                    double* buf = direct ? opAddr + outBase : scratch;
                     // build FFTPACK half-complex buffer from the complex half-spectrum
                     buf[0] = nin >= 1 ? ipAddr[inBase].Real : 0.0;
                     if (nout > 1)
                     {
-                        for (long kk = 1; kk <= ncopy; kk++)
-                        {
-                            Complex v = ipAddr[inBase + kk * inAxisStride];
-                            buf[2 * kk - 1] = v.Real;
-                            buf[2 * kk] = v.Imaginary;
-                        }
-                        for (long kk = ncopy + 1; kk <= half; kk++)
-                        {
-                            buf[2 * kk - 1] = 0.0;
-                            buf[2 * kk] = 0.0;
-                        }
+                        CopyInput(ipAddr + inBase + inAxisStride, inAxisStride, (Complex*)(buf + 1), ncopy, half);
                         if ((nout & 1) == 0)
                             buf[nout - 1] = (nout / 2 >= nin) ? 0.0 : ipAddr[inBase + (nout / 2) * inAxisStride].Real;
                     }
 
                     plan.Exec(buf, fct, false);
 
-                    for (long k = 0; k < nout; k++)
-                        opAddr[outBase + k * outAxisStride] = buf[k];
+                    if (!direct)
+                        for (long k = 0; k < nout; k++)
+                            opAddr[outBase + k * outAxisStride] = buf[k];
 
                     if (lane + 1 < lanes) Advance(idx, ndim, ax, src, inStrides, outStrides, ref inBase, ref outBase);
                 }

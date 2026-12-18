@@ -2,6 +2,7 @@ using System;
 using System.Globalization;
 using NumSharp.Backends;
 using NumSharp.Backends.Iteration;
+using NumSharp.Backends.Kernels;
 using NumSharp.Backends.Unmanaged;
 using NumSharp.Backends.Unmanaged.Pooling;
 using NumSharp.Generic;
@@ -56,7 +57,7 @@ namespace NumSharp
                 && layout.size <= SizeBucketedBufferPool.MaxFilledBytes / sizeof(float)
                 && dtype?.typecode == NPTypeCode.Single && !SizeBucketedBufferPool.GuardPagesEnabled)
                 return SingleEye(dtype, layout, N);
-            var m = new NDArray(dtype ?? DType.Double, layout, true);
+            var m = DiagonalZeros(dtype ?? DType.Double, layout);
             if (k >= cols)
                 return m;
 
@@ -169,7 +170,7 @@ namespace NumSharp
                 throw new ArgumentException(
                     string.Create(CultureInfo.InvariantCulture, $"array is too big; `arr.size * arr.itemsize` is larger than the maximum possible size (n={n})."));
 
-            var res = new NDArray(v1d.dtype, Shape.Matrix((int)n, (int)n), true); // descriptor: a string's zero is '' at v's width
+            var res = DiagonalZeros(v1d.dtype, Shape.Matrix((int)n, (int)n));
             if (s == 0)
                 return res;
 
@@ -207,6 +208,25 @@ namespace NumSharp
             }
 
             return res;
+        }
+
+        // Windows uses demand-zero pages for large zero allocations. A medium diagonal
+        // touches most pages, so reuse the ordinary pool and clear all bytes instead.
+        // Preserve lazy allocation for sparse large matrices and descriptor-defined
+        // zeros (including strings). Check the element limit before multiplying sizes.
+        private static unsafe NDArray DiagonalZeros(DType dtype, Shape layout)
+        {
+            const int MaxClearBytes = 2 * 1024 * 1024;
+            if (OsVirtualMemory.IsSupported && !SizeBucketedBufferPool.GuardPagesEnabled &&
+                dtype.typecode.IsNumerical() && layout.size <= MaxClearBytes / dtype.itemsize &&
+                layout.size * dtype.itemsize >= OsVirtualMemory.ThresholdBytes)
+            {
+                var result = new NDArray(dtype, layout, false);
+                SquareMatrixFill.ClearEye((byte*)result.Storage.Address, (int)(layout.size * dtype.itemsize));
+                return result;
+            }
+
+            return new NDArray(dtype, layout, true);
         }
 
         // ---------------------------- np.tri ----------------------------

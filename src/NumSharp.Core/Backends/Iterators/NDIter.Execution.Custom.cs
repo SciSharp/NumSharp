@@ -652,14 +652,15 @@ namespace NumSharp.Backends.Iteration
                 ForEachRows((data, strides, count, outerStrides, rows, aux) =>
                 {
                     kernel(data, strides, count, aux);
-                    RepeatUnaryRow((byte*)data[1], outerStrides[1], rows);
+                    RepeatContiguousRow((byte*)data[1], outerStrides[1], rows);
                 });
             }
             BroadcastUnaryRuns++;
             return true;
         }
 
-        private static void RepeatUnaryRow(byte* output, long rowBytes, long rows)
+        /// <summary>Replicate the first row of a fresh, dense output with a positive row size in bytes.</summary>
+        internal static void RepeatContiguousRow(byte* output, long rowBytes, long rows)
         {
             // Double narrow rows into a small tile. Keep reading the same hot prefix for the rest.
             const int TileBytes = 4096;
