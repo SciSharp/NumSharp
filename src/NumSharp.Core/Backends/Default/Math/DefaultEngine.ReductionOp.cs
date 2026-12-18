@@ -1,4 +1,5 @@
 using System;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
@@ -24,7 +25,7 @@ namespace NumSharp.Backends
         /// <returns>Scalar result</returns>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal unsafe TResult ExecuteElementReduction<TResult>(NDArray arr, ReductionOp op, NPTypeCode? accumulatorType = null)
-            where TResult : unmanaged
+            where TResult : unmanaged, INumberBase<TResult>
         {
             if (arr.size == 0)
             {
@@ -241,7 +242,7 @@ namespace NumSharp.Backends
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
         private unsafe TResult? TryExecuteElementReductionViaNDIter<TResult>(
             NDArray arr, ReductionOp op, NPTypeCode inputType, NPTypeCode accumType)
-            where TResult : unmanaged
+            where TResult : unmanaged, INumberBase<TResult>
         {
             var shape = arr.Shape;
             if (shape.size < 0) return null;
@@ -250,7 +251,18 @@ namespace NumSharp.Backends
 
             try
             {
-                using var iter = NDIterRef.New(arr, NDIterGlobalFlags.None);
+                // A gapped view can still have long, contiguous inner runs. Give the iterator the
+                // outer walk and let the existing one-dimensional kernels consume one run per call.
+                // Only modular integer arithmetic permits regrouping without changing result bits.
+                bool byRows = shape.NDim > 1 && DirectILKernelGenerator.CanReduceIntegerRows(inputType, accumType, op);
+                using var iter = NDIterRef.New(arr, byRows ? NDIterGlobalFlags.EXTERNAL_LOOP : NDIterGlobalFlags.None);
+                if (byRows && iter.NDim > 1)
+                {
+                    var rows = new DirectILKernelGenerator.IntegerReductionRows<TResult>(
+                        inputType, op, iter.GetInnerLoopElementStride(0));
+                    return iter.ExecuteReducing(rows, op == ReductionOp.Sum ? TResult.Zero : TResult.One);
+                }
+
                 // The resolved accumulator travels with the call: the iterator must not re-derive it from the input
                 // dtype (an explicit same-type int8 sum would get an int64 accumulator in an int8-typed kernel).
                 return iter.ExecuteReduction<TResult>(op, accumType);

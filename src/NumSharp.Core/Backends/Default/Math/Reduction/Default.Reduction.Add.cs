@@ -509,6 +509,18 @@ namespace NumSharp.Backends
                 if (npyIterResult is not null) return npyIterResult;
             }
 
+            // A sliced matrix can have a contiguous reduction axis even when successive
+            // rows are separated by gaps. Keep repeated rows on the broadcast shortcut below.
+            if (shape.NDim == 2 && !shape.IsContiguous && !shape.IsFContiguous
+                && (shape.strides[axis] is 1 or -1) && shape.strides[1 - axis] != 0
+                && shape.dimensions[axis] >= 16 && (outputType is NPTypeCode.Int64 or NPTypeCode.UInt64)
+                && DirectILKernelGenerator.Enabled && DirectILKernelGenerator.CanReduceIntegerRows(inputType, outputType, op))
+            {
+                return outputType == NPTypeCode.Int64
+                    ? ReduceIntegerMatrix<long>(arr, axis, keepdims, op)
+                    : ReduceIntegerMatrix<ulong>(arr, axis, keepdims, op);
+            }
+
             // The accumulator determines modular arithmetic. This includes Boolean -> Int64 and Char -> UInt64.
             // Inexact loops can depend on the iterator's grouping and even the SIMD lane's NaN priority.
             bool repeatRow = op is ReductionOp.Sum or ReductionOp.Prod
@@ -545,6 +557,23 @@ namespace NumSharp.Backends
 
             if (keepdims)
                 ExpandReducedAxis(result, arr.Shape, axis);
+            return result.PyArray_Return();
+        }
+
+        private unsafe NDArray ReduceIntegerMatrix<T>(NDArray arr, int axis, bool keepdims, ReductionOp op)
+            where T : unmanaged, System.Numerics.INumberBase<T>
+        {
+            var shape = arr.Shape;
+            long width = shape.dimensions[axis];
+            // Read reversed runs forwards. Keep the signed step between runs so output
+            // positions still follow the logical order of the retained axis.
+            long start = shape.offset - (shape.strides[axis] < 0 ? width - 1 : 0);
+            byte* input = (byte*)arr.Address + start * arr.dtypesize;
+            var rows = new DirectILKernelGenerator.IntegerReductionRows<T>(arr.GetTypeCode, op, 1);
+            var result = AllocateReductionResult(InfoOf<T>.NPTypeCode, Shape.GetAxis(shape, axis), shape, axis);
+            rows.ReduceMatrix(input, shape.strides[1 - axis] * arr.dtypesize, width, (T*)result.Address, result.size);
+            if (keepdims)
+                ExpandReducedAxis(result, shape, axis);
             return result.PyArray_Return();
         }
 

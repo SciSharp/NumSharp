@@ -80,6 +80,15 @@ which NumPy's methods refuse). A positional third argument is `dtype` and a four
   stride on the reduced axis counts every copy. A varying retained axis or a per-row mask precludes this shortcut.
   Without SIMD, same-type integer sums and products still use the typed kernel's scalar loop to keep modular arithmetic.
   Tests in `Math/RepeatedIntegerRowTests.cs`, timings in `benchmark/nditer/probes/repeated_rows_probe.cs`.
+- For flat integer `sum` and `prod` on strided views, `TryExecuteElementReductionViaNDIter` uses
+  `EXTERNAL_LOOP` when multiple dimensions survive coalescing. Read the unbuffered operand's element stride with
+  `GetInnerLoopElementStride(0)`. The cached inner-stride array can still be uninitialized at this point.
+  `IntegerReductionRows<T>` reduces each run with the resolved accumulator, so a partial product or sum wraps
+  at the requested width. Boolean counting treats every nonzero byte as true. A zero modular product ends the scan.
+  A noncontiguous 2-D view with a ±1 reduction stride, a varying retained axis, a run of at least 16 elements and
+  a 64-bit integer accumulator can use the same kernels for an axis reduction. Walk each run forward and keep
+  the signed stride between runs. Tests in `Math/StridedIntegerReductionTests.cs`, measurements in
+  `docs/plans/strided-integer-reductions.md`.
 
 ## `np.prod` / `np.cumprod`: the complex128 and float16 loops
 
