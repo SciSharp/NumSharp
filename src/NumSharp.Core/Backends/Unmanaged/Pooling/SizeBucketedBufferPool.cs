@@ -154,13 +154,9 @@ namespace NumSharp.Backends.Unmanaged.Pooling
 
         // On Windows the 8 MiB fill followed by a read favored cached stores. At 40 MB streaming
         // won both. On the Linux Xeon cached stores won even at 160 MB (docs/plans/creation-fill.md).
-        internal static readonly long StreamingFillBytes = EnvVars.StreamingFillMB switch
-        {
-            <= 0 => long.MaxValue,
-            int mb => mb * (1L << 20)
-        };
+        internal static readonly long StreamingFillBytes = EnvVars.StreamingFillThreshold(32);
 
-        // Only a repeated scalar fill can reuse this slot. Increasing MaxPoolableBytes instead would
+        // Repeated scalar fills and dense triangles share one slot. Increasing MaxPoolableBytes instead would
         // keep multiple large blocks for EVERY distinct size and change the cost model of zeros/tri.
         internal static readonly long MaxFilledBytes = Math.Min(
             Math.Clamp(EnvVars.FillCacheMB, 0, 256) * (1L << 20),
@@ -173,6 +169,27 @@ namespace NumSharp.Backends.Unmanaged.Pooling
         // Call only for unguarded, completely overwritten blocks in [MaxPoolableBytes, MaxFilledBytes].
         internal static IntPtr TakeFilled(long bytes)
         {
+            var ptr = TryTakeFilled(bytes);
+            return ptr != IntPtr.Zero ? ptr : Take(bytes);
+        }
+
+        // Matrix kernels can leave most pages untouched on a miss. Recycled storage is
+        // always dirty, regardless of the previous owner's dtype or final contents.
+        internal static IntPtr TakeMatrix(long bytes, out bool zeroed)
+        {
+            Debug.Assert(!GuardPagesEnabled && bytes >= AlignedMinBytes &&
+                         (bytes < MaxPoolableBytes || bytes <= MaxFilledBytes));
+            IntPtr ptr = IntPtr.Zero;
+            if (bytes >= MaxPoolableBytes)
+                ptr = TryTakeFilled(bytes);
+            else if (TryTakeBucket(bytes, out ptr))
+                AccountTake(bytes);
+            zeroed = ptr == IntPtr.Zero;
+            return zeroed ? TakeZeroed(bytes) : ptr;
+        }
+
+        private static IntPtr TryTakeFilled(long bytes)
+        {
             IntPtr ptr;
             long previous;
             lock (FillLock)
@@ -182,12 +199,12 @@ namespace NumSharp.Backends.Unmanaged.Pooling
                 _filled = IntPtr.Zero;
             }
             if (ptr == IntPtr.Zero)
-                return Take(bytes);
+                return IntPtr.Zero;
             if (previous != bytes)
             {
                 // Evict before allocating the new size, including on allocation failure.
                 FreeFresh(ptr, previous);
-                return Take(bytes);
+                return IntPtr.Zero;
             }
             Interlocked.Increment(ref _hits);
             PaceIfStarved();
@@ -512,16 +529,7 @@ namespace NumSharp.Backends.Unmanaged.Pooling
             {
                 ptr = TakeGuarded(bytes);
             }
-            else if (bytes >= MinPoolableBytes && bytes < MaxPoolableBytes &&
-                     _buckets.TryGetValue(bytes, out var bucket) && bucket.Stack.TryPop(out ptr))
-            {
-                int depth = Interlocked.Decrement(ref bucket.Depth);
-                Interlocked.Increment(ref _hits);
-                // Give the finalizer thread time to refill the bucket before it runs dry.
-                if (depth <= bucket.LowWater)
-                    PaceIfStarved();
-            }
-            else
+            else if (bytes < MinPoolableBytes || bytes >= MaxPoolableBytes || !TryTakeBucket(bytes, out ptr))
             {
                 Interlocked.Increment(ref _misses);
                 PaceIfStarved();
@@ -532,6 +540,20 @@ namespace NumSharp.Backends.Unmanaged.Pooling
             if (bytes > 0)
                 AccountTake(bytes);
             return ptr;
+        }
+
+        // Take and TakeMatrix both account for the successful handout in their caller.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool TryTakeBucket(long bytes, out IntPtr ptr)
+        {
+            ptr = IntPtr.Zero;
+            if (!_buckets.TryGetValue(bytes, out var bucket) || !bucket.Stack.TryPop(out ptr))
+                return false;
+            int depth = Interlocked.Decrement(ref bucket.Depth);
+            Interlocked.Increment(ref _hits);
+            if (depth <= bucket.LowWater)
+                PaceIfStarved();
+            return true;
         }
 
         /// <summary>

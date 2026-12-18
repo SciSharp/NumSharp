@@ -141,6 +141,19 @@ namespace NumSharp.Backends.Unmanaged
             _disposer = new Disposer(dispose);
         }
 
+        // For matrix constructors that can exploit untouched pages on a miss. The caller
+        // must initialize the entire buffer on a hit, exactly as for a scalar fill.
+        internal UnmanagedMemoryBlock(long count, out bool zeroed)
+        {
+            AllocationGuard.CheckElementCount(count, InfoOf<T>.Size);
+            Count = count;
+            BytesCount = count * InfoOf<T>.Size;
+            var ptr = SizeBucketedBufferPool.TakeMatrix(BytesCount, out zeroed);
+            Address = (T*)ptr;
+            _disposer = new Disposer(ptr, BytesCount, BytesCount >= SizeBucketedBufferPool.MaxPoolableBytes
+                ? Disposer.AllocationType.Filled : Disposer.AllocationType.Native);
+        }
+
         /// <summary>Allocate a dense buffer containing the same converted value in every element.</summary>
         /// <param name="count">The length in elements.</param>
         /// <param name="fill">The converted element to store in each slot, including its exact bit pattern.</param>

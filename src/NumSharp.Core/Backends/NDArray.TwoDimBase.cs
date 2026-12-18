@@ -52,6 +52,9 @@ namespace NumSharp
             // NumPy allocates zeros in the requested physical order. Walk the actual two
             // strides so rectangular Fortran matrices need neither a transpose nor a copy.
             var layout = physical == 'F' ? new Shape(new long[] { N, cols }, 'F', copy: false) : Shape.Matrix(N, cols);
+            if (k == 0 && N == cols && N >= 32 && layout.size < SizeBucketedBufferPool.MaxPoolableBytes / sizeof(float)
+                && dtype?.typecode == NPTypeCode.Single && !SizeBucketedBufferPool.GuardPagesEnabled)
+                return SingleEye(dtype, layout, N);
             var m = new NDArray(dtype ?? DType.Double, layout, true);
             if (k >= cols)
                 return m;
@@ -237,8 +240,12 @@ namespace NumSharp
             // longest prefix first so renting it cannot trigger a collection on behalf of
             // a large output that is still live. The prefix never exceeds the last row.
             AllocationGuard.CheckDimensions(shape.dimensions, elemSize);
+            long bytes = shape.size * elemSize;
+            if (k == 0 && rows == cols && (bytes < SizeBucketedBufferPool.MaxPoolableBytes ||
+                (!SizeBucketedBufferPool.GuardPagesEnabled && bytes <= SizeBucketedBufferPool.MaxFilledBytes)))
+                return SquareTriangle(dtype, shape, rows);
             var onesRow = ones(new Shape(maxKeep), dtype);
-            bool writeOnce = SizeBucketedBufferPool.PrefersWriteOnce(shape.size * elemSize);
+            bool writeOnce = SizeBucketedBufferPool.PrefersWriteOnce(bytes);
             var res = new NDArray(dtype, shape, !writeOnce);
             byte* src = onesRow.Storage.Address + onesRow.Shape.Offset * elemSize;
             byte* dst = res.Storage.Address + res.Shape.Offset * elemSize;

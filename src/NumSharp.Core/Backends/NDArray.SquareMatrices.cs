@@ -1,0 +1,78 @@
+using System;
+using System.Numerics;
+using NumSharp.Backends.Kernels;
+using NumSharp.Backends.Unmanaged;
+using NumSharp.Backends.Unmanaged.Pooling;
+
+namespace NumSharp
+{
+    public partial class NDArray
+    {
+        // Preserve the typed slice, descriptor and ordinary ARC ownership. Only fresh
+        // C/F matrices of a known, bounded size reach this allocator. Guard pages and
+        // unbounded shapes continue through the regular allocating constructor.
+        private static NDArray RentMatrix<T>(DType dtype, Shape shape, out bool zeroed) where T : unmanaged
+        {
+            var a = new NDArray(dtype);
+            try
+            {
+                var block = new UnmanagedMemoryBlock<T>(shape.size, out zeroed);
+                a.Storage.Allocate(new ArraySlice<T>(block), shape);
+                a.Storage.SetLaneDescr(dtype);
+                a.InitializeArc();
+                return a;
+            }
+            catch (OutOfMemoryException ex) when (ex is not MemoryError)
+            {
+                throw new ArrayMemoryError(shape.dimensions, dtype, ex);
+            }
+        }
+
+        // On the main diagonal a square has identical physical offsets in either order.
+        // Stay below the ordinary bucket limit. Large sparse eyes and off-diagonals
+        // still use the zero allocator and only touch the pages containing ones.
+        private static unsafe NDArray SingleEye(DType dtype, Shape shape, int side)
+        {
+            var a = RentMatrix<float>(dtype, shape, out bool zeroed);
+            float* p = (float*)a.Storage.Address;
+            if (!zeroed)
+                SquareMatrixFill.ClearEye((byte*)p, (int)(shape.size * sizeof(float)));
+            for (int i = 0; i < side; i++)
+                p[i * (side + 1)] = 1f;
+            return a;
+        }
+
+        private static NDArray SquareTriangle(DType dtype, Shape shape, int side) => dtype.GetTypeCode() switch
+        {
+            NPTypeCode.Boolean => SquareTriangle<bool>(dtype, shape, side),
+            NPTypeCode.Byte => SquareTriangle<byte>(dtype, shape, side),
+            NPTypeCode.SByte => SquareTriangle<sbyte>(dtype, shape, side),
+            NPTypeCode.Int16 => SquareTriangle<short>(dtype, shape, side),
+            NPTypeCode.UInt16 => SquareTriangle<ushort>(dtype, shape, side),
+            NPTypeCode.Char => SquareTriangle<char>(dtype, shape, side),
+            NPTypeCode.Half => SquareTriangle<Half>(dtype, shape, side),
+            NPTypeCode.Int32 => SquareTriangle<int>(dtype, shape, side),
+            NPTypeCode.UInt32 => SquareTriangle<uint>(dtype, shape, side),
+            NPTypeCode.Int64 => SquareTriangle<long>(dtype, shape, side),
+            NPTypeCode.UInt64 => SquareTriangle<ulong>(dtype, shape, side),
+            NPTypeCode.Single => SquareTriangle<float>(dtype, shape, side),
+            NPTypeCode.Double => SquareTriangle<double>(dtype, shape, side),
+            NPTypeCode.Decimal => SquareTriangle<decimal>(dtype, shape, side),
+            NPTypeCode.Complex => SquareTriangle<Complex>(dtype, shape, side),
+            _ => throw new NotSupportedException()
+        };
+
+        private static unsafe NDArray SquareTriangle<T>(DType dtype, Shape shape, int side) where T : unmanaged
+        {
+            // Match ones: pack the Python integer through the result class exactly once.
+            T one = default;
+            dtype.Meta.setitem(dtype, 1L, (byte*)&one, null);
+            bool zeroed = false;
+            var a = shape.size * sizeof(T) >= SizeBucketedBufferPool.MaxPoolableBytes
+                ? RentMatrix<T>(dtype, shape, out zeroed)
+                : new NDArray(dtype, shape, false);
+            SquareMatrixFill.Triangle((T*)a.Storage.Address, side, one, zeroed);
+            return a;
+        }
+    }
+}

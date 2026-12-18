@@ -109,7 +109,11 @@ namespace NumSharp
         // One shared slot for repeatedly filled results above the ordinary bucket window. Zero disables it.
         internal static int FillCacheMB => GetInt("NUMSHARP_FILL_CACHE_MB", 256);
 
-        internal static int StreamingFillMB => GetInt("NUMSHARP_STREAMING_FILL_MB", OperatingSystem.IsWindows() ? 32 : 0);
+        internal static long StreamingFillThreshold(int windowsDefaultMB)
+        {
+            int mb = GetInt("NUMSHARP_STREAMING_FILL_MB", OperatingSystem.IsWindows() ? windowsDefaultMB : 0);
+            return mb > 0 ? mb * (1L << 20) : long.MaxValue;
+        }
 
         #endregion
 
