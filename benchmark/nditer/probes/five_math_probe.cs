@@ -1,7 +1,8 @@
 #:project ../../../src/NumSharp.Core/NumSharp.Core.csproj
+#:property AssemblyName=NumSharp.DotNetRunScript
 #:property PublishAot=false
 #:property AllowUnsafeBlocks=true
-// Generate DIR with five_math.py, then run with DIR BEFORE_DLL AFTER_DLL [--reverse] [--check] [--consume].
+// Generate DIR with five_math.py or six_math.py, then run with DIR BEFORE_DLL AFTER_DLL [--reverse] [--check] [--consume].
 using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
@@ -55,6 +56,15 @@ internal static class FiveMathProbe
             "arcsin" => np.arcsin(x),
             "arccos" => np.arccos(x),
             "expm1" => np.expm1(x),
+            "arcsinh" => np.arcsinh(x),
+            "asinh" => np.asinh(x),
+            "arccosh" => np.arccosh(x),
+            "acosh" => np.acosh(x),
+            "arctanh" => np.arctanh(x),
+            "atanh" => np.atanh(x),
+            "tanh" => np.tanh(x),
+            "log1p" => np.log1p(x),
+            "log2" => np.log2(x),
             _ => throw new ArgumentException(op)
         };
         if (row[4] == "Rejected")
@@ -73,7 +83,8 @@ internal static class FiveMathProbe
         var actual = projected ?? result;
         var bytes = new ReadOnlySpan<byte>(actual.Address, n * actual.dtypesize);
         byte[] expected = new byte[bytes.Length];
-        using (var file = File.OpenRead(Path.Combine(root, $"{name}-{op}.ref")))
+        string reference = row.Length > 6 ? row[6] : op;
+        using (var file = File.OpenRead(Path.Combine(root, $"{name}-{reference}.ref")))
             file.ReadExactly(expected);
 
         int differences = 0;
