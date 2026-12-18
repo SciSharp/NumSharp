@@ -22,6 +22,7 @@
     python benchmark/nditer/probes/numpy_twins.py close [half]      # twin of close_probe.cs
     python benchmark/nditer/probes/numpy_twins.py complex_close DIR # reference for complex_close_probe.cs
     python benchmark/nditer/probes/numpy_twins.py complex_close_views DIR # same probe for mixed inputs
+    python benchmark/nditer/probes/numpy_twins.py real_close DIR # same probe for real-only pairs
     python benchmark/nditer/probes/numpy_twins.py join before.tsv after.tsv [numpy.tsv]
 
 Run with OPENBLAS_NUM_THREADS=1 so nothing on the NumPy side fans out, and on a hybrid P/E-core host
@@ -1388,6 +1389,88 @@ def broadcast_cast():
             measure("i32-f64/9x32x8x32", multi, values, (8, 2304, 1, 72))
 
 
+def real_close(directory):
+    """Inputs, NumPy answers and full-scan timings for the paired close probe."""
+    from hashlib import sha256
+    from pathlib import Path
+
+    root = Path(directory)
+    root.mkdir(parents=True, exist_ok=True)
+    types = dict(Boolean="?", Byte="u1", SByte="i1", Int16="i2", UInt16="u2", Int32="i4",
+                 UInt32="u4", Int64="i8", UInt64="u8", Char="u2", Half="f2", Single="f4",
+                 Double="f8", Decimal="f8")
+    rows = []
+
+    def measure(case, x, y, left, right, rtol=1.e-5, atol=1.e-8, equal_nan=False):
+        name = f"real-{case}-{left}-{right}"
+        mask = np.isclose(x, y, rtol, atol, equal_nan)
+        assert mask.dtype == np.bool_
+        ok = np.allclose(x, y, rtol, atol, equal_nan)
+        assert ok == mask.all() and (ok or case == "first")
+        shape = ",".join(map(str, mask.shape))
+        strides = ",".join(map(str, mask.strides))
+        for fn in (np.isclose, np.allclose):
+            key = f"{fn.__name__}/{name}/{n}"
+            rows.append((key, repr(rtol), repr(atol), str(int(equal_nan)), shape, strides,
+                         sha256(mask.tobytes()).hexdigest(), str(int(ok))))
+            # A full matrix has over 700 rows. Calibrate batches separately for each size.
+            def batch(count):
+                start = time.perf_counter_ns()
+                for _ in range(count):
+                    fn(x, y, rtol, atol, equal_nan)
+                return (time.perf_counter_ns() - start) / count
+            count = max(1, min(512, round(1e6 / batch(3))))
+            _nb_row(key, min(batch(count) for _ in range(7)) / 1000.)
+
+    for n in (1024, 16384, 262144, 1048576):
+        side = int(np.sqrt(n))
+        # Distinct buffers. Both Booleans and numeric inputs can represent these exactly.
+        base = np.random.default_rng(724 + n).integers(0, 2, n, dtype=np.int32)
+        np.save(root / f"real-{n}.npy", base)
+        if n in (1024, 262144):
+            # One cast at the small and large ends of the measured size range.
+            wide = base.astype("f8")
+            for code, dt in types.items():
+                if code in ("Half", "Single", "Double", "Decimal"):
+                    continue
+                ints = base.astype(dt)
+                measure("dense", ints, wide, code, "Double")
+                measure("dense", wide, ints, "Double", code)
+            continue
+        for left, dtype in types.items():
+            a = base.astype(dtype)
+            b = a.copy()
+            ones = np.ones(n, dtype=dtype)
+            for right, other in types.items():
+                if n == 16384 or left == right or (left, right) in (
+                        ("Double", "Half"), ("Half", "Double"), ("Double", "Single"),
+                        ("Single", "Double"), ("Int32", "Double"), ("Double", "Int32")):
+                    measure("dense", a, base.astype(other), left, right)
+            if n == 16384 or left in ("Half", "Single", "Double", "Int32", "Decimal"):
+                measure("step", a[1::2], b[1::2], left, left)
+                measure("reverse", a[::-1], b[::-1], left, left)
+                measure("row", np.broadcast_to(a[:side], (side, side)), np.tile(b[:side], (side, 1)), left, left)
+                measure("column", ones.reshape(side, side), ones.copy().reshape(side, side)[:, :1], left, left)
+                measure("strongL", np.array(1, dtype=dtype), ones, left, left)
+                measure("strongR", ones, np.array(1, dtype=dtype), left, left)
+                measure("weakL", 1., ones, "Double", left)
+                measure("weakR", ones, 1., left, "Double")
+            if n == 16384:
+                measure("pair", np.array(1, dtype=dtype), np.array(1, dtype=dtype), left, left)
+                measure("outer", ones.reshape(side, side)[:, :1], ones[:side].copy(), left, left)
+                measure("c_f", ones.reshape(side, side), ones.copy().reshape(side, side).T, left, left)
+                measure("mixedstep", a[::-2], base.astype("f4")[::-2], left, "Single")
+                measure("mixedrow", ones.reshape(side, side), np.ones(side, "f2"), left, "Half")
+        for name in ("Half", "Single", "Double"):
+            x = np.ones(n, dtype=types[name])
+            y = x.copy()
+            x[::97] = y[::97] = np.nan
+            measure("nan", x[::-1], y[::-1], name, name, 1.e-3, 1.e-4, True)
+            x[-1], y[-1] = 1, 0
+            measure("first", x[::-1], y[::-1], name, name, equal_nan=True)
+    (root / "cases.tsv").write_text("".join("\t".join(row) + "\n" for row in rows), encoding="utf-8")
+
+
 def complex_close(directory, views=False):
     """NumPy fixtures and timings for complex_close_probe.cs, including early exits."""
     from hashlib import sha256
@@ -1643,6 +1726,8 @@ if __name__ == "__main__":
         complex_close(sys.argv[2])
     elif cmd == "complex_close_views":
         complex_close(sys.argv[2], views=True)
+    elif cmd == "real_close":
+        real_close(sys.argv[2])
     elif cmd == "bool_half":
         bool_half()
     elif cmd == "half_scans":

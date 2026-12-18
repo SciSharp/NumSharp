@@ -26,8 +26,8 @@
             {
                 case ClosePath.Dense:
                     return Kernels.CloseScan.Run(a, b, rtol, atol, equal_nan);
-                case ClosePath.ComplexIterator:
-                    return Kernels.CloseScan.RunComplexViews(a, b, rtol, atol, equal_nan);
+                case ClosePath.Iterator:
+                    return Kernels.CloseScan.RunViews(a, b, rtol, atol, equal_nan);
             }
 
             // IsClose materializes a bool array the size of broadcast(a, b) (np.isclose's facade adds nothing to it for

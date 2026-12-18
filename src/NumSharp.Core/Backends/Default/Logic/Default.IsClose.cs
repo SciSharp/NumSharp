@@ -71,12 +71,12 @@ namespace NumSharp.Backends
             if (path != ClosePath.Composed)
             {
                 // Keep NumPy's result[()] view, including its order and ownership flags.
-                var shape = path == ClosePath.ComplexIterator
-                    ? CloseScan.ComplexMaskShape(a, b)
+                var shape = path == ClosePath.Iterator
+                    ? CloseScan.MaskShape(a, b)
                     : NDIter.CopyAsShape(a.ndim == 0 ? b.Shape : a.Shape, 'K');
                 var mask = NDArray.ForOverwrite(NPTypeCode.Boolean, shape, this);
-                if (path == ClosePath.ComplexIterator)
-                    CloseScan.RunComplexViews(a, b, rtol, atol, equal_nan, mask);
+                if (path == ClosePath.Iterator)
+                    CloseScan.RunViews(a, b, rtol, atol, equal_nan, mask);
                 else
                     CloseScan.Run(a, b, rtol, atol, equal_nan, mask);
                 return mask.ndim == 0 ? mask.PyArray_Return().AsGeneric<bool>() : mask.MakeGeneric<bool>();
@@ -158,35 +158,45 @@ namespace NumSharp.Backends
             return close.ndim == 0 ? close.PyArray_Return().AsGeneric<bool>() : close.MakeGeneric<bool>();
         }
 
-        private enum ClosePath { Composed, Dense, ComplexIterator }
+        private enum ClosePath { Composed, Dense, Iterator }
 
         private ClosePath GetClosePath(NDArray a, NDArray b)
         {
             if (a.size == 0 || b.size == 0 || GetType() != typeof(DefaultEngine) ||
                 b.TensorEngine.GetType() != typeof(DefaultEngine))
                 return ClosePath.Composed;
-            if (a.typecode == NPTypeCode.Complex || b.typecode == NPTypeCode.Complex)
-            {
-                if (a.typecode == b.typecode && a.ndim > 0 && CloseScan.SameLayout(a, b))
-                    return ClosePath.Dense;
-                // Leave nonnumeric operands and broadcast failures to the original operators.
-                return a.typecode.IsNumerical() && b.typecode.IsNumerical() && Shape.AreBroadcastable(a.Shape, b.Shape)
-                    ? ClosePath.ComplexIterator : ClosePath.Composed;
-            }
-            var type = InexactPromote(a.typecode);
-            if (type != InexactPromote(b.typecode))
+            if (!a.typecode.IsNumerical() || !b.typecode.IsNumerical())
                 return ClosePath.Composed;
-            if (a.ndim == 0 || b.ndim == 0)
+            if (a.ndim > 0 && b.ndim > 0 && InexactPromote(a.typecode) == InexactPromote(b.typecode)
+                && CloseScan.SameLayout(a, b))
+                return ClosePath.Dense;
+            if ((a.ndim == 0) != (b.ndim == 0) && a.typecode == b.typecode &&
+                a.typecode is NPTypeCode.Half or NPTypeCode.Double)
             {
-                // A Python float reference evaluates its tolerance in double before comparison.
                 var array = a.ndim == 0 ? b : a;
-                bool doubles = a.typecode == NPTypeCode.Double && b.typecode == NPTypeCode.Double;
-                bool halves = type == NPTypeCode.Half && !a.WasPythonLiteral && !b.WasPythonLiteral;
-                return (doubles || halves) &&
-                       array.ndim > 0 && (array.Shape.IsContiguous || array.Shape.IsFContiguous)
-                    ? ClosePath.Dense : ClosePath.Composed;
+                if (array.Shape.IsContiguous || array.Shape.IsFContiguous)
+                    return ClosePath.Dense;
             }
-            return CloseScan.SameLayout(a, b) ? ClosePath.Dense : ClosePath.Composed;
+            // The operator composition needs generated kernels. Diagnostic
+            // runs with generation disabled can still use the iterator.
+            if (a.typecode == NPTypeCode.Decimal && InexactPromote(b.typecode) == NPTypeCode.Double &&
+                DirectILKernelGenerator.Enabled)
+            {
+                // A Decimal outer broadcast amortizes casting the two inputs
+                // before expanding them. Repeating the cast for every pair lost.
+                if (!BroadcastsInto(a.Shape, b.Shape) && !BroadcastsInto(b.Shape, a.Shape))
+                    return ClosePath.Composed;
+                // The paired size sweep also ruled out medium Decimal pairs
+                // and scalar references. A narrow reference still benefits
+                // from fusing its separately rounded tolerance.
+                const int smallDecimal = 1_024;
+                long size = System.Math.Max(a.size, b.size);
+                if (size > smallDecimal && size < CloseScan.LargeCast &&
+                    (b.typecode == NPTypeCode.Decimal || b.ndim == 0))
+                    return ClosePath.Composed;
+            }
+            // Leave broadcast failures to the original operators.
+            return Shape.AreBroadcastable(a.Shape, b.Shape) ? ClosePath.Iterator : ClosePath.Composed;
         }
 
         /// <summary>
