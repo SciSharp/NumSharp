@@ -18,6 +18,8 @@ and ranks 75 onward were outside this run.
 
 ## Current top 50
 
+See [all 15 dtypes for ranks 1 to 10](worker2-top-10-dtypes.md) for the follow-up measurements.
+
 NPY/NS divides NumPy time by NumSharp time. Lower values mean larger gaps.
 Each case has equal weight within its operation. The last column shows the
 single lowest ratio expressed as NumPy's speed advantage. The [case data](worker2-next-50.csv)
