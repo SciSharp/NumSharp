@@ -134,15 +134,27 @@ call of 262,144 elements builds the table. Repeated calls of 512 elements or mor
 float16 length can reuse the table. The table is published once through `Lazy<T>`.
 See `HalfArgMathTests`, `UnaryTableTests` and `UnaryTableOracleTests`.
 
-For other dtypes only `exp`, `sin`, `exp2`, `cosh`, `sinh`, `log10`, `tan` and `arctan` participate.
-The warm minimum is 4,096. Boolean and byte inputs share a float16 table per
+For other dtypes, `exp`, `sin`, `exp2`, `cosh`, `sinh`, `log10`, `tan` and `arctan` use a warm
+minimum of 4,096. Boolean and byte inputs share a float16 table per
 operation from 65,536 elements. Int16 and UInt16 (also Char) have separate float32 tables from
 262,144 elements. Preserve the promoting scalar loop even when the float32 array kernel uses SIMD.
 Int32 through UInt64 use float64 tables on [−1024, 1023] from 524,288 inputs. Outside that interval
-`exp` already rounds to zero or infinity. Every other operation retries the ordinary loop on a miss.
+`exp` already rounds to zero or infinity. The other seven retry the ordinary loop on a miss.
 Single, Double, Decimal and Complex compare equal raw runs of at least 16 values, use the ordinary
 kernel once per run, then resume the ordinary loop on an irregular suffix. The bit comparison keeps
 both zero signs and every NaN payload distinct. See `DenseArgMathTests` and `DenseArgMathOracleTests`.
+
+`arcsin`, `arccos` and `expm1` also use this dispatcher. The warm minimum is 512. The float32
+table covers [−128, 127] because the promoting loop gives constant results outside that interval
+on each side. The float64 table builds from 4,096 elements. Clamp wide indices in their original
+signed or unsigned type before the AVX2 gather. Repeated-value detection also covers Decimal and
+complex `sign`. Keep the scalar, strided, `out=` and `where=` fallbacks.
+
+`RealSign` handles native-width dense integer and float32/64 signs. Both zero signs return
+positive zero and NaN bits pass through. Dense real `angle` uses the sign bit, so negative zero
+maps to pi, and quiets signaling NaNs. The complex path calls `Math.Atan2` on interleaved lanes.
+Scale degrees in the resolved result dtype. See `FiveMathTests`, `FiveMathOracleTests` and
+[the five-operation report](../../docs/plans/five-math.md).
 
 `np.power` on float16 is NumPy's HALF_power: an exact widen (a signalling NaN stays signalling), the CRT `powf`,
 `npy_float_to_half`, and no scalar-exponent fast path (`HalfPower` runs a vector widen and narrow around one `MathF.Pow`
