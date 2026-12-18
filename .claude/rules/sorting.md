@@ -15,25 +15,43 @@ The engine members are DefaultEngine's `TensorEngine.Sort` / `SortInPlace` / `Ar
 over the AxisSort / AxisPartition kernels; `Sorting_Searching_Counting/np.*.cs` are the facades. Text (`S` / `U` /
 `StringDType`) sorts, searches and set routines: `strings-compute.md`.
 
-## The float value sort: `±0` in input order
+## Numeric value sorts
 
-`np.sort` / `ndarray.sort` of float32 / float64 radix-sort the raw-bit keys (`AxisSort.SortLineF32` / `SortLineF64`),
-which order `-0.0` below `+0.0`. NumPy's comparators call the zeros equal, so its stable sort keeps them in input order
-(`np.sort([0.0, -0.0, 1.0, -0.0, 0.0], kind='stable')` is `[0., -0., -0., 0., 1.]`), while its default kind (x86-simd-sort)
-orders them by CPU (on an AVX2 host not even as a permutation of the signs). A line holding a `-0.0` (detected while its
-keys are built: one compare per element for every other line) goes to `SortLineF32SignedZeros` / `SortLineF64SignedZeros`
-for EVERY kind: the zeros stay out of the radix, their bits wait in the key buffer's top slots in input order beside the
-stable kind's NaN bits, and the write-back is the negatives, the zeros, the positives, then the NaN tail (canonical NaN
-for the default kind, each NaN's bits for the stable one). That equals a stable sort on the folded key, since two equal
-non-zero floats have the same bits. Gate: `Sorting/np.sort.SignedZero.Test.cs`.
+`AxisSort.Sort` follows NumPy's `fromnumeric.sort`. With `axis=null` it flattens once in C order. A specified
+axis sorts a KEEPORDER copy. `NDArray.sort` sorts the original writeable lines. `AxisSort.Values.cs` drives the
+one- and two-dimensional cases with their byte strides and base offset. Higher ranks use the all-but-axis
+iterator. Each operation rents at most one numeric radix workspace, lazily. A contiguous 32- or 64-bit line
+can serve as the alternate key column once its input has been consumed. A stepped array of narrower elements
+can have the same stride and still needs a separate column.
+
+- A Boolean vector count requires bytes 0 and 1. Other Boolean bytes follow unsigned byte order. Short
+  contiguous integer rows use insertion sort. Counting compact ranges never modifies the input until the
+  whole line has qualified. Wide 16-bit domains use all 65,536 bins from 262,144 elements onward. Otherwise
+  the radix fallback covers the full type range, including the endpoints of Int64 and UInt64.
+- `RadixSort.SortValues64` can order the high word first, then resolve each run of matching high words
+  using all key bits. Equal high words alone never establish equality.
+- Ascending float32 and float64 use reversible keys. SIMD conversion stops ahead of a negative zero or NaN,
+  leaving the exceptional lanes for the scalar code. Zero signs stay in input order for both ascending kinds,
+  the deterministic stable answer. NumPy's default zero order is CPU-dependent. The default NaN tail follows
+  NumPy 2.5's x86-simd-sort swaps. Stable sorting retains payloads in input order.
+- Half values use reversible two-byte keys. For stable sorting, retain zero signs and NaN payloads separately.
+  Ordinary complex values first sort by real part, then by imaginary part within each tied run. Stable complex
+  lines with NaNs or negative zeros gather through `ArgLineC128`. The default kind keeps its comparison fallback
+  on exceptional Half and complex lines.
+- Decimal keys are exact signed billionths only when the coefficient fits 32 bits and the scale is at most
+  nine. The original Decimal values are gathered, preserving scale. Compare other values as Decimal, breaking
+  stable ties by input index. The default sort also falls back for noncanonical representations.
+- For descending values, reverse an ascending result only when equalities cannot distinguish bits and there
+  are no NaNs. All other descending cases keep the permutation in `AxisSort.Descending.cs`.
+
+Gates include `Sorting/np.sort.ValueKernels.Test.cs`, `Sorting/np.sort.SignedZero.Test.cs` and
+`Sorting/np.sort.Descending.Test.cs`. Timings and remaining limits are in [the sort plan](../../docs/plans/sort-values.md).
 
 ## `np.argsort`: one stable radix order
 
 `np.argsort` is one stable LSD radix order for every numeric dtype but decimal (`Backends/Default/Sorting/AxisSort.cs`
-over `RadixSort.ArgSortU32/U64`). The kind is ignored: every kind gets NumPy's stable (mergesort) order. An argsort only
-orders indices, so it can fold what NumPy's comparators call equal, which the VALUE sorts of float16 and complex128
-cannot (they rebuild values from keys and need distinct keys for ±0 and the NaN payloads, so they keep the comparison
-sort):
+over `RadixSort.ArgSortU32/U64`). Every ascending kind gets NumPy's stable (mergesort) order. An argsort
+can fold keys that compare equal because the permutation retains the original values and their bits.
 - float16 (`ArgLineF16`): `HArgKey16` maps the sign-magnitude bits to an unsigned order with both zeros on one key, the
   non-NaN indices go through the 4-byte core with two key bytes, and the NaN indices follow in input order (`HALF_LT`
   with ties by index).

@@ -11,6 +11,8 @@ rejections. Six additional int32 controls reproduce the earlier input distributi
 
 The [follow-up on strided reductions](strided-integer-reductions.md) covers the
 column-sum gap below, products and reductions along a matrix axis.
+The [numeric sort follow-up](sort-values.md) compares all 15 dtypes on the original
+inputs and at 10M elements, including `a.sort()` and `np.sort_complex` controls.
 
 ## Where NumPy leads
 
