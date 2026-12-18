@@ -165,21 +165,20 @@ namespace NumSharp.Backends
             if (a.size == 0 || b.size == 0 || GetType() != typeof(DefaultEngine) ||
                 b.TensorEngine.GetType() != typeof(DefaultEngine))
                 return ClosePath.Composed;
-            if (a.typecode == b.typecode && a.typecode is NPTypeCode.Half or NPTypeCode.Single
-                    or NPTypeCode.Double or NPTypeCode.Int32 or NPTypeCode.Complex)
+            if (!a.typecode.IsNumerical() || !b.typecode.IsNumerical())
+                return ClosePath.Composed;
+            if (a.ndim > 0 && b.ndim > 0 && InexactPromote(a.typecode) == InexactPromote(b.typecode)
+                && CloseScan.SameLayout(a, b))
+                return ClosePath.Dense;
+            if ((a.ndim == 0) != (b.ndim == 0) && a.typecode == b.typecode &&
+                a.typecode is NPTypeCode.Half or NPTypeCode.Double)
             {
-                if (a.ndim > 0 && b.ndim > 0 && CloseScan.SameLayout(a, b))
+                var array = a.ndim == 0 ? b : a;
+                if (array.Shape.IsContiguous || array.Shape.IsFContiguous)
                     return ClosePath.Dense;
-                if ((a.ndim == 0) != (b.ndim == 0) && a.typecode is NPTypeCode.Half or NPTypeCode.Double)
-                {
-                    var array = a.ndim == 0 ? b : a;
-                    if (array.Shape.IsContiguous || array.Shape.IsFContiguous)
-                        return ClosePath.Dense;
-                }
             }
-            // Leave nonnumeric operands and broadcast failures to the original operators.
-            return a.typecode.IsNumerical() && b.typecode.IsNumerical() && Shape.AreBroadcastable(a.Shape, b.Shape)
-                ? ClosePath.Iterator : ClosePath.Composed;
+            // Leave broadcast failures to the original operators.
+            return Shape.AreBroadcastable(a.Shape, b.Shape) ? ClosePath.Iterator : ClosePath.Composed;
         }
 
         /// <summary>

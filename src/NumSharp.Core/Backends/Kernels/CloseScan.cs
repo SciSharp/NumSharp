@@ -39,8 +39,19 @@ namespace NumSharp.Backends.Kernels
             if (a.typecode == NPTypeCode.Int32 && b.typecode == NPTypeCode.Int32)
                 return Scan<int, double>(a, b, rtol, atol, equalNan, output, exact);
 
-            // Other real pairs accepted by the caller use the same float64 casts as the
-            // composition. Complete both conversions before any early return.
+            if (a.typecode == NPTypeCode.Double && b.typecode == NPTypeCode.Double)
+                return Scan<double, double>(a, b, rtol, atol, equalNan, output, exact);
+
+            // These arrays already share the same dense traversal. The typed
+            // scan can load and widen directly without setting up an iterator.
+            if (!exact && (a.size >= 1048576 || (a.typecode != NPTypeCode.Decimal && b.typecode != NPTypeCode.Decimal)))
+            {
+                int sx = a.dtypesize, sy = b.dtypesize;
+                return DoubleScan(a.typecode, b.typecode)((byte*)a.Address + a.Shape.offset * sx,
+                    (byte*)b.Address + b.Shape.offset * sy, sx, sy, a.size, rtol, atol, equalNan, output);
+            }
+
+            // Retain the original conversion path for smaller Decimal buffers.
             using var x = a.typecode == NPTypeCode.Double ? null : a.astype(NPTypeCode.Double);
             using var y = b.typecode == NPTypeCode.Double ? null : b.astype(NPTypeCode.Double);
             return Scan<double, double>(x ?? a, y ?? b, rtol, atol, equalNan, output, exact);

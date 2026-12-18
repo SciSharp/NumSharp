@@ -1,6 +1,7 @@
 using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
 using NumSharp.Backends.Iteration;
 using NumSharp.Utilities;
 
@@ -53,7 +54,10 @@ namespace NumSharp.Backends.Kernels
                 _reference = y is NPTypeCode.Single or NPTypeCode.Half ? y : NPTypeCode.Double;
                 _precision = weakX || weakY || _reference == NPTypeCode.Double
                     ? _reference : NDIterCasting.PromoteTypes(x, _reference);
-                if (_reference == NPTypeCode.Double) _double = DoubleScan(a.typecode, b.typecode);
+                if (_reference == NPTypeCode.Double)
+                    _double = DoubleScan(a.typecode, b.typecode);
+                else if (_reference == NPTypeCode.Single && a.typecode == NPTypeCode.Decimal)
+                    _double = DecimalSingle;
                 _x = new RealOperand(a, _precision, _double == null);
                 _y = new RealOperand(b, _precision, _double == null);
 
@@ -77,6 +81,11 @@ namespace NumSharp.Backends.Kernels
                 _rtol = rtol;
                 _atol = atol;
             }
+
+            private static bool DecimalSingle(byte* x, byte* y, long sx, long sy, long count,
+                    double rtol, double atol, bool equalNan, byte* output) =>
+                ScanBlock<decimal, float, double, float>((decimal*)x, (float*)y, sx / sizeof(decimal), sy / sizeof(float),
+                    count, (float)rtol, (float)atol, equalNan, output);
 
             [MethodImpl(MethodImplOptions.AggressiveOptimization)]
             public bool Execute(void** data, long* strides, long count, ref bool all)
@@ -193,7 +202,14 @@ namespace NumSharp.Backends.Kernels
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             private static void Gather<T>(byte* src, long stride, T* dst, long n) where T : unmanaged
             {
-                for (int i = 0; i < n; i++, src += stride) dst[i] = *(T*)src;
+                int i = 0;
+                if (typeof(T) == typeof(float) && stride == -sizeof(float) && Vector256.IsHardwareAccelerated)
+                {
+                    var reverse = Vector256.Create(7, 6, 5, 4, 3, 2, 1, 0);
+                    for (; i <= n - 8; i += 8, src += 8 * stride)
+                        Vector256.Shuffle(Vector256.Load((float*)src - 7), reverse).Store((float*)dst + i);
+                }
+                for (; i < n; i++, src += stride) dst[i] = *(T*)src;
             }
         }
     }
