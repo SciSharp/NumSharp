@@ -254,8 +254,14 @@ namespace NumSharp.Backends.Kernels
                     var u = scalarX ? a : HalfWiden8V(Vector128.Load(x + i));
                     var v = scalarY ? b : HalfWiden8V(Vector128.Load(y + i));
                     var mag = Vector256.Abs(v);
-                    var scaled = FloatToHalfBits(relative * mag);
-                    var tolerance = at == 0 ? scaled : FloatToHalfBits(absolute + HalfBitsToFloatExact(scaled));
+                    // A Python scalar reference can supply a finished tolerance.
+                    // For either signed zero rtol the product adds nothing for finite y.
+                    var tolerance = Vector256.Create((int)at);
+                    if ((rt & 0x7fff) != 0)
+                    {
+                        var scaled = FloatToHalfBits(relative * mag);
+                        tolerance = at == 0 ? scaled : FloatToHalfBits(absolute + HalfBitsToFloatExact(scaled));
+                    }
                     var diff = FloatToHalfBits(Vector256.Abs(u - v));
 
                     // Nonnegative half encodings through +inf sort as integers. A negative

@@ -48,9 +48,15 @@ namespace NumSharp.Backends.Kernels
         };
 
         private static bool CompareDouble<TX, TY>(byte* x, byte* y, long sx, long sy, long count,
-            double rtol, double atol, bool equalNan, byte* output) where TX : unmanaged where TY : unmanaged =>
-            ScanBlock<TX, TY, double, double>((TX*)x, (TY*)y, sx / sizeof(TX), sy / sizeof(TY), count,
-                rtol, atol, equalNan, output);
+            double rtol, double atol, bool equalNan, byte* output) where TX : unmanaged where TY : unmanaged
+        {
+            // A small integer reference has |y| <= 65535. If even the largest
+            // tolerance is below one, two integers can only match exactly.
+            bool exact = sizeof(TY) <= 2 && typeof(TX) != typeof(float) && typeof(TX) != typeof(double) &&
+                         typeof(TX) != typeof(decimal) && atol + Math.Max(0, rtol) * ushort.MaxValue < 1;
+            return ScanBlock<TX, TY, double, double>((TX*)x, (TY*)y, sx / sizeof(TX), sy / sizeof(TY), count,
+                rtol, atol, equalNan, output, exact);
+        }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static double ReadDouble<T>(T* p) where T : unmanaged
@@ -86,7 +92,11 @@ namespace NumSharp.Backends.Kernels
                 if (typeof(T) == typeof(short)) return Avx.ConvertToVector256Double(Sse41.ConvertToVector128Int32((short*)p));
                 if (typeof(T) == typeof(ushort)) return Avx.ConvertToVector256Double(Sse41.ConvertToVector128Int32((ushort*)p));
                 if (typeof(T) == typeof(int)) return Avx.ConvertToVector256Double(Vector128.Load((int*)p));
-                if (typeof(T) == typeof(uint)) return Vector256.ConvertToDouble(Avx2.ConvertToVector256Int64((uint*)p));
+                if (typeof(T) == typeof(uint))
+                {
+                    var centered = Vector128.Load((int*)p) ^ Vector128.Create(int.MinValue);
+                    return Avx.ConvertToVector256Double(centered) + Vector256.Create(2147483648d);
+                }
                 if (typeof(T) == typeof(long)) return Vector256.ConvertToDouble(Vector256.Load((long*)p));
                 if (typeof(T) == typeof(ulong)) return Vector256.ConvertToDouble(Vector256.Load((ulong*)p));
                 if (typeof(T) == typeof(float)) return Avx.ConvertToVector256Double(Vector128.Load((float*)p));

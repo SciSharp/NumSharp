@@ -165,11 +165,35 @@ namespace NumSharp.Backends.Kernels
                 if (stride == _size && _cast != null)
                     _cast(src, dst, n);
                 else if (_native)
-                    for (int i = 0; i < n; i++, src += stride) dst[i] = *(T*)src;
+                    Gather(src, stride, dst, n);
+                else if (_cast != null && _size <= 8 && n >= 8)
+                    GatherAndCast(src, stride, dst, (int)n);
                 else
                     for (int i = 0; i < n; i++, src += stride)
                         dst[i] = T.CreateTruncating(NDIterCasting.ReadAsDouble(src, _type));
                 return dst;
+            }
+
+            // Gather at storage width, then use the existing contiguous SIMD
+            // conversion. Going through double per lane is costly for Half.
+            [SkipLocalsInit]
+            private void GatherAndCast(byte* src, long stride, void* dst, int n)
+            {
+                byte* raw = stackalloc byte[n * _size];
+                switch (_size)
+                {
+                    case 1: Gather(src, stride, raw, n); break;
+                    case 2: Gather(src, stride, (ushort*)raw, n); break;
+                    case 4: Gather(src, stride, (uint*)raw, n); break;
+                    case 8: Gather(src, stride, (ulong*)raw, n); break;
+                }
+                _cast(raw, dst, n);
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            private static void Gather<T>(byte* src, long stride, T* dst, long n) where T : unmanaged
+            {
+                for (int i = 0; i < n; i++, src += stride) dst[i] = *(T*)src;
             }
         }
     }

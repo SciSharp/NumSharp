@@ -52,17 +52,15 @@ namespace NumSharp.Backends.Kernels
         {
             if (typeof(TIn) == typeof(T) && stride == 1)
                 return Vector256.Load((T*)p);
-            if (stride == 0) return Vector256.Create(Read<TIn,T>(p));
             return LoadDoubles(p, stride).As<double, T>();
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static T Read<TIn, T>(TIn* p)
-            where TIn : unmanaged where T : unmanaged
+            where TIn : unmanaged where T : unmanaged, INumberBase<T>
         {
             if (typeof(TIn) == typeof(T)) return *(T*)p;
-            double v = ReadDouble(p);
-            return Unsafe.As<double, T>(ref v);
+            return T.CreateTruncating(ReadDouble(p));
         }
 
         [NDAnchored]
@@ -97,10 +95,12 @@ namespace NumSharp.Backends.Kernels
                 var relative = Vector256.Create(T.CreateTruncating(rtol));
                 var absolute = Vector256.Create(T.CreateTruncating(atol));
                 var infinity = Vector256.Create(T.PositiveInfinity);
+                var left = sx == 0 ? Vector256.Create(Read<TX, T>(x)) : default;
+                var right = sy == 0 ? Vector256.Create(Read<TY, T>(y)) : default;
                 for (; i <= n - width; i += width, x += sx * width, y += sy * width)
                 {
-                    var u = Load<TX, T>(x, sx);
-                    var v = Load<TY, T>(y, sy);
+                    var u = sx == 0 ? left : Load<TX, T>(x, sx);
+                    var v = sy == 0 ? right : Load<TY, T>(y, sy);
                     var match = Vector256.Equals(u, v);
                     if (!exact)
                     {
