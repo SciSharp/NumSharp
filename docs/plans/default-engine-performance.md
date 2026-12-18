@@ -44,7 +44,7 @@ Case counts describe this sample. We have no production frequency data.
 | 7 | [Reuse sorted storage across the numeric `unique` family](#float64-unique-and-sort) | Integrated | Float64 `unique` gained 1.20× on random distinct values and 1.38× on 201 repeated values. Managed allocations fell by 24 MiB per call. The [follow-up](#decimal-and-short-float64-follow-up) improved the four slower cases by 1.87–5.05×. | Moderate |
 | 8 | [Fuse dense complex close comparisons](#complex-close-comparisons) | Integrated | 1.38× and 8.39× in the prototype. Measured 6.36× for random `isclose` and 11.17× for `allclose` on distinct equal buffers | Moderate to high |
 | 8a | [Extend complex close comparisons to views, broadcasts, mixed dtypes and scalars](#complex-close-comparisons-on-views-and-mixed-inputs) | Integrated | All 200 rows improved on each runtime. Median full-scan gain of 3.45× on .NET 10 and 4.42× on .NET 8 | Moderate to high |
-| 8b | [Extend real `isclose` and `allclose` across dtypes and layouts](#real-close-comparisons-on-views-and-mixed-inputs) | In verification | Keep only paths faster than 1.10× over the current engine, checking both operand orders | Moderate to high |
+| 8b | [Extend real `isclose` and `allclose` across dtypes and layouts](#real-close-comparisons-on-views-and-mixed-inputs) | Integrated | 826 rows per runtime cleared 1.10×. Median full-scan gains were 2.49× on .NET 10 and 2.63× on .NET 8 | Moderate to high |
 | 9 | [Repeat with a uniform count of three or more](repeat-arg-unary.md#repeat-counts-above-two) | Integrated | For count three, the median across 15 numeric dtypes was 8.94× on .NET 10 and 9.63× on .NET 8. | Low to moderate |
 | 10 | [Extend flat and row arg reductions across dtypes](repeat-arg-unary.md#argmax-and-argmin) | Integrated | On .NET 10, median flat gains were 1.45× for `argmax` and 1.81× for `argmin`. Row medians were 1.08× and 1.14×. | Moderate |
 | 11 | [Extend `exp` and `sin` across dtypes](repeat-arg-unary.md#exp-and-sin) | Integrated | Warm .NET 10 medians were 4.75× for `exp` and 15.89× for `sin` with bounded 32/64-bit integer inputs. Full-range integer `sin` falls back. | Moderate |
@@ -1866,8 +1866,9 @@ For the focused checks use `NUMSHARP_DEBUG_GUARD_PAGES=1` and the unit filter
 
 ### Real close comparisons on views and mixed inputs
 
-**In verification on 18 December 2026.** The baseline for this extension is `journey5` at
-`da82be99`. The cutoff is **strictly greater than 1.10×** over that implementation, for both
+**Integrated on 18 December 2026.** The final baseline is `journey5` at `2454a8ea`.
+The initial worktree started at `da82be99`. The final comparison includes the intervening
+float16 and buffer-pool changes on both sides. The cutoff is **strictly greater than 1.10×** over that implementation, for both
 the ratio of the best times and the median of paired speedups. The [earlier dense scan](#fused-close-comparisons)
 and [complex extension](#complex-close-comparisons-on-views-and-mixed-inputs) remain in place.
 
@@ -1903,14 +1904,25 @@ The size limits apply to the real-valued extension only.
 - With one dense integer-to-float64 cast, the new loop runs through 4,096 elements and from
   262,144 elements up. The same limits apply to unsigned 16-bit inputs, including Char, against
   uint32 or uint64. At intermediate sizes a single bulk conversion could be competitive.
-- Dense Decimal comparisons in the float64 path retain bulk conversion except for two Decimal
-  arrays of at least 1,048,576 elements. Other Decimal pairs and right-hand scalars in this
-  precision keep the operator composition between 1,024 and 262,144 elements, exclusive.
+- Dense Decimal comparisons in the float64 path retain bulk conversion at every size.
+  Other Decimal pairs and scalar references in this precision keep the operator composition
+  between 1,024 and 262,144 elements, exclusive.
   When a Decimal first operand and a float64-promoted reference both expand, casting them
-  before the broadcast avoids repeating a conversion for every pair. A narrow reference can
-  still benefit from fusing the separately rounded tolerance.
+  before the broadcast avoids repeating a conversion for every pair. A narrow
+  reference can still benefit from fusing the separately rounded tolerance.
 - The eligibility check uses the iterator when runtime kernel generation is disabled and the
   operator composition is unavailable. Timing measurements use the default engine settings.
+
+Examples from the selection runs on `da82be99` show why both measurements matter. These are
+**rejected** candidates. The earlier implementation handles them in the final build.
+
+| Operation and input | Runtime | Best-time ratio | Paired median |
+| --- | --- | ---: | ---: |
+| `isclose`, Char against uint32, 16,384 values | .NET 10 | 1.09× | 1.45× |
+| `isclose`, stepped Decimal views, 8,192 values | .NET 8 | 1.15× | 1.02× |
+| `allclose`, Decimal broadcast column, 16,384 results | .NET 10 | 1.06× | 1.21× |
+| `isclose`, Decimal outer broadcast, 16,384 results | .NET 10 | 0.38× | 0.36× |
+| `allclose`, dense Decimal, 1,048,576 values | .NET 10 | 1.02× | 1.23× |
 
 #### Real comparison parity
 
@@ -1929,15 +1941,62 @@ code units. Decimal uses exactly representable float64 values as a proxy.
   intrinsics off, with AVX2 off, with BMI2 requested off, and with generated kernels off. The
   additional boundary set ran in normal, scalar-only and generation-disabled modes.
 
-The final verification runs are in progress.
+- All 35,557 cases matched on both runtimes. All 183 focused tests passed under guard pages
+  in five configurations. In the full Release suites, excluding `OpenBugs` and `HighMemory`,
+  .NET 8 passed 24,459 tests and .NET 10 passed 24,465, with nine skipped per target. Each
+  `FuzzMatrix` replay passed 261 tests and skipped the nightly random soak. The engine build
+  introduced no new compiler warnings.
 
 #### Real comparison measurements
 
-The paired comparison is in progress.
+The [.NET 10 CSV](real-close.csv) and [.NET 8 CSV](real-close-net8.csv) include all 980 rows.
+The dispatch audit found **826 newly selected rows** per runtime. These are labeled `inline`
+or `Iterator`. The other 154 are controls on the original dense loop (`legacy`), prior casts
+(`bulk`) or the operator composition (`Composed`). Controls do not contribute to the gains.
+
+Every newly selected row cleared 1.10× by both measures and won at least 75% of its paired
+batches. The minimum paired medians were 1.21× on .NET 10 and 1.27× on .NET 8. Eight inputs
+received additional runs. Across the two runtimes there were 39,840 paired batches, including
+controls. The full-scan table summarizes best-time ratios and weights each row equally.
+
+| Newly selected full scans | Rows per runtime | .NET 10 median | .NET 10 minimum | .NET 8 median | .NET 8 minimum |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Steps, reversals and conflicting C/F orders | 144 | 3.60× | 1.60× | 3.66× | 1.53× |
+| Rows, columns, outer and mixed broadcasts | 126 | 2.65× | 1.21× | 2.55× | 1.39× |
+| Literals and strong scalars | 150 | 3.61× | 1.45× | 3.66× | 1.27× |
+| Dense integer and float64 pairs | 84 | 1.70× | 1.39× | 1.78× | 1.33× |
+| Dense integer and Boolean pairs | 208 | 2.12× | 1.23× | 2.15× | 1.30× |
+| Dense mixed floating precision | 108 | 6.03× | 1.50× | 5.42× | 1.54× |
+| **All full scans** | 820 | 2.49× | 1.21× | 2.63× | 1.27× |
+
+Selected .NET 10 full scans, in microseconds. The base length is 1,048,576 unless shown otherwise.
+
+| Operation and operands | Before | After | Gain | Paired median | NumPy | NPY/NS |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `isclose`, int32 and float64 | 1,671.50 | 728.65 | 2.29× | 2.04× | 11,674.00 | 16.02× |
+| `allclose`, reversed float32 arrays | 4,228.10 | 235.90 | 17.92× | 12.09× | 6,868.80 | 29.12× |
+| `isclose`, 524,288 float64 values at step two | 4,859.40 | 829.85 | 5.86× | 5.62× | 7,745.20 | 9.33× |
+| `allclose`, float16 reference after float64 | 19,455.20 | 2,673.80 | 7.28× | 6.58× | 38,106.20 | 14.25× |
+| `isclose`, int32 row broadcast | 26,392.20 | 479.25 | 55.07× | 51.23× | 13,466.50 | 28.10× |
+| `allclose`, float64 column broadcast | 2,528.60 | 399.70 | 6.33× | 4.46× | 4,951.40 | 12.39× |
+| `isclose`, float16 and a Python float | 1,680.80 | 746.70 | 2.25× | 2.11× | 7,191.60 | 9.63× |
+| `allclose`, strong scalar and float32 | 2,732.00 | 174.87 | 15.62× | 14.47× | 5,803.70 | 33.19× |
+| `allclose`, Char and float32 at step −2, base 16,384 | 28.42 | 10.15 | 2.80× | 2.84× | 30.34 | 2.99× |
+| `isclose`, reversed Decimal arrays | 17,508.80 | 4,361.90 | 4.01× | 3.70× | 12,790.70 | 2.93× |
+
+Six first-mismatch `allclose` rows on each runtime are separate from the full scans.
+Their speedups were 5.80–127.60× on .NET 10 and 4.57–205.67× on .NET 8. Across the full scans,
+median managed allocation per call dropped from 6,928 bytes to 976 for `isclose` and to 176 for
+`allclose` on both targets.
+
+The cutoff compares NumSharp with its previous implementation. Of the 710 full scans with
+native NumPy dtype equivalents, NumPy remained faster in three on each runtime. These were
+16,384-element broadcasts of a float16 row against float32 (`isclose`) or float64 (`isclose`
+and `allclose`). The separate `NPY_over_NS` column shows that comparison.
 
 #### Reproducing the real comparison
 
-Build `src/NumSharp.Core` in Release in detached worktrees at `da82be99` and `9fbb19c6`.
+Build `src/NumSharp.Core` in Release in detached worktrees at `2454a8ea` and `e24b2501`.
 Use the [NumPy twin](../../benchmark/nditer/probes/numpy_twins.py) and
 [paired probe](../../benchmark/nditer/probes/complex_close_probe.cs) from `1090d351` or later.
 Follow the [complex comparison commands](#reproduce-the-complex-comparison), changing the
@@ -1953,6 +2012,8 @@ the last element. These are warm timings on this host. Both twins used affinity 
 and temporary Windows `AboveNormal` priority. The two .NET builds share a process in separate
 load contexts. After warm-up, a pause and independent calibration, they alternate order for
 ten batches. A second process reverses the load order, row order and starting side.
+Inputs at or below 1.20× on either metric, for either operation on either runtime, get a second
+pair of runs on both runtimes and for both operations. Every original batch stays in the results.
 
 The CSV's `gain` divides the best baseline time by the best candidate time. The paired median
 uses the individual baseline/candidate ratios. `NPY_over_NS` divides the NumPy time by the
