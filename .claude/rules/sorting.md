@@ -117,6 +117,15 @@ elements without repeated broadcast axes.
   is checked in logical order. When the last element beats the first, use one integer below
   it for max or above it for min as the initial bound, so the first earlier tie still wins.
   Short vectors and hosts without AVX2 use the scalar stride fold.
+- On AVX2, two-dimensional integer views with two surviving runs and up to 1,024 columns
+  can use a bound from the four corners. Keep it one integer short of a better corner
+  so an earlier tie can still win. For at least eight rows and inner stride ±1, ±2 or ±3,
+  scan two or three values directly or screen the physical row with packed comparisons.
+  Advance by a multiple of the step and mask gaps. Align the final mask to the
+  last lane of each end load, including overlapping half-width loads. For step
+  three on 64-bit integers, pack four selected elements with `LoadArg64Lanes`. For unit
+  outer stride and at least two vectors of rows, screen across adjacent rows instead.
+  Resolve hits in logical C order. Char shares uint16. Boolean keeps its truth-byte rule.
 - Complex runs shorter than 64 use `FoldComplexPairs` when Vector256 is accelerated.
   Reject a pair only with ordered comparisons. Either both real parts strictly lose with
   ordered imaginary parts or neither component improves on the winner. Check remaining

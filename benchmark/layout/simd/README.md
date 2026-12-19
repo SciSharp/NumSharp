@@ -54,15 +54,25 @@ Skip an empty retry list. `sweep.py --reverse` rotates core assignments one posi
 
 ## Flat argmax and argmin
 
-Use `--flat-arg` for an independent set of 4,874 IDs. The original IDs 0–3,801 cover all
+Use `--flat-arg` for an independent set of 6,174 IDs. The original IDs 0–3,801 cover all
 15 dtypes, the regular layout grid plus unaligned read-only and reversed stepped views,
-tile and row boundaries, special values and extrema near the end of the input. The last
-1,072 IDs cover strided 64-bit integers and short Complex rows with monotone inputs, ties,
+tile and row boundaries, special values and extrema near the end of the input. IDs
+3,802–4,873 cover strided 64-bit integers and short Complex rows with monotone inputs, ties,
 full-range integers, imaginary differences, infinities and a late NaN. The extra integer
-strides include −2, ±3 and ±7 with the last sample at a buffer boundary. The default audit
-keeps its own IDs. See the [short-row and vector follow-up](../../../docs/plans/flat-arg-net8.md).
+strides include −2, ±3 and ±7 with the last sample at a buffer boundary. IDs 4,874–5,937
+add 2D integer views with extra strides, padding, reversals, alignment and writeability
+changes, full-range values, ties and monotone inputs with or without a final reset.
+IDs 5,938–6,173 extend the stride-three checks to reversed views and all six input patterns.
+The default audit keeps its own IDs. See the [short-row and vector follow-up](../../../docs/plans/flat-arg-net8.md)
+and the [integer matrix measurements](../../../docs/plans/flat-arg-2d.md).
 Use fresh directories and pass the same flag to the grader. Keep `--flat-arg` before the
-child options separator in `sweep.py`.
+child options separator in `sweep.py`. To repeat the 2D timing set, create an ID list
+from the repository root and include `--ids "$d/integers.txt"` before the separator
+in both timing commands. Use the whole set for the correctness pass.
+
+```powershell
+python -B -c "import sys, pathlib; sys.path.insert(0,'benchmark/layout/simd'); import matrix as m; t='int8 uint8 int16 uint16 int32 uint32 int64 uint64 char bool'.split(); a=[str(i) for i,c in enumerate(m.cases(True)) if len(c.shape)==2 and c.dtype in t]; assert len(a)==2840; pathlib.Path(sys.argv[1]).write_text(' '.join(a))" "$d/integers.txt"
+```
 
 ```powershell
 $pair = "2,4"
@@ -70,11 +80,13 @@ $old = "$d/base10/SimdAudit.dll"
 $new = "$d/cand10/SimdAudit.dll"
 python -B "$p/sweep.py" "$d/actual" --flat-arg --cpus $pair -- --dll $new
 python -B "$p/sweep.py" "$d/forward" --flat-arg --cpus $pair -- --dll $new --baseline $old --modes stock --ms 3 --rounds 8
-python -B "$p/sweep.py" "$d/back" --flat-arg --reverse --cpus $pair -- --dll $new --baseline $old --modes stock --ms 3 --rounds 8
+python -B "$p/sweep.py" "$d/back" --flat-arg --reverse --cpus $pair -- --dll $old --baseline $new --modes stock --ms 3 --rounds 8
 python -B "$p/grade.py" "$d/forward" --flat-arg
 python -B "$p/grade.py" "$d/back" --flat-arg
 ```
 
+The return pass swaps the two engines. Divide old by new in both passes, using
+`stock_us / baseline_us` for the return pass. Compute NPY/NS against the new engine.
 Use the same probe on both frozen releases and the worker2 monitor options above on Linux.
 Inspect the worker headers to confirm the runtime and actual instruction sets. On worker2
 the `no512` mode needs `DOTNET_EnableAVX512F=0` on .NET 8 as well as `DOTNET_EnableAVX512=0`.

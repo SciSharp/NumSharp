@@ -95,6 +95,8 @@ The following .NET 8 results separate the 65,537-element cases by stride. Parent
 
 ### Neighboring paths
 
+The [integer matrix follow-up](flat-arg-2d.md) rechecks the eight flagged cases below and four neighbors on both hosts.
+
 The following inputs retain the existing dispatch. The last column covers multidimensional int64 and uint64 rows. Each entry gives the median gain and ranked count.
 
 | Target | C-contiguous | Complex width 64 | 64-bit integer rows |
