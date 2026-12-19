@@ -149,7 +149,7 @@ public class FlatArgViewTests
     [TestMethod]
     public void IntegerMatrixBlocksEndAtTheAllocationBoundary()
     {
-        // NumPy 2.5.4. Unused odd slots beat the actual extrema. A gap
+        // NumPy 2.5.4. Unused slots beat the actual maxima. A gap
         // must never win, even when the last vector overlaps the first.
         const int rows = 67;
         foreach (var type in Types.Where(t => t is not (NPTypeCode.Boolean or NPTypeCode.Half
@@ -157,19 +157,21 @@ public class FlatArgViewTests
         {
             int lanes = 32 / type.SizeOf();
             foreach (int n in new[] { 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, lanes - 1, lanes, lanes + 1,
-                                      2 * lanes - 1, 2 * lanes, 2 * lanes + 1, 63, 64, 65, 511, 512, 513 }.Distinct())
+                                      2 * lanes - 1, 2 * lanes, 2 * lanes + 1, 63, 64, 65, 511, 512, 513,
+                                      1023, 1024, 1025 }.Distinct())
+            foreach (int step in new[] { 2, 3 })
             {
-                int pitch = 2 * n - 1;
+                int pitch = step * (n - 1) + 1;
                 var values = new byte[rows * pitch];
                 for (int i = 0; i < values.Length; i++)
-                    values[i] = i % pitch % 2 == 0 ? (byte)3 : (byte)11;
+                    values[i] = i % pitch % step == 0 ? (byte)3 : (byte)11;
                 values[2 * pitch - 1] = values[2 * pitch] = 9;
                 values[4 * pitch - 1] = values[4 * pitch] = 0;
                 using var raw = np.array(values);
                 using var typed = raw.astype(type);
                 using var matrix = typed.reshape(rows, pitch);
-                using var forward = matrix[":,::2"];
-                using var backward = matrix[":,::-2"];
+                using var forward = matrix[$":,::{step}"];
+                using var backward = matrix[$":,::-{step}"];
                 Check(forward, 2 * n - 1, 4 * n - 1);
                 Check(backward, n, 3 * n);
             }

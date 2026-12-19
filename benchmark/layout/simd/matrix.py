@@ -79,18 +79,20 @@ def flat_arg_cases():
                     for mode in ("full-range", "increasing", "decreasing", "small-range"):
                         yield Case("edge64", op, dtype, layout, (n,), mode=mode)
 
-    # Append the 2-D integer cases after ID 4873 to preserve all prior comparisons.
-    for dtype in ("int8", "uint8", "int16", "uint16", "int32", "uint32", "int64", "uint64", "char", "bool"):
-        for op in ("argmax.flat", "argmin.flat"):
-            for layout in ("step-readonly", "step-align-off", "step-unaligned", "back-step", "step3",
-                           "both-reverse", "transpose-back", "padded", "outer-step", "step-reverse"):
-                yield Case("matrix-view", op, dtype, layout, (257, 33))
-            if dtype == "bool":
-                continue
-            for layout in ("offset", "step", "reverse", "F"):
-                for n in (15, 65):
-                    for mode in ("full-range", "rising", "falling", "ties", "last", "peak"):
-                        yield Case("matrix-values", op, dtype, layout, (8192 // n, n), mode=mode)
+    # Keep prior IDs. The first panel starts at 4874, the stride-three extension at 5938.
+    views = ("step-readonly", "step-align-off", "step-unaligned", "back-step", "step3",
+             "both-reverse", "transpose-back", "padded", "outer-step", "step-reverse")
+    for layouts, patterns in ((views, ("offset", "step", "reverse", "F")), (("back-step3",), ("step3",))):
+        for dtype in ("int8", "uint8", "int16", "uint16", "int32", "uint32", "int64", "uint64", "char", "bool"):
+            for op in ("argmax.flat", "argmin.flat"):
+                for layout in layouts:
+                    yield Case("matrix-view", op, dtype, layout, (257, 33))
+                if dtype == "bool":
+                    continue
+                for layout in patterns:
+                    for n in (15, 65):
+                        for mode in ("full-range", "rising", "falling", "ties", "last", "peak"):
+                            yield Case("matrix-values", op, dtype, layout, (8192 // n, n), mode=mode)
 
 
 def arg_values(case):
@@ -241,7 +243,7 @@ def arrange(x, layout):
         else:
             view.setflags(align=False)
         return base, view
-    if layout in ("back-step", "step3", "padded", "outer-step"):
+    if layout in ("back-step", "step3", "back-step3", "padded", "outer-step"):
         rows, cols = x.shape
         if layout == "outer-step":
             base = np.zeros((2 * rows - 1, cols), dtype=x.dtype)
@@ -250,7 +252,7 @@ def arrange(x, layout):
             base = np.zeros((rows, cols + 19), dtype=x.dtype)
             view = base[:, 19:]
         else:
-            s = -2 if layout == "back-step" else 3
+            s = {"back-step": -2, "step3": 3, "back-step3": -3}[layout]
             base = np.zeros((rows, abs(s) * (cols - 1) + 1), dtype=x.dtype)
             view = base[:, ::s]
         view[:] = x

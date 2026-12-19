@@ -270,7 +270,7 @@ namespace NumSharp.Backends
                 long dy = plan.OuterIn[0], dx = plan.AxisStride;
                 // Screening pays off across many short rows. Keep the existing
                 // one-pass reduction for a few rows or very long inner runs.
-                if (rows >= 8 && cols <= 1024 && dx is 1 or -1 or 2 or -2)
+                if (rows >= 8 && cols <= 1024 && dx is 1 or -1 or 2 or -2 or 3 or -3)
                     return isMax ? FoldIntegerRows<T, ArgMaxIntRule<T>>(data, rows, cols, dy, dx)
                                  : FoldIntegerRows<T, ArgMinIntRule<T>>(data, rows, cols, dy, dx);
                 if (dy is 1 or -1 && rows >= 2 * Vector256<T>.Count && cols <= 1024)
@@ -318,19 +318,19 @@ namespace NumSharp.Backends
             T best = IntegerCornerBound<T, TRule>(p, (rows - 1) * dy, (cols - 1) * dx);
             long winner = 0;
             int lanes = Vector256<T>.Count;
-            bool stepped = dx is 2 or -2;
-            long span = stepped ? 2 * cols - 1 : cols;
+            int step = (int)Math.Abs(dx);
+            long span = step * (cols - 1) + 1;
             if (cols <= 3)
                 return FoldTinyRows<T, TRule>(p, rows, cols, dy, dx, best);
 
             var target = Vector256.Create(best);
             // Screen in increasing address order. Only a hit needs a scan in
-            // logical order to find the first index. For step two the physical
-            // span is odd, so an even-width load ending at the last sample
-            // starts on a skipped lane. Its parity mask is therefore inverted.
+            // logical order to find the first index. Advance by a multiple
+            // of the stride so lane zero is always a sample. An end-aligned
+            // load must instead select its last lane and count backwards.
             long reverse = dx < 0 ? 1 - span : 0;
-            uint valid = stepped ? 0x55555555u : uint.MaxValue;
-            uint tail = stepped ? 0xaaaaaaaau : uint.MaxValue;
+            uint valid = step == 3 ? 0x49249249u : step == 2 ? 0x55555555u : uint.MaxValue;
+            int advance = step == 3 ? lanes - lanes % 3 : lanes;
             long end = span - lanes;
             if (end < 0)
             {
@@ -339,7 +339,8 @@ namespace NumSharp.Backends
                 int half = span >= Vector128<T>.Count ? Vector128<T>.Count
                     : span >= 8 / sizeof(T) ? 8 / sizeof(T) : 4;
                 uint first = (1u << half) - 1;
-                uint selected = (first & valid) | ((first & tail) << half);
+                uint last = valid << ((half - 1) % step);
+                uint selected = (first & valid) | ((first & last) << half);
                 for (long y = 0; y < rows; y++, p += dy)
                 {
                     T* low = p + reverse;
@@ -358,20 +359,21 @@ namespace NumSharp.Backends
                 }
                 return winner;
             }
+            uint tail = valid << ((lanes - 1) % step);
             for (long y = 0; y < rows; y++, p += dy)
             {
                 T* low = p + reverse;
                 var hit = Vector256<T>.Zero;
                 long at = 0;
-                for (; at + 3 * lanes < end; at += 4 * lanes)
+                for (; at + 3 * advance < end; at += 4 * advance)
                 {
                     var a = TRule.BetterMask(Vector256.Load(low + at), target);
-                    var b = TRule.BetterMask(Vector256.Load(low + at + lanes), target);
-                    var c = TRule.BetterMask(Vector256.Load(low + at + 2 * lanes), target);
-                    var d = TRule.BetterMask(Vector256.Load(low + at + 3 * lanes), target);
+                    var b = TRule.BetterMask(Vector256.Load(low + at + advance), target);
+                    var c = TRule.BetterMask(Vector256.Load(low + at + 2 * advance), target);
+                    var d = TRule.BetterMask(Vector256.Load(low + at + 3 * advance), target);
                     hit |= (a | b) | (c | d);
                 }
-                for (; at < end; at += lanes)
+                for (; at < end; at += advance)
                     hit |= TRule.BetterMask(Vector256.Load(low + at), target);
                 var last = TRule.BetterMask(Vector256.Load(low + end), target);
                 if (((hit.ExtractMostSignificantBits() & valid) | (last.ExtractMostSignificantBits() & tail)) == 0)

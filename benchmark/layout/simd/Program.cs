@@ -80,6 +80,7 @@ sealed class Probe : IDisposable
             "step" or "step-unaligned" or "step-readonly" or "step-align-off" => Own(root["...,::2"]),
             "back-step" => Own(root[":,::-2"]),
             "step3" => Own(root[":,::3"]),
+            "back-step3" => Own(root[":,::-3"]),
             "both-reverse" => Own(root["::-1,::-1"]),
             "transpose-back" => Own(Own(root.T)["::-1,:"]),
             "padded" => Own(root[":,19:"]),
