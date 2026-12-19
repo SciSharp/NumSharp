@@ -2,6 +2,10 @@
 
 19 December 2026 · [DefaultEngine performance plan](default-engine-performance.md) · [SIMD audit follow-up](simd-confirmation.md)
 
+This report records the first view implementation at `c3f0a679`. The
+[.NET 8 follow-up](flat-arg-net8.md) revisits the short Complex rows and strided 64-bit
+vectors below. It also checks the change on .NET 10.
+
 The flat reductions now walk views in logical C order without copying the entire array. The change covers the 15 numeric storage types in the default managed engine. The existing restriction on [non-native byte order](simd-coverage.md#independent-numpy-comparison) still applies. Dense C input, text dispatch, explicit axes, output validation and result construction keep their existing paths.
 
 ## Results

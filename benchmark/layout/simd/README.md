@@ -54,9 +54,13 @@ Skip an empty retry list. `sweep.py --reverse` rotates core assignments one posi
 
 ## Flat argmax and argmin
 
-Use `--flat-arg` for an independent set of 3,802 IDs. It covers all 15 dtypes, the regular
-layout grid plus unaligned read-only and reversed stepped views, tile and row boundaries,
-special values, and extrema near the end of the input. The default audit keeps its own IDs.
+Use `--flat-arg` for an independent set of 4,874 IDs. The original IDs 0–3,801 cover all
+15 dtypes, the regular layout grid plus unaligned read-only and reversed stepped views,
+tile and row boundaries, special values and extrema near the end of the input. The last
+1,072 IDs cover strided 64-bit integers and short Complex rows with monotone inputs, ties,
+full-range integers, imaginary differences, infinities and a late NaN. The extra integer
+strides include −2, ±3 and ±7 with the last sample at a buffer boundary. The default audit
+keeps its own IDs. See the [short-row and vector follow-up](../../../docs/plans/flat-arg-net8.md).
 Use fresh directories and pass the same flag to the grader. Keep `--flat-arg` before the
 child options separator in `sweep.py`.
 
@@ -72,6 +76,9 @@ python -B "$p/grade.py" "$d/back" --flat-arg
 ```
 
 Use the same probe on both frozen releases and the worker2 monitor options above on Linux.
+Inspect the worker headers to confirm the runtime and actual instruction sets. On worker2
+the `no512` mode needs `DOTNET_EnableAVX512F=0` on .NET 8 as well as `DOTNET_EnableAVX512=0`.
+Confirm `avx512` and `bw` are both false. A 256-bit preferred width alone does not ensure this.
 Compare the raw result signatures and check for changes before summarizing gains. Retain
 only matched `measured` rows from both passes for NumPy comparisons. Keep the `char` and
 `decimal` proxies separate. See the [flat reduction report](../../../docs/plans/flat-arg-views.md).

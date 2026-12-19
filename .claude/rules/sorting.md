@@ -107,11 +107,24 @@ axes while retaining their lengths in the logical strides. `AxisArgCursor` track
 Unit-stride runs can use the existing dense row kernels. Long vectorizable strided runs use
 at most 16 KiB of stack scratch per call. Short runs share one scalar winner. Keep strict
 improvements across runs and tiles, including the first NaN and signed-zero ties.
-The original paths handle rank >64 and nonzero-stride int64 and uint64 vectors.
-Decimal keeps NDIter for inputs of at least 512 elements without repeated broadcast axes.
-For Complex, test whether a view run is constant before calling the shared dense scan.
-See `FlatArgViewTests`,
-`FlatArgViewOracleTests` and the thread-local `DisableFlatArgView` / `FlatArgViewRuns` hooks.
+Ranks above 64 use the original paths. Decimal keeps NDIter for inputs of at least 512
+elements without repeated broadcast axes.
+
+- Nonzero-stride int64 and uint64 vectors use `FoldInt64Vector`. AVX2 compares groups of 16
+  from length 18. The first and last sample stay outside the vector loop. For stride ±2,
+  unpack the even lanes of two loads, keeping all gap reads inside the view's endpoints.
+  For larger strides load just the four selected samples. A group with a possible improvement
+  is checked in logical order. When the last element beats the first, use one integer below
+  it for max or above it for min as the initial bound, so the first earlier tie still wins.
+  Short vectors and hosts without AVX2 use the scalar stride fold.
+- Complex runs shorter than 64 use `FoldComplexPairs` when Vector256 is accelerated.
+  Reject a pair only with ordered comparisons. Either both real parts strictly lose with
+  ordered imaginary parts or neither component improves on the winner. Check remaining
+  candidates in C order, including odd tails. Long runs check for a constant row before
+  calling the shared dense scan.
+
+See `FlatArgViewTests`, `FlatArgViewOracleTests` and the thread-local
+`DisableFlatArgView` / `FlatArgViewRuns` hooks.
 
 NumPy's rule in logical axis order: the first occurrence (-0 == +0), the first NaN wins argmax AND argmin, integers
 strict, bool the first True/False (0 when none; bool slabs stop once every lane is decided).
