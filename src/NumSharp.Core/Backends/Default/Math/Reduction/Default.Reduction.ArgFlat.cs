@@ -88,18 +88,21 @@ namespace NumSharp.Backends
                 AxisLength = dims[last], AxisStride = input[last], LaneOutStride = logical[last]
             };
             void* src = a.Address;
+            // Two surviving runs exclude singleton, broadcast and coalesced axes.
+            // Only in this case is row * cols + x the original flat index.
+            bool matrix = rank == 2 && runs == 2 && Avx2.IsSupported;
             switch (a.GetTypeCode)
             {
                 case NPTypeCode.Boolean: index = FlatArg<byte, ArgMaxBoolRule, ArgMinBoolRule>(src, plan, isMax); break;
-                case NPTypeCode.Byte: index = FlatArgInt<byte>(src, plan, isMax); break;
-                case NPTypeCode.SByte: index = FlatArgInt<sbyte>(src, plan, isMax); break;
-                case NPTypeCode.Int16: index = FlatArgInt<short>(src, plan, isMax); break;
+                case NPTypeCode.Byte: index = FlatArgInt<byte>(src, plan, isMax, matrix); break;
+                case NPTypeCode.SByte: index = FlatArgInt<sbyte>(src, plan, isMax, matrix); break;
+                case NPTypeCode.Int16: index = FlatArgInt<short>(src, plan, isMax, matrix); break;
                 case NPTypeCode.Char:
-                case NPTypeCode.UInt16: index = FlatArgInt<ushort>(src, plan, isMax); break;
-                case NPTypeCode.Int32: index = FlatArgInt<int>(src, plan, isMax); break;
-                case NPTypeCode.UInt32: index = FlatArgInt<uint>(src, plan, isMax); break;
-                case NPTypeCode.Int64: index = FlatArgInt<long>(src, plan, isMax); break;
-                case NPTypeCode.UInt64: index = FlatArgInt<ulong>(src, plan, isMax); break;
+                case NPTypeCode.UInt16: index = FlatArgInt<ushort>(src, plan, isMax, matrix); break;
+                case NPTypeCode.Int32: index = FlatArgInt<int>(src, plan, isMax, matrix); break;
+                case NPTypeCode.UInt32: index = FlatArgInt<uint>(src, plan, isMax, matrix); break;
+                case NPTypeCode.Int64: index = FlatArgInt<long>(src, plan, isMax, matrix); break;
+                case NPTypeCode.UInt64: index = FlatArgInt<ulong>(src, plan, isMax, matrix); break;
                 case NPTypeCode.Half:
                     index = plan.AxisLength < AxisArgRowSimdMin || !Vector128.IsHardwareAccelerated
                         ? FoldShortHalf((ushort*)src + plan.SrcBase, plan, isMax)
@@ -257,9 +260,172 @@ namespace NumSharp.Backends
             return winner;
         }
 
-        private static unsafe long FlatArgInt<T>(void* src, in AxisArgPlan plan, bool isMax)
+        private static unsafe long FlatArgInt<T>(void* src, in AxisArgPlan plan, bool isMax, bool matrix)
             where T : unmanaged, IBinaryInteger<T>, IMinMaxValue<T>
-            => FlatArg<T, ArgMaxIntRule<T>, ArgMinIntRule<T>>(src, plan, isMax);
+        {
+            if (matrix)
+            {
+                T* data = (T*)src + plan.SrcBase;
+                long rows = plan.OuterTotal, cols = plan.AxisLength;
+                long dy = plan.OuterIn[0], dx = plan.AxisStride;
+                // Screening pays off across many short rows. Keep the existing
+                // one-pass reduction for a few rows or very long inner runs.
+                if (rows >= 8 && cols <= 1024 && dx is 1 or -1 or 2 or -2)
+                    return isMax ? FoldIntegerRows<T, ArgMaxIntRule<T>>(data, rows, cols, dy, dx)
+                                 : FoldIntegerRows<T, ArgMinIntRule<T>>(data, rows, cols, dy, dx);
+                if (dy is 1 or -1 && rows >= 2 * Vector256<T>.Count && cols <= 1024)
+                    return isMax ? FoldIntegerColumns<T, ArgMaxIntRule<T>>(data, rows, cols, dy, dx)
+                                 : FoldIntegerColumns<T, ArgMinIntRule<T>>(data, rows, cols, dy, dx);
+            }
+            return FlatArg<T, ArgMaxIntRule<T>, ArgMinIntRule<T>>(src, plan, isMax);
+        }
+
+        // An integer extremum must at least match the best corner. Start one
+        // representable value short of it so that the first equal element in
+        // logical order wins. A strict improvement over the first sample makes
+        // the adjustment safe at either end of the integer range.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static unsafe T IntegerCornerBound<T, TRule>(T* p, long lastRow, long lastCol)
+            where T : unmanaged, IBinaryInteger<T>, IMinMaxValue<T> where TRule : struct, IArgRule<T>
+        {
+            T bound = p[lastRow + lastCol];
+            if (TRule.Better(p[lastRow], bound)) bound = p[lastRow];
+            if (TRule.Better(p[lastCol], bound)) bound = p[lastCol];
+            if (!TRule.Better(bound, *p)) return *p;
+            return typeof(TRule) == typeof(ArgMaxIntRule<T>) ? bound - T.One : bound + T.One;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static unsafe bool ScanIntegerRow<T, TRule>(T* p, long row, long cols, long dx, ref T best, ref long winner)
+            where T : unmanaged where TRule : struct, IArgRule<T>
+        {
+            for (long x = 0; x < cols; x++, p += dx)
+            {
+                T v = *p;
+                if (!TRule.Better(v, best)) continue;
+                best = v;
+                winner = row * cols + x;
+                if (TRule.Decided(best)) return true;
+            }
+            return false;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe long FoldIntegerRows<T, TRule>(T* p, long rows, long cols, long dy, long dx)
+            where T : unmanaged, IBinaryInteger<T>, IMinMaxValue<T> where TRule : struct, IArgRule<T>
+        {
+            if (TRule.Decided(*p)) return 0;
+            T best = IntegerCornerBound<T, TRule>(p, (rows - 1) * dy, (cols - 1) * dx);
+            long winner = 0;
+            int lanes = Vector256<T>.Count;
+            bool stepped = dx is 2 or -2;
+            long span = stepped ? 2 * cols - 1 : cols;
+            if (cols <= 3)
+                return FoldTinyRows<T, TRule>(p, rows, cols, dy, dx, best);
+
+            var target = Vector256.Create(best);
+            // Screen in increasing address order. Only a hit needs a scan in
+            // logical order to find the first index. For step two the physical
+            // span is odd, so an even-width load ending at the last sample
+            // starts on a skipped lane. Its parity mask is therefore inverted.
+            long reverse = dx < 0 ? 1 - span : 0;
+            uint valid = stepped ? 0x55555555u : uint.MaxValue;
+            uint tail = stepped ? 0xaaaaaaaau : uint.MaxValue;
+            long end = span - lanes;
+            if (end < 0)
+            {
+                // Pack overlapping loads from both ends. Four or more logical
+                // elements guarantee at least four bytes inside the row.
+                int half = span >= Vector128<T>.Count ? Vector128<T>.Count
+                    : span >= 8 / sizeof(T) ? 8 / sizeof(T) : 4;
+                uint first = (1u << half) - 1;
+                uint selected = (first & valid) | ((first & tail) << half);
+                for (long y = 0; y < rows; y++, p += dy)
+                {
+                    T* low = p + reverse;
+                    T* high = low + span - half;
+                    var pair = half == Vector128<T>.Count
+                        ? Vector256.Create(Vector128.Load(low), Vector128.Load(high))
+                        : half * sizeof(T) == 8
+                            ? Vector128.Create(Unsafe.ReadUnaligned<ulong>(low), Unsafe.ReadUnaligned<ulong>(high))
+                                .As<ulong, T>().ToVector256()
+                            : Vector256.CreateScalar(Unsafe.ReadUnaligned<uint>(low))
+                                .WithElement(1, Unsafe.ReadUnaligned<uint>(high)).As<uint, T>();
+                    if ((TRule.BetterMask(pair, target).ExtractMostSignificantBits() & selected) == 0)
+                        continue;
+                    if (ScanIntegerRow<T, TRule>(p, y, cols, dx, ref best, ref winner)) return winner;
+                    target = Vector256.Create(best);
+                }
+                return winner;
+            }
+            for (long y = 0; y < rows; y++, p += dy)
+            {
+                T* low = p + reverse;
+                var hit = Vector256<T>.Zero;
+                long at = 0;
+                for (; at + 3 * lanes < end; at += 4 * lanes)
+                {
+                    var a = TRule.BetterMask(Vector256.Load(low + at), target);
+                    var b = TRule.BetterMask(Vector256.Load(low + at + lanes), target);
+                    var c = TRule.BetterMask(Vector256.Load(low + at + 2 * lanes), target);
+                    var d = TRule.BetterMask(Vector256.Load(low + at + 3 * lanes), target);
+                    hit |= (a | b) | (c | d);
+                }
+                for (; at < end; at += lanes)
+                    hit |= TRule.BetterMask(Vector256.Load(low + at), target);
+                var last = TRule.BetterMask(Vector256.Load(low + end), target);
+                if (((hit.ExtractMostSignificantBits() & valid) | (last.ExtractMostSignificantBits() & tail)) == 0)
+                    continue;
+                if (ScanIntegerRow<T, TRule>(p, y, cols, dx, ref best, ref winner)) return winner;
+                target = Vector256.Create(best);
+            }
+            return winner;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe long FoldTinyRows<T, TRule>(T* p, long rows, long cols, long dy, long dx, T best)
+            where T : unmanaged, IBinaryInteger<T>, IMinMaxValue<T> where TRule : struct, IArgRule<T>
+        {
+            long winner = 0;
+            for (long y = 0; y < rows; y++, p += dy)
+            {
+                if (TRule.Better(*p, best)) { best = *p; winner = y * cols; }
+                if (TRule.Better(p[dx], best)) { best = p[dx]; winner = y * cols + 1; }
+                if (cols == 3 && TRule.Better(p[2 * dx], best)) { best = p[2 * dx]; winner = y * cols + 2; }
+                if (TRule.Decided(best)) return winner;
+            }
+            return winner;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe long FoldIntegerColumns<T, TRule>(T* p, long rows, long cols, long dy, long dx)
+            where T : unmanaged, IBinaryInteger<T>, IMinMaxValue<T> where TRule : struct, IArgRule<T>
+        {
+            if (TRule.Decided(*p)) return 0;
+            T best = IntegerCornerBound<T, TRule>(p, (rows - 1) * dy, (cols - 1) * dx);
+            long winner = 0;
+            int lanes = Vector256<T>.Count;
+            // A whole column block can be expensive when an absolute extremum
+            // occurs near the start. Seed the bound with a short C-order prefix.
+            if (ScanIntegerRow<T, TRule>(p, 0, Math.Min(cols, lanes), dx, ref best, ref winner)) return winner;
+            var target = Vector256.Create(best);
+            for (long y = 0; y < rows; y += lanes)
+            {
+                // A transposed view has adjacent rows. Test all columns of a
+                // block together, then resolve hits in C order. The final
+                // block can overlap because equal values never replace a winner.
+                long at = Math.Min(y, rows - lanes);
+                T* q = p + (dy < 0 ? -at - (lanes - 1) : at);
+                var mask = Vector256<T>.Zero;
+                for (long x = 0; x < cols; x++, q += dx)
+                    mask |= TRule.BetterMask(Vector256.Load(q), target);
+                if (mask == Vector256<T>.Zero) continue;
+                for (long j = at; j < at + lanes; j++)
+                    if (ScanIntegerRow<T, TRule>(p + j * dy, j, cols, dx, ref best, ref winner)) return winner;
+                target = Vector256.Create(best);
+            }
+            return winner;
+        }
 
         private static unsafe long FlatArgFloat<T>(void* src, in AxisArgPlan plan, bool isMax)
             where T : unmanaged, IFloatingPointIeee754<T>

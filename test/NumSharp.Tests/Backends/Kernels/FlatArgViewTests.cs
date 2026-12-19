@@ -147,6 +147,63 @@ public class FlatArgViewTests
     }
 
     [TestMethod]
+    public void IntegerMatrixBlocksEndAtTheAllocationBoundary()
+    {
+        // NumPy 2.5.4. Unused odd slots beat the actual extrema. A gap
+        // must never win, even when the last vector overlaps the first.
+        const int rows = 67;
+        foreach (var type in Types.Where(t => t is not (NPTypeCode.Boolean or NPTypeCode.Half
+                     or NPTypeCode.Single or NPTypeCode.Double or NPTypeCode.Decimal or NPTypeCode.Complex)))
+        {
+            int lanes = 32 / type.SizeOf();
+            foreach (int n in new[] { 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, lanes - 1, lanes, lanes + 1,
+                                      2 * lanes - 1, 2 * lanes, 2 * lanes + 1, 63, 64, 65, 511, 512, 513 }.Distinct())
+            {
+                int pitch = 2 * n - 1;
+                var values = new byte[rows * pitch];
+                for (int i = 0; i < values.Length; i++)
+                    values[i] = i % pitch % 2 == 0 ? (byte)3 : (byte)11;
+                values[2 * pitch - 1] = values[2 * pitch] = 9;
+                values[4 * pitch - 1] = values[4 * pitch] = 0;
+                using var raw = np.array(values);
+                using var typed = raw.astype(type);
+                using var matrix = typed.reshape(rows, pitch);
+                using var forward = matrix[":,::2"];
+                using var backward = matrix[":,::-2"];
+                Check(forward, 2 * n - 1, 4 * n - 1);
+                Check(backward, n, 3 * n);
+            }
+        }
+    }
+
+    [TestMethod]
+    public void IntegerMatrixCornerBoundsKeepTheEarlierTie()
+    {
+        Test<sbyte>();
+        Test<byte>();
+        Test<short>();
+        Test<ushort>();
+        Test<int>();
+        Test<uint>();
+        Test<long>();
+        Test<ulong>();
+
+        static void Test<T>() where T : unmanaged, IBinaryInteger<T>, IMinMaxValue<T>
+        {
+            const int rows = 67, n = 33, pitch = 2 * n - 1;
+            var values = Enumerable.Repeat(T.CreateChecked(3), rows * pitch).ToArray();
+            values[pitch - 1] = values[^1] = T.MaxValue;
+            values[2 * pitch - 1] = values[^pitch] = T.MinValue;
+            using var raw = np.array(values);
+            using var matrix = raw.reshape(rows, pitch);
+            using var step = matrix[":,::2"];
+            using var back = matrix[":,::-2"];
+            Check(step, n - 1, 2 * n - 1);
+            Check(back, 0, n);
+        }
+    }
+
+    [TestMethod]
     public void IntegerBlocksIgnoreGapsAndKeepEarlierEndpointTies()
     {
         foreach (int n in new[] { 16, 17, 18, 19, 32, 33, 34, 35, 63, 64, 65, 66, 67, 129, 4099 })

@@ -22,6 +22,39 @@ public class FlatArgViewOracleTests
 
     [TestMethod]
     [TestCategory("FuzzMatrix")]
+    public void IntegerMatricesInPhysicalAndLogicalOrder()
+    {
+        // NumPy 2.5.4. x = np.full((67,n),3,dtype=dt), x[1,-1] = x[2,0] = 9,
+        // x[3,-1] = x[4,0] = 0. A Fortran walk meets the wrong ties first.
+        const int rows = 67;
+        foreach (int n in new[] { 2, 3, 7, 15, 31, 32, 33, 65, 127, 256, 512, 513 })
+        {
+            var data = Enumerable.Repeat(3, rows * n).ToArray();
+            data[2 * n - 1] = data[2 * n] = 9;
+            data[4 * n - 1] = data[4 * n] = 0;
+            using var original = np.array(data);
+            using var matrix = original.reshape(rows, n);
+            foreach (var code in new[] { NPTypeCode.Boolean, NPTypeCode.Byte, NPTypeCode.SByte,
+                NPTypeCode.Int16, NPTypeCode.UInt16, NPTypeCode.Char, NPTypeCode.Int32,
+                NPTypeCode.UInt32, NPTypeCode.Int64, NPTypeCode.UInt64 })
+            {
+                bool boolean = code == NPTypeCode.Boolean;
+                using var typed = matrix.astype(code);
+                using var f = typed.copy('F');
+                f.setflags(write: false);
+                using var outer = f["::-1,:"];
+                using var inner = f[":,::-1"];
+                using var both = f["::-1,::-1"];
+                Check(f, boolean ? 0 : 2 * n - 1, 4 * n - 1);
+                Check(outer, boolean ? 0 : (rows - 3) * n, (rows - 5) * n);
+                Check(inner, boolean ? 0 : n, 3 * n);
+                Check(both, boolean ? 0 : (rows - 2) * n - 1, (rows - 4) * n - 1);
+            }
+        }
+    }
+
+    [TestMethod]
+    [TestCategory("FuzzMatrix")]
     public void FullWidthIntegerStrides()
     {
         // NumPy 2.5.4. Multiplication and addition in uint64 wrap before the signed view.

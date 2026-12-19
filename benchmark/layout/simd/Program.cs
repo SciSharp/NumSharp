@@ -72,12 +72,18 @@ sealed class Probe : IDisposable
     {
         Dispose();
         var type = Enum.Parse<NPTypeCode>(c.Dtype);
-        var root = Read("a.bin", type, c.Parent, c.Layout == "unaligned-readonly" ? "unaligned" : c.Layout);
+        var root = Read("a.bin", type, c.Parent, c.Layout is "unaligned-readonly" or "step-unaligned" ? "unaligned" : c.Layout);
         if (c.Layout == "unaligned-readonly") root.setflags(write: false);
         var a = c.Layout switch
         {
             "T" => Own(root.T),
-            "step" => Own(root["...,::2"]),
+            "step" or "step-unaligned" or "step-readonly" or "step-align-off" => Own(root["...,::2"]),
+            "back-step" => Own(root[":,::-2"]),
+            "step3" => Own(root[":,::3"]),
+            "both-reverse" => Own(root["::-1,::-1"]),
+            "transpose-back" => Own(Own(root.T)["::-1,:"]),
+            "padded" => Own(root[":,19:"]),
+            "outer-step" => Own(root["::2,:"]),
             "::-2" or "::3" or "::-3" or "::7" or "::-7" => Own(root[c.Layout]),
             "reverse" => Own(root["...,::-1"]),
             "outer-reverse" => Own(root["::-1,..."]),
@@ -89,6 +95,8 @@ sealed class Probe : IDisposable
             _ => root
         };
         source = a;
+        if (c.Layout == "step-readonly") a.setflags(write: false);
+        if (c.Layout == "step-align-off") a.setflags(align: false);
         var b = c.Right == null ? null : Read("b.bin", Enum.Parse<NPTypeCode>(c.Other), c.Right, "C");
         var target = c.Cast == null ? type : Enum.Parse<NPTypeCode>(c.Cast);
         string op = c.Op;

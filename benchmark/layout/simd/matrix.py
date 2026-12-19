@@ -79,17 +79,38 @@ def flat_arg_cases():
                     for mode in ("full-range", "increasing", "decreasing", "small-range"):
                         yield Case("edge64", op, dtype, layout, (n,), mode=mode)
 
+    # Append the 2-D integer cases after ID 4873 to preserve all prior comparisons.
+    for dtype in ("int8", "uint8", "int16", "uint16", "int32", "uint32", "int64", "uint64", "char", "bool"):
+        for op in ("argmax.flat", "argmin.flat"):
+            for layout in ("step-readonly", "step-align-off", "step-unaligned", "back-step", "step3",
+                           "both-reverse", "transpose-back", "padded", "outer-step", "step-reverse"):
+                yield Case("matrix-view", op, dtype, layout, (257, 33))
+            if dtype == "bool":
+                continue
+            for layout in ("offset", "step", "reverse", "F"):
+                for n in (15, 65):
+                    for mode in ("full-range", "rising", "falling", "ties", "last", "peak"):
+                        yield Case("matrix-values", op, dtype, layout, (8192 // n, n), mode=mode)
+
 
 def arg_values(case):
     """Data-dependent controls for integer blocks and lexicographic comparisons."""
-    dtype = np.dtype(case.dtype)
+    dtype = np.dtype(TYPES.get(case.dtype, case.dtype))
     size = int(np.prod(case.shape))
     mode = case.mode
     if mode == "small-range":
         return values(case.shape, case.dtype, case.op)
     if mode == "full-range":
         bounds = np.iinfo(dtype)
-        return np.random.default_rng(345).integers(bounds.min, bounds.max, size, dtype=dtype, endpoint=True)
+        return np.random.default_rng(345).integers(bounds.min, bounds.max, case.shape, dtype=dtype, endpoint=True)
+    if mode in ("rising", "falling", "peak"):
+        # Stay within even int8 and uint8. The peak has a deliberately poor final sample.
+        data = (np.arange(size, dtype=np.int64) * 120 // size).astype(dtype)
+        if mode == "falling" or (mode == "peak" and case.op == "argmin.flat"):
+            data = 119 - data
+        if mode == "peak":
+            data[-1] = data[0]
+        return data.reshape(case.shape)
     if mode in ("increasing", "decreasing"):
         data = np.arange(size, dtype=dtype)
         if dtype.kind == "u":
@@ -99,7 +120,7 @@ def arg_values(case):
         return (data if mode == "increasing" else data[::-1]).reshape(case.shape)
     data = np.ones(case.shape, dtype=dtype)
     if mode == "last":
-        data[-1] = 2 if case.op == "argmax.flat" else 0
+        data.flat[-1] = 2 if case.op == "argmax.flat" else 0
     elif mode == "imaginary":
         data.imag.flat[:] = np.arange(size) % 97
     elif mode == "last-nan":
@@ -210,6 +231,36 @@ def values(shape, dtype, op, special=False, seed=123):
 
 
 def arrange(x, layout):
+    if layout in ("step-readonly", "step-align-off", "step-unaligned"):
+        base, view = layout_pair(x, "step")
+        if layout == "step-unaligned":
+            _, base = layout_pair(base, "unaligned")
+            view = base[:, ::2]
+        elif layout == "step-readonly":
+            view.setflags(write=False)
+        else:
+            view.setflags(align=False)
+        return base, view
+    if layout in ("back-step", "step3", "padded", "outer-step"):
+        rows, cols = x.shape
+        if layout == "outer-step":
+            base = np.zeros((2 * rows - 1, cols), dtype=x.dtype)
+            view = base[::2, :]
+        elif layout == "padded":
+            base = np.zeros((rows, cols + 19), dtype=x.dtype)
+            view = base[:, 19:]
+        else:
+            s = -2 if layout == "back-step" else 3
+            base = np.zeros((rows, abs(s) * (cols - 1) + 1), dtype=x.dtype)
+            view = base[:, ::s]
+        view[:] = x
+        return base, view
+    if layout == "both-reverse":
+        base = x[::-1, ::-1].copy()
+        return base, base[::-1, ::-1]
+    if layout == "transpose-back":
+        base = x[::-1, :].T.copy()
+        return base, base.T[::-1, :]
     if layout.startswith("::"):
         step = int(layout[2:])
         base = np.zeros(abs(step) * (x.size - 1) + 1, dtype=x.dtype)
@@ -241,14 +292,14 @@ def prepare(c, path):
     special = profile == "special"
     logical = shape
     actual = (shape[0], 1) if mode == "outer" else shape
-    data = arg_values(c) if profile in ("edge64", "edgecomplex") else np.asarray(values(actual, dtype, name, special))
+    data = arg_values(c) if profile in ("edge64", "edgecomplex", "matrix-values") else np.asarray(values(actual, dtype, name, special))
     if profile == "late":
         # Move the first decisive Boolean or the only extremum to the end of the unique input.
         data.fill(0 if name == "argmax" else 1)
         data[0 if layout == "row" else -1, 0 if layout == "column" else -1] = 1 if name == "argmax" else 0
     base, a = arrange(data, layout)
     odd = layout in ("unaligned", "unaligned-readonly")
-    (path / "a.bin").write_bytes(base if odd else base.tobytes())
+    (path / "a.bin").write_bytes(base if odd else (b"\x00" if layout == "step-unaligned" else b"") + base.tobytes())
     b = None
     if op in BOTH:
         sizes = {"row": (shape[-1],) if shape else (), "column": (shape[0], 1) if shape else (),
