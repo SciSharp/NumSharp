@@ -20,7 +20,8 @@ from run import compare, pin
 
 OPTIONS = {
     "stock": {},
-    "no512": {"DOTNET_EnableAVX512": "0"},
+    # .NET 8 still reports AVX512F/BW when only EnableAVX512 is cleared.
+    "no512": {"DOTNET_EnableAVX512": "0", "DOTNET_EnableAVX512F": "0"},
     "wide": {"DOTNET_PreferredVectorBitWidth": "512"},
     "narrow": {"DOTNET_EnableAVX": "0"},
     "scalar": {"DOTNET_EnableHWIntrinsic": "0"}

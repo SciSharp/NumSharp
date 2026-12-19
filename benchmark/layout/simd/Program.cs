@@ -78,6 +78,7 @@ sealed class Probe : IDisposable
         {
             "T" => Own(root.T),
             "step" => Own(root["...,::2"]),
+            "::-2" or "::3" or "::-3" or "::7" or "::-7" => Own(root[c.Layout]),
             "reverse" => Own(root["...,::-1"]),
             "outer-reverse" => Own(root["::-1,..."]),
             "offset" => Own(root["...,1:"]),

@@ -72,12 +72,21 @@ def flat_arg_cases():
                 for mode in ("increasing", "decreasing", "ties", "imaginary", "last-nan", "infinities"):
                     yield Case("edgecomplex", op, "complex128", layout, (8192 // n, n), mode=mode)
 
+    for op in ("argmax.flat", "argmin.flat"):
+        for dtype in ("int64", "uint64"):
+            for layout in ("::-2", "::3", "::-3", "::7", "::-7"):
+                for n in (17, 18, 4099, 65537):
+                    for mode in ("full-range", "increasing", "decreasing", "small-range"):
+                        yield Case("edge64", op, dtype, layout, (n,), mode=mode)
+
 
 def arg_values(case):
     """Data-dependent controls for integer blocks and lexicographic comparisons."""
     dtype = np.dtype(case.dtype)
     size = int(np.prod(case.shape))
     mode = case.mode
+    if mode == "small-range":
+        return values(case.shape, case.dtype, case.op)
     if mode == "full-range":
         bounds = np.iinfo(dtype)
         return np.random.default_rng(345).integers(bounds.min, bounds.max, size, dtype=dtype, endpoint=True)
@@ -201,6 +210,12 @@ def values(shape, dtype, op, special=False, seed=123):
 
 
 def arrange(x, layout):
+    if layout.startswith("::"):
+        step = int(layout[2:])
+        base = np.zeros(abs(step) * (x.size - 1) + 1, dtype=x.dtype)
+        view = base[::step]
+        view[:] = x
+        return base, view
     if layout == "swapped":
         base = x.byteswap()
         return base, base.view(base.dtype.newbyteorder())

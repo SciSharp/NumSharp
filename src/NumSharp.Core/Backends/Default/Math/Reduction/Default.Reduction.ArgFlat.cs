@@ -128,7 +128,7 @@ namespace NumSharp.Backends
         private static unsafe long FoldInt64Vector<T, TRule>(T* src, long n, long stride)
             where T : unmanaged, IBinaryInteger<T>, IMinMaxValue<T> where TRule : struct, IArgRule<T>
         {
-            if (!Avx2.IsSupported || n < 18 || stride is not (-1 or 2 or -2))
+            if (!Avx2.IsSupported || n < 18)
                 return ArgFoldStrided<T, TRule>(src, n, stride);
 
             T best = *src;
@@ -144,8 +144,8 @@ namespace NumSharp.Backends
             var target = Vector256.Create(best);
             // Leave both endpoints outside the SIMD loop. The final unused lane
             // for stride two lies between samples, even on a backwards view.
-            bool step = stride != -1;
-            int width = step ? 8 : 4;
+            long step = Math.Abs(stride);
+            long width = 4 * step;
             long i = 1;
             T* block = src + (stride < 0 ? 16 * stride : stride);
             for (; i <= n - 17; i += 16, block += 16 * stride)
@@ -181,11 +181,17 @@ namespace NumSharp.Backends
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static unsafe Vector256<T> LoadArg64Lanes<T>(T* p, bool step) where T : unmanaged
+        private static unsafe Vector256<T> LoadArg64Lanes<T>(T* p, long step) where T : unmanaged
         {
+            if (step > 2)
+            {
+                long* x = (long*)p;
+                return Vector256.Create(x[0], x[step], x[2 * step], x[3 * step]).As<long, T>();
+            }
+
             // UnpackLow selects samples 0, 4, 2, 6 and discards all four gaps.
             var a = Vector256.Load(p);
-            return step ? Avx2.UnpackLow(a.AsInt64(), Vector256.Load(p + 4).AsInt64()).As<long, T>() : a;
+            return step == 2 ? Avx2.UnpackLow(a.AsInt64(), Vector256.Load(p + 4).AsInt64()).As<long, T>() : a;
         }
 
         // A pair cannot improve the winner when both real parts strictly lose
