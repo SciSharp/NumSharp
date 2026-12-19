@@ -457,6 +457,11 @@ namespace NumSharp.Backends
             // A whole column block can be expensive when an absolute extremum
             // occurs near the start. Seed the bound with a short C-order prefix.
             if (ScanIntegerRow<T, TRule>(p, 0, Math.Min(cols, lanes), dx, ref best, ref winner)) return winner;
+            // A full group of four columns amortizes the additional minimum
+            // and lane selection. Keep the original mask loop on narrower views.
+            if (typeof(TRule) == typeof(ArgMinIntRule<sbyte>) && cols >= 4)
+                return FoldInt8MinBlocks((sbyte*)p, rows, cols, dy, dx, Unsafe.As<T, sbyte>(ref best), winner);
+
             var target = Vector256.Create(best);
             for (long y = 0; y < rows; y += lanes)
             {
@@ -465,39 +470,51 @@ namespace NumSharp.Backends
                 // block can overlap because equal values never replace a winner.
                 long at = Math.Min(y, rows - lanes);
                 T* q = p + (dy < 0 ? -at - (lanes - 1) : at);
-                if (typeof(TRule) == typeof(ArgMinIntRule<sbyte>))
-                {
-                    // Each lane is one row. If any row reaches the absolute
-                    // minimum, only the first such row can contain the answer.
-                    var minima = Vector256.Create(sbyte.MaxValue);
-                    sbyte* column = (sbyte*)q;
-                    long x = 0;
-                    for (; x + 3 < cols; x += 4, column += 4 * dx)
-                    {
-                        var a = Vector256.Min(Vector256.Load(column), Vector256.Load(column + dx));
-                        var b = Vector256.Min(Vector256.Load(column + 2 * dx), Vector256.Load(column + 3 * dx));
-                        minima = Vector256.Min(minima, Vector256.Min(a, b));
-                    }
-                    for (; x < cols; x++, column += dx)
-                        minima = Vector256.Min(minima, Vector256.Load(column));
-                    uint hits = Vector256.Equals(minima, Vector256.Create(sbyte.MinValue)).ExtractMostSignificantBits();
-                    if (hits != 0)
-                    {
-                        long j = at + (dy > 0 ? BitOperations.TrailingZeroCount(hits) : BitOperations.LeadingZeroCount(hits));
-                        ScanIntegerRow<T, TRule>(p + j * dy, j, cols, dx, ref best, ref winner);
-                        return winner;
-                    }
-                    if (!Vector256.LessThanAny(minima, target.AsSByte())) continue;
-                }
-                else
-                {
-                    var mask = Vector256<T>.Zero;
-                    for (long x = 0; x < cols; x++, q += dx)
-                        mask |= TRule.BetterMask(Vector256.Load(q), target);
-                    if (mask == Vector256<T>.Zero) continue;
-                }
+                var mask = Vector256<T>.Zero;
+                for (long x = 0; x < cols; x++, q += dx)
+                    mask |= TRule.BetterMask(Vector256.Load(q), target);
+                if (mask == Vector256<T>.Zero) continue;
                 for (long j = at; j < at + lanes; j++)
                     if (ScanIntegerRow<T, TRule>(p + j * dy, j, cols, dx, ref best, ref winner)) return winner;
+                target = Vector256.Create(best);
+            }
+            return winner;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe long FoldInt8MinBlocks(sbyte* p, long rows, long cols, long dy, long dx, sbyte best, long winner)
+        {
+            int lanes = Vector256<sbyte>.Count;
+            var target = Vector256.Create(best);
+            for (long y = 0; y < rows; y += lanes)
+            {
+                long at = Math.Min(y, rows - lanes);
+                sbyte* column = p + (dy < 0 ? -at - (lanes - 1) : at);
+                var minima = Vector256.Create(sbyte.MaxValue);
+                long x = 0;
+                for (; x + 3 < cols; x += 4, column += 4 * dx)
+                {
+                    var a = Vector256.Min(Vector256.Load(column), Vector256.Load(column + dx));
+                    var b = Vector256.Min(Vector256.Load(column + 2 * dx), Vector256.Load(column + 3 * dx));
+                    minima = Vector256.Min(minima, Vector256.Min(a, b));
+                }
+                for (; x < cols; x++, column += dx)
+                    minima = Vector256.Min(minima, Vector256.Load(column));
+
+                // One lane per row. Resolve only rows that could improve the
+                // bound. If any row reaches -128, the first such row wins.
+                uint possible = Vector256.LessThan(minima, target).ExtractMostSignificantBits();
+                if (possible == 0) continue;
+                uint absolute = Vector256.Equals(minima, Vector256.Create(sbyte.MinValue)).ExtractMostSignificantBits();
+                if (absolute != 0) possible = absolute;
+                while (possible != 0)
+                {
+                    int bit = dy > 0 ? BitOperations.TrailingZeroCount(possible) : BitOperations.Log2(possible);
+                    long row = at + (dy > 0 ? bit : lanes - 1 - bit);
+                    if (ScanIntegerRow<sbyte, ArgMinIntRule<sbyte>>(p + row * dy, row, cols, dx, ref best, ref winner))
+                        return winner;
+                    possible &= ~(1u << bit);
+                }
                 target = Vector256.Create(best);
             }
             return winner;

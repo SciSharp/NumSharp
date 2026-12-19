@@ -178,7 +178,7 @@ public class FlatArgViewTests
     {
         // Exercise the overlapping last block and both signs of the row stride.
         foreach (int rows in new[] { 63, 64, 65, 95, 96, 97, 127, 129, 546 })
-        foreach (int n in new[] { 4, 15, 31, 33, 65 })
+        foreach (int n in new[] { 2, 3, 4, 15, 31, 33, 65 })
         {
             using var storage = np.array(Enumerable.Repeat((sbyte)37, rows * n).ToArray());
             using var columns = storage.reshape(n, rows);
