@@ -147,6 +147,59 @@ public class FlatArgViewTests
     }
 
     [TestMethod]
+    public void UInt32ZeroSearchIgnoresRowPadding()
+    {
+        // NumPy 2.5.4. p[:, 1:] ends at the last element of p.
+        foreach (int n in new[] { 31, 32, 33, 63, 64, 65, 127, 256, 257, 1024, 1025 })
+        {
+            const int rows = 9;
+            int pitch = n + 1;
+            var values = Enumerable.Repeat(uint.MaxValue, rows * pitch).ToArray();
+            for (int i = 0; i < values.Length; i += pitch) values[i] = 0;
+            using var raw = np.array(values);
+            using var padded = raw.reshape(rows, pitch);
+            using var a = padded[":,1:"];
+            raw.SetAtIndex(1u, 1);
+            Check(a, 1, 0);
+            raw.SetAtIndex(uint.MaxValue, 1);
+            raw.SetAtIndex(0u, values.Length - 1);
+            Check(a, 0, rows * n - 1);
+            raw.SetAtIndex(0u, 3 * pitch - 1);
+            raw.SetAtIndex(0u, 3 * pitch + 1);
+            a.setflags(write: false);
+            using var backward = a["::-1,:"];
+            Check(a, 0, 3 * n - 1);
+            Check(backward, 0, n - 1);
+        }
+    }
+
+    [TestMethod]
+    public void Int8ColumnBlocksResolveTiesInLogicalOrder()
+    {
+        // Exercise the overlapping last block and both signs of the row stride.
+        foreach (int rows in new[] { 63, 64, 65, 95, 96, 97, 127, 129, 546 })
+        foreach (int n in new[] { 4, 15, 31, 33, 65 })
+        {
+            using var storage = np.array(Enumerable.Repeat((sbyte)37, rows * n).ToArray());
+            using var columns = storage.reshape(n, rows);
+            using var f = columns.T;
+            storage.SetAtIndex(sbyte.MinValue, rows * n - 1);
+            Check(f, 0, rows * n - 1);
+            storage.SetAtIndex((sbyte)37, rows * n - 1);
+            using var outer = f["::-1,:"];
+            using var both = f["::-1,::-1"];
+            foreach (sbyte value in new sbyte[] { -127, -128 })
+            {
+                storage.SetAtIndex(value, (n - 1) * rows + 1);
+                storage.SetAtIndex(value, 2);
+                Check(f, 0, 2 * n - 1);
+                Check(outer, 0, (rows - 3) * n);
+                Check(both, 0, (rows - 2) * n - 1);
+            }
+        }
+    }
+
+    [TestMethod]
     public void IntegerMatrixBlocksEndAtTheAllocationBoundary()
     {
         // NumPy 2.5.4. Unused slots beat the actual maxima. A gap

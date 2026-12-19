@@ -22,6 +22,37 @@ public class FlatArgViewOracleTests
 
     [TestMethod]
     [TestCategory("FuzzMatrix")]
+    public void OffsetUInt32AndFortranInt8Minima()
+    {
+        // NumPy 2.5.4. The zero padding must not win over the last logical zero.
+        const int pitch = 258;
+        var words = Enumerable.Repeat(1u, 33 * pitch).ToArray();
+        for (int i = 0; i < words.Length; i += pitch) words[i] = 0;
+        words[^1] = 0;
+        using var data = np.array(words);
+        using var matrix = data.reshape(33, pitch);
+        using var offset = matrix[":,1:"];
+        Check(offset, 0, 8480);
+
+        // f = np.full((546, 15), -106, dtype='i1', order='F')
+        // f[26, 8] = f[26, 13] = f[27, 0] = -128
+        var bytes = Enumerable.Repeat((sbyte)-106, 546 * 15).ToArray();
+        bytes[26 * 15 + 8] = bytes[26 * 15 + 13] = bytes[27 * 15] = sbyte.MinValue;
+        using var raw = np.array(bytes);
+        using var c = raw.reshape(546, 15);
+        using var f = c.copy('F');
+        f.setflags(write: false);
+        using var outer = f["::-1,:"];
+        using var inner = f[":,::-1"];
+        using var both = f["::-1,::-1"];
+        Check(f, 0, 398);
+        Check(outer, 0, 7770);
+        Check(inner, 0, 391);
+        Check(both, 0, 7784);
+    }
+
+    [TestMethod]
+    [TestCategory("FuzzMatrix")]
     public void IntegerMatricesInPhysicalAndLogicalOrder()
     {
         // NumPy 2.5.4. x = np.full((67,n),3,dtype=dt), x[1,-1] = x[2,0] = 9,

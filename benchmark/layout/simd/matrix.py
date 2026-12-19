@@ -94,6 +94,19 @@ def flat_arg_cases():
                         for mode in ("full-range", "rising", "falling", "ties", "last", "peak"):
                             yield Case("matrix-values", op, dtype, layout, (8192 // n, n), mode=mode)
 
+    # Append the flat argmin probes after ID 6173. Check the first/last
+    # candidate, no representable minimum, ties and full-width random values.
+    for dtype, layouts, shapes in (
+        ("uint32", ("offset", "padded", "outer-step"),
+         [(33, n) for n in (31, 32, 33, 63, 64, 65, 255, 256, 257, 511, 1024, 1025)]),
+        ("int8", ("F", "transpose-back"),
+         [(r, 15) for r in (63, 64, 65, 95, 96, 97, 546)] +
+         [(546, n) for n in (4, 7, 16, 31, 32, 33, 64, 65, 127, 257)])):
+        for layout in layouts:
+            for shape in shapes:
+                for mode in ("first", "early", "last", "absent", "ties", "full-range"):
+                    yield Case("matrix-min", "argmin.flat", dtype, layout, shape, mode=mode)
+
 
 def arg_values(case):
     """Data-dependent controls for integer blocks and lexicographic comparisons."""
@@ -105,6 +118,21 @@ def arg_values(case):
     if mode == "full-range":
         bounds = np.iinfo(dtype)
         return np.random.default_rng(345).integers(bounds.min, bounds.max, case.shape, dtype=dtype, endpoint=True)
+    if case.profile == "matrix-min":
+        data = np.ones(case.shape, dtype=dtype)
+        low = np.iinfo(dtype).min
+        if mode == "first":
+            data[0, 0] = low
+        elif mode == "early":
+            data[0, 1] = low
+        elif mode == "last":
+            data[-1, -1] = low
+        elif mode == "ties":
+            # Earlier logical row wins even when it is later in memory.
+            data[2, -1] = data[3, 0] = data[-1, -1] = low
+        elif mode != "absent":
+            raise ValueError(mode)
+        return data
     if mode in ("rising", "falling", "peak"):
         # Stay within even int8 and uint8. The peak has a deliberately poor final sample.
         data = (np.arange(size, dtype=np.int64) * 120 // size).astype(dtype)
@@ -294,7 +322,7 @@ def prepare(c, path):
     special = profile == "special"
     logical = shape
     actual = (shape[0], 1) if mode == "outer" else shape
-    data = arg_values(c) if profile in ("edge64", "edgecomplex", "matrix-values") else np.asarray(values(actual, dtype, name, special))
+    data = arg_values(c) if profile in ("edge64", "edgecomplex", "matrix-values", "matrix-min") else np.asarray(values(actual, dtype, name, special))
     if profile == "late":
         # Move the first decisive Boolean or the only extremum to the end of the unique input.
         data.fill(0 if name == "argmax" else 1)
