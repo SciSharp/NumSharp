@@ -329,6 +329,24 @@ namespace NumSharp.Backends
             // of the stride so lane zero is always a sample. An end-aligned
             // load must instead select its last lane and count backwards.
             long reverse = dx < 0 ? 1 - span : 0;
+            if (sizeof(T) == 8 && step == 3)
+            {
+                // A four-lane physical window advances just one sample at this
+                // stride. Pack four selected values instead. The last group
+                // starts at column cols - 4, so even the final read is in range.
+                long lastGroup = (cols - 4) * 3;
+                for (long y = 0; y < rows; y++, p += dy)
+                {
+                    T* low = p + reverse;
+                    var hits = TRule.BetterMask(LoadArg64Lanes(low + lastGroup, 3), target);
+                    for (long at = 0; at < lastGroup; at += 12)
+                        hits |= TRule.BetterMask(LoadArg64Lanes(low + at, 3), target);
+                    if (hits == Vector256<T>.Zero) continue;
+                    if (ScanIntegerRow<T, TRule>(p, y, cols, dx, ref best, ref winner)) return winner;
+                    target = Vector256.Create(best);
+                }
+                return winner;
+            }
             uint valid = step == 3 ? 0x49249249u : step == 2 ? 0x55555555u : uint.MaxValue;
             int advance = step == 3 ? lanes - lanes % 3 : lanes;
             long end = span - lanes;
