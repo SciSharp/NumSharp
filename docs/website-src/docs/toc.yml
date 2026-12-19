@@ -115,6 +115,8 @@
     href: articles/neural-network.md
   - name: "Word2vec from Scratch"
     href: articles/word2vec.md
+  - name: "NumSharp Illustrated"
+    href: articles/numsharp-illustrated.md
 # end of Articles
 - name: NumPy API Coverage & Support
   href: coverage-support-dashboard.md
