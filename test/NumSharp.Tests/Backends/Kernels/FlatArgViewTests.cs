@@ -24,6 +24,9 @@ public class FlatArgViewTests
         bool incremental = a.ndim == 1 && a.Shape.strides[0] != 0 &&
             (a.typecode is NPTypeCode.Int64 or NPTypeCode.UInt64 ||
              (a.typecode == NPTypeCode.Decimal && a.size >= 512));
+#if NET8_0
+        incremental |= a.typecode == NPTypeCode.Decimal && a.size >= 512 && !a.Shape.IsBroadcasted;
+#endif
         long expectedRuns = before + (incremental ? 0 : 2);
         Assert.AreEqual(expectedRuns, DefaultEngine.FlatArgViewRuns, $"view dispatch {a.typecode}");
         if (!compareOld) return;
@@ -165,6 +168,20 @@ public class FlatArgViewTests
     }
 
     [TestMethod]
+    public void ConstantComplexRowsAndAnOddTail()
+    {
+        var values = Enumerable.Repeat(new Complex(2, 3), 2 * 258).ToArray();
+        foreach (bool nan in new[] { false, true })
+        {
+            values[^1] = new Complex(2, nan ? double.NaN : 4);
+            using var a = np.array(values);
+            using var matrix = a.reshape(2, 258);
+            using var view = matrix[":,1:"];
+            Check(view, 513, nan ? 513 : 0);
+        }
+    }
+
+    [TestMethod]
     public void DecimalScaleAndNegativeValues()
     {
         var values = Enumerable.Repeat(-2m, 3 * 129).ToArray();
@@ -174,6 +191,11 @@ public class FlatArgViewTests
         using var matrix = a.reshape(3, 129);
         using var view = matrix[":,1:"];
         Check(view, 127, 383);
+        using var range = np.arange(3 * 513);
+        using var decimals = range.astype(NPTypeCode.Decimal);
+        using var big = decimals.reshape(3, 513);
+        using var step = big[":,::2"];
+        Check(step, 770, 0);
     }
 
     [TestMethod]

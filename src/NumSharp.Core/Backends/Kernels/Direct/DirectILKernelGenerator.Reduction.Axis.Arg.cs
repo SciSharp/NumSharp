@@ -444,9 +444,9 @@ namespace NumSharp.Backends.Kernels
             if (double.IsNaN(extreme.Real) || double.IsNaN(extreme.Imaginary))
                 return 0;
 
-            // Unpack four complex numbers. Strictly losing real parts are safe
-            // only with ordered imaginary parts. Four complete ties are safe
-            // too, since both arg reductions retain the first equal value.
+            // Unpack four interleaved complex numbers. Skip only when every
+            // real part strictly loses and no imaginary part is NaN. A real
+            // tie, unordered comparison or improving value needs logical order.
             bool vectorize = Avx.IsSupported && stride == 1 && size >= 64;
             int dense = 0;
             for (long i = 1; i < size; i++)
@@ -460,15 +460,13 @@ namespace NumSharp.Backends.Kernels
                     var best = Vector256.Create(extreme.Real);
                     var loses = op == ReductionOp.ArgMax
                         ? Vector256.LessThan(re, best) : Vector256.GreaterThan(re, best);
-                    if (Avx.MoveMask(loses & Vector256.Equals(im, im)) == 15 ||
-                        Avx.MoveMask(Vector256.Equals(re, best) &
-                                     Vector256.Equals(im, Vector256.Create(extreme.Imaginary))) == 15)
+                    if (Avx.MoveMask(loses & Vector256.Equals(im, im)) == 15)
                     {
                         i += 3;
                         dense = 0;
                         continue;
                     }
-                    // Partial ties or sorted data can require almost every scalar comparison.
+                    // Real ties or sorted data can require almost every scalar comparison.
                     if (++dense == 16) vectorize = false;
                 }
                 var val = data[i * stride];

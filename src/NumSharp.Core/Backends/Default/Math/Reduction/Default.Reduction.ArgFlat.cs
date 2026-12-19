@@ -60,6 +60,12 @@ namespace NumSharp.Backends
                 logical[runs - 1] = step;
             }
 
+#if NET8_0
+            // On .NET 8 the existing Decimal inner loop is faster for large views
+            // without repeated elements. Still collapse broadcast axes of any size.
+            if (a.GetTypeCode == NPTypeCode.Decimal && shape.size >= 512 && unique == shape.size)
+                return false;
+#endif
             if (runs == 0)
             {
                 FlatArgViewRuns++;
@@ -242,12 +248,26 @@ namespace NumSharp.Backends
                     ? i : ArgFoldStrided<decimal, MinDecimalRow>(row, n, 1);
         }
 
+        // A constant row contributes just its first element. Keep this check local to
+        // view runs. Testing for ties on every iteration slows the shared dense loop.
+        private static unsafe bool ConstantComplexRow(Complex* row, long n)
+        {
+            if (!Vector256.IsHardwareAccelerated || n < 2 || row[0] != row[1])
+                return false;
+            var pair = Vector256.Load((double*)row);
+            for (long i = 2; i < n; i += 2)
+                if (!Vector256.EqualsAll(pair, Vector256.Load((double*)(row + Math.Min(i, n - 2)))))
+                    return false;
+            return true;
+        }
+
         private readonly unsafe struct MaxComplexRow : IArgRow<Complex>
         {
             public static bool Decided(Complex v) => double.IsNaN(v.Real) || double.IsNaN(v.Imaginary);
             public static bool Better(Complex v, Complex best)
                 => Decided(v) || v.Real > best.Real || (v.Real == best.Real && v.Imaginary > best.Imaginary);
-            public static long RowSimd(Complex* row, long n) => DirectILKernelGenerator.ArgMaxComplexHelper(row, n);
+            public static long RowSimd(Complex* row, long n)
+                => ConstantComplexRow(row, n) ? 0 : DirectILKernelGenerator.ArgMaxComplexHelper(row, n);
         }
 
         private readonly unsafe struct MinComplexRow : IArgRow<Complex>
@@ -255,7 +275,8 @@ namespace NumSharp.Backends
             public static bool Decided(Complex v) => double.IsNaN(v.Real) || double.IsNaN(v.Imaginary);
             public static bool Better(Complex v, Complex best)
                 => Decided(v) || v.Real < best.Real || (v.Real == best.Real && v.Imaginary < best.Imaginary);
-            public static long RowSimd(Complex* row, long n) => DirectILKernelGenerator.ArgMinComplexHelper(row, n);
+            public static long RowSimd(Complex* row, long n)
+                => ConstantComplexRow(row, n) ? 0 : DirectILKernelGenerator.ArgMinComplexHelper(row, n);
         }
     }
 }
