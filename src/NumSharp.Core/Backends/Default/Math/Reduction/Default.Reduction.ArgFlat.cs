@@ -274,8 +274,13 @@ namespace NumSharp.Backends
                     return isMax ? FoldIntegerRows<T, ArgMaxIntRule<T>>(data, rows, cols, dy, dx)
                                  : FoldIntegerRows<T, ArgMinIntRule<T>>(data, rows, cols, dy, dx);
                 if (dy is 1 or -1 && rows >= 2 * Vector256<T>.Count && cols <= 1024)
+                {
+                    // Keep the original column scan for fewer than four columns.
+                    if (!isMax && typeof(T) == typeof(sbyte) && cols >= 4)
+                        return FoldInt8MinBlocks((sbyte*)data, rows, cols, dy, dx);
                     return isMax ? FoldIntegerColumns<T, ArgMaxIntRule<T>>(data, rows, cols, dy, dx)
                                  : FoldIntegerColumns<T, ArgMinIntRule<T>>(data, rows, cols, dy, dx);
+                }
             }
             return FlatArg<T, ArgMaxIntRule<T>, ArgMinIntRule<T>>(src, plan, isMax);
         }
@@ -457,11 +462,6 @@ namespace NumSharp.Backends
             // A whole column block can be expensive when an absolute extremum
             // occurs near the start. Seed the bound with a short C-order prefix.
             if (ScanIntegerRow<T, TRule>(p, 0, Math.Min(cols, lanes), dx, ref best, ref winner)) return winner;
-            // A full group of four columns amortizes the additional minimum
-            // and lane selection. Keep the original mask loop on narrower views.
-            if (typeof(TRule) == typeof(ArgMinIntRule<sbyte>) && cols >= 4)
-                return FoldInt8MinBlocks((sbyte*)p, rows, cols, dy, dx, Unsafe.As<T, sbyte>(ref best), winner);
-
             var target = Vector256.Create(best);
             for (long y = 0; y < rows; y += lanes)
             {
@@ -482,9 +482,14 @@ namespace NumSharp.Backends
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        private static unsafe long FoldInt8MinBlocks(sbyte* p, long rows, long cols, long dy, long dx, sbyte best, long winner)
+        private static unsafe long FoldInt8MinBlocks(sbyte* p, long rows, long cols, long dy, long dx)
         {
+            if (*p == sbyte.MinValue) return 0;
+            sbyte best = IntegerCornerBound<sbyte, ArgMinIntRule<sbyte>>(p, (rows - 1) * dy, (cols - 1) * dx);
+            long winner = 0;
             int lanes = Vector256<sbyte>.Count;
+            if (ScanIntegerRow<sbyte, ArgMinIntRule<sbyte>>(p, 0, Math.Min(cols, lanes), dx, ref best, ref winner))
+                return winner;
             var target = Vector256.Create(best);
             for (long y = 0; y < rows; y += lanes)
             {
