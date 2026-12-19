@@ -28,10 +28,8 @@ namespace NumSharp.Backends
                 return false;
 
             // Rank one already has an incremental IL loop for 64-bit integers.
-            // Long strided Decimal vectors also fare better in their existing NDIter loop.
             if (rank == 1 && shape.strides[0] != 0 &&
-                (a.GetTypeCode is NPTypeCode.Int64 or NPTypeCode.UInt64 ||
-                 (a.GetTypeCode == NPTypeCode.Decimal && shape.size >= 512)))
+                a.GetTypeCode is NPTypeCode.Int64 or NPTypeCode.UInt64)
                 return false;
 
             long* dims = stackalloc long[rank];
@@ -60,12 +58,10 @@ namespace NumSharp.Backends
                 logical[runs - 1] = step;
             }
 
-#if NET8_0
-            // On .NET 8 the existing Decimal inner loop is faster for large views
-            // without repeated elements. Still collapse broadcast axes of any size.
+            // Keep the existing incremental Decimal loop on large, non-broadcast
+            // views. Both runtimes benefit from collapsing repeated axes at any size.
             if (a.GetTypeCode == NPTypeCode.Decimal && shape.size >= 512 && unique == shape.size)
                 return false;
-#endif
             if (runs == 0)
             {
                 FlatArgViewRuns++;

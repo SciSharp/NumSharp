@@ -22,11 +22,8 @@ public class FlatArgViewTests
         Assert.AreEqual(max, np.argmax(a), $"argmax {a.typecode}");
         Assert.AreEqual(min, np.argmin(a), $"argmin {a.typecode}");
         bool incremental = a.ndim == 1 && a.Shape.strides[0] != 0 &&
-            (a.typecode is NPTypeCode.Int64 or NPTypeCode.UInt64 ||
-             (a.typecode == NPTypeCode.Decimal && a.size >= 512));
-#if NET8_0
+            a.typecode is NPTypeCode.Int64 or NPTypeCode.UInt64;
         incremental |= a.typecode == NPTypeCode.Decimal && a.size >= 512 && !a.Shape.IsBroadcasted;
-#endif
         long expectedRuns = before + (incremental ? 0 : 2);
         Assert.AreEqual(expectedRuns, DefaultEngine.FlatArgViewRuns, $"view dispatch {a.typecode}");
         if (!compareOld) return;
