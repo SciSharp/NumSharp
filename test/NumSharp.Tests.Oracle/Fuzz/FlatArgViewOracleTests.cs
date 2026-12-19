@@ -22,6 +22,64 @@ public class FlatArgViewOracleTests
 
     [TestMethod]
     [TestCategory("FuzzMatrix")]
+    public void FullWidthIntegerStrides()
+    {
+        // NumPy 2.5.4. Multiplication and addition in uint64 wrap before the signed view.
+        // bits = np.arange(8197, dtype='u8') * np.uint64(0xd1342543de82ef95) + np.uint64(0x873ac472ba9a01ed)
+        var bits = new ulong[8197];
+        for (int i = 0; i < bits.Length; i++)
+            bits[i] = unchecked((ulong)i * 0xd1342543de82ef95UL + 0x873ac472ba9a01edUL);
+        using var unsigned = np.array(bits);
+        using var signed = unsigned.view(np.int64);
+        foreach (var (slice, imax, imin, umax, umin) in new[]
+        {
+            ("::2", 1499, 3679, 316, 2496), ("::-1", 5291, 838, 7564, 3111),
+            ("::-2", 2599, 419, 3782, 1602), ("::3", 11, 2728, 1726, 1695),
+            ("::-3", 2721, 4, 1006, 1037), ("::7", 415, 998, 753, 77),
+            ("::-7", 716, 133, 1054, 471)
+        })
+        {
+            using var a = signed[slice];
+            using var b = unsigned[slice];
+            Check(a, imax, imin);
+            Check(b, umax, umin);
+        }
+    }
+
+    [TestMethod]
+    [TestCategory("FuzzMatrix")]
+    public void ShortComplexRowsInBothDirections()
+    {
+        // np.full((17, 2*n-1), 4+0j)[:, ::2]. Flip axes after assigning the extrema.
+        foreach (int n in new[] { 2, 3, 7, 15, 31, 32, 33, 48, 63, 64 })
+        {
+            int width = 2 * n - 1;
+            var values = Enumerable.Repeat(new Complex(4, 0), 17 * width).ToArray();
+            values[3 * width - 1] = new Complex(4, 2);
+            values[5 * width] = new Complex(4, -5);
+            using (var a = np.array(values))
+            using (var matrix = a.reshape(17, width))
+            using (var x = matrix[":,::2"])
+            using (var back = x[":,::-1"])
+            {
+                Check(x, 3 * n - 1, 5 * n);
+                Check(back, 2 * n, 6 * n - 1);
+            }
+            values[6 * width + 2] = new Complex(-100, double.NaN);
+            values[8 * width] = new Complex(double.NaN, 3);
+            using var raw = np.array(values);
+            using var m = raw.reshape(17, width);
+            using var step = m[":,::2"];
+            using var reverse = step[":,::-1"];
+            using var both = step["::-1,::-1"];
+            Check(step, 6 * n + 1, 6 * n + 1);
+            Check(reverse, 7 * n - 2, 7 * n - 2);
+            Check(both, 9 * n - 1, 9 * n - 1);
+        }
+    }
+
+    [TestMethod]
+    [TestCategory("FuzzMatrix")]
     public void RavelAxisIndexInLogicalOrder()
     {
         // NumPy 2.5.4: x = ((np.arange(37*1025)*37+1)%113).reshape(37,1025).astype(dt)

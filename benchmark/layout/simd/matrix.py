@@ -59,6 +59,50 @@ def flat_arg_cases():
                 for layout in LAYOUTS + ("step-reverse",):
                     yield Case("special", op, dtype, layout, (17, 129))
 
+    # Append to preserve the original flat-arg IDs 0..3801. The common random
+    # inputs alone do not exercise frequent changes of winner or long ties.
+    for op in ("argmax.flat", "argmin.flat"):
+        for dtype in ("int64", "uint64"):
+            for layout in ("step", "reverse"):
+                for n in (17, 18, 19, 33, 34, 65, 4099, 65537):
+                    for mode in ("full-range", "increasing", "decreasing", "ties", "last"):
+                        yield Case("edge64", op, dtype, layout, (n,), mode=mode)
+        for layout in ("offset", "step", "reverse", "F"):
+            for n in (2, 3, 7, 15, 31, 32, 33, 63, 64):
+                for mode in ("increasing", "decreasing", "ties", "imaginary", "last-nan", "infinities"):
+                    yield Case("edgecomplex", op, "complex128", layout, (8192 // n, n), mode=mode)
+
+
+def arg_values(case):
+    """Data-dependent controls for integer blocks and lexicographic comparisons."""
+    dtype = np.dtype(case.dtype)
+    size = int(np.prod(case.shape))
+    mode = case.mode
+    if mode == "full-range":
+        bounds = np.iinfo(dtype)
+        return np.random.default_rng(345).integers(bounds.min, bounds.max, size, dtype=dtype, endpoint=True)
+    if mode in ("increasing", "decreasing"):
+        data = np.arange(size, dtype=dtype)
+        if dtype.kind == "u":
+            data += np.uint64(1 << 63)
+        elif dtype.kind == "i":
+            data -= size // 2
+        return (data if mode == "increasing" else data[::-1]).reshape(case.shape)
+    data = np.ones(case.shape, dtype=dtype)
+    if mode == "last":
+        data[-1] = 2 if case.op == "argmax.flat" else 0
+    elif mode == "imaginary":
+        data.imag.flat[:] = np.arange(size) % 97
+    elif mode == "last-nan":
+        data.flat[0] = 2 if case.op == "argmax.flat" else 0
+        data.flat[-1] = complex(1, np.nan)
+    elif mode == "infinities":
+        data.imag.flat[::2] = np.inf
+        data.imag.flat[1::2] = -np.inf
+    elif mode != "ties":
+        raise ValueError(mode)
+    return data
+
 
 def cases(flat_arg=False):
     if flat_arg:
@@ -182,7 +226,7 @@ def prepare(c, path):
     special = profile == "special"
     logical = shape
     actual = (shape[0], 1) if mode == "outer" else shape
-    data = np.asarray(values(actual, dtype, name, special))
+    data = arg_values(c) if profile in ("edge64", "edgecomplex") else np.asarray(values(actual, dtype, name, special))
     if profile == "late":
         # Move the first decisive Boolean or the only extremum to the end of the unique input.
         data.fill(0 if name == "argmax" else 1)

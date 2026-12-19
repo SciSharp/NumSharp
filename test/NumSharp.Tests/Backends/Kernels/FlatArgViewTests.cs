@@ -21,9 +21,7 @@ public class FlatArgViewTests
         long before = DefaultEngine.FlatArgViewRuns;
         Assert.AreEqual(max, np.argmax(a), $"argmax {a.typecode}");
         Assert.AreEqual(min, np.argmin(a), $"argmin {a.typecode}");
-        bool incremental = a.ndim == 1 && a.Shape.strides[0] != 0 &&
-            a.typecode is NPTypeCode.Int64 or NPTypeCode.UInt64;
-        incremental |= a.typecode == NPTypeCode.Decimal && a.size >= 512 && !a.Shape.IsBroadcasted;
+        bool incremental = a.typecode == NPTypeCode.Decimal && a.size >= 512 && !a.Shape.IsBroadcasted;
         long expectedRuns = before + (incremental ? 0 : 2);
         Assert.AreEqual(expectedRuns, DefaultEngine.FlatArgViewRuns, $"view dispatch {a.typecode}");
         if (!compareOld) return;
@@ -146,6 +144,71 @@ public class FlatArgViewTests
         Check(view, 1, 0);
         using var line = raw["0,::-1"];
         Check(line, 1, 0);
+    }
+
+    [TestMethod]
+    public void IntegerBlocksIgnoreGapsAndKeepEarlierEndpointTies()
+    {
+        foreach (int n in new[] { 16, 17, 18, 19, 32, 33, 34, 35, 63, 64, 65, 66, 67, 129, 4099 })
+        {
+            Test<long>(n);
+            Test<ulong>(n);
+        }
+
+        static void Test<T>(int n) where T : unmanaged, IBinaryInteger<T>, IMinMaxValue<T>
+        {
+            var data = new T[2 * n - 1];
+            for (int i = 0; i < data.Length; i++)
+                data[i] = i % 2 == 0 ? T.CreateChecked(2) : i % 4 == 1 ? T.MaxValue : T.MinValue;
+            data[0] = T.CreateChecked(3);
+            data[6] = data[^1] = T.MaxValue;
+            data[2] = data[^3] = T.MinValue;
+            using (var a = np.array(data))
+            {
+                using var step = a["::2"];
+                using var back = a["::-2"];
+                Check(step, 3, 1);
+                Check(back, 0, 1);
+            }
+            // The penultimate representable value must not displace the true final maximum.
+            data[6] = T.MaxValue - T.One;
+            using (var a = np.array(data))
+            {
+                using var step = a["::2"];
+                Check(step, n - 1, 1);
+            }
+            data[^3] = T.MinValue + T.One;
+            data[^1] = T.MinValue;
+            using (var a = np.array(data))
+            {
+                using var step = a["::2"];
+                Check(step, 3, 1);
+            }
+        }
+    }
+
+    [TestMethod]
+    public void ComplexPairsPreserveImaginaryTiesAndTailNaNs()
+    {
+        foreach (int n in new[] { 2, 3, 7, 15, 31, 32, 33, 48, 63, 64 })
+        {
+            var values = Enumerable.Repeat(Complex.One, 17 * (2 * n - 1)).ToArray();
+            values[0] = new Complex(-0.0, 0);
+            values[^1] = new Complex(9, -1);
+            values[2 * n + 1] = new Complex(9, 2);
+            using (var a = np.array(values))
+            using (var m = a.reshape(17, 2 * n - 1))
+            using (var x = m[":,::2"])
+                Check(x, n + 1, 0);
+
+            // A strictly losing real part cannot hide an imaginary NaN, including
+            // in the unpaired final sample of an odd row.
+            values[4 * (2 * n - 1) - 1] = new Complex(double.NegativeInfinity, double.NaN);
+            using var raw = np.array(values);
+            using var matrix = raw.reshape(17, 2 * n - 1);
+            using var view = matrix[":,::2"];
+            Check(view, 4 * n - 1, 4 * n - 1);
+        }
     }
 
     [TestMethod]

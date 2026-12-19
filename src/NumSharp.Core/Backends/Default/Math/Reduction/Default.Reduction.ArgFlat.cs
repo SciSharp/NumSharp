@@ -2,6 +2,7 @@ using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 using NumSharp.Backends.Kernels;
 
 namespace NumSharp.Backends
@@ -27,10 +28,21 @@ namespace NumSharp.Backends
             if (DisableFlatArgView || rank > AxisArgMaxDims)
                 return false;
 
-            // Rank one already has an incremental IL loop for 64-bit integers.
+            // A vector needs no cursor. Its logical index is the stride loop counter.
             if (rank == 1 && shape.strides[0] != 0 &&
                 a.GetTypeCode is NPTypeCode.Int64 or NPTypeCode.UInt64)
-                return false;
+            {
+                long* data = (long*)a.Address + shape.offset;
+                long n = shape.size, stride = shape.strides[0];
+                index = a.GetTypeCode == NPTypeCode.Int64
+                    ? (isMax ? FoldInt64Vector<long, ArgMaxIntRule<long>>(data, n, stride)
+                             : FoldInt64Vector<long, ArgMinIntRule<long>>(data, n, stride))
+                    : (isMax ? FoldInt64Vector<ulong, ArgMaxIntRule<ulong>>((ulong*)data, n, stride)
+                             : FoldInt64Vector<ulong, ArgMinIntRule<ulong>>((ulong*)data, n, stride));
+                GC.KeepAlive(a);
+                FlatArgViewRuns++;
+                return true;
+            }
 
             long* dims = stackalloc long[rank];
             long* input = stackalloc long[rank];
@@ -96,12 +108,147 @@ namespace NumSharp.Backends
                 case NPTypeCode.Single: index = FlatArgFloat<float>(src, plan, isMax); break;
                 case NPTypeCode.Double: index = FlatArgFloat<double>(src, plan, isMax); break;
                 case NPTypeCode.Decimal: index = FlatArg<decimal, MaxDecimalRow, MinDecimalRow>(src, plan, isMax); break;
-                case NPTypeCode.Complex: index = FlatArg<Complex, MaxComplexRow, MinComplexRow>(src, plan, isMax); break;
+                case NPTypeCode.Complex:
+                    index = plan.AxisLength < 64 && Vector256.IsHardwareAccelerated
+                        ? (isMax ? FoldComplexPairs<MaxComplexRow>((Complex*)src + plan.SrcBase, plan)
+                                 : FoldComplexPairs<MinComplexRow>((Complex*)src + plan.SrcBase, plan))
+                        : FlatArg<Complex, MaxComplexRow, MinComplexRow>(src, plan, isMax);
+                    break;
                 default: return false;
             }
             GC.KeepAlive(a);
             FlatArgViewRuns++;
             return true;
+        }
+
+        // Only a strictly better sample can change an integer winner. Test sixteen
+        // logical samples at once. Their vector order is immaterial: any block with
+        // a hit is read in logical order to recover the first winning index.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe long FoldInt64Vector<T, TRule>(T* src, long n, long stride)
+            where T : unmanaged, IBinaryInteger<T>, IMinMaxValue<T> where TRule : struct, IArgRule<T>
+        {
+            if (!Avx2.IsSupported || n < 18 || stride is not (-1 or 2 or -2))
+                return ArgFoldStrided<T, TRule>(src, n, stride);
+
+            T best = *src;
+            if (TRule.Decided(best))
+                return 0;
+            // The last element is always in the scalar tail. Use its predecessor
+            // (successor for min) as a bound so an earlier equal value still wins.
+            // A strict improvement over the first value makes the adjustment safe.
+            T last = src[(n - 1) * stride];
+            if (TRule.Better(last, best))
+                best = typeof(TRule) == typeof(ArgMaxIntRule<T>) ? last - T.One : last + T.One;
+            long winner = 0;
+            var target = Vector256.Create(best);
+            // Leave both endpoints outside the SIMD loop. The final unused lane
+            // for stride two lies between samples, even on a backwards view.
+            bool step = stride != -1;
+            int width = step ? 8 : 4;
+            long i = 1;
+            T* block = src + (stride < 0 ? 16 * stride : stride);
+            for (; i <= n - 17; i += 16, block += 16 * stride)
+            {
+                var a = TRule.BetterMask(LoadArg64Lanes(block, step), target);
+                var b = TRule.BetterMask(LoadArg64Lanes(block + width, step), target);
+                var c = TRule.BetterMask(LoadArg64Lanes(block + 2 * width, step), target);
+                var d = TRule.BetterMask(LoadArg64Lanes(block + 3 * width, step), target);
+                if (((a | b) | (c | d)) == Vector256<T>.Zero)
+                    continue;
+
+                T* p = src + i * stride;
+                for (int j = 0; j < 16; j++, p += stride)
+                {
+                    if (!TRule.Better(*p, best))
+                        continue;
+                    best = *p;
+                    winner = i + j;
+                    if (TRule.Decided(best))
+                        return winner;
+                }
+                target = Vector256.Create(best);
+            }
+
+            for (T* p = src + i * stride; i < n; i++, p += stride)
+            {
+                if (!TRule.Better(*p, best))
+                    continue;
+                best = *p;
+                winner = i;
+            }
+            return winner;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static unsafe Vector256<T> LoadArg64Lanes<T>(T* p, bool step) where T : unmanaged
+        {
+            // UnpackLow selects samples 0, 4, 2, 6 and discards all four gaps.
+            var a = Vector256.Load(p);
+            return step ? Avx2.UnpackLow(a.AsInt64(), Vector256.Load(p + 4).AsInt64()).As<long, T>() : a;
+        }
+
+        // A pair cannot improve the winner when both real parts strictly lose
+        // and the imaginary parts are ordered, or both components independently
+        // lose or tie. Either test fails on NaN, leaving it to the scalar rule.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe long FoldComplexPairs<TRule>(Complex* src, in AxisArgPlan p)
+            where TRule : struct, IArgRow<Complex>
+        {
+            bool max = typeof(TRule) == typeof(MaxComplexRow);
+            double limit = max ? double.PositiveInfinity : double.NegativeInfinity;
+            Complex best = *src;
+            if (TRule.Decided(best))
+                return 0;
+
+            // A strict loss to the final real component also cannot win. This
+            // initial bound avoids an update per element on monotone inputs.
+            long stride = p.AxisStride;
+            long last = (p.AxisLength - 1) * stride;
+            for (int d = 0; d < p.OuterCount; d++)
+                last += (p.OuterDims[d] - 1) * p.OuterIn[d];
+            double end = src[last].Real;
+            double bound = (max ? end > best.Real : end < best.Real) ? end : best.Real;
+
+            var real = Vector256.Create(bound, limit, bound, limit);
+            var both = Vector256.Create(best.Real, best.Imaginary, best.Real, best.Imaginary);
+            long winner = 0;
+            var cursor = new AxisArgCursor(p);
+            for (long r = 0; r < p.OuterTotal; r++)
+            {
+                Complex* x = src + cursor.In;
+                for (long i = 0; i < p.AxisLength; i++, x += stride)
+                {
+                    if (i + 1 < p.AxisLength)
+                    {
+                        var pair = Vector256.Create(Vector128.Load((double*)x), Vector128.Load((double*)(x + stride)));
+                        if (max ? Vector256.LessThanAll(pair, real) || Vector256.LessThanOrEqualAll(pair, both)
+                                : Vector256.GreaterThanAll(pair, real) || Vector256.GreaterThanOrEqualAll(pair, both))
+                        {
+                            i++;
+                            x += stride;
+                            continue;
+                        }
+                    }
+
+                    Complex v = *x;
+                    // The unmatched tail of an odd row must observe the same
+                    // bound. An unordered imaginary component always wins.
+                    if ((max ? v.Real < bound : v.Real > bound) && !double.IsNaN(v.Imaginary))
+                        continue;
+                    if (!TRule.Better(v, best))
+                        continue;
+                    winner = cursor.Out + i * p.LaneOutStride;
+                    if (TRule.Decided(v))
+                        return winner;
+                    best = v;
+                    bound = v.Real;
+                    real = Vector256.Create(bound, limit, bound, limit);
+                    both = Vector256.Create(v.Real, v.Imaginary, v.Real, v.Imaginary);
+                }
+                cursor.Advance();
+            }
+            return winner;
         }
 
         private static unsafe long FlatArgInt<T>(void* src, in AxisArgPlan plan, bool isMax)
