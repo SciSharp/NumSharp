@@ -233,12 +233,10 @@ namespace NumSharp.Backends
         }
 
         /// <summary>
-        /// One argmax / argmin selection rule — NumPy's per-dtype <c>@TYPE@_argmax</c> / <c>_argmin</c> predicate — in its
-        /// scalar, vector and whole-row forms, as static members so each <c>(T, rule)</c> pair specializes the fold loops
-        /// with no call or branch left in the hot path.
+        /// Selection rule shared by the C-order flat walk and axis reductions.
         /// </summary>
         /// <typeparam name="T">The lane type as stored (Boolean is read as its bytes, Char as its UInt16 bits).</typeparam>
-        internal unsafe interface IArgRule<T> where T : unmanaged
+        internal unsafe interface IArgRow<T> where T : unmanaged
         {
             /// <summary>
             /// Whether <paramref name="v"/>, met LATER along the axis, replaces the running <paramref name="best"/>. Strict,
@@ -257,7 +255,20 @@ namespace NumSharp.Backends
             /// <returns><see langword="true"/> when the answer can no longer change.</returns>
             static abstract bool Decided(T best);
 
-            /// <summary>The per-lane <see cref="Better"/>: all-ones lanes where <paramref name="v"/> replaces <paramref name="best"/>.</summary>
+            /// <summary>
+            /// Folds one CONTIGUOUS row with the flat SIMD argmax / argmin kernel of the dtype — the same kernel
+            /// <c>np.argmax(a)</c> runs, so a row answer is exactly what a flat call on that row would return.
+            /// </summary>
+            /// <param name="row">First element of the row.</param>
+            /// <param name="n">Row length (at least 2).</param>
+            /// <returns>The row's argmax / argmin index.</returns>
+            static abstract long RowSimd(T* row, long n);
+        }
+
+        /// <summary>Vector lane predicates for reductions across independent outputs.</summary>
+        internal unsafe interface IArgRule<T> : IArgRow<T> where T : unmanaged
+        {
+            /// <summary>The per-lane <see cref="IArgRow{T}.Better"/>: all-ones lanes where <paramref name="v"/> replaces <paramref name="best"/>.</summary>
             /// <param name="v">Candidates from one later row.</param>
             /// <param name="best">The running best of the same lanes.</param>
             /// <returns>The replace mask.</returns>
@@ -274,22 +285,13 @@ namespace NumSharp.Backends
             /// <param name="best">The running best after this row.</param>
             /// <returns>The undecided mask.</returns>
             static abstract Vector256<T> UndecidedMask(Vector256<T> best);
-
-            /// <summary>
-            /// Folds one CONTIGUOUS row with the flat SIMD argmax / argmin kernel of the dtype — the same kernel
-            /// <c>np.argmax(a)</c> runs, so a row answer is exactly what a flat call on that row would return.
-            /// </summary>
-            /// <param name="row">First element of the row.</param>
-            /// <param name="n">Row length (at least 2).</param>
-            /// <returns>The row's argmax / argmin index.</returns>
-            static abstract long RowSimd(T* row, long n);
         }
 
         /// <summary>
-        /// Float argmax (Single / Double): NumPy's <c>!(v &lt;= best)</c> rule — the first NaN wins and is final, ties keep
+        /// Float argmax. NumPy's <c>!(v &lt;= best)</c> rule means the first NaN wins and is final, ties keep
         /// the earlier index (<c>-0.0 == +0.0</c>).
         /// </summary>
-        /// <typeparam name="T"><see cref="float"/> or <see cref="double"/>.</typeparam>
+        /// <typeparam name="T">Single or Double. Half uses only the row methods in the flat view walk.</typeparam>
         internal readonly unsafe struct ArgMaxFloatRule<T> : IArgRule<T> where T : unmanaged, IFloatingPointIeee754<T>
         {
             /// <inheritdoc />
@@ -324,16 +326,18 @@ namespace NumSharp.Backends
 
             /// <inheritdoc />
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public static long RowSimd(T* row, long n) => typeof(T) == typeof(double)
-                ? DirectILKernelGenerator.ArgMaxDoubleNaNHelper(row, n)
-                : DirectILKernelGenerator.ArgMaxFloatNaNHelper(row, n);
+            public static long RowSimd(T* row, long n) => typeof(T) == typeof(Half)
+                ? DirectILKernelGenerator.ArgMaxHalfNaNHelper(row, n)
+                : typeof(T) == typeof(double)
+                    ? DirectILKernelGenerator.ArgMaxDoubleNaNHelper(row, n)
+                    : DirectILKernelGenerator.ArgMaxFloatNaNHelper(row, n);
         }
 
         /// <summary>
-        /// Float argmin (Single / Double): NumPy's <c>!(v &gt;= best)</c> rule — the first NaN wins and is final, ties keep
+        /// Float argmin. NumPy's <c>!(v &gt;= best)</c> rule means the first NaN wins and is final, ties keep
         /// the earlier index (<c>-0.0 == +0.0</c>).
         /// </summary>
-        /// <typeparam name="T"><see cref="float"/> or <see cref="double"/>.</typeparam>
+        /// <typeparam name="T">Single or Double. Half uses only the row methods in the flat view walk.</typeparam>
         internal readonly unsafe struct ArgMinFloatRule<T> : IArgRule<T> where T : unmanaged, IFloatingPointIeee754<T>
         {
             /// <inheritdoc />
@@ -363,9 +367,11 @@ namespace NumSharp.Backends
 
             /// <inheritdoc />
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public static long RowSimd(T* row, long n) => typeof(T) == typeof(double)
-                ? DirectILKernelGenerator.ArgMinDoubleNaNHelper(row, n)
-                : DirectILKernelGenerator.ArgMinFloatNaNHelper(row, n);
+            public static long RowSimd(T* row, long n) => typeof(T) == typeof(Half)
+                ? DirectILKernelGenerator.ArgMinHalfNaNHelper(row, n)
+                : typeof(T) == typeof(double)
+                    ? DirectILKernelGenerator.ArgMinDoubleNaNHelper(row, n)
+                    : DirectILKernelGenerator.ArgMinFloatNaNHelper(row, n);
         }
 
         /// <summary>Integer argmax (every signed/unsigned width, Char as UInt16): strict <c>&gt;</c>, so the first maximum wins.</summary>
@@ -857,7 +863,7 @@ namespace NumSharp.Backends
         /// <returns>The index, in logical axis order, of the first occurrence of the extreme.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static unsafe long ArgFoldStrided<T, TRule>(T* p, long n, long stride)
-            where T : unmanaged where TRule : struct, IArgRule<T>
+            where T : unmanaged where TRule : struct, IArgRow<T>
         {
             T best = *p;
             if (TRule.Decided(best))

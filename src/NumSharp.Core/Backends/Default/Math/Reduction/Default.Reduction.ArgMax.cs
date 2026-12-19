@@ -145,8 +145,8 @@ namespace NumSharp.Backends
 
             if (axis_ == null)
             {
-                // Use IL-generated kernels for element-wise reduction
-                var r = NewScalar(argmax_elementwise_il(arr));
+                var r = NewScalar(!shape.IsContiguous && TryFlatArgView(arr, isMax: true, out long index)
+                    ? index : argmax_elementwise_il(arr));
                 if (keepdims)
                 {
                     // NumPy: keepdims preserves the number of dimensions, all set to 1

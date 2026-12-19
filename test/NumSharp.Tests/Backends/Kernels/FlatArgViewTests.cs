@@ -1,0 +1,228 @@
+using System;
+using System.Linq;
+using System.Numerics;
+using NumSharp.Backends;
+
+namespace NumSharp.Tests.Backends.Kernels;
+
+[TestClass]
+public class FlatArgViewTests
+{
+    private static readonly NPTypeCode[] Types =
+    {
+        NPTypeCode.Boolean, NPTypeCode.Byte, NPTypeCode.SByte, NPTypeCode.Int16, NPTypeCode.UInt16,
+        NPTypeCode.Int32, NPTypeCode.UInt32, NPTypeCode.Int64, NPTypeCode.UInt64, NPTypeCode.Char,
+        NPTypeCode.Half, NPTypeCode.Single, NPTypeCode.Double, NPTypeCode.Decimal, NPTypeCode.Complex
+    };
+
+    private static void Check(NDArray a, long max, long min, bool compareOld = true)
+    {
+        Assert.IsFalse(a.Shape.IsContiguous);
+        long before = DefaultEngine.FlatArgViewRuns;
+        Assert.AreEqual(max, np.argmax(a), $"argmax {a.typecode}");
+        Assert.AreEqual(min, np.argmin(a), $"argmin {a.typecode}");
+        bool incremental = a.ndim == 1 && a.Shape.strides[0] != 0 &&
+            (a.typecode is NPTypeCode.Int64 or NPTypeCode.UInt64 ||
+             (a.typecode == NPTypeCode.Decimal && a.size >= 512));
+        long expectedRuns = before + (incremental ? 0 : 2);
+        Assert.AreEqual(expectedRuns, DefaultEngine.FlatArgViewRuns, $"view dispatch {a.typecode}");
+        if (!compareOld) return;
+        try
+        {
+            DefaultEngine.DisableFlatArgView = true;
+            Assert.AreEqual(max, np.argmax(a), $"old argmax {a.typecode}");
+            Assert.AreEqual(min, np.argmin(a), $"old argmin {a.typecode}");
+        }
+        finally { DefaultEngine.DisableFlatArgView = false; }
+        Assert.AreEqual(expectedRuns, DefaultEngine.FlatArgViewRuns);
+    }
+
+    [TestMethod]
+    public void FirstInLogicalCOrderAcrossAllStorageTypes()
+    {
+        // NumPy 2.5.4. Boolean casting collapses every positive value to True.
+        using var source = np.array(new[,] { { 1, 0, 0, 3 }, { 3, 2, 1, 1 }, { 1, 0, 3, 1 } });
+        foreach (var type in Types)
+        {
+            using var a = source.astype(type);
+            var bytes = a.tobytes();
+            a.setflags(write: false);
+            using var t = a.T;
+            using var rev = a[":,::-1"];
+            using var step = a["::-1,::2"];
+            using var first = a[":,:1"];
+            using var column = np.broadcast_to(first, new Shape(3, 4097));
+            using var top = a[":1,:"];
+            using var row = np.broadcast_to(top, new Shape(31, 4));
+            bool boolean = type == NPTypeCode.Boolean;
+            Check(t, boolean ? 0 : 1, 3);
+            Check(rev, 0, 1);
+            Check(step, boolean ? 0 : 1, 5);
+            Check(column, boolean ? 0 : 4097, 0);
+            Check(row, boolean ? 0 : 3, 1);
+            CollectionAssert.AreEqual(bytes, a.tobytes());
+            Assert.IsFalse(a.Shape.IsWriteable);
+        }
+    }
+
+    [TestMethod]
+    public void SteppedRowsEndAtTheAllocationBoundary()
+    {
+        // Every 2nd sample. The unused slots hold larger values, so over-reading a gap is observable.
+        foreach (var type in Types)
+        {
+            int tile = 16384 / type.SizeOf();
+            foreach (int n in new[] { 2, 15, 31, 32, 33, 63, 64, 65, tile - 1, tile, tile + 1, tile * 2 + 3 })
+            {
+                var data = new byte[2 * n - 1];
+                for (int i = 1; i < data.Length; i += 2) data[i] = 7;
+                data[^1] = 1;
+                using var raw = np.array(data);
+                using var a = raw.astype(type);
+                using var stepped = a["::2"];
+                using var backwards = a["::-2"];
+                Check(stepped, n - 1, 0);
+                Check(backwards, 0, 1);
+            }
+        }
+    }
+
+    [TestMethod]
+    public void BroadcastAxesKeepTheirOriginalIndexMultipliers()
+    {
+        using var data = np.array(new[] { 3, 1, 3, 5, 0, 4 });
+        using var parent = data.reshape(2, 1, 3);
+        using var a = np.broadcast_to(parent, new Shape(2, 33, 3));
+        using var reverse = a["::-1,:,::-1"];
+        using var permuted = np.transpose(a, new[] { 1, 2, 0 });
+        Check(a, 99, 100);
+        Check(reverse, 2, 1);
+        Check(permuted, 1, 3);
+        using var result = np.argmax(a, keepdims: true);
+        CollectionAssert.AreEqual(new long[] { 1, 1, 1 }, result.shape);
+        Assert.AreEqual(NPTypeCode.Int64, result.typecode);
+        Assert.AreEqual(99L, result.GetAtIndex<long>(0));
+        // NumPy ravel_multi_index((1,0,k), (2,2147483651,3)). Six stored elements.
+        using var huge = np.broadcast_to(parent, new Shape(2L, 2147483651L, 3L));
+        Check(huge, 6442450953L, 6442450954L, compareOld: false);
+        using var scalar = NDArray.Scalar(4);
+        using var all = np.broadcast_to(scalar, new Shape(65537, 65537));
+        Check(all, 0, 0, compareOld: false);
+    }
+
+    [TestMethod]
+    public void CrossTileNaNsAndSignedZerosPreserveFirstPosition()
+    {
+        foreach (var type in new[] { NPTypeCode.Half, NPTypeCode.Single, NPTypeCode.Double })
+        {
+            int tile = 16384 / type.SizeOf();
+            var data = new double[2 * (tile + 3) - 1];
+            data[0] = -0.0;
+            using var zeros = np.array(data);
+            using var cast = zeros.astype(type);
+            using var step = cast["::2"];
+            Check(step, 0, 0);
+            data[0] = double.PositiveInfinity;
+            data[2] = double.NegativeInfinity;
+            data[2 * tile] = data[2 * tile + 2] = double.NaN;
+            using var raw = np.array(data);
+            using var a = raw.astype(type);
+            using var view = a["::2"];
+            Check(view, tile, tile);
+        }
+    }
+
+    [TestMethod]
+    public void RawBooleanBytesAndUnsignedExtremes()
+    {
+        using var bits = np.array(new byte[] { 0, 2, 128, 0, 255 });
+        using var flags = bits.view(np.bool_);
+        using var reversed = flags["::-1"];
+        // 0xff is already true. A larger raw byte must never displace the first nonzero byte.
+        Check(reversed, 0, 1, compareOld: false);
+        using var raw = np.array(new ulong[,] { { ulong.MaxValue - 1, 0, ulong.MaxValue, 0 },
+                                                { ulong.MaxValue, 4, ulong.MaxValue - 2, 4 } });
+        using var view = raw[":,::-1"];
+        Check(view, 1, 0);
+        using var line = raw["0,::-1"];
+        Check(line, 1, 0);
+    }
+
+    [TestMethod]
+    public void ComplexLexicographicOrderAndEitherNaNComponent()
+    {
+        using var z = np.array(new[,] { { new Complex(4, 0), new Complex(1, 2), new Complex(1, 5) },
+                                        { Complex.Zero, new Complex(4, 6), new Complex(4, 5) } });
+        using var rev = z[":,::-1"];
+        Check(rev, 4, 5);
+        var values = new Complex[2 * (1024 + 5) - 1];
+        values[0] = new Complex(4, 0);
+        values[2048] = new Complex(double.PositiveInfinity, double.NaN);
+        values[2050] = new Complex(double.NaN, 9);
+        using var raw = np.array(values);
+        using var step = raw["::2"];
+        Check(step, 1024, 1024);
+    }
+
+    [TestMethod]
+    public void DecimalScaleAndNegativeValues()
+    {
+        var values = Enumerable.Repeat(-2m, 3 * 129).ToArray();
+        values[128] = values[130] = -1.00m;
+        values[^1] = decimal.MinValue;
+        using var a = np.array(values);
+        using var matrix = a.reshape(3, 129);
+        using var view = matrix[":,1:"];
+        Check(view, 127, 383);
+    }
+
+    [TestMethod]
+    public void OutputShapeNarrowingAndRejectedDestinations()
+    {
+        using var a = np.arange(600);
+        using var matrix = a.reshape(2, 300);
+        using var rev = matrix[":,::-1"];
+        using var storage = np.zeros(new Shape(1, 3), NPTypeCode.SByte);
+        using var target = storage[":,1:2"];
+        Assert.AreSame(target, np.argmax(rev, @out: target, keepdims: true));
+        CollectionAssert.AreEqual(new sbyte[] { 0, 44, 0 }, storage.ToArray<sbyte>());
+        using var wrong = np.zeros(new Shape(1), NPTypeCode.Int64);
+        var error = Assert.ThrowsException<ValueError>(() => np.argmin(rev, @out: wrong));
+        Assert.AreEqual("output array does not match result of np.argmin.", error.Message);
+        Assert.AreEqual(299L, np.argmin(rev));
+    }
+
+    [TestMethod]
+    public void RankLimitAndZeroStrideRankOne()
+    {
+        using var a = np.array(new[] { 2, 0, 5, 4 });
+        foreach (int rank in new[] { 64, 65 })
+        {
+            long[] shape = Enumerable.Repeat(1L, rank).ToArray();
+            shape[0] = 3;
+            shape[^1] = 4;
+            using var view = np.broadcast_to(a, new Shape(shape));
+            long start = DefaultEngine.FlatArgViewRuns;
+            Assert.AreEqual(2L, np.argmax(view));
+            Assert.AreEqual(1L, np.argmin(view));
+            Assert.AreEqual(start + (rank == 64 ? 2 : 0), DefaultEngine.FlatArgViewRuns);
+        }
+        using var constant = NDArray.Scalar(1L);
+        using var v = np.broadcast_to(constant, new Shape(2147483651L));
+        Check(v, 0, 0, compareOld: false);
+    }
+
+    [TestMethod]
+    public void ContiguousAndExplicitAxisKeepTheirOwnDispatch()
+    {
+        using var a = np.arange(91);
+        using var matrix = a.reshape(7, 13);
+        using var view = matrix["::-1,::-3"];
+        Check(view, 0, 34);
+        long before = DefaultEngine.FlatArgViewRuns;
+        Assert.AreEqual(90L, np.argmax(matrix));
+        using var byAxis = np.argmin(view, axis: 1);
+        CollectionAssert.AreEqual(Enumerable.Repeat(4L, 7).ToArray(), byAxis.ToArray<long>());
+        Assert.AreEqual(before, DefaultEngine.FlatArgViewRuns);
+    }
+}
