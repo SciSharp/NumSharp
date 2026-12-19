@@ -277,8 +277,8 @@ namespace NumSharp.Backends.Kernels
         /// </summary>
         internal static bool CanUseUnarySimd(UnaryKernelKey key)
         {
-            // SIMD only for same-type operations
-            if (!key.IsSameType)
+            // Direct callers such as polynomial helpers also need the scalar loop.
+            if (VectorBits == 0 || !key.IsSameType)
                 return false;
 
             // 'positive' is identity — a pure load→store copy vectorizes for every SIMD-capable

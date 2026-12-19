@@ -871,6 +871,15 @@ namespace NumSharp.Utilities
                 double imOut = Fma.MultiplyAddScalar(imV, reV, Vector128.CreateScalarUnsafe(re * im)).ToScalar();
                 return new Complex(reOut, imOut);
             }
+            // A portable FMA needs a negated addend for the real part. Negating
+            // an imaginary NaN there would flip its sign. NumPy's complex square
+            // propagates the first NaN, quieted, to both components.
+            if (double.IsNaN(re) || double.IsNaN(im))
+            {
+                double nan = double.IsNaN(re) ? re : im;
+                nan = BitConverter.UInt64BitsToDouble(BitConverter.DoubleToUInt64Bits(nan) | 0x0008000000000000UL);
+                return new Complex(nan, nan);
+            }
             // Off x86 (e.g. AArch64): the SAME fused re*re-im*im / im*re+re*im via portable
             // Math.FusedMultiplyAdd (hardware VFMA where present, correctly-rounded software FMA
             // otherwise), so complex square is arch-consistent with the vfmaddsub path above — NOT

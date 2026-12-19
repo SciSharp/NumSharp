@@ -95,7 +95,7 @@ namespace NumSharp.Backends.Kernels
         /// split rule (<c>n2 = n/2; n2 -= n2 % 8</c>) reproduces <c>np.add.reduce</c> bit for bit. Used by the
         /// streaming (no-temp) fused reductions of <c>np.evaluate</c> (DefaultEngine.Evaluate.Stream.cs).
         /// </summary>
-        /// <returns>The typed fold, or null when the host has no SIMD pairwise kernel (the caller keeps its fallback).</returns>
+        /// <returns>The typed fold, or null if the kernel cannot be emitted.</returns>
         internal static PairwiseFoldDouble TryGetPairwiseFoldDouble()
             => TryGetPairwiseFold(NPTypeCode.Double, ref s_pwFoldDouble);
 
@@ -119,7 +119,7 @@ namespace NumSharp.Backends.Kernels
         /// <summary>
         /// Build (once) and publish a typed delegate over the cached pairwise fold for <paramref name="tc"/>.
         /// Emitting the per-chunk kernel first is what populates <see cref="_pwFolds"/> (the kernel <c>call</c>s the
-        /// fold), so a host without SIMD / dynamic codegen yields null here exactly where
+        /// fold), so a host without dynamic codegen yields null here exactly where
         /// <see cref="TryEmitPairwiseSumKernel"/> does. Two racing threads may each bind a delegate to the same
         /// immutable DynamicMethod; either one is correct, the last write wins.
         /// </summary>
@@ -134,7 +134,7 @@ namespace NumSharp.Backends.Kernels
                 return existing;
 
             // The kernel emission is what creates (and roots) the fold DynamicMethod — a null kernel means no
-            // SIMD pairwise path on this host, so there is no fold to hand out either.
+            // pairwise path on this host, so there is no fold to hand out either.
             if (TryEmitPairwiseSumKernel(tc) == null || !_pwFolds.TryGetValue(tc, out var fold))
                 return null;
 
@@ -144,10 +144,9 @@ namespace NumSharp.Backends.Kernels
         }
 
         /// <summary>
-        /// The IL-emitted SIMD pairwise Sum per-chunk kernel for <paramref name="tc"/> (same-type
-        /// accumulation) — bit-for-bit NumPy's <c>pairwise_sum</c>, cached per dtype. Returns null when the
-        /// dtype has no clean SIMD pairwise form (Complex / Single / Double only) or the host has no SIMD /
-        /// dynamic codegen, so the caller keeps the generic scalar fold.
+        /// The IL-emitted pairwise Sum per-chunk kernel for <paramref name="tc"/> (same-type
+        /// accumulation), cached per dtype. The NumPy summation tree applies even without
+        /// hardware acceleration. Returns null for unsupported types or unavailable codegen.
         /// </summary>
         /// <remarks>
         /// The compiled delegate is a PURE function of the dtype: every build input derives from
@@ -170,7 +169,7 @@ namespace NumSharp.Backends.Kernels
                 return cached;
 
             var kernel = EmitPairwiseSumKernelUncached(tc);
-            // Cache only a successful emission: a null (no SIMD / AOT / unsupported dtype) is the cheap
+            // Cache only a successful emission: a null (AOT / unsupported dtype) is the cheap
             // early-return path below, so leaving it uncached costs nothing and never stores a null.
             if (kernel != null)
                 _pwKernels[tc] = kernel;
@@ -189,7 +188,6 @@ namespace NumSharp.Backends.Kernels
         private static unsafe NDInnerLoopFunc EmitPairwiseSumKernelUncached(NPTypeCode tc)
         {
             if (!DirectILKernelGenerator.Enabled) return null;
-            if (DirectILKernelGenerator.VectorBits < 128) return null; // no SIMD host → keep generic fold
 
             // Complex128: NumPy pairwise-sums the interleaved (re,im) stream. A complex is two
             // contiguous doubles, so one Vector128<double> per complex carries (re,im) through
@@ -217,10 +215,9 @@ namespace NumSharp.Backends.Kernels
             // 8-accumulator block). double: V128→2, V256→4, V512→8. float: V128→4,
             // V256→8, V512→16 (capped to 256 so 8 accumulators still map 1:1).
             int simdBits = DirectILKernelGenerator.VectorBits;
-            if (simdBits < 128) return null; // no SIMD on this host → keep generic scalar fold
             int laneCount = (simdBits / 8) / elemSize;
             while (laneCount > 8) { simdBits /= 2; laneCount = (simdBits / 8) / elemSize; }
-            if (laneCount < 2 || (8 % laneCount) != 0) return null;
+            if (simdBits != 0 && (laneCount < 2 || (8 % laneCount) != 0)) return null;
 
             try
             {
@@ -271,10 +268,11 @@ namespace NumSharp.Backends.Kernels
 
             // The run kinds, emitted (and rooted in _pwRunFolds) before this method so its call sites bind to them. Their
             // bits equal this method's generic path for the same stride: only the loads differ.
-            var runFolds = new System.Collections.Generic.List<(long Stride, DynamicMethod Fold)>
-            {
-                (1L, GetPairwiseRunFold(tc, PairwiseRunKind.Contiguous, clrType, elemSize, simdBits, laneCount)),
-            };
+            // With no vector width, stride one uses the same scalar eight-way
+            // leaf as other strides. A sequential sum would change rounding.
+            var runFolds = new System.Collections.Generic.List<(long Stride, DynamicMethod Fold)>();
+            if (simdBits != 0)
+                runFolds.Add((1L, GetPairwiseRunFold(tc, PairwiseRunKind.Contiguous, clrType, elemSize, simdBits, laneCount)));
             if (PairwiseRunKindsSupported)
             {
                 runFolds.Add((-1L, GetPairwiseRunFold(tc, PairwiseRunKind.Reversed, clrType, elemSize, simdBits, laneCount)));
@@ -439,11 +437,11 @@ namespace NumSharp.Backends.Kernels
 
             int laneSlab = DirectILKernelGenerator.GetVectorCount(tc);
             int slabBits = DirectILKernelGenerator.VectorBits;
-            MethodInfo mAddSlab = VectorMethodCache.BinaryX86(slabBits, "Add", clrType)
-                                  ?? VectorMethodCache.Generic(slabBits, "Add", clrType, paramCount: 2);
             il.Emit(OpCodes.Ldc_I8, 0L); il.Emit(OpCodes.Stloc, locI);
-            if (DirectILKernelGenerator.VectorBits >= 128 && laneSlab > 1)
+            if (slabBits >= 128 && laneSlab > 1)
             {
+                MethodInfo mAddSlab = VectorMethodCache.BinaryX86(slabBits, "Add", clrType)
+                                      ?? VectorMethodCache.Generic(slabBits, "Add", clrType, paramCount: 2);
                 // push (base + (i + offElems)*sz)
                 void PushPtr(LocalBuilder bas, int offElems)
                 {
@@ -646,7 +644,6 @@ namespace NumSharp.Backends.Kernels
             // contiguous SLAB streams the interleaved (re,im) doubles at full width (Vector256 on AVX2)
             int slabBits = DirectILKernelGenerator.VectorBits;
             int laneD = DirectILKernelGenerator.GetVectorCount(NPTypeCode.Double);
-            MethodInfo mAddD = VectorMethodCache.BinaryX86(slabBits, "Add", clr) ?? VectorMethodCache.Generic(slabBits, "Add", clr, paramCount: 2);
 
             var locIn = il.DeclareLocal(pV); var locOut = il.DeclareLocal(pV);
             var locInS = il.DeclareLocal(typeof(long)); var locOutS = il.DeclareLocal(typeof(long));
@@ -678,6 +675,7 @@ namespace NumSharp.Backends.Kernels
             il.Emit(OpCodes.Ldc_I8, 0L); il.Emit(OpCodes.Stloc, k);
             if (slabBits >= 128 && laneD > 1)
             {
+                MethodInfo mAddD = VectorMethodCache.BinaryX86(slabBits, "Add", clr) ?? VectorMethodCache.Generic(slabBits, "Add", clr, paramCount: 2);
                 void PushD(LocalBuilder bas, int off)
                 {
                     il.Emit(OpCodes.Ldloc, bas); il.Emit(OpCodes.Ldloc, k);

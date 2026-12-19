@@ -88,7 +88,7 @@ namespace NumSharp.Backends.Kernels
 
         /// <summary>
         ///     Whether the pairwise fold of <paramref name="type"/> reads a run at element stride <paramref name="stride"/>
-        ///     with SIMD loads: stride 1 always; on AVX2 hosts also -1 and 2 (float32 / float64 / float16 run kinds) and
+        ///     with SIMD loads: stride 1 on SIMD hosts, on AVX2 hosts also -1 and 2 (float32 / float64 / float16 run kinds) and
         ///     every stride for complex128 (two complexes per register). Any other stride falls to the folds' scalar
         ///     8-accumulator path — the same bits, but a caller that could copy the run into a contiguous block first
         ///     (a strided copy and a SIMD fold) should then prefer the copy.
@@ -97,7 +97,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="stride">The run's element stride (may be negative).</param>
         /// <returns>True when folding the run in place keeps the SIMD fold.</returns>
         internal static bool PairwiseFoldIsVectorized(NPTypeCode type, long stride)
-            => stride == 1
+            => (stride == 1 && DirectILKernelGenerator.VectorBits != 0)
                || (PairwiseRunKindsSupported
                    && (type == NPTypeCode.Complex || stride == -1 || stride == 2));
 

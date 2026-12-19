@@ -373,7 +373,7 @@ namespace NumSharp.Backends
                 return null;
 
             var resultType = ShiftResultType(lhs, rhs);
-            if (!DirectILKernelGenerator.IsShiftSimdSupported(resultType))
+            if (DirectILKernelGenerator.VectorBits == 0 || !DirectILKernelGenerator.IsShiftSimdSupported(resultType))
                 return null;
 
             // The kernel walks the value buffer linearly, so the value operand (widened to the
