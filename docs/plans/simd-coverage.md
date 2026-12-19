@@ -2,6 +2,8 @@
 
 **19 December 2026 · journey5 · audit complete, correctness fixes integrated.** The [performance plan](default-engine-performance.md) tracks subsequent work. The branch started at `6347e776`. The managed default engine keeps its existing width selection.
 
+The [independent confirmation](simd-confirmation.md) repeats the screens at the integrated revision, measures C-order copying as a control, and checks warm-up effects. The original grid is a snapshot of one execution order. The earlier 133× example referred to Boolean argmax. Boolean argmin reached 150.40× in the original controls.
+
 **Keep AVX2 paths available on AVX-512 machines.** On worker2, preferring 512 bits helped dense float32 transcendental loops. It also bypassed several loops compiled specifically for 256 bits. In 561 ranked grid cases a 256-bit call disappeared and no vector operation was observed in its place. The median default time divided by 512-preferred time was **0.29×** in that subset. Across all 27,884 ranked grid cases it was **0.90×**.
 
 ## Evidence
