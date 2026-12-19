@@ -13,6 +13,7 @@ def main():
     p.add_argument("folder", type=Path)
     p.add_argument("--cpus", nargs="+", required=True, help="One or more disjoint sets such as 2,4 6,8")
     p.add_argument("--ids", type=Path)
+    p.add_argument("--flat-arg", action="store_true")
     p.add_argument("--reverse", action="store_true")
     p.add_argument("--resume", action="store_true")
     # Split the child flags explicitly so --modes and --cpus cannot consume one another.
@@ -27,7 +28,7 @@ def main():
         p.error("CPU sets must be disjoint")
     selected = set(map(int, cfg.ids.read_text().split())) if cfg.ids else None
     tasks = [[] for _ in cpus]
-    for i, c in enumerate(cases()):
+    for i, c in enumerate(cases(cfg.flat_arg)):
         if selected is not None and i not in selected:
             continue
         tasks[i % len(cpus)].append(i)
@@ -44,6 +45,8 @@ def main():
                str(ids.with_suffix(".jsonl")), "--ids", str(ids), "--cpus", *map(str, assignment), *extra]
         if cfg.reverse:
             cmd.append("--reverse")
+        if cfg.flat_arg:
+            cmd.append("--flat-arg")
         if cfg.resume:
             cmd.append("--resume")
         print(index, assignment, len(items), flush=True)

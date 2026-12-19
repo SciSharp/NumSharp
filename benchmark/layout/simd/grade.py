@@ -79,10 +79,11 @@ def main():
     parser.add_argument("--monitor", type=Path, help="worker2 bench_monitor.py log (.gz)")
     parser.add_argument("--cores", type=int, nargs="+", help="Physical CPU for each file index, AFTER rotation")
     parser.add_argument("--retry", type=Path)
+    parser.add_argument("--flat-arg", action="store_true")
     args = parser.parse_args()
     if args.monitor and not args.cores:
         parser.error("--monitor requires --cores")
-    fixtures = list(cases())
+    fixtures = list(cases(args.flat_arg))
     table = {}
     with tempfile.TemporaryDirectory() as temp:
         monitor = None

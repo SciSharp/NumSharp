@@ -32,7 +32,38 @@ class Case(NamedTuple):
     mode: str = ""
 
 
-def cases():
+def flat_arg_cases():
+    """A separate ID space for the flat argmin/argmax screen. Keep the original audit IDs stable."""
+    for dtype in CODES:
+        itemsize = 16 if dtype == "decimal" else np.dtype(TYPES.get(dtype, dtype)).itemsize
+        tile = 16384 // itemsize
+        for op in ("argmax.flat", "argmin.flat"):
+            for layout in LAYOUTS + ("unaligned-readonly", "step-reverse"):
+                yield Case("grid", op, dtype, layout, (33, 257))
+            for layout, shape in (("C", ()), ("C", (0, 33)), ("C", (1, 1)), ("permuted", (5, 7, 33)),
+                                  ("step-reverse", (17, 65)), ("offset", (513, 1)), ("T", (17, 31)),
+                                  ("permuted", (37, 3, 1)), ("permuted", (5, 7, 819))):
+                yield Case("boundary", op, dtype, layout, shape)
+            for n in (2, 7, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 511, 512, 513,
+                      tile - 1, tile, tile + 1, 2 * tile + 3):
+                for layout in ("step", "reverse"):
+                    yield Case("line", op, dtype, layout, (n,))
+            for n in (2, 3, 7, 15, 31, 32, 33, 64, 127, 256, 4097):
+                for layout in ("offset", "step", "reverse", "F"):
+                    yield Case("rows", op, dtype, layout, (max(3, 8192 // n), n))
+            for layout in ("C", "offset", "F", "step", "reverse", "row", "column", "scalar-broadcast"):
+                yield Case("large", op, dtype, layout, (127, 513))
+            for layout in ("offset", "step", "reverse", "column", "row"):
+                yield Case("late", op, dtype, layout, (33, 257))
+            if dtype in ("float16", "float32", "float64", "complex128"):
+                for layout in LAYOUTS + ("step-reverse",):
+                    yield Case("special", op, dtype, layout, (17, 129))
+
+
+def cases(flat_arg=False):
+    if flat_arg:
+        yield from flat_arg_cases()
+        return
     for dtype in CODES:
         for op in OPS:
             for layout in LAYOUTS:
@@ -151,7 +182,12 @@ def prepare(c, path):
     special = profile == "special"
     logical = shape
     actual = (shape[0], 1) if mode == "outer" else shape
-    base, a = arrange(np.asarray(values(actual, dtype, name, special)), layout)
+    data = np.asarray(values(actual, dtype, name, special))
+    if profile == "late":
+        # Move the first decisive Boolean or the only extremum to the end of the unique input.
+        data.fill(0 if name == "argmax" else 1)
+        data[0 if layout == "row" else -1, 0 if layout == "column" else -1] = 1 if name == "argmax" else 0
+    base, a = arrange(data, layout)
     odd = layout in ("unaligned", "unaligned-readonly")
     (path / "a.bin").write_bytes(base if odd else base.tobytes())
     b = None

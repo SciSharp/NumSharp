@@ -176,6 +176,7 @@ def main():
     parser.add_argument("--modes", nargs="+", choices=OPTIONS, default=list(OPTIONS))
     parser.add_argument("--cpus", type=int, nargs="+", required=True)
     parser.add_argument("--ids", type=Path)
+    parser.add_argument("--flat-arg", action="store_true")
     parser.add_argument("--rounds", type=int, default=0)
     parser.add_argument("--ms", type=float, default=2)
     parser.add_argument("--pause-ms", type=float, default=0, help="Optional idle gap before each timed batch")
@@ -196,7 +197,7 @@ def main():
     done = set()
     if args.resume and args.output.exists():
         done = {json.loads(t)["id"] for t in args.output.read_text().splitlines()}
-    tasks = [(i, c) for i, c in enumerate(cases()) if i % args.parts == args.part and i not in done
+    tasks = [(i, c) for i, c in enumerate(cases(args.flat_arg)) if i % args.parts == args.part and i not in done
              and (selected is None or i in selected)]
     if args.reverse:
         tasks.reverse()

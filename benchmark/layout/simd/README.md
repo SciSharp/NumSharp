@@ -52,6 +52,30 @@ Skip an empty retry list. `sweep.py --reverse` rotates core assignments one posi
 * Bits 0–3 and 4–7 record vector operations in compiled and generated paths. Bits 8–11 and 12–15 record transfers. Each group uses 1/2/4/8 for 64/128/256/512-bit APIs. Bits 16/20 are selected Math calls, 17/21 scalar intrinsics and 26 pool maintenance. Portable vector widths are resolved in the target process. A vector API can lower to software or smaller operations. Helpers and nested calls count. Use `DOTNET_JitDisasm` with `DOTNET_JitStdOutFile` on the original DLL to see machine code. Keep JIT text away from the JSON pipe.
 * The regular matrix and mixed dtype grid are deterministic. Case ordering or changing the number of partitions can change lazy lookup-table state. Warm runs describe the measured process, including its choice of lookup tables. Inspect the stored input hashes, flags and strides before pooling repeated runs.
 
+## Flat argmax and argmin
+
+Use `--flat-arg` for an independent set of 3,802 IDs. It covers all 15 dtypes, the regular
+layout grid plus unaligned read-only and reversed stepped views, tile and row boundaries,
+special values, and extrema near the end of the input. The default audit keeps its own IDs.
+Use fresh directories and pass the same flag to the grader. Keep `--flat-arg` before the
+child options separator in `sweep.py`.
+
+```powershell
+$pair = "2,4"
+$old = "$d/base10/SimdAudit.dll"
+$new = "$d/cand10/SimdAudit.dll"
+python -B "$p/sweep.py" "$d/actual" --flat-arg --cpus $pair -- --dll $new
+python -B "$p/sweep.py" "$d/forward" --flat-arg --cpus $pair -- --dll $new --baseline $old --modes stock --ms 3 --rounds 8
+python -B "$p/sweep.py" "$d/back" --flat-arg --reverse --cpus $pair -- --dll $new --baseline $old --modes stock --ms 3 --rounds 8
+python -B "$p/grade.py" "$d/forward" --flat-arg
+python -B "$p/grade.py" "$d/back" --flat-arg
+```
+
+Use the same probe on both frozen releases and the worker2 monitor options above on Linux.
+Compare the raw result signatures and check for changes before summarizing gains. Retain
+only matched `measured` rows from both passes for NumPy comparisons. Keep the `char` and
+`decimal` proxies separate. See the [flat reduction report](../../../docs/plans/flat-arg-views.md).
+
 ## Optional public entry census
 
 The oracle test project supplies its corpus and registry. Build `Corpus` separately. Use a disposable copy of its output and the same Core as in the inventory. Ensure the ordinary unit project has also been built in Release. The corpus can occupy hundreds of MB. The separate unit diagnostic appends once per entry and needs a fresh file path.

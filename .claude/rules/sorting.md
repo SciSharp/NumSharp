@@ -98,8 +98,20 @@ the first winning block of up to 4096 elements using `HalfMinMaxBitsCore`. That 
 first NaN's payload and the first zero's sign. A raw ushort search finds the first match in that
 block. Compare block winners numerically so the two zero signs tie across blocks. Short and strided
 rows compare `HalfKeyScalar(bits) + (bits >> 15)` after flipping the sign for argmin. The added sign
-bit gives both zeros the same key. Flat non-C views still use NDIter in C order.
+bit gives both zeros the same key. Flat non-C views use the same order keys on short runs.
 See `HalfArgMathTests` and `HalfArgMathOracleTests`.
+
+For flat non-C inputs, `Default.Reduction.ArgFlat.cs` walks logical C order from the view offset.
+Coalesce axes only when both addresses and logical indices chain. Skip repeated stride-zero
+axes while retaining their lengths in the logical strides. `AxisArgCursor` tracks both positions.
+Unit-stride runs can use the existing dense row kernels. Long vectorizable strided runs use
+at most 16 KiB of stack scratch per call. Short runs share one scalar winner. Keep strict
+improvements across runs and tiles, including the first NaN and signed-zero ties.
+The original paths handle rank >64 and nonzero-stride int64 and uint64 vectors.
+Decimal keeps NDIter for inputs of at least 512 elements without repeated broadcast axes.
+For Complex, test whether a view run is constant before calling the shared dense scan.
+See `FlatArgViewTests`,
+`FlatArgViewOracleTests` and the thread-local `DisableFlatArgView` / `FlatArgViewRuns` hooks.
 
 NumPy's rule in logical axis order: the first occurrence (-0 == +0), the first NaN wins argmax AND argmin, integers
 strict, bool the first True/False (0 when none; bool slabs stop once every lane is decided).
@@ -211,9 +223,9 @@ sort_complex}.Test.cs` and the `sort`/`nanreduce` tiers. Sources:
     conversion would otherwise bind a positional bool to `out`).
   - Axis validation runs first for every dtype path, with NumPy's rule that a 0-d array accepts axis 0/-1. NumPy's
     NaN+Inf tie caveats fall out of the composition identically.
-- Flat `argmax`/`argmin` engine facts: the Decimal fallback uses `ExecuteReducing` (`DecimalArg{Max,Min}Kernel`;
-  the IL arg kernel's `Bgt`/`Blt` cannot compare a 16-byte struct); Char rides the zero-copy uint16 reinterpret its amax
-  uses; the strided/scalar IL step compares floats with ORDERED `Bgt`/`Blt` (the unordered `_Un` branches also fire when
+- In the flat `argmax`/`argmin` fallback, Decimal uses `ExecuteReducing` (`DecimalArg{Max,Min}Kernel`,
+  since the IL arg kernel's `Bgt`/`Blt` cannot compare a 16-byte struct). Char uses a zero-copy uint16 reinterpretation.
+  The strided/scalar IL step compares floats with ORDERED `Bgt`/`Blt` (the unordered `_Un` branches also fire when
   the ACCUMULATOR holds NaN, so every later finite value would steal the index). The reduce tier generates the flat
   `axis=None` argmax/argmin cells (keepdims=False flat cells replay through `NDArray.Scalar(np.argmax(a))`), and the
   decimal oracle has flat argmax cases.
