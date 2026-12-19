@@ -9,6 +9,47 @@ namespace NumSharp.Tests.Manipulation
     public class RepeatTwoTests
     {
         [TestMethod]
+        public void SixteenByteRowsRepeatAcrossBothVectorHalves()
+        {
+            // NumPy copies the entire trailing slab for each count. A 512-bit
+            // store holds four full rows, even for one-byte input elements.
+            foreach (var (type, width) in new[]
+                     {
+                         (NPTypeCode.Boolean, 1), (NPTypeCode.Byte, 1), (NPTypeCode.SByte, 1),
+                         (NPTypeCode.Int16, 2), (NPTypeCode.UInt16, 2), (NPTypeCode.Char, 2), (NPTypeCode.Half, 2),
+                         (NPTypeCode.Int32, 4), (NPTypeCode.UInt32, 4), (NPTypeCode.Single, 4),
+                         (NPTypeCode.Int64, 8), (NPTypeCode.UInt64, 8), (NPTypeCode.Double, 8),
+                         (NPTypeCode.Complex, 16), (NPTypeCode.Decimal, 16)
+                     })
+            {
+                var bytes = Enumerable.Range(0, 16 * 10).Select(i => (byte)(i * 97 + i / 13 + 31)).ToArray();
+                if (type == NPTypeCode.Decimal)
+                {
+                    var values = Enumerable.Range(0, 10).Select(i => new decimal(i + 1, i, 0, i % 2 == 0, (byte)i)).ToArray();
+                    bytes = MemoryMarshal.AsBytes(values.AsSpan()).ToArray();
+                }
+                using var buffer = np.frombuffer(bytes, type);
+                using var owner = buffer.copy();
+                using var matrix = owner.reshape(10, 16 / width);
+                using var rows = matrix["1:,:"];
+                foreach (int count in new[] { 3, 4, 5, 7, 8, 9, 0 })
+                {
+                    int[] counts = count == 0 ? new[] { 0, 3, 4, 5, 7, 8, 9, 1, 4 } : Enumerable.Repeat(count, 9).ToArray();
+                    using var repeats = count == 0 ? np.array(counts) : NDArray.Scalar(count);
+                    using var result = np.repeat(rows, repeats, axis: 0);
+                    Assert.AreEqual(type, result.typecode);
+                    CollectionAssert.AreEqual(new long[] { counts.Sum(), 16 / width }, result.shape);
+                    var actual = result.tobytes();
+                    int offset = 0;
+                    for (int i = 0; i < counts.Length; i++)
+                        for (int j = 0; j < counts[i]; j++, offset += 16)
+                            Assert.IsTrue(bytes.AsSpan(16 * (i + 1), 16).SequenceEqual(actual.AsSpan(offset, 16)),
+                                $"{type}, count {count}, row {i}, copy {j}");
+                }
+            }
+        }
+
+        [TestMethod]
         public void RawChunkWidthsAndTailsEndAtBufferBoundary()
         {
             // Each width runs across the 16-byte input threshold and every possible tail.

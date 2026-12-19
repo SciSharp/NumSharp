@@ -41,9 +41,8 @@ using System.Runtime.Intrinsics.X86;
 //                For r ≥ lanes (typical bulk repeats) this dispatches one wide
 //                store per `lanes` k-iterations instead of `lanes` scalar stores.
 //   16:          Vector128<byte> preload + Vector128.Store in the k-loop.
-//                If VectorBits ≥ 256 we additionally pack two copies of the
-//                16-byte slab into a Vector256 via Create(v128, v128) and emit a
-//                wider SIMD body that writes 2 copies per iter.
+//                Pack two copies into a Vector256 and, for Vector512, duplicate
+//                that pair to fill both 256-bit halves.
 //   anything else: cpblk with the size baked in as a constant so the JIT
 //                specializes the memcpy (.NET 7+ optimizes constant-size cpblk).
 //
@@ -359,7 +358,7 @@ namespace NumSharp.Backends.Kernels
             };
 
             // Wide broadcast vector — covers chunks {1,2,4,8} when SIMD is available,
-            // and chunks=16 when VectorBits >= 256 (pack two copies into V256/V512).
+            // and chunks=16 when VectorBits >= 256 (pack two or four copies).
             Type wideVecElem = GetBroadcastElemType(chunkBytes);
             bool useWideBroadcast = wideVecElem != null && VectorBits >= 128;
             LocalBuilder locWideVec = useWideBroadcast
@@ -452,10 +451,16 @@ namespace NumSharp.Backends.Kernels
                 il.Emit(OpCodes.Ldc_I8, (long)lanes);
                 il.Emit(OpCodes.Blt, lblSkipSimd);
 
-                // locWide16 = Vector{N}.Create(v128, v128) — pack two copies of the 16-byte slab.
+                // Create takes two half-width arguments. The preload is always
+                // 128 bits, so build a complete pair before joining two pairs.
                 il.Emit(OpCodes.Ldloc, locVal);
-                il.Emit(OpCodes.Ldloc, locVal);
-                il.EmitCall(OpCodes.Call, VectorMethodCache.CreateFromHalves(VectorBits, typeof(byte)), null);
+                il.Emit(OpCodes.Dup);
+                il.EmitCall(OpCodes.Call, VectorMethodCache.CreateFromHalves(256, typeof(byte)), null);
+                if (VectorBits == 512)
+                {
+                    il.Emit(OpCodes.Dup);
+                    il.EmitCall(OpCodes.Call, VectorMethodCache.CreateFromHalves(512, typeof(byte)), null);
+                }
                 il.Emit(OpCodes.Stloc, locWide16);
 
                 EmitSimdBroadcastStage(
