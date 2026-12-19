@@ -126,6 +126,13 @@ elements without repeated broadcast axes.
   three on 64-bit integers, pack four selected elements with `LoadArg64Lanes`. For unit
   outer stride and at least two vectors of rows, screen across adjacent rows instead.
   Resolve hits in logical C order. Char shares uint16. Boolean keeps its truth-byte rule.
+  For uint32 argmin with forward unit inner stride, at least 32 columns and a bound of
+  one, only zero can improve it. `FindZeroInUInt32Rows` screens each row with unsigned
+  vector minima and searches only the first row containing zero. For int8 argmin on the
+  column path with at least four columns, each minimum lane describes one row.
+  `FoldInt8MinBlocks` processes rows with possible improvements in logical order,
+  starting with high lanes for negative outer strides. If a lane reaches −128, only
+  the first such row can win. Two and three columns keep the original mask loop.
 - Complex runs shorter than 64 use `FoldComplexPairs` when Vector256 is accelerated.
   Reject a pair only with ordered comparisons. Either both real parts strictly lose with
   ordered imaginary parts or neither component improves on the winner. Check remaining

@@ -89,6 +89,8 @@ Rows and steps use the inner stride. Tiny covers two and three columns. Columns 
 
 ### Checks on slower and unchanged cases
 
+See the [uint32 and int8 argmin follow-up](flat-argmin-pair.md) for subsequent work on cases 1717 and 4978.
+
 Every ranked comparison on the changed paths was faster than NumPy, with a minimum NPY/NS of 1.58×. The two losses against the previous engine were both on worker2 .NET 10. Case 1717, an offset uint32 view, went from 1.580 to 1.605 µs (0.98×). Case 4978, a full-range Fortran int8 view, went from 1.040 to 1.083 µs (0.96×). Case 1717 first reaches zero at index 8,480, the last sample. Case 4978 reaches −128 at index 398.
 
 All 144 integer and Char broadcast cases per target fell below the ranking floor or used the Char proxy. Their unfiltered median gain was between 0.99× and 1.00×. The control group had a median of 1.00× everywhere. Some controls still trail NumPy on worker2. Three on .NET 10 measured under 0.90× against the previous engine in the joined sweep. IDs 494 and 597 are uint8 transpose and Fortran views with fewer than two vectors of rows. ID 848 is dense int16. All use existing paths.

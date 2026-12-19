@@ -54,7 +54,7 @@ Skip an empty retry list. `sweep.py --reverse` rotates core assignments one posi
 
 ## Flat argmax and argmin
 
-Use `--flat-arg` for an independent set of 6,174 IDs. The original IDs 0–3,801 cover all
+Use `--flat-arg` for an independent set of 6,594 IDs. The original IDs 0–3,801 cover all
 15 dtypes, the regular layout grid plus unaligned read-only and reversed stepped views,
 tile and row boundaries, special values and extrema near the end of the input. IDs
 3,802–4,873 cover strided 64-bit integers and short Complex rows with monotone inputs, ties,
@@ -63,6 +63,10 @@ strides include −2, ±3 and ±7 with the last sample at a buffer boundary. IDs
 add 2D integer views with extra strides, padding, reversals, alignment and writeability
 changes, full-range values, ties and monotone inputs with or without a final reset.
 IDs 5,938–6,173 extend the stride-three checks to reversed views and all six input patterns.
+IDs 6,174–6,593 check uint32 and int8 argmin with early, late, absent and tied extrema
+and full-range random data. The [argmin follow-up](../../../docs/plans/flat-argmin-pair.md)
+replays the original IDs 1717 and 4978 separately. For those two calls alone use an ID
+file containing `1717 4978` with `--ids`.
 The default audit keeps its own IDs. See the [short-row and vector follow-up](../../../docs/plans/flat-arg-net8.md)
 and the [integer matrix measurements](../../../docs/plans/flat-arg-2d.md).
 Use fresh directories and pass the same flag to the grader. Keep `--flat-arg` before the
@@ -71,8 +75,10 @@ from the repository root and include `--ids "$d/integers.txt"` before the separa
 in both timing commands. Use the whole set for the correctness pass.
 
 ```powershell
-python -B -c "import sys, pathlib; sys.path.insert(0,'benchmark/layout/simd'); import matrix as m; t='int8 uint8 int16 uint16 int32 uint32 int64 uint64 char bool'.split(); a=[str(i) for i,c in enumerate(m.cases(True)) if len(c.shape)==2 and c.dtype in t]; assert len(a)==2840; pathlib.Path(sys.argv[1]).write_text(' '.join(a))" "$d/integers.txt"
+python -B -c "import sys, pathlib; sys.path.insert(0,'benchmark/layout/simd'); import matrix as m; t='int8 uint8 int16 uint16 int32 uint32 int64 uint64 char bool'.split(); a=[str(i) for i,c in enumerate(m.cases(True)) if len(c.shape)==2 and c.dtype in t]; assert len(a)==3260; pathlib.Path(sys.argv[1]).write_text(' '.join(a))" "$d/integers.txt"
 ```
+
+The earlier 2,840-case sweep used the same filter with `i < 6174`.
 
 ```powershell
 $pair = "2,4"
