@@ -21,7 +21,9 @@ public class PackedInputTests
             using var reverse = step[":,::-1"];
             using var first = step["0,:"];
             using var batch = np.broadcast_to(first, new Shape(8, 33));
-            foreach (var x in new[] { step, reverse, batch })
+            using var one = rows[":,-1:"];
+            using var repeated = np.broadcast_to(one, new Shape(8, 33));
+            foreach (var x in new[] { step, reverse, batch, repeated })
             foreach (int n in new[] { 15, 16, 31, 33, 34, 65 })
             {
                 using var complex = x.astype(NPTypeCode.Complex);

@@ -8,6 +8,36 @@ namespace NumSharp.Tests.LinearAlgebra;
 public class ColumnGevmTests
 {
     [TestMethod]
+    public void RepeatedColumnsPreserveTheSequentialFloatingPointDot()
+    {
+        foreach (var type in new[] { NPTypeCode.Single, NPTypeCode.Double })
+        foreach (int count in new[] { 31, 32, 33, 64, 65, 129 })
+        {
+            using var seed = np.array(Enumerable.Range(0, count + 1).Select(i => i * .017 - 1).ToArray());
+            using var storage = seed.astype(type);
+            using var col = storage["1:"];
+            using var column = col.reshape(count, 1);
+            using var repeated = np.broadcast_to(column, new Shape(count, 257));
+            using var rhs = np.array(Enumerable.Range(0, 257).Select(i => i * .013 - 2).ToArray());
+            using var typed = rhs.astype(type);
+            using var reverse = typed["::-1"];
+            using var result = np.matvec(repeated, reverse);
+            if (type == NPTypeCode.Single)
+            {
+                var vector = reverse.ToArray<float>();
+                var expected = col.ToArray<float>().Select(x => vector.Aggregate(0f, (s, y) => s + x * y)).ToArray();
+                CollectionAssert.AreEqual(expected, result.ToArray<float>());
+            }
+            else
+            {
+                var vector = reverse.ToArray<double>();
+                var expected = col.ToArray<double>().Select(x => vector.Aggregate(0.0, (s, y) => s + x * y)).ToArray();
+                CollectionAssert.AreEqual(expected, result.ToArray<double>());
+            }
+        }
+    }
+
+    [TestMethod]
     public void OffsetTransposedProductsMatchATwoRowMultiply()
     {
         foreach (var type in new[] { NPTypeCode.Boolean, NPTypeCode.Byte, NPTypeCode.SByte,

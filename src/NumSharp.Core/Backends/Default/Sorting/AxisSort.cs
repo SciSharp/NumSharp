@@ -109,6 +109,9 @@ namespace NumSharp.Backends.Sorting
             // Even ties with distinct bit representations are impossible.
             if (a.ndim == 2 && a.typecode != NPTypeCode.Boolean && HasRepeatedLines(a, 1 - ax))
             {
+                // Contiguous representatives can be read straight from the original view.
+                if (a.Shape.strides[1 - ax] == 1)
+                    return RepeatLine(a, 1 - ax, a, indices: false);
                 using var values = CopyLine(a, 1 - ax);
                 return RepeatLine(a, 1 - ax, values, indices: false);
             }

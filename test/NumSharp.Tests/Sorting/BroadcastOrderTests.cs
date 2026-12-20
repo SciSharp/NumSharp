@@ -8,6 +8,41 @@ namespace NumSharp.Tests.Sorting;
 public class BroadcastOrderTests
 {
     [TestMethod]
+    public void AConstantLineUsesOnlyTheOffsetRepresentatives()
+    {
+        using var bytes = np.array(Enumerable.Range(0, 34).Select(i => (byte)(i * 7)).ToArray());
+        using var view = bytes["1:"];
+        using var column = view.reshape(33, 1);
+        using var matrix = np.broadcast_to(column, new Shape(33, 257));
+        using var values = np.sort(matrix);
+        using var rows = matrix.T;
+        using var transposed = np.sort(rows, axis: 0);
+        var expected = Enumerable.Range(1, 33).SelectMany(i => Enumerable.Repeat((byte)(i * 7), 257)).ToArray();
+        CollectionAssert.AreEqual(expected, values.tobytes());
+        using var back = transposed.T;
+        CollectionAssert.AreEqual(expected, back.tobytes());
+        Assert.IsTrue(values.flags.owndata && transposed.flags.owndata);
+    }
+
+    [TestMethod]
+    public void ConstantLinesKeepSignedZerosAndNaNPayloadsInEitherOrder()
+    {
+        double[] values = { 0.0, -0.0, 3.0, -7.0, double.PositiveInfinity, double.NegativeInfinity,
+            BitConverter.Int64BitsToDouble(0x7ff8000000001234), BitConverter.UInt64BitsToDouble(0xfff8000000009876) };
+        using var parent = np.array(values);
+        using var reversed = parent["::-1"];
+        using var source = reversed.reshape(8, 1);
+        using var columns = np.broadcast_to(source, new Shape(8, 257));
+        using var rows = columns.T;
+        using var result = np.sort(columns, axis: 1);
+        using var transposed = np.sort(rows, axis: 0);
+        CollectionAssert.AreEqual(columns.tobytes(), result.tobytes());
+        CollectionAssert.AreEqual(rows.tobytes(), transposed.tobytes());
+        Assert.IsTrue(result.Shape.IsContiguous && transposed.Shape.IsFContiguous);
+        Assert.IsTrue(result.flags.owndata && transposed.flags.owndata);
+    }
+
+    [TestMethod]
     public void ReusedLinesKeepTheLayoutAndPermutationOfTheOriginalKernels()
     {
         foreach (var type in new[] { NPTypeCode.Boolean, NPTypeCode.Byte, NPTypeCode.SByte,

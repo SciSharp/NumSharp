@@ -25,17 +25,20 @@ namespace NumSharp.Backends.Sorting
             var result = a.TensorEngine.NewArray(line.dtype, shape, false);
             long count = shape.dimensions[1 - axis];
             int width = line.itemsize;
-            byte* src = (byte*)line.Address;
+            // line can be the original broadcast input. Only its first
+            // contiguous run belongs to this operation.
+            long length = shape.dimensions[axis];
+            byte* src = (byte*)line.Address + line.Shape.offset * width;
             byte* dst = (byte*)result.Address;
             if (shape.strides[axis] == 1)
             {
-                long bytes = line.size * width;
+                long bytes = length * width;
                 Buffer.MemoryCopy(src, dst, bytes, bytes);
                 Iteration.NDIterRef.RepeatContiguousRow(dst, bytes, count);
             }
             else
             {
-                for (long i = 0; i < line.size; i++, dst += count * width)
+                for (long i = 0; i < length; i++, dst += count * width)
                 {
                     Buffer.MemoryCopy(src + i * width, dst, width, width);
                     ILKernelGenerator.ReplicateFirstElement(dst, count, width);
