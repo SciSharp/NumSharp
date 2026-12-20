@@ -8,7 +8,7 @@ using System.Runtime.Intrinsics.X86;
 namespace NumSharp.Backends.Kernels
 {
     /// <summary>
-    /// Binary64 arctan2 for two dense streams and a fresh destination. Revisit
+    /// Binary64 arctan2 for two dense streams and a disjoint destination. Revisit
     /// ambiguous roundings and exceptional lanes with the original host atan2.
     /// </summary>
     internal static unsafe class DoubleAtan2
@@ -17,6 +17,23 @@ namespace NumSharp.Backends.Kernels
         // the same last-bit behavior on musl or Darwin.
         internal static bool Supported => Avx2.IsSupported && Fma.IsSupported &&
             RuntimeInformation.RuntimeIdentifier is "win-x64" or "linux-x64";
+
+        // SimdFull has unit strides for all three streams. Like NumPy's
+        // DOUBLE_arctan2, keep the forward scalar loop for overlapping output.
+        // Vector lanes awaiting a rounding decision must still be able to read
+        // both original inputs after the block has been stored.
+        internal static void Apply(void* lhs, void* rhs, void* result, long* lhsStrides, long* rhsStrides,
+            long* shape, int ndim, long count)
+        {
+            var y = (double*)lhs;
+            var x = (double*)rhs;
+            var dst = (double*)result;
+            long i = 0;
+            if (count >= 128 && (y + count <= dst || dst + count <= y) && (x + count <= dst || dst + count <= x))
+                i = WritePrefix(y, x, dst, count);
+            for (; i < count; i++)
+                dst[i] = Math.Atan2(y[i], x[i]);
+        }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static long WritePrefix(double* y, double* x, double* dst, long count)
@@ -43,9 +60,7 @@ namespace NumSharp.Backends.Kernels
                 }
             }
 
-            for (; i < count; i++)
-                dst[i] = Math.Atan2(y[i], x[i]);
-            return count;
+            return i;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

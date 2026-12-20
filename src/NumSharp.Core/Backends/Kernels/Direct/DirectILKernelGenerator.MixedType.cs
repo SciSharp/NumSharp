@@ -152,8 +152,11 @@ namespace NumSharp.Backends.Kernels
         /// Generate a SimdFull kernel for contiguous arrays (both operands contiguous).
         /// Uses Vector256 SIMD for supported types and operations, scalar loop otherwise.
         /// </summary>
-        private static MixedTypeKernel GenerateSimdFullKernel(MixedTypeKernelKey key)
+        private static unsafe MixedTypeKernel GenerateSimdFullKernel(MixedTypeKernelKey key)
         {
+            if (key.Op == BinaryOp.ATan2 && key.IsSameType && key.ResultType == NPTypeCode.Double && DoubleAtan2.Supported)
+                return DoubleAtan2.Apply;
+
             // MixedTypeKernel signature:
             // void(void* lhs, void* rhs, void* result, long* lhsStrides, long* rhsStrides, long* shape, int ndim, long totalSize)
             var dm = new DynamicMethod(
@@ -233,7 +236,7 @@ namespace NumSharp.Backends.Kernels
         ///     <paramref name="type"/> runs a VECTOR loop — the question a caller asks before preferring that kernel
         ///     over a fused scalar loop of its own. It mirrors <see cref="GenerateMixedTypeKernel"/>'s own dispatch:
         ///     float16 add/subtract/multiply/divide ride the static widen-compute-narrow kernel (vectorized only
-        ///     under AVX2, a scalar loop otherwise); every other dtype vectorizes exactly when
+        ///     under AVX2, a scalar loop otherwise). Dense double arctan2 has its own host and ISA gate. Other pairs vectorize when
         ///     <see cref="CanUseSimdBinary"/> admits it (complex, decimal and char stay scalar).
         /// </summary>
         /// <param name="op">The binary operation.</param>
@@ -241,6 +244,8 @@ namespace NumSharp.Backends.Kernels
         /// <returns>True when the kernel's main loop is SIMD on this host.</returns>
         internal static bool IsVectorizedSameTypeBinary(BinaryOp op, NPTypeCode type)
         {
+            if (op == BinaryOp.ATan2 && type == NPTypeCode.Double)
+                return DoubleAtan2.Supported;
             // The four ops TryGetHalfArithKernel serves (asked by op, not by calling it: it builds a new closure).
             if (type == NPTypeCode.Half)
                 return System.Runtime.Intrinsics.X86.Avx2.IsSupported
