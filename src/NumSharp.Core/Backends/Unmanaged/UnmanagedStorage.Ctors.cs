@@ -524,7 +524,7 @@ namespace NumSharp.Backends
         {
             if (length <= 0)
                 length = 0;
-            var range = new NDArray(dtype, Shape.Vector(length), false);
+            var range = NDArray.NewRangeBuffer(dtype, length);
             if (length == 0)
                 return range;
             try

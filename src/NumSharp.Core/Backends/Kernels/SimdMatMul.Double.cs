@@ -88,6 +88,11 @@ namespace NumSharp.Backends.Kernels
                  && (bStride1 == 1 || M * N * K < SCALAR_FALLBACK_MAX_WORK))
                 || (M == 1 && bStride1 == 1))
             {
+                if (M == 1 && bStride1 == 1 && N >= 16 && K >= 8 && Fma.IsSupported)
+                {
+                    if (TryRowGevm(A, aStride1, B, bStride0, C, N, K)) return;
+                    new UnmanagedSpan<double>(C, N).Clear();
+                }
                 MatMulDoubleSimpleStrided(A, aStride0, aStride1, B, bStride0, bStride1, C, M, N, K);
                 return;
             }

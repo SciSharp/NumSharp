@@ -8,10 +8,27 @@ namespace NumSharp
 {
     public partial class NDArray
     {
+        // A range always writes every element, so it can share the one
+        // bounded fill slot with full and square matrices. Keep byte-swapped
+        // or otherwise specialized descriptors on the ordinary allocator.
+        internal static NDArray NewRangeBuffer(DType dtype, long length)
+        {
+            var shape = Shape.Vector(length);
+            if (length >= SizeBucketedBufferPool.MaxPoolableBytes / sizeof(double) &&
+                length <= SizeBucketedBufferPool.MaxFilledBytes / sizeof(double) &&
+                !SizeBucketedBufferPool.GuardPagesEnabled)
+            {
+                if (ReferenceEquals(dtype, DType.Double)) return RentFillBuffer<double>(dtype, shape, out _);
+                if (ReferenceEquals(dtype, DType.Int64)) return RentFillBuffer<long>(dtype, shape, out _);
+                if (ReferenceEquals(dtype, DType.UInt64)) return RentFillBuffer<ulong>(dtype, shape, out _);
+            }
+            return new NDArray(dtype, shape, false);
+        }
+
         // Preserve the typed slice, descriptor and ordinary ARC ownership. Only fresh
-        // C/F matrices of a known, bounded size reach this allocator. Guard pages and
+        // dense outputs of a known, bounded size reach this allocator. Guard pages and
         // unbounded shapes continue through the regular allocating constructor.
-        private static NDArray RentMatrix<T>(DType dtype, Shape shape, out bool zeroed) where T : unmanaged
+        private static NDArray RentFillBuffer<T>(DType dtype, Shape shape, out bool zeroed) where T : unmanaged
         {
             var a = new NDArray(dtype);
             try
@@ -35,7 +52,7 @@ namespace NumSharp
         {
             bool zeroed = false;
             var a = shape.size * sizeof(float) >= OsVirtualMemory.ThresholdBytes
-                ? RentMatrix<float>(dtype, shape, out zeroed)
+                ? RentFillBuffer<float>(dtype, shape, out zeroed)
                 : new NDArray(dtype, shape, false);
             float* p = (float*)a.Storage.Address;
             if (!zeroed)
@@ -69,7 +86,7 @@ namespace NumSharp
         {
             bool zeroed = false;
             var a = shape.size * sizeof(T) >= SizeBucketedBufferPool.MaxPoolableBytes
-                ? RentMatrix<T>(dtype, shape, out zeroed)
+                ? RentFillBuffer<T>(dtype, shape, out zeroed)
                 : new NDArray(dtype, shape, false);
             // Pack once using the actual storage descriptor. A byte-swapped request
             // still produces native storage, just like the generic ones-row route.

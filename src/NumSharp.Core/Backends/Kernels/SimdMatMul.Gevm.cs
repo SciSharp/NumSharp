@@ -6,6 +6,55 @@ namespace NumSharp.Backends.Kernels
 {
     public static partial class SimdMatMul
     {
+        // With contiguous matrix rows, keep each output vector in registers
+        // for four depths. These are the same increasing-k FMAs as the
+        // single-row IKJ loop. The scalar column tail stays unfused.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe bool TryRowGevm(double* x, long inc, double* b, long pitch, double* y, long n, long k)
+        {
+            long i = 0;
+            for (; i <= k - 4; i += 4)
+            {
+                var a0 = Vector256.Create(x[i * inc]);
+                var a1 = Vector256.Create(x[(i + 1) * inc]);
+                var a2 = Vector256.Create(x[(i + 2) * inc]);
+                var a3 = Vector256.Create(x[(i + 3) * inc]);
+                double* row0 = b + i * pitch;
+                double* row1 = row0 + pitch;
+                double* row2 = row1 + pitch;
+                double* row3 = row2 + pitch;
+                for (long j = 0; j <= n - 4; j += 4)
+                {
+                    var sum = Fma.MultiplyAdd(a0, Vector256.Load(row0 + j), Vector256.Load(y + j));
+                    sum = Fma.MultiplyAdd(a1, Vector256.Load(row1 + j), sum);
+                    sum = Fma.MultiplyAdd(a2, Vector256.Load(row2 + j), sum);
+                    Fma.MultiplyAdd(a3, Vector256.Load(row3 + j), sum).Store(y + j);
+                }
+            }
+            for (; i < k; i++)
+            {
+                var a = Vector256.Create(x[i * inc]);
+                double* row = b + i * pitch;
+                for (long j = 0; j <= n - 4; j += 4)
+                    Fma.MultiplyAdd(a, Vector256.Load(row + j), Vector256.Load(y + j)).Store(y + j);
+            }
+
+            long col = 0;
+            for (; col <= n - 4; col += 4)
+            {
+                var v = Vector256.Load(y + col);
+                if (!Vector256.EqualsAll(v, v)) return false;
+            }
+            for (; col < n; col++)
+            {
+                double value = 0;
+                for (i = 0; i < k; i++) value += x[i * inc] * b[i * pitch + col];
+                if (double.IsNaN(value)) return false;
+                y[col] = value;
+            }
+            return true;
+        }
+
         // One vector on the left, contiguous columns on the right. Transpose
         // register-sized tiles while reading them, without packing a GEMM panel.
         // Preserve the packed edge kernel's increasing depth, fused full vectors

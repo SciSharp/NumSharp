@@ -72,7 +72,7 @@ namespace NumSharp.Backends
 
         private static unsafe NDArray ScaledBins(long positive, long negative, double val)
         {
-            var bins = new NDArray(NPTypeCode.Double, Shape.Vector(positive + negative), false);
+            var bins = NDArray.NewRangeBuffer(DType.Double, positive + negative);
             var data = (double*)bins.Address;
             Kernels.RangeFill.ScaledIndices(data, 0, positive, val);
             if (negative != 0)
