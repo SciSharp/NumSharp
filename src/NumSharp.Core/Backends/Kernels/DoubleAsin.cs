@@ -69,7 +69,13 @@ internal static unsafe class DoubleAsin
 
             // A dense run of exceptions is cheaper as one scalar suffix.
             // Include this whole block, whose provisional results can be invalid.
-            if (BitOperations.PopCount(uncertain) > 24) break;
+            if (BitOperations.PopCount(uncertain) >= 24)
+            {
+                // The caller can discard the very first block and avoid
+                // gathering the remaining tiles of an unsuitable view.
+                if (firstRun && i == 0) return false;
+                break;
+            }
             while (uncertain != 0)
             {
                 long at = i + BitOperations.TrailingZeroCount(uncertain);

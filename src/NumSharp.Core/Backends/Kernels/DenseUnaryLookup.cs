@@ -263,9 +263,6 @@ namespace NumSharp.Backends.Kernels
             // Larger domains have no practical exhaustive table. Look for an actual
             // run of equal object representations, without equating +0 and -0 or NaNs.
             if (output != input || n > int.MaxValue) return false;
-            if (input == NPTypeCode.Double && _op == UnaryOp.ASin && DoubleAsin.Supported)
-                return Runs((ulong*)src, (ulong*)dst, (int)n, kernel)
-                    || DoubleAsin.TryApply((double*)src, (double*)dst, n);
             if (input == NPTypeCode.Double && (_op is UnaryOp.Sinh or UnaryOp.Cosh) && DoubleHyperbolic.Supported)
             {
                 if (Runs((ulong*)src, (ulong*)dst, (int)n, kernel)) return true;

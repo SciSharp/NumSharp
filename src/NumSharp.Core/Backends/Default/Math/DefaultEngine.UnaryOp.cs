@@ -340,7 +340,20 @@ namespace NumSharp.Backends
             if (inputType != NPTypeCode.Half && DenseUnaryLookup.For(op) is { } lookup &&
                 lookup.TryApply(inputType, outputType,
                     (byte*)nd.Address + s.offset * nd.dtypesize, (byte*)result.Address, result.size, kernel))
+            {
+                GC.KeepAlive(nd);
                 return result;
+            }
+
+            // Keep the compact and repeated-input lookup above intact. Only a
+            // fresh binary64 destination can safely retry ambiguous lanes.
+            if (op == UnaryOp.ASin && inputType == NPTypeCode.Double && outputType == inputType &&
+                result.size >= 512 && DoubleAsin.Supported &&
+                DoubleAsin.TryApply((double*)nd.Address + s.offset, (double*)result.Address, result.size))
+            {
+                GC.KeepAlive(nd);
+                return result;
+            }
 
             ExecuteUnaryKernel(kernel, nd, result);
             return result;
