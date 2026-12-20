@@ -318,6 +318,79 @@ namespace NumSharp.Backends.Kernels
 
         internal bool CanUseWide(long n) => _op != UnaryOp.Sign && n >= 512 && (n >= 4096 || _wide.IsValueCreated);
 
+        // Use the same tables for noncontiguous, unmasked 1-D and 2-D inputs.
+        // The caller owns a fresh C-order destination. A miss discards the
+        // partial result and lets the regular iterator overwrite it from zero.
+        internal bool TryApplyStrided(NDArray nd, NDArray result)
+        {
+            if (_op == UnaryOp.Sign) return false;
+            var s = nd.Shape;
+            byte* src = (byte*)nd.Address + s.offset * nd.dtypesize;
+            void* dst = result.Address;
+            switch (result.typecode)
+            {
+                case NPTypeCode.Double:
+                    return nd.typecode switch
+                    {
+                        NPTypeCode.Int32 => WideView((int*)src, (double*)dst, s),
+                        NPTypeCode.UInt32 => WideView((uint*)src, (double*)dst, s),
+                        NPTypeCode.Int64 => WideView((long*)src, (double*)dst, s),
+                        NPTypeCode.UInt64 => WideView((ulong*)src, (double*)dst, s),
+                        _ => false
+                    };
+                case NPTypeCode.Single:
+                    if (nd.typecode is not (NPTypeCode.Int16 or NPTypeCode.UInt16 or NPTypeCode.Char))
+                        return false;
+                    bool signed = nd.typecode == NPTypeCode.Int16;
+                    var table = signed ? _shorts : _ushorts;
+                    if (table.IsValueCreated)
+                        return LookupView((ushort*)src, (float*)dst, s, table.Value, 0);
+                    return signed
+                        ? LookupView((short*)src, (float*)dst, s, _small.Value, 128)
+                        : LookupView((ushort*)src, (float*)dst, s, _small.Value, 128);
+                case NPTypeCode.Half:
+                    return nd.typecode switch
+                    {
+                        NPTypeCode.Half when HalfUnaryLookup.For(_op)?.GetTable(s.size) is { } bits =>
+                            LookupView((ushort*)src, (ushort*)dst, s, bits, 1),
+                        NPTypeCode.SByte => LookupView((sbyte*)src, (Half*)dst, s, _bytes.Value, 128),
+                        NPTypeCode.Byte => LookupView(src, (Half*)dst, s, _bytes.Value, 128),
+                        NPTypeCode.Boolean => LookupView(src, (Half*)dst, s, _bytes.Value, 128, 130),
+                        _ => false
+                    };
+                default:
+                    return false;
+            }
+        }
+
+        private bool WideView<T>(T* src, double* dst, Shape shape) where T : unmanaged, IBinaryInteger<T>
+        {
+            if (unchecked((ulong)(long.CreateSaturating(*src) + Radius)) >= 2 * Radius) return false;
+            return LookupView(src, dst, shape, _wide.Value, Radius);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static bool LookupView<T, U>(T* src, U* dst, Shape shape, U[] table, int bias, int limit = 0)
+            where T : unmanaged, IBinaryInteger<T> where U : unmanaged
+        {
+            long cols = shape.dimensions[^1], rows = shape.size / cols, step = shape.strides[^1];
+            ulong length = (ulong)(limit == 0 ? table.Length : limit);
+            fixed (U* values = table)
+            {
+                for (long row = 0; row < rows; row++, src += shape.strides[0])
+                {
+                    T* x = src;
+                    for (long i = 0; i < cols; i++, x += step)
+                    {
+                        ulong at = unchecked((ulong)(long.CreateSaturating(*x) + bias));
+                        if (at >= length) return false;
+                        *dst++ = values[at];
+                    }
+                }
+            }
+            return true;
+        }
+
         internal void ApplyWide(UnaryKernelKey key, byte* src, double* dst, long n)
         {
             long done = key.InputType switch

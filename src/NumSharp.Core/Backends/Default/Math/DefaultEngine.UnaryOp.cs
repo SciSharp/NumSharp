@@ -742,6 +742,15 @@ namespace NumSharp.Backends
                 ? NPY_ORDER.NPY_FORTRANORDER
                 : NPY_ORDER.NPY_CORDER;
 
+            if (nd.size >= 4096 && nd.ndim is 1 or 2 && !nd.Shape.IsBroadcasted && !inputStrictF &&
+                resultShape.IsContiguous && DirectILKernelGenerator.Enabled &&
+                (inputType != outputType || inputType == NPTypeCode.Half) &&
+                DenseUnaryLookup.For(op) is { } lookup && lookup.TryApplyStrided(nd, result))
+            {
+                GC.KeepAlive(nd);
+                return result;
+            }
+
             // The result already has the iterator's output layout. A one- or
             // two-dimensional view with unit output stride can use dense math
             // on each run after gathering any non-unit input stride.

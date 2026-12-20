@@ -54,6 +54,9 @@ namespace NumSharp.Backends.Kernels
             _kernel = Apply;
         }
 
+        // The strided driver indexes the same padded table by raw Half bits.
+        internal ushort[]? GetTable(long count) => GetKernel(count) is null ? null : _table.Value;
+
         internal UnaryKernel? GetKernel(long count)
         {
             if (_table.IsValueCreated || count >= BuildThreshold)
