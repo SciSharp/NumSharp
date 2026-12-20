@@ -11,7 +11,7 @@ namespace NumSharp.Utilities
         // Fresh outputs only. A block's uncertain lanes reread their original inputs.
         // This leaves scalar, aliased out= and masked calls on the original kernel.
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal static unsafe bool TryExp2Dense(double* src, double* dst, long count)
+        internal static unsafe bool TryExp2Dense(double* src, double* dst, long count, bool firstRun = true)
         {
             long i = 0;
             fixed (double* high = Exp2High, low = Exp2Low)
@@ -24,7 +24,8 @@ namespace NumSharp.Utilities
 
                     // The caller can hand the entire array to the original kernel
                     // when the first block is dominated by exceptional values.
-                    if (i == 0 && BitOperations.PopCount(uncertain) > 16)
+                    // Never discard earlier rows when a later tile hits this limit.
+                    if (firstRun && i == 0 && BitOperations.PopCount(uncertain) > 16)
                         return false;
                     while (uncertain != 0)
                     {

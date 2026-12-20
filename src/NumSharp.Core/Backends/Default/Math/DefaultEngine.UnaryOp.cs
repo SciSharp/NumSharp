@@ -892,14 +892,14 @@ namespace NumSharp.Backends
             {
                 if (step == 1)
                 {
-                    if (!NDFloatMath.TryExp2Dense(input, output, cols)) return false;
+                    if (!NDFloatMath.TryExp2Dense(input, output, cols, firstRun: row == 0)) return false;
                     continue;
                 }
                 for (long i = 0; i < cols; i += capacity)
                 {
                     long length = Math.Min(capacity, cols - i);
                     NumPyMinMaxReduce.CopyRun(values, 1, input + i * step, step, length);
-                    if (!NDFloatMath.TryExp2Dense(values, output + i, length)) return false;
+                    if (!NDFloatMath.TryExp2Dense(values, output + i, length, firstRun: row == 0 && i == 0)) return false;
                 }
             }
             GC.KeepAlive(nd);
