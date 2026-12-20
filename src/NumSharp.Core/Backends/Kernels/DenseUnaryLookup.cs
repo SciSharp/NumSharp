@@ -21,6 +21,7 @@ namespace NumSharp.Backends.Kernels
         private static readonly DenseUnaryLookup Log10 = new(UnaryOp.Log10);
         private static readonly DenseUnaryLookup Tan = new(UnaryOp.Tan);
         private static readonly DenseUnaryLookup ATan = new(UnaryOp.ATan);
+        private static readonly DenseUnaryLookup Cbrt = new(UnaryOp.Cbrt);
         private static readonly DenseUnaryLookup ASin = new(UnaryOp.ASin);
         private static readonly DenseUnaryLookup ACos = new(UnaryOp.ACos);
         private static readonly DenseUnaryLookup Expm1 = new(UnaryOp.Expm1);
@@ -44,6 +45,7 @@ namespace NumSharp.Backends.Kernels
             UnaryOp.Log10 => Log10,
             UnaryOp.Tan => Tan,
             UnaryOp.ATan => ATan,
+            UnaryOp.Cbrt => Cbrt,
             UnaryOp.ASin => ASin,
             UnaryOp.ACos => ACos,
             UnaryOp.Expm1 => Expm1,
@@ -156,6 +158,7 @@ namespace NumSharp.Backends.Kernels
                 UnaryOp.Cos => Math.Cos,
                 UnaryOp.Tan => Math.Tan,
                 UnaryOp.ATan => Math.Atan,
+                UnaryOp.Cbrt => Math.Cbrt,
                 UnaryOp.Cosh => Math.Cosh,
                 UnaryOp.Sinh => Math.Sinh,
                 _ => null
@@ -179,6 +182,13 @@ namespace NumSharp.Backends.Kernels
             if (_op == UnaryOp.Sign && input is not (NPTypeCode.Decimal or NPTypeCode.Complex))
                 return false;
             if (n < 512) return false;
+            if (_op == UnaryOp.Exp2 && input == NPTypeCode.Double && output == input &&
+                Avx2.IsSupported && Fma.IsSupported)
+            {
+                if (n < 4096 || n > int.MaxValue || !Runs((ulong*)src, (ulong*)dst, (int)n, kernel))
+                    NDFloatMath.Exp2Dense((double*)src, (double*)dst, n);
+                return true;
+            }
             // Only extend the new operations to promoting integer loops. Keep
             // the existing thresholds and dispatch for floating-point inputs.
             if (input == output && (_op is UnaryOp.Cos or UnaryOp.Log ||
