@@ -141,6 +141,12 @@ namespace NumSharp.Backends
                     return uniqueAxisKwargs(a, resolved, return_index, return_inverse, return_counts, equal_nan);
             }
 
+            if (axis is null && !return_index && !return_inverse && !return_counts &&
+                TryDistinctInput(a, out var representatives))
+            {
+                using (representatives)
+                    return uniqueFlatKwargs(representatives, false, false, false, equal_nan);
+            }
             var outputs = uniqueFlatKwargs(a, return_index, return_inverse, return_counts, equal_nan);
             if (return_inverse)
                 ReshapeFlatInverseToInput(a, outputs, return_index ? 2 : 1);
@@ -245,7 +251,49 @@ namespace NumSharp.Backends
             if (Backends.Strings.NDStringUfuncs.IsVString(x) || Backends.Strings.NDStringUfuncs.IsString(x))
                 return UniqueCompute(x, return_index: false, return_inverse: false, return_counts: false, axis: null, equal_nan: false,
                                sorted: false)[0];
+            if (TryDistinctInput(x, out var representatives))
+            {
+                using (representatives)
+                    return uniqueValuesFast(representatives);
+            }
             return uniqueValuesFast(x);
+        }
+
+        // A values-only unique can omit repetitions introduced by a zero
+        // stride. Keep the full sort when NaN multiplicity or the choice of
+        // representation among equal keys (zero signs, decimal scales) matters.
+        private static unsafe bool TryDistinctInput(NDArray a, out NDArray compact)
+        {
+            compact = null;
+            if (!a.Shape.IsBroadcasted || a.size < 1024 || a.ndim is not (1 or 2)) return false;
+            var s = a.Shape;
+            int axis = s.strides[0] == 0 ? 0 : 1;
+            if (axis >= a.ndim || s.strides[axis] != 0 || s.dimensions[axis] < 4) return false;
+            bool single = a.ndim == 1 || s.strides[1 - axis] == 0;
+            if (a.typecode == NPTypeCode.Decimal && !single) return false;
+            long n = single ? 1 : s.dimensions[1 - axis];
+            long stride = single ? 0 : s.strides[1 - axis];
+            if (a.typecode is NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Double or
+                NPTypeCode.Complex or NPTypeCode.Boolean)
+            {
+                byte* p = (byte*)a.Address + s.offset * a.itemsize;
+                for (long i = 0; i < n; i++, p += stride * a.itemsize)
+                {
+                    bool ambiguous = a.typecode switch
+                    {
+                        NPTypeCode.Half => Half.IsNaN(*(Half*)p) || *(ushort*)p == 0x8000,
+                        NPTypeCode.Single => float.IsNaN(*(float*)p) || *(uint*)p == 0x80000000,
+                        NPTypeCode.Double => Ambiguous((double*)p),
+                        NPTypeCode.Complex => Ambiguous((double*)p) || Ambiguous((double*)p + 1),
+                        _ => *p > 1
+                    };
+                    if (ambiguous) return false;
+                }
+            }
+            compact = a.ndim == 1 ? a[":1"] : single ? a["0,:1"] : axis == 0 ? a["0,:"] : a[":,0"];
+            return true;
+
+            static bool Ambiguous(double* x) => double.IsNaN(*x) || *(ulong*)x == 0x8000000000000000;
         }
 
         /// <summary>

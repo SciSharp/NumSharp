@@ -104,8 +104,15 @@ namespace NumSharp.Backends.Sorting
                 SortInPlace(flat, 0, kind);
                 return flat;
             }
+            int ax = NormalizeAxis(axis.Value, a.ndim);
+            if (HasRepeatedLines(a, ax))
+            {
+                using var first = CopyLine(a, ax);
+                SortInPlace(first, 0, kind);
+                return RepeatLine(a, ax, first, indices: false);
+            }
             var res = a.copy('K');
-            SortInPlace(res, NormalizeAxis(axis.Value, a.ndim), kind);
+            SortInPlace(res, ax, kind);
             return res;
         }
 
@@ -254,6 +261,13 @@ namespace NumSharp.Backends.Sorting
                 return outFlat;
             }
             int ax = NormalizeAxis(axis.Value, a.ndim);
+            if (HasRepeatedLines(a, ax))
+            {
+                using var first = CopyLine(a, ax);
+                using var order = a.TensorEngine.NewArray(NPTypeCode.Int64, Shape.Vector(first.size), false);
+                ArgSortInto(first, order, 0);
+                return RepeatLine(a, ax, order, indices: true);
+            }
             var src = a.Shape.IsContiguous ? a : a.copy('C');
             var ret = a.TensorEngine.NewArray(NPTypeCode.Int64, new Shape(a.Shape.dimensions, copy: false), false);
             ArgSortInto(src, ret, ax);

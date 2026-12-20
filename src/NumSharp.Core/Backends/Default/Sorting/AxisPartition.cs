@@ -34,6 +34,34 @@ namespace NumSharp.Backends.Sorting
     /// </summary>
     internal static unsafe class AxisPartition
     {
+        private static NDArray PartitionCopy(NDArray a, int axis, long[] kth)
+        {
+            if (AxisSort.HasRepeatedLines(a, axis))
+            {
+                using var first = AxisSort.CopyLine(a, axis);
+                PartitionInPlaceCore(first, 0, kth);
+                return AxisSort.RepeatLine(a, axis, first, indices: false);
+            }
+            var result = a.copy('K');
+            PartitionInPlaceCore(result, axis, kth);
+            return result;
+        }
+
+        private static NDArray PartitionIndices(NDArray a, int axis, long[] kth)
+        {
+            if (AxisSort.HasRepeatedLines(a, axis))
+            {
+                using var first = AxisSort.CopyLine(a, axis);
+                using var indices = new NDArray(NPTypeCode.Int64, Shape.Vector(first.size), false);
+                ArgPartitionInto(first, indices, 0, kth);
+                return AxisSort.RepeatLine(a, axis, indices, indices: true);
+            }
+            var src = a.Shape.IsContiguous ? a : a.copy('C');
+            var ret = new NDArray(NPTypeCode.Int64, new Shape(a.Shape.dimensions, copy: false), false);
+            ArgPartitionInto(src, ret, axis, kth);
+            return ret;
+        }
+
         // ============================ public entry points ============================
 
         /// <summary>np.partition: fresh keep-order copy (axis=null flattens in C order first).</summary>
@@ -65,9 +93,7 @@ namespace NumSharp.Backends.Sorting
             int ax = AxisSort.NormalizeAxis(axis.Value, a.ndim);
             // NumPy partition = copy(order='K') + in-place (fromnumeric.partition verbatim):
             // an F input keeps F layout, strided/negative come back C (probed 2.4.2).
-            var res = a.copy('K');
-            PartitionInPlaceCore(res, ax, WidenKth(kth));
-            return res;
+            return PartitionCopy(a, ax, WidenKth(kth));
         }
 
         /// <summary>np.partition with an NDArray kth — NumPy's array form, which is what makes its
@@ -101,9 +127,7 @@ namespace NumSharp.Backends.Sorting
             }
             int ax = AxisSort.NormalizeAxis(axis.Value, a.ndim);
             // NumPy partition = copy(order='K') + in-place — same rule as the scalar-kth overload.
-            var res = a.copy('K');
-            PartitionInPlaceCore(res, ax, ExtractKthValues(kth));
-            return res;
+            return PartitionCopy(a, ax, ExtractKthValues(kth));
         }
 
         /// <summary>ndarray.partition: partitions <paramref name="a"/> in place along the axis
@@ -207,10 +231,7 @@ namespace NumSharp.Backends.Sorting
                 return outFlat;
             }
             int ax = AxisSort.NormalizeAxis(axis.Value, a.ndim);
-            var src = a.Shape.IsContiguous ? a : a.copy('C');
-            var ret = new NDArray(NPTypeCode.Int64, new Shape(a.Shape.dimensions, copy: false), false);
-            ArgPartitionInto(src, ret, ax, WidenKth(kth));
-            return ret;
+            return PartitionIndices(a, ax, WidenKth(kth));
         }
 
         /// <summary>np.argpartition with an NDArray kth (staged validation — see the np.partition form).</summary>
@@ -245,10 +266,7 @@ namespace NumSharp.Backends.Sorting
                 return outFlat;
             }
             int ax = AxisSort.NormalizeAxis(axis.Value, a.ndim);
-            var src = a.Shape.IsContiguous ? a : a.copy('C');
-            var ret = new NDArray(NPTypeCode.Int64, new Shape(a.Shape.dimensions, copy: false), false);
-            ArgPartitionInto(src, ret, ax, ExtractKthValues(kth));
-            return ret;
+            return PartitionIndices(a, ax, ExtractKthValues(kth));
         }
 
         // ============================ validation (NumPy's order) ============================
