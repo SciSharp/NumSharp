@@ -9,6 +9,8 @@ description: "Brush up your NumSharp or learn it from scratch"
 
 <p class="ns-article-sub">Brush up your NumSharp or learn it from scratch</p>
 
+<p><a class="ns-article-read" href="https://medium.com/@elibelash1/numsharp-illustrated-the-visual-guide-to-numpy-in-c-6cae897a2d68">Read it on Medium</a></p>
+
 <figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/numsharp-illustrated/pic-01.png" title="Open the full-size picture"><img src="~/images/articles/numsharp-illustrated/pic-01.png" alt="pic 01"></a></figure>
 
 <p><a href="https://github.com/SciSharp/NumSharp">NumSharp</a> is a fundamental library for numerical work in .NET: NumPy’s API in C#, name for name. It can efficiently share data with (<a href="https://github.com/dotnet/TorchSharp">TorchSharp</a>, <a href="https://onnxruntime.ai/">ONNX Runtime</a>, <a href="https://dotnet.microsoft.com/en-us/apps/ai/ml-dotnet">ML.NET</a>, <a href="https://learn.microsoft.com/en-us/dotnet/api/system.numerics.tensors">System.Numerics.Tensors</a>, Python (through <a href="https://pythonnet.github.io/">pythonnet</a>), <a href="https://learn.microsoft.com/en-us/dotnet/api/system.drawing">System.Drawing</a> bitmaps, <a href="https://www.openblas.net/">OpenBLAS</a>). Understanding how NumSharp works gives a boost to your skills in those libraries as well, and in <a href="https://numpy.org/">NumPy</a>.</p>
