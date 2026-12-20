@@ -133,6 +133,12 @@ elements without repeated broadcast axes.
   `FoldInt8MinBlocks` processes rows with possible improvements in logical order,
   starting with high lanes for negative outer strides. If a lane reaches −128, only
   the first such row can win. Two and three columns keep the original mask loop.
+  For flat int32 argmax on this column path, `FoldInt32MaxColumns` handles 16 or
+  more columns. Each signed maximum lane tracks one logical row. Visit improving
+  lanes in ascending address order for positive row stride and descending order
+  for negative stride. Strict comparisons preserve the first row on ties, even
+  across an overlapping tail. Only the winning row is revisited to locate its
+  first matching column. An early INT_MAX in the first eight values wins immediately.
 - Complex runs shorter than 64 use `FoldComplexPairs` when Vector256 is accelerated.
   Reject a pair only with ordered comparisons. Either both real parts strictly lose with
   ordered imaginary parts or neither component improves on the winner. Check remaining

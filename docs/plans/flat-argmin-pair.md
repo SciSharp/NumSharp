@@ -81,6 +81,8 @@ The pattern columns are medians over all timed cases on the two new paths, with 
 
 ### Rechecks and limits
 
+The [transposed int32 argmax follow-up](flat-argmax-transpose.md) revisits case 1232 on both machines and runtimes.
+
 The 546 × 33 reversed transpose without a representable minimum (ID 6567) was slower on worker2 .NET 8 with a serial chain of column minima in development. The final build reduces columns in groups of four. Its gain in the full comparison was 1.16× on worker2 .NET 8, 1.13× on worker2 .NET 10, 1.13× on Windows .NET 8 and 1.11× on Windows .NET 10.
 
 The first candidate, `efad1fd8`, reduced all column widths. This slowed ID 438, a 4,096 × 2 int8 Fortran view, to 0.84× on worker2 .NET 10. The isolated repeat was 0.86×. The final code dispatches the case with at least four columns before the shared column method, leaving the original method intact for widths two and three. An intermediate placement inside that method (`572d786f`) ran at 0.81× on the two-column local .NET 8 control in eight further launches. The final full sweep measured 1.00× on both worker2 runtimes, 1.01× on Windows .NET 8 and 0.98× on Windows .NET 10. The local median across eight more fresh launches per runtime was 0.98× and 0.99× respectively. The JIT listings of the narrow column loop matched the baseline on Windows after normalizing addresses. [Fresh launches for narrow views](flat-argmin-pair-narrow.csv)
