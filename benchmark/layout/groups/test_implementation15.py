@@ -70,7 +70,7 @@ class ImplementationTests(unittest.TestCase):
 
         views = {(d, l) for d in CODES for l in LAYOUTS} - {("decimal", "unaligned")}
         for suite, count, ops in ((radix, 1185, ("fft.fft", "fft.ifft", "fft.rfft", "fft.irfft")),
-                                  (hyperbolic, 594, ("sinh", "cosh"))):
+                                  (hyperbolic, 1779, ("sinh", "cosh", "tanh"))):
             rows = list(suite.campaign())
             self.assertEqual(len(rows), count)
             self.assertEqual(len(set(rows)), count)
@@ -92,6 +92,17 @@ class ImplementationTests(unittest.TestCase):
             for case in (hyp[1], hyp[298]):
                 _, a, _, _ = hyperbolic.fixture(case, Path(folder))
                 self.assertEqual(hashlib.sha256(a.tobytes()).hexdigest()[:16], "c24f4ed485ab8bf8")
+            # The survey advances the seeded stream one extra time for
+            # the unit interval. Tanh uses the preceding values in [-4, 4).
+            for index, digest in ((601, "3facf294cd500edc"), (1195, "badc7f8c0dd451e1"),
+                                  (1198, "7bbecc09e3502523"), (1201, "6053e647ed4d50f2"),
+                                  (1204, "715f772d4a2ecf5a")):
+                _, a, _, _ = hyperbolic.fixture(hyp[index], Path(folder))
+                self.assertEqual(hashlib.sha256(a.tobytes()).hexdigest()[:16], digest)
+            self.assertEqual({(r[1], r[2], r[4][0]) for r in hyp if r[0] == "official"},
+                             {(op, dtype, n) for op in ("sinh", "cosh", "tanh")
+                              for dtype in ("int32", "float16", "float32", "float64")
+                              for n in (1000, 100000, 10000000)})
             for profile, pos in (("first", 0), ("middle", 32771), ("last", 65536)):
                 case = next(r for r in hyp if r[0] == profile and r[3] == "C")
                 _, a, _, _ = hyperbolic.fixture(case, Path(folder))

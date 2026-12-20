@@ -68,6 +68,36 @@ fresh output paths. On worker2, apply the host monitor to the entire round. A `c
 field means a disagreement with the baseline and prevents timing. Read `check` for
 the separate NumPy verdict.
 
+## Hyperbolic group replay
+
+The [expanded study](../../../docs/plans/hyperbolic-journey5.md) keeps the
+original 594 cases and appends the remaining dtypes, layouts and `tanh`.
+From this directory, run `python -B summarize_hyperbolic.py` to recompute the
+scores from the committed ledger using the original survey's membership.
+
+To repeat a measurement, use two probe directories as above. Select the
+runtime under test. The guard setting belongs to the correctness pass only.
+
+```powershell
+$rows = Import-Csv ../../../docs/plans/hyperbolic-journey5-cases.csv |
+    Where-Object { $_.runtime -eq '10' -and $_.host -eq 'local' }
+$argsPair = @('--hyperbolic','--dll','after/GroupProbe.dll','--previous','before/GroupProbe.dll')
+$rows.id -join ' ' | Set-Content -Encoding ascii hyp-all.txt
+try {
+    $env:NUMSHARP_DEBUG_GUARD_PAGES = '1'
+    python -B confirm15.py hyp-check.jsonl @argsPair --cpus 2 4 --ids hyp-all.txt --check-only
+} finally {
+    $env:NUMSHARP_DEBUG_GUARD_PAGES = $null
+}
+foreach ($trial in 'original','sweep') {
+    $ids = "hyp-$trial.txt"
+    ($rows | Where-Object { $_.trial -eq $trial }).id -join ' ' | Set-Content -Encoding ascii $ids
+    $timing = if ($trial -eq 'original') { @('--rounds','9','--ms','10') } else { @('--rounds','7','--ms','4') }
+    python -B confirm15.py "hyp-$trial-forward.jsonl" @argsPair --cpus 2 4 --ids $ids @timing
+    python -B confirm15.py "hyp-$trial-reverse.jsonl" @argsPair --cpus 6 8 --ids $ids @timing --reverse
+}
+```
+
 ## Fifteen-group survey
 
 The [remeasurement plan and results](../../../docs/plans/cross-host-groups-15.md)

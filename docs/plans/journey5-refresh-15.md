@@ -208,7 +208,7 @@ The baseline engine was built at `2a5651f5`. The source tree for the library is 
 
 | Priority | Group | Next measurement and acceptance checks |
 | --- | --- | --- |
-| 1 | Hyperbolic | Keep the verified float64 gains. Profile the float32 loops and out-of-range fallback. Check signs of zero, overflow, repeated values, aliases and the host oracle. |
+| 1 | Hyperbolic | [Measured sinh, cosh and tanh across both hosts and runtimes](hyperbolic-journey5.md). Follow up on worker2 float64 cosh and the existing complex128 tanh differences. |
 | 2 | Inverse trig | [Float64 arcsin measured on both hosts](dense-arcsin.md). Follow up on arccos, arctan and the float32 loops. Check exact endpoints, adjacent representable values, NaN handling and promotion. |
 | 3 | Inverse hyperbolic | Start with the 10M float64 arctanh loss. Include tiny values, inputs just inside and outside ±1, and offset or broadcast views. |
 | 4 | Exponential | Measure float32 expm1 in C, F and read-only layouts, with cancellation and subnormals. Preserve exp2's existing gain. |
