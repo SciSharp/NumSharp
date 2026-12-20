@@ -9,6 +9,8 @@ description: "How to implement a Word2vec model with C# and NumSharp"
 
 <p class="ns-article-sub">How to implement a Word2vec model with C# and NumSharp</p>
 
+<p><a class="ns-article-read" href="https://medium.com/@elibelash1/word2vec-from-scratch-in-c-0355315b50aa">Read it on Medium</a></p>
+
 <figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/word2vec/visual-strips.png" title="Open the full-size picture"><img src="~/images/articles/word2vec/visual-strips.png" alt="visual strips"></a></figure>
 
 ## Word Embedding
