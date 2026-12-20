@@ -1,0 +1,146 @@
+using System;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics.X86;
+using NumSharp.Utilities;
+
+namespace NumSharp.Backends.Kernels;
+
+/// <summary>Dispatch for disjoint, fully overwritten real logarithm outputs.</summary>
+internal static unsafe class Logarithms
+{
+    internal static bool IsLog(UnaryOp op)
+        => op is UnaryOp.Log or UnaryOp.Log2 or UnaryOp.Log10 or UnaryOp.Log1p;
+
+    internal static bool Supported(UnaryOp op, NPTypeCode type)
+    {
+        if (!Avx2.IsSupported || !Fma.IsSupported) return false;
+        if (type == NPTypeCode.Single)
+        {
+            if (op == UnaryOp.Log) return Avx512F.IsSupported;
+            return op switch
+            {
+                UnaryOp.Log2 => Host.Binary,
+                UnaryOp.Log10 => Host.Common,
+                UnaryOp.Log1p => Host.OnePlus,
+                _ => false
+            };
+        }
+        return type == NPTypeCode.Double && IsLog(op) && Host.Double;
+    }
+
+    // Scalar libraries differ in reduction tables and how they round.
+    // Include hard-to-round samples and both sides of one. Do not pay
+    // for the comparison on platforms without the required intrinsics.
+    private static class Host
+    {
+        internal static readonly bool Binary, Common, OnePlus, Double;
+
+        static Host()
+        {
+            if (RuntimeInformation.RuntimeIdentifier is not ("linux-x64" or "win-x64")) return;
+            Binary = CheckSingle(UnaryOp.Log2);
+            Common = CheckSingle(UnaryOp.Log10);
+            OnePlus = CheckSingle(UnaryOp.Log1p);
+            Double = OperatingSystem.IsLinux() && CheckDouble();
+        }
+
+        private static bool CheckSingle(UnaryOp op)
+        {
+            ReadOnlySpan<float> points =
+            [
+                1.0000019f, 1.0000026f, 1.0013423f, 1.0004929f, 1.0003263f, 1.0234531f, 1.0654571f, 1.0576524f,
+                4.125f, 5.5f, 7.25f, 10f, 35.375f, 42.0625f, 100f, 127.5f
+            ];
+            float* input = stackalloc float[points.Length];
+            float* output = stackalloc float[points.Length];
+            for (int i = 0; i < points.Length; i++)
+                input[i] = op == UnaryOp.Log1p ? points[i] - 1f : points[i];
+            SingleLogarithm.Run(input, output, points.Length, op);
+            for (int i = 0; i < points.Length; i++)
+            {
+                float x = input[i];
+                float expected = op == UnaryOp.Log2 ? MathF.Log2(x) :
+                    op == UnaryOp.Log10 ? MathF.Log10(x) : NDLog1pExpm1Math.Log1pF(x);
+                if (output[i] != expected) return false;
+            }
+            return true;
+        }
+
+        private static bool CheckDouble()
+        {
+            ReadOnlySpan<double> points =
+            [
+                0.945, 0.75, 1.015625, 1.2189842053777464, 1.9971681986922252,
+                5.8542581055566005, 9.129769800291289, 29.73200742934458,
+                30.289585207258156, 50.289585207258156, 61.29352320371826,
+                73.76081883942747, 98.28809767276427, 100, 1024, 129.2123
+            ];
+            double* output = stackalloc double[points.Length];
+            fixed (double* input = points)
+            {
+                foreach (var op in new[] { UnaryOp.Log, UnaryOp.Log2, UnaryOp.Log10, UnaryOp.Log1p })
+                {
+                    DoubleLogarithm.Run(input, output, points.Length, op);
+                    for (int i = 0; i < points.Length; i++)
+                    {
+                        double x = input[i];
+                        double expected = op switch
+                        {
+                            UnaryOp.Log => Math.Log(x),
+                            UnaryOp.Log2 => Math.Log2(x),
+                            UnaryOp.Log10 => Math.Log10(x),
+                            _ => NDLog1pExpm1Math.Log1p(x)
+                        };
+                        if (output[i] != expected) return false;
+                    }
+                }
+            }
+            return true;
+        }
+    }
+
+    // Filtering only chooses whether the loop is worthwhile. Every
+    // subsequent lane still has its own domain and rounding checks.
+    internal static bool TryRun<T>(T* src, T* dst, long n, bool first, UnaryOp op) where T : unmanaged
+    {
+        if (typeof(T) == typeof(float))
+        {
+            float* input = (float*)src;
+            if (op == UnaryOp.Log)
+            {
+                SingleLogarithm.Natural(input, (float*)dst, n);
+                return true;
+            }
+            if (first && n >= 16)
+            {
+                int rejected = 0;
+                bool bounded = op == UnaryOp.Log10 || (op == UnaryOp.Log1p && OperatingSystem.IsWindows());
+                float low = OperatingSystem.IsWindows() ? 4f : 0.5f;
+                for (int i = 0; i < 16; i++)
+                {
+                    float u = op == UnaryOp.Log1p ? 1f + input[i] : input[i];
+                    if (!float.IsNormal(u) || u < 0 || (bounded && (u < low || u > 128))) rejected++;
+                }
+                if (rejected > 3) return false;
+            }
+            SingleLogarithm.Run(input, (float*)dst, n, op);
+        }
+        else
+        {
+            double* input = (double*)src;
+            if (first && n >= 16)
+            {
+                int rejected = 0;
+                for (int i = 0; i < 16; i++)
+                {
+                    double u = op == UnaryOp.Log1p ? 1.0 + input[i] : input[i];
+                    if (!double.IsNormal(u) || u < 0 || (op == UnaryOp.Log2 && Math.Abs(u - 1) < 0.0625))
+                        rejected++;
+                }
+                if (rejected > 3) return false;
+            }
+            DoubleLogarithm.Run(input, (double*)dst, n, op);
+        }
+        return true;
+    }
+}

@@ -25,12 +25,25 @@ namespace NumSharp
             return new NDArray(dtype, shape, false);
         }
 
+        // Large, fully written unary results may reuse the same one-entry
+        // cache as ranges and square matrices. Keep the computing engine.
+        internal static NDArray NewDoubleOverwriteBuffer(Shape shape, TensorEngine engine)
+        {
+            if (shape.size >= SizeBucketedBufferPool.MaxPoolableBytes / sizeof(double) &&
+                shape.size <= SizeBucketedBufferPool.MaxFilledBytes / sizeof(double) &&
+                shape.offset == 0 && (shape.IsContiguous || shape.IsFContiguous) &&
+                !SizeBucketedBufferPool.GuardPagesEnabled)
+                return RentFillBuffer<double>(DType.Double, shape, out _, engine);
+            return new NDArray(DType.Double, shape, false, engine);
+        }
+
         // Preserve the typed slice, descriptor and ordinary ARC ownership. Only fresh
         // dense outputs of a known, bounded size reach this allocator. Guard pages and
         // unbounded shapes continue through the regular allocating constructor.
-        private static NDArray RentFillBuffer<T>(DType dtype, Shape shape, out bool zeroed) where T : unmanaged
+        private static NDArray RentFillBuffer<T>(DType dtype, Shape shape, out bool zeroed,
+            TensorEngine engine = null) where T : unmanaged
         {
-            var a = new NDArray(dtype);
+            var a = new NDArray(dtype, engine ?? TensorEngine.Default);
             try
             {
                 var block = new UnmanagedMemoryBlock<T>(shape.size, out zeroed);

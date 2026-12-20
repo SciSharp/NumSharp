@@ -308,8 +308,9 @@ namespace NumSharp.Backends
                 inputType is NPTypeCode.Int32 or NPTypeCode.UInt32 or NPTypeCode.Int64 or NPTypeCode.UInt64 &&
                 DenseUnaryLookup.For(op) is { } wide && wide.CanUseWide(s.size))
             {
-                var dense = NewArray(outputType, CanonicalResultShape(s, isF), false);
+                var dense = NewUnaryResult(op, outputType, CanonicalResultShape(s, isF));
                 wide.ApplyWide(key, (byte*)nd.Address + s.offset * nd.dtypesize, (double*)dense.Address, s.size);
+                GC.KeepAlive(nd);
                 return dense;
             }
             UnaryKernel kernel;
@@ -333,7 +334,7 @@ namespace NumSharp.Backends
             // rather than cloning dims + recomputing strides/flags. isF implies a strictly
             // column-major input (ndim > 1).
             Shape resultShape = IsClassification(op) ? ClassificationOutputShape(nd) : CanonicalResultShape(s, isF);
-            var result = NewArray(outputType, resultShape, false);
+            var result = NewUnaryResult(op, outputType, resultShape);
             if (result.size == 0)
                 return result;
 
@@ -343,6 +344,18 @@ namespace NumSharp.Backends
             {
                 GC.KeepAlive(nd);
                 return result;
+            }
+
+            if (inputType == outputType && result.size >= 512 && Logarithms.Supported(op, inputType))
+            {
+                bool success = inputType == NPTypeCode.Single
+                    ? Logarithms.TryRun((float*)nd.Address + s.offset, (float*)result.Address, result.size, true, op)
+                    : Logarithms.TryRun((double*)nd.Address + s.offset, (double*)result.Address, result.size, true, op);
+                if (success)
+                {
+                    GC.KeepAlive(nd);
+                    return result;
+                }
             }
 
             // Keep the compact and repeated-input lookup above intact. Only a
@@ -749,7 +762,7 @@ namespace NumSharp.Backends
             Shape resultShape = inputStrictF
                 ? new Shape(cleanShape.dimensions, 'F', copy: false)
                 : cleanShape;
-            var result = NewArray(outputType, resultShape, false);
+            var result = NewUnaryResult(op, outputType, resultShape);
 
             var order = inputStrictF
                 ? NPY_ORDER.NPY_FORTRANORDER
@@ -767,7 +780,7 @@ namespace NumSharp.Backends
             // The result already has the iterator's output layout. A one- or
             // two-dimensional view with unit output stride can use dense math
             // on each run after gathering any non-unit input stride.
-            if (op is UnaryOp.Exp2 or UnaryOp.ASin or UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Tanh &&
+            if ((op is UnaryOp.Exp2 or UnaryOp.ASin or UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Tanh || Logarithms.IsLog(op)) &&
                 inputType == outputType && inputType is NPTypeCode.Double or NPTypeCode.Single &&
                 DirectILKernelGenerator.Enabled && System.Runtime.Intrinsics.X86.Avx2.IsSupported &&
                 System.Runtime.Intrinsics.X86.Fma.IsSupported && !nd.Shape.IsBroadcasted && !inputStrictF &&
@@ -775,7 +788,7 @@ namespace NumSharp.Backends
             {
                 bool enabled = op is UnaryOp.Exp2 or UnaryOp.ASin
                     ? inputType == NPTypeCode.Double && (op == UnaryOp.Exp2 || DoubleAsin.Supported)
-                    : DenseUnaryLookup.CanVectorizeHyperbolic(op, inputType);
+                    : DenseUnaryLookup.CanVectorizeHyperbolic(op, inputType) || Logarithms.Supported(op, inputType);
                 if (enabled && (inputType == NPTypeCode.Double
                         ? TryStridedRealMath<double>(nd, result, op)
                         : TryStridedRealMath<float>(nd, result, op)))
@@ -899,6 +912,12 @@ namespace NumSharp.Backends
             return result;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private NDArray NewUnaryResult(UnaryOp op, NPTypeCode outputType, Shape shape)
+            => outputType == NPTypeCode.Double && Logarithms.IsLog(op)
+                ? NDArray.NewDoubleOverwriteBuffer(shape, this)
+                : NewArray(outputType, shape, false);
+
         [SkipLocalsInit]
         private static unsafe bool TryStridedRealMath<T>(NDArray nd, NDArray result, UnaryOp op) where T : unmanaged
         {
@@ -943,6 +962,8 @@ namespace NumSharp.Backends
                 {
                     UnaryOp.ASin => DoubleAsin.TryApply((double*)src, (double*)dst, length, first),
                     UnaryOp.Exp2 => NDFloatMath.TryExp2Dense((double*)src, (double*)dst, length, first),
+                    UnaryOp.Log or UnaryOp.Log2 or UnaryOp.Log10 or UnaryOp.Log1p
+                        => Logarithms.TryRun(src, dst, length, first, operation),
                     _ => DenseUnaryLookup.TryHyperbolicRun(src, dst, length, first, operation)
                 };
         }

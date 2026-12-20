@@ -410,7 +410,8 @@ namespace NumSharp.Backends.Kernels
         }
 
         internal bool CanUseWide(long n) => _op != UnaryOp.Sign && n >= 512 &&
-            (n >= 4096 || _wide.IsValueCreated || (Avx2.IsSupported && _op is UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Tanh));
+            (n >= 4096 || _wide.IsValueCreated ||
+             (Avx2.IsSupported && (_op is UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Tanh || Logarithms.IsLog(_op))));
 
         // Use the same tables for noncontiguous, unmasked 1-D and 2-D inputs.
         // The caller owns a fresh C-order destination. A miss discards the
@@ -513,12 +514,44 @@ namespace NumSharp.Backends.Kernels
             {
                 if (unchecked((ulong)(long.CreateSaturating(*src) + Radius)) >= 2 * Radius) return 0;
                 fixed (double* values = _wide.Value)
-                    for (long i = 0; i < n; i++)
+                {
+                    long i = 0;
+                    if (Avx2.IsSupported && Logarithms.IsLog(_op))
+                    {
+                        // Shift only signed inputs. Biasing unsigned indices
+                        // could wrap their largest values into the table.
+                        int bias = T.IsNegative(T.AllBitsSet) ? Radius : 0;
+                        double* center = values + Radius;
+                        if (sizeof(T) == 4)
+                        {
+                            var limit = Vector128.Create((uint)(Radius + bias - 1));
+                            for (; i <= n - 4; i += 4)
+                            {
+                                var index = Vector128.Load((int*)src + i);
+                                if (Vector128.GreaterThanAny((index + Vector128.Create(bias)).AsUInt32(), limit))
+                                    return i;
+                                Avx2.GatherVector256(center, index, 8).Store(dst + i);
+                            }
+                        }
+                        else
+                        {
+                            var limit = Vector256.Create((ulong)(Radius + bias - 1));
+                            for (; i <= n - 4; i += 4)
+                            {
+                                var index = Vector256.Load((long*)src + i);
+                                if (Vector256.GreaterThanAny((index + Vector256.Create((long)bias)).AsUInt64(), limit))
+                                    return i;
+                                Avx2.GatherVector256(center, index, 8).Store(dst + i);
+                            }
+                        }
+                    }
+                    for (; i < n; i++)
                     {
                         ulong at = unchecked((ulong)(long.CreateSaturating(src[i]) + Radius));
                         if (at >= 2 * Radius) return i;
                         dst[i] = values[at];
                     }
+                }
             }
             else
             {
