@@ -63,6 +63,32 @@ class ImplementationTests(unittest.TestCase):
             self.assertEqual((a == 0).sum(), 32)
             self.assertTrue((b[32768:32800] == 0).all())
 
+    def test_logarithm_replay(self):
+        import logarithms
+        from cases import CODES, LAYOUTS
+
+        rows = list(logarithms.campaign())
+        self.assertEqual(len(rows), 2220)
+        self.assertEqual(len(set(rows)), len(rows))
+        ops = ("log", "log2", "log10", "log1p")
+        self.assertEqual([c for c in rows if c[0] == "official"],
+                         [("official", op, dtype, "C", (n,), 0) for op in ops
+                          for dtype in ("int32", "float16", "float32", "float64")
+                          for n in (1000, 100000, 10000000)])
+        views = {(d, l) for d in CODES for l in LAYOUTS} - {("decimal", "unaligned")}
+        with tempfile.TemporaryDirectory() as folder:
+            for i, op in enumerate(ops):
+                self.assertEqual({r[2:4] for r in rows if r[:2] == ("views", op)}, views)
+                for index, digest in ((1, "4c277789912e15a6"), (4, "6413649d6d9e763b"),
+                                      (7, "a04b57e8c196dddc"), (10, "304869741fa017f1")):
+                    _, a, _, _ = logarithms.fixture(rows[i * 12 + index], Path(folder))
+                    self.assertEqual(hashlib.sha256(a.tobytes()).hexdigest()[:16], digest)
+            for r in rows:
+                if r[0] == "shape" and not r[4] and r[2] in ("float16", "float32", "float64"):
+                    _, a, _, _ = logarithms.fixture(r, Path(folder))
+                    self.assertEqual(a.shape, ())
+                    self.assertTrue(a.flags.writeable)
+
     def test_prime_radix_and_hyperbolic_coverage(self):
         import hyperbolic
         import radix
@@ -138,6 +164,37 @@ class AggregationTests(unittest.TestCase):
             for metric in METRICS:
                 row[host + "_" + metric] = gain
         return row
+
+    def test_logarithm_scores_hold_population_and_samples_fixed(self):
+        from logarithms import campaign as logarithm_cases
+        from summarize_logarithms import summarize as score
+        from rank15 import HOSTS as hosts
+
+        rows, screen = [], []
+        for i, (profile, op, dtype, _, (size,), _) in enumerate(list(logarithm_cases())[:48]):
+            pair = f"np.{op}|{dtype}|{size}"
+            ranked = dtype != "float16" and i not in (6, 13)
+            screen.append(dict(group="Logarithms", member=op, pair=pair, dtype=dtype, tier=size,
+                               status="ranked" if ranked else "floor"))
+            for host in hosts:
+                for runtime in ("8", "10"):
+                    rows.append(dict(host=host, runtime=runtime, profile=profile, operation=op,
+                                     dtype=dtype, shape=size, baseline="identical", numpy_254="exact",
+                                     clean_forward=3, clean_reverse=3, input_hash=pair,
+                                     before_ns=4, after_ns=2 if ranked else 1, numpy_ns=8))
+        totals = [r for r in score(rows, screen) if r[3] == "total"]
+        self.assertEqual(len(totals), 8)
+        for _, _, group, _, count, before, after, gain in totals:
+            self.assertEqual(count, 34 if group == "ranked" else 48)
+            self.assertAlmostEqual(before, 2)
+            self.assertAlmostEqual(after, 4 if group == "ranked" else 4 * 2 ** (14 / 48))
+            self.assertAlmostEqual(gain, after / before)
+        for change in (dict(input_hash="different"), dict(clean_reverse=2),
+                       dict(baseline="changed"), dict(numpy_254="value")):
+            with self.assertRaises(ValueError):
+                list(score([*rows[:-1], dict(rows[-1], **change)], screen))
+        with self.assertRaises(ValueError):
+            list(score(rows[:-1], screen))
 
     def test_duplicate_measurements_do_not_change_operation_weights(self):
         rows = [self.sample(1, "a", 4), self.sample(2, "a", 4), self.sample(3, "b", 1),

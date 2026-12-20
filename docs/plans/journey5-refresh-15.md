@@ -212,7 +212,7 @@ The baseline engine was built at `2a5651f5`. The source tree for the library is 
 | 2 | Inverse trig | [Float64 arcsin measured on both hosts](dense-arcsin.md). Follow up on arccos, arctan and the float32 loops. Check exact endpoints, adjacent representable values, NaN handling and promotion. |
 | 3 | Inverse hyperbolic | Start with the 10M float64 arctanh loss. Include tiny values, inputs just inside and outside ±1, and offset or broadcast views. |
 | 4 | Exponential | Measure float32 expm1 in C, F and read-only layouts, with cancellation and subnormals. Preserve exp2's existing gain. |
-| 5 | Logarithms | Investigate Windows float32 log2 and worker2 float64 log10. Include exact powers, negatives, subnormals and signed zeros. |
+| 5 | Logarithms | [Measured log, log2, log10 and log1p on both hosts](logarithms-journey5.md). Worker2 reached 1.262× on .NET 8 and 1.323× on .NET 10. Large float32 and float64 log10 calls still trail NumPy there. |
 | 6–7 | Complex FFT and real FFT | Profile specialized radices at 1000×1000, both transform directions and work-buffer traffic. Keep prime-radix, scaling and negative-stride controls. |
 | 8 | Circular trig | Investigate the 10M float64 tangent path with large-argument reduction and values near poles. |
 | 9 | Tensor products | Compare rectangular float32 matmul and tensordot on C, F and reversed axes. Preserve accumulation order, zero contractions and conjugation. |

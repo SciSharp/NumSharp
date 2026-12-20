@@ -98,6 +98,19 @@ foreach ($trial in 'original','sweep') {
 }
 ```
 
+## Logarithms group replay
+
+[Study and results](../../../docs/plans/logarithms-journey5.md) · [Paired cases](../../../docs/plans/logarithms-journey5-cases.csv)
+
+Run `python -B summarize_logarithms.py` from this directory to recompute the
+34 ranked and all 48 original workloads. The script checks membership, input
+hashes across machines, unchanged outputs and retained samples in both orders.
+To repeat the measurements use the [replay commands above](#hyperbolic-group-replay)
+with `logarithms-journey5-cases.csv`, `--logarithms` and fresh filenames.
+Each combination of host and runtime has 2,220 guard cases. IDs 0 through 47
+use the original positive fixtures. Test the IDs and 100K hashes with
+`python -B -m unittest test_implementation15.ImplementationTests.test_logarithm_replay`.
+
 ## Fifteen-group survey
 
 The [remeasurement plan and results](../../../docs/plans/cross-host-groups-15.md)
