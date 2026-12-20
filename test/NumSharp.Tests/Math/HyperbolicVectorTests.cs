@@ -109,6 +109,31 @@ public class HyperbolicVectorTests
     }
 
     [TestMethod]
+    public void StreamingLookupAndPrefixFillAgreeAtTheScanCutoff()
+    {
+        foreach (int n in new[] { 262143, 262144, 262145 })
+        {
+            var data = new int[n];
+            data[^1] = -711;
+            using var x = np.array(data);
+            using var s = np.sinh(x);
+            using var c = np.cosh(x);
+            using var t = np.tanh(x);
+            Check(s, 0, double.NegativeInfinity);
+            Check(c, 1, double.PositiveInfinity);
+            Check(t, 0, -1);
+
+            void Check(NDArray result, double fill, double last)
+            {
+                var values = result.ToArray<double>();
+                Assert.AreEqual(n, values.Length);
+                Assert.IsTrue(values.AsSpan(0, n - 1).IndexOfAnyExcept(fill) < 0);
+                Assert.AreEqual(last, values[^1]);
+            }
+        }
+    }
+
+    [TestMethod]
     public void MaskedAndAliasedSingleViewsDoNotUseFreshResultKernels()
     {
         var data = Enumerable.Range(0, 8195).Select(i => (i % 257 - 128) / 128f).ToArray();

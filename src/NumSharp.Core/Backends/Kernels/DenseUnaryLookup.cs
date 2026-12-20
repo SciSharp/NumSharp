@@ -526,7 +526,10 @@ namespace NumSharp.Backends.Kernels
                 fixed (double* values = _wide.Value)
                 {
                     long i = 0;
-                    if (_op is UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Tanh && n <= int.MaxValue &&
+                    // Keep the prefix scan within a small working set.
+                    // Reading a large array in full before filling the result
+                    // costs more than streaming the lookup and stores together.
+                    if (_op is UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Tanh && n <= 262144 &&
                         src[0] == src[1] && src[0] == src[15])
                     {
                         int end = new ReadOnlySpan<T>(src, (int)n).IndexOfAnyExcept(src[0]);
