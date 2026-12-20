@@ -217,7 +217,7 @@ namespace NumSharp.Backends.Kernels
                         float* values = p + 128;
                         if (input == NPTypeCode.Int16 && _op is UnaryOp.Tanh or UnaryOp.Atanh or UnaryOp.Sinh or UnaryOp.Cosh)
                             LookupHyperbolic((short*)src, (float*)dst, n, values);
-                        else if (input != NPTypeCode.Int16 && _op is UnaryOp.Tanh or UnaryOp.Sinh or UnaryOp.Cosh)
+                        else if (Avx2.IsSupported && input != NPTypeCode.Int16 && _op is UnaryOp.Tanh or UnaryOp.Sinh or UnaryOp.Cosh)
                             LookupHyperbolic((ushort*)src, (float*)dst, n, values);
                         else if (input == NPTypeCode.Int16)
                             for (long i = 0; i < n; i++)
@@ -365,8 +365,10 @@ namespace NumSharp.Backends.Kernels
             return BitOperations.PopCount(outside) <= 3;
         }
 
+        // Without AVX2, keep the range-checked scalar sinh/cosh loop.
+        // Scalar clamping is more expensive for in-range integers.
         private bool HasConstantTails => _op is UnaryOp.ASin or UnaryOp.ACos or UnaryOp.Expm1
-            or UnaryOp.Tanh or UnaryOp.Atanh or UnaryOp.Sinh or UnaryOp.Cosh;
+            or UnaryOp.Tanh or UnaryOp.Atanh || (Avx2.IsSupported && _op is UnaryOp.Sinh or UnaryOp.Cosh);
 
         private bool UseSmallDomain => _op is UnaryOp.Asinh or UnaryOp.Acosh or UnaryOp.Log2 or UnaryOp.Log1p;
 
@@ -407,7 +409,8 @@ namespace NumSharp.Backends.Kernels
             kernel(src, dst, &stride, &n, 1, n);
         }
 
-        internal bool CanUseWide(long n) => _op != UnaryOp.Sign && n >= 512 && (n >= 4096 || _wide.IsValueCreated || _op is UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Tanh);
+        internal bool CanUseWide(long n) => _op != UnaryOp.Sign && n >= 512 &&
+            (n >= 4096 || _wide.IsValueCreated || (Avx2.IsSupported && _op is UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Tanh));
 
         // Use the same tables for noncontiguous, unmasked 1-D and 2-D inputs.
         // The caller owns a fresh C-order destination. A miss discards the
@@ -529,7 +532,7 @@ namespace NumSharp.Backends.Kernels
                     // Keep the prefix scan within a small working set.
                     // Reading a large array in full before filling the result
                     // costs more than streaming the lookup and stores together.
-                    if (_op is UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Tanh && n <= 262144 &&
+                    if (Avx2.IsSupported && _op is UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Tanh && n <= 262144 &&
                         src[0] == src[1] && src[0] == src[15])
                     {
                         int end = new ReadOnlySpan<T>(src, (int)n).IndexOfAnyExcept(src[0]);
