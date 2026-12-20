@@ -1,0 +1,105 @@
+"""Isolate selected group cases, optionally alongside an older Release engine."""
+import argparse
+from contextlib import ExitStack
+import hashlib
+import json
+from pathlib import Path
+import tempfile
+import time
+
+# run.py fixes the thread counts before importing NumPy.
+from run import cases, np, pin, validate, worker
+
+COMPARABLE = {"exact", "ulp", "order", "tolerance"}
+
+
+def time_rounds(fn, sides, reverse, rounds, ms):
+    def batch(side, n):
+        start = time.time()
+        if side == "np":
+            tick = time.perf_counter_ns()
+            for _ in range(n):
+                fn()
+            elapsed = time.perf_counter_ns() - tick
+            return dict(start=start, end=time.time(), ns=elapsed, calls=n)
+        result = sides[side](n)
+        return dict(start=start, end=time.time(), ns=result["ns"], calls=n,
+                    managed_bytes=result["managedBytes"])
+
+    order = ["np", *sides]
+    if reverse:
+        order.reverse()
+    counts = dict.fromkeys(order, 1)
+    for target in (0.5, ms, ms):
+        for side in order:
+            n = counts[side]
+            ns = batch(side, n)["ns"]
+            counts[side] = min(1_000_000, max(1, round(target * 1e6 * n / max(ns, 1))))
+    samples = []
+    for i in range(rounds):
+        j = i % len(order)
+        samples.append({s: batch(s, counts[s]) for s in order[j:] + order[:j]})
+    return samples
+
+
+def run(args):
+    pin(args.cpus)
+    if np.__version__ != "2.5.4":
+        raise RuntimeError("Use the study's NumPy 2.5.4 environment")
+    np.seterr(all="ignore")
+    selected = set(map(int, args.ids.read_text().split()))
+    rows = [(i, c) for i, c in enumerate(cases(survey=True)) if i in selected]
+    if not rows or len(rows) != len(selected):
+        raise ValueError("Unknown or missing case ID")
+    engines = {"cs": args.dll.resolve()}
+    if args.previous:
+        engines["previous"] = args.previous.resolve()
+        if engines["cs"].read_bytes() != engines["previous"].read_bytes():
+            raise ValueError("Use identical probe assemblies with the two engines")
+    if args.reverse:
+        rows.reverse()
+        engines = dict(reversed(list(engines.items())))
+    hashes = {k: hashlib.sha256(v.with_name("NumSharp.dll").read_bytes()).hexdigest()
+              for k, v in engines.items()}
+    with ExitStack() as stack:
+        dst = stack.enter_context(args.output.open("x"))
+        paths = {k: Path(stack.enter_context(tempfile.TemporaryDirectory())) for k in engines}
+        workers = {k: stack.enter_context(worker(v, paths[k])) for k, v in engines.items()}
+        for i, case in rows:
+            profile, op, dtype, layout, shape, k = case
+            record = dict(id=i, profile=profile, op=op, layout=layout, k=k, cpus=args.cpus,
+                          passnum=int(args.reverse), engines=hashes)
+            results = {}
+            calls = {}
+            for name, send in workers.items():
+                results[name] = {}
+                tag, calls[name] = validate(case, paths[name], send, results[name])
+                results[name]["check"] = tag
+            record.update(results["cs"])
+            timed = {}
+            if record["check"] in COMPARABLE:
+                timed["cs"] = workers["cs"]
+            if "previous" in engines:
+                old = results["previous"]
+                record["previous"] = old
+                for field in ("hash", "right", "shape", "strides", "flags", "dtype"):
+                    if old.get(field) != record.get(field):
+                        raise ValueError((i, field))
+                if timed and old["check"] in COMPARABLE:
+                    timed["previous"] = workers["previous"]
+            if timed:
+                record["rounds"] = time_rounds(calls["cs"], timed, args.reverse, args.rounds, args.ms)
+            print(json.dumps(record, separators=(",", ":")), file=dst, flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--ids", type=Path, required=True)
+    parser.add_argument("--cpus", type=int, nargs="+", required=True)
+    parser.add_argument("--dll", type=Path, required=True)
+    parser.add_argument("--previous", type=Path)
+    parser.add_argument("--rounds", type=int, default=12)
+    parser.add_argument("--ms", type=float, default=15)
+    parser.add_argument("--reverse", action="store_true")
+    run(parser.parse_args())

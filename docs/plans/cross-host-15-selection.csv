@@ -1,0 +1,160 @@
+id,group,member,dtype,shape,layout,k,status,reasons
+13,Exponential,exp2,float64,389x257,C,3,ranked,C-control-15 C-control-20 local-time
+15,Exponential,exp2,float64,389x257,T,3,ranked,local-ratio
+20,Exponential,exp2,float64,389x257,readonly,3,ranked,worker2-time
+78,Logarithms,log10,float64,389x257,C,3,ranked,C-control-84
+84,Logarithms,log10,float64,389x257,outer-reverse,3,ranked,worker2-time
+117,Circular trig,tan,float64,389x257,C,3,ranked,C-control-119
+119,Circular trig,tan,float64,389x257,T,3,ranked,worker2-time
+169,Hyperbolic,sinh,float64,389x257,C,3,ranked,C-control-170
+170,Hyperbolic,sinh,float64,389x257,F,3,ranked,worker2-time
+208,Inverse hyperbolic,arcsinh,float64,389x257,C,3,ranked,C-control-214
+214,Inverse hyperbolic,arcsinh,float64,389x257,outer-reverse,3,ranked,worker2-time
+234,Inverse hyperbolic,arctanh,float64,389x257,C,3,ranked,C-control-241
+241,Inverse hyperbolic,arctanh,float64,389x257,readonly,3,ranked,local-ratio local-time
+247,Inverse trig,arctan2,float64,389x257,C,3,ranked,C-control-248 C-control-249
+248,Inverse trig,arctan2,float64,389x257,F,3,ranked,worker2-time
+249,Inverse trig,arctan2,float64,389x257,T,3,ranked,local-ratio local-time
+299,Sort,sort,float64,389x257,C,128,ranked,C-control-301 C-control-306
+301,Sort,sort,float64,389x257,T,128,ranked,worker2-time
+306,Sort,sort,float64,389x257,readonly,128,ranked,worker2-ratio
+312,Sort,argsort,float64,389x257,C,128,ranked,C-control-322 C-control-323
+322,Sort,argsort,float64,389x257,row,128,ranked,local-time
+323,Sort,argsort,float64,389x257,column,128,ranked,local-ratio
+325,Partition,partition,float64,389x257,C,128,ranked,C-control-326 C-control-331
+326,Partition,partition,float64,389x257,F,128,ranked,worker2-time
+331,Partition,partition,float64,389x257,outer-reverse,128,ranked,local-time
+351,Totals and scans,sum,float64,389x257,C,3,ranked,C-control-362
+362,Totals and scans,sum,float64,389x257,column,3,ranked,local-ratio
+364,Totals and scans,prod,float64,389x257,C,3,ranked,C-control-374
+374,Totals and scans,prod,float64,389x257,row,3,ranked,worker2-ratio
+377,Replication,repeat,float64,389x257,C,3,ranked,C-control-381
+381,Replication,repeat,float64,389x257,step,3,ranked,second-member
+390,Replication,tile,float64,389x257,C,3,ranked,C-control-391
+391,Replication,tile,float64,389x257,F,3,ranked,worker2-time
+403,Diagonal,diag,float64,317,C,0,ranked,C-control-409
+409,Diagonal,diag,float64,317,unaligned,0,ranked,worker2-time
+419,Ranges and grids,vander,float64,317,C,32,ranked,C-control-426
+426,Ranges and grids,vander,float64,317,scalar-broadcast,32,ranked,second-member
+433,Diagonal,eye,float64,0,C,1024,ranked,worker2-ratio
+440,Diagonal,identity,float64,0,C,1024,ranked,local-ratio local-time
+447,Ranges and grids,arange,float64,0,C,1048576,ranked,worker2-ratio worker2-time
+474,Exponential,expm1,float32,389x257,C,3,ranked,C-control-475
+475,Exponential,expm1,float32,389x257,F,3,ranked,worker2-ratio
+513,Logarithms,log2,float32,389x257,C,3,ranked,C-control-514
+514,Logarithms,log2,float32,389x257,F,3,ranked,local-ratio local-time
+526,Logarithms,log10,float32,389x257,C,3,ranked,C-control-528
+528,Logarithms,log10,float32,389x257,T,3,ranked,worker2-ratio
+539,Circular trig,sin,float32,389x257,C,3,ranked,C-control-543
+543,Circular trig,sin,float32,389x257,step,3,ranked,local-ratio local-time
+565,Circular trig,tan,float32,389x257,C,3,ranked,worker2-ratio
+578,Inverse trig,arcsin,float32,389x257,C,3,ranked,C-control-579
+579,Inverse trig,arcsin,float32,389x257,F,3,ranked,worker2-ratio
+617,Hyperbolic,sinh,float32,389x257,C,3,ranked,C-control-624
+624,Hyperbolic,sinh,float32,389x257,readonly,3,ranked,local-time
+630,Hyperbolic,cosh,float32,389x257,C,3,ranked,worker2-ratio
+643,Hyperbolic,tanh,float32,389x257,C,3,ranked,C-control-647
+647,Hyperbolic,tanh,float32,389x257,step,3,ranked,local-ratio
+682,Inverse hyperbolic,arctanh,float32,389x257,C,3,ranked,worker2-ratio
+708,Tensor products,matmul,float32,128x257,C,3,ranked,local-time worker2-ratio worker2-time
+773,Partition,partition,float32,389x257,C,128,ranked,local-ratio worker2-ratio
+786,Partition,argpartition,float32,389x257,C,128,ranked,C-control-792
+792,Partition,argpartition,float32,389x257,outer-reverse,128,ranked,second-member
+812,Totals and scans,prod,float32,389x257,C,3,ranked,C-control-824
+824,Totals and scans,prod,float32,389x257,scalar-broadcast,3,ranked,local-time worker2-time
+838,Replication,tile,float32,389x257,C,3,ranked,C-control-839 C-control-850 local-time
+839,Replication,tile,float32,389x257,F,3,ranked,local-ratio
+850,Replication,tile,float32,389x257,scalar-broadcast,3,ranked,worker2-ratio
+894,Ranges and grids,arange,float32,0,C,100489,ranked,local-ratio local-time
+896,Complex FFT,fft.fft,complex128,128x768,C,0,ranked,C-control-898
+898,Complex FFT,fft.fft,complex128,128x768,T,0,ranked,worker2-ratio
+909,Complex FFT,fft.ifft,complex128,128x768,C,0,ranked,local-ratio local-time
+961,Real FFT,fft.irfft,complex128,128x768,C,0,ranked,C-control-965 C-control-972
+965,Real FFT,fft.irfft,complex128,128x768,step,0,ranked,local-ratio local-time
+972,Real FFT,fft.irfft,complex128,128x768,column,0,ranked,worker2-ratio
+987,Real FFT,fft.irfft2,complex128,128x768,C,0,ranked,C-control-997
+997,Real FFT,fft.irfft2,complex128,128x768,row,0,ranked,worker2-time
+1013,Complex FFT,fft.ifftn,complex128,128x768,C,0,ranked,C-control-1014
+1014,Complex FFT,fft.ifftn,complex128,128x768,F,0,ranked,worker2-time
+5139,Buffer conversion,copy,float32,127x257,C,0,ranked,C-control-5151
+5151,Buffer conversion,copy,float32,127x257,scalar-broadcast,0,ranked,local-ratio local-time worker2-ratio
+5217,Moments,std,float32,127x257,C,0,ranked,C-control-5227
+5227,Moments,std,float32,127x257,row,0,ranked,second-member
+5269,Extrema,min,float32,127x257,C,0,ranked,C-control-5279
+5279,Extrema,min,float32,127x257,row,0,ranked,worker2-ratio worker2-time
+5282,NaN reductions,nanmean,float32,127x257,C,0,ranked,C-control-5285
+5285,NaN reductions,nanmean,float32,127x257,offset,0,ranked,local-ratio
+5295,NaN reductions,nanmax,float32,127x257,C,0,ranked,C-control-5305
+5305,NaN reductions,nanmax,float32,127x257,row,0,ranked,local-time worker2-ratio worker2-time
+5334,Bins and search,digitize,float32,127x257,C,0,ranked,C-control-5346
+5346,Bins and search,digitize,float32,127x257,scalar-broadcast,0,ranked,local-ratio local-time worker2-ratio worker2-time
+5373,Special values,isfinite,float32,127x257,C,0,ranked,C-control-5384 C-control-5385
+5384,Special values,isfinite,float32,127x257,column,0,ranked,local-ratio local-time
+5385,Special values,isfinite,float32,127x257,scalar-broadcast,0,ranked,worker2-ratio worker2-time
+5386,Special values,isnan,float32,127x257,C,0,ranked,C-control-5396
+5396,Special values,isnan,float32,127x257,row,0,ranked,second-member
+5412,Arithmetic,multiply,float32,127x257,C,0,ranked,C-control-5419
+5419,Arithmetic,multiply,float32,127x257,readonly,0,ranked,second-member
+5438,Comparison,greater,float32,127x257,C,0,ranked,local-time
+5477,Powers and roots,power,float32,127x257,C,0,ranked,C-control-5488
+5488,Powers and roots,power,float32,127x257,column,0,ranked,local-ratio local-time
+5490,Stack and join,stack,float32,127x257,C,0,ranked,C-control-5502
+5502,Stack and join,stack,float32,127x257,scalar-broadcast,0,ranked,second-member
+5503,Stack and join,concatenate,float32,127x257,C,0,ranked,C-control-5515
+5515,Stack and join,concatenate,float32,127x257,scalar-broadcast,0,ranked,local-ratio local-time worker2-ratio
+5516,Vector products,vecdot,float32,127x257,C,0,ranked,C-control-5519
+5519,Vector products,vecdot,float32,127x257,offset,0,ranked,second-member
+5529,Vector products,vdot,float32,127x257,C,0,ranked,C-control-5540
+5540,Vector products,vdot,float32,127x257,column,0,ranked,local-ratio local-time worker2-ratio
+5542,Equality checks,isclose,float32,127x257,C,0,ranked,C-control-5548
+5548,Equality checks,isclose,float32,127x257,outer-reverse,0,ranked,local-ratio local-time worker2-ratio worker2-time
+5568,Tensor products,vecmat,float32,128x257,C,0,ranked,C-control-5570
+5570,Tensor products,vecmat,float32,128x257,T,0,ranked,local-ratio
+5582,Broadcast arithmetic,add,float32,127x257,C,2,ranked,C-control-5606
+5606,Broadcast arithmetic,add,float32,127x257,scalar-broadcast,2,ranked,second-member
+5608,Broadcast arithmetic,multiply,float32,127x257,C,2,ranked,C-control-5632
+5632,Broadcast arithmetic,multiply,float32,127x257,scalar-broadcast,2,ranked,local-ratio local-time worker2-ratio worker2-time
+5796,Powers and roots,cbrt,float64,127x257,C,0,ranked,C-control-5798
+5798,Powers and roots,cbrt,float64,127x257,T,0,ranked,worker2-ratio worker2-time
+5835,Rounding,ceil,float64,127x257,C,0,ranked,C-control-5847
+5847,Rounding,ceil,float64,127x257,scalar-broadcast,0,ranked,worker2-ratio worker2-time
+5848,Rounding,floor,float64,127x257,C,0,ranked,C-control-5860
+5860,Rounding,floor,float64,127x257,scalar-broadcast,0,ranked,local-ratio local-time
+5861,Sign and magnitude,abs,float64,127x257,C,0,ranked,C-control-5873
+5873,Sign and magnitude,abs,float64,127x257,scalar-broadcast,0,ranked,local-ratio local-time worker2-ratio worker2-time
+5874,Sign and magnitude,negative,float64,127x257,C,0,ranked,C-control-5886
+5886,Sign and magnitude,negative,float64,127x257,scalar-broadcast,0,ranked,second-member
+5900,Buffer conversion,flatten,float64,127x257,C,0,ranked,C-control-5911
+5911,Buffer conversion,flatten,float64,127x257,column,0,ranked,worker2-time
+5913,Unique,unique,float64,127x257,C,0,ranked,C-control-5925
+5925,Unique,unique,float64,127x257,scalar-broadcast,0,ranked,local-ratio
+5926,Unique,unique_values,float64,127x257,C,0,ranked,C-control-5937 C-control-5938
+5937,Unique,unique_values,float64,127x257,column,0,ranked,local-time worker2-time
+5938,Unique,unique_values,float64,127x257,scalar-broadcast,0,ranked,worker2-ratio
+5939,Moments,mean,float64,127x257,C,0,ranked,C-control-5949 C-control-5950
+5949,Moments,mean,float64,127x257,row,0,ranked,worker2-ratio worker2-time
+5950,Moments,mean,float64,127x257,column,0,ranked,local-ratio local-time
+6004,Extrema,max,float64,127x257,C,0,ranked,C-control-6015
+6015,Extrema,max,float64,127x257,column,0,ranked,local-ratio local-time
+6056,Set algebra,isin,float64,127x257,C,0,ranked,C-control-6058
+6058,Set algebra,isin,float64,127x257,T,0,ranked,second-member
+6069,Set algebra,intersect1d,float64,127x257,C,0,ranked,C-control-6080
+6080,Set algebra,intersect1d,float64,127x257,column,0,ranked,local-ratio local-time worker2-ratio worker2-time
+6147,Arithmetic,add,float64,127x257,C,0,ranked,C-control-6159 worker2-ratio worker2-time
+6159,Arithmetic,add,float64,127x257,scalar-broadcast,0,ranked,local-ratio local-time
+6173,Comparison,equal,float64,127x257,C,0,ranked,C-control-6178
+6178,Comparison,equal,float64,127x257,reverse,0,ranked,worker2-time
+6186,Comparison,greater,float64,127x257,C,0,ranked,local-ratio worker2-ratio
+6199,Elementwise extrema,maximum,float64,127x257,C,0,ranked,local-ratio local-time
+6212,Elementwise extrema,minimum,float64,127x257,C,0,ranked,C-control-6213 C-control-6219
+6213,Elementwise extrema,minimum,float64,127x257,F,0,ranked,worker2-time
+6219,Elementwise extrema,minimum,float64,127x257,readonly,0,ranked,worker2-ratio
+6251,Stack and join,concatenate,float64,127x257,C,0,ranked,C-control-6263
+6263,Stack and join,concatenate,float64,127x257,scalar-broadcast,0,ranked,worker2-time
+6277,Vector products,vdot,float64,127x257,C,0,ranked,C-control-6288
+6288,Vector products,vdot,float64,127x257,column,0,ranked,worker2-time
+6532,FFT frequencies,fft.fftfreq,float64,0,C,1,ranked,worker2-ratio
+6542,FFT frequencies,fft.rfftfreq,float64,0,C,31,ranked,local-ratio local-time
+6548,FFT frequencies,fft.rfftfreq,float64,0,C,1000000,ranked,worker2-time
+6549,Bins and search,bincount,int32,32769,C,0,ranked,C-control-6552
+6552,Bins and search,bincount,int32,32769,reverse,0,ranked,second-member

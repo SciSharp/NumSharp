@@ -30,6 +30,8 @@ def pin(cpus):
 def compare(op, a, expect, actual, k):
     if expect.tobytes() == actual.tobytes():
         return "exact"
+    if op == "unique_values":
+        return "order" if np.array_equal(np.sort(expect), np.sort(actual)) else "value"
     if op in ("partition", "argpartition", "argsort"):
         # Multiple valid orders and equal keys. Check permutations and the selected boundaries.
         indices = op != "partition"
@@ -55,7 +57,7 @@ def compare(op, a, expect, actual, k):
         return "nonfinite"
     finite = np.isfinite(x)
     x, y = x[finite], y[finite]
-    if op in FFT + PRODUCTS + ["sum", "prod"]:
+    if op in FFT + PRODUCTS + ["sum", "prod", "einsum", "vecmat", "vecdot", "vdot", "mean", "var", "std", "nanmean"]:
         # Allow accumulated rounding and cancellation only for the multi-term operations.
         eps = np.finfo(x.dtype).eps
         tol = (4 if x.itemsize == 2 else 128) * eps * max(1., float(np.max(abs(x), initial=0)))
@@ -81,7 +83,7 @@ def validate(case, path, send, result):
         result["right"] = right["hash"]
     try:
         expected = np.asarray(call())
-    except (ValueError, IndexError, TypeError) as exc:
+    except (ValueError, IndexError, TypeError, ZeroDivisionError) as exc:
         reply = send(request)
         result.update(numpy_error=type(exc).__name__, managed_error=reply.get("error", "none"))
         return "both-raise" if "error" in reply else "error-mismatch", None
@@ -154,7 +156,7 @@ def worker(dll, path):
 
 def run(args, path, dll, output):
     np.seterr(all="ignore")
-    rows = list(enumerate(cases(expanded=args.expanded)))
+    rows = list(enumerate(cases(expanded=args.expanded, survey=args.survey)))
     if args.reverse:
         rows.reverse()
     selected = set(args.ids.read_text().split()) if args.ids else None
@@ -187,6 +189,7 @@ if __name__ == "__main__":
     parser.add_argument("--check-only", action="store_true")
     parser.add_argument("--fresh", action="store_true", help="start a fresh managed process for every selected case")
     parser.add_argument("--expanded", action="store_true", help="include dtype, boundary and large tier cases")
+    parser.add_argument("--survey", action="store_true", help="expanded matrix and cross-host group survey")
     parser.add_argument("--dll", type=Path, help="Release probe assembly from a fixed build")
     parser.add_argument("--reverse", action="store_true")
     args = parser.parse_args()

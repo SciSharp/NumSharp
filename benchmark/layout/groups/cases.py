@@ -18,7 +18,7 @@ CREATION = ["eye", "identity", "arange"]
 REPRESENTATIVES = "expm1 log1p sin arcsin sinh arcsinh arctan2".split()
 
 
-def cases(expanded=False):
+def cases(expanded=False, survey=False):
     """Yield profile, operation, dtype, layout, logical shape, parameter."""
     for dtype in ("float64", "float32"):
         for op in MATH + PRODUCTS + ORDER + ["sum", "prod", "repeat", "tile"]:
@@ -59,8 +59,10 @@ def cases(expanded=False):
         for n in (0, 1, 31, 32, 33, 129):
             for k in (-1, 0, 1) if op != "vander" else (0, 1, 7):
                 yield "edge", op, "float64", "C", (n,), k
-    if expanded:
+    if expanded or survey:
         yield from expanded_cases()
+    if survey:
+        yield from survey_cases()
 
 
 def expanded_cases():
@@ -153,6 +155,57 @@ def expanded_cases():
         yield "half-table", op, "float16", "C", (262145,), 0
 
 
+# Append the cross-host survey without changing any of the first 5,035 IDs.
+SURVEY_BINARY = ("add", "multiply", "equal", "greater", "maximum", "minimum", "power",
+                 "stack", "concatenate", "vecdot", "vdot", "isclose")
+SURVEY_PRODUCTS = ("einsum", "vecmat")
+FREQUENCIES = ("fft.fftfreq", "fft.rfftfreq")
+
+
+def survey_cases():
+    """Probe additional families on the same layouts as the original math and FFT matrix."""
+    unary = ("sqrt", "cbrt", "square", "reciprocal", "ceil", "floor", "abs", "negative",
+             "copy", "flatten", "unique", "unique_values",
+             "mean", "var", "std", "argmax", "argmin", "max", "min", "nanmean", "nanmax",
+             "isin", "intersect1d", "digitize", "lexsort", "sort_complex", "isfinite", "isnan")
+    for dtype in ("float32", "float64"):
+        for op in unary + SURVEY_BINARY + SURVEY_PRODUCTS:
+            shape = ((33, 257) if op in ("argmax", "argmin") else
+                     (128, 257) if op in SURVEY_PRODUCTS else (127, 257))
+            for layout in LAYOUTS:
+                yield "layout", op, dtype, layout, shape, 0
+        for op in ("add", "multiply"):
+            for layout in LAYOUTS:
+                for k in (1, 2):
+                    yield "broadcast", op, dtype, layout, (127, 257), k
+        for op in ("sqrt", "cbrt", "square", "reciprocal", "power", "var", "argmax", "argmin",
+                   "isfinite", "isclose", "max", "min", "equal", "greater"):
+            for layout in ("step", "T", "readonly", "row"):
+                yield "special", op, dtype, layout, (33, 65), 0
+            for shape in ((), (0,), (1,), (3, 0), (1, 31, 33)):
+                yield "edge", op, dtype, "step" if len(shape) > 1 else "C", shape, 0
+        for op in ("vecmat", "einsum"):
+            for shape in ((0, 32), (31, 0), (1, 1), (33, 65)):
+                for layout in ("F", "step", "reverse"):
+                    yield "zero-axis", op, dtype, layout, shape, 0
+    for op in FREQUENCIES:
+        for n in (0, 1, 31, 32, 33, 257, 1000, 100000, 1000000):
+            yield "construct", op, "float64", "C", (0,), n
+    for dtype in ("int32", "int64"):
+        for layout in VECTORS:
+            yield "layout", "bincount", dtype, layout, (32769,), 0
+    for dtype in CODES:
+        for op in ("argmax", "argmin", "sort", "argsort", "square", "unique_values", "copy", "repeat",
+                   "add", "multiply", "equal", "max", "min", "stack"):
+            for layout in ("T", "step", "reverse", "scalar-broadcast"):
+                yield "dtype", op, dtype, layout, (33, 65), 3 if op == "repeat" else 0
+    for dtype in ("int32", "float64"):
+        for n in (15, 16, 17, 31, 32, 33, 127, 128, 129, 1023, 1024, 1025):
+            for op in ("argmax", "argmin", "square", "greater", "stack", "partition"):
+                for layout in ("T", "step"):
+                    yield "boundary", op, dtype, layout, (33, n), n // 2 if op == "partition" else 0
+
+
 def values(shape, dtype, op, special=False, seed=123):
     # Dyadic fractions keep fixtures equal across architectures, including Decimal controls.
     rng = np.random.default_rng(seed)
@@ -172,12 +225,14 @@ def values(shape, dtype, op, special=False, seed=123):
             return np.frombuffer(rng.bytes(int(np.prod(shape)) * t.itemsize), dtype=t).reshape(shape)
         if op == "angles":
             return rng.integers(-8 if t.kind == "i" else 0, 8, shape, dtype=t)
+        if op == "bincount":
+            return rng.integers(0, 257, shape, dtype=t)
         hi = 2 if op in ("arcsin", "arctan2", "prod") else 8
         return rng.integers(-hi+1 if t.kind == "i" else 0, hi, shape, dtype=t)
     x = rng.integers(-1000, 1001, shape) / 1024.
     if t.kind == "c":
         x = x + 1j * (rng.integers(-1000, 1001, shape) / 1024.)
-    if op in ("log", "log10", "log2"):
+    if op in ("log", "log10", "log2", "sqrt", "power", "reciprocal"):
         x = x + 1.
     elif op == "arccosh":
         x = x + 2.
@@ -229,15 +284,37 @@ def prepare(case, path):
         a[0 if profile == "first-miss" else -1] = np.iinfo(a.dtype).max
     (path / "a.bin").write_bytes(base if layout == "unaligned" else base.tobytes())
     b = None
-    if op == "arctan2" or op in PRODUCTS:
-        right = shape if op == "arctan2" else (shape[-1],) if op == "matvec" else (shape[-1], 23)
+    if op in ("arctan2", "lexsort", "digitize", "isin", "intersect1d", *PRODUCTS, *SURVEY_BINARY, *SURVEY_PRODUCTS):
+        right = shape
+        if op == "matvec":
+            right = (shape[-1],)
+        elif op == "vecmat":
+            right = (shape[0],)
+        elif op in ("matmul", "tensordot", "einsum"):
+            right = (shape[-1], 23)
+        elif op in ("digitize", "isin", "intersect1d"):
+            right = (33,)
+        elif profile == "broadcast":
+            right = (shape[-1],) if k == 1 else (shape[0], 1)
         b = values(right, dtype, distribution, seed=456).copy()
+        if op == "digitize":
+            b.sort()
         (path / "b.bin").write_bytes(b.tobytes())
     request = dict(Op=op, Dtype=CODES[dtype], Layout=layout, Shape=shape, K=k,
                    Parent=shape if layout == "unaligned" else base.shape,
                    Right=None if b is None else b.shape)
-    fn = getattr(np.fft, op[4:]) if op in FFT else getattr(np, op)
-    if op in CREATION:
+    fn = getattr(np.fft, op[4:]) if op.startswith("fft.") else a.flatten if op == "flatten" else getattr(np, op)
+    if op in FREQUENCIES:
+        call = lambda: fn(k)
+    elif op == "flatten":
+        call = fn
+    elif op in ("lexsort", "stack", "concatenate"):
+        call = lambda: fn((a, b))
+    elif op == "vecmat":
+        call = lambda: fn(b, a)
+    elif op == "einsum":
+        call = lambda: fn("ij,jk->ik", a, b)
+    elif op in CREATION:
         t = a.dtype
         call = lambda: fn(k, dtype=t)
     elif op in VECTORS_IN + ["partition", "argpartition", "repeat", "tile"]:

@@ -1,0 +1,63 @@
+id,group,member,dtype,layout,shape,series
+13,Exponential,exp2,float64,C,389x257,current
+24,Exponential,exp2,float64,column,389x257,prior
+25,Exponential,exp2,float64,scalar-broadcast,389x257,prior
+78,Logarithms,log10,float64,C,389x257,current
+88,Logarithms,log10,float64,row,389x257,prior
+117,Circular trig,tan,float64,C,389x257,current
+120,Circular trig,tan,float64,offset,389x257,prior
+129,Circular trig,tan,float64,scalar-broadcast,389x257,prior
+169,Hyperbolic,sinh,float64,C,389x257,current
+170,Hyperbolic,sinh,float64,F,389x257,current
+208,Inverse hyperbolic,arcsinh,float64,C,389x257,current
+217,Inverse hyperbolic,arcsinh,float64,unaligned,389x257,prior
+247,Inverse trig,arctan2,float64,C,389x257,current
+248,Inverse trig,arctan2,float64,F,389x257,current
+325,Partition,partition,float64,C,389x257,current
+328,Partition,partition,float64,offset,389x257,prior
+403,Diagonal,diag,float64,C,317,current
+406,Diagonal,diag,float64,reverse,317,prior
+410,Diagonal,diag,float64,scalar-broadcast,317,prior
+474,Exponential,expm1,float32,C,389x257,current
+476,Exponential,expm1,float32,T,389x257,prior
+513,Logarithms,log2,float32,C,389x257,current
+517,Logarithms,log2,float32,step,389x257,prior
+526,Logarithms,log10,float32,C,389x257,current
+533,Logarithms,log10,float32,readonly,389x257,prior
+539,Circular trig,sin,float32,C,389x257,current
+543,Circular trig,sin,float32,step,389x257,current
+565,Circular trig,tan,float32,C,389x257,current
+617,Hyperbolic,sinh,float32,C,389x257,current
+625,Hyperbolic,sinh,float32,align-off,389x257,prior
+630,Hyperbolic,cosh,float32,C,389x257,current
+631,Hyperbolic,cosh,float32,F,389x257,prior
+643,Hyperbolic,tanh,float32,C,389x257,current
+647,Hyperbolic,tanh,float32,step,389x257,current
+682,Inverse hyperbolic,arctanh,float32,C,389x257,current
+683,Inverse hyperbolic,arctanh,float32,F,389x257,prior
+695,Inverse trig,arctan2,float32,C,389x257,prior
+696,Inverse trig,arctan2,float32,F,389x257,prior
+699,Inverse trig,arctan2,float32,step,389x257,prior
+708,Tensor products,matmul,float32,C,128x257,current
+715,Tensor products,matmul,float32,readonly,128x257,prior
+721,Tensor products,matvec,float32,C,128x257,prior
+722,Tensor products,matvec,float32,F,128x257,prior
+734,Tensor products,tensordot,float32,C,128x257,prior
+742,Tensor products,tensordot,float32,align-off,128x257,prior
+773,Partition,partition,float32,C,389x257,current
+782,Partition,partition,float32,unaligned,389x257,prior
+851,Diagonal,diag,float32,C,317,prior
+855,Diagonal,diag,float32,readonly,317,prior
+896,Complex FFT,fft.fft,complex128,C,128x768,current
+907,Complex FFT,fft.fft,complex128,column,128x768,prior
+909,Complex FFT,fft.ifft,complex128,C,128x768,current
+913,Complex FFT,fft.ifft,complex128,step,128x768,prior
+935,Complex FFT,fft.ifft2,complex128,C,128x768,prior
+937,Complex FFT,fft.ifft2,complex128,T,128x768,prior
+939,Complex FFT,fft.ifft2,complex128,step,128x768,prior
+948,Real FFT,fft.rfft,float64,C,128x768,prior
+961,Real FFT,fft.irfft,complex128,C,128x768,current
+973,Real FFT,fft.irfft,complex128,scalar-broadcast,128x768,prior
+1039,Real FFT,fft.irfftn,complex128,C,128x768,prior
+1040,Real FFT,fft.irfftn,complex128,F,128x768,prior
+1042,Real FFT,fft.irfftn,complex128,offset,128x768,prior

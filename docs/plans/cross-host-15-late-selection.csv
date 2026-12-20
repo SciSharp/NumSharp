@@ -1,0 +1,30 @@
+group,pair,host
+Inverse trig,np.arccos|float64|10000000,local
+Inverse trig,np.arctan2|float64|10000000,worker2
+Hyperbolic,np.sinh|float64|10000000,local worker2
+Exponential,np.exp2|float64|10000000,local worker2
+Inverse hyperbolic,np.acosh|float64|10000000,local
+Inverse hyperbolic,np.atanh|float64|10000000,worker2
+Logarithms,np.log10|float64|10000000,local worker2
+Complex FFT,np.fft.fft2|complex128|100000,local
+Complex FFT,np.fft.fftn|int32|10000000,worker2
+Real FFT,np.fft.rfftn|float64|100000,local
+Real FFT,np.fft.rfft2|int32|10000000,worker2
+Circular trig,np.tan|float64|10000000,local worker2
+Tensor products,np.matmul|float64|100000,local
+Tensor products,np.matmul|float64|10000000,worker2
+Powers and roots,np.reciprocal|float16|10000000,local
+Powers and roots,np.cbrt|int32|10000000,worker2
+Partition,np.partition|int32|10000000,local
+Partition,np.argpartition|int64|10000000,worker2
+Ranges and grids,np.meshgrid|int32|100000,local
+Ranges and grids,np.arange|float64|10000000,worker2
+Sort,np.sort|float32|10000000,local
+Sort,a.argsort|float64|10000000,worker2
+Unique,np.unique_counts|int32|10000000,local
+Unique,np.unique_values|float64|10000000,worker2
+FFT frequencies,np.fft.rfftfreq|float64|100000,local
+FFT frequencies,np.fft.fftfreq|int32|10000000,worker2
+Stack and join,np.r_(0:n)|int32|10000000,local worker2
+Arithmetic,np.floor_divide|int64|10000000,local
+Arithmetic,a % 7|float64|10000000,worker2

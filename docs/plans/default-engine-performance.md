@@ -1,7 +1,8 @@
 # DefaultEngine performance plan
 
 Track each change here from measurement through integration on `journey5`. See the
-[second survey on journey5](#second-survey-on-journey5) for current priorities and NumPy 2.5.4 measurements.
+[fifteen-group remeasurement](cross-host-groups-15.md) for the current cross-host study and the
+[second survey on journey5](#second-survey-on-journey5) for the implementation history.
 
 The original estimates below compare isolated
 prototypes with the managed engine at `a05a2246` on an i9-13900K, .NET 10 Release, using NumPy 2.4.2 as the

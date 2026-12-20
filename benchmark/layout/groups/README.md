@@ -7,6 +7,56 @@ Use this probe to reproduce the **layout and edge cases** or compare a proposed 
 The separate broad screen is a snapshot of the paired benchmark. Its group mapping and timings are
 in [cross-host-screen.csv](../../../docs/plans/cross-host-screen.csv).
 
+## Fifteen-group survey
+
+The [remeasurement plan and results](../../../docs/plans/cross-host-groups-15.md)
+describe the broad paired screen and the independent layout study. The following commands
+run from the repository root. `rank15.py` uses only the standard library. The default order
+caps each host's NPY/NS ratio at one before averaging to show slow workloads even in a group
+that is fast overall. The raw joint and per-host columns retain all eligible wins.
+
+```sh
+python benchmark/layout/groups/rank15.py
+python benchmark/layout/groups/rank15.py --sort joint
+python benchmark/layout/groups/rank15.py --sort local
+python benchmark/layout/groups/rank15.py --sort worker2
+python benchmark/layout/groups/rank15.py --median
+python benchmark/layout/groups/rank15.py --include-ceiling
+python benchmark/layout/groups/test_rank15.py
+```
+
+The probe targets .NET 8 and 10. `--survey` appends 2,658 cases after the 5,035
+`--expanded` IDs. It covers more families, both sides of vector boundaries, transpose and
+broadcast states, empty reductions, special values and irregular strides. Records include
+actual byte strides, logical input hashes, input and output flags and the result check.
+`--check-only` skips timing. Use an unused file for every new run.
+
+```powershell
+$p = 'benchmark/layout/groups'
+dotnet build "$p/GroupProbe.csproj" -c Release
+foreach ($v in 8,10) {
+    $probe = "$p/bin/Release/net$v.0/GroupProbe.dll"
+    python -B "$p/run.py" "survey-$v.jsonl" --survey --dll $probe --cpus 2 4
+    python -B "$p/run.py" "survey-reverse-$v.jsonl" --survey --dll $probe --cpus 6 8 --reverse
+}
+```
+
+For independent confirmation use the frozen IDs in
+[the selection](../../../docs/plans/cross-host-15-selection.csv).
+`confirm15.py` rotates all participants per round. Each engine has its own process and input
+directory. To compare with an older engine on the same runtime, put an identical copy of the
+probe next to that engine and add `--previous path/to/GroupProbe.dll` to each invocation.
+An excluded older result cannot contribute to a speedup. The output identifies the exact
+engines by SHA-256. Apply the worker2 monitor to the complete round, including the older
+engine when present.
+
+```powershell
+(Import-Csv docs/plans/cross-host-15-selection.csv).id -join ' ' | Set-Content -Encoding ascii isolated.txt
+$probe = "$p/bin/Release/net10.0/GroupProbe.dll"
+python -B "$p/confirm15.py" forward.jsonl --ids isolated.txt --dll $probe --cpus 2 4
+python -B "$p/confirm15.py" reverse.jsonl --ids isolated.txt --dll $probe --cpus 6 8 --reverse
+```
+
 ## Inspect the existing data
 
 From the repository root, these commands use only the Python standard library.
