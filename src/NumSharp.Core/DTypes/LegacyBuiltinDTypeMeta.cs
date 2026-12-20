@@ -294,8 +294,16 @@ namespace NumSharp
                     Backends.Kernels.RangeFill.Real((float*)buffer, length);
                     return true;
                 case NPTypeCode.Double:
-                    Backends.Kernels.RangeFill.Real((double*)buffer, length);
+                {
+                    // Unit-step arange can start the vector stores at the
+                    // aligned base. Do not replace a supplied negative zero.
+                    var b = (double*)buffer;
+                    if (length >= 64 && BitConverter.DoubleToInt64Bits(b[0]) == 0 && b[1] == 1.0)
+                        Backends.Kernels.RangeFill.ScaledIndices(b, 0, length, 1.0);
+                    else
+                        Backends.Kernels.RangeFill.Real(b, length);
                     return true;
+                }
                 case NPTypeCode.Complex:
                 {
                     // CDOUBLE_fill: the real and imaginary progressions apart.

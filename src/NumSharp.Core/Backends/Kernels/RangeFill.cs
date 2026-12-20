@@ -63,9 +63,9 @@ namespace NumSharp.Backends.Kernels
             for (; i < n; i++) dst[i] = start + T.CreateChecked(i) * delta;
         }
 
-        // np.fft's integer aranges multiplied by val. Avoid adding a zero
+        // Zero-based arange and np.fft bins. Avoid adding a zero
         // offset here, since that would erase a negative zero at DC.
-        internal static void Frequencies(double* dst, long first, long n, double scale)
+        internal static void ScaledIndices(double* dst, long first, long n, double scale)
         {
             long i = 0;
             if (Vector.IsHardwareAccelerated && n >= Vector<double>.Count && n <= 1L << 53)

@@ -74,9 +74,9 @@ namespace NumSharp.Backends
         {
             var bins = new NDArray(NPTypeCode.Double, Shape.Vector(positive + negative), false);
             var data = (double*)bins.Address;
-            Kernels.RangeFill.Frequencies(data, 0, positive, val);
+            Kernels.RangeFill.ScaledIndices(data, 0, positive, val);
             if (negative != 0)
-                Kernels.RangeFill.Frequencies(data + positive, -negative, negative, val);
+                Kernels.RangeFill.ScaledIndices(data + positive, -negative, negative, val);
             return bins;
         }
     }
