@@ -47,10 +47,10 @@ namespace NumSharp.Backends.Kernels
                     for (int j = 0; j < 32; j += 4)
                         uncertain |= Four(y + i + j, x + i + j, dst + i + j, high, low) << j;
 
-                    // A run of difficult pairs (e.g. zeros) is cheaper in the
-                    // original loop. Restart at this block, retaining the prefix.
+                    // Stop at a dense run of exceptions. Exact axis angles
+                    // need only the sign bits. Leave the rest to the host loop.
                     if (BitOperations.PopCount(uncertain) > 24)
-                        return i;
+                        return i + AxisPrefix(y + i, x + i, dst + i, count - i);
                     while (uncertain != 0)
                     {
                         long at = i + BitOperations.TrailingZeroCount(uncertain);
@@ -60,6 +60,30 @@ namespace NumSharp.Backends.Kernels
                 }
             }
 
+            return i;
+        }
+
+        // NumPy npy_atan2 handles y == 0 before x == 0. Thus even for
+        // (+/-0, -0) the result is +/-pi. BlendVariable tests
+        // the sign bit, unlike x < 0. A NaN must always reach Math.Atan2.
+        private static long AxisPrefix(double* y, double* x, double* dst, long count)
+        {
+            long i = 0;
+            var zero = Vector256<double>.Zero;
+            for (; i <= count - 4; i += 4)
+            {
+                var vy = Vector256.Load(y + i);
+                var vx = Vector256.Load(x + i);
+                var horizontal = Vector256.Equals(vy, zero);
+                var axis = (horizontal & Vector256.Equals(vx, vx)) |
+                           (Vector256.Equals(vx, zero) & Vector256.Equals(vy, vy));
+                if (axis.ExtractMostSignificantBits() != 15u)
+                    break;
+
+                var flat = Avx.BlendVariable(zero, Vector256.Create(Math.PI), vx);
+                var angle = Vector256.ConditionalSelect(horizontal, flat, Vector256.Create(Math.PI / 2));
+                (angle | (vy & Vector256.Create(-0.0))).Store(dst + i);
+            }
             return i;
         }
 
