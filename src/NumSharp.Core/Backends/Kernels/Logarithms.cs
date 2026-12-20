@@ -111,49 +111,56 @@ internal static unsafe class Logarithms
         }
     }
 
-    // Filtering only chooses whether the loop is worthwhile. Every
-    // subsequent lane still has its own domain and rounding checks.
-    internal static bool TryRun<T>(T* src, T* dst, long n, bool first, UnaryOp op) where T : unmanaged
+    // Sample across the logical view before gathering. A prefix of tiny
+    // values can hide a wide exponent range, and a positive prefix can
+    // hide a long run of negatives. This only estimates the cost of
+    // scalar repairs. Every SIMD lane still has its own checks.
+    internal static bool Worthwhile<T>(T* src, long cols, long step, UnaryOp op,
+        long rows = 1, long rowStep = 0) where T : unmanaged
     {
-        if (typeof(T) == typeof(float))
+        if (typeof(T) == typeof(float) && op == UnaryOp.Log) return true;
+        const int samples = 16;
+        long spacing = cols / samples * step;
+        bool bounded = op == UnaryOp.Log10 || (op == UnaryOp.Log1p && OperatingSystem.IsWindows());
+        float low = OperatingSystem.IsWindows() ? 4f : 0.5f;
+        int rejected = 0;
+        for (int i = 0; i < samples; i++)
         {
-            float* input = (float*)src;
-            if (op == UnaryOp.Log)
+            long at = i * spacing;
+            if (rows > 1) at += (i * (rows - 1) / (samples - 1)) * rowStep;
+            if (typeof(T) == typeof(float))
             {
-                SingleLogarithm.Natural(input, (float*)dst, n);
-                return true;
+                float x = ((float*)src)[at];
+                float u = op == UnaryOp.Log1p ? 1f + x : x;
+                if (!float.IsNormal(u) || u < 0 || (bounded && (u < low || u > 128) &&
+                    !(op == UnaryOp.Log1p && u == 1f))) rejected++;
             }
-            if (first && n >= 16)
+            else
             {
-                int rejected = 0;
-                bool bounded = op == UnaryOp.Log10 || (op == UnaryOp.Log1p && OperatingSystem.IsWindows());
-                float low = OperatingSystem.IsWindows() ? 4f : 0.5f;
-                for (int i = 0; i < 16; i++)
-                {
-                    float u = op == UnaryOp.Log1p ? 1f + input[i] : input[i];
-                    if (!float.IsNormal(u) || u < 0 || (bounded && (u < low || u > 128) &&
-                        !(op == UnaryOp.Log1p && u == 1f))) rejected++;
-                }
-                if (rejected > 3) return false;
+                double x = ((double*)src)[at];
+                double u = op == UnaryOp.Log1p ? 1.0 + x : x;
+                if (!double.IsNormal(u) || u < 0 || (op == UnaryOp.Log2 && Math.Abs(u - 1) < 0.0625))
+                    rejected++;
             }
-            SingleLogarithm.Run(input, (float*)dst, n, op);
-        }
-        else
-        {
-            double* input = (double*)src;
-            if (first && n >= 16)
-            {
-                int rejected = 0;
-                for (int i = 0; i < 16; i++)
-                {
-                    double u = op == UnaryOp.Log1p ? 1.0 + input[i] : input[i];
-                    if (!double.IsNormal(u) || u < 0 || (op == UnaryOp.Log2 && Math.Abs(u - 1) < 0.0625))
-                        rejected++;
-                }
-                if (rejected > 3) return false;
-            }
-            DoubleLogarithm.Run(input, (double*)dst, n, op);
+            if (rejected > 3) return false;
         }
         return true;
+    }
+
+    internal static bool TryContiguous<T>(T* src, T* dst, long n, UnaryOp op) where T : unmanaged
+    {
+        if (!Worthwhile(src, n, 1, op)) return false;
+        Run(src, dst, n, op);
+        return true;
+    }
+
+    internal static void Run<T>(T* src, T* dst, long n, UnaryOp op) where T : unmanaged
+    {
+        if (typeof(T) == typeof(double))
+            DoubleLogarithm.Run((double*)src, (double*)dst, n, op);
+        else if (op == UnaryOp.Log)
+            SingleLogarithm.Natural((float*)src, (float*)dst, n);
+        else
+            SingleLogarithm.Run((float*)src, (float*)dst, n, op);
     }
 }

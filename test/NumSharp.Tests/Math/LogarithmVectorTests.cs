@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using NumSharp.Backends.Kernels;
 using NumSharp.Utilities;
 using Pool = NumSharp.Backends.Unmanaged.Pooling.SizeBucketedBufferPool;
 
@@ -89,6 +90,31 @@ public class LogarithmVectorTests
                 }
             }
         }
+    }
+
+    [TestMethod]
+    public unsafe void SampleBothEndsOfStridedAndReversedRowsBeforeGathering()
+    {
+        const int rows = 17, cols = 257, stride = 2 * cols;
+        float[] data = new float[rows * stride - 1];
+        for (int i = 0; i < data.Length; i += 2)
+            data[i] = i < stride * 9 ? 8f : -2f;
+        fixed (float* p = data)
+        {
+            Assert.IsFalse(Logarithms.Worthwhile(p, cols, 2, UnaryOp.Log2, rows, stride));
+            Assert.IsFalse(Logarithms.Worthwhile(p + data.Length - 1, cols, -2, UnaryOp.Log2, rows, -stride));
+            Assert.IsFalse(Logarithms.Worthwhile(p, rows * cols, 2, UnaryOp.Log2));
+            Assert.IsTrue(Logarithms.Worthwhile(p, cols, 2, UnaryOp.Log2, 9, stride));
+        }
+        using var owner = np.array(data);
+        using var selected = owner["::2"];
+        using var matrix = selected.reshape(rows, cols);
+        using var reversed = matrix["::-1, ::-1"];
+        using var result = np.log2(reversed);
+        float[] actual = result.ToArray<float>();
+        for (int i = 0; i < actual.Length; i++)
+            Assert.AreEqual(BitConverter.SingleToInt32Bits(MathF.Log2(data[data.Length - 1 - 2 * i])),
+                BitConverter.SingleToInt32Bits(actual[i]));
     }
 
     [TestMethod]

@@ -349,8 +349,8 @@ namespace NumSharp.Backends
             if (inputType == outputType && result.size >= 512 && Logarithms.Supported(op, inputType))
             {
                 bool success = inputType == NPTypeCode.Single
-                    ? Logarithms.TryRun((float*)nd.Address + s.offset, (float*)result.Address, result.size, true, op)
-                    : Logarithms.TryRun((double*)nd.Address + s.offset, (double*)result.Address, result.size, true, op);
+                    ? Logarithms.TryContiguous((float*)nd.Address + s.offset, (float*)result.Address, result.size, op)
+                    : Logarithms.TryContiguous((double*)nd.Address + s.offset, (double*)result.Address, result.size, op);
                 if (success)
                 {
                     GC.KeepAlive(nd);
@@ -925,6 +925,8 @@ namespace NumSharp.Backends
             long cols = shape.dimensions[^1], rows = shape.size / cols, step = shape.strides[^1];
             T* input = (T*)nd.Address + shape.offset;
             T* output = (T*)result.Address;
+            if (Logarithms.IsLog(op) && !Logarithms.Worthwhile(input, cols, step, op, rows, shape.strides[0]))
+                return false;
             // The AVX2 tanh loop falls back to four scalar operations
             // whenever one lane is nonfinite. Avoid gathering a copy
             // if most groups will fall back. AVX-512 handles those
@@ -958,14 +960,19 @@ namespace NumSharp.Backends
             return true;
 
             static bool Apply(T* src, T* dst, long length, bool first, UnaryOp operation)
-                => operation switch
+            {
+                if (Logarithms.IsLog(operation))
+                {
+                    Logarithms.Run(src, dst, length, operation);
+                    return true;
+                }
+                return operation switch
                 {
                     UnaryOp.ASin => DoubleAsin.TryApply((double*)src, (double*)dst, length, first),
                     UnaryOp.Exp2 => NDFloatMath.TryExp2Dense((double*)src, (double*)dst, length, first),
-                    UnaryOp.Log or UnaryOp.Log2 or UnaryOp.Log10 or UnaryOp.Log1p
-                        => Logarithms.TryRun(src, dst, length, first, operation),
                     _ => DenseUnaryLookup.TryHyperbolicRun(src, dst, length, first, operation)
                 };
+            }
         }
 
         // Only the allocating, unmasked path above can reuse a result. The unbuffered
