@@ -1,0 +1,62 @@
+"""Guard workload numbering and the input generators used by the paired timings."""
+import hashlib
+import tempfile
+import unittest
+from pathlib import Path
+
+from implementation15 import campaign, cases, fixture
+from summarize_implementation import HOSTS, METRICS, summarize
+
+
+class ImplementationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.rows = list(campaign())
+
+    def test_preserve_survey_ids(self):
+        self.assertEqual(list(cases(survey=True)), self.rows[:7693])
+        self.assertEqual(len(self.rows), 13279)
+
+    def test_discovery_bytes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for index, digest in ((7693, "3a4990f9066ca332"), (7696, "8b5a011913af06b9")):
+                _, a, _, _ = fixture(self.rows[index], Path(folder))
+                self.assertEqual(a.size, 1000)
+                self.assertEqual(hashlib.sha256(a.tobytes()).hexdigest()[:16], digest)
+
+    def test_stepped_half_data_reaches_the_end_of_the_buffer(self):
+        with tempfile.TemporaryDirectory() as folder:
+            _, a, _, _ = fixture(self.rows[8957], Path(folder))
+            self.assertEqual(a.dtype.name, "float16")
+            self.assertEqual(a.strides, (4,))
+            self.assertEqual(int(a.view("u2")[-1]), 65535)
+            self.assertEqual(a.base.size, a.size * 2 - 1)
+
+
+class AggregationTests(unittest.TestCase):
+    @staticmethod
+    def sample(index, op, gain, wave="speed"):
+        row = dict(wave=wave, op=op, group="functions", runtime=10, id=index)
+        for host in HOSTS:
+            row[host + "_rounds"] = 14
+            row[host + "_check"] = "exact"
+            for metric in METRICS:
+                row[host + "_" + metric] = gain
+        return row
+
+    def test_duplicate_measurements_do_not_change_operation_weights(self):
+        rows = [self.sample(1, "a", 4), self.sample(2, "a", 4), self.sample(3, "b", 1),
+                self.sample(1, "a", 100, "again"), self.sample(4, "b", 9)]
+        rows[-1]["worker2_check"] = "value"
+        result, = summarize(rows, {"functions": 1})
+        self.assertEqual(result["pairs"], 3)
+        self.assertEqual(float(result["windows_gain"]), 2.0)
+        self.assertEqual(result["worker2_wins"], 2)
+
+    def test_missing_rounds_and_repeated_primary_ids_fail(self):
+        row = self.sample(1, "a", 3)
+        with self.assertRaises(ValueError):
+            list(summarize([row, row], {"functions": 1}))
+        row["worker2_rounds"] = 4
+        with self.assertRaises(ValueError):
+            list(summarize([row], {"functions": 1}))

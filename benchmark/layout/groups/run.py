@@ -72,9 +72,9 @@ def compare(op, a, expect, actual, k):
     return "ulp" if np.all(np.maximum(u, v) - np.minimum(u, v) <= 4) else "value"
 
 
-def validate(case, path, send, result):
+def validate(case, path, send, result, prepare_case=prepare):
     _, op, dtype, layout, shape, k = case
-    request, a, b, call = prepare(case, path)
+    request, a, b, call = prepare_case(case, path)
     before = state(a, dtype)
     result.update(before)
     result["dtype"] = dtype

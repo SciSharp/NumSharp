@@ -8,7 +8,7 @@ import tempfile
 import time
 
 # run.py fixes the thread counts before importing NumPy.
-from run import cases, np, pin, validate, worker
+from run import cases, np, pin, prepare, validate, worker
 
 COMPARABLE = {"exact", "ulp", "order", "tolerance"}
 
@@ -47,8 +47,14 @@ def run(args):
     if np.__version__ != "2.5.4":
         raise RuntimeError("Use the study's NumPy 2.5.4 environment")
     np.seterr(all="ignore")
+    prepare_case = prepare
+    population = cases(survey=True)
+    if args.implementation:
+        from implementation15 import campaign, fixture
+        population = campaign()
+        prepare_case = fixture
     selected = set(map(int, args.ids.read_text().split()))
-    rows = [(i, c) for i, c in enumerate(cases(survey=True)) if i in selected]
+    rows = [(i, c) for i, c in enumerate(population) if i in selected]
     if not rows or len(rows) != len(selected):
         raise ValueError("Unknown or missing case ID")
     engines = {"cs": args.dll.resolve()}
@@ -73,7 +79,7 @@ def run(args):
             calls = {}
             for name, send in workers.items():
                 results[name] = {}
-                tag, calls[name] = validate(case, paths[name], send, results[name])
+                tag, calls[name] = validate(case, paths[name], send, results[name], prepare_case)
                 results[name]["check"] = tag
             record.update(results["cs"])
             timed = {}
@@ -85,9 +91,16 @@ def run(args):
                 for field in ("hash", "right", "shape", "strides", "flags", "dtype"):
                     if old.get(field) != record.get(field):
                         raise ValueError((i, field))
+                if args.implementation:
+                    fields = ("check", "actual", "digest", "output", "output_flags", "output_strides",
+                              "error", "managed_error", "observed")
+                    changed = [field for field in fields if old.get(field) != record.get(field)]
+                    if changed:
+                        record["changed"] = changed
+                        timed.clear()
                 if timed and old["check"] in COMPARABLE:
                     timed["previous"] = workers["previous"]
-            if timed:
+            if timed and not args.check_only:
                 record["rounds"] = time_rounds(calls["cs"], timed, args.reverse, args.rounds, args.ms)
             print(json.dumps(record, separators=(",", ":")), file=dst, flush=True)
 
@@ -102,4 +115,6 @@ if __name__ == "__main__":
     parser.add_argument("--rounds", type=int, default=12)
     parser.add_argument("--ms", type=float, default=15)
     parser.add_argument("--reverse", action="store_true")
+    parser.add_argument("--implementation", action="store_true", help="Include the follow-up kernel cases")
+    parser.add_argument("--check-only", action="store_true", help="Validate both engines without timing")
     run(parser.parse_args())

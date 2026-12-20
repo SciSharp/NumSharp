@@ -174,3 +174,56 @@ before timing 11 alternating rounds. In PowerShell from the repository root, use
 $env:NUMSHARP_BENCHMARK_AFFINITY = '14'
 dotnet run -c Release --no-cache --file benchmark/nditer/probes/dense_math_floor.cs
 ```
+
+## Replay the fifteen-group optimizations
+
+The [implementation report](../../../docs/plans/cross-host-optimization.md) uses the same probe
+on both sides. Build GroupProbe in a clean worktree at the candidate and build NumSharp.Core
+at the baseline for the same target framework. Copy the **whole candidate output directory**
+to `before` and `after`. Replace only `before/NumSharp.dll` with the baseline DLL. The runner
+checks that the two GroupProbe assemblies match and records the SHA-256 of both engines.
+Keep both directories frozen for the run.
+
+Use NumPy 2.5.4, the runtime matching the binaries and two available CPUs on Windows.
+From this directory in PowerShell, choose fresh destinations for each run.
+
+```powershell
+python -B -c "from implementation15 import campaign;print(*range(len(list(campaign()))))" | Set-Content -Encoding ascii all.txt
+$cases = Import-Csv ../../../docs/plans/cross-host-optimization-timings.csv
+foreach ($wave in 'short','speed','again') {
+    $ids = $cases | Where-Object { $_.wave -eq $wave -and $_.runtime -eq 10 } | ForEach-Object { $_.id }
+    ($ids -join ' ') | Set-Content -Encoding ascii "$wave.txt"
+}
+$pair = @('--implementation','--dll','after/GroupProbe.dll','--previous','before/GroupProbe.dll')
+$env:NUMSHARP_DEBUG_GUARD_PAGES = '1'
+python -B confirm15.py verify.jsonl @pair --cpus 2 4 --ids all.txt --check-only
+$env:NUMSHARP_DEBUG_GUARD_PAGES = $null
+python -B confirm15.py forward.jsonl @pair --cpus 2 4 --ids short.txt --rounds 9 --ms 10
+python -B confirm15.py reverse.jsonl @pair --cpus 6 8 --ids short.txt --rounds 9 --ms 10 --reverse
+```
+
+The first 7,693 IDs retain the original survey definitions. The implementation set adds 5,586
+cases in `implementation15.py`. The `short` and `again` sets run in isolation. The second is a
+repeatability check and is excluded from the group averages. The `speed` set uses seven rounds
+of about 4 ms per side. For throughput, split its sorted IDs round-robin onto disjoint CPU
+sets, rotate those sets for the reverse pass and keep all three workers for each ID on the same
+set. The check-only set can be split the same way.
+
+Inspect any `changed` field before interpreting results. A case with different bytes or metadata
+is withheld from timing even if both engines passed the approximate numerical comparison.
+The output digest covers the C-order result bytes, including raw Decimal storage. The `check`
+field describes the separate comparison to NumPy. A host monitor can mark the individual
+samples in each round. Exclude a whole round if any of its three samples was marked.
+For each side take the best nanoseconds per call across both orders and report the median
+ratio and the two order-specific ratios separately. See the report for the group weights.
+
+To rebuild the group table, run the following from the same directory. The script drops the
+isolated repeats and rows lacking a comparable result on either host. It takes a geometric
+mean over the cases for each operation, then over the operations. The timing CSV includes
+both orders, the medians and the number of clean rounds.
+
+```powershell
+$plans = '../../../docs/plans'
+python -B summarize_implementation.py "$plans/cross-host-optimization-timings.csv" "$plans/cross-host-15-groups.csv" group-results.csv
+python -B -m unittest test_rank15.py test_implementation15.py
+```

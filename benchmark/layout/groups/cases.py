@@ -274,12 +274,12 @@ def layout_pair(x, layout):
     return base, base
 
 
-def prepare(case, path):
+def prepare(case, path, generate=values):
     profile, op, dtype, layout, shape, k = case
     distribution = "angles" if profile in ("angles", "first-miss", "last-miss") else op
     if profile == "full-width":
         distribution = profile
-    base, a = layout_pair(values(shape, dtype, distribution, profile == "special"), layout)
+    base, a = layout_pair(generate(shape, dtype, distribution, profile == "special"), layout)
     if profile in ("first-miss", "last-miss", "late-miss"):
         a[0 if profile == "first-miss" else -1] = np.iinfo(a.dtype).max
     (path / "a.bin").write_bytes(base if layout == "unaligned" else base.tobytes())
@@ -296,7 +296,7 @@ def prepare(case, path):
             right = (33,)
         elif profile == "broadcast":
             right = (shape[-1],) if k == 1 else (shape[0], 1)
-        b = values(right, dtype, distribution, seed=456).copy()
+        b = generate(right, dtype, distribution, seed=456).copy()
         if op == "digitize":
             b.sort()
         (path / "b.bin").write_bytes(b.tobytes())
