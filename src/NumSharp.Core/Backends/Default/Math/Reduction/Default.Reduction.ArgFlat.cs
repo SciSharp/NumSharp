@@ -278,6 +278,8 @@ namespace NumSharp.Backends
                     // Keep the original column scan for fewer than four columns.
                     if (!isMax && typeof(T) == typeof(sbyte) && cols >= 4)
                         return FoldInt8MinBlocks((sbyte*)data, rows, cols, dy, dx);
+                    if (isMax && typeof(T) == typeof(int) && cols >= 16)
+                        return FoldInt32MaxColumns((int*)data, rows, cols, dy, dx);
                     return isMax ? FoldIntegerColumns<T, ArgMaxIntRule<T>>(data, rows, cols, dy, dx)
                                  : FoldIntegerColumns<T, ArgMinIntRule<T>>(data, rows, cols, dy, dx);
                 }
@@ -479,6 +481,57 @@ namespace NumSharp.Backends
                 target = Vector256.Create(best);
             }
             return winner;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe long FoldInt32MaxColumns(int* p, long rows, long cols, long dy, long dx)
+        {
+            int lanes = Vector256<int>.Count;
+            int best = *p;
+            if (best == int.MaxValue) return 0;
+            long first = 0;
+            if (ScanIntegerRow<int, ArgMaxIntRule<int>>(p, 0, lanes, dx, ref best, ref first))
+                return first;
+
+            long bestRow = 0;
+            for (long y = 0; y < rows; y += lanes)
+            {
+                // Each lane tracks a row. Anchor the last load inside the view.
+                // Revisited rows cannot win twice because improvements are strict.
+                long at = Math.Min(y, rows - lanes);
+                int* column = p + (dy < 0 ? -at - (lanes - 1) : at);
+                var maxima = Vector256.Create(int.MinValue);
+                long x = 0;
+                for (; x + 3 < cols; x += 4, column += 4 * dx)
+                {
+                    var a = Vector256.Max(Vector256.Load(column), Vector256.Load(column + dx));
+                    var b = Vector256.Max(Vector256.Load(column + 2 * dx), Vector256.Load(column + 3 * dx));
+                    maxima = Vector256.Max(maxima, Vector256.Max(a, b));
+                }
+                for (; x < cols; x++, column += dx)
+                    maxima = Vector256.Max(maxima, Vector256.Load(column));
+
+                // Resolve rows in C order, including when row addresses decrease.
+                uint hits = Vector256.GreaterThan(maxima, Vector256.Create(best)).ExtractMostSignificantBits();
+                while (hits != 0)
+                {
+                    int bit = dy > 0 ? BitOperations.TrailingZeroCount(hits) : BitOperations.Log2(hits);
+                    int value = maxima[bit];
+                    if (value > best)
+                    {
+                        best = value;
+                        bestRow = at + (dy > 0 ? bit : lanes - 1 - bit);
+                    }
+                    hits &= ~(1u << bit);
+                }
+                if (best == int.MaxValue) break;
+            }
+
+            // Only the winning row needs a second pass for its first matching column.
+            int* row = p + bestRow * dy;
+            for (long x = 0; x < cols; x++, row += dx)
+                if (*row == best) return bestRow * cols + x;
+            return first;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]

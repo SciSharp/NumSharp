@@ -22,6 +22,29 @@ public class FlatArgViewOracleTests
 
     [TestMethod]
     [TestCategory("FuzzMatrix")]
+    public void TransposedInt32FirstMaximum()
+    {
+        // NumPy 2.5.4. a = np.full((33,257), -7, dtype=np.int32)
+        // a[0,76] = a[0,241] = a[8,0] = a[32,50] = a[32,231] = 7
+        // The physical maximum in column zero loses to a[0,76] in C order.
+        const int rows = 33, cols = 257;
+        var data = Enumerable.Repeat(-7, rows * cols).ToArray();
+        data[76 * rows] = data[241 * rows] = data[8] = data[50 * rows + 32] = data[231 * rows + 32] = 7;
+        using var raw = np.array(data);
+        using var columns = raw.reshape(cols, rows);
+        using var a = columns.T;
+        a.setflags(write: false);
+        using var outer = a["::-1,:"];
+        using var inner = a[":,::-1"];
+        using var both = a["::-1,::-1"];
+        Check(a, 76, 0);
+        Check(outer, 50, 0);
+        Check(inner, 15, 0);
+        Check(both, 25, 0);
+    }
+
+    [TestMethod]
+    [TestCategory("FuzzMatrix")]
     public void OffsetUInt32AndFortranInt8Minima()
     {
         // NumPy 2.5.4. The zero padding must not win over the last logical zero.

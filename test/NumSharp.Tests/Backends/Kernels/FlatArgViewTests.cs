@@ -147,6 +147,44 @@ public class FlatArgViewTests
     }
 
     [TestMethod]
+    public void Int32ColumnMaxIgnoresPaddingAndOverlappingRows()
+    {
+        // Physical columns start with a poison value. The last logical sample
+        // is also the last element of the allocation, including partial blocks.
+        foreach (int rows in new[] { 15, 16, 17, 23, 24, 25, 31, 32, 33, 65 })
+        foreach (int n in new[] { 15, 16, 17, 31, 32, 33, 127, 256, 257, 1023, 1024, 1025 })
+        {
+            int pitch = rows + 1;
+            var values = Enumerable.Repeat(int.MinValue, pitch * n).ToArray();
+            for (int i = 0; i < values.Length; i += pitch) values[i] = int.MaxValue;
+            using var storage = np.array(values);
+            using var padded = storage.reshape(n, pitch);
+            using var columns = padded[":,1:"];
+            using var a = columns.T;
+            Check(a, 0, 0);
+            storage.SetAtIndex(7, values.Length - 1);
+            Check(a, rows * n - 1, 0);
+            storage.SetAtIndex(int.MinValue, values.Length - 1);
+            a.setflags(write: false);
+            using var outer = a["::-1,:"];
+            using var inner = a[":,::-1"];
+            using var both = a["::-1,::-1"];
+            foreach (int high in new[] { 7, int.MaxValue })
+            {
+                // a[1,-1] = a[2,0] = a[-2,1] = a[-3,-1] = high
+                storage.SetAtIndex(high, (n - 1) * pitch + 2);
+                storage.SetAtIndex(high, 3);
+                storage.SetAtIndex(high, pitch + rows - 1);
+                storage.SetAtIndex(high, (n - 1) * pitch + rows - 2);
+                Check(a, 2 * n - 1, 0);
+                Check(outer, n + 1, 0);
+                Check(inner, n, 0);
+                Check(both, 2 * n - 2, 0);
+            }
+        }
+    }
+
+    [TestMethod]
     public void UInt32ZeroSearchIgnoresRowPadding()
     {
         // NumPy 2.5.4. p[:, 1:] ends at the last element of p.

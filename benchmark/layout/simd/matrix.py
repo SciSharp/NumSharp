@@ -107,6 +107,14 @@ def flat_arg_cases():
                 for mode in ("first", "early", "last", "absent", "ties", "full-range"):
                     yield Case("matrix-min", "argmin.flat", dtype, layout, shape, mode=mode)
 
+    # Append after ID 6593. Preserve the original transposed int32 case at 1232.
+    shapes = ([(r, 257) for r in (15, 16, 17, 24, 31, 32, 33, 65)] +
+              [(33, n) for n in (15, 16, 17, 31, 32, 33, 256, 513, 1024, 1025)])
+    for layout in ("T", "transpose-back", "transpose-inner", "transpose-both", "transpose-padded"):
+        for shape in shapes:
+            for mode in ("full-range", "early", "last", "lowest", "cross-ties", "rising", "falling"):
+                yield Case("matrix-max", "argmax.flat", "int32", layout, shape, mode=mode)
+
 
 def arg_values(case):
     """Data-dependent controls for integer blocks and lexicographic comparisons."""
@@ -118,6 +126,17 @@ def arg_values(case):
     if mode == "full-range":
         bounds = np.iinfo(dtype)
         return np.random.default_rng(345).integers(bounds.min, bounds.max, case.shape, dtype=dtype, endpoint=True)
+    if case.profile == "matrix-max" and mode not in ("rising", "falling"):
+        data = np.full(case.shape, np.iinfo(dtype).min, dtype=dtype)
+        if mode == "early":
+            data[0, 1] = np.iinfo(dtype).max
+        elif mode == "last":
+            data[-1, -1] = np.iinfo(dtype).max
+        elif mode == "cross-ties":
+            data[1, -1] = data[2, 0] = data[-2, 1] = data[-3, -1] = 7
+        elif mode != "lowest":
+            raise ValueError(mode)
+        return data
     if case.profile == "matrix-min":
         data = np.ones(case.shape, dtype=dtype)
         low = np.iinfo(dtype).min
@@ -291,6 +310,16 @@ def arrange(x, layout):
     if layout == "transpose-back":
         base = x[::-1, :].T.copy()
         return base, base.T[::-1, :]
+    if layout == "transpose-inner":
+        base = x[:, ::-1].T.copy()
+        return base, base.T[:, ::-1]
+    if layout == "transpose-both":
+        base = x[::-1, ::-1].T.copy()
+        return base, base.T[::-1, ::-1]
+    if layout == "transpose-padded":
+        base = np.full((x.shape[1], x.shape[0] + 3), np.iinfo(x.dtype).max, dtype=x.dtype)
+        base[:, 3:] = x.T
+        return base, base[:, 3:].T
     if layout.startswith("::"):
         step = int(layout[2:])
         base = np.zeros(abs(step) * (x.size - 1) + 1, dtype=x.dtype)
@@ -322,7 +351,8 @@ def prepare(c, path):
     special = profile == "special"
     logical = shape
     actual = (shape[0], 1) if mode == "outer" else shape
-    data = arg_values(c) if profile in ("edge64", "edgecomplex", "matrix-values", "matrix-min") else np.asarray(values(actual, dtype, name, special))
+    data = (arg_values(c) if profile in ("edge64", "edgecomplex", "matrix-values", "matrix-min", "matrix-max")
+            else np.asarray(values(actual, dtype, name, special)))
     if profile == "late":
         # Move the first decisive Boolean or the only extremum to the end of the unique input.
         data.fill(0 if name == "argmax" else 1)
