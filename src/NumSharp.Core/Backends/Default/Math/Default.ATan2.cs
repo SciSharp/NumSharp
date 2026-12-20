@@ -118,7 +118,13 @@ namespace NumSharp.Backends
             }
 
             long prefix = 0;
-            if (yType == xType && result.size >= 512 &&
+            if (path == ExecutionPath.SimdFull && yType == NPTypeCode.Double && xType == yType &&
+                resultType == yType && result.size >= 128 && DoubleAtan2.Supported && DirectILKernelGenerator.Enabled)
+            {
+                prefix = DoubleAtan2.WritePrefix((double*)y.Address + yShape.offset,
+                    (double*)x.Address + xShape.offset, (double*)result.Address, result.size);
+            }
+            else if (yType == xType && result.size >= 512 &&
                 yType is >= NPTypeCode.Boolean and <= NPTypeCode.UInt64 &&
                 resultType == PromoteATan2Single(yType))
             {
@@ -126,12 +132,12 @@ namespace NumSharp.Backends
                     prefix = IntegerAtan2.WritePrefix(y, x, result);
                 else if (result.ndim is 1 or 2 && result.size >= 4096 && DirectILKernelGenerator.Enabled)
                     prefix = IntegerAtan2.WriteViews(y, x, yShape, xShape, result);
-                if (prefix == result.size)
-                {
-                    GC.KeepAlive(y);
-                    GC.KeepAlive(x);
-                    return result;
-                }
+            }
+            if (prefix == result.size)
+            {
+                GC.KeepAlive(y);
+                GC.KeepAlive(x);
+                return result;
             }
 
             // Get kernel key
