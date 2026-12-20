@@ -6,6 +6,105 @@ namespace NumSharp.Utilities
 {
     public static partial class NDFloatMath
     {
+        // The interval index selects one of 32 floats or 16 doubles. A pair
+        // of ZMM registers holds one coefficient for all intervals, so a
+        // two-source permute replaces the per-input transpose. Build each
+        // coefficient column from the original NumPy tables only on demand.
+        private static class TanhColumns
+        {
+            internal static readonly float[] Single = Columns(TanhLutF32, 32, 8);
+            internal static readonly double[] Double = Columns(TanhLutF64, 16, 18);
+
+            private static T[] Columns<T>(T[] rows, int count, int width)
+            {
+                var columns = new T[count * width];
+                for (int i = 0; i < count; i++)
+                    for (int j = 0; j < width; j++)
+                        columns[j * count + i] = rows[i * width + j];
+                return columns;
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static unsafe Vector512<float> Pick(float* p, Vector512<int> i)
+            => Avx512F.PermuteVar16x32x2(Vector512.Load(p), i, Vector512.Load(p + 16));
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static unsafe Vector512<double> Pick(double* p, Vector512<long> i)
+            => Avx512F.PermuteVar8x64x2(Vector512.Load(p), i, Vector512.Load(p + 8));
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        internal static unsafe void TanhWide(float* src, float* dst, long n)
+        {
+            long i = 0;
+            fixed (float* p = TanhColumns.Single)
+            {
+                for (; i <= n - 16; i += 16)
+                {
+                    var x = Vector512.Load(src + i);
+                    var bits = x.AsInt32() & Vector512.Create((int)TanhNdNanMaskF32);
+                    if (Vector512.GreaterThanAny(bits, Vector512.Create(TanhSaturatedF32)))
+                    {
+                        for (int j = 0; j < 16; j++) dst[i + j] = Tanh(src[i + j]);
+                        continue;
+                    }
+                    var key = Vector512.Min(Vector512.Max(bits - Vector512.Create(TanhIndexBiasF32),
+                        Vector512<int>.Zero), Vector512.Create(TanhIndexClampF32)) >> 21;
+                    var y = Vector512.Abs(x) - Pick(p + 7 * 32, key);
+                    var r = Pick(p, key);
+                    r = Avx512F.FusedMultiplyAdd(r, y, Pick(p + 1 * 32, key));
+                    r = Avx512F.FusedMultiplyAdd(r, y, Pick(p + 2 * 32, key));
+                    r = Avx512F.FusedMultiplyAdd(r, y, Pick(p + 3 * 32, key));
+                    r = Avx512F.FusedMultiplyAdd(r, y, Pick(p + 4 * 32, key));
+                    r = Avx512F.FusedMultiplyAdd(r, y, Pick(p + 5 * 32, key));
+                    r = Avx512F.FusedMultiplyAdd(r, y, Pick(p + 6 * 32, key));
+                    (r | (x & Vector512.Create(-0.0f))).Store(dst + i);
+                }
+            }
+            for (; i < n; i++) dst[i] = Tanh(src[i]);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        internal static unsafe void TanhWide(double* src, double* dst, long n)
+        {
+            long i = 0;
+            fixed (double* p = TanhColumns.Double)
+            {
+                for (; i <= n - 8; i += 8)
+                {
+                    var x = Vector512.Load(src + i);
+                    var bits = x.AsInt64() & Vector512.Create((long)TanhNdNanMaskF64);
+                    if (Vector512.GreaterThanAny(bits, Vector512.Create(TanhSaturatedF64)))
+                    {
+                        for (int j = 0; j < 8; j++) dst[i + j] = Tanh(src[i + j]);
+                        continue;
+                    }
+                    var key = Vector512.Min(Vector512.Max(bits - Vector512.Create(TanhIndexBiasF64),
+                        Vector512<long>.Zero), Vector512.Create((long)TanhIndexClampF64 << 32)) >> 51;
+                    var y = Vector512.Abs(x) - Pick(p, key);
+                    var r = Pick(p + 17 * 16, key);
+                    r = Avx512F.FusedMultiplyAdd(r, y, Pick(p + 16 * 16, key));
+                    r = Avx512F.FusedMultiplyAdd(r, y, Pick(p + 15 * 16, key));
+                    r = Avx512F.FusedMultiplyAdd(r, y, Pick(p + 14 * 16, key));
+                    r = Avx512F.FusedMultiplyAdd(r, y, Pick(p + 13 * 16, key));
+                    r = Avx512F.FusedMultiplyAdd(r, y, Pick(p + 12 * 16, key));
+                    r = Avx512F.FusedMultiplyAdd(r, y, Pick(p + 11 * 16, key));
+                    r = Avx512F.FusedMultiplyAdd(r, y, Pick(p + 10 * 16, key));
+                    r = Avx512F.FusedMultiplyAdd(r, y, Pick(p + 9 * 16, key));
+                    r = Avx512F.FusedMultiplyAdd(r, y, Pick(p + 8 * 16, key));
+                    r = Avx512F.FusedMultiplyAdd(r, y, Pick(p + 7 * 16, key));
+                    r = Avx512F.FusedMultiplyAdd(r, y, Pick(p + 6 * 16, key));
+                    r = Avx512F.FusedMultiplyAdd(r, y, Pick(p + 5 * 16, key));
+                    r = Avx512F.FusedMultiplyAdd(r, y, Pick(p + 4 * 16, key));
+                    r = Avx512F.FusedMultiplyAdd(r, y, Pick(p + 3 * 16, key));
+                    r = Avx512F.FusedMultiplyAdd(r, y, Pick(p + 2 * 16, key));
+                    r = Avx512F.FusedMultiplyAdd(r, y, Pick(p + 1 * 16, key));
+                    (r | (x & Vector512.Create(-0.0))).Store(dst + i);
+                }
+            }
+            for (; i < n; i++) dst[i] = Tanh(src[i]);
+        }
+
         // NumPy's simd_tanh_f64 (loops_hyperbolic.dispatch.cpp.src), with the
         // same interval, recentering, coefficients and FMA order as Tanh(double).
         // Each lane needs 18 adjacent doubles. Load the rows and transpose four

@@ -263,6 +263,24 @@ namespace NumSharp.Backends.Kernels
             // Larger domains have no practical exhaustive table. Look for an actual
             // run of equal object representations, without equating +0 and -0 or NaNs.
             if (output != input || n > int.MaxValue) return false;
+            if (input == NPTypeCode.Single && _op is UnaryOp.Sinh or UnaryOp.Cosh && SingleHyperbolic.Supported)
+            {
+                if (n >= 4096 && Runs((uint*)src, (uint*)dst, (int)n, kernel)) return true;
+                long done = SingleHyperbolic.Prefix((float*)src, (float*)dst, n, _op == UnaryOp.Cosh);
+                if (done < n) Finish(kernel, (float*)src + done, (float*)dst + done, n - done);
+                return true;
+            }
+            if (_op == UnaryOp.Tanh && Avx512F.IsSupported && input is NPTypeCode.Single or NPTypeCode.Double)
+            {
+                if (input == NPTypeCode.Single)
+                {
+                    if (!Runs((uint*)src, (uint*)dst, (int)n, kernel))
+                        NDFloatMath.TanhWide((float*)src, (float*)dst, n);
+                }
+                else if (!Runs((ulong*)src, (ulong*)dst, (int)n, kernel))
+                    NDFloatMath.TanhWide((double*)src, (double*)dst, n);
+                return true;
+            }
             if (input == NPTypeCode.Double && (_op is UnaryOp.Sinh or UnaryOp.Cosh) && DoubleHyperbolic.Supported)
             {
                 if (Runs((ulong*)src, (ulong*)dst, (int)n, kernel)) return true;
@@ -286,7 +304,7 @@ namespace NumSharp.Backends.Kernels
         }
 
         private bool HasConstantTails => _op is UnaryOp.ASin or UnaryOp.ACos or UnaryOp.Expm1
-            or UnaryOp.Tanh or UnaryOp.Atanh;
+            or UnaryOp.Tanh or UnaryOp.Atanh or UnaryOp.Sinh or UnaryOp.Cosh;
 
         private bool UseSmallDomain => _op is UnaryOp.Asinh or UnaryOp.Acosh or UnaryOp.Log2 or UnaryOp.Log1p;
 
@@ -323,7 +341,7 @@ namespace NumSharp.Backends.Kernels
             kernel(src, dst, &stride, &n, 1, n);
         }
 
-        internal bool CanUseWide(long n) => _op != UnaryOp.Sign && n >= 512 && (n >= 4096 || _wide.IsValueCreated);
+        internal bool CanUseWide(long n) => _op != UnaryOp.Sign && n >= 512 && (n >= 4096 || _wide.IsValueCreated || _op is UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Tanh);
 
         // Use the same tables for noncontiguous, unmasked 1-D and 2-D inputs.
         // The caller owns a fresh C-order destination. A miss discards the
@@ -435,13 +453,21 @@ namespace NumSharp.Backends.Kernels
             }
             else
             {
-                // At the table bounds exp, expm1 and tanh have saturated.
+                // At the table bounds exp, expm1, sinh, cosh and tanh have saturated.
                 // For asin, acos and atanh keep the ordinary loop's
                 // out-of-domain NaN on each side of [-1, 1].
                 // Saturating conversion also puts the upper half of uint64 on the correct side.
                 fixed (double* values = _wide.Value)
                 {
                     long i = 0;
+                    if (_op is UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Tanh && n <= int.MaxValue &&
+                        src[0] == src[1] && src[0] == src[15] &&
+                        new ReadOnlySpan<T>(src, (int)n).IndexOfAnyExcept(src[0]) < 0)
+                    {
+                        long x = Math.Clamp(long.CreateSaturating(src[0]), -Radius, Radius - 1);
+                        new Span<double>(dst, (int)n).Fill(values[x + Radius]);
+                        return n;
+                    }
                     if (HasConstantTails && Avx2.IsSupported)
                     {
                         // Clamp in the input type before treating the indices
