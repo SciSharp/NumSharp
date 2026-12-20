@@ -375,6 +375,10 @@ namespace NumSharp.Backends.Kernels
         {
             long cols = shape.dimensions[^1], rows = shape.size / cols, step = shape.strides[^1];
             ulong length = (ulong)(limit == 0 ? table.Length : limit);
+            // Reject a range crossing the table boundary before writing the
+            // entire prefix. Still check each lane, including internal holes.
+            long last = (rows - 1) * shape.strides[0] + (cols - 1) * step;
+            if (unchecked((ulong)(long.CreateSaturating(src[last]) + bias)) >= length) return false;
             fixed (U* values = table)
             {
                 for (long row = 0; row < rows; row++, src += shape.strides[0])

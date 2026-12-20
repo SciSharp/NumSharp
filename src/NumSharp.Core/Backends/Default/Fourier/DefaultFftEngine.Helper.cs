@@ -4,11 +4,8 @@ namespace NumSharp.Backends
 {
     public partial class DefaultFftEngine
     {
-        // The sample-frequency helpers of numpy/fft/_helper.py — NumPy's statements over the array object's own
-        // routines (np.arange's PyArray_ArangeObj, np.concatenate's NDArray.concatenate) and the operand engine's
-        // arithmetic; they compute FULLY (no kernel) and call no np.* facade, so the engine layer never re-enters a
-        // facade's subclass path. fftshift and ifftshift are not members: they roll the array object (np.fft's facades
-        // over np.roll).
+        // NumPy's two frequency helpers form integer ranges and then scale them.
+        // Fill those ranges directly in their final buffer when the scale is finite.
 
         /// <inheritdoc/>
         /// <remarks>
@@ -31,7 +28,9 @@ namespace NumSharp.Backends
             if (n < 0)
                 throw new ValueError("negative dimensions are not allowed");
             double val = 1.0 / nd;
-            long N = (n - 1) / 2 + 1;                     // n>=1 here, so int division == floor division.
+            long N = (n - 1) / 2 + 1;
+            if (n > 0 && double.IsFinite(val))
+                return ScaledBins(N, n / 2, val);
             // np.arange(start, stop) is UnmanagedStorage.ArangeObj with step 1 and no dtype (int64 for Python ints), and
             // np.concatenate of the two plain halves is the array object's NDArray.concatenate along axis 0 with
             // np.concatenate's default 'same_kind' casting: the facades' own bodies, without their class-boundary test
@@ -64,9 +63,21 @@ namespace NumSharp.Backends
             // (n>>1 == n//2 for BOTH signs), so a negative n gives N<=0 exactly as NumPy's floor does
             // (C#'s '/' truncates toward zero, which would wrongly make rfftfreq(-1) -> [0.0]).
             long N = (n >> 1) + 1;
+            if (N > 0 && double.IsFinite(val))
+                return ScaledBins(N, 0, val);
             // np.arange(0, N)'s body (UnmanagedStorage.ArangeObj, step 1, no dtype); an empty result when N <= 0.
             var results = UnmanagedStorage.ArangeObj(0L, Math.Max(0L, N), 1L, null);
             return results * val;                         // -> float64
+        }
+
+        private static unsafe NDArray ScaledBins(long positive, long negative, double val)
+        {
+            var bins = new NDArray(NPTypeCode.Double, Shape.Vector(positive + negative), false);
+            var data = (double*)bins.Address;
+            Kernels.RangeFill.Frequencies(data, 0, positive, val);
+            if (negative != 0)
+                Kernels.RangeFill.Frequencies(data + positive, -negative, negative, val);
+            return bins;
         }
     }
 }
