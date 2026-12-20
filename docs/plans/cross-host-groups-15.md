@@ -1,5 +1,7 @@
 # DefaultEngine on two hosts · fifteen priorities
 
+See the [journey5 remeasurement after the arctan2 changes](journey5-refresh-15.md) for updated priorities and the next implementation results.
+
 **Measured December 20, 2026 on `journey5` at `7483cd8b`.** The .NET 10 discovery sweep ranked 52 groups. **Ten were slower than NumPy on the joint score, 15 on worker2 and none on Windows.** No group was slower overall on both machines. Those results can coexist with expensive calls on either machine.
 
 The priorities below include all ten joint deficits and five groups with more localized losses. All timings are new. For the direct comparison with the [earlier study](cross-host-groups.md) we reran its `5cb0b121` engine alongside the current engine. No production kernel changed in this study.

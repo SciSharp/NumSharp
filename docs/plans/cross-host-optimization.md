@@ -1,5 +1,7 @@
 # Implementing the fifteen DefaultEngine priorities
 
+See the [journey5 remeasurement after the arctan2 changes](journey5-refresh-15.md) for updated priorities and the next implementation results.
+
 **Status** · Verified on both hosts and integrated locally into `journey5`.
 
 The [fresh journey5 screen](cross-host-groups-15.md) ranked 52 families. This follow-up tests changes in each of its fifteen priorities. It compares the managed DefaultEngine in `5c264e9b` with `b0aaf311`, the final engine revision in this series. Both run against the same NumPy inputs. The group table measures the changed code paths and their controls. The separate large-case replay shows what happened to the original bottlenecks.
