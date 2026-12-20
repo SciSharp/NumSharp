@@ -215,7 +215,7 @@ namespace NumSharp.Backends.Kernels
                     fixed (float* p = _small.Value)
                     {
                         float* values = p + 128;
-                        if (input == NPTypeCode.Int16 && _op is UnaryOp.Tanh or UnaryOp.Atanh)
+                        if (input == NPTypeCode.Int16 && _op is UnaryOp.Tanh or UnaryOp.Atanh or UnaryOp.Sinh or UnaryOp.Cosh)
                             LookupSignedHyperbolic((short*)src, (float*)dst, n, values);
                         else if (input == NPTypeCode.Int16)
                             for (long i = 0; i < n; i++)
@@ -263,36 +263,15 @@ namespace NumSharp.Backends.Kernels
             // Larger domains have no practical exhaustive table. Look for an actual
             // run of equal object representations, without equating +0 and -0 or NaNs.
             if (output != input || n > int.MaxValue) return false;
-            if (input == NPTypeCode.Single && _op is UnaryOp.Sinh or UnaryOp.Cosh && SingleHyperbolic.Supported)
-            {
-                if (n >= 4096 && Runs((uint*)src, (uint*)dst, (int)n, kernel)) return true;
-                long done = SingleHyperbolic.Prefix((float*)src, (float*)dst, n, _op == UnaryOp.Cosh);
-                if (done < n) Finish(kernel, (float*)src + done, (float*)dst + done, n - done);
-                return true;
-            }
-            if (_op == UnaryOp.Tanh && Avx512F.IsSupported && input is NPTypeCode.Single or NPTypeCode.Double)
+            if (CanVectorizeHyperbolic(_op, input))
             {
                 if (input == NPTypeCode.Single)
                 {
-                    if (!Runs((uint*)src, (uint*)dst, (int)n, kernel))
-                        NDFloatMath.TanhWide((float*)src, (float*)dst, n);
+                    if (Runs((uint*)src, (uint*)dst, (int)n, kernel)) return true;
+                    return TryHyperbolicRun((float*)src, (float*)dst, n, true, _op);
                 }
-                else if (!Runs((ulong*)src, (ulong*)dst, (int)n, kernel))
-                    NDFloatMath.TanhWide((double*)src, (double*)dst, n);
-                return true;
-            }
-            if (input == NPTypeCode.Double && (_op is UnaryOp.Sinh or UnaryOp.Cosh) && DoubleHyperbolic.Supported)
-            {
                 if (Runs((ulong*)src, (ulong*)dst, (int)n, kernel)) return true;
-                long done = DoubleHyperbolic.Prefix((double*)src, (double*)dst, n, _op == UnaryOp.Cosh);
-                if (done < n) Finish(kernel, (double*)src + done, (double*)dst + done, n - done);
-                return true;
-            }
-            if (input == NPTypeCode.Double && _op == UnaryOp.Tanh && Avx2.IsSupported && Fma.IsSupported)
-            {
-                if (!Runs((ulong*)src, (ulong*)dst, (int)n, kernel))
-                    NDFloatMath.TanhDense((double*)src, (double*)dst, n);
-                return true;
+                return TryHyperbolicRun((double*)src, (double*)dst, n, true, _op);
             }
             return input switch
             {
@@ -301,6 +280,58 @@ namespace NumSharp.Backends.Kernels
                 NPTypeCode.Decimal or NPTypeCode.Complex => Runs((Vector128<byte>*)src, (Vector128<byte>*)dst, (int)n, kernel),
                 _ => false
             };
+        }
+
+        internal static bool CanVectorizeHyperbolic(UnaryOp op, NPTypeCode input) => op switch
+        {
+            UnaryOp.Tanh => input == NPTypeCode.Single ? Avx512F.IsSupported :
+                input == NPTypeCode.Double && Avx2.IsSupported && Fma.IsSupported,
+            UnaryOp.Sinh or UnaryOp.Cosh => input == NPTypeCode.Single ? SingleHyperbolic.Supported :
+                input == NPTypeCode.Double && DoubleHyperbolic.Supported,
+            _ => false
+        };
+
+        // A fresh result permits rejecting the first block without touching
+        // the source. An isolated outlier later in a run should not force all
+        // subsequent blocks through the scalar kernel.
+        internal static bool TryHyperbolicRun<T>(T* src, T* dst, long n, bool first, UnaryOp op) where T : unmanaged
+        {
+            if (op == UnaryOp.Tanh)
+            {
+                if (typeof(T) == typeof(float))
+                    NDFloatMath.TanhWide((float*)src, (float*)dst, n);
+                else if (Avx512F.IsSupported)
+                    NDFloatMath.TanhWide((double*)src, (double*)dst, n);
+                else
+                    NDFloatMath.TanhDense((double*)src, (double*)dst, n);
+                return true;
+            }
+
+            bool cosh = op == UnaryOp.Cosh;
+            long i = 0;
+            while (i < n)
+            {
+                long done = typeof(T) == typeof(float)
+                    ? SingleHyperbolic.Prefix((float*)(src + i), (float*)(dst + i), n - i, cosh)
+                    : DoubleHyperbolic.Prefix((double*)(src + i), (double*)(dst + i), n - i, cosh);
+                if (first && i == 0 && done == 0) return false;
+                i += done;
+                long end = done < 16 ? n : Math.Min(n, i + 8);
+                for (; i < end; i++)
+                {
+                    if (typeof(T) == typeof(float))
+                    {
+                        float x = ((float*)src)[i];
+                        ((float*)dst)[i] = cosh ? MathF.Cosh(x) : MathF.Sinh(x);
+                    }
+                    else
+                    {
+                        double x = ((double*)src)[i];
+                        ((double*)dst)[i] = cosh ? Math.Cosh(x) : Math.Sinh(x);
+                    }
+                }
+            }
+            return true;
         }
 
         private bool HasConstantTails => _op is UnaryOp.ASin or UnaryOp.ACos or UnaryOp.Expm1

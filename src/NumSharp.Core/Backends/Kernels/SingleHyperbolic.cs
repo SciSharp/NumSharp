@@ -61,8 +61,13 @@ internal static unsafe class SingleHyperbolic
         for (; i <= n - 8; i += 8)
         {
             var input = Vector256.Load(src + i);
-            if (Vector256.GreaterThanAny(Vector256.Abs(input).AsInt32(), Vector256.Create(0x3f800000)))
-                break;
+            var magnitude = Vector256.Abs(input).AsInt32();
+            if (Vector256.GreaterThanAny(magnitude, Vector256.Create(0x3f800000))) break;
+            if (Vector256.LessThanAll(magnitude, Vector256.Create(0x39800000))) // |x| < 2^-12
+            {
+                (cosh ? Vector256.Create(1f) : input).Store(dst + i);
+                continue;
+            }
             var x = Avx512F.ConvertToVector512Double(input);
             var t = x * x;
             var a = Avx512F.FusedMultiplyAdd(t, c8, c7);
@@ -97,8 +102,13 @@ internal static unsafe class SingleHyperbolic
         for (; i <= n - 4; i += 4)
         {
             var input = Vector128.Load(src + i);
-            if (Vector128.GreaterThanAny(Vector128.Abs(input).AsInt32(), Vector128.Create(0x3f800000)))
-                break;
+            var magnitude = Vector128.Abs(input).AsInt32();
+            if (Vector128.GreaterThanAny(magnitude, Vector128.Create(0x3f800000))) break;
+            if (Vector128.LessThanAll(magnitude, Vector128.Create(0x39800000))) // |x| < 2^-12
+            {
+                (cosh ? Vector128.Create(1f) : input).Store(dst + i);
+                continue;
+            }
             var x = Avx.ConvertToVector256Double(input);
             var t = x * x;
             var a = Fma.MultiplyAdd(t, c8, c7);

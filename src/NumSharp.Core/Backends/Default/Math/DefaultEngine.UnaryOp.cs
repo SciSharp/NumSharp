@@ -767,12 +767,18 @@ namespace NumSharp.Backends
             // The result already has the iterator's output layout. A one- or
             // two-dimensional view with unit output stride can use dense math
             // on each run after gathering any non-unit input stride.
-            if (op is UnaryOp.Exp2 or UnaryOp.ASin && inputType == NPTypeCode.Double && outputType == inputType &&
+            if (op is UnaryOp.Exp2 or UnaryOp.ASin or UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Tanh &&
+                inputType == outputType && inputType is NPTypeCode.Double or NPTypeCode.Single &&
                 DirectILKernelGenerator.Enabled && System.Runtime.Intrinsics.X86.Avx2.IsSupported &&
                 System.Runtime.Intrinsics.X86.Fma.IsSupported && !nd.Shape.IsBroadcasted && !inputStrictF &&
                 resultShape.IsContiguous && nd.ndim is 1 or 2 && nd.size >= 512 && nd.Shape.dimensions[^1] >= 64)
             {
-                if ((op == UnaryOp.Exp2 || DoubleAsin.Supported) && TryStridedDoubleMath(nd, result, op))
+                bool enabled = op is UnaryOp.Exp2 or UnaryOp.ASin
+                    ? inputType == NPTypeCode.Double && (op == UnaryOp.Exp2 || DoubleAsin.Supported)
+                    : DenseUnaryLookup.CanVectorizeHyperbolic(op, inputType);
+                if (enabled && (inputType == NPTypeCode.Double
+                        ? TryStridedRealMath<double>(nd, result, op)
+                        : TryStridedRealMath<float>(nd, result, op)))
                     return result;
             }
 
@@ -894,14 +900,14 @@ namespace NumSharp.Backends
         }
 
         [SkipLocalsInit]
-        private static unsafe bool TryStridedDoubleMath(NDArray nd, NDArray result, UnaryOp op)
+        private static unsafe bool TryStridedRealMath<T>(NDArray nd, NDArray result, UnaryOp op) where T : unmanaged
         {
             var shape = nd.Shape;
             long cols = shape.dimensions[^1], rows = shape.size / cols, step = shape.strides[^1];
-            double* input = (double*)nd.Address + shape.offset;
-            double* output = (double*)result.Address;
+            T* input = (T*)nd.Address + shape.offset;
+            T* output = (T*)result.Address;
             const int capacity = 512;
-            double* values = stackalloc double[capacity];
+            T* values = stackalloc T[capacity];
             for (long row = 0; row < rows; row++, input += shape.strides[0], output += cols)
             {
                 if (step == 1)
@@ -919,10 +925,13 @@ namespace NumSharp.Backends
             GC.KeepAlive(nd);
             return true;
 
-            static bool Apply(double* src, double* dst, long length, bool first, UnaryOp operation)
-                => operation == UnaryOp.ASin
-                    ? DoubleAsin.TryApply(src, dst, length, first)
-                    : NDFloatMath.TryExp2Dense(src, dst, length, first);
+            static bool Apply(T* src, T* dst, long length, bool first, UnaryOp operation)
+                => operation switch
+                {
+                    UnaryOp.ASin => DoubleAsin.TryApply((double*)src, (double*)dst, length, first),
+                    UnaryOp.Exp2 => NDFloatMath.TryExp2Dense((double*)src, (double*)dst, length, first),
+                    _ => DenseUnaryLookup.TryHyperbolicRun(src, dst, length, first, operation)
+                };
         }
 
         // Only the allocating, unmasked path above can reuse a result. The unbuffered
