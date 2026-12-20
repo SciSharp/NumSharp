@@ -6,7 +6,7 @@ The [fresh journey5 screen](cross-host-groups-15.md) ranked 52 families. This fo
 
 [Timings by case](cross-host-optimization-timings.csv) · [Group metrics](cross-host-optimization-groups.csv) · [Parity totals](cross-host-optimization-parity.csv) · [Oracle verdicts](cross-host-optimization-oracle.csv) · [Exceptions](cross-host-optimization-exceptions.csv) · [Corrected NaN bits](cross-host-optimization-log.csv) · [Reproduction](../../benchmark/layout/groups/README.md#replay-the-fifteen-group-optimizations)
 
-All 15 groups improved in both timing orders on both runtimes and hosts. On the original large workloads, four cases gained more than 5% on both hosts. Those were `exp2`, `cbrt`, `arange` and `fftfreq`. The other eleven stayed within 5% of baseline. Dense float64 `arctan2` remains the largest measured gap by time on worker2.
+All 15 groups improved in both timing orders on both runtimes and hosts. On the original large workloads, four cases gained more than 5% on both hosts. Those were `exp2`, `cbrt`, `arange` and `fftfreq`. The other eleven stayed within 5% of baseline. Dense float64 `arctan2` was the largest measured gap by time on worker2 in this run. The [follow-up](dense-atan2.md) reduced its 10M time by 2.88–2.89×.
 
 ## Implementation status by group
 
@@ -167,7 +167,7 @@ The local evidence archive at `outputs/cross-host-optimization/journey5-b0aaf311
 
 ## Remaining work
 
-1. Address the dense float64 arctan2 gap on worker2 separately. The integer lookup helps small exact coordinates. General floating-point coordinates still use the platform math routine.
+1. The [dense float64 arctan2 follow-up](dense-atan2.md) brought worker2 to roughly 120 ms for 10M pairs. NumPy still takes about 51 ms. A further pass should separate allocation, vector math and scalar repairs before choosing another optimization.
 2. Measure cold table construction and simultaneous large live outputs before applying warm throughput ratios to latency-sensitive workloads. Recheck the larger hyperbolic and logarithmic inputs outside the bounded domains.
 3. Investigate the remaining NumPy exceptions, including FFT precision types and the special-value ordering checks. Keep those comparisons outside performance claims until resolved.
 4. Run the complete 52-family discovery screen again when reprioritizing. The targeted suite deliberately samples expensive views and boundary cases more heavily.
