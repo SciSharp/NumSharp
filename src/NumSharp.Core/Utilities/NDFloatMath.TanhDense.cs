@@ -1,3 +1,4 @@
+using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
@@ -43,11 +44,6 @@ namespace NumSharp.Utilities
                 {
                     var x = Vector512.Load(src + i);
                     var bits = x.AsInt32() & Vector512.Create((int)TanhNdNanMaskF32);
-                    if (Vector512.GreaterThanAny(bits, Vector512.Create(TanhSaturatedF32)))
-                    {
-                        for (int j = 0; j < 16; j++) dst[i + j] = Tanh(src[i + j]);
-                        continue;
-                    }
                     var key = Vector512.Min(Vector512.Max(bits - Vector512.Create(TanhIndexBiasF32),
                         Vector512<int>.Zero), Vector512.Create(TanhIndexClampF32)) >> 21;
                     var y = Vector512.Abs(x) - Pick(p + 7 * 32, key);
@@ -58,7 +54,17 @@ namespace NumSharp.Utilities
                     r = Avx512F.FusedMultiplyAdd(r, y, Pick(p + 4 * 32, key));
                     r = Avx512F.FusedMultiplyAdd(r, y, Pick(p + 5 * 32, key));
                     r = Avx512F.FusedMultiplyAdd(r, y, Pick(p + 6 * 32, key));
-                    (r | (x & Vector512.Create(-0.0f))).Store(dst + i);
+                    if (Vector512.GreaterThanAny(bits, Vector512.Create(TanhSaturatedF32)))
+                    {
+                        var saturated = Vector512.GreaterThan(bits, Vector512.Create(TanhSaturatedF32));
+                        r = Vector512.ConditionalSelect(saturated.AsSingle(), Vector512.Create(1.0f), r);
+                        r |= x & Vector512.Create(-0.0f);
+                        r = Vector512.ConditionalSelect(Vector512.Equals(x, x), r,
+                            Vector512.Create(BitConverter.UInt32BitsToSingle(CanonicalNaNBits)));
+                        r.Store(dst + i);
+                    }
+                    else
+                        (r | (x & Vector512.Create(-0.0f))).Store(dst + i);
                 }
             }
             for (; i < n; i++) dst[i] = Tanh(src[i]);
@@ -74,11 +80,6 @@ namespace NumSharp.Utilities
                 {
                     var x = Vector512.Load(src + i);
                     var bits = x.AsInt64() & Vector512.Create((long)TanhNdNanMaskF64);
-                    if (Vector512.GreaterThanAny(bits, Vector512.Create(TanhSaturatedF64)))
-                    {
-                        for (int j = 0; j < 8; j++) dst[i + j] = Tanh(src[i + j]);
-                        continue;
-                    }
                     var key = Vector512.Min(Vector512.Max(bits - Vector512.Create(TanhIndexBiasF64),
                         Vector512<long>.Zero), Vector512.Create((long)TanhIndexClampF64 << 32)) >> 51;
                     var y = Vector512.Abs(x) - Pick(p, key);
@@ -99,7 +100,17 @@ namespace NumSharp.Utilities
                     r = Avx512F.FusedMultiplyAdd(r, y, Pick(p + 3 * 16, key));
                     r = Avx512F.FusedMultiplyAdd(r, y, Pick(p + 2 * 16, key));
                     r = Avx512F.FusedMultiplyAdd(r, y, Pick(p + 1 * 16, key));
-                    (r | (x & Vector512.Create(-0.0))).Store(dst + i);
+                    if (Vector512.GreaterThanAny(bits, Vector512.Create(TanhSaturatedF64)))
+                    {
+                        var saturated = Vector512.GreaterThan(bits, Vector512.Create(TanhSaturatedF64));
+                        r = Vector512.ConditionalSelect(saturated.AsDouble(), Vector512.Create(1.0), r);
+                        r |= x & Vector512.Create(-0.0);
+                        r = Vector512.ConditionalSelect(Vector512.Equals(x, x), r,
+                            Vector512.Create(BitConverter.UInt64BitsToDouble(CanonicalNaNBitsF64)));
+                        r.Store(dst + i);
+                    }
+                    else
+                        (r | (x & Vector512.Create(-0.0))).Store(dst + i);
                 }
             }
             for (; i < n; i++) dst[i] = Tanh(src[i]);

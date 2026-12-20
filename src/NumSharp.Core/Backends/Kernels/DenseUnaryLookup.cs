@@ -97,9 +97,9 @@ namespace NumSharp.Backends.Kernels
         }
 
         // Use the promoting loop, including the host's choice of NaN bits.
-        // For integer inputs, tanh has saturated and atanh is out of domain
-        // on both sides of this table, just as asin, acos and expm1 have
-        // constant tails. Other operations must check the range first.
+        // Beyond this table sinh and cosh overflow float32, tanh has
+        // saturated, and atanh is out of domain. Asin, acos and expm1
+        // also have constant tails. Other operations must check the range.
         private float[] BuildSmall()
         {
             short* samples = stackalloc short[256];
@@ -307,6 +307,9 @@ namespace NumSharp.Backends.Kernels
                 return true;
             }
 
+            // Avoid starting AVX-512 for a rejected domain. On some CPUs
+            // even a short wide probe lowers the scalar loop's frequency.
+            if (first && n >= 32 && !MostlyUnit(src)) return false;
             bool cosh = op == UnaryOp.Cosh;
             long i = 0;
             while (i < n)
@@ -314,9 +317,8 @@ namespace NumSharp.Backends.Kernels
                 long done = typeof(T) == typeof(float)
                     ? SingleHyperbolic.Prefix((float*)(src + i), (float*)(dst + i), n - i, cosh)
                     : DoubleHyperbolic.Prefix((double*)(src + i), (double*)(dst + i), n - i, cosh);
-                if (first && i == 0 && done == 0) return false;
+                long end = done < 16 && i > 0 ? n : Math.Min(n, i + done + 8);
                 i += done;
-                long end = done < 16 ? n : Math.Min(n, i + 8);
                 for (; i < end; i++)
                 {
                     if (typeof(T) == typeof(float))
@@ -332,6 +334,28 @@ namespace NumSharp.Backends.Kernels
                 }
             }
             return true;
+        }
+
+        private static bool MostlyUnit<T>(T* src) where T : unmanaged
+        {
+            uint outside = 0;
+            if (typeof(T) == typeof(float))
+            {
+                for (int j = 0; j < 32; j += 8)
+                {
+                    var a = Vector256.Abs(Vector256.Load((float*)src + j)).AsInt32();
+                    outside |= Vector256.GreaterThan(a, Vector256.Create(0x3f800000)).ExtractMostSignificantBits() << j;
+                }
+            }
+            else
+            {
+                for (int j = 0; j < 32; j += 4)
+                {
+                    var a = Vector256.Abs(Vector256.Load((double*)src + j)).AsInt64();
+                    outside |= Vector256.GreaterThan(a, Vector256.Create(0x3fefffffffffffffL)).ExtractMostSignificantBits() << j;
+                }
+            }
+            return BitOperations.PopCount(outside) <= 3;
         }
 
         private bool HasConstantTails => _op is UnaryOp.ASin or UnaryOp.ACos or UnaryOp.Expm1
@@ -492,12 +516,16 @@ namespace NumSharp.Backends.Kernels
                 {
                     long i = 0;
                     if (_op is UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Tanh && n <= int.MaxValue &&
-                        src[0] == src[1] && src[0] == src[15] &&
-                        new ReadOnlySpan<T>(src, (int)n).IndexOfAnyExcept(src[0]) < 0)
+                        src[0] == src[1] && src[0] == src[15])
                     {
-                        long x = Math.Clamp(long.CreateSaturating(src[0]), -Radius, Radius - 1);
-                        new Span<double>(dst, (int)n).Fill(values[x + Radius]);
-                        return n;
+                        int end = new ReadOnlySpan<T>(src, (int)n).IndexOfAnyExcept(src[0]);
+                        if (end < 0) end = (int)n;
+                        if (end >= 16)
+                        {
+                            long x = Math.Clamp(long.CreateSaturating(src[0]), -Radius, Radius - 1);
+                            new Span<double>(dst, end).Fill(values[x + Radius]);
+                            i = end;
+                        }
                     }
                     if (HasConstantTails && Avx2.IsSupported)
                     {
