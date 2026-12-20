@@ -42,6 +42,51 @@ public class GroupOptimizationOracleTests
     }
 
     [TestMethod]
+    public void DoubleAtan2SignedAxesAndInfinity()
+    {
+        // a = np.array([0., -0., 1., -1., np.inf, -np.inf])
+        // i = np.arange(519). Hash np.arctan2(a[i%6], a[(i//6)%6]).
+        double[] a = { 0.0, -0.0, 1.0, -1.0, double.PositiveInfinity, double.NegativeInfinity };
+        using var y = np.array(Enumerable.Range(0, 519).Select(i => a[i % 6]).ToArray());
+        using var x = np.array(Enumerable.Range(0, 519).Select(i => a[i / 6 % 6]).ToArray());
+        Check(np.arctan2(y, x), "a97aeabe073c6af84c97182d84b08a4299be64209e7ad21e7a924d9d61c73ab4");
+    }
+
+    [TestMethod]
+    public void DoubleAtan2AllQuadrantsAndOddTail()
+    {
+        // i = np.arange(32)
+        // np.arctan2((73*i+11)%257-128., (61*i+5)%263-131.) on Windows.
+        // Linux SVML and the host scalar libm may differ in the last bit.
+        double[] expected =
+        {
+            -2.393214606066275, -2.546523029884252, 1.7078625011050843, 1.0612040619859708,
+            -0.6073052251662507, -3.0348569809406576, 1.9157985040020018, -1.264120007393214,
+            -0.44324227831426805, 2.894330889407033, 1.9720251257997454, -1.3508820515522728,
+            -0.14888994760949725, 2.677945044588987, -2.031186618325697, -1.5707963267948966,
+            0.3605660004781059, 0.6666928262542713, -2.3086113869153615, -2.473303234759209,
+            0.9440534255838497, -0.8854991548154129, -2.6500638252248128, 2.65711472455277,
+            1.3283493038290413, -0.8253768505207384, -2.990217209855767, 2.3740497353318974,
+            1.5395564933646284, -0.711154711745867, 0.13411078259227596, 2.272056249661174,
+        };
+        var indices = Enumerable.Range(0, 519).Select(i => i % 32).ToArray();
+        using var y = np.array(indices.Select(i => (73 * i + 11) % 257 - 128.0).ToArray());
+        using var x = np.array(indices.Select(i => (61 * i + 5) % 263 - 131.0).ToArray());
+        using var actual = np.arctan2(y, x);
+        Assert.AreEqual(NPTypeCode.Double, actual.typecode);
+        var angles = actual.ToArray<double>();
+        Assert.AreEqual(indices.Length, angles.Length);
+        for (int i = 0; i < angles.Length; ++i)
+        {
+            double angle = expected[indices[i]];
+            if (OperatingSystem.IsWindows())
+                Assert.AreEqual(angle, angles[i]);
+            else
+                Assert.IsTrue(angles[i] >= Math.BitDecrement(angle) && angles[i] <= Math.BitIncrement(angle));
+        }
+    }
+
+    [TestMethod]
     public void VectorRangesMatchNumpyAfterWrapAndAtOddTails()
     {
         // np.arange(100003, dtype=d) for the four modular widths.

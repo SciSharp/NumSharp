@@ -227,3 +227,34 @@ $plans = '../../../docs/plans'
 python -B summarize_implementation.py "$plans/cross-host-optimization-timings.csv" "$plans/cross-host-15-groups.csv" group-results.csv
 python -B -m unittest test_rank15.py test_implementation15.py
 ```
+
+## Dense float64 arctan2
+
+[Results and decision](../../../docs/plans/dense-atan2.md) · [Case IDs](../../../docs/plans/dense-atan2-cases.csv)
+
+Use `--atan2` for the focused campaign. IDs 0–2 reproduce the official Unary inputs at 1K,
+100K and 10M. Keep separate runs for those three sizes and for the layout controls.
+For each runtime, put the **same** Release GroupProbe binaries in `before` and `after`,
+with only the corresponding NumSharp.dll changed. Use the branch's NumPy pin.
+From this directory, with a fresh output path on each run, run the following in PowerShell.
+
+```powershell
+$rows = Import-Csv ../../../docs/plans/dense-atan2-cases.csv |
+    Where-Object { $_.runtime -eq '10' -and $_.host -eq 'local' }
+($rows.id -join ' ') | Set-Content -Encoding ascii angles-all.txt
+foreach ($trial in 'throughput','states') {
+    (($rows | Where-Object { $_.trial -eq $trial }).id -join ' ') | Set-Content -Encoding ascii "angles-$trial.txt"
+}
+$pair = @('--atan2','--dll','after/GroupProbe.dll','--previous','before/GroupProbe.dll')
+$env:NUMSHARP_DEBUG_GUARD_PAGES = '1'
+python -B confirm15.py angles-check.jsonl @pair --cpus 2 4 --ids angles-all.txt --check-only
+$env:NUMSHARP_DEBUG_GUARD_PAGES = $null
+python -B confirm15.py angles-forward.jsonl @pair --cpus 2 4 --ids angles-throughput.txt --rounds 11 --ms 9
+python -B confirm15.py angles-reverse.jsonl @pair --cpus 6 8 --ids angles-throughput.txt --rounds 11 --ms 9 --reverse
+```
+
+Use `angles-states.txt` with nine rounds and a 5 ms target for the controls. Adapt the
+CPU IDs to the host. The report describes how the control IDs were split over disjoint
+CPU sets. The test `python -B -m unittest test_implementation15.py`
+checks the 1K input hashes. Compare the 10M input hashes to the report. A `changed` field suppresses timings even when both
+implementations pass the numerical comparison against NumPy.

@@ -13,6 +13,25 @@ class ImplementationTests(unittest.TestCase):
     def setUpClass(cls):
         cls.rows = list(campaign())
 
+    def test_atan2_replay(self):
+        from atan2 import campaign as angles, fixture as inputs
+        from cases import CODES, LAYOUTS
+
+        rows = list(angles())
+        self.assertEqual(len(rows), 462)
+        self.assertEqual(len(set(rows)), len(rows))
+        self.assertEqual([r[4][0] for r in rows[:3]], [1000, 100000, 10000000])
+        self.assertEqual({r[2:4] for r in rows if r[0] == "layout"},
+                         {(d, l) for d in CODES for l in LAYOUTS} - {("decimal", "unaligned")})
+        with tempfile.TemporaryDirectory() as folder:
+            _, a, b, _ = inputs(rows[0], Path(folder))
+            self.assertEqual(hashlib.sha256(a.tobytes()).hexdigest()[:16], "79e01b0971825cdb")
+            self.assertEqual(hashlib.sha256(b.tobytes()).hexdigest()[:16], "0fdcb55ea4948d7f")
+            late = next(r for r in rows if r[0] == "late-bailout" and r[3] == "C")
+            _, a, b, _ = inputs(late, Path(folder))
+            self.assertEqual((a == 0).sum(), 32)
+            self.assertTrue((b[32768:32800] == 0).all())
+
     def test_preserve_survey_ids(self):
         self.assertEqual(list(cases(survey=True)), self.rows[:7693])
         self.assertEqual(len(self.rows), 13279)

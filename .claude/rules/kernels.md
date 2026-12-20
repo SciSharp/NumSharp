@@ -151,6 +151,13 @@ It checks both coordinates in their original width before indexing a 16 by 16 ta
 resumes the dense mixed kernel at that element. A signed inner stride uses the chunk loop.
 See `StridedFloatTierTests`.
 
+For dense `arctan2(double, double) -> double`, `GenerateSimdFullKernel` selects `DoubleAtan2`
+on win-x64 and linux-x64 with AVX2 and FMA. The vector path requires at least 128 values
+and output disjoint from both inputs. It stores a tentative block and rereads the original
+pairs on uncertain lanes. A block with more than 24 uncertain results out of 32 switches
+to exact axis handling followed by scalar `Math.Atan2`. Preserve the overlap test, signed
+zeros and NaN fallback. See `DenseAtan2Tests` and the [two-host study](../../docs/plans/dense-atan2.md).
+
 For the eight unary operations above other than `cos` and `log`, Single, Double, Decimal and
 Complex use a 4,096 element minimum. They compare equal raw runs of at least 16 values, use the ordinary
 kernel once per run, then resume the ordinary loop on an irregular suffix. The bit comparison keeps

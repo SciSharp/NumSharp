@@ -49,7 +49,11 @@ def run(args):
     np.seterr(all="ignore")
     prepare_case = prepare
     population = cases(survey=True)
-    if args.implementation:
+    if args.atan2:
+        from atan2 import campaign, fixture
+        population = campaign()
+        prepare_case = fixture
+    elif args.implementation:
         from implementation15 import campaign, fixture
         population = campaign()
         prepare_case = fixture
@@ -91,7 +95,7 @@ def run(args):
                 for field in ("hash", "right", "shape", "strides", "flags", "dtype"):
                     if old.get(field) != record.get(field):
                         raise ValueError((i, field))
-                if args.implementation:
+                if args.implementation or args.atan2:
                     fields = ("check", "actual", "digest", "output", "output_flags", "output_strides",
                               "error", "managed_error", "observed")
                     changed = [field for field in fields if old.get(field) != record.get(field)]
@@ -115,6 +119,8 @@ if __name__ == "__main__":
     parser.add_argument("--rounds", type=int, default=12)
     parser.add_argument("--ms", type=float, default=15)
     parser.add_argument("--reverse", action="store_true")
-    parser.add_argument("--implementation", action="store_true", help="Include the follow-up kernel cases")
+    suites = parser.add_mutually_exclusive_group()
+    suites.add_argument("--implementation", action="store_true", help="Include the follow-up kernel cases")
+    suites.add_argument("--atan2", action="store_true", help="Run the dense arctan2 campaign")
     parser.add_argument("--check-only", action="store_true", help="Validate both engines without timing")
     run(parser.parse_args())
