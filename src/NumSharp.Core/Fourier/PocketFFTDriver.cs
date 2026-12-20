@@ -79,8 +79,15 @@ namespace NumSharp
                 nout = n; inDtype = NPTypeCode.Complex; outDtype = NPTypeCode.Double; // irfft
             }
 
-            // Coerce the input to the dtype the engine reads.
-            NDArray src = a.GetTypeCode == inDtype ? a : a.astype(inDtype, copy: false);
+            // Widen real input while packing a lane into pocketfft's work
+            // buffer. Supplied outputs can overlap the input and need the
+            // original whole-array conversion before any output is touched.
+            bool packReal = @out is null && !floatPrec && (!isReal || isForward) && n >= 16 &&
+                a.TensorEngine is Backends.DefaultEngine && a.GetTypeCode is
+                    NPTypeCode.Byte or NPTypeCode.SByte or NPTypeCode.Int16 or NPTypeCode.UInt16 or
+                    NPTypeCode.Char or NPTypeCode.Int32 or NPTypeCode.UInt32 or NPTypeCode.Int64 or
+                    NPTypeCode.UInt64 or NPTypeCode.Double;
+            NDArray src = a.GetTypeCode == inDtype || packReal ? a : a.astype(inDtype, copy: false);
 
             // Build the output shape = input shape with axis -> nout, laid out as NumPy's _raw_fft allocates it:
             // `out = empty_like(a, shape=..., dtype=...)`, whose order 'K' keeps the INPUT's axis order
@@ -195,6 +202,7 @@ namespace NumSharp
                 else RunC2R(src, result, ax, ndim, n, nin, inAxisStride, outAxisStride, inStrides, outStrides, inBase0, outBase0, lanes, fct, direct);
             }
 
+            GC.KeepAlive(src);
             if (copies > 1)
             {
                 byte* data = (byte*)result.Address;
@@ -264,6 +272,44 @@ namespace NumSharp
             output[(int)count..].Clear();
         }
 
+        // Same copy_input contract as above. width counts the doubles per
+        // output sample, including the positive-zero imaginary component.
+        private static void PackReal(NDArray a, long offset, long stride, double* dst, int width, long count, long length)
+        {
+            void* data = a.Address;
+            switch (a.GetTypeCode)
+            {
+                case NPTypeCode.SByte: Pack((sbyte*)data + offset); break;
+                case NPTypeCode.Byte: Pack((byte*)data + offset); break;
+                case NPTypeCode.Int16: Pack((short*)data + offset); break;
+                case NPTypeCode.Char:
+                case NPTypeCode.UInt16: Pack((ushort*)data + offset); break;
+                case NPTypeCode.Int32: Pack((int*)data + offset); break;
+                case NPTypeCode.UInt32: Pack((uint*)data + offset); break;
+                case NPTypeCode.Int64: Pack((long*)data + offset); break;
+                case NPTypeCode.UInt64: Pack((ulong*)data + offset); break;
+                case NPTypeCode.Double: Pack((double*)data + offset); break;
+                default: throw new NotSupportedException();
+            }
+
+            void Pack<T>(T* src) where T : unmanaged, INumberBase<T>
+            {
+                if (width == 2)
+                {
+                    var output = (Cmplx*)dst;
+                    for (long i = 0; i < count; i++, src += stride)
+                        output[i] = new Cmplx(double.CreateChecked(*src), 0.0);
+                    new Span<Cmplx>(output + count, (int)(length - count)).Clear();
+                }
+                else
+                {
+                    for (long i = 0; i < count; i++, src += stride)
+                        dst[i] = double.CreateChecked(*src);
+                    new Span<double>(dst + count, (int)(length - count)).Clear();
+                }
+            }
+        }
+
         private static void RunC2C(NDArray src, NDArray result, int ax, int ndim, long n, long nin,
             long inAxisStride, long outAxisStride, long[] inStrides, long[] outStrides,
             long inBase0, long outBase0, long lanes, bool fwd, double fct, bool direct)
@@ -281,7 +327,10 @@ namespace NumSharp
                 {
                     // Complex and Cmplx both store a real double followed by an imaginary double.
                     Cmplx* buf = direct ? (Cmplx*)(opAddr + outBase) : scratch;
-                    CopyInput((Cmplx*)(ipAddr + inBase), inAxisStride, buf, ncopy, n);
+                    if (src.GetTypeCode == NPTypeCode.Complex)
+                        CopyInput((Cmplx*)(ipAddr + inBase), inAxisStride, buf, ncopy, n);
+                    else
+                        PackReal(src, inBase, inAxisStride, (double*)buf, 2, ncopy, n);
                     plan.Exec(buf, fct, fwd);
 
                     if (!direct)
@@ -311,7 +360,10 @@ namespace NumSharp
                     // Offset packed R0,R1,I1,... by one double. R1 and the remaining
                     // pairs then land at their final addresses, even for odd lengths.
                     double* buf = direct ? (double*)(opAddr + outBase) + 1 : scratch;
-                    CopyInput(ipAddr + inBase, inAxisStride, buf, ncopy, npts);
+                    if (src.GetTypeCode == NPTypeCode.Double)
+                        CopyInput(ipAddr + inBase, inAxisStride, buf, ncopy, npts);
+                    else
+                        PackReal(src, inBase, inAxisStride, buf, 1, ncopy, npts);
                     plan.Exec(buf, fct, true);
 
                     opAddr[outBase] = new Complex(buf[0], 0.0);

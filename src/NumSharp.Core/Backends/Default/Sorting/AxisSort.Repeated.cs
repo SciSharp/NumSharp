@@ -31,11 +31,7 @@ namespace NumSharp.Backends.Sorting
             {
                 long bytes = line.size * width;
                 Buffer.MemoryCopy(src, dst, bytes, bytes);
-                for (long done = 1; done < count; done *= 2)
-                {
-                    long block = Math.Min(done, count - done) * bytes;
-                    Buffer.MemoryCopy(dst, dst + done * bytes, block, block);
-                }
+                Iteration.NDIterRef.RepeatContiguousRow(dst, bytes, count);
             }
             else
             {
