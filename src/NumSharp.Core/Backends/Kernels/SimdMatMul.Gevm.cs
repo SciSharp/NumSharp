@@ -1,0 +1,98 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
+
+namespace NumSharp.Backends.Kernels
+{
+    public static partial class SimdMatMul
+    {
+        // One vector on the left, contiguous columns on the right. Transpose
+        // register-sized tiles while reading them, without packing a GEMM panel.
+        // Preserve the packed edge kernel's increasing depth, fused full vectors
+        // and unfused scalar remainder. A NaN returns to that kernel to preserve
+        // its choice of payload even if the JIT changes FMA operand order.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe bool TryColumnGevm(float* x, long inc, float* b, long pitch, float* output, long n, long k)
+        {
+            long col = 0;
+            for (; col <= n - 8; col += 8, b += 8 * pitch)
+            {
+                var acc = Vector256<float>.Zero;
+                long i = 0;
+                for (; i <= k - 4; i += 4)
+                {
+                    float* q = b + i;
+                    float* w = q + 4 * pitch;
+                    // Four consecutive depths in each column. Keep columns 0..3 and 4..7
+                    // in the two 128-bit halves so every shuffle stays within its lane.
+                    var a0 = Vector256.Create(Vector128.Load(q), Vector128.Load(w));
+                    var a1 = Vector256.Create(Vector128.Load(q + pitch), Vector128.Load(w + pitch));
+                    var a2 = Vector256.Create(Vector128.Load(q + 2 * pitch), Vector128.Load(w + 2 * pitch));
+                    var a3 = Vector256.Create(Vector128.Load(q + 3 * pitch), Vector128.Load(w + 3 * pitch));
+                    var lo01 = Avx.UnpackLow(a0, a1);
+                    var hi01 = Avx.UnpackHigh(a0, a1);
+                    var lo23 = Avx.UnpackLow(a2, a3);
+                    var hi23 = Avx.UnpackHigh(a2, a3);
+                    acc = Fma.MultiplyAdd(Vector256.Create(x[i * inc]), Avx.Shuffle(lo01, lo23, 0x44), acc);
+                    acc = Fma.MultiplyAdd(Vector256.Create(x[(i + 1) * inc]), Avx.Shuffle(lo01, lo23, 0xee), acc);
+                    acc = Fma.MultiplyAdd(Vector256.Create(x[(i + 2) * inc]), Avx.Shuffle(hi01, hi23, 0x44), acc);
+                    acc = Fma.MultiplyAdd(Vector256.Create(x[(i + 3) * inc]), Avx.Shuffle(hi01, hi23, 0xee), acc);
+                }
+                for (; i < k; i++)
+                {
+                    float* q = b + i;
+                    var row = Vector256.Create(q[0], q[pitch], q[2 * pitch], q[3 * pitch],
+                        q[4 * pitch], q[5 * pitch], q[6 * pitch], q[7 * pitch]);
+                    acc = Fma.MultiplyAdd(Vector256.Create(x[i * inc]), row, acc);
+                }
+                if (!Vector256.EqualsAll(acc, acc)) return false;
+                acc.Store(output + col);
+            }
+            for (; col < n; col++, b += pitch)
+            {
+                float sum = 0;
+                for (long i = 0; i < k; i++)
+                    sum += x[i * inc] * b[i];
+                if (float.IsNaN(sum)) return false;
+                output[col] = sum;
+            }
+            return true;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe bool TryColumnGevm(double* x, long inc, double* b, long pitch, double* output, long n, long k)
+        {
+            long col = 0;
+            for (; col <= n - 4; col += 4, b += 4 * pitch)
+            {
+                var acc = Vector256<double>.Zero;
+                long i = 0;
+                for (; i <= k - 2; i += 2)
+                {
+                    double* q = b + i;
+                    var a0 = Vector256.Create(Vector128.Load(q), Vector128.Load(q + 2 * pitch));
+                    var a1 = Vector256.Create(Vector128.Load(q + pitch), Vector128.Load(q + 3 * pitch));
+                    acc = Fma.MultiplyAdd(Vector256.Create(x[i * inc]), Avx.UnpackLow(a0, a1), acc);
+                    acc = Fma.MultiplyAdd(Vector256.Create(x[(i + 1) * inc]), Avx.UnpackHigh(a0, a1), acc);
+                }
+                if (i < k)
+                {
+                    double* q = b + i;
+                    var row = Vector256.Create(q[0], q[pitch], q[2 * pitch], q[3 * pitch]);
+                    acc = Fma.MultiplyAdd(Vector256.Create(x[i * inc]), row, acc);
+                }
+                if (!Vector256.EqualsAll(acc, acc)) return false;
+                acc.Store(output + col);
+            }
+            for (; col < n; col++, b += pitch)
+            {
+                double sum = 0;
+                for (long i = 0; i < k; i++)
+                    sum += x[i * inc] * b[i];
+                if (double.IsNaN(sum)) return false;
+                output[col] = sum;
+            }
+            return true;
+        }
+    }
+}

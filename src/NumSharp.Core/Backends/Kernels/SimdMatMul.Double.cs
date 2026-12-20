@@ -92,6 +92,14 @@ namespace NumSharp.Backends.Kernels
                 return;
             }
 
+            if (M == 1 && bStride0 == 1 && N >= 4 && K >= 4 && Fma.IsSupported)
+            {
+                if (TryColumnGevm(A, aStride1, B, bStride1, C, N, K))
+                    return;
+                // Discard partial accumulations before the original NaN path.
+                new UnmanagedSpan<double>(C, N).Clear();
+            }
+
             MatMulDoubleBlockedStrided(A, aStride0, aStride1, B, bStride0, bStride1, C, M, N, K);
         }
 

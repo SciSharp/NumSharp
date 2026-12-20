@@ -145,6 +145,17 @@ namespace NumSharp.Backends
                     MatVecSame(a, aStride0, aStride1, b, bStride0, c, M, K);
                 return;
             }
+            if (M == 1 && K >= 16 && N > 1 && bStride0 == 1 && bStride1 != 1 &&
+                typeof(T) != typeof(float) && typeof(T) != typeof(double) && typeof(T) != typeof(decimal))
+            {
+                // NumPy's vector-matrix order reversal. Integer products wrap,
+                // so the existing row GEMV can read B's columns as its rows.
+                if (typeof(T) == typeof(char))
+                    MatVecSame((ushort*)b, bStride1, bStride0, (ushort*)a, aStride1, (ushort*)c, N, K);
+                else
+                    MatVecSame(b, bStride1, bStride0, a, aStride1, c, N, K);
+                return;
+            }
             new UnmanagedSpan<T>(c, M * N).Clear();
             MatMulStridedSame(a, aStride0, aStride1, b, bStride0, bStride1, c, M, N, K);
         }
@@ -212,6 +223,13 @@ namespace NumSharp.Backends
             {
                 for (long i = 0; i < M; i++)
                     c[i] = DotHalfValues(a + i * aStride0, b, aStride1, bStride0, K);
+                return;
+            }
+            if (M == 1 && K >= 16 && N > 1 && bStride0 == 1 && bStride1 != 1)
+            {
+                // Keep HALF_dot's input order, float accumulator and NaN handling.
+                for (long j = 0; j < N; j++)
+                    c[j] = DotHalfValues(a, b + j * bStride1, aStride1, bStride0, K);
                 return;
             }
             new UnmanagedSpan<Half>(c, M * N).Clear();
