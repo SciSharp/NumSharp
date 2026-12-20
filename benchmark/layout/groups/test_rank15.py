@@ -48,5 +48,32 @@ class SurveyTests(unittest.TestCase):
                 summarize([pair("a", "one", x)])
 
 
+class GroupReplayTests(unittest.TestCase):
+    def test_frozen_membership_and_timing(self):
+        from summarize_refresh import summarize as replay
+
+        screen, data = [], []
+        for member, speedup in [("first", 1), ("second", 4)]:
+            source = dict(pair=member, group="g", member=member, operation=member, dtype="float64",
+                          input_shapes="1024", tier="1000")
+            screen.append(dict(source, status="ranked", local_check="exact", worker2_check="ulp"))
+            for host, check in [("local", "exact"), ("worker2", "ulp")]:
+                data.append(dict(source, host=host, check=check, before_ns=1000 * speedup,
+                                 after_ns=1000, numpy_ns=2000, speedup=speedup, npy_ns_before=2 / speedup,
+                                 npy_ns_after=2, forward=speedup, reverse=speedup, median=speedup,
+                                 clean_forward=3, clean_reverse=3))
+
+        row, = replay(screen, data, ("g",))
+        self.assertEqual(row["cases"], 2)
+        self.assertEqual(row["joint_speedup"], 2.)
+        self.assertEqual(row["joint_npy_ns_before"], 1.)
+        with self.assertRaises(ValueError):
+            replay(screen, data[:-1], ("g",))
+        for field in (dict(speedup=3), dict(check="value"), dict(clean_reverse=2), dict(member="changed"),
+                      dict(after_ns=0), dict(host="local")):
+            with self.assertRaises(ValueError):
+                replay(screen, data[:-1] + [dict(data[-1], **field)], ("g",))
+
+
 if __name__ == "__main__":
     unittest.main()

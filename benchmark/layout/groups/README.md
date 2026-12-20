@@ -7,6 +7,67 @@ Use this probe to reproduce the **layout and edge cases** or compare a proposed 
 The separate broad screen is a snapshot of the paired benchmark. Its group mapping and timings are
 in [cross-host-screen.csv](../../../docs/plans/cross-host-screen.csv).
 
+## Journey5 refresh after arctan2
+
+The [updated priorities](../../../docs/plans/journey5-refresh-15.md) use a fresh paired
+screen at `3a99ae7e`. The previous snapshot remains available below. From this directory,
+use the branch's NumPy environment and a new output directory for each run.
+
+```powershell
+$plans = '../../../docs/plans'
+$screen = "$plans/journey5-refresh-15-screen.csv"
+python -B rank15.py --file $screen
+python -B rank15.py --file $screen --median
+python -B rank15.py --file $screen --include-ceiling
+python -B rank15.py --file $screen --sort worker2
+python -B rank15.py --file $screen --sort local
+python -B summarize_refresh.py
+python -B -m unittest discover
+```
+
+The command `summarize_refresh.py` recomputes the gains for all 87 eligible discovery
+workloads in the three changed groups. It checks workload identity, per-host validation
+verdicts, round counts and timing arithmetic before using the screen's original weights.
+
+Use the survey commands below for the state matrix and
+[journey5-refresh-15-selection.csv](../../../docs/plans/journey5-refresh-15-selection.csv)
+for the independent historical comparison. Select `--implementation` for the 85 IDs and
+use 11 rounds of 11 ms with the old and refreshed engines. Both use the original layout IDs.
+
+For the new FFT and hyperbolic kernels, place identical Release probe assemblies in
+`before` and `after` beside the baseline and candidate NumSharp.dll for **one runtime at a time**.
+Run this block in the same directory as `confirm15.py`. Each suite has its own ID space.
+The check pass includes incompatible types, small inputs and views that have no timing.
+IDs for the official matrices and unary arrays are measured separately from the controls.
+
+```powershell
+$rows = Import-Csv "$plans/journey5-refresh-15-kernels.csv" |
+    Where-Object { $_.runtime -eq '10' -and $_.host -eq 'local' }
+foreach ($suite in 'fft','hyperbolic') {
+    $flag = if ($suite -eq 'fft') { '--radix' } else { '--hyperbolic' }
+    $argsPair = @($flag,'--dll','after/GroupProbe.dll','--previous','before/GroupProbe.dll')
+    $set = $rows | Where-Object { $_.suite -eq $suite }
+    $set.id -join ' ' | Set-Content -Encoding ascii "$suite-all.txt"
+    $env:NUMSHARP_DEBUG_GUARD_PAGES = '1'
+    python -B confirm15.py "$suite-check.jsonl" @argsPair --cpus 2 4 --ids "$suite-all.txt" --check-only
+    $env:NUMSHARP_DEBUG_GUARD_PAGES = $null
+    foreach ($trial in 'original','sweep') {
+        $ids = "$suite-$trial.txt"
+        ($set | Where-Object { $_.trial -eq $trial -or ($trial -eq 'sweep' -and $_.sweep_speedup) }).id -join ' ' |
+            Set-Content -Encoding ascii $ids
+        $timing = if ($trial -eq 'original') { @('--rounds','9','--ms','10') } else { @('--rounds','7','--ms','4') }
+        python -B confirm15.py "$suite-$trial-forward.jsonl" @argsPair @timing --cpus 2 4 --ids $ids
+        python -B confirm15.py "$suite-$trial-reverse.jsonl" @argsPair @timing --cpus 6 8 --ids $ids --reverse
+    }
+}
+```
+
+These commands run serially. To reproduce the parallel control schedule, split the
+IDs round-robin over disjoint CPU sets and rotate the sets in the reverse run. Use
+fresh output paths. On worker2, apply the host monitor to the entire round. A `changed`
+field means a disagreement with the baseline and prevents timing. Read `check` for
+the separate NumPy verdict.
+
 ## Fifteen-group survey
 
 The [remeasurement plan and results](../../../docs/plans/cross-host-groups-15.md)

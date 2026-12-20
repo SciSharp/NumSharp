@@ -32,6 +32,40 @@ class ImplementationTests(unittest.TestCase):
             self.assertEqual((a == 0).sum(), 32)
             self.assertTrue((b[32768:32800] == 0).all())
 
+    def test_prime_radix_and_hyperbolic_coverage(self):
+        import hyperbolic
+        import radix
+        from cases import CODES, LAYOUTS
+
+        views = {(d, l) for d in CODES for l in LAYOUTS} - {("decimal", "unaligned")}
+        for suite, count, ops in ((radix, 1185, ("fft.fft", "fft.ifft", "fft.rfft", "fft.irfft")),
+                                  (hyperbolic, 594, ("sinh", "cosh"))):
+            rows = list(suite.campaign())
+            self.assertEqual(len(rows), count)
+            self.assertEqual(len(set(rows)), count)
+            for op in ops:
+                self.assertEqual({r[2:4] for r in rows if r[:2] == ("views", op)}, views)
+
+    def test_refresh_seeds_and_boundaries(self):
+        import hyperbolic
+        import radix
+        import numpy as np
+
+        fft = list(radix.campaign())
+        hyp = list(hyperbolic.campaign())
+        with tempfile.TemporaryDirectory() as folder:
+            for case, digest in ((fft[0], "2a265fe4bfa8e9cc"), (fft[2], "de89f3897b52a8c5"),
+                                 (fft[8], "4ca8b022d0bd5a03")):
+                _, a, _, _ = radix.fixture(case, Path(folder))
+                self.assertEqual(hashlib.sha256(a.tobytes()).hexdigest()[:16], digest)
+            for case in (hyp[1], hyp[298]):
+                _, a, _, _ = hyperbolic.fixture(case, Path(folder))
+                self.assertEqual(hashlib.sha256(a.tobytes()).hexdigest()[:16], "c24f4ed485ab8bf8")
+            for profile, pos in (("first", 0), ("middle", 32771), ("last", 65536)):
+                case = next(r for r in hyp if r[0] == profile and r[3] == "C")
+                _, a, _, _ = hyperbolic.fixture(case, Path(folder))
+                self.assertEqual(np.flatnonzero(np.isnan(a)).tolist(), [pos])
+
     def test_preserve_survey_ids(self):
         self.assertEqual(list(cases(survey=True)), self.rows[:7693])
         self.assertEqual(len(self.rows), 13279)
