@@ -263,6 +263,13 @@ namespace NumSharp.Backends.Kernels
             // Larger domains have no practical exhaustive table. Look for an actual
             // run of equal object representations, without equating +0 and -0 or NaNs.
             if (output != input || n > int.MaxValue) return false;
+            if (input == NPTypeCode.Double && (_op is UnaryOp.Sinh or UnaryOp.Cosh) && DoubleHyperbolic.Supported)
+            {
+                if (Runs((ulong*)src, (ulong*)dst, (int)n, kernel)) return true;
+                long done = DoubleHyperbolic.Prefix((double*)src, (double*)dst, n, _op == UnaryOp.Cosh);
+                if (done < n) Finish(kernel, (double*)src + done, (double*)dst + done, n - done);
+                return true;
+            }
             if (input == NPTypeCode.Double && _op == UnaryOp.Tanh && Avx2.IsSupported && Fma.IsSupported)
             {
                 if (!Runs((ulong*)src, (ulong*)dst, (int)n, kernel))
