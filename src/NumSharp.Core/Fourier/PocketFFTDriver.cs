@@ -299,8 +299,11 @@ namespace NumSharp
                 if (width == 2)
                 {
                     var output = (Cmplx*)dst;
-                    for (long i = 0; i < count; i++, src += stride)
-                        output[i] = new Cmplx(double.CreateChecked(*src), 0.0);
+                    if (stride == 0 && count > 0)
+                        new Span<Cmplx>(output, (int)count).Fill(new Cmplx(double.CreateChecked(*src), 0.0));
+                    else
+                        for (long i = 0; i < count; i++, src += stride)
+                            output[i] = new Cmplx(double.CreateChecked(*src), 0.0);
                     new Span<Cmplx>(output + count, (int)(length - count)).Clear();
                 }
                 else

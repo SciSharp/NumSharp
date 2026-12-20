@@ -105,6 +105,13 @@ namespace NumSharp.Backends.Sorting
                 return flat;
             }
             int ax = NormalizeAxis(axis.Value, a.ndim);
+            // A zero stride on the sorted axis makes every line constant.
+            // Even ties with distinct bit representations are impossible.
+            if (a.ndim == 2 && a.typecode != NPTypeCode.Boolean && HasRepeatedLines(a, 1 - ax))
+            {
+                using var values = CopyLine(a, 1 - ax);
+                return RepeatLine(a, 1 - ax, values, indices: false);
+            }
             if (HasRepeatedLines(a, ax))
             {
                 using var first = CopyLine(a, ax);
