@@ -211,7 +211,8 @@ internal static unsafe class DoubleLogarithm
                 {
                     // Compute log10(x) as a split multiple of log10(2)
                     // plus log(m) / log(10). Negative exponents use m < 1.
-                    var exponent = (bits >> 52) - Vector256.Create(1023L);
+                    // The sign is zero on every accepted lane.
+                    var exponent = (bits >>> 52) - Vector256.Create(1023L);
                     exponent += exponent >>> 63;
                     decade = Vector256.ConvertToDouble(exponent);
                     bits -= exponent << 52;
@@ -224,8 +225,13 @@ internal static unsafe class DoubleLogarithm
 
                 var tmp = bits - Vector256.Create(0x3fe6000000000000L);
                 var z = (bits - (tmp & Vector256.Create(-1L << 52))).AsDouble();
-                var k = Vector256.ConvertToDouble(tmp >> 52);
-                var index = binary ? (tmp >> 46) & Vector256.Create(63L) : (tmp >> 45) & Vector256.Create(127L);
+                // AVX2 has no arithmetic shift on 64-bit lanes. .NET 8
+                // otherwise spills and shifts all four lanes separately.
+                // Flip the sign bit to bias the signed 12-bit exponent by
+                // 2048, then remove the bias. The table index is unsigned.
+                var biased = (tmp ^ Vector256.Create(long.MinValue)) >>> 52;
+                var k = Vector256.ConvertToDouble(biased - Vector256.Create(2048L));
+                var index = binary ? (tmp >>> 46) & Vector256.Create(63L) : (tmp >>> 45) & Vector256.Create(127L);
                 var inverse = Avx2.GatherVector256(inv, index, 8);
                 var offset = Avx2.GatherVector256(center, index, 8);
                 var r = Fma.MultiplyAdd(z, inverse, D4(-1));
