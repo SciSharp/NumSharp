@@ -1,7 +1,8 @@
 # DefaultEngine performance plan
 
 Track each change here from measurement through integration on `journey5`. See the
-[fifteen-group remeasurement](cross-host-groups-15.md) for the current cross-host study and the
+[fifteen-group remeasurement](cross-host-groups-15.md), the
+[implementation and proof](cross-host-optimization.md) and the
 [second survey on journey5](#second-survey-on-journey5) for the implementation history.
 
 The original estimates below compare isolated

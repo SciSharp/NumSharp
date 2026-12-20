@@ -6,6 +6,8 @@ The priorities below include all ten joint deficits and five groups with more lo
 
 [Group scores](cross-host-15-groups.csv) · [Canonical members](cross-host-15-members.csv) · [Full screen](cross-host-15-screen.csv) · [Reproduction](../../benchmark/layout/groups/README.md#fifteen-group-survey)
 
+The [implementation report](cross-host-optimization.md) tracks subsequent kernel changes, controls and verification.
+
 ## What to work on first
 
 1. **Start with double-precision `exp2` for a change that helps both machines.** At the 10M tier the follow-up took 141.10 ms in NumSharp versus 42.28 ms in NumPy on Windows, and 216.96 ms versus 22.91 ms on worker2. Those are 3.34× and 9.47× gaps even though Windows wins for the exponential family overall.
