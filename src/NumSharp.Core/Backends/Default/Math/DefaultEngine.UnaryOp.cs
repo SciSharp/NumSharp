@@ -906,6 +906,19 @@ namespace NumSharp.Backends
             long cols = shape.dimensions[^1], rows = shape.size / cols, step = shape.strides[^1];
             T* input = (T*)nd.Address + shape.offset;
             T* output = (T*)result.Address;
+            // The AVX2 tanh loop falls back to four scalar operations
+            // whenever one lane is nonfinite. Avoid gathering a copy
+            // if most groups will fall back. AVX-512 handles those
+            // lanes in registers. The caller requires at least 64 columns.
+            if (op == UnaryOp.Tanh && typeof(T) == typeof(double) &&
+                !System.Runtime.Intrinsics.X86.Avx512F.IsSupported)
+            {
+                int nonfinite = 0;
+                for (int i = 0; i < 16; i++)
+                    if (!double.IsFinite(((double*)input)[i * step])) nonfinite++;
+                if (nonfinite >= 4) return false;
+            }
+
             const int capacity = 512;
             T* values = stackalloc T[capacity];
             for (long row = 0; row < rows; row++, input += shape.strides[0], output += cols)

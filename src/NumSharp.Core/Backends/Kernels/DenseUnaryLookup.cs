@@ -216,7 +216,9 @@ namespace NumSharp.Backends.Kernels
                     {
                         float* values = p + 128;
                         if (input == NPTypeCode.Int16 && _op is UnaryOp.Tanh or UnaryOp.Atanh or UnaryOp.Sinh or UnaryOp.Cosh)
-                            LookupSignedHyperbolic((short*)src, (float*)dst, n, values);
+                            LookupHyperbolic((short*)src, (float*)dst, n, values);
+                        else if (input != NPTypeCode.Int16 && _op is UnaryOp.Tanh or UnaryOp.Sinh or UnaryOp.Cosh)
+                            LookupHyperbolic((ushort*)src, (float*)dst, n, values);
                         else if (input == NPTypeCode.Int16)
                             for (long i = 0; i < n; i++)
                                 ((float*)dst)[i] = values[Math.Clamp((int)((short*)src)[i], -128, 127)];
@@ -311,14 +313,19 @@ namespace NumSharp.Backends.Kernels
             // even a short wide probe lowers the scalar loop's frequency.
             if (first && n >= 32 && !MostlyUnit(src)) return false;
             bool cosh = op == UnaryOp.Cosh;
+            int stalled = 0;
             long i = 0;
             while (i < n)
             {
                 long done = typeof(T) == typeof(float)
                     ? SingleHyperbolic.Prefix((float*)(src + i), (float*)(dst + i), n - i, cosh)
                     : DoubleHyperbolic.Prefix((double*)(src + i), (double*)(dst + i), n - i, cosh);
-                long end = done < 16 && i > 0 ? n : Math.Min(n, i + done + 8);
+                // Repair one rejected vector and try again. A pair of
+                // nearby outliers in a long valid run is still profitable.
+                // Stop probing a sustained change of distribution.
+                stalled = done < 16 ? stalled + 1 : 0;
                 i += done;
+                long end = stalled >= 4 ? n : Math.Min(n, i + 8);
                 for (; i < end; i++)
                 {
                     if (typeof(T) == typeof(float))
@@ -366,7 +373,7 @@ namespace NumSharp.Backends.Kernels
         // Signed words can hit either saturated tail with equal probability.
         // Clamp eight indices before the gather, without branching on the sign.
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        private static void LookupSignedHyperbolic(short* src, float* dst, long n, float* center)
+        private static void LookupHyperbolic<T>(T* src, float* dst, long n, float* center) where T : unmanaged
         {
             long i = 0;
             if (Avx2.IsSupported)
@@ -375,15 +382,19 @@ namespace NumSharp.Backends.Kernels
                 var hi = Vector256.Create(127);
                 for (; i <= n - 8; i += 8)
                 {
-                    var x = Avx2.ConvertToVector256Int32(Vector128.Load(src + i));
-                    var index = Avx2.Min(Avx2.Max(x, lo), hi);
+                    var words = Vector128.Load(src + i);
+                    var x = typeof(T) == typeof(short)
+                        ? Avx2.Max(Avx2.ConvertToVector256Int32(words.AsInt16()), lo)
+                        : Avx2.ConvertToVector256Int32(words.AsUInt16());
+                    var index = Avx2.Min(x, hi);
                     Avx2.GatherVector256(center, index, 4).Store(dst + i);
                 }
             }
             for (; i < n; i++)
             {
                 // Complement negatives so -128 and +127 both map to 127.
-                int x = src[i], sign = x >> 31;
+                int x = typeof(T) == typeof(short) ? ((short*)src)[i] : ((ushort*)src)[i];
+                int sign = x >> 31;
                 dst[i] = center[Math.Min(x ^ sign, 127) ^ sign];
             }
         }
