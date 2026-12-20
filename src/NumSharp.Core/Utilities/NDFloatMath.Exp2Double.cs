@@ -77,6 +77,56 @@ namespace NumSharp.Utilities
             return ~safe.ExtractMostSignificantBits() & 15u;
         }
 
+        // For the large cosh branch only, with ln(2)/2 <= a < 1.
+        // e^a = 2^(k/128) * exp(r), |r| <= ln(2)/256. The degree-six
+        // Taylor remainder on that interval is below 3e-22. Reuse Exp2Four's
+        // table and FastTwoSum test. Recompute near-midpoint results with
+        // Math.Exp, except for lanes already handled by the small branch.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static unsafe Vector256<double> ExpCoshUnit(Vector256<double> a, uint lowerMask)
+        {
+            var k = Avx.ConvertToVector128Int32(a * Vector256.Create(184.6649652337873)); // 128 / ln(2)
+            var kd = Avx.ConvertToVector256Double(k);
+            var index = k & Vector128.Create(127);
+            Vector256<double> h, tail;
+            fixed (double* high = Exp2High, low = Exp2Low)
+            {
+                h = Avx2.GatherVector256(high, index, 8);
+                tail = Avx2.GatherVector256(low, index, 8);
+            }
+            var r = Fma.MultiplyAdd(kd, Vector256.Create(-6.93147180369123816490e-01 / 128), a);
+            r = Fma.MultiplyAdd(kd, Vector256.Create(-1.90821492927058770002e-10 / 128), r);
+            var r2 = r * r;
+            var p = Fma.MultiplyAdd(r, Vector256.Create(1.0 / 720), Vector256.Create(1.0 / 120));
+            var q = Fma.MultiplyAdd(r, Vector256.Create(1.0 / 24), Vector256.Create(1.0 / 6));
+            var t = Fma.MultiplyAdd(r2, p, q);
+            var z = Fma.MultiplyAdd(r, t, Vector256.Create(0.5));
+            var step = h * Fma.MultiplyAdd(r2, z, r + tail);
+            var sum = h + step;
+            var scale = Avx2.ConvertToVector256Int64(k >> 7) << 52;
+            var result = (sum.AsInt64() + scale).AsDouble();
+            var error = Vector256.Abs((sum - h) - step);
+            const double margin = 7.0 / (1L << 56);
+            var limit = Vector256.ConditionalSelect(Vector256.LessThanOrEqual(sum, Vector256.Create(1.0)),
+                Vector256.Create(margin / 2), Vector256.Create(margin));
+            uint uncertain = Vector256.GreaterThanOrEqual(error, limit).ExtractMostSignificantBits() & ~lowerMask;
+            if (uncertain != 0)
+                return RestoreExpLanes(a, result, uncertain);
+            return result;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static Vector256<double> RestoreExpLanes(Vector256<double> a, Vector256<double> result, uint uncertain)
+        {
+            do
+            {
+                int lane = BitOperations.TrailingZeroCount(uncertain);
+                result = result.WithElement(lane, Math.Exp(a.GetElement(lane)));
+                uncertain &= uncertain - 1;
+            } while (uncertain != 0);
+            return result;
+        }
+
         // For i = 0..127, evaluate t = 2^(i/128) with 100 decimal digits.
         // High[i] = round64(t), Low[i] = round64(t / High[i] - 1).
         private static ReadOnlySpan<double> Exp2High =>

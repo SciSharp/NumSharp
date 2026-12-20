@@ -1,4 +1,5 @@
 using System;
+using NumSharp.Utilities;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
@@ -95,8 +96,7 @@ internal static unsafe class DoubleHyperbolic
         }
         // The upper region uses exp itself. Adding one to expm1 would
         // introduce a second rounding.
-        var exp = Vector256.Create(Math.Exp(a.GetElement(0)), Math.Exp(a.GetElement(1)),
-                                   Math.Exp(a.GetElement(2)), Math.Exp(a.GetElement(3)));
+        var exp = NDFloatMath.ExpCoshUnit(a, mask);
         var big = D(0.5) * exp + D(0.5) / exp;
         return Vector256.ConditionalSelect(lower, small, big);
     }

@@ -239,9 +239,12 @@ namespace NumSharp.Fourier
         {
             if (count > MaxSourceBytes / sizeof(T))
                 return false;
-            // Retain scalar NaN priority and exceptional arithmetic. These
-            // bounds leave headroom even if every term adds with the same sign.
-            var bound = Vector256.Create(T.CreateChecked(typeof(T) == typeof(double) ? 1e280 : 1e25));
+            // Reject NaNs, infinities and any input big enough to risk
+            // overflow. A pair sum can double a component, and the real and
+            // imaginary sums combine at the end. Allow a further factor of
+            // two for rounding, even for the largest possible radix.
+            double max = typeof(T) == typeof(double) ? double.MaxValue : float.MaxValue;
+            var bound = Vector256.Create(T.CreateChecked(max / (8 * (MaxSourceBytes / sizeof(T)))));
             for (long k = 0; k < count; k += Vector256<T>.Count)
                 if (!Vector256.LessThanAll(Vector256.Abs(Vector256.Load(data + k)), bound))
                     return false;
