@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
@@ -754,12 +754,13 @@ namespace NumSharp.Backends
             // The result already has the iterator's output layout. A one- or
             // two-dimensional view with unit output stride can use dense math
             // on each run after gathering any non-unit input stride.
-            if (op == UnaryOp.Exp2 && inputType == NPTypeCode.Double && outputType == inputType &&
+            if (op is UnaryOp.Exp2 or UnaryOp.ASin && inputType == NPTypeCode.Double && outputType == inputType &&
                 DirectILKernelGenerator.Enabled && System.Runtime.Intrinsics.X86.Avx2.IsSupported &&
                 System.Runtime.Intrinsics.X86.Fma.IsSupported && !nd.Shape.IsBroadcasted && !inputStrictF &&
                 resultShape.IsContiguous && nd.ndim is 1 or 2 && nd.size >= 512 && nd.Shape.dimensions[^1] >= 64)
             {
-                if (TryExp2Strided(nd, result)) return result;
+                if ((op == UnaryOp.Exp2 || DoubleAsin.Supported) && TryStridedDoubleMath(nd, result, op))
+                    return result;
             }
 
             // SIMD viability: same-dtype only (existing rule from the
@@ -880,7 +881,7 @@ namespace NumSharp.Backends
         }
 
         [SkipLocalsInit]
-        private static unsafe bool TryExp2Strided(NDArray nd, NDArray result)
+        private static unsafe bool TryStridedDoubleMath(NDArray nd, NDArray result, UnaryOp op)
         {
             var shape = nd.Shape;
             long cols = shape.dimensions[^1], rows = shape.size / cols, step = shape.strides[^1];
@@ -892,18 +893,23 @@ namespace NumSharp.Backends
             {
                 if (step == 1)
                 {
-                    if (!NDFloatMath.TryExp2Dense(input, output, cols, firstRun: row == 0)) return false;
+                    if (!Apply(input, output, cols, row == 0, op)) return false;
                     continue;
                 }
                 for (long i = 0; i < cols; i += capacity)
                 {
                     long length = Math.Min(capacity, cols - i);
                     NumPyMinMaxReduce.CopyRun(values, 1, input + i * step, step, length);
-                    if (!NDFloatMath.TryExp2Dense(values, output + i, length, firstRun: row == 0 && i == 0)) return false;
+                    if (!Apply(values, output + i, length, row == 0 && i == 0, op)) return false;
                 }
             }
             GC.KeepAlive(nd);
             return true;
+
+            static bool Apply(double* src, double* dst, long length, bool first, UnaryOp operation)
+                => operation == UnaryOp.ASin
+                    ? DoubleAsin.TryApply(src, dst, length, first)
+                    : NDFloatMath.TryExp2Dense(src, dst, length, first);
         }
 
         // Only the allocating, unmasked path above can reuse a result. The unbuffered
