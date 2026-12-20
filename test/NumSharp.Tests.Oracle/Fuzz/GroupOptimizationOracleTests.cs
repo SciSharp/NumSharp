@@ -17,6 +17,18 @@ public class GroupOptimizationOracleTests
     }
 
     [TestMethod]
+    public void HalfLogIncludesEveryNegativeNumberAndAllNaNPayloads()
+    {
+        // np.log(np.arange(65536, dtype="u2").view("f2")) and
+        // np.log(np.arange(-128, 128, dtype="i1")), same digests on Linux and Windows.
+        var bits = Enumerable.Range(0, 65536).Select(i => BitConverter.UInt16BitsToHalf((ushort)i)).ToArray();
+        using var half = np.array(bits);
+        using var signed = np.array(Enumerable.Range(-128, 256).Select(i => (sbyte)i).ToArray());
+        Check(np.log(half), "318f574e6b28152fbca7189ebf134e91b2b4be3c14fdcac1a11a41a53b420d9d");
+        Check(np.log(signed), "2eeaaa47e558cca4cc2b243f6b003c8f26fafb1f9342bed78b507fd11b9df2b6");
+    }
+
+    [TestMethod]
     public void DoubleExp2AtEveryIntegerPowerIncludingUnderflowAndOverflow()
     {
         // np.exp2(np.arange(-1075, 1025, dtype="f8"))

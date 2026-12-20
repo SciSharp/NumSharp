@@ -599,7 +599,7 @@ namespace NumSharp.Backends.Kernels
                     break;
 
                 case UnaryOp.Log:
-                    il.EmitCall(OpCodes.Call, CachedMethods.HalfLog, null);
+                    il.EmitCall(OpCodes.Call, GetHelper(nameof(LogHalfNumPy)), null);
                     break;
 
                 case UnaryOp.Round:

@@ -36,6 +36,31 @@ public class ColumnGevmTests
     }
 
     [TestMethod]
+    public void DenseRowsKeepFusedVectorsAndUnfusedRemainders()
+    {
+        var rng = new System.Random(33);
+        foreach (int n in new[] { 15, 16, 17, 31, 32, 33, 63, 127, 128, 129 })
+        foreach (int k in new[] { 7, 8, 9, 10, 11, 129 })
+        {
+            var vector = Enumerable.Range(0, k).Select(_ => rng.NextDouble() - .5).ToArray();
+            var matrix = Enumerable.Range(0, n * k).Select(_ => rng.NextDouble() - .5).ToArray();
+            using var x = np.array(vector);
+            using var owner = np.array(matrix);
+            using var b = owner.reshape(k, n);
+            using var reversed = b["::-1,:"];
+            using var reverseX = x["::-1"];
+            using var result = np.vecmat(reverseX, reversed);
+            var expected = new double[n];
+            for (int i = k - 1; i >= 0; i--)
+                for (int j = 0; j < n; j++)
+                    expected[j] = System.Runtime.Intrinsics.X86.Fma.IsSupported && j < n - n % 4
+                        ? System.Math.FusedMultiplyAdd(vector[i], matrix[i * n + j], expected[j])
+                        : expected[j] + vector[i] * matrix[i * n + j];
+            CollectionAssert.AreEqual(expected, result.ToArray<double>(), $"{k}x{n}");
+        }
+    }
+
+    [TestMethod]
     public void VectorTailsAndExceptionalColumnsPreserveThePackedKernelOrder()
     {
         var rng = new System.Random(17);
