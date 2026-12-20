@@ -49,9 +49,11 @@ def run(args):
     np.seterr(all="ignore")
     prepare_case = prepare
     population = cases(survey=True)
-    focused = args.hyperbolic or args.radix or args.atan2 or args.implementation
+    focused = args.asin or args.hyperbolic or args.radix or args.atan2 or args.implementation
     if focused:
-        if args.hyperbolic:
+        if args.asin:
+            from asin import campaign, fixture
+        elif args.hyperbolic:
             from hyperbolic import campaign, fixture
         elif args.radix:
             from radix import campaign, fixture
@@ -125,6 +127,7 @@ if __name__ == "__main__":
     parser.add_argument("--reverse", action="store_true")
     suites = parser.add_mutually_exclusive_group()
     suites.add_argument("--implementation", action="store_true", help="Include the follow-up kernel cases")
+    suites.add_argument("--asin", action="store_true", help="Run the float64 arcsin campaign")
     suites.add_argument("--atan2", action="store_true", help="Run the dense arctan2 campaign")
     suites.add_argument("--radix", action="store_true", help="Run the Fourier prime-radix campaign")
     suites.add_argument("--hyperbolic", action="store_true", help="Run the unit-interval hyperbolic cases")

@@ -13,6 +13,37 @@ class ImplementationTests(unittest.TestCase):
     def setUpClass(cls):
         cls.rows = list(campaign())
 
+    def test_asin_replay(self):
+        from asin import campaign as inverse_sine, fixture as inputs
+        from cases import CODES, LAYOUTS
+        import numpy as np
+
+        rows = list(inverse_sine())
+        self.assertEqual(len(rows), 625)
+        self.assertEqual(len(set(rows)), len(rows))
+        self.assertEqual({r[2:4] for r in rows if r[0] == "layout"},
+                         {(d, l) for d in CODES for l in LAYOUTS} - {("decimal", "unaligned")})
+        self.assertEqual([r[4][0] for r in rows[:3]], [1000, 100000, 10000000])
+        with tempfile.TemporaryDirectory() as folder:
+            for i, expected in ((0, "ce48db4cb3391316"), (1, "c24f4ed485ab8bf8"),
+                                (3, "3249e6cc36508017"), (6, "a7323a41a35b410c"), (9, "fc19b19971194257")):
+                _, a, _, _ = inputs(rows[i], Path(folder))
+                self.assertEqual(hashlib.sha256(a.tobytes()).hexdigest()[:16], expected)
+            for profile in ("late", "near-half", "near-one", "nan-payloads"):
+                case = next(c for c in rows if c[0] == profile and c[3] == "step")
+                _, a, _, _ = inputs(case, Path(folder))
+                self.assertEqual(a.strides, (16,))
+                self.assertEqual(a.base.size, a.size * 2 - 1)
+                if profile == "late":
+                    self.assertEqual(a[32768], 2.)
+                    self.assertTrue(np.isneginf(a[32799]))
+                elif profile == "nan-payloads":
+                    self.assertEqual(a.view("u8")[36], 0x7ff0000000000011)
+                else:
+                    pivot = 1. if profile == "near-one" else .5
+                    self.assertLess(np.min(np.abs(a)), pivot)
+                    self.assertGreater(np.max(np.abs(a)), pivot)
+
     def test_atan2_replay(self):
         from atan2 import campaign as angles, fixture as inputs
         from cases import CODES, LAYOUTS

@@ -289,6 +289,44 @@ python -B summarize_implementation.py "$plans/cross-host-optimization-timings.cs
 python -B -m unittest test_rank15.py test_implementation15.py
 ```
 
+## Float64 arcsin
+
+[Plan and results](../../../docs/plans/dense-arcsin.md) · [625 cases](../../../docs/plans/dense-arcsin-cases.csv) · [Oracle ledger](../../../docs/plans/dense-arcsin-oracle.csv)
+
+The `--asin` campaign uses its own IDs. The first twelve reproduce the Unary benchmark
+at 1K, 100K and 10M for float64, float32, float16 and int32. The float64 cases use the
+fifth random stream with seed 42. The other cases include views, rounding boundaries,
+host fallback checks and the neighboring functions that share dispatch code.
+
+Run from this directory with the branch's NumPy environment. For each framework place
+the same Release probe executable and supporting files in two directories beside their
+respective NumSharp.dll. Choose fresh output names for each run.
+
+```powershell
+$pair = @('--asin','--dll','after/GroupProbe.dll','--previous','before/GroupProbe.dll')
+$set = Import-Csv ../../../docs/plans/dense-arcsin-cases.csv |
+    Where-Object { $_.host -eq 'local' -and $_.runtime -eq '10' }
+$set.id -join ' ' | Set-Content -Encoding ascii asin-all.txt
+$env:NUMSHARP_DEBUG_GUARD_PAGES = '1'
+python -B confirm15.py asin-check.jsonl @pair --cpus 2 4 --ids asin-all.txt --check-only
+$env:NUMSHARP_DEBUG_GUARD_PAGES = $null
+foreach ($trial in 'original','sweep') {
+    $ids = "asin-$trial.txt"
+    ($set | Where-Object { $_.trial -eq $trial -or ($trial -eq 'sweep' -and $_.sweep_speedup) }).id -join ' ' |
+        Set-Content -Encoding ascii $ids
+    $timing = if ($trial -eq 'original') { @('--rounds','9','--ms','10') } else { @('--rounds','7','--ms','4') }
+    python -B confirm15.py "asin-$trial-forward.jsonl" @pair @timing --cpus 2 4 --ids $ids
+    python -B confirm15.py "asin-$trial-reverse.jsonl" @pair @timing --cpus 6 8 --ids $ids --reverse
+}
+python -B -m unittest test_implementation15.py
+```
+
+This replays timed rows serially. The full study split the control sweep round-robin over
+separate CPU sets and rotated the sets for the reverse pass. The guard pass includes the
+Decimal proxy disagreements that have no primary time. Use the `solo_speedup` rows for
+isolated repeats with 13 rounds and a 15 ms target. Run baseline against itself for the
+`null_speedup` rows. Inspect any `changed` field before interpreting the data.
+
 ## Dense float64 arctan2
 
 [Results and decision](../../../docs/plans/dense-atan2.md) · [Case IDs](../../../docs/plans/dense-atan2-cases.csv)
