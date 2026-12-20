@@ -118,13 +118,20 @@ namespace NumSharp.Backends
             }
 
             long prefix = 0;
-            if (path == ExecutionPath.SimdFull && yType == xType && result.size >= 512 &&
+            if (yType == xType && result.size >= 512 &&
                 yType is >= NPTypeCode.Boolean and <= NPTypeCode.UInt64 &&
                 resultType == PromoteATan2Single(yType))
             {
-                prefix = IntegerAtan2.WritePrefix(y, x, result);
+                if (path == ExecutionPath.SimdFull)
+                    prefix = IntegerAtan2.WritePrefix(y, x, result);
+                else if (result.ndim is 1 or 2 && result.size >= 4096 && DirectILKernelGenerator.Enabled)
+                    prefix = IntegerAtan2.WriteViews(y, x, yShape, xShape, result);
                 if (prefix == result.size)
+                {
+                    GC.KeepAlive(y);
+                    GC.KeepAlive(x);
                     return result;
+                }
             }
 
             // Get kernel key

@@ -28,6 +28,55 @@ namespace NumSharp.Backends.Kernels
             return values;
         }
 
+        // On a miss restart the regular strided kernel on the whole input.
+        // Its offsets cannot be advanced using the linear output position.
+        internal static long WriteViews(NDArray y, NDArray x, Shape ys, Shape xs, NDArray result)
+        {
+            byte* a = (byte*)y.Address + ys.offset * y.itemsize;
+            byte* b = (byte*)x.Address + xs.offset * x.itemsize;
+            void* dst = result.Address;
+            return y.typecode switch
+            {
+                NPTypeCode.Boolean => Views(a, b, (Half*)dst, ys, xs, Halves, 1),
+                NPTypeCode.Byte => Views(a, b, (Half*)dst, ys, xs, Halves),
+                NPTypeCode.SByte => Views((sbyte*)a, (sbyte*)b, (Half*)dst, ys, xs, Halves),
+                NPTypeCode.Int16 => Views((short*)a, (short*)b, (float*)dst, ys, xs, Singles),
+                NPTypeCode.UInt16 or NPTypeCode.Char => Views((ushort*)a, (ushort*)b, (float*)dst, ys, xs, Singles),
+                NPTypeCode.Int32 => Views((int*)a, (int*)b, (double*)dst, ys, xs, Doubles),
+                NPTypeCode.UInt32 => Views((uint*)a, (uint*)b, (double*)dst, ys, xs, Doubles),
+                NPTypeCode.Int64 => Views((long*)a, (long*)b, (double*)dst, ys, xs, Doubles),
+                NPTypeCode.UInt64 => Views((ulong*)a, (ulong*)b, (double*)dst, ys, xs, Doubles),
+                _ => 0
+            };
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static long Views<T, U>(T* y, T* x, U* dst, Shape ys, Shape xs, Lazy<U[]> table,
+            int maximum = Radius - 1) where T : unmanaged, IBinaryInteger<T> where U : unmanaged
+        {
+            T low = T.CreateSaturating(-Radius), high = T.CreateChecked(maximum);
+            long cols = ys.dimensions[^1], rows = ys.size / cols;
+            long yi = ys.strides[^1], xi = xs.strides[^1];
+            long lastY = (rows - 1) * ys.strides[0] + (cols - 1) * yi;
+            long lastX = (rows - 1) * xs.strides[0] + (cols - 1) * xi;
+            if (*y < low || *y > high || *x < low || *x > high ||
+                y[lastY] < low || y[lastY] > high || x[lastX] < low || x[lastX] > high)
+                return 0;
+            var values = table.Value;
+            for (long r = 0; r < rows; r++, y += ys.strides[0], x += xs.strides[0])
+            {
+                T* py = y;
+                T* px = x;
+                for (long c = 0; c < cols; c++, py += yi, px += xi)
+                {
+                    T a = *py, b = *px;
+                    if (a < low || a > high || b < low || b > high) return 0;
+                    *dst++ = values[(int.CreateTruncating(a) + Radius) * Width + int.CreateTruncating(b) + Radius];
+                }
+            }
+            return ys.size;
+        }
+
         // Only called for same-type dense inputs, their default result tier and a fresh output.
         // Return the number of results written before the first out-of-range coordinate.
         internal static long WritePrefix(NDArray y, NDArray x, NDArray result)
