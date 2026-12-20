@@ -18,16 +18,35 @@ namespace NumSharp.Fourier
         // locality. Bound the size of the source pass before scanning its data.
         private const int MaxSourceBytes = 256 * 1024;
 
-        internal static bool TryComplex<T>(long idl1, long ip, T* src, T* dst, T* roots, bool forward)
+        internal static bool TryComplex<T>(long idl1, long ip, T* dst, T* src, T* roots, bool forward)
             where T : unmanaged, IFloatingPointIeee754<T>
         {
             // Cmplx and CmplxF are sequential pairs of real and imaginary
             // components. Width and the indices below are in scalar lanes.
             long width = idl1 * 2;
-            if (!Avx.IsSupported || width % Vector256<T>.Count != 0 || !InRange(src, ip * width))
+            if (!Avx.IsSupported || width % Vector256<T>.Count != 0 || !InRange(dst, ip * width))
                 return false;
 
             long half = (ip + 1) / 2;
+            // Only the ido == 1 pass reaches this code. Its input has one
+            // contiguous group of ip pairs per transform. Transpose sums and
+            // differences into the caller's scratch before overwriting dst.
+            for (long k = 0; k < width; k += 2)
+            {
+                T* input = dst + k * ip;
+                src[k] = input[0];
+                src[k + 1] = input[1];
+                for (long j = 1, jc = ip - 1; j < half; ++j, --jc)
+                {
+                    long lo = j * width + k, hi = jc * width + k;
+                    src[lo] = input[2 * j] + input[2 * jc];
+                    src[lo + 1] = input[2 * j + 1] + input[2 * jc + 1];
+                    src[hi] = input[2 * j] - input[2 * jc];
+                    src[hi + 1] = input[2 * j + 1] - input[2 * jc + 1];
+                }
+            }
+            SumZero(width, half, src, dst);
+
             // Fold the direction into each imaginary root instead of allocating
             // passg's conjugated table per transform. The reflected output starts
             // with (-w1.i * h1.i - w2.i * h2.i, w1.i * h1.r + w2.i * h2.r).
@@ -66,20 +85,52 @@ namespace NumSharp.Fourier
                     right = AddSubtract(right, Swap(Vector256.Load(b)) * (Vector256.Create(roots[u + 1]) ^ dir));
                 }
 
-                left.Store(dst + l * width + k);
-                right.Store(dst + (ip - l) * width + k);
+                // No twiddle multiplication remains at ido == 1.
+                (left + right).Store(dst + l * width + k);
+                (left - right).Store(dst + (ip - l) * width + k);
             }
             return true;
         }
 
-        // radfg reads cc and writes ch. radbg reverses those buffers.
-        internal static bool TryReal<T>(long width, long ip, T* src, T* dst, T* roots)
+        // radfg leaves the result in cc, radbg in ch. Here ido == 1, so
+        // each real transform packs DC followed by real/imaginary pairs.
+        internal static bool TryReal<T>(long width, long ip, T* cc, T* ch, T* roots, bool forward)
             where T : unmanaged, IFloatingPointIeee754<T>
         {
-            if (!Vector256.IsHardwareAccelerated || width % Vector256<T>.Count != 0 || !InRange(src, ip * width))
+            if (!Vector256.IsHardwareAccelerated || width % Vector256<T>.Count != 0 || !InRange(cc, ip * width))
                 return false;
 
             long half = (ip + 1) / 2;
+            if (forward)
+            {
+                for (long j = 1; j < half; j++)
+                for (long k = 0; k < width; k += Vector256<T>.Count)
+                {
+                    T* a = cc + (ip - j) * width + k;
+                    T* b = cc + j * width + k;
+                    var x = Vector256.Load(a);
+                    var y = Vector256.Load(b);
+                    (x - y).Store(a);
+                    (x + y).Store(b);
+                }
+                SumZero(width, half, cc, ch);
+            }
+            else
+            {
+                for (long k = 0; k < width; k++)
+                {
+                    T* input = cc + k * ip;
+                    ch[k] = input[0];
+                    for (long j = 1; j < half; j++)
+                    {
+                        ch[j * width + k] = (T.One + T.One) * input[2 * j - 1];
+                        ch[(ip - j) * width + k] = (T.One + T.One) * input[2 * j];
+                    }
+                }
+            }
+
+            T* src = forward ? cc : ch;
+            T* dst = forward ? ch : cc;
             for (long l = 1; l < half; ++l)
             for (long k = 0; k < width; k += Vector256<T>.Count)
             {
@@ -125,7 +176,45 @@ namespace NumSharp.Fourier
                 left.Store(dst + l * width + k);
                 right.Store(dst + (ip - l) * width + k);
             }
+            if (forward)
+            {
+                for (long k = 0; k < width; k++)
+                {
+                    T* output = cc + k * ip;
+                    output[0] = ch[k];
+                    for (long j = 1; j < half; j++)
+                    {
+                        output[2 * j - 1] = ch[j * width + k];
+                        output[2 * j] = ch[(ip - j) * width + k];
+                    }
+                }
+            }
+            else
+            {
+                // Every backward sum reads the original DC column.
+                SumZero(width, half, ch, ch);
+                for (long j = 1; j < half; j++)
+                for (long k = 0; k < width; k += Vector256<T>.Count)
+                {
+                    long lo = j * width + k, hi = (ip - j) * width + k;
+                    var a = Vector256.Load(cc + lo);
+                    var b = Vector256.Load(cc + hi);
+                    (a - b).Store(ch + lo);
+                    (a + b).Store(ch + hi);
+                }
+            }
             return true;
+        }
+
+        private static void SumZero<T>(long width, long half, T* src, T* dst) where T : unmanaged
+        {
+            for (long k = 0; k < width; k += Vector256<T>.Count)
+            {
+                var sum = Vector256.Load(src + k);
+                for (long j = 1; j < half; j++)
+                    sum += Vector256.Load(src + j * width + k);
+                sum.Store(dst + k);
+            }
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

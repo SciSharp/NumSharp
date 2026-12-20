@@ -510,6 +510,11 @@ namespace NumSharp.Fourier
             long CX2(long a, long b) => a + idl1 * b;
             long CH2(long a, long b) => a + idl1 * b;
 
+            var wal = new Cmplx[ip];
+            wal[0] = new Cmplx(1.0, 0.0);
+            for (long i = 1; i < ip; ++i)
+                wal[i] = new Cmplx(csarr[i].r, fwd ? -csarr[i].i : csarr[i].i);
+
             for (long k = 0; k < l1; ++k)
                 for (long i = 0; i < ido; ++i)
                     ch[CH(i, k, 0)] = cc[CC(i, 0, k)];
@@ -529,59 +534,51 @@ namespace NumSharp.Fourier
                         tmp = tmp + ch[CH(i, k, j)];
                     cc[CX(i, k, 0)] = tmp;
                 }
-            if (!RadixSums.TryComplex(idl1, ip, (double*)ch, (double*)cc, (double*)csarr, fwd))
+            for (long l = 1, lc = ip - 1; l < ipph; ++l, --lc)
             {
-                var wal = new Cmplx[ip];
-                wal[0] = new Cmplx(1.0, 0.0);
-                for (long i = 1; i < ip; ++i)
-                    wal[i] = new Cmplx(csarr[i].r, fwd ? -csarr[i].i : csarr[i].i);
-
-                for (long l = 1, lc = ip - 1; l < ipph; ++l, --lc)
+                // j=0
+                for (long ik = 0; ik < idl1; ++ik)
                 {
-                    // j=0
+                    long il = CX2(ik, l), ilc = CX2(ik, lc);
+                    Cmplx h0 = ch[CH2(ik, 0)], h1 = ch[CH2(ik, 1)], h2 = ch[CH2(ik, 2)];
+                    Cmplx hm1 = ch[CH2(ik, ip - 1)], hm2 = ch[CH2(ik, ip - 2)];
+                    cc[il].r = h0.r + wal[l].r * h1.r + wal[2 * l].r * h2.r;
+                    cc[il].i = h0.i + wal[l].r * h1.i + wal[2 * l].r * h2.i;
+                    cc[ilc].r = -wal[l].i * hm1.i - wal[2 * l].i * hm2.i;
+                    cc[ilc].i = wal[l].i * hm1.r + wal[2 * l].i * hm2.r;
+                }
+
+                long iwal = 2 * l;
+                long jj = 3, jjc = ip - 3;
+                for (; jj < ipph - 1; jj += 2, jjc -= 2)
+                {
+                    iwal += l; if (iwal > ip) iwal -= ip;
+                    Cmplx xwal = wal[iwal];
+                    iwal += l; if (iwal > ip) iwal -= ip;
+                    Cmplx xwal2 = wal[iwal];
                     for (long ik = 0; ik < idl1; ++ik)
                     {
                         long il = CX2(ik, l), ilc = CX2(ik, lc);
-                        Cmplx h0 = ch[CH2(ik, 0)], h1 = ch[CH2(ik, 1)], h2 = ch[CH2(ik, 2)];
-                        Cmplx hm1 = ch[CH2(ik, ip - 1)], hm2 = ch[CH2(ik, ip - 2)];
-                        cc[il].r = h0.r + wal[l].r * h1.r + wal[2 * l].r * h2.r;
-                        cc[il].i = h0.i + wal[l].r * h1.i + wal[2 * l].r * h2.i;
-                        cc[ilc].r = -wal[l].i * hm1.i - wal[2 * l].i * hm2.i;
-                        cc[ilc].i = wal[l].i * hm1.r + wal[2 * l].i * hm2.r;
+                        Cmplx hj = ch[CH2(ik, jj)], hj1 = ch[CH2(ik, jj + 1)];
+                        Cmplx hjc = ch[CH2(ik, jjc)], hjc1 = ch[CH2(ik, jjc - 1)];
+                        cc[il].r += hj.r * xwal.r + hj1.r * xwal2.r;
+                        cc[il].i += hj.i * xwal.r + hj1.i * xwal2.r;
+                        cc[ilc].r -= hjc.i * xwal.i + hjc1.i * xwal2.i;
+                        cc[ilc].i += hjc.r * xwal.i + hjc1.r * xwal2.i;
                     }
-
-                    long iwal = 2 * l;
-                    long jj = 3, jjc = ip - 3;
-                    for (; jj < ipph - 1; jj += 2, jjc -= 2)
+                }
+                for (; jj < ipph; ++jj, --jjc)
+                {
+                    iwal += l; if (iwal > ip) iwal -= ip;
+                    Cmplx xwal = wal[iwal];
+                    for (long ik = 0; ik < idl1; ++ik)
                     {
-                        iwal += l; if (iwal > ip) iwal -= ip;
-                        Cmplx xwal = wal[iwal];
-                        iwal += l; if (iwal > ip) iwal -= ip;
-                        Cmplx xwal2 = wal[iwal];
-                        for (long ik = 0; ik < idl1; ++ik)
-                        {
-                            long il = CX2(ik, l), ilc = CX2(ik, lc);
-                            Cmplx hj = ch[CH2(ik, jj)], hj1 = ch[CH2(ik, jj + 1)];
-                            Cmplx hjc = ch[CH2(ik, jjc)], hjc1 = ch[CH2(ik, jjc - 1)];
-                            cc[il].r += hj.r * xwal.r + hj1.r * xwal2.r;
-                            cc[il].i += hj.i * xwal.r + hj1.i * xwal2.r;
-                            cc[ilc].r -= hjc.i * xwal.i + hjc1.i * xwal2.i;
-                            cc[ilc].i += hjc.r * xwal.i + hjc1.r * xwal2.i;
-                        }
-                    }
-                    for (; jj < ipph; ++jj, --jjc)
-                    {
-                        iwal += l; if (iwal > ip) iwal -= ip;
-                        Cmplx xwal = wal[iwal];
-                        for (long ik = 0; ik < idl1; ++ik)
-                        {
-                            long il = CX2(ik, l), ilc = CX2(ik, lc);
-                            Cmplx hj = ch[CH2(ik, jj)], hjc = ch[CH2(ik, jjc)];
-                            cc[il].r += hj.r * xwal.r;
-                            cc[il].i += hj.i * xwal.r;
-                            cc[ilc].r -= hjc.i * xwal.i;
-                            cc[ilc].i += hjc.r * xwal.i;
-                        }
+                        long il = CX2(ik, l), ilc = CX2(ik, lc);
+                        Cmplx hj = ch[CH2(ik, jj)], hjc = ch[CH2(ik, jjc)];
+                        cc[il].r += hj.r * xwal.r;
+                        cc[il].i += hj.i * xwal.r;
+                        cc[ilc].r -= hjc.i * xwal.i;
+                        cc[ilc].i += hjc.r * xwal.i;
                     }
                 }
             }
@@ -644,7 +641,8 @@ namespace NumSharp.Fourier
                             else if (ip == 11) Pass11(ido, l1, p1, p2, tw, fwd);
                             else
                             {
-                                Passg(ido, ip, l1, p1, p2, tw, tws, fwd);
+                                if (ido != 1 || !RadixSums.TryComplex(l1, ip, (double*)p1, (double*)p2, (double*)tws, fwd))
+                                    Passg(ido, ip, l1, p1, p2, tw, tws, fwd);
                                 { Cmplx* t = p1; p1 = p2; p2 = t; }
                             }
                         }

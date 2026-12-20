@@ -319,56 +319,53 @@ namespace NumSharp.Fourier
                     cc[C1(0, k, j)] = av + bv;
                 }
 
-            if (!RadixSums.TryReal(idl1, ip, cc, ch, csarr))
+            for (long l = 1, lc = ip - 1; l < ipph; ++l, --lc)
             {
-                for (long l = 1, lc = ip - 1; l < ipph; ++l, --lc)
+                for (long ik = 0; ik < idl1; ++ik)
                 {
+                    ch[CH2(ik, l)] = cc[C2(ik, 0)] + csarr[2 * l] * cc[C2(ik, 1)] + csarr[4 * l] * cc[C2(ik, 2)];
+                    ch[CH2(ik, lc)] = csarr[2 * l + 1] * cc[C2(ik, ip - 1)] + csarr[4 * l + 1] * cc[C2(ik, ip - 2)];
+                }
+                long iang = 2 * l;
+                long j = 3, jc = ip - 3;
+                for (; j < ipph - 3; j += 4, jc -= 4)
+                {
+                    iang += l; if (iang >= ip) iang -= ip;
+                    double ar1 = csarr[2 * iang], ai1 = csarr[2 * iang + 1];
+                    iang += l; if (iang >= ip) iang -= ip;
+                    double ar2 = csarr[2 * iang], ai2 = csarr[2 * iang + 1];
+                    iang += l; if (iang >= ip) iang -= ip;
+                    double ar3 = csarr[2 * iang], ai3 = csarr[2 * iang + 1];
+                    iang += l; if (iang >= ip) iang -= ip;
+                    double ar4 = csarr[2 * iang], ai4 = csarr[2 * iang + 1];
                     for (long ik = 0; ik < idl1; ++ik)
                     {
-                        ch[CH2(ik, l)] = cc[C2(ik, 0)] + csarr[2 * l] * cc[C2(ik, 1)] + csarr[4 * l] * cc[C2(ik, 2)];
-                        ch[CH2(ik, lc)] = csarr[2 * l + 1] * cc[C2(ik, ip - 1)] + csarr[4 * l + 1] * cc[C2(ik, ip - 2)];
+                        ch[CH2(ik, l)] += ar1 * cc[C2(ik, j)] + ar2 * cc[C2(ik, j + 1)]
+                                        + ar3 * cc[C2(ik, j + 2)] + ar4 * cc[C2(ik, j + 3)];
+                        ch[CH2(ik, lc)] += ai1 * cc[C2(ik, jc)] + ai2 * cc[C2(ik, jc - 1)]
+                                         + ai3 * cc[C2(ik, jc - 2)] + ai4 * cc[C2(ik, jc - 3)];
                     }
-                    long iang = 2 * l;
-                    long j = 3, jc = ip - 3;
-                    for (; j < ipph - 3; j += 4, jc -= 4)
+                }
+                for (; j < ipph - 1; j += 2, jc -= 2)
+                {
+                    iang += l; if (iang >= ip) iang -= ip;
+                    double ar1 = csarr[2 * iang], ai1 = csarr[2 * iang + 1];
+                    iang += l; if (iang >= ip) iang -= ip;
+                    double ar2 = csarr[2 * iang], ai2 = csarr[2 * iang + 1];
+                    for (long ik = 0; ik < idl1; ++ik)
                     {
-                        iang += l; if (iang >= ip) iang -= ip;
-                        double ar1 = csarr[2 * iang], ai1 = csarr[2 * iang + 1];
-                        iang += l; if (iang >= ip) iang -= ip;
-                        double ar2 = csarr[2 * iang], ai2 = csarr[2 * iang + 1];
-                        iang += l; if (iang >= ip) iang -= ip;
-                        double ar3 = csarr[2 * iang], ai3 = csarr[2 * iang + 1];
-                        iang += l; if (iang >= ip) iang -= ip;
-                        double ar4 = csarr[2 * iang], ai4 = csarr[2 * iang + 1];
-                        for (long ik = 0; ik < idl1; ++ik)
-                        {
-                            ch[CH2(ik, l)] += ar1 * cc[C2(ik, j)] + ar2 * cc[C2(ik, j + 1)]
-                                            + ar3 * cc[C2(ik, j + 2)] + ar4 * cc[C2(ik, j + 3)];
-                            ch[CH2(ik, lc)] += ai1 * cc[C2(ik, jc)] + ai2 * cc[C2(ik, jc - 1)]
-                                             + ai3 * cc[C2(ik, jc - 2)] + ai4 * cc[C2(ik, jc - 3)];
-                        }
+                        ch[CH2(ik, l)] += ar1 * cc[C2(ik, j)] + ar2 * cc[C2(ik, j + 1)];
+                        ch[CH2(ik, lc)] += ai1 * cc[C2(ik, jc)] + ai2 * cc[C2(ik, jc - 1)];
                     }
-                    for (; j < ipph - 1; j += 2, jc -= 2)
+                }
+                for (; j < ipph; ++j, --jc)
+                {
+                    iang += l; if (iang >= ip) iang -= ip;
+                    double ar = csarr[2 * iang], ai = csarr[2 * iang + 1];
+                    for (long ik = 0; ik < idl1; ++ik)
                     {
-                        iang += l; if (iang >= ip) iang -= ip;
-                        double ar1 = csarr[2 * iang], ai1 = csarr[2 * iang + 1];
-                        iang += l; if (iang >= ip) iang -= ip;
-                        double ar2 = csarr[2 * iang], ai2 = csarr[2 * iang + 1];
-                        for (long ik = 0; ik < idl1; ++ik)
-                        {
-                            ch[CH2(ik, l)] += ar1 * cc[C2(ik, j)] + ar2 * cc[C2(ik, j + 1)];
-                            ch[CH2(ik, lc)] += ai1 * cc[C2(ik, jc)] + ai2 * cc[C2(ik, jc - 1)];
-                        }
-                    }
-                    for (; j < ipph; ++j, --jc)
-                    {
-                        iang += l; if (iang >= ip) iang -= ip;
-                        double ar = csarr[2 * iang], ai = csarr[2 * iang + 1];
-                        for (long ik = 0; ik < idl1; ++ik)
-                        {
-                            ch[CH2(ik, l)] += ar * cc[C2(ik, j)];
-                            ch[CH2(ik, lc)] += ai * cc[C2(ik, jc)];
-                        }
+                        ch[CH2(ik, l)] += ar * cc[C2(ik, j)];
+                        ch[CH2(ik, lc)] += ai * cc[C2(ik, jc)];
                     }
                 }
             }
@@ -635,56 +632,53 @@ namespace NumSharp.Fourier
                         }
                 }
             }
-            if (!RadixSums.TryReal(idl1, ip, ch, cc, csarr))
+            for (long l = 1, lc = ip - 1; l < ipph; ++l, --lc)
             {
-                for (long l = 1, lc = ip - 1; l < ipph; ++l, --lc)
+                for (long ik = 0; ik < idl1; ++ik)
                 {
+                    cc[C2(ik, l)] = ch[CH2(ik, 0)] + csarr[2 * l] * ch[CH2(ik, 1)] + csarr[4 * l] * ch[CH2(ik, 2)];
+                    cc[C2(ik, lc)] = csarr[2 * l + 1] * ch[CH2(ik, ip - 1)] + csarr[4 * l + 1] * ch[CH2(ik, ip - 2)];
+                }
+                long iang = 2 * l;
+                long j = 3, jc = ip - 3;
+                for (; j < ipph - 3; j += 4, jc -= 4)
+                {
+                    iang += l; if (iang > ip) iang -= ip;
+                    double ar1 = csarr[2 * iang], ai1 = csarr[2 * iang + 1];
+                    iang += l; if (iang > ip) iang -= ip;
+                    double ar2 = csarr[2 * iang], ai2 = csarr[2 * iang + 1];
+                    iang += l; if (iang > ip) iang -= ip;
+                    double ar3 = csarr[2 * iang], ai3 = csarr[2 * iang + 1];
+                    iang += l; if (iang > ip) iang -= ip;
+                    double ar4 = csarr[2 * iang], ai4 = csarr[2 * iang + 1];
                     for (long ik = 0; ik < idl1; ++ik)
                     {
-                        cc[C2(ik, l)] = ch[CH2(ik, 0)] + csarr[2 * l] * ch[CH2(ik, 1)] + csarr[4 * l] * ch[CH2(ik, 2)];
-                        cc[C2(ik, lc)] = csarr[2 * l + 1] * ch[CH2(ik, ip - 1)] + csarr[4 * l + 1] * ch[CH2(ik, ip - 2)];
+                        cc[C2(ik, l)] += ar1 * ch[CH2(ik, j)] + ar2 * ch[CH2(ik, j + 1)]
+                                       + ar3 * ch[CH2(ik, j + 2)] + ar4 * ch[CH2(ik, j + 3)];
+                        cc[C2(ik, lc)] += ai1 * ch[CH2(ik, jc)] + ai2 * ch[CH2(ik, jc - 1)]
+                                        + ai3 * ch[CH2(ik, jc - 2)] + ai4 * ch[CH2(ik, jc - 3)];
                     }
-                    long iang = 2 * l;
-                    long j = 3, jc = ip - 3;
-                    for (; j < ipph - 3; j += 4, jc -= 4)
+                }
+                for (; j < ipph - 1; j += 2, jc -= 2)
+                {
+                    iang += l; if (iang > ip) iang -= ip;
+                    double ar1 = csarr[2 * iang], ai1 = csarr[2 * iang + 1];
+                    iang += l; if (iang > ip) iang -= ip;
+                    double ar2 = csarr[2 * iang], ai2 = csarr[2 * iang + 1];
+                    for (long ik = 0; ik < idl1; ++ik)
                     {
-                        iang += l; if (iang > ip) iang -= ip;
-                        double ar1 = csarr[2 * iang], ai1 = csarr[2 * iang + 1];
-                        iang += l; if (iang > ip) iang -= ip;
-                        double ar2 = csarr[2 * iang], ai2 = csarr[2 * iang + 1];
-                        iang += l; if (iang > ip) iang -= ip;
-                        double ar3 = csarr[2 * iang], ai3 = csarr[2 * iang + 1];
-                        iang += l; if (iang > ip) iang -= ip;
-                        double ar4 = csarr[2 * iang], ai4 = csarr[2 * iang + 1];
-                        for (long ik = 0; ik < idl1; ++ik)
-                        {
-                            cc[C2(ik, l)] += ar1 * ch[CH2(ik, j)] + ar2 * ch[CH2(ik, j + 1)]
-                                           + ar3 * ch[CH2(ik, j + 2)] + ar4 * ch[CH2(ik, j + 3)];
-                            cc[C2(ik, lc)] += ai1 * ch[CH2(ik, jc)] + ai2 * ch[CH2(ik, jc - 1)]
-                                            + ai3 * ch[CH2(ik, jc - 2)] + ai4 * ch[CH2(ik, jc - 3)];
-                        }
+                        cc[C2(ik, l)] += ar1 * ch[CH2(ik, j)] + ar2 * ch[CH2(ik, j + 1)];
+                        cc[C2(ik, lc)] += ai1 * ch[CH2(ik, jc)] + ai2 * ch[CH2(ik, jc - 1)];
                     }
-                    for (; j < ipph - 1; j += 2, jc -= 2)
+                }
+                for (; j < ipph; ++j, --jc)
+                {
+                    iang += l; if (iang > ip) iang -= ip;
+                    double war = csarr[2 * iang], wai = csarr[2 * iang + 1];
+                    for (long ik = 0; ik < idl1; ++ik)
                     {
-                        iang += l; if (iang > ip) iang -= ip;
-                        double ar1 = csarr[2 * iang], ai1 = csarr[2 * iang + 1];
-                        iang += l; if (iang > ip) iang -= ip;
-                        double ar2 = csarr[2 * iang], ai2 = csarr[2 * iang + 1];
-                        for (long ik = 0; ik < idl1; ++ik)
-                        {
-                            cc[C2(ik, l)] += ar1 * ch[CH2(ik, j)] + ar2 * ch[CH2(ik, j + 1)];
-                            cc[C2(ik, lc)] += ai1 * ch[CH2(ik, jc)] + ai2 * ch[CH2(ik, jc - 1)];
-                        }
-                    }
-                    for (; j < ipph; ++j, --jc)
-                    {
-                        iang += l; if (iang > ip) iang -= ip;
-                        double war = csarr[2 * iang], wai = csarr[2 * iang + 1];
-                        for (long ik = 0; ik < idl1; ++ik)
-                        {
-                            cc[C2(ik, l)] += war * ch[CH2(ik, j)];
-                            cc[C2(ik, lc)] += wai * ch[CH2(ik, jc)];
-                        }
+                        cc[C2(ik, l)] += war * ch[CH2(ik, j)];
+                        cc[C2(ik, lc)] += wai * ch[CH2(ik, jc)];
                     }
                 }
             }
@@ -756,7 +750,12 @@ namespace NumSharp.Fourier
                                 else if (ip == 2) Radf2(ido, l1, p1, p2, tw);
                                 else if (ip == 3) Radf3(ido, l1, p1, p2, tw);
                                 else if (ip == 5) Radf5(ido, l1, p1, p2, tw);
-                                else { Radfg(ido, ip, l1, p1, p2, tw, tws); double* t = p1; p1 = p2; p2 = t; }
+                                else
+                                {
+                                    if (ido != 1 || !RadixSums.TryReal(l1, ip, p1, p2, tws, forward: true))
+                                        Radfg(ido, ip, l1, p1, p2, tw, tws);
+                                    double* t = p1; p1 = p2; p2 = t;
+                                }
                             }
                             { double* t = p1; p1 = p2; p2 = t; }
                         }
@@ -774,7 +773,8 @@ namespace NumSharp.Fourier
                                 else if (ip == 2) Radb2(ido, l1, p1, p2, tw);
                                 else if (ip == 3) Radb3(ido, l1, p1, p2, tw);
                                 else if (ip == 5) Radb5(ido, l1, p1, p2, tw);
-                                else Radbg(ido, ip, l1, p1, p2, tw, tws);
+                                else if (ido != 1 || !RadixSums.TryReal(l1, ip, p1, p2, tws, forward: false))
+                                    Radbg(ido, ip, l1, p1, p2, tw, tws);
                             }
                             { double* t = p1; p1 = p2; p2 = t; }
                             l1 *= ip;
