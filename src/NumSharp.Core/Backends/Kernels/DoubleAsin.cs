@@ -47,12 +47,48 @@ internal static unsafe class DoubleAsin
         return BitOperations.PopCount(outside) < 8 && BitOperations.PopCount(above) is >= 4 and <= 28;
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     internal static bool TryApply(double* src, double* dst, long count, bool firstRun = true)
     {
-        if (firstRun && (count < 32 || !Mixed(src))) return false;
+        long start = 0;
+        if (firstRun)
+        {
+            if (count < 32 || !Mixed(src)) return false;
+            // Decide whether to use the vector loop before executing any
+            // AVX-512 arithmetic. A rejected wide probe can slow the entire
+            // scalar pass on processors that change frequency for AVX-512.
+            uint uncertain = Block256(src, dst);
+            if (BitOperations.PopCount(uncertain) >= 24) return false;
+            Repair(src, dst, uncertain);
+            start = 32;
+        }
 
-        long i = 0;
+        ApplyRemaining(src, dst, start, count);
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint Block256(double* src, double* dst)
+    {
+        uint mask = 0;
+        for (int j = 0; j < 32; j += 4)
+            mask |= Four(src + j, dst + j) << j;
+        return mask;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Repair(double* src, double* dst, uint uncertain)
+    {
+        while (uncertain != 0)
+        {
+            int at = BitOperations.TrailingZeroCount(uncertain);
+            dst[at] = Math.Asin(src[at]);
+            uncertain &= uncertain - 1;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+    private static void ApplyRemaining(double* src, double* dst, long i, long count)
+    {
         for (; i <= count - 32; i += 32)
         {
             uint uncertain = 0;
@@ -63,29 +99,16 @@ internal static unsafe class DoubleAsin
             }
             else
             {
-                for (int j = 0; j < 32; j += 4)
-                    uncertain |= Four(src + i + j, dst + i + j) << j;
+                uncertain = Block256(src + i, dst + i);
             }
 
-            // A dense run of exceptions is cheaper as one scalar suffix.
-            // Include this whole block, whose provisional results can be invalid.
-            if (BitOperations.PopCount(uncertain) >= 24)
-            {
-                // The caller can discard the very first block and avoid
-                // gathering the remaining tiles of an unsuitable view.
-                if (firstRun && i == 0) return false;
-                break;
-            }
-            while (uncertain != 0)
-            {
-                long at = i + BitOperations.TrailingZeroCount(uncertain);
-                dst[at] = Math.Asin(src[at]);
-                uncertain &= uncertain - 1;
-            }
+            // Include this whole block in the scalar suffix when most
+            // lanes need another pass. Earlier blocks are already complete.
+            if (BitOperations.PopCount(uncertain) >= 24) break;
+            Repair(src + i, dst + i, uncertain);
         }
         for (; i < count; i++)
             dst[i] = Math.Asin(src[i]);
-        return true;
     }
 
     // At 100 decimal digits, approximate (asin(sqrt(z))/sqrt(z) - 1 - z/6) / z²
