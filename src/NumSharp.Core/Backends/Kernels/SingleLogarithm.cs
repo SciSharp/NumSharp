@@ -3,12 +3,11 @@
 using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
 using NumSharp.Utilities;
-
 using static NumSharp.Backends.Kernels.LogReductionData;
+
 namespace NumSharp.Backends.Kernels;
 
 /// <summary>
@@ -60,23 +59,43 @@ internal static unsafe class SingleLogarithm
     // those intervals. Other libraries stay on the scalar route.
     internal static void Run(float* src, float* dst, long n, UnaryOp op)
     {
-        bool windows = OperatingSystem.IsWindows();
-        bool armNatural = !windows && op == UnaryOp.Log1p;
-        if (Avx512F.IsSupported) Run8(src, dst, n, op, armNatural, windows);
-        else Run4(src, dst, n, op, armNatural, windows);
+        switch (op)
+        {
+            case UnaryOp.Log2: Run<Logarithms.Binary>(src, dst, n); break;
+            case UnaryOp.Log10: Run<Logarithms.Common>(src, dst, n); break;
+            case UnaryOp.Log1p: Run<Logarithms.OnePlus>(src, dst, n); break;
+            default: throw new ArgumentOutOfRangeException(nameof(op));
+        }
+    }
+
+    private static void Run<TOp>(float* src, float* dst, long n) where TOp : struct, Logarithms.IOperation
+    {
+        if (Avx512F.IsSupported) Run8<TOp>(src, dst, n);
+        else Run4<TOp>(src, dst, n);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void Run8(float* src, float* dst, long n, UnaryOp op, bool armNatural, bool windows)
+    private static void Run8<TOp>(float* src, float* dst, long n) where TOp : struct, Logarithms.IOperation
     {
+        const int width = 8;
+        var op = TOp.Op;
+        bool windows = OperatingSystem.IsWindows();
+        bool armNatural = !windows && op == UnaryOp.Log1p;
         bool plus = op == UnaryOp.Log1p;
         bool binary = op == UnaryOp.Log2;
         long i = 0;
         fixed (double* inv = NaturalSingleInverse, center = binary ? BinarySingleCenter : NaturalSingleCenter)
         {
-            for (; i <= n - 8; i += 8)
+            for (; i <= n - width; i += width)
             {
                 var x = Vector256.Load(src + i);
+                // Here 1 + x rounds to 1 on both sides of zero.
+                if (plus && Vector256.LessThanAll(Vector256.Abs(x).AsInt32(),
+                    Vector256.Create(0x33000000)))
+                {
+                    x.Store(dst + i);
+                    continue;
+                }
                 var u = plus ? x + Vector256.Create(1f) : x;
                 var bits = u.AsInt32();
                 var tmp = bits - Vector256.Create(0x3f330000);
@@ -132,16 +151,27 @@ internal static unsafe class SingleLogarithm
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void Run4(float* src, float* dst, long n, UnaryOp op, bool armNatural, bool windows)
+    private static void Run4<TOp>(float* src, float* dst, long n) where TOp : struct, Logarithms.IOperation
     {
+        const int width = 4;
+        var op = TOp.Op;
+        bool windows = OperatingSystem.IsWindows();
+        bool armNatural = !windows && op == UnaryOp.Log1p;
         bool plus = op == UnaryOp.Log1p;
         bool binary = op == UnaryOp.Log2;
         long i = 0;
         fixed (double* inv = NaturalSingleInverse, center = binary ? BinarySingleCenter : NaturalSingleCenter)
         {
-            for (; i <= n - 4; i += 4)
+            for (; i <= n - width; i += width)
             {
                 var x = Vector128.Load(src + i);
+                // Here 1 + x rounds to 1 on both sides of zero.
+                if (plus && Vector128.LessThanAll(Vector128.Abs(x).AsInt32(),
+                    Vector128.Create(0x33000000)))
+                {
+                    x.Store(dst + i);
+                    continue;
+                }
                 var u = plus ? x + Vector128.Create(1f) : x;
                 var bits = u.AsInt32();
                 var tmp = bits - Vector128.Create(0x3f330000);

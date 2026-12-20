@@ -8,6 +8,18 @@ namespace NumSharp.Backends.Kernels;
 /// <summary>Dispatch for disjoint, fully overwritten real logarithm outputs.</summary>
 internal static unsafe class Logarithms
 {
+    // Specialize the arithmetic at JIT time. A constant operation removes
+    // all unrelated polynomials and branches from the inner loop.
+    internal interface IOperation
+    {
+        static abstract UnaryOp Op { get; }
+    }
+
+    internal readonly struct Natural : IOperation { public static UnaryOp Op => UnaryOp.Log; }
+    internal readonly struct Binary : IOperation { public static UnaryOp Op => UnaryOp.Log2; }
+    internal readonly struct Common : IOperation { public static UnaryOp Op => UnaryOp.Log10; }
+    internal readonly struct OnePlus : IOperation { public static UnaryOp Op => UnaryOp.Log1p; }
+
     internal static bool IsLog(UnaryOp op)
         => op is UnaryOp.Log or UnaryOp.Log2 or UnaryOp.Log10 or UnaryOp.Log1p;
 
@@ -119,7 +131,8 @@ internal static unsafe class Logarithms
                 for (int i = 0; i < 16; i++)
                 {
                     float u = op == UnaryOp.Log1p ? 1f + input[i] : input[i];
-                    if (!float.IsNormal(u) || u < 0 || (bounded && (u < low || u > 128))) rejected++;
+                    if (!float.IsNormal(u) || u < 0 || (bounded && (u < low || u > 128) &&
+                        !(op == UnaryOp.Log1p && u == 1f))) rejected++;
                 }
                 if (rejected > 3) return false;
             }

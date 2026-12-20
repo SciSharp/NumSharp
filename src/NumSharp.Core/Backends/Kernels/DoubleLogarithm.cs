@@ -3,12 +3,11 @@
 using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
 using NumSharp.Utilities;
-
 using static NumSharp.Backends.Kernels.LogReductionData;
+
 namespace NumSharp.Backends.Kernels;
 
 /// <summary>
@@ -47,12 +46,22 @@ internal static unsafe class DoubleLogarithm
 
     internal static void Run(double* src, double* dst, long n, UnaryOp op)
     {
-        if (Avx512F.IsSupported) Run8(src, dst, n, op);
-        else Run4(src, dst, n, op);
+        switch (op)
+        {
+            case UnaryOp.Log: Run<Logarithms.Natural>(src, dst, n); break;
+            case UnaryOp.Log2: Run<Logarithms.Binary>(src, dst, n); break;
+            case UnaryOp.Log10: Run<Logarithms.Common>(src, dst, n); break;
+            case UnaryOp.Log1p: Run<Logarithms.OnePlus>(src, dst, n); break;
+            default: throw new ArgumentOutOfRangeException(nameof(op));
+        }
     }
 
-    // For a reduced argument close to 1 the scalar log splits r = m-1
-    // into high and low parts before adding the quadratic correction.
+    private static void Run<TOp>(double* src, double* dst, long n) where TOp : struct, Logarithms.IOperation
+    {
+        if (Avx512F.IsSupported) Run8<TOp>(src, dst, n);
+        else Run4<TOp>(src, dst, n);
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static Vector512<double> NearOne(Vector512<double> m)
     {
@@ -77,17 +86,26 @@ internal static unsafe class DoubleLogarithm
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void Run8(double* src, double* dst, long n, UnaryOp op)
+    private static void Run8<TOp>(double* src, double* dst, long n) where TOp : struct, Logarithms.IOperation
     {
+        const int width = 8;
+        var op = TOp.Op;
         bool plus = op == UnaryOp.Log1p;
         bool binary = op == UnaryOp.Log2;
         bool common = op == UnaryOp.Log10;
         long i = 0;
         fixed (double* inv = binary ? BinaryInverse : NaturalInverse, center = binary ? BinaryCenter : NaturalCenter)
         {
-            for (; i <= n - 8; i += 8)
+            for (; i <= n - width; i += width)
             {
                 var x = Vector512.Load(src + i);
+                // Here 1 + x rounds to 1 on both sides of zero.
+                if (plus && Vector512.LessThanAll(Vector512.Abs(x).AsInt64(),
+                    Vector512.Create(0x3c90000000000000L)))
+                {
+                    x.Store(dst + i);
+                    continue;
+                }
                 var u = plus ? x + D8(1) : x;
                 var bits = u.AsInt64();
                 var invalid = Vector512.GreaterThan((bits - Vector512.Create(0x0010000000000000L)).AsUInt64(),
@@ -164,17 +182,26 @@ internal static unsafe class DoubleLogarithm
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void Run4(double* src, double* dst, long n, UnaryOp op)
+    private static void Run4<TOp>(double* src, double* dst, long n) where TOp : struct, Logarithms.IOperation
     {
+        const int width = 4;
+        var op = TOp.Op;
         bool plus = op == UnaryOp.Log1p;
         bool binary = op == UnaryOp.Log2;
         bool common = op == UnaryOp.Log10;
         long i = 0;
         fixed (double* inv = binary ? BinaryInverse : NaturalInverse, center = binary ? BinaryCenter : NaturalCenter)
         {
-            for (; i <= n - 4; i += 4)
+            for (; i <= n - width; i += width)
             {
                 var x = Vector256.Load(src + i);
+                // Here 1 + x rounds to 1 on both sides of zero.
+                if (plus && Vector256.LessThanAll(Vector256.Abs(x).AsInt64(),
+                    Vector256.Create(0x3c90000000000000L)))
+                {
+                    x.Store(dst + i);
+                    continue;
+                }
                 var u = plus ? x + D4(1) : x;
                 var bits = u.AsInt64();
                 var invalid = Vector256.GreaterThan((bits - Vector256.Create(0x0010000000000000L)).AsUInt64(),

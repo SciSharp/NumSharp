@@ -49,10 +49,12 @@ def run(args):
     np.seterr(all="ignore")
     prepare_case = prepare
     population = cases(survey=True)
-    focused = args.asin or args.hyperbolic or args.radix or args.atan2 or args.implementation
+    focused = args.asin or args.logarithms or args.hyperbolic or args.radix or args.atan2 or args.implementation
     if focused:
         if args.asin:
             from asin import campaign, fixture
+        elif args.logarithms:
+            from logarithms import campaign, fixture
         elif args.hyperbolic:
             from hyperbolic import campaign, fixture
         elif args.radix:
@@ -130,6 +132,7 @@ if __name__ == "__main__":
     suites.add_argument("--asin", action="store_true", help="Run the float64 arcsin campaign")
     suites.add_argument("--atan2", action="store_true", help="Run the dense arctan2 campaign")
     suites.add_argument("--radix", action="store_true", help="Run the Fourier prime-radix campaign")
+    suites.add_argument("--logarithms", action="store_true", help="Run the logarithm group and edge cases")
     suites.add_argument("--hyperbolic", action="store_true", help="Run the unit-interval hyperbolic cases")
     parser.add_argument("--check-only", action="store_true", help="Validate both engines without timing")
     run(parser.parse_args())
