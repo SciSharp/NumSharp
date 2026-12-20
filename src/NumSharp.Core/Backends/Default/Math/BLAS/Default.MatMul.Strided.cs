@@ -225,17 +225,45 @@ namespace NumSharp.Backends
                     c[i] = DotHalfValues(a + i * aStride0, b, aStride1, bStride0, K);
                 return;
             }
-            if (M == 1 && K >= 16 && N > 1 && bStride0 == 1 && bStride1 != 1)
+            if (M == 1 && N >= 32 && K >= 8 && DirectILKernelGenerator.Enabled &&
+                System.Runtime.Intrinsics.X86.Avx2.IsSupported)
             {
-                // Keep HALF_dot's input order, float accumulator and NaN handling.
-                for (long j = 0; j < N; j++)
-                    c[j] = DotHalfValues(a, b + j * bStride1, aStride1, bStride0, K);
+                VecMatHalf(a, aStride1, b, bStride0, bStride1, c, N, K);
                 return;
             }
             new UnmanagedSpan<Half>(c, M * N).Clear();
             if (M == 0 || N == 0 || K == 0)
                 return;                       // k == 0 is the empty sum: the cleared C is the answer
             MatMulStridedHalf(a, aStride0, aStride1, b, bStride0, bStride1, c, M, N, K);
+        }
+
+        // One lane per output column. Widen the left factor once per eight
+        // columns and preserve HALF_dot's sequential float32 accumulation.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe void VecMatHalf(Half* x, long inc, Half* b, long row, long col, Half* y, long n, long k)
+        {
+            long j = 0;
+            for (; j <= n - 8; j += 8)
+            {
+                var sum = Vector256<float>.Zero;
+                ushort* q = (ushort*)(b + j * col);
+                for (long i = 0; i < k; i++, q += row)
+                {
+                    var bits = col == 1 ? Vector128.Load(q) :
+                        Vector128.Create(q[0], q[col], q[2 * col], q[3 * col], q[4 * col], q[5 * col], q[6 * col], q[7 * col]);
+                    var factor = Vector256.Create((float)x[i * inc]);
+                    sum += factor * DirectILKernelGenerator.HalfWiden8V(bits);
+                }
+                for (int lane = 0; lane < 8; lane++)
+                {
+                    float value = sum[lane];
+                    if (float.IsNaN(value))
+                        value = NDHalfDot.Sum(x, inc, b + (j + lane) * col, row, k);
+                    y[j + lane] = (Half)value;
+                }
+            }
+            for (; j < n; j++)
+                y[j] = DotHalfValues(x, b + j * col, inc, row, k);
         }
 
         /// <summary>

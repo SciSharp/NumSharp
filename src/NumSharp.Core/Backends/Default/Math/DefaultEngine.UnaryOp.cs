@@ -742,6 +742,18 @@ namespace NumSharp.Backends
                 ? NPY_ORDER.NPY_FORTRANORDER
                 : NPY_ORDER.NPY_CORDER;
 
+            // The result already has the iterator's output layout. A one- or
+            // two-dimensional view with unit output stride can use dense math
+            // on each run after gathering any non-unit input stride.
+            if (op == UnaryOp.Exp2 && inputType == NPTypeCode.Double && outputType == inputType &&
+                DirectILKernelGenerator.Enabled && System.Runtime.Intrinsics.X86.Avx2.IsSupported &&
+                System.Runtime.Intrinsics.X86.Fma.IsSupported && !nd.Shape.IsBroadcasted && !inputStrictF &&
+                resultShape.IsContiguous && nd.ndim is 1 or 2 && nd.size >= 512 && nd.Shape.dimensions[^1] >= 64)
+            {
+                Exp2Strided(nd, result);
+                return result;
+            }
+
             // SIMD viability: same-dtype only (existing rule from the
             // direct path's CanUseUnarySimd) + op-supported check.
             var key = new UnaryKernelKey(inputType, outputType, op, IsContiguous: true);
@@ -859,6 +871,32 @@ namespace NumSharp.Backends
             return result;
         }
 
+        [SkipLocalsInit]
+        private static unsafe void Exp2Strided(NDArray nd, NDArray result)
+        {
+            var shape = nd.Shape;
+            long cols = shape.dimensions[^1], rows = shape.size / cols, step = shape.strides[^1];
+            double* input = (double*)nd.Address + shape.offset;
+            double* output = (double*)result.Address;
+            const int capacity = 512;
+            double* values = stackalloc double[capacity];
+            for (long row = 0; row < rows; row++, input += shape.strides[0], output += cols)
+            {
+                if (step == 1)
+                {
+                    NDFloatMath.Exp2Dense(input, output, cols);
+                    continue;
+                }
+                for (long i = 0; i < cols; i += capacity)
+                {
+                    long length = Math.Min(capacity, cols - i);
+                    NumPyMinMaxReduce.CopyRun(values, 1, input + i * step, step, length);
+                    NDFloatMath.Exp2Dense(values, output + i, length);
+                }
+            }
+            GC.KeepAlive(nd);
+        }
+
         // Only the allocating, unmasked path above can reuse a result. The unbuffered
         // inner loop includes any scalar conversion. Buffered casts keep their own schedule.
         private static bool CanReuseBroadcastUnary(UnaryOp op, NPTypeCode input, NPTypeCode output)
@@ -866,6 +904,7 @@ namespace NumSharp.Backends
             {
                 UnaryOp.Abs => input == NPTypeCode.Complex && output == NPTypeCode.Double,
                 UnaryOp.Sqrt => input == NPTypeCode.Half && output == NPTypeCode.Half,
+                UnaryOp.Cbrt => true,
                 UnaryOp.Exp or UnaryOp.Exp2 or UnaryOp.Expm1 or
                 UnaryOp.Log or UnaryOp.Log1p or UnaryOp.Log2 or UnaryOp.Log10 or
                 UnaryOp.Sin or UnaryOp.Cos or UnaryOp.Tan or
