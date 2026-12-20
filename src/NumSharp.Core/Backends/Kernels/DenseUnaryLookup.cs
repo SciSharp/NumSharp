@@ -186,7 +186,7 @@ namespace NumSharp.Backends.Kernels
                 Avx2.IsSupported && Fma.IsSupported)
             {
                 if (n < 4096 || n > int.MaxValue || !Runs((ulong*)src, (ulong*)dst, (int)n, kernel))
-                    NDFloatMath.Exp2Dense((double*)src, (double*)dst, n);
+                    return NDFloatMath.TryExp2Dense((double*)src, (double*)dst, n);
                 return true;
             }
             // Only extend the new operations to promoting integer loops. Keep

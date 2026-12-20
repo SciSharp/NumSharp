@@ -82,11 +82,14 @@ namespace NumSharp
             // Widen real input while packing a lane into pocketfft's work
             // buffer. Supplied outputs can overlap the input and need the
             // original whole-array conversion before any output is touched.
-            bool packReal = @out is null && !floatPrec && (!isReal || isForward) && n >= 16 &&
+            // Keep UInt64 on the cast kernel. A direct UInt64-to-double conversion on .NET 8
+            // can round the upper half of its range differently from the NumPy cast.
+            bool packReal = @out is null && !floatPrec && n >= 16 &&
+                (!isReal || (isForward && a.Shape.IsBroadcasted && HasOneSignal(a.Shape, ax))) &&
                 a.TensorEngine is Backends.DefaultEngine && a.GetTypeCode is
                     NPTypeCode.Byte or NPTypeCode.SByte or NPTypeCode.Int16 or NPTypeCode.UInt16 or
                     NPTypeCode.Char or NPTypeCode.Int32 or NPTypeCode.UInt32 or NPTypeCode.Int64 or
-                    NPTypeCode.UInt64 or NPTypeCode.Double;
+                    NPTypeCode.Double;
             NDArray src = a.GetTypeCode == inDtype || packReal ? a : a.astype(inDtype, copy: false);
 
             // Build the output shape = input shape with axis -> nout, laid out as NumPy's _raw_fft allocates it:
@@ -287,7 +290,6 @@ namespace NumSharp
                 case NPTypeCode.Int32: Pack((int*)data + offset); break;
                 case NPTypeCode.UInt32: Pack((uint*)data + offset); break;
                 case NPTypeCode.Int64: Pack((long*)data + offset); break;
-                case NPTypeCode.UInt64: Pack((ulong*)data + offset); break;
                 case NPTypeCode.Double: Pack((double*)data + offset); break;
                 default: throw new NotSupportedException();
             }

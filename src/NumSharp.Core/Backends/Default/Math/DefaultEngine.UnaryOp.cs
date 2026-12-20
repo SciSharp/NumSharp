@@ -759,8 +759,7 @@ namespace NumSharp.Backends
                 System.Runtime.Intrinsics.X86.Fma.IsSupported && !nd.Shape.IsBroadcasted && !inputStrictF &&
                 resultShape.IsContiguous && nd.ndim is 1 or 2 && nd.size >= 512 && nd.Shape.dimensions[^1] >= 64)
             {
-                Exp2Strided(nd, result);
-                return result;
+                if (TryExp2Strided(nd, result)) return result;
             }
 
             // SIMD viability: same-dtype only (existing rule from the
@@ -881,7 +880,7 @@ namespace NumSharp.Backends
         }
 
         [SkipLocalsInit]
-        private static unsafe void Exp2Strided(NDArray nd, NDArray result)
+        private static unsafe bool TryExp2Strided(NDArray nd, NDArray result)
         {
             var shape = nd.Shape;
             long cols = shape.dimensions[^1], rows = shape.size / cols, step = shape.strides[^1];
@@ -893,17 +892,18 @@ namespace NumSharp.Backends
             {
                 if (step == 1)
                 {
-                    NDFloatMath.Exp2Dense(input, output, cols);
+                    if (!NDFloatMath.TryExp2Dense(input, output, cols)) return false;
                     continue;
                 }
                 for (long i = 0; i < cols; i += capacity)
                 {
                     long length = Math.Min(capacity, cols - i);
                     NumPyMinMaxReduce.CopyRun(values, 1, input + i * step, step, length);
-                    NDFloatMath.Exp2Dense(values, output + i, length);
+                    if (!NDFloatMath.TryExp2Dense(values, output + i, length)) return false;
                 }
             }
             GC.KeepAlive(nd);
+            return true;
         }
 
         // Only the allocating, unmasked path above can reuse a result. The unbuffered

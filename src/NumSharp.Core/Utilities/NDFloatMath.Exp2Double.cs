@@ -11,7 +11,7 @@ namespace NumSharp.Utilities
         // Fresh outputs only. A block's uncertain lanes reread their original inputs.
         // This leaves scalar, aliased out= and masked calls on the original kernel.
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal static unsafe void Exp2Dense(double* src, double* dst, long count)
+        internal static unsafe bool TryExp2Dense(double* src, double* dst, long count)
         {
             long i = 0;
             fixed (double* high = Exp2High, low = Exp2Low)
@@ -22,10 +22,10 @@ namespace NumSharp.Utilities
                     for (int j = 0; j < 32; j += 4)
                         uncertain |= Exp2Four(src + i + j, dst + i + j, high, low) << j;
 
-                    // Keep calls out of the vector loop. For a stream of exceptional
-                    // arguments, finish in the ordinary scalar loop instead.
-                    if (BitOperations.PopCount(uncertain) > 16)
-                        break;
+                    // The caller can hand the entire array to the original kernel
+                    // when the first block is dominated by exceptional values.
+                    if (i == 0 && BitOperations.PopCount(uncertain) > 16)
+                        return false;
                     while (uncertain != 0)
                     {
                         long at = i + BitOperations.TrailingZeroCount(uncertain);
@@ -37,6 +37,7 @@ namespace NumSharp.Utilities
 
             for (; i < count; i++)
                 dst[i] = Math.Pow(2, src[i]);
+            return true;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
