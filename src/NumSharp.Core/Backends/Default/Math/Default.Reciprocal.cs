@@ -27,13 +27,9 @@ namespace NumSharp.Backends
                 ValidateUnaryInputCast(nd.GetTypeCode, typeCode.Value, "reciprocal");
 
             var loopType = typeCode ?? nd.GetTypeCode;
-            // In the int8 loop both boolean values are fixed points. Let the
-            // ufunc iterator cast them directly in the operand's memory order.
+            // NumPy resolves reciprocal(bool) to the int8 loop.
             if (loopType == NPTypeCode.Boolean)
                 loopType = NPTypeCode.SByte;
-            if (loopType == NPTypeCode.SByte && nd.GetTypeCode == NPTypeCode.Boolean &&
-                @out is null && where is null)
-                return ExecuteUnaryOp(nd, UnaryOp.Positive, loopType);
 
             // Char is a 16-bit unsigned integer (NumSharp's uint16 masquerade): NumPy
             // reciprocal(uint16) takes the integer loop (1//x, 0 for |x|>=2), NOT a float
@@ -43,9 +39,11 @@ namespace NumSharp.Backends
                 // Integer loop: C-truncating 1/x with the probed per-type 1/0 sentinel.
                 // The hand loop is the compute path; a provided out/where gets a masked
                 // identity copy through the shared Into machinery (plan §4.3.3 temp+copy route).
-                // The input is cast to the loop dtype first (e.g. bool -> int8, or an
-                // explicit dtype=) so ReciprocalInteger always sees a supported integer type.
-                using var converted = loopType == nd.GetTypeCode ? null : Cast(nd, loopType, copy: true);
+                // Both Boolean values are fixed points in the int8 loop. Convert
+                // them while reading the original strides, without a temporary.
+                bool same = loopType == nd.GetTypeCode ||
+                            (loopType == NPTypeCode.SByte && nd.GetTypeCode == NPTypeCode.Boolean);
+                using var converted = same ? null : Cast(nd, loopType, copy: true);
                 var tmp = ReciprocalInteger(converted ?? nd);
                 if (@out is null && where is null)
                     return tmp.PyArray_Return();
@@ -74,7 +72,7 @@ namespace NumSharp.Backends
         {
             var s = nd.Shape;
             var shape = dense ? CanonicalResultShape(s, !s.IsContiguous) : new Shape(s.dimensions, copy: false);
-            var result = NewArray(nd.GetTypeCode, shape, false);
+            var result = NewArray(nd.GetTypeCode == NPTypeCode.Boolean ? NPTypeCode.SByte : nd.GetTypeCode, shape, false);
             if (s.size == 0) return result;
 
             // NumPy loops_autovec.dispatch.c.src casts 1.0 / in back to the
@@ -82,6 +80,9 @@ namespace NumSharp.Backends
             // uint64 (that out-of-range cast differs between NumPy wheels).
             switch (nd.GetTypeCode)
             {
+                case NPTypeCode.Boolean:
+                    BooleanReciprocals((byte*)nd.Address + s.offset, (byte*)result.Address, s, dense);
+                    break;
                 case NPTypeCode.SByte: Run<sbyte>(0); break;
                 case NPTypeCode.Byte: Run<byte>(0); break;
                 case NPTypeCode.Int16: Run<short>(0); break;
@@ -121,6 +122,39 @@ namespace NumSharp.Backends
                         for (long j = 0; j < cols; j++, row += step)
                             dst[i + j] = IntegerReciprocal(*row, zeroResult);
                 }
+            }
+        }
+
+        private static unsafe void BooleanReciprocals(byte* src, byte* dst, Shape shape, bool dense)
+        {
+            long cols = dense ? shape.size : shape.dimensions[^1];
+            long step = dense ? 1 : shape.strides[^1];
+            for (long i = 0; i < shape.size; i += cols)
+            {
+                byte* row = dense ? src : src + FlatStrideOffset(i, shape.dimensions, shape.strides, shape.NDim);
+                byte* output = dst + i;
+                if (step == 0)
+                {
+                    System.Runtime.InteropServices.NativeMemory.Fill(output, (nuint)cols, *row == 0 ? (byte)0 : (byte)1);
+                    continue;
+                }
+                if (step != 1)
+                {
+                    // CopyRun shuffles reversed and step-two byte runs. Use
+                    // the destination for staging, including the scalar tail.
+                    NumPyMinMaxReduce.CopyRun(output, 1, row, step, cols);
+                    row = output;
+                }
+                // Boolean views can contain any nonzero byte, even 0xff.
+                long j = 0;
+                if (Vector.IsHardwareAccelerated)
+                    for (; j <= cols - Vector<byte>.Count; j += Vector<byte>.Count)
+                    {
+                        var bytes = Unsafe.ReadUnaligned<Vector<byte>>(row + j);
+                        Unsafe.WriteUnaligned(output + j, Vector.Min(bytes, Vector<byte>.One));
+                    }
+                for (; j < cols; j++)
+                    output[j] = row[j] == 0 ? (byte)0 : (byte)1;
             }
         }
 

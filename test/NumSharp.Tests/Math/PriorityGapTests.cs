@@ -62,6 +62,34 @@ public class PriorityGapTests
     }
 
     [TestMethod]
+    public void BooleanReciprocalNormalizesBytesInEveryRun()
+    {
+        // np.reciprocal(np.arange(256, dtype='u1').view('?')) is 0 followed by 255 ones.
+        var data = Enumerable.Range(0, 1024).Select(i => (byte)(i % 256)).ToArray();
+        using var storage = np.array(data);
+        using var a = storage.view(np.bool_);
+        using var rows = a.reshape(4, 256);
+        using var step = rows[":, 1::2"];
+        using var reverse = rows[":, ::-1"];
+        using var first = a["0:4"];
+        using var col = first.reshape(4, 1);
+        using var repeated = np.broadcast_to(col, new Shape(4, 317));
+        using var dense = np.reciprocal(rows);
+        using var s = np.reciprocal(step);
+        using var r = np.reciprocal(reverse);
+        using var b = np.reciprocal(repeated);
+        Assert.AreEqual(NPTypeCode.SByte, b.typecode);
+        CollectionAssert.AreEqual(data.Select(x => (sbyte)(x == 0 ? 0 : 1)).ToArray(), dense.ToArray<sbyte>());
+        CollectionAssert.AreEqual(Enumerable.Repeat((sbyte)1, 512).ToArray(), s.ToArray<sbyte>());
+        CollectionAssert.AreEqual(Enumerable.Range(0, 1024).Select(i => (sbyte)(i % 256 == 255 ? 0 : 1)).ToArray(),
+            r.ToArray<sbyte>());
+        CollectionAssert.AreEqual(Enumerable.Range(0, 1268).Select(i => (sbyte)(i < 317 ? 0 : 1)).ToArray(),
+            b.ToArray<sbyte>());
+        CollectionAssert.AreEqual(Enumerable.Range(0, 1024).Select(i => (byte)(i % 256)).ToArray(),
+            storage.ToArray<byte>());
+    }
+
+    [TestMethod]
     public void ReciprocalMaskedOverlapAndCast()
     {
         using var scalar = NDArray.Scalar(-1);
