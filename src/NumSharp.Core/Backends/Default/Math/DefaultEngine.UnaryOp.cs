@@ -780,7 +780,7 @@ namespace NumSharp.Backends
             // The result already has the iterator's output layout. A one- or
             // two-dimensional view with unit output stride can use dense math
             // on each run after gathering any non-unit input stride.
-            if ((op is UnaryOp.ASin or UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Tanh ||
+            if ((op is UnaryOp.ASin or UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Tanh or UnaryOp.Cbrt ||
                  Logarithms.IsLog(op) || Exponentials.IsExp(op)) &&
                 inputType == outputType && inputType is NPTypeCode.Double or NPTypeCode.Single &&
                 DirectILKernelGenerator.Enabled && System.Runtime.Intrinsics.X86.Avx2.IsSupported &&
@@ -790,7 +790,8 @@ namespace NumSharp.Backends
                 bool enabled = op == UnaryOp.ASin
                     ? inputType == NPTypeCode.Double && DoubleAsin.Supported
                     : DenseUnaryLookup.CanVectorizeHyperbolic(op, inputType) ||
-                      Logarithms.Supported(op, inputType) || Exponentials.Supported(op, inputType);
+                      Logarithms.Supported(op, inputType) || Exponentials.Supported(op, inputType) ||
+                      (op == UnaryOp.Cbrt && CubeRoots.Supported(inputType));
                 if (enabled && (inputType == NPTypeCode.Double
                         ? TryStridedRealMath<double>(nd, result, op)
                         : TryStridedRealMath<float>(nd, result, op)))
@@ -916,7 +917,8 @@ namespace NumSharp.Backends
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private NDArray NewUnaryResult(UnaryOp op, NPTypeCode outputType, Shape shape)
-            => outputType == NPTypeCode.Double && (Logarithms.IsLog(op) || Exponentials.IsExp(op))
+            => outputType == NPTypeCode.Double && (Logarithms.IsLog(op) || Exponentials.IsExp(op) ||
+                   op is UnaryOp.Sqrt or UnaryOp.Cbrt or UnaryOp.Square or UnaryOp.Reciprocal)
                 ? NDArray.NewDoubleOverwriteBuffer(shape, this)
                 : NewArray(outputType, shape, false);
 
@@ -965,6 +967,11 @@ namespace NumSharp.Backends
 
             static bool Apply(T* src, T* dst, long length, bool first, UnaryOp operation)
             {
+                if (operation == UnaryOp.Cbrt)
+                {
+                    CubeRoots.Run(src, dst, length);
+                    return true;
+                }
                 if (Logarithms.IsLog(operation))
                 {
                     Logarithms.Run(src, dst, length, operation);

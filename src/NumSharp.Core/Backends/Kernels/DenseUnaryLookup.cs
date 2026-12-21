@@ -188,6 +188,22 @@ namespace NumSharp.Backends.Kernels
             if (_op == UnaryOp.Sign && input is not (NPTypeCode.Decimal or NPTypeCode.Complex))
                 return false;
             if (n < 512) return false;
+            if (_op == UnaryOp.Cbrt && input == output && CubeRoots.Supported(input))
+            {
+                if (input == NPTypeCode.Single)
+                {
+                    if (n >= 4096 && n <= int.MaxValue && Runs((uint*)src, (uint*)dst, (int)n, kernel))
+                        return true;
+                    CubeRoots.Run((float*)src, (float*)dst, n);
+                }
+                else
+                {
+                    if (n >= 4096 && n <= int.MaxValue && Runs((ulong*)src, (ulong*)dst, (int)n, kernel))
+                        return true;
+                    CubeRoots.Run((double*)src, (double*)dst, n);
+                }
+                return true;
+            }
             if (input == output && Exponentials.Supported(_op, input))
             {
                 if (n <= int.MaxValue && (n >= 4096 || _op == UnaryOp.Expm1) &&
@@ -431,7 +447,7 @@ namespace NumSharp.Backends.Kernels
         internal bool CanUseWide(long n) => _op != UnaryOp.Sign && n >= 512 &&
             (n >= 4096 || _wide.IsValueCreated ||
              (Avx2.IsSupported && (_op is UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Tanh ||
-                                   Logarithms.IsLog(_op) || Exponentials.IsExp(_op))));
+                                   _op == UnaryOp.Cbrt || Logarithms.IsLog(_op) || Exponentials.IsExp(_op))));
 
         // Use the same tables for noncontiguous, unmasked 1-D and 2-D inputs.
         // The caller owns a fresh C-order destination. A miss discards the
@@ -563,7 +579,7 @@ namespace NumSharp.Backends.Kernels
                 fixed (double* values = _wide.Value)
                 {
                     long i = 0;
-                    if (Avx2.IsSupported && Logarithms.IsLog(_op))
+                    if (Avx2.IsSupported && (_op == UnaryOp.Cbrt || Logarithms.IsLog(_op)))
                     {
                         // Shift only signed inputs. Biasing unsigned indices
                         // could wrap their largest values into the table.
