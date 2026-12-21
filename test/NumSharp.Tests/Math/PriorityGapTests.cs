@@ -141,6 +141,18 @@ public class PriorityGapTests
             double.MinValue, double.NegativeInfinity, double.PositiveInfinity, double.NaN,
             System.Math.BitIncrement(1), System.Math.BitDecrement(-1), 27 };
         special.CopyTo(doubles, 8);
+        // Both signs at every subnormal binade boundary. Include signaling
+        // and quiet NaNs with arbitrary payloads in mixed vectors.
+        for (int exponent = 0; exponent < 52; exponent++)
+        {
+            long bit = 1L << exponent;
+            doubles[24 + 4 * exponent] = BitConverter.Int64BitsToDouble(bit);
+            doubles[25 + 4 * exponent] = -BitConverter.Int64BitsToDouble(bit);
+            doubles[26 + 4 * exponent] = BitConverter.Int64BitsToDouble(2 * bit - 1);
+            doubles[27 + 4 * exponent] = -BitConverter.Int64BitsToDouble(2 * bit - 1);
+        }
+        doubles[232] = BitConverter.UInt64BitsToDouble(0xfff0000000001234UL);
+        doubles[233] = BitConverter.UInt64BitsToDouble(0x7ff8000000001234UL);
         float[] specialF = { -0.0f, 0.0f, float.Epsilon, -float.Epsilon, float.MaxValue, float.MinValue,
             float.NegativeInfinity, float.PositiveInfinity, float.NaN, 27 };
         specialF.CopyTo(singles, 8);

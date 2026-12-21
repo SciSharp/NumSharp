@@ -34,6 +34,9 @@ internal static unsafe class CubeRoots
                 a[i] = Math.ScaleB((i % 2 == 0 ? 1 : -1) * (1 + (i * 37 % 131) / 131.0), i - 64);
                 c[i] = (float)a[i];
             }
+            a[0] = double.Epsilon;
+            a[1] = -BitConverter.Int64BitsToDouble(0x000fffffffffffff);
+            a[2] = BitConverter.Int64BitsToDouble(0x0004000000000001);
             Run(a, b, 128);
             Run(c, d, 128);
             Double = Single = true;
@@ -167,8 +170,26 @@ internal static unsafe class CubeRoots
     private static void Repair<T>(T* src, T* dst, int count) where T : unmanaged
     {
         if (typeof(T) == typeof(double))
-            for (int j = 0; j < count; j++) ((double*)dst)[j] = Math.Cbrt(((double*)src)[j]);
+            for (int j = 0; j < count; j++) ((double*)dst)[j] = ScalarDouble(((double*)src)[j]);
         else
             for (int j = 0; j < count; j++) ((float*)dst)[j] = MathF.Cbrt(((float*)src)[j]);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static double ScalarDouble(double x)
+    {
+        ulong magnitude = BitConverter.DoubleToUInt64Bits(x) & 0x7fffffffffffffffUL;
+        if (magnitude == 0 || magnitude >= 0x7ff0000000000000UL)
+            return x + x; // Preserve signed zero and infinity, quiet a signaling NaN.
+        if (magnitude > Fraction)
+            return Math.Cbrt(x);
+
+        // Scale subnormals by 2^1020 using only normal arithmetic. The
+        // difference is exact and gives the fraction in units of 2^-52.
+        // The exponent stays negative and its remainder modulo 3 is
+        // unchanged, so the host selects the same rounded scale factor.
+        double fraction = BitConverter.UInt64BitsToDouble(magnitude | 0x3ff0000000000000UL) - 1.0;
+        double root = Math.Cbrt(Math.CopySign(fraction * 0.25, x));
+        return root * BitConverter.Int64BitsToDouble((1023L - 340) << 52);
     }
 }

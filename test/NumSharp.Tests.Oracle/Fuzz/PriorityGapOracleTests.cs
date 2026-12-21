@@ -93,6 +93,16 @@ public class PriorityGapOracleTests
         Digest(np.reciprocal(view), expected);
     }
 
+    [TestMethod]
+    public void EveryByteCubeRoot()
+    {
+        // np.cbrt(np.arange(515).astype(dtype)).tobytes() for i1 and u1.
+        using var signed = np.array(Enumerable.Range(0, 515).Select(i => unchecked((sbyte)i)).ToArray());
+        using var unsigned = np.array(Enumerable.Range(0, 515).Select(i => unchecked((byte)i)).ToArray());
+        Digest(np.cbrt(signed), "7e43877e42297e900fcb70e6754addc933791030f9ab9e6cdb436aaf1c2dd46b");
+        Digest(np.cbrt(unsigned), "1981b038922dabcdd21454d448680bcf931638ee0fd96cacc13d1b94c198d1e2");
+    }
+
     private static void Digest(NDArray result, string expected)
     {
         using (result)

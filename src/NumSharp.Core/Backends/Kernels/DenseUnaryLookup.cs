@@ -90,6 +90,22 @@ namespace NumSharp.Backends.Kernels
             kernel(data, data, &stride, &count, 1, count);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static void CopyCubeRoots<T>(T* src, ushort* dst, ushort* table, long n)
+            where T : unmanaged, IBinaryInteger<T>
+        {
+            long i = 0;
+            for (; i <= n - 4; i += 4)
+            {
+                dst[i] = table[int.CreateTruncating(src[i])];
+                dst[i + 1] = table[int.CreateTruncating(src[i + 1])];
+                dst[i + 2] = table[int.CreateTruncating(src[i + 2])];
+                dst[i + 3] = table[int.CreateTruncating(src[i + 3])];
+            }
+            for (; i < n; ++i)
+                dst[i] = table[int.CreateTruncating(src[i])];
+        }
+
         private Half[] BuildBytes()
         {
             var table = new Half[384];
@@ -230,6 +246,16 @@ namespace NumSharp.Backends.Kernels
                 fixed (Half* table = lookup.Value)
                 {
                     Half* values = table + 128;
+                    if (_op == UnaryOp.Cbrt && input != NPTypeCode.Boolean)
+                    {
+                        // Read four independent indices per iteration. The
+                        // table already contains the exact binary16 bits.
+                        if (input == NPTypeCode.SByte)
+                            CopyCubeRoots((sbyte*)src, (ushort*)dst, (ushort*)values, n);
+                        else
+                            CopyCubeRoots(src, (ushort*)dst, (ushort*)values, n);
+                        return true;
+                    }
                     if (input == NPTypeCode.Boolean)
                         for (long i = 0; i < n; i++) ((Half*)dst)[i] = values[src[i] != 0 ? 1 : 0];
                     else if (input == NPTypeCode.SByte)
