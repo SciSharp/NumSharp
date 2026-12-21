@@ -157,7 +157,42 @@ namespace NumSharp.Backends
                 return;
             }
             new UnmanagedSpan<T>(c, M * N).Clear();
+            // Matmul uses the low bits of each integer product. The sign of
+            // the operands does not change those bits. Vectorize independent
+            // columns while keeping the original K walk and all row strides.
+            if (bStride1 == 1 && Vector256.IsHardwareAccelerated && DirectILKernelGenerator.Enabled)
+            {
+                if ((typeof(T) == typeof(int) || typeof(T) == typeof(uint)) && N >= Vector256<int>.Count)
+                {
+                    IntegerRows((int*)a, aStride0, aStride1, (int*)b, bStride0, (int*)c, M, N, K);
+                    return;
+                }
+                if ((typeof(T) == typeof(short) || typeof(T) == typeof(ushort) || typeof(T) == typeof(char)) &&
+                    N >= Vector256<short>.Count)
+                {
+                    IntegerRows((short*)a, aStride0, aStride1, (short*)b, bStride0, (short*)c, M, N, K);
+                    return;
+                }
+            }
             MatMulStridedSame(a, aStride0, aStride1, b, bStride0, bStride1, c, M, N, K);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe void IntegerRows<T>(T* a, long rowStep, long innerStep, T* b, long rightStep,
+            T* c, long rows, long cols, long depth) where T : unmanaged, IBinaryInteger<T>
+        {
+            for (long i = 0; i < rows; i++, a += rowStep, c += cols)
+            for (long k = 0; k < depth; k++)
+            {
+                T scalar = a[k * innerStep];
+                var factor = Vector256.Create(scalar);
+                T* right = b + k * rightStep;
+                long j = 0;
+                for (; j <= cols - Vector256<T>.Count; j += Vector256<T>.Count)
+                    (Vector256.Load(c + j) + factor * Vector256.Load(right + j)).Store(c + j);
+                for (; j < cols; j++)
+                    c[j] = unchecked(c[j] + scalar * right[j]);
+            }
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]

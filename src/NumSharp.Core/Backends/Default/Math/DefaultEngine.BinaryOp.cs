@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 using NumSharp.Backends.Iteration;
@@ -385,7 +385,7 @@ namespace NumSharp.Backends
                 : cleanShape;
 
             // Allocate result
-            var result = NewArray(resultType, resultShape, false);
+            var result = NewBroadcastResult(op, resultType, resultShape, leftShape.IsBroadcasted || rightShape.IsBroadcasted);
 
             // Empty broadcast result: no elements to compute. The kernels below assume
             // >= 1 element and walk stride-0 broadcast dims as if non-empty, corrupting
@@ -573,7 +573,7 @@ namespace NumSharp.Backends
                 ? new Shape(cleanShape.dimensions, 'F', copy: false)
                 : cleanShape;
 
-            var result = NewArray(resultType, resultShape, false);
+            var result = NewBroadcastResult(op, resultType, resultShape, leftShape.IsBroadcasted || rightShape.IsBroadcasted);
 
             // Empty broadcast result (a stride-0 broadcast dim alongside a zero-size
             // dim, e.g. (3,1,1) op (1,0,2) -> (3,0,2)): there is nothing to compute.
@@ -832,7 +832,7 @@ namespace NumSharp.Backends
                 return null;
 
             Shape resultShape = CanonicalResultShape(arrShape, isF);
-            var result = NewArray(resultType, resultShape, false);
+            var result = NewBroadcastResult(op, resultType, resultShape, true);
             if (result.size == 0)
                 return result;
 
@@ -841,6 +841,14 @@ namespace NumSharp.Backends
             ExecuteKernel(kernel, lhs, rhs, result, lhs.Shape, rhs.Shape);
             return result;
         }
+
+        // The fresh arithmetic destinations above are fully overwritten.
+        // A supplied out or where goes through its own write-back path.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private NDArray NewBroadcastResult(BinaryOp op, NPTypeCode type, Shape shape, bool broadcast)
+            => broadcast && type == NPTypeCode.Double && op is BinaryOp.Add or BinaryOp.Multiply
+                ? NDArray.NewDoubleOverwriteBuffer(shape, this)
+                : NewArray(type, shape, false);
 
         /// <summary>
         ///     The trivial loop for a binary ufunc WITH a provided output: NumPy's ufunc runs
