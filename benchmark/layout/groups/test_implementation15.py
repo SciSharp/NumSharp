@@ -63,6 +63,34 @@ class ImplementationTests(unittest.TestCase):
             self.assertEqual((a == 0).sum(), 32)
             self.assertTrue((b[32768:32800] == 0).all())
 
+    def test_exponential_replay(self):
+        import exponential
+        import numpy as np
+        from cases import CODES, LAYOUTS
+
+        rows = list(exponential.campaign())
+        self.assertEqual(len(rows), 1665)
+        self.assertEqual(len(set(rows)), len(rows))
+        ops = ("exp", "exp2", "expm1")
+        self.assertEqual([c for c in rows if c[0] == "official"],
+                         [("official", op, dtype, "C", (n,), 0) for op in ops
+                          for dtype in ("int32", "float16", "float32", "float64")
+                          for n in (1000, 100000, 10000000)])
+        views = {(d, l) for d in CODES for l in LAYOUTS} - {("decimal", "unaligned")}
+        with tempfile.TemporaryDirectory() as folder:
+            for i, op in enumerate(ops):
+                self.assertEqual({r[2:4] for r in rows if r[:2] == ("views", op)}, views)
+                for index, digest in ((1, "63086b9588ab6022"), (4, "5324df34b4aa1545"),
+                                      (7, "4f3aaed2187d1eaf"), (10, "7faa2fc933f7458c")):
+                    _, a, _, _ = exponential.fixture(rows[i * 12 + index], Path(folder))
+                    self.assertEqual(hashlib.sha256(a.tobytes()).hexdigest()[:16], digest)
+            case = next(r for r in rows if r[:4] == ("threshold", "exp2", "float32", "step"))
+            _, x, _, _ = exponential.fixture(case, Path(folder))
+            self.assertEqual(x.base.size, 2 * x.size - 1)
+            for edge in (-150, -149, 128):
+                for side in (-np.inf, np.inf):
+                    self.assertTrue(np.any(x == np.nextafter(np.float32(edge), np.float32(side))))
+
     def test_logarithm_replay(self):
         import logarithms
         from cases import CODES, LAYOUTS

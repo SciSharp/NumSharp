@@ -98,6 +98,18 @@ foreach ($trial in 'original','sweep') {
 }
 ```
 
+## Exponential group replay
+
+[Results](../../../docs/plans/exponential-journey5.md) · [Cases](../../../docs/plans/exponential-journey5-cases.csv)
+
+Run `python -B summarize_exponential.py` from this directory to recompute the
+25 ranked and 36 original workloads. Follow the [paired replay](#hyperbolic-group-replay)
+using `exponential-journey5-cases.csv`, `--exponential` and unused filenames.
+There are 1,665 inputs per host and runtime. The first 36 use the second
+seeded stream from the original unary suite. Check the IDs, hashes and
+underflow boundaries with
+`python -B -m unittest test_implementation15.ImplementationTests.test_exponential_replay`.
+
 ## Logarithms group replay
 
 [Study and results](../../../docs/plans/logarithms-journey5.md) · [Paired cases](../../../docs/plans/logarithms-journey5-cases.csv)
