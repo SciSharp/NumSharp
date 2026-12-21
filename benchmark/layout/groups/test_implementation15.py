@@ -13,6 +13,25 @@ class ImplementationTests(unittest.TestCase):
     def setUpClass(cls):
         cls.rows = list(campaign())
 
+    def test_priority_replay(self):
+        from cases import CODES, LAYOUTS
+        from priorities import campaign as priorities, fixture as inputs
+
+        rows = list(priorities())
+        self.assertEqual(len(rows), 5594)
+        self.assertEqual(len(set(rows)), len(rows))
+        self.assertEqual(sum(c[0].startswith("official") for c in rows), 145)
+        for op in ("reciprocal", "sqrt", "cbrt", "square", "fft.fft", "fft.ifft", "fft.rfft", "fft.irfft"):
+            self.assertEqual({c[2:4] for c in rows if c[1] == op and c[0] in ("views", "narrow")},
+                             {(d, l) for d in CODES for l in LAYOUTS} - {("decimal", "unaligned")})
+        with tempfile.TemporaryDirectory() as folder:
+            for i, expected in ((0, "8b5a011913af06b9"), (6, "8e5eb5c5538c0129"), (24, "8b5a011913af06b9"),
+                                (48, "debb5093e5ef362d"), (72, "8b5a011913af06b9"), (85, "2d8ebb9ff0b012b2"),
+                                (109, "9bdf8b077ed4ed47"), (134, "9e416d28346affa4")):
+                request, a, _, _ = inputs(rows[i], Path(folder))
+                self.assertEqual(request["Op"], rows[i][1])
+                self.assertEqual(hashlib.sha256(a.tobytes()).hexdigest()[:16], expected)
+
     def test_asin_replay(self):
         from asin import campaign as inverse_sine, fixture as inputs
         from cases import CODES, LAYOUTS

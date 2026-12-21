@@ -72,7 +72,7 @@ def compare(op, a, expect, actual, k):
     return "ulp" if np.all(np.maximum(u, v) - np.minimum(u, v) <= 4) else "value"
 
 
-def validate(case, path, send, result, prepare_case=prepare):
+def validate(case, path, send, result, prepare_case=prepare, audit_output=False):
     _, op, dtype, layout, shape, k = case
     request, a, b, call = prepare_case(case, path)
     before = state(a, dtype)
@@ -82,7 +82,8 @@ def validate(case, path, send, result, prepare_case=prepare):
     if right:
         result["right"] = right["hash"]
     try:
-        expected = np.asarray(call())
+        answer = call()
+        expected = np.asarray(answer)
     except (ValueError, IndexError, TypeError, ZeroDivisionError) as exc:
         reply = send(request)
         result.update(numpy_error=type(exc).__name__, managed_error=reply.get("error", "none"))
@@ -108,7 +109,19 @@ def validate(case, path, send, result, prepare_case=prepare):
                       validation_ns=reply["firstNs"])
     if list(expected.shape) != reply["shape"]:
         return "output-shape", None
+    if audit_output:
+        # np.asarray wraps a scalar in a writable 0-D array. Check the
+        # ufunc's actual result for flags, before that conversion.
+        f = getattr(answer, "flags", expected.flags)
+        result["numpy_flags"] = [f.c_contiguous, f.f_contiguous, f.owndata, f.writeable, f.aligned]
+        scale = 2 if ret == "decimal" else 1
+        result["numpy_strides"] = [s * scale for s in expected.strides]
     if np.dtype(dict(char="uint16", decimal="float64").get(ret, ret)) != expected.dtype:
+        if audit_output and op in FFT and (expected.dtype.name, ret) in (
+                ("complex64", "complex128"), ("float32", "float64"), ("float16", "float64")):
+            # Report precision separately. An exact upcast still fails the dtype gate.
+            actual = np.fromfile(path / "out.bin", dtype=ret).reshape(expected.shape)
+            result["widened"] = compare(op, a, expected.astype(ret), actual, k)
         return "output-dtype", None
     actual = np.fromfile(path / "out.bin", dtype=expected.dtype).reshape(expected.shape)
     return compare(op, a, expected, actual, k), call
