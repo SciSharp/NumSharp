@@ -24,6 +24,7 @@ namespace NumSharp.Fourier
         private sealed class FctData
         {
             public long fct;
+            public Frequencies<float> frequencies;
             public CmplxF[] tw;   // (ip-1)*(ido-1) twiddles; may be empty
             public CmplxF[] tws;  // ip extra twiddles for passg (ip>11); else null
         }
@@ -80,6 +81,8 @@ namespace NumSharp.Fourier
                     for (long j = 0; j < ip; ++j)
                         tws[j] = TwiddleF.At(twiddle, j * l1 * ido);
                     fact[k].tws = tws;
+                    fixed (CmplxF* roots = tws)
+                        fact[k].frequencies = Frequencies<float>.Create(ip, l1, ido, (float*)roots, complex: true);
                 }
                 l1 *= ip;
             }
@@ -642,7 +645,8 @@ namespace NumSharp.Fourier
                             else if (ip == 11) Pass11(ido, l1, p1, p2, tw, fwd);
                             else
                             {
-                                if (ido != 1 || !RadixSums.TryComplex(l1, ip, (float*)p1, (float*)p2, (float*)tws, fwd))
+                                if (ido != 1 || !(fact[k1].frequencies?.Complex((float*)p1, (float*)p2, fwd)
+                                    ?? RadixSums.TryComplex(l1, ip, (float*)p1, (float*)p2, (float*)tws, fwd)))
                                     Passg(ido, ip, l1, p1, p2, tw, tws, fwd);
                                 { CmplxF* t = p1; p1 = p2; p2 = t; }
                             }

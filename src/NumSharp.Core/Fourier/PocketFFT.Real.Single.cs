@@ -21,6 +21,7 @@ namespace NumSharp.Fourier
         private sealed class FctData
         {
             public long fct;
+            public Frequencies<float> frequencies;
             public float[] tw;   // (ip-1)*(ido-1) interleaved r,i twiddles; null for the last factor
             public float[] tws;  // 2*ip twiddles for radfg/radbg (ip>5); else null
         }
@@ -89,6 +90,8 @@ namespace NumSharp.Fourier
                         tws[ic + 1] = -(float)t.i;
                     }
                     fact[k].tws = tws;
+                    fixed (float* roots = tws)
+                        fact[k].frequencies = Frequencies<float>.Create(ip, l1, ido, roots, complex: false);
                 }
                 l1 *= ip;
             }
@@ -752,7 +755,8 @@ namespace NumSharp.Fourier
                                 else if (ip == 5) Radf5(ido, l1, p1, p2, tw);
                                 else
                                 {
-                                    if (ido != 1 || !RadixSums.TryReal(l1, ip, p1, p2, tws, forward: true))
+                                    if (ido != 1 || !(fact[k].frequencies?.Real(p1, p2, forward: true)
+                                        ?? RadixSums.TryReal(l1, ip, p1, p2, tws, forward: true)))
                                         Radfg(ido, ip, l1, p1, p2, tw, tws);
                                     float* t = p1; p1 = p2; p2 = t;
                                 }
@@ -773,7 +777,8 @@ namespace NumSharp.Fourier
                                 else if (ip == 2) Radb2(ido, l1, p1, p2, tw);
                                 else if (ip == 3) Radb3(ido, l1, p1, p2, tw);
                                 else if (ip == 5) Radb5(ido, l1, p1, p2, tw);
-                                else if (ido != 1 || !RadixSums.TryReal(l1, ip, p1, p2, tws, forward: false))
+                                else if (ido != 1 || !(fact[k].frequencies?.Real(p1, p2, forward: false)
+                                    ?? RadixSums.TryReal(l1, ip, p1, p2, tws, forward: false)))
                                     Radbg(ido, ip, l1, p1, p2, tw, tws);
                             }
                             { float* t = p1; p1 = p2; p2 = t; }

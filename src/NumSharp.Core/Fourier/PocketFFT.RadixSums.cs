@@ -235,7 +235,7 @@ namespace NumSharp.Fourier
             typeof(T) == typeof(double) ? Avx.AddSubtract(a.AsDouble(), b.AsDouble()).As<double, T>()
                                         : Avx.AddSubtract(a.AsSingle(), b.AsSingle()).As<float, T>();
 
-        private static bool InRange<T>(T* data, long count) where T : unmanaged, IFloatingPointIeee754<T>
+        internal static bool InRange<T>(T* data, long count) where T : unmanaged, IFloatingPointIeee754<T>
         {
             if (count > MaxSourceBytes / sizeof(T))
                 return false;
@@ -245,8 +245,12 @@ namespace NumSharp.Fourier
             // two for rounding, even for the largest possible radix.
             double max = typeof(T) == typeof(double) ? double.MaxValue : float.MaxValue;
             var bound = Vector256.Create(T.CreateChecked(max / (8 * (MaxSourceBytes / sizeof(T)))));
-            for (long k = 0; k < count; k += Vector256<T>.Count)
+            long k = 0;
+            for (; k <= count - Vector256<T>.Count; k += Vector256<T>.Count)
                 if (!Vector256.LessThanAll(Vector256.Abs(Vector256.Load(data + k)), bound))
+                    return false;
+            for (; k < count; k++)
+                if (!(T.Abs(data[k]) < bound[0]))
                     return false;
             return true;
         }

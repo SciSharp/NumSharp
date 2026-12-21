@@ -37,6 +37,34 @@ public class PrimeRadixTests
     }
 
     [TestMethod]
+    public unsafe void FrequencyGuardChecksTheLastScalarBeforeWriting()
+    {
+        if (!Vector256.IsHardwareAccelerated) return;
+        foreach (int length in new[] { 13, 17, 31, 43, 79, 89 })
+        {
+            var elements = new double[2 * length + 1];
+            var output = new double[elements.Length];
+            var roots = new double[2 * length];
+            fixed (double* parent = elements, dst = output, w = roots)
+            {
+                double* src = parent + 1;
+                var complex = Frequencies<double>.Create(length, 1, 1, w, complex: true);
+                var real = Frequencies<double>.Create(length, 1, 1, w, complex: false);
+                foreach (double value in new[] { double.NaN, double.PositiveInfinity, double.MaxValue })
+                {
+                    Array.Fill(output, -1.0);
+                    elements[^1] = value;
+                    Assert.IsFalse(complex.Complex(src, dst, true));
+                    Assert.IsFalse(real.Real(src + length, dst, true));
+                    Assert.IsFalse(real.Real(src + length, dst, false));
+                    Assert.IsTrue(output.All(x => x == -1));
+                    Assert.AreEqual(value, elements[^1]);
+                }
+            }
+        }
+    }
+
+    [TestMethod]
     public unsafe void LargePassFallsBackAtTheWorkingSetLimit()
     {
         const int p = 13;
@@ -56,7 +84,7 @@ public class PrimeRadixTests
     [TestMethod]
     public void OddRadicesPreserveViewOrderAndTransformDirection()
     {
-        foreach (int length in new[] { 28, 44, 52, 76, 104, 158, 169, 316, 632 })
+        foreach (int length in new[] { 13, 17, 28, 31, 43, 44, 52, 62, 76, 79, 89, 93, 104, 158, 169, 316, 632 })
         {
             using var parent = np.array(Enumerable.Range(0, length * 2).Select(i => (double)(i % 17 - 8)).ToArray());
             using var step = parent["1::2"];
