@@ -60,6 +60,10 @@ namespace NumSharp.Backends.Kernels
         };
 
         private const int Radius = 1024;
+        // exp2(-1024) is still nonzero and exp2(1023) is finite. Its
+        // saturated endpoints must include -1075 and +1024. Likewise
+        // the promoting float32 table needs -150 and +128.
+        private int SmallRadius => _op == UnaryOp.Exp2 && Avx2.IsSupported ? 256 : 128;
         private readonly UnaryOp _op;
         private readonly Lazy<Half[]> _bytes;
         private readonly Lazy<float[]> _shorts;
@@ -102,12 +106,13 @@ namespace NumSharp.Backends.Kernels
         // also have constant tails. Other operations must check the range.
         private float[] BuildSmall()
         {
-            short* samples = stackalloc short[256];
-            for (int i = 0; i < 256; i++) samples[i] = (short)(i - 128);
-            var compact = new float[256];
+            int radius = SmallRadius;
+            short* samples = stackalloc short[2 * radius];
+            for (int i = 0; i < 2 * radius; i++) samples[i] = (short)(i - radius);
+            var compact = new float[2 * radius];
             var promote = DirectILKernelGenerator.GetUnaryKernel(
                 new UnaryKernelKey(NPTypeCode.Int16, NPTypeCode.Single, _op, true));
-            long step = 1, count = 256;
+            long step = 1, count = compact.Length;
             fixed (float* p = compact)
                 promote(samples, p, &step, &count, 1, count);
             return compact;
@@ -144,7 +149,8 @@ namespace NumSharp.Backends.Kernels
 
         private double[] BuildWide()
         {
-            var table = new double[2 * Radius];
+            int radius = Radius + (_op == UnaryOp.Exp2 && Avx2.IsSupported ? 64 : 0);
+            var table = new double[2 * radius];
             // These are the double scalar calls in DirectILKernelGenerator.Unary.Math.
             // Each table index is exactly representable in double. Keep kernels
             // with their own numerical routines on the original generated path.
@@ -166,11 +172,11 @@ namespace NumSharp.Backends.Kernels
             if (scalar != null)
             {
                 for (int i = 0; i < table.Length; i++)
-                    table[i] = scalar(i - Radius);
+                    table[i] = scalar(i - radius);
                 return table;
             }
             for (int i = 0; i < table.Length; i++)
-                table[i] = i - Radius;
+                table[i] = i - radius;
             fixed (double* p = table)
                 Transform(_op, NPTypeCode.Double, p, table.Length);
             return table;
@@ -182,12 +188,21 @@ namespace NumSharp.Backends.Kernels
             if (_op == UnaryOp.Sign && input is not (NPTypeCode.Decimal or NPTypeCode.Complex))
                 return false;
             if (n < 512) return false;
-            if (_op == UnaryOp.Exp2 && input == NPTypeCode.Double && output == input &&
-                Avx2.IsSupported && Fma.IsSupported)
+            if (input == output && Exponentials.Supported(_op, input))
             {
-                if (n < 4096 || n > int.MaxValue || !Runs((ulong*)src, (ulong*)dst, (int)n, kernel))
-                    return NDFloatMath.TryExp2Dense((double*)src, (double*)dst, n);
-                return true;
+                if (n <= int.MaxValue && (n >= 4096 || _op == UnaryOp.Expm1) &&
+                    (input == NPTypeCode.Single ? Runs((uint*)src, (uint*)dst, (int)n, kernel)
+                                               : Runs((ulong*)src, (ulong*)dst, (int)n, kernel)))
+                    return true;
+                // The ordinary contiguous float32 exp and exp2 loops already
+                // use AVX2. Override only when a wider register is available.
+                if (input == NPTypeCode.Single && _op != UnaryOp.Expm1 && !Avx512F.IsSupported)
+                    return false;
+                return input == NPTypeCode.Single
+                    ? Exponentials.Worthwhile((float*)src, n, 1, _op) &&
+                      Exponentials.TryRun((float*)src, (float*)dst, n, _op)
+                    : Exponentials.Worthwhile((double*)src, n, 1, _op) &&
+                      Exponentials.TryRun((double*)src, (double*)dst, n, _op);
             }
             // Only extend the new operations to promoting integer loops. Keep
             // the existing thresholds and dispatch for floating-point inputs.
@@ -214,11 +229,14 @@ namespace NumSharp.Backends.Kernels
                 {
                     fixed (float* p = _small.Value)
                     {
-                        float* values = p + 128;
-                        if (input == NPTypeCode.Int16 && _op is UnaryOp.Tanh or UnaryOp.Atanh or UnaryOp.Sinh or UnaryOp.Cosh)
-                            LookupHyperbolic((short*)src, (float*)dst, n, values);
-                        else if (Avx2.IsSupported && input != NPTypeCode.Int16 && _op is UnaryOp.Tanh or UnaryOp.Sinh or UnaryOp.Cosh)
-                            LookupHyperbolic((ushort*)src, (float*)dst, n, values);
+                        int radius = SmallRadius;
+                        float* values = p + radius;
+                        bool gather = _op is UnaryOp.Tanh or UnaryOp.Sinh or UnaryOp.Cosh ||
+                                      (Avx2.IsSupported && Exponentials.IsExp(_op));
+                        if (input == NPTypeCode.Int16 && (gather || _op == UnaryOp.Atanh))
+                            LookupClamped((short*)src, (float*)dst, n, values, radius);
+                        else if (Avx2.IsSupported && input != NPTypeCode.Int16 && gather)
+                            LookupClamped((ushort*)src, (float*)dst, n, values, radius);
                         else if (input == NPTypeCode.Int16)
                             for (long i = 0; i < n; i++)
                                 ((float*)dst)[i] = values[Math.Clamp((int)((short*)src)[i], -128, 127)];
@@ -368,20 +386,21 @@ namespace NumSharp.Backends.Kernels
         // Without AVX2, keep the range-checked scalar sinh/cosh loop.
         // Scalar clamping is more expensive for in-range integers.
         private bool HasConstantTails => _op is UnaryOp.ASin or UnaryOp.ACos or UnaryOp.Expm1
-            or UnaryOp.Tanh or UnaryOp.Atanh || (Avx2.IsSupported && _op is UnaryOp.Sinh or UnaryOp.Cosh);
+            or UnaryOp.Tanh or UnaryOp.Atanh ||
+            (Avx2.IsSupported && _op is UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Exp or UnaryOp.Exp2);
 
         private bool UseSmallDomain => _op is UnaryOp.Asinh or UnaryOp.Acosh or UnaryOp.Log2 or UnaryOp.Log1p;
 
         // Signed words can hit either saturated tail with equal probability.
         // Clamp eight indices before the gather, without branching on the sign.
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        private static void LookupHyperbolic<T>(T* src, float* dst, long n, float* center) where T : unmanaged
+        private static void LookupClamped<T>(T* src, float* dst, long n, float* center, int radius) where T : unmanaged
         {
             long i = 0;
             if (Avx2.IsSupported)
             {
-                var lo = Vector256.Create(-128);
-                var hi = Vector256.Create(127);
+                var lo = Vector256.Create(-radius);
+                var hi = Vector256.Create(radius - 1);
                 for (; i <= n - 8; i += 8)
                 {
                     var words = Vector128.Load(src + i);
@@ -397,7 +416,7 @@ namespace NumSharp.Backends.Kernels
                 // Complement negatives so -128 and +127 both map to 127.
                 int x = typeof(T) == typeof(short) ? ((short*)src)[i] : ((ushort*)src)[i];
                 int sign = x >> 31;
-                dst[i] = center[Math.Min(x ^ sign, 127) ^ sign];
+                dst[i] = center[Math.Min(x ^ sign, radius - 1) ^ sign];
             }
         }
 
@@ -411,7 +430,8 @@ namespace NumSharp.Backends.Kernels
 
         internal bool CanUseWide(long n) => _op != UnaryOp.Sign && n >= 512 &&
             (n >= 4096 || _wide.IsValueCreated ||
-             (Avx2.IsSupported && (_op is UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Tanh || Logarithms.IsLog(_op))));
+             (Avx2.IsSupported && (_op is UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Tanh ||
+                                   Logarithms.IsLog(_op) || Exponentials.IsExp(_op))));
 
         // Use the same tables for noncontiguous, unmasked 1-D and 2-D inputs.
         // The caller owns a fresh C-order destination. A miss discards the
@@ -440,6 +460,10 @@ namespace NumSharp.Backends.Kernels
                     var table = signed ? _shorts : _ushorts;
                     if (table.IsValueCreated)
                         return LookupView((ushort*)src, (float*)dst, s, table.Value, 0);
+                    if (Avx2.IsSupported && Exponentials.IsExp(_op))
+                        return signed
+                            ? SaturatingView((short*)src, (float*)dst, s, _small.Value)
+                            : SaturatingView((ushort*)src, (float*)dst, s, _small.Value);
                     return signed
                         ? LookupView((short*)src, (float*)dst, s, _small.Value, 128)
                         : LookupView((ushort*)src, (float*)dst, s, _small.Value, 128);
@@ -460,8 +484,26 @@ namespace NumSharp.Backends.Kernels
 
         private bool WideView<T>(T* src, double* dst, Shape shape) where T : unmanaged, IBinaryInteger<T>
         {
+            if (Avx2.IsSupported && Exponentials.IsExp(_op))
+                return SaturatingView(src, dst, shape, _wide.Value);
             if (unchecked((ulong)(long.CreateSaturating(*src) + Radius)) >= 2 * Radius) return false;
             return LookupView(src, dst, shape, _wide.Value, Radius);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static bool SaturatingView<T, U>(T* src, U* dst, Shape shape, U[] table)
+            where T : unmanaged, IBinaryInteger<T> where U : unmanaged
+        {
+            long cols = shape.dimensions[^1], rows = shape.size / cols, step = shape.strides[^1];
+            int radius = table.Length / 2;
+            fixed (U* values = table)
+                for (long row = 0; row < rows; row++, src += shape.strides[0])
+                {
+                    T* x = src;
+                    for (long i = 0; i < cols; i++, x += step)
+                        *dst++ = values[radius + Math.Clamp(int.CreateSaturating(*x), -radius, radius - 1)];
+                }
+            return true;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
@@ -559,21 +601,24 @@ namespace NumSharp.Backends.Kernels
                 // For asin, acos and atanh keep the ordinary loop's
                 // out-of-domain NaN on each side of [-1, 1].
                 // Saturating conversion also puts the upper half of uint64 on the correct side.
-                fixed (double* values = _wide.Value)
+                var table = _wide.Value;
+                int radius = table.Length / 2;
+                fixed (double* values = table)
                 {
                     long i = 0;
                     // Keep the prefix scan within a small working set.
                     // Reading a large array in full before filling the result
                     // costs more than streaming the lookup and stores together.
-                    if (Avx2.IsSupported && _op is UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Tanh && n <= 262144 &&
+                    if (Avx2.IsSupported && (_op is UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Tanh ||
+                        Exponentials.IsExp(_op)) && n <= 262144 &&
                         src[0] == src[1] && src[0] == src[15])
                     {
                         int end = new ReadOnlySpan<T>(src, (int)n).IndexOfAnyExcept(src[0]);
                         if (end < 0) end = (int)n;
                         if (end >= 16)
                         {
-                            long x = Math.Clamp(long.CreateSaturating(src[0]), -Radius, Radius - 1);
-                            new Span<double>(dst, end).Fill(values[x + Radius]);
+                            long x = Math.Clamp(long.CreateSaturating(src[0]), -radius, radius - 1);
+                            new Span<double>(dst, end).Fill(values[x + radius]);
                             i = end;
                         }
                     }
@@ -581,24 +626,24 @@ namespace NumSharp.Backends.Kernels
                     {
                         // Clamp in the input type before treating the indices
                         // as signed offsets from the middle of the table.
-                        T lo = T.CreateSaturating(-Radius), hi = T.CreateChecked(Radius - 1);
+                        T lo = T.CreateSaturating(-radius), hi = T.CreateChecked(radius - 1);
                         if (sizeof(T) == 4)
                             for (; i <= n - 4; i += 4)
                             {
                                 var x = Vector128.Min(Vector128.Max(Vector128.Load(src + i), Vector128.Create(lo)), Vector128.Create(hi));
-                                Avx2.GatherVector256(values + Radius, x.AsInt32(), 8).Store(dst + i);
+                                Avx2.GatherVector256(values + radius, x.AsInt32(), 8).Store(dst + i);
                             }
                         else
                             for (; i <= n - 4; i += 4)
                             {
                                 var x = Vector256.Min(Vector256.Max(Vector256.Load(src + i), Vector256.Create(lo)), Vector256.Create(hi));
-                                Avx2.GatherVector256(values + Radius, x.AsInt64(), 8).Store(dst + i);
+                                Avx2.GatherVector256(values + radius, x.AsInt64(), 8).Store(dst + i);
                             }
                     }
                     for (; i < n; i++)
                     {
-                        long x = Math.Clamp(long.CreateSaturating(src[i]), -Radius, Radius - 1);
-                        dst[i] = values[x + Radius];
+                        long x = Math.Clamp(long.CreateSaturating(src[i]), -radius, radius - 1);
+                        dst[i] = values[x + radius];
                     }
                 }
             }

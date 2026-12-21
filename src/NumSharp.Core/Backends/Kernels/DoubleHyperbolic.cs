@@ -97,7 +97,7 @@ internal static unsafe class DoubleHyperbolic
         }
         // The upper region uses exp itself. Adding one to expm1 would
         // introduce a second rounding.
-        var exp = NDFloatMath.ExpCoshUnit(a);
+        var exp = NDFloatMath.ExpReduced(a);
         var big = D(0.5) * exp + D(0.5) / exp;
         return Vector256.ConditionalSelect(lower, small, big);
     }
@@ -183,7 +183,7 @@ internal static unsafe class DoubleHyperbolic
         }
         // The upper region uses exp itself. Adding one to expm1 would
         // introduce a second rounding.
-        var exp = NDFloatMath.ExpCoshUnit(a);
+        var exp = NDFloatMath.ExpReduced(a);
         var big = W(0.5) * exp + W(0.5) / exp;
         return Vector512.ConditionalSelect(lower, small, big);
     }

@@ -77,14 +77,22 @@ namespace NumSharp.Utilities
             return ~safe.ExtractMostSignificantBits() & 15u;
         }
 
-        // FMA reduction for the host-checked upper branch of cosh.
-        // Adding 1.5 * 2^52 rounds a * (128 / ln 2) to k. The bottom
-        // seven bits select the table row, the next bit supplies the
-        // factor of two on [ln 2, 1]. Keep the scalar library's split
-        // of -ln(2)/128 and its degree-five polynomial and FMA order.
+        // Normal-range exp for host-checked exponential and cosh loops.
+        // The shift rounds a * (128 / ln 2) to k. Its low seven bits
+        // select the table row, the higher bits adjust the exponent.
+        // For pow(2, x), retain the low part of x * ln(2) until after
+        // reducing the high part, in the same order as the host.
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static unsafe Vector256<double> ExpCoshUnit(Vector256<double> a)
+        internal static unsafe Vector256<double> ExpReduced(Vector256<double> a, bool binary = false)
         {
+            var correction = Vector256<double>.Zero;
+            if (binary)
+            {
+                var ln2 = Vector256.Create(0.6931471805599453);
+                var hi = a * ln2;
+                correction = a * Vector256.Create(2.3190468138462996e-17) + Fma.MultiplySubtract(a, ln2, hi);
+                a = hi;
+            }
             var shift = Vector256.Create(6755399441055744.0);
             var z = Fma.MultiplyAdd(a, Vector256.Create(184.6649652337873), shift);
             var kd = z - shift;
@@ -97,18 +105,27 @@ namespace NumSharp.Utilities
             }
             var r = Fma.MultiplyAdd(kd, Vector256.Create(-0.005415212348111709), a);
             r = Fma.MultiplyAdd(kd, Vector256.Create(-1.2864023111638346e-14), r);
+            if (binary) r += correction;
             var r2 = r * r;
             var p = Fma.MultiplyAdd(r, Vector256.Create(0.16666666666665886), Vector256.Create(0.49999999999996786));
             var q = Fma.MultiplyAdd(r, Vector256.Create(0.008333335853059549), Vector256.Create(0.0416666808410674));
             var t = Fma.MultiplyAdd(r2, p, r + tail);
             t = Fma.MultiplyAdd(r2 * r2, q, t);
-            var scale = (h.AsInt64() + ((z.AsInt64() & Vector256.Create(128L)) << 45)).AsDouble();
+            var scale = (h.AsInt64() + ((z.AsInt64() & Vector256.Create(-128L)) << 45)).AsDouble();
             return Fma.MultiplyAdd(t, scale, scale);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static unsafe Vector512<double> ExpCoshUnit(Vector512<double> a)
+        internal static unsafe Vector512<double> ExpReduced(Vector512<double> a, bool binary = false)
         {
+            var correction = Vector512<double>.Zero;
+            if (binary)
+            {
+                var ln2 = Vector512.Create(0.6931471805599453);
+                var hi = a * ln2;
+                correction = a * Vector512.Create(2.3190468138462996e-17) + Avx512F.FusedMultiplySubtract(a, ln2, hi);
+                a = hi;
+            }
             var shift = Vector512.Create(6755399441055744.0);
             var z = Avx512F.FusedMultiplyAdd(a, Vector512.Create(184.6649652337873), shift);
             var kd = z - shift;
@@ -123,18 +140,19 @@ namespace NumSharp.Utilities
             }
             var r = Avx512F.FusedMultiplyAdd(kd, Vector512.Create(-0.005415212348111709), a);
             r = Avx512F.FusedMultiplyAdd(kd, Vector512.Create(-1.2864023111638346e-14), r);
+            if (binary) r += correction;
             var r2 = r * r;
             var p = Avx512F.FusedMultiplyAdd(r, Vector512.Create(0.16666666666665886), Vector512.Create(0.49999999999996786));
             var q = Avx512F.FusedMultiplyAdd(r, Vector512.Create(0.008333335853059549), Vector512.Create(0.0416666808410674));
             var t = Avx512F.FusedMultiplyAdd(r2, p, r + tail);
             t = Avx512F.FusedMultiplyAdd(r2 * r2, q, t);
-            var scale = (h.AsInt64() + ((z.AsInt64() & Vector512.Create(128L)) << 45)).AsDouble();
+            var scale = (h.AsInt64() + ((z.AsInt64() & Vector512.Create(-128L)) << 45)).AsDouble();
             return Avx512F.FusedMultiplyAdd(t, scale, scale);
         }
 
         // For i = 0..127, evaluate t = 2^(i/128) with 100 decimal digits.
         // High[i] = round64(t), Low[i] = round64(t / High[i] - 1).
-        private static ReadOnlySpan<double> Exp2High =>
+        internal static ReadOnlySpan<double> Exp2High =>
         [
             1.0, 1.0054299011128027, 1.0108892860517005, 1.016378314910953,
             1.0218971486541166, 1.0274459491187637, 1.0330248790212284, 1.0386341019613787,

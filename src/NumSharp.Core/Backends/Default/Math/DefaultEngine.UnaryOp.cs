@@ -780,15 +780,17 @@ namespace NumSharp.Backends
             // The result already has the iterator's output layout. A one- or
             // two-dimensional view with unit output stride can use dense math
             // on each run after gathering any non-unit input stride.
-            if ((op is UnaryOp.Exp2 or UnaryOp.ASin or UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Tanh || Logarithms.IsLog(op)) &&
+            if ((op is UnaryOp.ASin or UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Tanh ||
+                 Logarithms.IsLog(op) || Exponentials.IsExp(op)) &&
                 inputType == outputType && inputType is NPTypeCode.Double or NPTypeCode.Single &&
                 DirectILKernelGenerator.Enabled && System.Runtime.Intrinsics.X86.Avx2.IsSupported &&
                 System.Runtime.Intrinsics.X86.Fma.IsSupported && !nd.Shape.IsBroadcasted && !inputStrictF &&
                 resultShape.IsContiguous && nd.ndim is 1 or 2 && nd.size >= 512 && nd.Shape.dimensions[^1] >= 64)
             {
-                bool enabled = op is UnaryOp.Exp2 or UnaryOp.ASin
-                    ? inputType == NPTypeCode.Double && (op == UnaryOp.Exp2 || DoubleAsin.Supported)
-                    : DenseUnaryLookup.CanVectorizeHyperbolic(op, inputType) || Logarithms.Supported(op, inputType);
+                bool enabled = op == UnaryOp.ASin
+                    ? inputType == NPTypeCode.Double && DoubleAsin.Supported
+                    : DenseUnaryLookup.CanVectorizeHyperbolic(op, inputType) ||
+                      Logarithms.Supported(op, inputType) || Exponentials.Supported(op, inputType);
                 if (enabled && (inputType == NPTypeCode.Double
                         ? TryStridedRealMath<double>(nd, result, op)
                         : TryStridedRealMath<float>(nd, result, op)))
@@ -914,7 +916,7 @@ namespace NumSharp.Backends
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private NDArray NewUnaryResult(UnaryOp op, NPTypeCode outputType, Shape shape)
-            => outputType == NPTypeCode.Double && Logarithms.IsLog(op)
+            => outputType == NPTypeCode.Double && (Logarithms.IsLog(op) || Exponentials.IsExp(op))
                 ? NDArray.NewDoubleOverwriteBuffer(shape, this)
                 : NewArray(outputType, shape, false);
 
@@ -926,6 +928,8 @@ namespace NumSharp.Backends
             T* input = (T*)nd.Address + shape.offset;
             T* output = (T*)result.Address;
             if (Logarithms.IsLog(op) && !Logarithms.Worthwhile(input, cols, step, op, rows, shape.strides[0]))
+                return false;
+            if (Exponentials.IsExp(op) && !Exponentials.Worthwhile(input, cols, step, op, rows, shape.strides[0]))
                 return false;
             // The AVX2 tanh loop falls back to four scalar operations
             // whenever one lane is nonfinite. Avoid gathering a copy
@@ -969,7 +973,7 @@ namespace NumSharp.Backends
                 return operation switch
                 {
                     UnaryOp.ASin => DoubleAsin.TryApply((double*)src, (double*)dst, length, first),
-                    UnaryOp.Exp2 => NDFloatMath.TryExp2Dense((double*)src, (double*)dst, length, first),
+                    UnaryOp.Exp or UnaryOp.Exp2 or UnaryOp.Expm1 => Exponentials.TryRun(src, dst, length, operation, first),
                     _ => DenseUnaryLookup.TryHyperbolicRun(src, dst, length, first, operation)
                 };
             }
