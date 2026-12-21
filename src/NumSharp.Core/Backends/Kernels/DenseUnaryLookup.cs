@@ -494,8 +494,13 @@ namespace NumSharp.Backends.Kernels
         private static bool SaturatingView<T, U>(T* src, U* dst, Shape shape, U[] table)
             where T : unmanaged, IBinaryInteger<T> where U : unmanaged
         {
-            long cols = shape.dimensions[^1], rows = shape.size / cols, step = shape.strides[^1];
             int radius = table.Length / 2;
+            // A direct range-checked lookup is cheaper for small integers.
+            // A miss is safe to retry because the output is fresh. The
+            // endpoint check in LookupView rejects wide ranges immediately.
+            if (LookupView(src, dst, shape, table, radius)) return true;
+
+            long cols = shape.dimensions[^1], rows = shape.size / cols, step = shape.strides[^1];
             fixed (U* values = table)
                 for (long row = 0; row < rows; row++, src += shape.strides[0])
                 {

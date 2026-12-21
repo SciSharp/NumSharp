@@ -117,7 +117,7 @@ internal static unsafe class Exponentials
             for (; i <= n - 16; i += 16)
             {
                 var x = Vector512.Load(src + i);
-                (binary ? NDFloatMath.Exp2(x) : NDFloatMath.Exp(x)).Store(dst + i);
+                (binary ? NDFloatMath.Exp2Wide(x) : NDFloatMath.Exp(x)).Store(dst + i);
             }
         for (; i <= n - 8; i += 8)
         {
@@ -352,7 +352,14 @@ internal static unsafe class Exponentials
                 safe &= Vector512.LessThan(x, D8(NDLog1pExpm1Math.Expm1BandLow)) |
                         Vector512.GreaterThan(x, D8(NDLog1pExpm1Math.Expm1BandHigh));
             var y = NDFloatMath.ExpReduced(x, binary);
-            if (minus) y -= D8(1);
+            if (minus)
+            {
+                var small = Vector512.LessThan(abs, D8(SmallLimit));
+                var tiny = Vector512.LessThan(abs, D8(5.551115123125783e-17));
+                var reduced = Small(Vector512.AndNot(x & small, tiny));
+                y = Vector512.ConditionalSelect(small, Vector512.ConditionalSelect(tiny, x, reduced), y - D8(1));
+                safe |= small;
+            }
             y.Store(dst + i);
             uint retry = (uint)(~safe).ExtractMostSignificantBits();
             if (retry != 0) Repair(src + i, dst + i, retry, op);
@@ -360,8 +367,20 @@ internal static unsafe class Exponentials
         for (; i < n; i++) dst[i] = Scalar(src[i], op);
     }
 
-    // The host expf inside expm1f differs from NumPy's float32 exp.
-    // Use every fourth entry of the 128-bin exp table for 2^(k/32).
+    // Pack the 32 centers once for two register lookups on AVX-512.
+    // Each permute reads the low four index bits. Bit four chooses the pair.
+    private static class Centers
+    {
+        internal static readonly Vector512<double> A = Load(0), B = Load(8), C = Load(16), D = Load(24);
+
+        private static Vector512<double> Load(int start)
+        {
+            Span<double> entries = stackalloc double[8];
+            for (int i = 0; i < entries.Length; i++) entries[i] = NDFloatMath.Exp2High[4 * (start + i)];
+            return Vector512.Create<double>(entries);
+        }
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static Vector512<double> ExpF(Vector512<double> x)
     {
@@ -371,10 +390,9 @@ internal static unsafe class Exponentials
         var k = rounded.AsInt64();
         var index = k & Vector512.Create(31L);
         var r = z - (rounded - shift);
-        Vector512<double> h;
-        fixed (double* table = NDFloatMath.Exp2High)
-            h = Vector512.Create(Avx2.GatherVector256(table, index.GetLower() << 2, 8),
-                Avx2.GatherVector256(table, index.GetUpper() << 2, 8));
+        var lo = Avx512F.PermuteVar8x64x2(Centers.A, index, Centers.B);
+        var hi = Avx512F.PermuteVar8x64x2(Centers.C, index, Centers.D);
+        var h = Vector512.ConditionalSelect(Vector512.LessThan(index, Vector512.Create(16L)).AsDouble(), lo, hi);
         h = (h.AsInt64() + ((k - index) << 47)).AsDouble();
         var p = Avx512F.FusedMultiplyAdd(r, D8(1.6938359250920212e-06), D8(0.00023459809789509004));
         var q = Avx512F.FusedMultiplyAdd(r, D8(0.021660849396613134), D8(1));
@@ -418,7 +436,21 @@ internal static unsafe class Exponentials
                 safe &= Vector512.LessThan(abs, D8(86));
             }
             // Round before subtracting one, just like MathF.Exp(x) - 1f.
-            (Avx512F.ConvertToVector256Single(y) - Vector256.Create(1f)).Store(dst + i);
+            var result = Avx512F.ConvertToVector256Single(y) - Vector256.Create(1f);
+            if (!OperatingSystem.IsWindows())
+            {
+                // A single small lane is frequent in otherwise ordinary
+                // arrays. Evaluate the two independent expressions in
+                // parallel and reserve scalar repair for the band edges.
+                var small = Vector512.LessThan(abs, D8(SmallLimit));
+                var tiny = Vector512.LessThan(abs, D8(5.551115123125783e-17));
+                var reduced = Small(a & small);
+                var near = Avx512F.ConvertToVector256Single(Vector512.ConditionalSelect(tiny, a, reduced));
+                result = Vector256.ConditionalSelect(Vector256.LessThan(Vector256.Abs(x),
+                    Vector256.Create((float)SmallLimit)), near, result);
+                safe |= small;
+            }
+            result.Store(dst + i);
             uint retry = (uint)(~safe).ExtractMostSignificantBits();
             if (retry != 0) Repair(src + i, dst + i, retry);
         }

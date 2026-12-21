@@ -287,6 +287,22 @@ namespace NumSharp.Utilities
             return Vector256.ConditionalSelect(unf, zero, res);
         }
 
+        // The explicit AVX-512 loop can skip special-value masks and the
+        // denormal scaling branch when every result is in the normal range.
+        // Since n is the nearest integer, x - n is exact even before widening.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Vector512<float> Exp2Wide(Vector512<float> x)
+        {
+            if (!Vector512.LessThanAll(Vector512.Abs(x), Vector512.Create(124f)))
+                return Exp2(x);
+            var n = Avx512F.RoundScale(x, 0);
+            var r = x - n;
+            var low = Exp2Poly(Avx512F.ConvertToVector512Double(r.GetLower()));
+            var high = Exp2Poly(Avx512F.ConvertToVector512Double(r.GetUpper()));
+            var f = Vector512.Create(Avx512F.ConvertToVector256Single(low), Avx512F.ConvertToVector256Single(high));
+            return (f.AsInt32() + (Avx512F.ConvertToVector512Int32(n) << 23)).AsSingle();
+        }
+
         /// <summary>float32 <c>2^x</c>, 16 lanes at a time. See <see cref="Exp2(float)"/>.</summary>
         [MethodImpl(MethodImplOptions.AggressiveOptimization | MethodImplOptions.AggressiveInlining)]
         public static Vector512<float> Exp2(Vector512<float> x)
