@@ -607,7 +607,9 @@ namespace NumSharp.Backends.Kernels
                 // out-of-domain NaN on each side of [-1, 1].
                 // Saturating conversion also puts the upper half of uint64 on the correct side.
                 var table = _wide.Value;
-                int radius = table.Length / 2;
+                // Only the AVX2 exp2 table has wider saturated endpoints.
+                // A fixed bound avoids per-element clamp checks on scalar CPUs.
+                int radius = Avx2.IsSupported ? table.Length / 2 : Radius;
                 fixed (double* values = table)
                 {
                     long i = 0;

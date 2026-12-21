@@ -78,7 +78,11 @@ internal static unsafe class Exponentials
         long rows = 1, long rowStep = 0) where T : unmanaged
     {
         if (typeof(T) == typeof(float) && op != UnaryOp.Expm1) return true;
-        if (typeof(T) == typeof(double) && op == UnaryOp.Exp2 && !Host.Double) return true;
+        if (typeof(T) == typeof(double) && op == UnaryOp.Exp2) return true;
+        // On AVX2 Windows gathering long float32 expm1 runs costs more
+        // than the scalar loop outside the small-argument region.
+        bool gathered = typeof(T) == typeof(float) && OperatingSystem.IsWindows() &&
+                        !Avx512F.IsSupported && step != 1 && cols >= 512;
         int rejected = 0;
         for (int i = 0; i < 16; i++)
         {
@@ -86,7 +90,8 @@ internal static unsafe class Exponentials
             if (rows > 1) at += (i * (rows - 1) / 15) * rowStep;
             double x = typeof(T) == typeof(float) ? ((float*)src)[at] : ((double*)src)[at];
             double limit = typeof(T) == typeof(float) ? (OperatingSystem.IsWindows() ? 16 : 86)
-                : op == UnaryOp.Exp2 ? 736 : 512;
+                : 512;
+            if (gathered) limit = SmallLimit;
             if (!(Math.Abs(x) < limit) ||
                 (op == UnaryOp.Expm1 && Math.Abs(x) >= SmallLimit && x >= -0.6931472 && x <= 0.4054652))
                 if (++rejected > 5) return false;
@@ -96,8 +101,14 @@ internal static unsafe class Exponentials
 
     internal static bool TryRun<T>(T* src, T* dst, long n, UnaryOp op, bool first = true) where T : unmanaged
     {
-        if (typeof(T) == typeof(double) && op == UnaryOp.Exp2 && !Host.Double)
-            return NDFloatMath.TryExp2Dense((double*)src, (double*)dst, n, first);
+        if (typeof(T) == typeof(double) && op == UnaryOp.Exp2)
+        {
+            // The older guarded reduction spans a wider exponent range.
+            // Retain it on tiles where frequent repairs would dominate.
+            double* x = (double*)src;
+            if (!Host.Double || NeedsWideRange(x, n))
+                return NDFloatMath.TryExp2Dense(x, (double*)dst, n, first);
+        }
         if (typeof(T) == typeof(double))
             DoubleLoop((double*)src, (double*)dst, n, op);
         else if (op == UnaryOp.Expm1)
@@ -105,6 +116,14 @@ internal static unsafe class Exponentials
         else
             SingleLoop((float*)src, (float*)dst, n, op == UnaryOp.Exp2);
         return true;
+    }
+
+    private static bool NeedsWideRange(double* src, long n)
+    {
+        int outside = 0;
+        for (int i = 0; i < 16; i++)
+            if (!(Math.Abs(src[i * (n / 16)]) < 736) && ++outside >= 2) return true;
+        return false;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
@@ -231,7 +250,10 @@ internal static unsafe class Exponentials
             if (minus)
                 safe &= Vector256.LessThan(x, D4(NDLog1pExpm1Math.Expm1BandLow)) |
                         Vector256.GreaterThan(x, D4(NDLog1pExpm1Math.Expm1BandHigh));
-            var y = NDFloatMath.ExpReduced(x, binary);
+            // exp and exp2 round to one below 2^-54. Avoid feeding
+            // subnormals to the reduction. Minus-one lanes are repaired.
+            var reduced = Vector256.AndNot(x, Vector256.LessThan(abs, D4(5.551115123125783e-17)));
+            var y = NDFloatMath.ExpReduced(reduced, binary);
             if (minus) y -= D4(1);
             y.Store(dst + i);
             uint retry = (uint)(~safe).ExtractMostSignificantBits();
@@ -351,15 +373,11 @@ internal static unsafe class Exponentials
             if (minus)
                 safe &= Vector512.LessThan(x, D8(NDLog1pExpm1Math.Expm1BandLow)) |
                         Vector512.GreaterThan(x, D8(NDLog1pExpm1Math.Expm1BandHigh));
-            var y = NDFloatMath.ExpReduced(x, binary);
-            if (minus)
-            {
-                var small = Vector512.LessThan(abs, D8(SmallLimit));
-                var tiny = Vector512.LessThan(abs, D8(5.551115123125783e-17));
-                var reduced = Small(Vector512.AndNot(x & small, tiny));
-                y = Vector512.ConditionalSelect(small, Vector512.ConditionalSelect(tiny, x, reduced), y - D8(1));
-                safe |= small;
-            }
+            // exp and exp2 round to one below 2^-54. Avoid feeding
+            // subnormals to the reduction. Minus-one lanes are repaired.
+            var reduced = Vector512.AndNot(x, Vector512.LessThan(abs, D8(5.551115123125783e-17)));
+            var y = NDFloatMath.ExpReduced(reduced, binary);
+            if (minus) y -= D8(1);
             y.Store(dst + i);
             uint retry = (uint)(~safe).ExtractMostSignificantBits();
             if (retry != 0) Repair(src + i, dst + i, retry, op);
@@ -436,21 +454,7 @@ internal static unsafe class Exponentials
                 safe &= Vector512.LessThan(abs, D8(86));
             }
             // Round before subtracting one, just like MathF.Exp(x) - 1f.
-            var result = Avx512F.ConvertToVector256Single(y) - Vector256.Create(1f);
-            if (!OperatingSystem.IsWindows())
-            {
-                // A single small lane is frequent in otherwise ordinary
-                // arrays. Evaluate the two independent expressions in
-                // parallel and reserve scalar repair for the band edges.
-                var small = Vector512.LessThan(abs, D8(SmallLimit));
-                var tiny = Vector512.LessThan(abs, D8(5.551115123125783e-17));
-                var reduced = Small(a & small);
-                var near = Avx512F.ConvertToVector256Single(Vector512.ConditionalSelect(tiny, a, reduced));
-                result = Vector256.ConditionalSelect(Vector256.LessThan(Vector256.Abs(x),
-                    Vector256.Create((float)SmallLimit)), near, result);
-                safe |= small;
-            }
-            result.Store(dst + i);
+            (Avx512F.ConvertToVector256Single(y) - Vector256.Create(1f)).Store(dst + i);
             uint retry = (uint)(~safe).ExtractMostSignificantBits();
             if (retry != 0) Repair(src + i, dst + i, retry);
         }
