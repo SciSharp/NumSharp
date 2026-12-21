@@ -26,7 +26,7 @@ public class PriorityGapTests
             using var sparseResult = np.reciprocal(sparse);
             var answer = Enumerable.Range(1, 3 * length).Select(i => expected[i % 7]).ToArray();
             CollectionAssert.AreEqual(answer, denseResult.ToArray<int>());
-            CollectionAssert.AreEqual(answer.Reverse().ToArray(), flippedResult.ToArray<int>());
+            CollectionAssert.AreEqual(Enumerable.Reverse(answer).ToArray(), flippedResult.ToArray<int>());
             CollectionAssert.AreEqual(Enumerable.Range(1, length).Select(i => expected[(3 * i) % 7]).ToArray(),
                 sparseResult.ToArray<int>());
         }
@@ -64,6 +64,14 @@ public class PriorityGapTests
     [TestMethod]
     public void ReciprocalMaskedOverlapAndCast()
     {
+        using var scalar = NDArray.Scalar(-1);
+        using var reciprocal = np.reciprocal(scalar);
+        Assert.AreEqual(-1, reciprocal.GetAtIndex<int>(0));
+        Assert.IsFalse(reciprocal.flags.writeable);
+        using var provided = np.zeros(new Shape(1), np.int32);
+        Assert.AreSame(provided, np.reciprocal(scalar, provided));
+        Assert.IsTrue(provided.flags.writeable);
+        Assert.AreEqual(-1, provided.GetAtIndex<int>(0));
         using var a = np.array(new[] { 2, 1, 0, 7, -1, 2 });
         using var reverse = a["::-1"];
         using var mask = np.array(new[] { true, true, true, false, true, false });
@@ -96,7 +104,7 @@ public class PriorityGapTests
     public void CubeRootsMatchLocalLibmIncludingSignsAndVectorTails()
     {
         const int n = 8195;
-        var rng = new Random(221);
+        var rng = new System.Random(221);
         var doubles = new double[n];
         var singles = new float[n];
         rng.NextBytes(System.Runtime.InteropServices.MemoryMarshal.AsBytes(doubles.AsSpan()));

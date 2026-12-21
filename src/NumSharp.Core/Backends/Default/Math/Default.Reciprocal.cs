@@ -48,7 +48,7 @@ namespace NumSharp.Backends
                 using var converted = loopType == nd.GetTypeCode ? null : Cast(nd, loopType, copy: true);
                 var tmp = ReciprocalInteger(converted ?? nd);
                 if (@out is null && where is null)
-                    return tmp;
+                    return tmp.PyArray_Return();
                 using (tmp)
                     return ExecuteUnaryOp(tmp, UnaryOp.Positive, tmp.GetTypeCode, @out, where);
             }
