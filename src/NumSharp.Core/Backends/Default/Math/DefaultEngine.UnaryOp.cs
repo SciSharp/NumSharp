@@ -771,7 +771,7 @@ namespace NumSharp.Backends
             if (nd.size >= 4096 && nd.ndim is 1 or 2 && !nd.Shape.IsBroadcasted && !inputStrictF &&
                 resultShape.IsContiguous && DirectILKernelGenerator.Enabled &&
                 (inputType != outputType || inputType == NPTypeCode.Half) &&
-                DenseUnaryLookup.For(op) is { } lookup && lookup.TryApplyStrided(nd, result))
+                DenseUnaryLookup.TryApplyStrided(op, nd, result))
             {
                 GC.KeepAlive(nd);
                 return result;

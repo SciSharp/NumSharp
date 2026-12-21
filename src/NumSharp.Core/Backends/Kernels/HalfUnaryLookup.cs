@@ -39,7 +39,7 @@ namespace NumSharp.Backends.Kernels
                     or UnaryOp.ASin or UnaryOp.ACos or UnaryOp.ATan
                     or UnaryOp.Asinh or UnaryOp.Acosh or UnaryOp.Atanh
                     or UnaryOp.Deg2Rad or UnaryOp.Rad2Deg
-                    or UnaryOp.Cbrt or UnaryOp.Square or UnaryOp.Sqrt)
+                    or UnaryOp.Cbrt or UnaryOp.Square or UnaryOp.Sqrt or UnaryOp.Reciprocal)
                     tables[(int)op] = new HalfUnaryLookup(op);
             }
             return tables;

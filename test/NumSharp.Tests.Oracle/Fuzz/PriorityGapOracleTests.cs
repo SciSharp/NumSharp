@@ -77,6 +77,22 @@ public class PriorityGapOracleTests
         }
     }
 
+    [TestMethod]
+    public void EveryHalfReciprocalEncoding()
+    {
+        // np.reciprocal(np.arange(65536, dtype='u2').view('f2')).tobytes()
+        const string expected = "b983d60543db927bdaedc88a4fe2febfbac709d38887eb113fedeec0b4222b18";
+        var bits = new ushort[4 * 65536];
+        for (int i = 0; i < 65536; ++i) bits[4 * i + 3] = (ushort)i;
+        using var storage = np.array(bits);
+        using var all = storage.view(np.float16);
+        using var warm = np.reciprocal(all);
+        using var view = all["3::4"];
+        using var dense = view.copy();
+        Digest(np.reciprocal(dense), expected);
+        Digest(np.reciprocal(view), expected);
+    }
+
     private static void Digest(NDArray result, string expected)
     {
         using (result)

@@ -452,7 +452,20 @@ namespace NumSharp.Backends.Kernels
         // Use the same tables for noncontiguous, unmasked 1-D and 2-D inputs.
         // The caller owns a fresh C-order destination. A miss discards the
         // partial result and lets the regular iterator overwrite it from zero.
-        internal bool TryApplyStrided(NDArray nd, NDArray result)
+        internal static bool TryApplyStrided(UnaryOp op, NDArray nd, NDArray result)
+        {
+            // Same-type binary16 loops have their own eligibility list. They
+            // need no promoting integer table, even on a non-unit stride.
+            if (nd.typecode == NPTypeCode.Half && result.typecode == NPTypeCode.Half)
+            {
+                var shape = nd.Shape;
+                return HalfUnaryLookup.For(op)?.GetTable(shape.size) is { } bits &&
+                       LookupView((ushort*)nd.Address + shape.offset, (ushort*)result.Address, shape, bits, 1);
+            }
+            return For(op) is { } lookup && lookup.TryPromotingView(nd, result);
+        }
+
+        private bool TryPromotingView(NDArray nd, NDArray result)
         {
             if (_op == UnaryOp.Sign) return false;
             var s = nd.Shape;
@@ -486,8 +499,6 @@ namespace NumSharp.Backends.Kernels
                 case NPTypeCode.Half:
                     return nd.typecode switch
                     {
-                        NPTypeCode.Half when HalfUnaryLookup.For(_op)?.GetTable(s.size) is { } bits =>
-                            LookupView((ushort*)src, (ushort*)dst, s, bits, 1),
                         NPTypeCode.SByte => LookupView((sbyte*)src, (Half*)dst, s, _bytes.Value, 128),
                         NPTypeCode.Byte => LookupView(src, (Half*)dst, s, _bytes.Value, 128),
                         NPTypeCode.Boolean => LookupView(src, (Half*)dst, s, _bytes.Value, 128, 130),

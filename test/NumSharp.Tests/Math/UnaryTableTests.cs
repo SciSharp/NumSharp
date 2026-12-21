@@ -16,7 +16,8 @@ namespace NumSharp.Tests.Math
         [
             .. Ops, UnaryOp.Exp, UnaryOp.Sin, UnaryOp.Expm1, UnaryOp.Log2, UnaryOp.Log, UnaryOp.Cos,
             UnaryOp.ASin, UnaryOp.Cbrt, UnaryOp.ACos, UnaryOp.Tanh, UnaryOp.Atanh, UnaryOp.Log1p,
-            UnaryOp.Acosh, UnaryOp.Asinh, UnaryOp.Deg2Rad, UnaryOp.Rad2Deg, UnaryOp.Square, UnaryOp.Sqrt
+            UnaryOp.Acosh, UnaryOp.Asinh, UnaryOp.Deg2Rad, UnaryOp.Rad2Deg, UnaryOp.Square, UnaryOp.Sqrt,
+            UnaryOp.Reciprocal
         ];
 
         private static NDArray Apply(UnaryOp op, NDArray x, NDArray dst = null, NDArray mask = null, DType dtype = null)
@@ -46,6 +47,7 @@ namespace NumSharp.Tests.Math
                 UnaryOp.Rad2Deg => np.rad2deg(x, dst, mask, dtype),
                 UnaryOp.Square => np.square(x, dst, mask, dtype),
                 UnaryOp.Sqrt => np.sqrt(x, dst, mask, dtype),
+                UnaryOp.Reciprocal => np.reciprocal(x, dst, mask, dtype),
                 _ => throw new ArgumentOutOfRangeException(nameof(op))
             };
 
