@@ -168,7 +168,7 @@ namespace NumSharp.Backends.Sorting
 
         // Flip the sign bit on nonnegative lanes, all bits on negative lanes.
         // Stop BEFORE a vector with -0 or NaN so the scalar tail sees every exceptional value.
-        private static long FloatKeys<T>(T* data, T* keys, long n, T infinity)
+        internal static long FloatKeys<T>(T* data, T* keys, long n, T infinity)
             where T : unmanaged, IBinaryInteger<T>, IMinMaxValue<T>
         {
             long i = 0;
@@ -184,7 +184,7 @@ namespace NumSharp.Backends.Sorting
             return i;
         }
 
-        private static long FloatValues<T>(T* data, T* keys, long n) where T : unmanaged, IBinaryInteger<T>, IMinMaxValue<T>
+        internal static long FloatValues<T>(T* data, T* keys, long n) where T : unmanaged, IBinaryInteger<T>, IMinMaxValue<T>
         {
             long i = 0;
             if (!Vector256.IsHardwareAccelerated) return i;

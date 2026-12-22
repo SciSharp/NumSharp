@@ -134,6 +134,15 @@ namespace NumSharp.Backends
             if (return_index || return_inverse || typeof(T) == typeof(Half))
                 return uniqueFlatArgsorted<T>(a, n, return_index, return_inverse, return_counts, equal_nan);
 
+            if (n >= 512 && n <= 1L << 28)
+            {
+                var small = typeof(T) == typeof(double)
+                    ? UniqueInterval<double>(a, return_counts)
+                    : UniqueInterval<float>(a, return_counts);
+                if (small.values is not null)
+                    return return_counts ? new[] { small.values, small.counts } : new[] { small.values };
+            }
+
             var sorted = a.flatten();
             SortUniqueFloats(sorted);
             return EmitOutputs<T>(sorted, null, false, false, return_counts, equal_nan);
