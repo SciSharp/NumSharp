@@ -11,6 +11,12 @@ namespace NumSharp.Backends.Kernels;
 /// </summary>
 internal static unsafe class ByteMultiply
 {
+#if NET10_0_OR_GREATER
+    internal static MixedTypeKernel SelectBySize(MixedTypeKernel packed, MixedTypeKernel streaming)
+        => (a, b, dst, sa, sb, shape, ndim, n) =>
+            (n >= (1 << 20) ? streaming : packed)(a, b, dst, sa, sb, shape, ndim, n);
+#endif
+
     internal static MixedTypeKernel Kernel(ExecutionPath path) => path switch
     {
         ExecutionPath.SimdFull => (a, b, dst, _, _, _, _, n) => Pairs((byte*)a, (byte*)b, (byte*)dst, n),

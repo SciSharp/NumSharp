@@ -116,7 +116,17 @@ namespace NumSharp.Backends.Kernels
             if (key.Op == BinaryOp.Multiply && key.IsSameType && key.ResultType is NPTypeCode.Byte or NPTypeCode.SByte &&
                 key.Path is ExecutionPath.SimdFull or ExecutionPath.SimdScalarLeft or ExecutionPath.SimdScalarRight &&
                 System.Runtime.Intrinsics.X86.Avx2.IsSupported)
-                return ByteMultiply.Kernel(key.Path);
+            {
+                var packed = ByteMultiply.Kernel(key.Path);
+#if NET10_0_OR_GREATER
+                // The .NET 10 JIT vectorizes byte multiplication. On
+                // AVX-512 hosts its unrolled loop wins for streaming
+                // arrays while the packed path wins in cache.
+                if (System.Runtime.Intrinsics.X86.Avx512BW.IsSupported)
+                    return ByteMultiply.SelectBySize(packed, GenerateBinaryLoop(key));
+#endif
+                return packed;
+            }
 
             if (key.Op is BinaryOp.Mod or BinaryOp.FloorDivide && key.IsSameType &&
                 key.Path is ExecutionPath.SimdFull or ExecutionPath.SimdScalarLeft or ExecutionPath.SimdScalarRight &&
@@ -143,6 +153,11 @@ namespace NumSharp.Backends.Kernels
                     return halfArith;
             }
 
+            return GenerateBinaryLoop(key);
+        }
+
+        private static MixedTypeKernel GenerateBinaryLoop(MixedTypeKernelKey key)
+        {
             return key.Path switch
             {
                 ExecutionPath.SimdFull => GenerateSimdFullKernel(key),
