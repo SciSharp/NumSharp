@@ -116,6 +116,7 @@ namespace NumSharp.Backends.Iteration
         private readonly bool[] _isParam;
         private readonly Dictionary<NDExpr, NPTypeCode> _types;
         private readonly bool _vector;
+        private readonly NDExprNumbers _numbers;
         private readonly NDExprNodeMap<long> _workBelow = new();   // per node a part computes: its operations and those of all it reads
         private readonly NDExprNodeMap<bool> _raises = new();      // the nodes that raise for some values, or read one that does
         private readonly NDExprNodeMap<Part> _partOf = new();
@@ -126,13 +127,15 @@ namespace NumSharp.Backends.Iteration
         /// <param name="isParam">Per input, whether it is a hoisted 0-d parameter; null for none.</param>
         /// <param name="types">The typing pass's table.</param>
         /// <param name="vector">Whether its kernel has a vector body.</param>
-        private NDExprParts(NDExpr root, NPTypeCode[] inputTypes, bool[] isParam, Dictionary<NDExpr, NPTypeCode> types, bool vector)
+        /// <param name="numbers">The formulas among the inputs, or null.</param>
+        private NDExprParts(NDExpr root, NPTypeCode[] inputTypes, bool[] isParam, Dictionary<NDExpr, NPTypeCode> types, bool vector, NDExprNumbers numbers)
         {
             _root = root;
             _inputTypes = inputTypes;
             _isParam = isParam;
             _types = types;
             _vector = vector;
+            _numbers = numbers;
         }
 
         /// <summary>
@@ -146,15 +149,18 @@ namespace NumSharp.Backends.Iteration
         /// <param name="work">The expression's operations, each node counted once.</param>
         /// <param name="compile">Compiles one part, given its tree, its inputs' dtypes and which of them are parameters. Every
         ///     node must come out at the dtype <paramref name="types"/> has for it.</param>
+        /// <param name="numbers">The formulas of numbers among the inputs, or null. A part gets the formulas it reads back in its
+        ///     tree and computes them in its own prologue: the caller's parameter block does not have them.</param>
         /// <returns>The loop over the parts, or null when one kernel does better.</returns>
         internal static unsafe NDInnerLoopFunc TryCompile(NDExpr root, NPTypeCode[] inputTypes, bool[] isParam,
-            Dictionary<NDExpr, NPTypeCode> types, bool vector, int work, Func<NDExpr, NPTypeCode[], bool[], NDInnerLoopFunc> compile)
+            Dictionary<NDExpr, NPTypeCode> types, bool vector, int work, Func<NDExpr, NPTypeCode[], bool[], NDInnerLoopFunc> compile,
+            NDExprNumbers numbers = null)
         {
             // A quarter more than a part holds is cheaper left whole than cut.
             int most = vector ? VectorOperations : ScalarOperations;
             if (work <= most + most / 4)
                 return null;
-            var division = new NDExprParts(root, inputTypes, isParam, types, vector);
+            var division = new NDExprParts(root, inputTypes, isParam, types, vector, numbers);
             var parts = division.Divide(work, most);
             return parts.Count < 2 ? null : division.Compile(parts, compile).Run;
         }
@@ -353,11 +359,11 @@ namespace NumSharp.Backends.Iteration
             var types = new List<NPTypeCode>();
             var context = new NDExprBindContext
             {
-                InputRewrite = leaf => InputFor(leaf.Index, _inputTypes[leaf.Index]),
                 NodeInstead = node => ReferenceEquals(node, part.Root) || !_partOf.TryGet(node, out var its) || ReferenceEquals(its, part)
                     ? null
                     : InputFor(-1 - number[its], _types[node]),
             };
+            context.InputRewrite = leaf => _numbers?.FormulaOf(leaf.Index)?.BindArrays(context) ?? InputFor(leaf.Index, _inputTypes[leaf.Index]);
             var tree = part.Root.BindArrays(context);
             if (from.TrueForAll(IsParameter))
             {

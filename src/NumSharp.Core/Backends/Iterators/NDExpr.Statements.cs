@@ -96,7 +96,8 @@ namespace NumSharp.Backends.Iteration
             => engine.ExecuteBinaryOp(args[0], args[1], Op, @out, where, Dtype);
     }
 
-    /// <summary>A value that calls a delegate, evaluated once: several statements read it, or it reads no array.</summary>
+    /// <summary>A value that is evaluated once, before what reads it: one that calls a delegate and is read by several statements
+    /// or reads no array, or one that the call would repeat (NDExpr.Repeats.cs).</summary>
     internal sealed class NDExprValueStatement : NDExprStatement
     {
         /// <summary>Stores the value.</summary>
@@ -180,27 +181,57 @@ namespace NumSharp.Backends.Iteration
             if (fmax is null && once is null)
                 return null;
 
+            return Lower(bound, inputTypes.Length, (node, rebuilt) =>
+            {
+                if (fmax is not null && fmax.Contains(node))
+                {
+                    var left = rebuilt.OperandAt(0);
+                    var right = rebuilt.OperandAt(1);
+                    // An operand must be something NumPy's unfused call holds: an array (it reads an input) or a bare literal
+                    // (a Python scalar). An arithmetic expression of literals has no temporary, and a constant-only fmax
+                    // keeps its weak NEP 50 type in the fused tree: neither is lowered.
+                    bool leftReads = left.Holds(NDExprContent.Input), rightReads = right.Holds(NDExprContent.Input);
+                    if ((leftReads || rightReads) && (leftReads || left is ConstNode) && (rightReads || right is ConstNode))
+                        return new NDExprUfuncStatement(((BinaryNode)node).Op, NDExprStatementOperand.Of(left),
+                            NDExprStatementOperand.Of(right), nodeTypes[node]);
+                }
+
+                return once is not null && once.Contains(node)
+                    ? new NDExprValueStatement(NDExprStatementOperand.Of(rebuilt), nodeTypes[node])
+                    : null;
+            });
+        }
+
+        /// <summary>The plan that evaluates some values before the rest of a tree.</summary>
+        /// <param name="bound">The bound tree.</param>
+        /// <param name="inputCount">The number of its inputs.</param>
+        /// <param name="values">The nodes to evaluate first, at least one, none of them a leaf or the root.</param>
+        /// <param name="nodeTypes">The typing pass's table of the tree.</param>
+        /// <returns>The plan.</returns>
+        /// <exception cref="InsufficientExecutionStackException">The tree is too deep for this thread
+        /// (<see cref="NDExprStack"/>).</exception>
+        internal static NDExprStatementPlan EvaluatingFirst(NDExpr bound, int inputCount, HashSet<NDExpr> values,
+            IReadOnlyDictionary<NDExpr, NPTypeCode> nodeTypes)
+            => Lower(bound, inputCount, (node, rebuilt)
+                => values.Contains(node) ? new NDExprValueStatement(NDExprStatementOperand.Of(rebuilt), nodeTypes[node]) : null);
+
+        /// <summary>Takes statements out of a tree.</summary>
+        /// <param name="bound">The bound tree.</param>
+        /// <param name="inputCount">The number of its inputs.</param>
+        /// <param name="statementOf">Asked for every node, with the node over what already took its operands' place: the statement
+        /// that computes it, or null for one that stays.</param>
+        /// <returns>The plan, or null when every node stays.</returns>
+        private static NDExprStatementPlan Lower(NDExpr bound, int inputCount, Func<NDExpr, NDExpr, NDExprStatement> statementOf)
+        {
             var statements = new List<NDExprStatement>();
             var remainder = bound.BindArrays(new NDExprBindContext
             {
                 NodeRewrite = (node, rebuilt) =>
                 {
-                    if (fmax is not null && fmax.Contains(node))
-                    {
-                        var left = rebuilt.OperandAt(0);
-                        var right = rebuilt.OperandAt(1);
-                        // An operand must be something NumPy's unfused call holds: an array (it reads an input) or a bare literal
-                        // (a Python scalar). An arithmetic expression of literals has no temporary, and a constant-only fmax
-                        // keeps its weak NEP 50 type in the fused tree: neither is lowered.
-                        bool leftReads = left.Holds(NDExprContent.Input), rightReads = right.Holds(NDExprContent.Input);
-                        if ((leftReads || rightReads) && (leftReads || left is ConstNode) && (rightReads || right is ConstNode))
-                            return Lowered(new NDExprUfuncStatement(((BinaryNode)node).Op, NDExprStatementOperand.Of(left),
-                                NDExprStatementOperand.Of(right), nodeTypes[node]));
-                    }
-
-                    return once is not null && once.Contains(node)
-                        ? Lowered(new NDExprValueStatement(NDExprStatementOperand.Of(rebuilt), nodeTypes[node]))
-                        : null;
+                    if (statementOf(node, rebuilt) is not { } statement)
+                        return null;
+                    statements.Add(statement);
+                    return NDExpr.Input(inputCount + statements.Count - 1);   // the leaf that stands for its result
                 },
             });
             if (statements.Count == 0)
@@ -221,14 +252,7 @@ namespace NumSharp.Backends.Iteration
                     return NDExpr.Input(k);
                 },
             });
-            return new NDExprStatementPlan(statements.ToArray(), remainder, inputTypes.Length, map.ToArray());
-
-            // Records a statement and gives the leaf that stands for its result.
-            NDExpr Lowered(NDExprStatement statement)
-            {
-                statements.Add(statement);
-                return NDExpr.Input(inputTypes.Length + statements.Count - 1);
-            }
+            return new NDExprStatementPlan(statements.ToArray(), remainder, inputCount, map.ToArray());
         }
 
         /// <summary>

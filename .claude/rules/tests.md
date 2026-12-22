@@ -215,8 +215,7 @@ mapped memory ends. Two tools make it fail:
   `OpenBugs.NDExpr.*.cs` (one partial class, `OpenBugsNDExprTests`) holds the 2026-12-22 review of the same
   engine, one file per finding; each header tells how the neighbourhood was searched and what the fix is. Wrong answers
   and crashes: `Operators` (`exprA == exprB` is the constant false, 188 of 658 operator
-  forms do not compile), `RepeatedWork` (a delegate
-  over a broadcast row runs per element of the result), `Delegates` (closures never collected, a multicast
+  forms do not compile), `Delegates` (closures never collected, a multicast
   delegate's handlers, `np.vectorize` with two outputs). Cost: `ShortRows` (one kernel call per row: a channel-last image
   is 6 times slower fused), `EngineKernels` and `ScalarTrees` (a function, a dtype edge or a cast without a vector body
   makes the whole tree scalar), `Literals` (a kernel per number, in `np.trapezoid` and `np.unwrap` too), `Reductions`
@@ -234,7 +233,8 @@ mapped memory ends. Two tools make it fail:
   one; `NDEvaluateStepTests`), a delegate over a 0-d array, `NDExpr.Select` as np.select (`NDEvaluateSelectTests`), the layout of a result through an
   intermediate (`NDEvaluateStatementLayoutTests`), `Lifetime` (a hoisted tree or handle read, and `out=` wrote, a disposed
   array's memory; `NDEvaluateLifetimeTests`), `ErrorParity` (complex operands without a loop, shapes that do not fit, a char
-  that rounded to float64; `NDEvaluateRefusalTests`). A garbage collection on the measuring thread writes deeper than the call, so a stack pin with
+  that rounded to float64; `NDEvaluateRefusalTests`), `RepeatedWork` (a part written twice, a function of a number or of a
+  broadcast row was computed for every element of the result, a delegate too; `NDEvaluateRepeatedWorkTests`). A garbage collection on the measuring thread writes deeper than the call, so a stack pin with
   a tight bound takes the smallest of a few measurements.
 - The LIFETIME OpenBugs (lost GC anchors) live in the Oracle project, because the bug exists only in optimized code and
   needs the lifetime child process (`oracle.md`): none is open; a new open gap gets a `Lifetime_LT<nn>_*` test beside the

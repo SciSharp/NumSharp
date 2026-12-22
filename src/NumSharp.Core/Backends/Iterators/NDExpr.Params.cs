@@ -169,6 +169,8 @@ namespace NumSharp.Backends.Iteration
         /// parameter is still a constant W mask.</param>
         /// <param name="paramRead">Per parameter, whether the tree reads it; null when all are read. An unread parameter
         /// gets no vector local (its scalar is still loaded): see the remarks.</param>
+        /// <param name="numbers">The formulas among the parameters, which the prologue computes from those before them
+        /// (NDExpr.Numbers.cs); null when every parameter is in the aux block.</param>
         /// <exception cref="InvalidOperationException">A parameter dtype the vector plan should have rejected reached the vector prologue.</exception>
         /// <remarks>
         /// The vector plan checks the dtypes of the tree's NODES, so it vouches only for parameters the tree reads. A
@@ -177,21 +179,28 @@ namespace NumSharp.Backends.Iteration
         /// vector has: <c>Average(int16, k * int16)</c> with a 0-d uint64 <c>k</c> asked the int16 lane of the values
         /// program for a 1024-bit uint64 vector ("SIMD width 1024 not supported").
         /// </remarks>
-        public void EmitPrologue(ILGenerator il, LocalBuilder[] scalarLocals, LocalBuilder[]? vectorLocals, NPTypeCode lane, int auxByteOffset, bool mixedWidth = false, bool sameWidth = false, bool[]? paramRead = null)
+        public void EmitPrologue(ILGenerator il, LocalBuilder[] scalarLocals, LocalBuilder[]? vectorLocals, NPTypeCode lane, int auxByteOffset, bool mixedWidth = false, bool sameWidth = false, bool[]? paramRead = null, NDExprNumbers? numbers = null)
         {
             for (int j = 0; j < ParamTypes.Length; j++)
             {
                 var t = ParamTypes[j];
                 scalarLocals[j] = il.DeclareLocal(DirectILKernelGenerator.GetClrType(t));
-                il.Emit(OpCodes.Ldarg_3);
-                int off = auxByteOffset + SlotBytes * j;
-                if (off > 0)
+                int input = Array.IndexOf(ParamIndex!, j);
+                if (numbers?.FormulaOf(input) is not null)
+                    numbers.EmitFormula(il, input, this, scalarLocals);
+                else
                 {
-                    il.Emit(OpCodes.Ldc_I4, off);
-                    il.Emit(OpCodes.Conv_I);
-                    il.Emit(OpCodes.Add);
+                    il.Emit(OpCodes.Ldarg_3);
+                    int off = auxByteOffset + SlotBytes * j;
+                    if (off > 0)
+                    {
+                        il.Emit(OpCodes.Ldc_I4, off);
+                        il.Emit(OpCodes.Conv_I);
+                        il.Emit(OpCodes.Add);
+                    }
+                    DirectILKernelGenerator.EmitLoadIndirect(il, t);
                 }
-                DirectILKernelGenerator.EmitLoadIndirect(il, t);
+
                 il.Emit(OpCodes.Stloc, scalarLocals[j]);
 
                 // Nothing reads an unread parameter's vector, and the plan never checked its container (see remarks).
@@ -229,11 +238,10 @@ namespace NumSharp.Backends.Iteration
                 // parameter broadcasts its value; a bool parameter in W-mode is a constant lane mask
                 // (all-ones / zero), the same representation the shell gives a broadcast bool operand.
                 vectorLocals[j] = il.DeclareLocal(VectorMethodCache.V(DirectILKernelGenerator.VectorBits, DirectILKernelGenerator.GetSimdLaneType(lane)));
-                if (lane == NPTypeCode.Half)
+                if (lane == NPTypeCode.Half && t == NPTypeCode.Half)
                 {
                     // A Half tree's lane is Vector256<ushort> of raw f16 bits; the scalar local is a
-                    // Half STRUCT, so reinterpret it to its ushort pattern before broadcasting (the
-                    // plan only admits Half operands into a Half tree, so t == Half here).
+                    // Half STRUCT, so reinterpret it to its ushort pattern before broadcasting.
                     il.Emit(OpCodes.Ldloc, scalarLocals[j]);
                     il.EmitCall(OpCodes.Call, s_halfToUInt16Bits, null);
                     DirectILKernelGenerator.EmitVectorCreate(il, NPTypeCode.Half);

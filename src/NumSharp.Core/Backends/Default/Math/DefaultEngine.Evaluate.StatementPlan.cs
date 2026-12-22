@@ -22,6 +22,7 @@ namespace NumSharp.Backends
         /// order, then the remainder over the original inputs and the statements' results, with the call's keywords.
         /// </summary>
         /// <param name="program">The program (<see cref="NDExprProgram.StatementPlan"/> non-null).</param>
+        /// <param name="plan">The statements: the program's own, or those this call's shapes ask for.</param>
         /// <param name="inputs">The call's inputs, in the program's input order.</param>
         /// <param name="out">The caller's out= array, or null.</param>
         /// <param name="options">The call's resolved keywords.</param>
@@ -30,9 +31,8 @@ namespace NumSharp.Backends
         /// does not have the result's shape.</exception>
         /// <exception cref="TypeError">out= cannot hold the result's dtype under the casting rule.</exception>
         /// <exception cref="ArgumentException">where= is not a bool array.</exception>
-        private NDArray EvaluateStatementPlan(NDExprProgram program, NDArray[] inputs, NDArray @out, in NDEvaluateOptions options)
+        private NDArray EvaluateStatementPlan(NDExprProgram program, NDExprStatementPlan plan, NDArray[] inputs, NDArray @out, in NDEvaluateOptions options)
         {
-            var plan = program.StatementPlan;
             int n = plan.InputCount, count = plan.Statements.Length;
             var all = new NDArray[n + count];
             Array.Copy(inputs, all, n);
@@ -87,6 +87,58 @@ namespace NumSharp.Backends
                     behind[k]?.Dispose();
                 }
             }
+        }
+
+        /// <summary>
+        /// The parts of an expression that this call would compute over and over, because they read operands that it repeats.
+        /// </summary>
+        /// <param name="program">The program: one that runs as a loop or a reduction.</param>
+        /// <param name="inputs">The call's inputs, in the program's input order.</param>
+        /// <returns>The plan that evaluates them first, or null: the usual call, whose operands have one shape, and one whose
+        /// operands do not broadcast, which the evaluation reports.</returns>
+        private static NDExprStatementPlan PartsToEvaluateFirst(NDExprProgram program, NDArray[] inputs)
+        {
+            var isParam = program.IsParam;
+            long[] first = null;
+            bool differ = false;
+            int axes = 0;
+            double most = 1;   // the elements of the result, or more: every small call ends here
+            for (int i = 0; i < inputs.Length; i++)
+            {
+                if (isParam is not null && isParam[i])
+                    continue;
+                var shape = inputs[i].Shape;
+                var own = shape.dimensions;
+                axes = Math.Max(axes, own.Length);
+                most *= shape.size;
+                first ??= own;
+                differ |= !own.AsSpan().SequenceEqual(first);
+            }
+
+            // (The nodes keep a bit per axis.)
+            if (!differ || axes > 62 || program.Repeats is not { } repeats || !repeats.MayPay(most))
+                return null;
+
+            // The joint shape, the last axis first.
+            Span<long> dims = stackalloc long[axes];
+            dims.Fill(1);
+            for (int i = 0; i < inputs.Length; i++)
+            {
+                if (isParam is not null && isParam[i])
+                    continue;
+                var own = inputs[i].Shape.dimensions;
+                for (int k = 0; k < own.Length; k++)
+                {
+                    ref long dim = ref dims[own.Length - 1 - k];
+                    if (own[k] == 1 || own[k] == dim)
+                        continue;
+                    if (dim != 1)
+                        return null;
+                    dim = own[k];
+                }
+            }
+
+            return repeats.PlanFor(program, inputs, dims);
         }
 
         /// <summary>

@@ -203,6 +203,17 @@ namespace NumSharp.Backends.Kernels
                 foreach (var known in Volatile.Read(ref _mixed))
                     if (known.Repeating == repeating && known.Backwards == backwards)
                         return known.Run;
+                return EmitMixed(repeating, backwards);
+            }
+
+            /// <summary>Emits the method of <see cref="MethodFor(ulong, ulong)"/>, unless another thread just has.</summary>
+            /// <param name="repeating">The inputs that repeat.</param>
+            /// <param name="backwards">The inputs that go backwards.</param>
+            /// <returns>The method.</returns>
+            /// <remarks>Apart from the search, which runs once per row: the emitter captures the pattern, and C# allocates what a
+            /// lambda captures where the method that contains it begins, used or not.</remarks>
+            private NDInnerLoopFunc EmitMixed(ulong repeating, ulong backwards)
+            {
                 lock (_emitting)
                 {
                     foreach (var known in _mixed)

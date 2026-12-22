@@ -289,6 +289,9 @@ namespace NumSharp.Backends.Iteration
             return still;
         }
 
+        /// <summary>Whether no node is computed from numbers alone.</summary>
+        internal bool IsEmpty => _computed.Count == 0;
+
         /// <summary>Whether a value stands still.</summary>
         /// <param name="node">A node of the expression.</param>
         /// <returns>False for one that reads an operand the iterator streams, a 0-d one of a positional program

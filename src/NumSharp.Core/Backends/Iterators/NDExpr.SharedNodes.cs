@@ -32,7 +32,7 @@ namespace NumSharp.Backends.Iteration
         ///     A stretch of the scalar kernel that runs as a whole: its body, or one branch of a <see cref="WhereNode"/>. What
         ///     is computed in a block exists for the rest of that block and for the blocks inside it, nowhere else.
         /// </summary>
-        private sealed class Block
+        internal sealed class Block
         {
             /// <summary>The block around this one, or null for the kernel's body.</summary>
             internal readonly Block Outer;

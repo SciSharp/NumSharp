@@ -402,11 +402,18 @@ namespace NumSharp.Backends.Iteration
     {
         private readonly StringBuilder _text;
         private readonly NDExprNodeMap<int> _written = new();
+        private readonly NDExprNodeMap<int> _numbers;
         private int _position;
 
         /// <summary>Starts a text.</summary>
         /// <param name="text">Receives it.</param>
-        internal NDExprSignature(StringBuilder text) => _text = text;
+        /// <param name="numbers">Names for nodes, or null. A node that has one is written as it, so that the text of a node whose
+        /// operands are named is its own part of a structure alone (NDExpr.EqualNodes.cs).</param>
+        internal NDExprSignature(StringBuilder text, NDExprNodeMap<int> numbers = null)
+        {
+            _text = text;
+            _numbers = numbers;
+        }
 
         /// <summary>Writes a node: its own text the first time, <c>@</c> and the position it was first written at every other
         /// time.</summary>
@@ -418,6 +425,12 @@ namespace NumSharp.Backends.Iteration
         internal void Write(NDExpr node)
         {
             NDExprStack.Descend();
+            if (_numbers is not null && !node.IsLeaf && _numbers.TryGet(node, out int number))
+            {
+                _text.Append('#').Append(number);
+                return;
+            }
+
             int here = _position++;
             if (node.IsLeaf || _written.TryAdd(node, here, out int first))
                 node.WriteNode(_text, this);

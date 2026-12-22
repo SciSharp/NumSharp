@@ -223,6 +223,29 @@ namespace NumSharp.Tests.Fuzz
             }
         }
 
+        /// <summary>
+        ///     The evaluate tier again with every part that a call repeats evaluated first (<c>NDExprRepeats</c>), which over the
+        ///     corpus' small operands the engine finds cheaper to repeat. How an expression is divided never shows in its answer,
+        ///     its layout or its refusals.
+        /// </summary>
+        /// <remarks>The limit is the process's own: a tier that replays at the same time divides its expressions too, to the same
+        ///     answers.</remarks>
+        [TestMethod]
+        [TestCategory("FuzzMatrix")]
+        public void EvaluateInParts()
+        {
+            long limit = NumSharp.Backends.Iteration.NDExprRepeats.WorthAnEvaluation;
+            NumSharp.Backends.Iteration.NDExprRepeats.WorthAnEvaluation = 0;
+            try
+            {
+                RunHostLibmCorpus("evaluate.jsonl");
+            }
+            finally
+            {
+                NumSharp.Backends.Iteration.NDExprRepeats.WorthAnEvaluation = limit;
+            }
+        }
+
         [TestMethod]
         [TestCategory("FuzzMatrix")]
         public void Where() => RunCorpus("where.jsonl");

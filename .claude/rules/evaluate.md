@@ -65,6 +65,28 @@ pinned in `NDEvaluateTests.cs`.
 - Gates: `NDEvaluateSharedNodeTests` (random graphs against their statements, a counting delegate read from every place, every
   factory of the library by reflection), corpus block C14, `OpenBugs.NDExpr.SharedNodes.cs` (kernel size, walks, stages).
 
+## Work done once
+
+- EQUAL PARTS are one node: `NDExprProgram.Build` merges them (`NDExprEqualNodes`), whoever wrote them, by the text each node
+  writes into the kernel key over its operands' numbers. So `WriteNode` must say every setting that changes the result. Not
+  merged: a part that calls a delegate (`f(x) - f(x)` calls f twice), a reduction, and parts that only different branches of a
+  where compute, since a scalar kernel computes one branch per element (a part is given up only for an equal one in the same
+  block of code or one around it).
+- A FORMULA OF NUMBERS (0-d operands and literals: `x * Exp(k)`) leaves the loop: `NDExprNumbers` makes each largest one an
+  input of the tree, a parameter whose value the kernel's prologue computes. The vector plan is asked about the tree without
+  them and about the inputs it still reads. A part that calls a delegate stays (a prologue runs once per inner loop). A formula
+  that raises does so whether or not a branch reads it, as NumPy's statement does.
+- A PART OVER AN OPERAND THAT THE CALL REPEATS (`m * Exp(row)`) is evaluated first, over its own elements:
+  `NDExprRepeats.PlanFor` finds the largest parts with fewer axes than what reads them, and the rest runs over their results
+  through the statement plan's machinery (`NDExprStatementPlan.EvaluatingFirst`, a few plans per program). It is the CALL's
+  shapes that decide, and the work it saves must be worth an evaluation (`WorthAnEvaluation`, in additions; `CostOf`): small
+  calls repeat the work instead. A part that calls a delegate is always evaluated first, because how often it runs is visible.
+- Never write a lambda into a method that runs per row or per call: C# allocates what it captures where the method begins, used
+  or not. The choice of a kernel's loop did that, 40 bytes per row.
+- Gates: `NDEvaluateRepeatedWorkTests` (nodes, formulas and plans counted; random repetitions, every pair of dtypes, divided and
+  undivided calls against their statements), the oracle's third replay of the evaluate corpus with the limit at 0
+  (`EvaluateInParts`), `OpenBugs.NDExpr.RepeatedWork.cs`.
+
 ## Kernels: a loop per memory pattern, parts for a large tree
 
 - A fused kernel is a `FusedLoop`: ONE METHOD PER MEMORY PATTERN (every operand contiguous; which inputs repeat an element and

@@ -51,13 +51,25 @@ namespace NumSharp.Backends.Iteration
     {
         private static int Bits => DirectILKernelGenerator.VectorBits;
 
-        private static Type Clr(NPTypeCode t) => DirectILKernelGenerator.GetClrType(t);
+        /// <summary>The element type of a lane's vector: the dtype's own, or the 16 bits of a float16, which no vector type
+        /// takes.</summary>
+        /// <param name="t">The dtype.</param>
+        /// <returns>The CLR type.</returns>
+        private static Type Clr(NPTypeCode t) => t == NPTypeCode.Half ? typeof(ushort) : DirectILKernelGenerator.GetClrType(t);
 
         /// <summary>[mask(V&lt;W&gt;)] → [value(V&lt;W&gt;)]: <c>mask &amp; One</c> — exact 1/0 lanes (bool→number).</summary>
+        /// <param name="il">The kernel's IL stream.</param>
+        /// <param name="w">The dtype of the value.</param>
         internal static void EmitMaskToNumeric(ILGenerator il, NPTypeCode w)
         {
             var clr = Clr(w);
-            il.EmitCall(OpCodes.Call, VectorMethodCache.One(Bits, clr), null);
+            if (w == NPTypeCode.Half)
+            {
+                il.Emit(OpCodes.Ldc_I4, 0x3C00);   // the bits of 1.0
+                DirectILKernelGenerator.EmitVectorCreate(il, NPTypeCode.UInt16);
+            }
+            else
+                il.EmitCall(OpCodes.Call, VectorMethodCache.One(Bits, clr), null);
             EmitAnd(il, clr);
         }
 
@@ -357,6 +369,27 @@ namespace NumSharp.Backends.Iteration
             sameWidth = false;
             if (DirectILKernelGenerator.VectorBits == 0)
                 return false;
+
+            // An input that the tree does not read decides nothing: a number that only a formula reads (NDExpr.Numbers.cs), an
+            // operand of an average's other tree. Every leaf that is read is in the typing pass's table.
+            var read = new bool[inputTypes.Length];
+            foreach (var node in nodeTypes.Keys)
+                if (node is InputNode leaf)
+                    read[leaf.Index] = true;
+            if (Array.IndexOf(read, false) >= 0)
+            {
+                var types = new List<NPTypeCode>();
+                var mask = new List<bool>();
+                for (int i = 0; i < inputTypes.Length; i++)
+                    if (read[i])
+                    {
+                        types.Add(inputTypes[i]);
+                        mask.Add(isParam is not null && i < isParam.Length && isParam[i]);
+                    }
+
+                inputTypes = types.ToArray();
+                isParam = mask.ToArray();
+            }
 
             // One pass over the inputs answers three questions: is there any bool input, is any
             // bool input STREAMED (a hoisted 0-d bool parameter is a portable constant mask and

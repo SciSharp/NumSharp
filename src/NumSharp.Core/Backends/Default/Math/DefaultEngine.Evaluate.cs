@@ -370,7 +370,11 @@ namespace NumSharp.Backends
             // The nodes that are NumPy statements of their own run before the remainder (NDExpr.Statements.cs): a float
             // fmax / fmin, whose answers depend on NumPy's inner-loop calls, and a delegate's value NumPy computes once.
             if (program.StatementPlan is not null)
-                return EvaluateStatementPlan(program, inputs, @out, options);
+                return EvaluateStatementPlan(program, program.StatementPlan, inputs, @out, options);
+
+            // A part over an operand that this call repeats is a statement over that operand's own elements (NDExpr.Repeats.cs).
+            if (PartsToEvaluateFirst(program, inputs) is { } parts)
+                return EvaluateStatementPlan(program, parts, inputs, @out, options);
 
             // A power whose exponent this call repeats, or a clip whose bounds it does, may be NumPy's other loop, with other
             // answers (NDExpr.Steps.cs). Everything below computes with the program for the loops NumPy runs.

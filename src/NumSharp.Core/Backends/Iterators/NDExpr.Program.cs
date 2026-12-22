@@ -170,6 +170,27 @@ namespace NumSharp.Backends.Iteration
             return program;
         }
 
+        private NDExprRepeats _repeats;
+        private bool _repeatsListed;
+
+        /// <summary>
+        /// The nodes that a call may repeat, listed when one first has operands of different shapes; null when there are none, for
+        /// a program over text and for one that runs in statements.
+        /// </summary>
+        internal NDExprRepeats Repeats
+        {
+            get
+            {
+                // Two threads may both list them, to the same effect. The Volatile pair publishes them before the flag.
+                if (Volatile.Read(ref _repeatsListed))
+                    return _repeats;
+                if (TextPlan is null && StatementPlan is null && DirectOp.Kind == NDExprDirectKind.None)
+                    _repeats = NDExprStack.WithRoom(() => NDExprRepeats.Of(this));
+                Volatile.Write(ref _repeatsListed, true);
+                return _repeats;
+            }
+        }
+
         private NDExprLayouts _layouts;
 
         /// <summary>
@@ -618,6 +639,7 @@ namespace NumSharp.Backends.Iteration
             // A reduction is root-only, whatever the inputs: checked before the text lowering too, so a misplaced
             // reduction is reported the same way over text and over numbers.
             ThrowIfReductionMisplaced(bound);
+            bound = NDExprEqualNodes.Merge(bound);
 
             // Text inputs: the nodes that compute on text become per-call stages (NDExpr.Text.cs), and the numeric
             // remainder over their results is resolved per call through the positional program cache — so this program
