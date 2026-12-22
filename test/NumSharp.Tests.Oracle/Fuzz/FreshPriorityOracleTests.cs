@@ -9,6 +9,38 @@ namespace NumSharp.Tests.Fuzz;
 public class FreshPriorityOracleTests
 {
     [TestMethod]
+    public void DivmodRoundoffAndTheDivisorSignOfZero()
+    {
+        // NumPy 2.5.4 floor_divide and remainder on np.resize(..., 1025).
+        double[] a = [1, -1, 2, -2, -0d, -0d, 7, -7, 0];
+        double[] b = [.1, .1, .1, .1, 1, -1, -3, 3, -1];
+        double[] q = [9, -10, 19, -20, -0d, 0, -3, -3, -0d];
+        Check<double>(q, [0.09999999999999995, 5.551115123125783e-17, 0.0999999999999999,
+            1.1102230246251565e-16, 0, -0d, -2, 2, -0d]);
+        Check<float>(q, [0.09999998658895493, 1.4901161193847656e-08, 0.09999997168779373,
+            2.9802322387695312e-08, 0, -0d, -2, 2, -0d]);
+        Check<Half>([10, -11, 20, -21, -0d, 0, -3, -3, -0d],
+            [0.000244140625, 0.0997314453125, 0.00048828125, 0.0994873046875, 0, -0d, -2, 2, -0d]);
+
+        void Check<T>(double[] quotient, double[] remainder) where T : unmanaged, System.Numerics.IFloatingPointIeee754<T>
+        {
+            using var x = np.array(Enumerable.Range(0, 1025).Select(i => T.CreateTruncating(a[i % 9])).ToArray());
+            using var y = np.array(Enumerable.Range(0, 1025).Select(i => T.CreateTruncating(b[i % 9])).ToArray());
+            using var div = np.floor_divide(x, y);
+            using var mod = np.mod(x, y);
+            var dv = div.ToArray<T>();
+            var mv = mod.ToArray<T>();
+            for (int i = 0; i < 1025; i++)
+            {
+                Assert.AreEqual(BitConverter.DoubleToInt64Bits(quotient[i % 9]),
+                    BitConverter.DoubleToInt64Bits(double.CreateTruncating(dv[i])));
+                Assert.AreEqual(BitConverter.DoubleToInt64Bits(remainder[i % 9]),
+                    BitConverter.DoubleToInt64Bits(double.CreateTruncating(mv[i])));
+            }
+        }
+    }
+
+    [TestMethod]
     public void Float32NaturalLogAtTheReductionBoundary()
     {
         // np.log(np.resize(bits.view(np.float32), 1025)).view(np.uint32)

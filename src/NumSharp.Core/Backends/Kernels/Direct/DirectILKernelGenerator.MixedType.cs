@@ -113,6 +113,16 @@ namespace NumSharp.Backends.Kernels
         /// </summary>
         private static MixedTypeKernel GenerateMixedTypeKernel(MixedTypeKernelKey key)
         {
+            if (key.Op == BinaryOp.Multiply && key.IsSameType && key.ResultType is NPTypeCode.Byte or NPTypeCode.SByte &&
+                key.Path is ExecutionPath.SimdFull or ExecutionPath.SimdScalarLeft or ExecutionPath.SimdScalarRight &&
+                System.Runtime.Intrinsics.X86.Avx2.IsSupported)
+                return ByteMultiply.Kernel(key.Path);
+
+            if (key.Op is BinaryOp.Mod or BinaryOp.FloorDivide && key.IsSameType &&
+                key.Path is ExecutionPath.SimdFull or ExecutionPath.SimdScalarLeft or ExecutionPath.SimdScalarRight &&
+                DivisionSupported(key.ResultType))
+                return DivisionKernel(key.ResultType, key.Op == BinaryOp.Mod, key.Path);
+
             // f16 elementwise min/max family — the comparison is defined on the raw bit
             // pattern (sign-magnitude order), so (Half,Half)→Half maximum/minimum/fmax/fmin
             // ride static bit-level AVX2 kernels with zero float conversions (the f16 op class
@@ -248,6 +258,8 @@ namespace NumSharp.Backends.Kernels
         /// <returns>True when the kernel's main loop is SIMD on this host.</returns>
         internal static bool IsVectorizedSameTypeBinary(BinaryOp op, NPTypeCode type)
         {
+            if (op is BinaryOp.Mod or BinaryOp.FloorDivide)
+                return DivisionSupported(type);
             if (op == BinaryOp.ATan2 && type == NPTypeCode.Double)
                 return DoubleAtan2.Supported;
             if (op == BinaryOp.ATan2 && type is NPTypeCode.Single or NPTypeCode.Half)
