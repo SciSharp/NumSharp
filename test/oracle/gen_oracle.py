@@ -15960,6 +15960,7 @@ def gen_windows():
 #   lb:0|1                     weak Python bool
 #   lc:<re>;<im>               weak Python complex
 #   lh:<float>                 STRONG np.float16 scalar (Half in C#)
+#   no:0                       an argument left out: Python's None, a null node (a bound of clip)
 #   <fn>(<arg>,...)            a node — see _EV_BINARY / _EV_UNARY / where
 #   <name>=<expr>|...|<expr>   named parts before the tree itself (block C14): NumPy's statements `t = ...`, and in the
 #                              tree ONE node that everything naming it reads; a literal may be named too (a Python variable)
@@ -16161,6 +16162,8 @@ _EV_COMBINATOR = {
     "median3": lambda a, b, c: np.maximum(np.minimum(a, b), np.minimum(np.maximum(a, b), c)),
     "threshold": lambda x, t, v: np.where(np.greater(x, t), x, v),
     "lerp": lambda a, b, t: a + (b - a) * t,
+    # np.clip itself, a node of its own (block C16); either bound may be no:0
+    "clip": lambda x, lo, hi: np.clip(x, lo, hi),
 }
 
 _EV_TOKEN = re.compile(r"\s*([A-Za-z_][A-Za-z0-9_]*(?::[^,()]+)?|[(),])")
@@ -16195,6 +16198,8 @@ def _ev_literal(tok):
         return complex(float(re_), float(im_))
     if kind == "lh":
         return np.float16(float(val))
+    if kind == "no":
+        return None
     raise ValueError(f"unknown literal {tok!r}")
 
 
@@ -16320,6 +16325,7 @@ def gen_evaluate():
     cases = []
     n = 0
     skipped = 0
+    verbatim = _EV_VERBATIM_ERRORS          # a block that records more refusals adds their texts from there on
 
     def emit(expr, operands_bv, layout, params=None, out=None, where=None, cid_tag=""):
         """operands_bv: list of (base, view). out: (base, view) or None. where: (base, view) bool
@@ -16390,7 +16396,7 @@ def gen_evaluate():
                 cases.append(_case("evaluate", params, ops_desc, _arr_expected(r), layout, "mixed", cid=cid))
             n += 1
         except Exception as e:
-            if any(s in str(e) for s in _EV_VERBATIM_ERRORS):
+            if any(s in str(e) for s in verbatim):
                 cases.append(_error_case("evaluate", params, ops_desc, e, layout, cid=cid))
                 n += 1
             else:
@@ -17791,6 +17797,95 @@ def gen_evaluate():
         a, b = _c12_values((count,), dt, 25200 + di), _c12_values((count,), dt, 25300 + di)
         for what in ("masks", "choices") if dt == "bool" else ("choices", "clamps", "far"):
             emit(templates_c15[what], [(a, a), (b, b)], "large_trees", cid_tag=f"c15/{dt}[{count}]/{what}")
+
+    # ---- C16. an exponent or a bound that stands still (fix of 2026-12-22) -----------------------------------------
+    # np.power over float32 / float64 reads an exponent whose step is 0 once and computes 1/x, 1, sqrt(x), x or x*x for -1, 0,
+    # 0.5, 1 and 2; np.clip between two such bounds keeps an element equal to one. The values are chosen so that the other
+    # loop shows: signed zeros, infinities, and numbers whose square, root or reciprocal differs from pow's in the last bit.
+    # A literal, a 0-d array and one element always stand still; a column or a row does when NpyIter walks it so, which the
+    # layouts and a length past half its buffer decide.
+    verbatim = _EV_VERBATIM_ERRORS + ("Python integer",)      # a literal that does not fit the loop's dtype
+    c16_bases = [948.7720307338383, -0.0, -np.inf, 729.8301278994721, 0.0, -2.5, np.nan, 579.4075742763787, 1.0, 0.5, np.inf,
+                 757.7617475757002, -1.0, 318.6221618652344, 211.95111083984375, 216.64300537109375, 3.0]
+    c16_clipped = [-0.0, 0.0, 1.0, -2.0, np.nan, 0.5, 3.0, -1.0, np.inf, -np.inf, 2.5, 100.0, -100.0]
+    c16_dtypes = ["float64", "float32", "float16", "complex128", "bool", "int8", "uint8", "int16", "uint16", "int32", "uint32",
+                  "int64", "uint64"]
+
+    def _c16(values, shape, dt, start=0):
+        a = np.resize(np.roll(np.array(values), -start), shape)
+        npdt = np.dtype(dt)
+        if npdt.kind in "biu":
+            a = np.where(np.isfinite(a), a, 0) % 100 if npdt.kind != "i" else np.fmod(np.where(np.isfinite(a), a, 0), 100)
+        return a.astype(npdt)
+
+    def _c16_f(a):
+        base = np.array(a.T, order="C")
+        return base, base.T
+
+    powers = [f"lf:{e!r}" for e in (-1.0, 0.0, -0.0, 0.5, 1.0, 2.0, 3.0, -2.0, 0.50000001)] + [f"li:{e}" for e in (-1, 0, 1, 2, 3)]
+    for di, dt in enumerate(c16_dtypes):
+        a = _c16(c16_bases, (3, 7), dt)
+        for ei, e in enumerate(powers):
+            for vi, (lname, base, view) in enumerate(_c12_views(a)):
+                if (vi + di + ei) % 2 == 0:
+                    emit(f"pow(in0,{e})", [(base, base if view is None else view)], f"still/{lname}", cid_tag=f"c16/{dt}/pow({e})")
+    # exponents that are arrays: () and (1,), the result's shape, and what is repeated into it
+    half, mixed = [0.5], [0.5, 2.0, -1.0, 1.0, 0.0]
+    for di, (da, de) in enumerate((("float64", "float64"), ("float32", "float32"), ("float32", "float64"), ("int32", "float64"),
+                                   ("float64", "int16"), ("float16", "float16"), ("complex128", "complex128"))):
+        for shape in ((4, 6), (7,), (1,), (5, 1)):
+            exponent_shapes = {(), (1,), shape, shape[-1:], (1,) * len(shape), shape[:-1] + (1,), (1,) + shape[1:]}
+            for si, es in enumerate(sorted(exponent_shapes)):
+                for values in ((half, mixed) if es not in ((), (1,), (1, 1)) else (half, [2.0], [-1.0])):
+                    a, e = _c16(c16_bases, shape, da, di), _c16(values, es, de)
+                    views = list(_c12_views(a))
+                    lname, base, view = views[(di + si) % len(views)]
+                    emit("pow(in0,in1)", [(base, base if view is None else view), (e, e)], f"still/{lname}", cid_tag=f"c16/{da},{de}/{shape}**{es}")
+                    if e.ndim > 1:
+                        emit("pow(in0,in1)", [(base, base if view is None else view), _c16_f(e)], f"still/{lname}/F", cid_tag=f"c16/{da},{de}/{shape}**{es}")
+    for es in ((2, 1), (1, 1), (4200,)):                      # past half the buffer a column is not copied into it
+        a, e = _c16(c16_bases, (2, 4200), "float32"), _c16(half + [2.0], es, "float32")
+        emit("pow(in0,in1)", [(a, a), (e, e)], "still/wide", cid_tag=f"c16/float32/wide**{es}")
+    # and the order of a value the expression computes: beside a column-major base a row of exponents stands still
+    a, z = _c16(c16_bases, (4200, 2), "float32"), _c16(c16_clipped, (4200, 2), "float32")
+    row, low = _c16(half + [2.0], (2,), "float32"), _c16([0.0, -0.0], (2,), "float32")
+    for expr, x, r in (("pow(mul(in0,li:1),in1)", a, row), ("pow(mul(in0,li:1),neg(neg(in1)))", a, row), ("clip(mul(in0,li:1),in1,in1)", z, low)):
+        emit(expr, [_c16_f(x), (r, r)], "still/wideF", cid_tag="c16/float32/tall")
+        emit(expr, [(x, x), (r, r)], "still/wide", cid_tag="c16/float32/tall")
+    # inside an expression: in2 is 0-d, in3 a column, in4 a row
+    trees = ["add(mul(pow(in0,mul(in2,li:2)),in1),lf:1.0)", "sub(pow(in0,sub(in2,lf:1.25)),in1)", "add(pow(in2,in1),in0)",
+             "sub(add(pow(in0,lf:2.0),pow(in1,lf:0.5)),pow(in1,lf:-1.0))", "where(gt(in0,li:1),pow(in0,in2),pow(in1,lf:-1.0))",
+             "add(pow(pow(in1,in4),in3),li:1)", "mul(in0,pow(in1,in3))", "copysign(li:1,clip(in0,mul(in2,li:0),li:5))",
+             "copysign(li:1,clip(in0,sub(in3,in3),li:5))", "div(li:1,mul(clip(in0,li:0,li:2),li:4))",
+             "copysign(li:1,clip(clip(in0,lf:-0.0,in1),no:0,mul(in2,lf:-0.0)))", "where(gt(clip(in0,li:0,li:1),li:0),in0,in1)"]
+    for dt in ("float64", "float32", "float16"):
+        for shape in ((5, 9), (3, 40)):
+            a, b = _c16(c16_bases, shape, dt), np.abs(_c16(c16_bases, shape, dt, 3))
+            k = np.array(0.25, dt)
+            col, row = _c16([0.5, 2.0, -1.0], (shape[0], 1), dt), _c16([0.5, 2.0], shape[1:], dt)
+            ops = [(a, a), (b, b), (k, k), (col, col), (row, row)]
+            for expr in trees:
+                emit(expr, ops, "still/tree", cid_tag=f"c16/{dt}/{shape}")
+                emit(f"add(mul({expr},lf:0.5),in1)", [_c16_f(o) for o, _ in ops], "still/treeF", cid_tag=f"c16/{dt}/{shape}")
+            for kind in ("sum", "max", "mean"):
+                for ax in (None, 0, 1):
+                    for expr in ("pow(in1,in3)", "pow(in1,lf:0.5)", "pow(in1,in2)", "clip(in1,in3,li:5)"):
+                        emit(expr, ops, "still/reduction", params={"reduce": {"kind": kind, "axis": ax, "keepdims": False}}, cid_tag=f"c16/{dt}/{shape}/{kind}")
+    # np.clip: which bounds are dropped, one dtype over three operands, and who wins a tie
+    literals = ["no:0", "li:0", "li:1", "li:-5", "li:300", "li:-300", "lf:0.0", "lf:-0.0", "lf:0.5", "lf:nan", "lb:1"]
+    for di, dt in enumerate(c16_dtypes):
+        a = _c16(c16_clipped, (3, 7), dt)
+        for li, lo in enumerate(literals):
+            for hi_, hi in enumerate(literals):
+                if (li + hi_ + di) % 2 == 0:
+                    lname, base, view = list(_c12_views(a))[(li + hi_) % 4]
+                    emit(f"clip(in0,{lo},{hi})", [(base, base if view is None else view)], f"still/{lname}", cid_tag=f"c16/{dt}/clip({lo},{hi})")
+    for di, (dx, dl, dh) in enumerate((("float64",) * 3, ("float32",) * 3, ("float16",) * 3, ("complex128",) * 3, ("int32",) * 3, ("int16", "uint16", "float16"),
+                                       ("float32", "float16", "float64"), ("int8", "uint8", "int64"), ("bool", "int8", "uint8"))):
+        for si, (ls, hs) in enumerate((((), ()), ((1,), ()), ((4, 6), (4, 6)), ((4, 1), ()), ((4, 1), (4, 1)), ((6,), (6,)), ((6,), (4, 1)), ((), (4, 6)), ((1, 1), (1,)))):
+            x, lo, hi = _c16(c16_clipped, (4, 6), dx, si), _c16([0.0, -0.0], ls, dl), _c16([0.0, 1.0, 2.0], hs, dh)
+            for lname, base, view in list(_c12_views(x))[di % 2::2]:
+                emit("clip(in0,in1,in2)", [(base, base if view is None else view), (lo, lo), (hi, hi)], f"still/{lname}", cid_tag=f"c16/{dx},{dl},{dh}/clip({ls},{hs})")
 
     if skipped:
         print(f"  (skipped {skipped} evaluate cells: NumPy raised a non-verbatim error, or complex64 width)")

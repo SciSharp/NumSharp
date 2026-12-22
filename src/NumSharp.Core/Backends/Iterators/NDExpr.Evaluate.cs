@@ -431,14 +431,7 @@ namespace NumSharp.Backends.Iteration
     public sealed partial class BinaryNode
     {
         /// <inheritdoc/>
-        internal override NDExpr BindNode(NDExprBindContext ctx)
-        {
-            var l = _left.BindArrays(ctx);
-            var r = _right.BindArrays(ctx);
-            return ReferenceEquals(l, _left) && ReferenceEquals(r, _right)
-                ? this
-                : new BinaryNode(_op, l, r);
-        }
+        internal override NDExpr BindNode(NDExprBindContext ctx) => Over(_left.BindArrays(ctx), _right.BindArrays(ctx));
     }
 
     public sealed partial class UnaryNode
@@ -495,19 +488,14 @@ namespace NumSharp.Backends.Iteration
 
     public sealed partial class MinMaxNode
     {
-        /// <summary>
-        /// Binds the array leaves below this node, rebuilding the node only when a child changed; the rebuilt node keeps
-        /// the min/max kind and the clip-half flag (dropping the flag would turn a complex clip into np.maximum's selection).
-        /// </summary>
-        /// <param name="ctx">The binding context that deduplicates array operands.</param>
-        /// <returns>This node, or a copy over the bound children.</returns>
+        /// <inheritdoc/>
         internal override NDExpr BindNode(NDExprBindContext ctx)
         {
             var l = _left.BindArrays(ctx);
             var r = _right.BindArrays(ctx);
             return ReferenceEquals(l, _left) && ReferenceEquals(r, _right)
                 ? this
-                : new MinMaxNode(_isMin, l, r, _clipSelection);
+                : new MinMaxNode(_isMin, l, r);
         }
     }
 

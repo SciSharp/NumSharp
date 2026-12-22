@@ -666,7 +666,7 @@ namespace NumSharp.Backends.Iteration
             if (types[this] == NPTypeCode.Decimal)
                 return true;
             for (int k = 0; k < OperandCount; k++)
-                if (types[OperandAt(k)] == NPTypeCode.Decimal)
+                if (types.TryGetValue(OperandAt(k), out var t) && t == NPTypeCode.Decimal)   // a bound np.clip drops has none
                     return true;
             return false;
         }
@@ -777,32 +777,45 @@ namespace NumSharp.Backends.Iteration
             // between two dtypes (int64 + float64) has no vector form (always true in the uniform plan).
             if (!NDExprVec.IsVectorEdge(types[_left], my) || !NDExprVec.IsVectorEdge(types[_right], my))
                 return false;
-            return IsSimdOp(_op);
+            return IsSimdOp(_op) || IsVectorPower(my);
         }
+
+        /// <summary>Whether this is a power with a vector body: any float32 / float64 one (pow itself runs lane by lane, but the
+        /// rest of the tree stays in vectors around it), and an integer one that is a product or less.</summary>
+        /// <param name="my">The node's dtype.</param>
+        /// <returns>False for every other power, which keeps its tree element by element.</returns>
+        private bool IsVectorPower(NPTypeCode my)
+            => _op == BinaryOp.Power && (NDExprVec.IsFloatLane(my) || FormOf(my) != PowerForm.None);
 
         // NumPy's "Integers to negative integer powers are not allowed."
         /// <inheritdoc/>
         internal override bool MayRaise(IReadOnlyDictionary<NDExpr, NPTypeCode> types)
-            => _op == BinaryOp.Power && NDExprTypeRules.IsIntegerKind(types[this]) || base.MayRaise(types);
+            => _op == BinaryOp.Power && NDExprTypeRules.IsSignedInteger(types[this])
+               && _right is not ConstNode { IsIntegerLiteral: true, IntegerValue: >= 0 }
+               || base.MayRaise(types);
 
-        // A float16 operation widens two vectors to four, computes twice and narrows.
+        // A float16 operation widens two vectors to four, computes twice and narrows. A pow is a call per lane.
         /// <inheritdoc/>
-        internal override int VectorWork(IReadOnlyDictionary<NDExpr, NPTypeCode> types) => types[this] == NPTypeCode.Half ? 3 : 1;
+        internal override int VectorWork(IReadOnlyDictionary<NDExpr, NPTypeCode> types)
+            => types[this] == NPTypeCode.Half ? 3
+                : _op == BinaryOp.Power && FormOf(types[this]) == PowerForm.None ? NDExprParts.WorkOfAFunction
+                : 1;
 
         /// <summary>
         /// Mixed-width (P5.2): the arithmetic four and the bitwise three at this node's OWN dtype
         /// (a half-lane node runs at <c>Vector128</c> so e.g. the int32 multiply of <c>i4*2+f8</c>
         /// WRAPS at int32 exactly like the scalar body and NumPy's unfused sequence), each child
-        /// edge an exact widening from the map. Mod/Power/FloorDivide/ATan2 have no vector body
-        /// (scalar-only, same as v2); Min/Max ops live on MinMaxNode, which has not opted in.
+        /// edge an exact widening from the map. Mod/FloorDivide/ATan2 have no vector body
+        /// (scalar-only, same as v2), Power what it has in a uniform tree; Min/Max ops live on MinMaxNode, which has not
+        /// opted in.
         /// A same-size-but-different-dtype edge — notably int64→float64, which ROUNDS and has no
         /// AVX2 vector form — is absent from the map, so such a tree stays whole-tree scalar.
         /// </summary>
         internal override bool CanEmitVectorMixed(IReadOnlyDictionary<NDExpr, NPTypeCode> types)
         {
-            if (!IsSimdOp(_op))
-                return false;
             var my = types[this];
+            if (!IsSimdOp(_op) && !IsVectorPower(my))
+                return false;
             var lt = types[_left];
             var rt = types[_right];
             if (lt != my && !NDExprVec.HasWidenEdge(lt, my))

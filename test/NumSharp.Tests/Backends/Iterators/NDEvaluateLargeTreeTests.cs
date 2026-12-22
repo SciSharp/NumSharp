@@ -468,7 +468,7 @@ namespace NumSharp.Tests.Backends.Iterators
 
         /// <summary>
         ///     In an expression large enough to be divided, a delegate still runs once per element for each place that writes it,
-        ///     in a <c>Where</c>'s branch only for the elements that take it, and without arguments once per element.
+        ///     in a <c>Where</c>'s branch only for the elements that take it, and without arguments once per evaluation.
         /// </summary>
         /// <exception cref="Exception">The assertion framework's failure exception for a call too many or too few, or for a
         ///     wrong value.</exception>
@@ -498,8 +498,9 @@ namespace NumSharp.Tests.Backends.Iterators
             }
 
             var chosen = NDExpr.Where((NDExpr)x > 20, Long(NDExpr.Call<double, double>(InBranch, x), 3), x);
-            var tree = Long(Long(chosen, 45) + NDExpr.Call<double, double>(Always, x), 45) + NDExpr.Call(Bare);
-            NDExprBlocksOf(tree).Should().BeTrue("the expression has more than one part");
+            var elements = Long(Long(chosen, 45) + NDExpr.Call<double, double>(Always, x), 45);
+            NDExprBlocksOf(elements).Should().BeTrue("the expression has more than one part");
+            var tree = elements + NDExpr.Call(Bare);
             for (int evaluation = 1; evaluation <= 2; evaluation++)
             {
                 branch = always = bare = 0;
@@ -508,9 +509,9 @@ namespace NumSharp.Tests.Backends.Iterators
                 {
                     branch.Should().Be(79, "the elements 21 to 99 take the branch");
                     always.Should().Be(200, "once per element");
-                    bare.Should().Be(200, "once per element, although it reads none");
-                    got.Should().Equal(Enumerable.Range(-100, 200).Select((e, i) =>
-                        LongValue(LongValue(e > 20 ? LongValue(e * 3, e, 3) : e, e, 45) + (e + 0.5), e, 45) + (i + 1)), "evaluation {0}", evaluation);
+                    bare.Should().Be(1, "it reads no element, so it is one number");
+                    got.Should().Equal(Enumerable.Range(-100, 200).Select(e =>
+                        LongValue(LongValue(e > 20 ? LongValue(e * 3, e, 3) : e, e, 45) + (e + 0.5), e, 45) + 1), "evaluation {0}", evaluation);
                 }
             }
         }
@@ -684,6 +685,9 @@ namespace NumSharp.Tests.Backends.Iterators
                 np.evaluate(kept).ToArray<double>().Should().Equal(expected, "the kept expression");
                 np.evaluate(Deep(x, Levels)).ToArray<double>().Should().Equal(expected, "the same expression built again");
                 np.evaluate(NDExpr.Sum(kept)).GetDouble().Should().Be(expected.Aggregate((a, b) => a + b), "its reduction");
+                // One element of exponent, which stands still: the tree is compiled again with NumPy's other power loop.
+                np.evaluate(Deep(NDExpr.Power(x, np.array(new[] { 2.0 })), Levels)).ToArray<double>().Should().Equal(
+                    np.evaluate(Deep(NDExpr.Square(x), Levels)).ToArray<double>(), "a power whose loop the call decides");
                 Scalar(Deep(x, 20_000) * 1).ToArray<double>().Should().Equal(np.evaluate(Deep(x, 20_000) * 1).ToArray<double>(), "element by element");
                 NDExpr.ForceScalar.Should().BeFalse("the large stack's thread has its own hook");
 

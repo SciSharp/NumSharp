@@ -35,9 +35,9 @@ namespace NumSharp.Backends
         /// <param name="out">The out= array, or null for a fresh result.</param>
         /// <param name="where">The bool where= mask, or null.</param>
         /// <returns>The powers, or <paramref name="out"/> when one is given.</returns>
-        /// <exception cref="ArgumentException">An integer loop meets a negative integer exponent ("Integers to
-        /// negative integer powers are not allowed."), a cast is not allowed, a mask is not bool, or the out is
-        /// read-only.</exception>
+        /// <exception cref="ValueError">An integer loop meets a negative integer exponent ("Integers to negative integer
+        /// powers are not allowed."). NumPy raises it from inside the loop, so a call without elements does not.</exception>
+        /// <exception cref="ArgumentException">A cast is not allowed, a mask is not bool, or the out is read-only.</exception>
         /// <exception cref="INumSharpException">A read-only <paramref name="out"/>: NumPy's ValueError "output array is
         /// read-only" (<see cref="NumSharpException.ThrowIfNotWriteable"/>).</exception>
         /// <exception cref="ValueError">A text <paramref name="out"/> under <paramref name="where"/> whose current text does
@@ -87,8 +87,9 @@ namespace NumSharp.Backends
                 ReadMaskedTextOut(@out, promotedLoop, where);
             }
 
-            if (loopIsInteger && IsSignedInteger(rhs.GetTypeCode) && ContainsNegative(rhs, where))
-                throw new ArgumentException("Integers to negative integer powers are not allowed.");
+            // An operand without elements leaves the loop none (or does not broadcast, which the ufunc route reports).
+            if (loopIsInteger && lhs.size != 0 && IsSignedInteger(rhs.GetTypeCode) && ContainsNegative(rhs, where))
+                throw new ValueError("Integers to negative integer powers are not allowed.");
 
             // The float32 / float64 loops branch on the exponent's STEP inside NumPy's inner-loop call, on every
             // route: NumPy's own decision is replayed there (Default.Power.StrideZero.cs).

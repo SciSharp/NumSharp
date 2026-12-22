@@ -1057,45 +1057,19 @@ namespace NumSharp.Backends.Iteration
     {
         /// <inheritdoc/>
         /// <remarks>
-        ///     <para>
         ///     np.maximum / np.minimum with a text operand are stages running NumPy's own ufunc
         ///     (<see cref="NDExprMinMaxStage"/>): two StringDType operands compare (their NA rules included); every other pair
         ///     is NumPy's no-loop refusal (U, S, StringDType beside U, text beside a number), raised when the call runs.
-        ///     </para>
-        ///     <para>
-        ///     <c>Clip</c>'s two halves (<c>Min(Max(x, lo), hi)</c>, both flagged as clip halves) are ONE NumPy statement,
-        ///     <c>np.clip(x, lo, hi)</c>, whose refusal names all three operands: when any of the three is text they lower
-        ///     together into a clip stage (<see cref="NDExprClipStage"/>), not into a maximum stage inside a minimum one. A
-        ///     one-sided clip is np.maximum / np.minimum in NumPy too, and lowers as one.
-        ///     </para>
         /// </remarks>
         internal override NDExprLowered LowerNode(NDExprTextLowering ctx)
         {
-            if (_clipSelection && _isMin && _left is MinMaxNode { _clipSelection: true, _isMin: false } inner)
-            {
-                // NumPy evaluates np.clip's arguments in order: x, lo, hi (the bound tree's child order too).
-                var x = inner._left.LowerText(ctx);
-                var lo = inner._right.LowerText(ctx);
-                var hi = _right.LowerText(ctx);
-                if (x.IsText || lo.IsText || hi.IsText)
-                    return ctx.AddStage(new NDExprClipStage(
-                        ctx.Operand(x, inner._left), ctx.Operand(lo, inner._right), ctx.Operand(hi, _right)));
-
-                var innerNode = ReferenceEquals(x.Node, inner._left) && ReferenceEquals(lo.Node, inner._right)
-                    ? inner
-                    : new MinMaxNode(isMin: false, x.Node, lo.Node, clipSelection: true);
-                return NDExprLowered.Numeric(ReferenceEquals(innerNode, _left) && ReferenceEquals(hi.Node, _right)
-                    ? this
-                    : new MinMaxNode(isMin: true, innerNode, hi.Node, clipSelection: true));
-            }
-
             var l = _left.LowerText(ctx);
             var r = _right.LowerText(ctx);
             if (l.IsText || r.IsText)
                 return ctx.AddStage(new NDExprMinMaxStage(_isMin, ctx.Operand(l, _left), ctx.Operand(r, _right)));
             return NDExprLowered.Numeric(ReferenceEquals(l.Node, _left) && ReferenceEquals(r.Node, _right)
                 ? this
-                : new MinMaxNode(_isMin, l.Node, r.Node, _clipSelection));
+                : new MinMaxNode(_isMin, l.Node, r.Node));
         }
     }
 

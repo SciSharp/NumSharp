@@ -6,7 +6,7 @@ using NumSharp.Backends.Kernels;
 // NDExpr.Statements.cs — the parts of a tree np.evaluate runs as NumPy statements of their own, before the fused kernel
 // =============================================================================
 //
-// np.evaluate promises the answer of the unfused NumPy sequence and fuses that sequence into one pass. Two kinds of node
+// np.evaluate promises the answer of the unfused NumPy sequence and fuses that sequence into one pass. Three kinds of node
 // cannot be fused and keep that promise, so each is LOWERED into a statement: per call its operands are evaluated on their
 // own (a leaf as it is, a literal as the Python scalar NumPy would see, a computed subtree into the fresh array NumPy's
 // ufunc would allocate — its K-order layout), the statement runs over whole arrays, and its result joins the rest of the
@@ -23,6 +23,8 @@ using NumSharp.Backends.Kernels;
 //     would be called again for each, and a random source or a counter would answer differently. NumPy computes v = f(x)
 //     once; so does the statement (NDExprSharedNodes.CallsReadByStatements). Inside ONE kernel a shared value needs no
 //     statement: it is kept in a local (NDExpr.SharedNodes.cs).
+//   • a value that calls a delegate and READS NO ARRAY: x + f(k) with a 0-d k. NumPy calls f once and adds one number to
+//     every element; the kernel would call it for each of them.
 // =============================================================================
 
 namespace NumSharp.Backends.Iteration
@@ -94,7 +96,7 @@ namespace NumSharp.Backends.Iteration
             => engine.ExecuteBinaryOp(args[0], args[1], Op, @out, where, Dtype);
     }
 
-    /// <summary>A value evaluated once because several statements read it and it calls a delegate.</summary>
+    /// <summary>A value that calls a delegate, evaluated once: several statements read it, or it reads no array.</summary>
     internal sealed class NDExprValueStatement : NDExprStatement
     {
         /// <summary>Stores the value.</summary>
@@ -131,23 +133,17 @@ namespace NumSharp.Backends.Iteration
         /// input index, or <c>InputCount + k</c> for statement <c>k</c>'s result).</summary>
         internal readonly int[] RemainderInputs;
 
-        /// <summary>The remainder's input dtypes, in its leaf order.</summary>
-        internal readonly NPTypeCode[] RemainderTypes;
-
         /// <summary>Stores a plan; only <see cref="TryLower"/> builds one.</summary>
         /// <param name="statements">The statements.</param>
         /// <param name="remainder">The renumbered remainder tree.</param>
         /// <param name="inputCount">The original input count.</param>
         /// <param name="remainderInputs">The remainder's input map.</param>
-        /// <param name="remainderTypes">The remainder's input dtypes.</param>
-        private NDExprStatementPlan(NDExprStatement[] statements, NDExpr remainder, int inputCount, int[] remainderInputs,
-                                    NPTypeCode[] remainderTypes)
+        private NDExprStatementPlan(NDExprStatement[] statements, NDExpr remainder, int inputCount, int[] remainderInputs)
         {
             Statements = statements;
             Remainder = remainder;
             InputCount = inputCount;
             RemainderInputs = remainderInputs;
-            RemainderTypes = remainderTypes;
         }
 
         /// <summary>Whether the remainder's root is a reduction.</summary>
@@ -161,15 +157,17 @@ namespace NumSharp.Backends.Iteration
             => Remainder is InputNode leaf && RemainderInputs[leaf.Index] == InputCount + Statements.Length - 1;
 
         /// <summary>
-        /// Lowers a bound tree's float32 / float64 fmax / fmin nodes, and the delegate values that several statements read, into
+        /// Lowers a bound tree's float32 / float64 fmax / fmin nodes, and the delegate values that NumPy computes once, into
         /// statements; null when it has neither.
         /// </summary>
         /// <param name="bound">The bound tree (positional leaves; a reduction, if any, at its root only).</param>
         /// <param name="inputTypes">The program's input dtypes.</param>
+        /// <param name="isParam">Per input, whether it is a hoisted 0-d parameter; null for none.</param>
+        /// <param name="nodeTypes">The typing pass's table of the tree.</param>
         /// <returns>The plan, or null.</returns>
-        internal static NDExprStatementPlan TryLower(NDExpr bound, NPTypeCode[] inputTypes)
+        internal static NDExprStatementPlan TryLower(NDExpr bound, NPTypeCode[] inputTypes, bool[] isParam,
+            Dictionary<NDExpr, NPTypeCode> nodeTypes)
         {
-            bound.ResolveNumPyTypes(inputTypes, out var nodeTypes);
             HashSet<NDExpr> fmax = null;
             foreach (var (node, type) in nodeTypes)
                 if (node is BinaryNode { Op: BinaryOp.FMax or BinaryOp.FMin } && type is NPTypeCode.Single or NPTypeCode.Double)
@@ -177,11 +175,12 @@ namespace NumSharp.Backends.Iteration
             // A float fmax over constants alone is counted here and stays fused below: a delegate's value it shares with the
             // rest is then stored where a local would do.
             var once = NDExprSharedNodes.CallsReadByStatements(bound, node => fmax is not null && fmax.Contains(node));
+            if (bound.Holds(NDExprContent.Call))
+                AddStillCalls(bound, isParam, ref once);
             if (fmax is null && once is null)
                 return null;
 
             var statements = new List<NDExprStatement>();
-            var types = new List<NPTypeCode>(inputTypes);
             var remainder = bound.BindArrays(new NDExprBindContext
             {
                 NodeRewrite = (node, rebuilt) =>
@@ -222,17 +221,32 @@ namespace NumSharp.Backends.Iteration
                     return NDExpr.Input(k);
                 },
             });
-            var remainderTypes = new NPTypeCode[map.Count];
-            for (int i = 0; i < map.Count; i++)
-                remainderTypes[i] = types[map[i]];
-            return new NDExprStatementPlan(statements.ToArray(), remainder, inputTypes.Length, map.ToArray(), remainderTypes);
+            return new NDExprStatementPlan(statements.ToArray(), remainder, inputTypes.Length, map.ToArray());
 
             // Records a statement and gives the leaf that stands for its result.
             NDExpr Lowered(NDExprStatement statement)
             {
                 statements.Add(statement);
-                types.Add(statement.Dtype);
-                return NDExpr.Input(types.Count - 1);
+                return NDExpr.Input(inputTypes.Length + statements.Count - 1);
+            }
+        }
+
+        /// <summary>
+        /// Adds the largest values that call a delegate and read no array.
+        /// </summary>
+        /// <param name="bound">The bound tree.</param>
+        /// <param name="isParam">Per input, whether it is a hoisted 0-d parameter; null for none.</param>
+        /// <param name="values">The values to evaluate once so far, or null; receives them.</param>
+        private static void AddStillCalls(NDExpr bound, bool[] isParam, ref HashSet<NDExpr> values)
+        {
+            var still = NDExprStillValues.Of(bound, isParam);
+            foreach (var reader in NDExprSharedNodes.OperandsFirst(bound, out _))
+            {
+                if (still.Contains(reader))
+                    continue;   // part of a larger one
+                for (int k = 0; k < reader.OperandCount; k++)
+                    if (reader.OperandAt(k) is var value && value.Holds(NDExprContent.Call) && still.Contains(value))
+                        (values ??= new HashSet<NDExpr>(ReferenceEqualityComparer.Instance)).Add(value);
             }
         }
     }

@@ -320,9 +320,13 @@ namespace NumSharp.Backends
                 return EvaluateIntoText(program, inputs, @out, options);
 
             // The nodes that are NumPy statements of their own run before the remainder (NDExpr.Statements.cs): a float
-            // fmax / fmin, whose answers depend on NumPy's inner-loop calls, and a delegate's value several statements read.
+            // fmax / fmin, whose answers depend on NumPy's inner-loop calls, and a delegate's value NumPy computes once.
             if (program.StatementPlan is not null)
                 return EvaluateStatementPlan(program, inputs, @out, options);
+
+            // A power whose exponent this call repeats, or a clip whose bounds it does, may be NumPy's other loop, with other
+            // answers (NDExpr.Steps.cs). Everything below computes with the program for the loops NumPy runs.
+            program = program.ForStepsOf(inputs, @out, options.Where);
 
             // A weighted average reduces over TWO sub-trees (values, weights); it is host-computed like
             // the M4c summation kinds, so it precedes the elementwise + single-child-reduce dispatch.

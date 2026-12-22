@@ -18,7 +18,7 @@ namespace NumSharp.Tests
         //        * Average(x, w, axis) BROADCASTS the weights. NumPy aligns one-dimensional weights with the axis, so for a
         //          square x and axis 0 the node weights the wrong axis without an error: [4, 5, 6.33] for [5.29, 6.29, 7.86].
         //        * Select nonzero-tests a condition np.select refuses, and refuses a default np.select wraps.
-        //        * Power(uint8, -1) names integer powers where NumPy names the literal that does not fit.
+        //        * Power(uint8, -1) named integer powers where NumPy names the literal that does not fit (fixed 2026-12-22).
         //    - 22,485 calls of every factory over 15 dtypes: no other exception that is not NumPy's.
         //  Two differences are NumSharp-wide, not the node's: a shape mismatch is an IncorrectShapeException (no ValueError)
         //  and a refused out= / where= an ArgumentException. They are not pinned here.
@@ -123,6 +123,26 @@ namespace NumSharp.Tests
         }
 
         /// <summary>
+        ///     <c>NDExpr.Select</c> has np.select's one dtype over all its choices and the default. Today a chain of two-operand
+        ///     promotions gives (float16, int16, uint16) float64 where NumPy's is float32.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception while the dtype is promoted two at a
+        ///     time.</exception>
+        /// <remarks>NumPy 2.5.4: <c>np.result_type(*choicelist, default)</c>. The clip half of this 2026-11-21 pin is fixed
+        ///     (<see cref="OpenBugsNDExprReviewTests.Clip_IsOneThreeInputUfunc"/>).</remarks>
+        [TestMethod, OpenBugs(IssueUrl = "ndexpr-review-2026-11-21-clip-three-input-typing")]
+        public void Select_HasOneDtypeOverAllItsChoices()
+        {
+            using var first = np.array(new[] { true, false, false });
+            using var second = np.array(new[] { false, true, false });
+            using var halves = np.array(new[] { (Half)2, (Half)2, (Half)2 });
+            using var shorts = np.array(new short[] { -5, 0, 5 });
+            using var ushorts = np.array(new ushort[] { 1, 1, 1 });
+            using var selected = np.evaluate(NDExpr.Select(new NDExpr[] { first, second }, new NDExpr[] { halves, shorts }, ushorts));
+            selected.typecode.Should().Be(NPTypeCode.Single, "np.select([..], [float16, int16], uint16) is float32");
+        }
+
+        /// <summary>
         ///     <c>NDExpr.Select</c> refuses a condition that is not boolean with np.select's <c>TypeError</c>. Today it
         ///     nonzero-tests the numbers (and the truth of text), so the common slip of passing the values instead of the
         ///     comparison (<c>Select({ x }, ...)</c> for <c>Select({ x &gt; 0 }, ...)</c>) computes something.
@@ -176,17 +196,18 @@ namespace NumSharp.Tests
         }
 
         /// <summary>
-        ///     A negative literal exponent that does not fit the array's dtype is that literal's <see cref="OverflowError"/>:
-        ///     <c>np.power(uint8, -1)</c> says "Python integer -1 out of bounds for uint8". Today the node raises
-        ///     "Integers to negative integer powers are not allowed." for every integer dtype.
+        ///     Regression pin (fixed 2026-12-22): a negative literal exponent that does not fit the array's dtype is that
+        ///     literal's <see cref="OverflowError"/>: <c>np.power(uint8, -1)</c> says "Python integer -1 out of bounds for uint8".
+        ///     The node raised "Integers to negative integer powers are not allowed." for every integer dtype.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while the other error is raised.</exception>
+        /// <exception cref="Exception">The assertion framework's failure exception when the other error is raised
+        ///     again.</exception>
         /// <remarks>
         ///     NumPy converts the literal to the operand's dtype before any loop runs, so an unsigned array never reaches the
         ///     negative-power check; NumSharp's np.power has the same order. Where the literal fits (int64, -1) NumPy raises
         ///     that check as a ValueError: <see cref="NegativeIntegerPower_IsNumPysValueError"/>.
         /// </remarks>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-weakspots-2026-12-22-power-literal-out-of-bounds")]
+        [TestMethod]
         public void Power_NegativeLiteralOutsideTheDtype_IsAnOverflowError()
         {
             using (new AssertionScope())

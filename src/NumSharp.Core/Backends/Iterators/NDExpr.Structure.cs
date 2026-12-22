@@ -94,6 +94,7 @@ namespace NumSharp.Backends.Iteration
         Logical = 13,
         Strings = 14,   // a numpy.strings function (NDExpr.Strings.cs), always run as a text stage
         MetBefore = 15, // a node the walk has entered already: the field is the position of that visit
+        Clip = 16,
     }
 
     /// <summary>
@@ -480,14 +481,14 @@ namespace NumSharp.Backends.Iteration
         /// <inheritdoc/>
         internal override void HashNode(ref NDExprStructureHasher h, NDExprOperandScratch operands)
         {
-            h.Add(NDExprNodeTag.Binary, (long)_op);
+            h.Add(NDExprNodeTag.Binary, (long)_op | (_exponentStandsStill ? 1L << 16 : 0));
             _left.HashStructure(ref h, operands);
             _right.HashStructure(ref h, operands);
         }
 
         /// <inheritdoc/>
         internal override bool NodeEquals(NDExpr bound, NDExprOperandScratch operands)
-            => bound is BinaryNode o && o._op == _op
+            => bound is BinaryNode o && o._op == _op && o._exponentStandsStill == _exponentStandsStill
                && _left.StructureEquals(o._left, operands)
                && _right.StructureEquals(o._right, operands);
     }
@@ -584,28 +585,17 @@ namespace NumSharp.Backends.Iteration
 
     public sealed partial class MinMaxNode
     {
-        /// <summary>
-        /// Folds this node into the structural hash: the min/max bit and the clip-half bit (a complex clip half selects
-        /// differently from np.maximum / np.minimum, so the two must not share a cached program), then both children.
-        /// </summary>
-        /// <param name="h">The running structural hash.</param>
-        /// <param name="operands">The operand scratch the leaves record their slots in.</param>
+        /// <inheritdoc/>
         internal override void HashNode(ref NDExprStructureHasher h, NDExprOperandScratch operands)
         {
-            h.Add(NDExprNodeTag.MinMax, (_isMin ? 1 : 0) | (_clipSelection ? 2 : 0));
+            h.Add(NDExprNodeTag.MinMax, _isMin ? 1 : 0);
             _left.HashStructure(ref h, operands);
             _right.HashStructure(ref h, operands);
         }
 
-        /// <summary>
-        /// Whether <paramref name="bound"/> (a cached bound tree) has this node's structure: a min/max node of the same
-        /// kind and clip flag over structurally equal children. A hash hit is only trusted after this check.
-        /// </summary>
-        /// <param name="bound">The cached bound tree's node at this position.</param>
-        /// <param name="operands">The operand scratch the leaves compare their slots through.</param>
-        /// <returns>True when the structures match node for node.</returns>
+        /// <inheritdoc/>
         internal override bool NodeEquals(NDExpr bound, NDExprOperandScratch operands)
-            => bound is MinMaxNode o && o._isMin == _isMin && o._clipSelection == _clipSelection
+            => bound is MinMaxNode o && o._isMin == _isMin
                && _left.StructureEquals(o._left, operands)
                && _right.StructureEquals(o._right, operands);
     }

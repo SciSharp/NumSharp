@@ -688,6 +688,18 @@ namespace NumSharp.Backends
             public static UfuncLoopOperand OfInput(NDArray input, NPTypeCode loop)
                 => input.ndim == 0 ? Copy(System.Array.Empty<long>(), loop) : Of(input);
 
+            /// <summary>The array an earlier statement's ufunc allocated for its result: fresh, dense, in a given
+            /// layout.</summary>
+            /// <param name="layout">Its shape, dense, offset 0.</param>
+            /// <param name="dtype">Its dtype.</param>
+            /// <returns>The operand view of it.</returns>
+            public static UfuncLoopOperand Result(in Shape layout, NPTypeCode dtype)
+            {
+                int item = dtype.SizeOf();
+                return new UfuncLoopOperand(layout.dimensions, System.Array.ConvertAll(layout.strides, s => s * item), dtype,
+                    layout.IsContiguous, layout.IsFContiguous, true, 0, null);
+            }
+
             /// <summary>A fresh C-contiguous array of <paramref name="dtype"/> with <paramref name="dims"/> — a copy NumPy makes.</summary>
             /// <param name="dims">The copy's dims (0-d or 1-D here).</param>
             /// <param name="dtype">The copy's dtype.</param>

@@ -849,7 +849,7 @@ broadcast all fused-faster-than-unfused at 4M). Two structural limits matter for
 | A2 | `LogicalNot(int8)` | same throw | **BUG** (same root); uint8 fine |
 | A3 | `Abs(complex128)` | `Complex (5, 0)`; NumPy `float64 5.0` | **DIVERGENCE** — `UnaryNode.InferType` treats Abs as dtype-preserving; emitter returns `Complex(|z|,0)` |
 | A4 | `Sign(complex)` = z/|z|; `Square`/`Exp(complex)` bit-equal `np.square`/`np.exp`; `IsNaN(complex)` true iff a part is NaN | OK | |
-| A5 | `Power(i4, i4 with negatives)` | silently computes (`(-32)^-32 → 1`); NumPy `ValueError: Integers to negative integer powers are not allowed.` | documented divergence (only literal exponents are checked) |
+| A5 | `Power(i4, i4 with negatives)` | silently computes (`(-32)^-32 → 1`); NumPy `ValueError: Integers to negative integer powers are not allowed.` | raises per element, NumPy's `ValueError` |
 | A6 | `Sum/Prod/Mean(complex)` | OK, equals `np.sum` | |
 | A6c | `Min(complex)` | throws NSE; NumPy returns the lexicographic min `(nan+0j)` here | **GAP** |
 | A7 | `f2*f2+f2`, `Exp(f2)`, `Sqrt(f2)` fused vs unfused | bit-equal | OK (per-op Half rounding preserved) — but 0.15× the unfused speed, §2.3 |
@@ -1344,7 +1344,9 @@ mechanical route.
   validation is NumPy's verbatim ORDER: length mismatch ("list of cases must be same length as list of
   conditions") BEFORE emptiness ("select with an empty condition list is not possible"). No new node —
   rides the already-gated WhereNode tier.
-- **`Clip(x, lo?, hi?)`** — a pure LOWERING: one-sided → the NaN-propagating `Max`/`Min`
+- **`Clip(x, lo?, hi?)`** — a node of its own since 2026-12-22 (`NDExpr.Clip.cs`): np.clip's drop rule, one dtype over
+  its three operands, both of NumPy's float loops, and a copy without bounds. It landed as
+  a pure LOWERING: one-sided → the NaN-propagating `Max`/`Min`
   (`np.clip(x, lo, None) ≡ np.maximum(x, lo)`, `np.clip(x, None, hi) ≡ np.minimum(x, hi)`), two-sided
   → `Min(Max(x, lo), hi)` (= the existing `Clamp`), which is NumPy's exact general clip ufunc
   `_NPY_MIN(_NPY_MAX(x, lo), hi)` (`clip.cpp`). Bit-exact with NumPy 2.4.2 for one-sided and for

@@ -142,7 +142,7 @@ namespace NumSharp.Backends
             string ufunc = min is null ? "minimum" : max is null ? "maximum" : "clip";
 
             // ---- Loop dtype: an explicit `dtype=` wins; otherwise NEP-50 promotion of lhs with the bounds.
-            NPTypeCode outType = typeCode ?? PromoteClipBound(PromoteClipBound(lhs.typecode, min), max);
+            NPTypeCode outType = typeCode ?? PromoteClip(lhs.typecode, min, max);
 
             // ---- NEP 50: each kept Python-int bound is packed into the loop dtype, which raises rather than
             //      wraps. NumPy does it while resolving descriptors, so it precedes every cast check below
@@ -687,32 +687,33 @@ namespace NumSharp.Backends
         // ---- Policy helpers ---------------------------------------------------
 
         /// <summary>
-        /// NEP-50 promotion of the running loop dtype with one bound. A weak bound — the 0-d array a C# number literal
-        /// became (<see cref="NDArray.WasPythonLiteral"/>, NumPy's Python int / float / complex) — is promoted through the
-        /// array-scalar table every binary ufunc uses (<see cref="np._FindCommonArrayScalarType(NPTypeCode, NPTypeCode)"/>),
-        /// so np.clip agrees with np.minimum / np.maximum, the ufuncs NumPy's <c>_clip</c> routes one-sided
-        /// clips to. A C# integer literal therefore adopts the array's dtype the way a Python int does
-        /// (clip(float32, 1, 3) stays float32), and a higher-kind scalar promotes (a float bound on an int array → float64).
-        /// Every other bound promotes strongly (<see cref="DTypePromotion.PromoteTypes(NPTypeCode, NPTypeCode)"/>, the engine
-        /// behind <see cref="np.result_type(NPTypeCode, NPTypeCode)"/>): an array, and a 0-d NumPy scalar or array
-        /// (<c>np.clip(int8, i64[0], i64[1])</c> is int64, as in NumPy).
+        /// The loop dtype of the ufunc np.clip runs: NumPy's <c>result_type</c> over the array and the bounds that are left, all
+        /// at once.
         /// </summary>
-        /// <param name="outType">The dtype promoted so far (the array's, then after the first bound).</param>
-        /// <param name="bound">The bound to fold in, or null for none.</param>
-        /// <returns>The promoted dtype; <paramref name="outType"/> itself when <paramref name="bound"/> is null.</returns>
+        /// <param name="a">The dtype of the array being clipped.</param>
+        /// <param name="min">The lower bound, or null.</param>
+        /// <param name="max">The upper bound, or null.</param>
+        /// <returns>The promoted dtype.</returns>
         /// <remarks>
-        /// The scalar branch used the kind-index rule of <c>np._FindCommonType(NPTypeCode[], NPTypeCode[])</c>.
-        /// That rule disagreed with the table on one family: a Char array (kind 'S' in the legacy kind list, ranked
-        /// above every number) kept the char dtype for a float or complex scalar, and astype then TRUNCATED the
-        /// bound. clip(char, 0.5, 100.5) clipped to [0, 100] as char, where NumPy's uint16 proxy computes in float64.
-        /// The two rules agree on every other dtype pair.
+        /// <para>The strong operands come first and together: an array, a 0-d array and a NumPy scalar
+        /// (<c>np.clip(int8, i64[0], i64[1])</c> is int64). Two at a time would answer (int16, uint16, float16) with float64
+        /// where NumPy's is float32, because NEP 50's promotion is not associative.</para>
+        /// <para>Then a C# number literal (<see cref="NDArray.WasPythonLiteral"/>, NumPy's Python int / float / complex) adopts
+        /// what they gave or lifts it to its own kind: <c>np.clip(float32, 1, 3)</c> stays float32, a float bound makes an
+        /// integer clip float64, <c>np.clip(bool, 1, int8)</c> is int8. A bool array beside integer literals alone is int64,
+        /// whatever their size: one past long.MaxValue then does not fit.</para>
         /// </remarks>
-        private static NPTypeCode PromoteClipBound(NPTypeCode outType, NDArray bound)
+        private static NPTypeCode PromoteClip(NPTypeCode a, NDArray min, NDArray max)
         {
-            if (bound is null) return outType;
-            if (bound.WasPythonLiteral)
-                return np._FindCommonArrayScalarType(outType, bound.typecode);
-            return DTypePromotion.PromoteTypes(outType, bound.typecode);
+            bool strongMin = min is not null && !min.WasPythonLiteral, strongMax = max is not null && !max.WasPythonLiteral;
+            NPTypeCode loop = strongMin && strongMax && !(min.typecode == a && max.typecode == a)
+                ? NDExprTypeRules.PromoteStrongSequence(new[] { a, min.typecode, max.typecode })
+                : NDExprTypeRules.PromoteStrong(a, strongMin ? min.typecode : strongMax ? max.typecode : a);
+            if (min is not null && !strongMin)
+                loop = NDExprTypeRules.PromoteMixed(NDExprTypeInfo.Strong(loop), NDExprTypeInfo.OfLiteral(min.typecode));
+            if (max is not null && !strongMax)
+                loop = NDExprTypeRules.PromoteMixed(NDExprTypeInfo.Strong(loop), NDExprTypeInfo.OfLiteral(max.typecode));
+            return loop;
         }
 
         /// <summary>

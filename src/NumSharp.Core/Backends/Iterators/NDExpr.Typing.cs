@@ -22,11 +22,9 @@ using NumSharp.Backends.Kernels;
 //     it doesn't fit); a float literal forces float but adopts float width
 //     (f2+2.5→f2, i4+2.5→f8).
 //   • true_divide: int/bool common → float64 (even i8/i8).
-//   • power: plain promotion, except bool,bool → int8; negative integer
-//     exponent CONSTANTS raise like NumPy ("Integers to negative integer
-//     powers are not allowed."). Negative values inside exponent ARRAYS are
-//     not detected (NumPy raises per-element at runtime; the fused kernel
-//     computes a wrapped/garbage value instead — documented divergence).
+//   • power: plain promotion, except bool,bool → int8. A negative integer
+//     exponent is refused by the kernel, element by element, as NumPy's loop
+//     does; one that does not fit the dtype is a literal's OverflowError.
 //   • arctan2: promotion, then int/bool common → its tier float (i1→f16).
 //   • unary math (sqrt/exp/log/trig/…): tier-float promotion
 //     (bool/i8/u8→f16, i16/u16→f32, i32+→f64, floats preserved).
@@ -84,6 +82,17 @@ namespace NumSharp.Backends.Iteration
         public static readonly NDExprTypeInfo WeakUInt64 = new(NPTypeCode.UInt64, NDExprWeak.Int);
         public static readonly NDExprTypeInfo WeakFloat = new(NPTypeCode.Double, NDExprWeak.Float);
         public static readonly NDExprTypeInfo WeakComplex = new(NPTypeCode.Complex, NDExprWeak.Complex);
+
+        /// <summary>The weak scalar a C# number stands for as an operand: Python's int, float or complex.</summary>
+        /// <param name="clr">The number's own dtype: an integer one, float32, float64 or complex128
+        /// (<see cref="NDArray.WasPythonLiteral"/> marks no other).</param>
+        /// <returns>Its typing result.</returns>
+        internal static NDExprTypeInfo OfLiteral(NPTypeCode clr) => clr switch
+        {
+            NPTypeCode.Single or NPTypeCode.Double => WeakFloat,
+            NPTypeCode.Complex => WeakComplex,
+            _ => WeakInt,
+        };
     }
 
     /// <summary>
@@ -92,7 +101,7 @@ namespace NumSharp.Backends.Iteration
     /// NumSharp's conventions: Complex absorbs everything, Decimal absorbs
     /// every non-complex).
     /// </summary>
-    internal static class NDExprTypeRules
+    internal static partial class NDExprTypeRules
     {
         internal static bool IsIntegerKind(NPTypeCode t)
             => t == NPTypeCode.Byte || t == NPTypeCode.SByte ||
@@ -379,19 +388,6 @@ namespace NumSharp.Backends.Iteration
         };
 
         /// <summary>
-        /// A Python int above <c>long.MaxValue</c> fits only uint64 (or a non-integer dtype, which
-        /// never range-checks): <c>np.int64(1) + 2**64-1</c> raises "Python integer 18446744073709551615
-        /// out of bounds for int64".
-        /// </summary>
-        internal static void CheckUInt64LiteralFits(ulong value, NPTypeCode adopted)
-        {
-            if (adopted == NPTypeCode.UInt64 || !(IsIntegerKind(adopted) || adopted == NPTypeCode.Boolean))
-                return;
-            throw new OverflowError(
-                string.Create(CultureInfo.InvariantCulture, $"Python integer {value} out of bounds for {adopted.AsNumpyDtypeName()}"));
-        }
-
-        /// <summary>
         /// Output dtype of a float-producing unary ufunc (sqrt/exp/log/trig/…):
         /// the tier float for int/bool inputs, the input dtype for floats,
         /// Decimal/Complex preserved (NumSharp extension).
@@ -664,8 +660,13 @@ namespace NumSharp.Backends.Iteration
             string key = (cacheKey ?? DeriveCacheKey(inputTypes, resolved)) + (forceScalar ? "|np|s" : "|np") + plan.KeySuffix;
 
             int work = 0;
+            bool looksAtSteps = false;
             foreach (var node in nodeTypes.Keys)
+            {
                 work += node.IsLeaf ? 0 : wantSimd ? node.VectorWork(nodeTypes) : 1;
+                looksAtSteps |= node.StepOperands(nodeTypes) != 0;
+            }
+
             if (divide && NDExprParts.TryCompile(this, inputTypes, isParam, nodeTypes, wantSimd, work,
                     static (part, types, isParam) => part.CompileNumPy(types, isParam, out _, divide: false)) is { } loop)
                 return DirectILKernelGenerator.CachedInnerLoop(key, loop);
@@ -675,6 +676,8 @@ namespace NumSharp.Backends.Iteration
             var shared = NDExprSharedNodes.Of(this);
             var scalarShared = NDExprSharedLocals.For(shared);
             var vectorShared = wantSimd ? NDExprSharedLocals.For(shared) : null;
+            // Which exponents and bounds read no array: they get NumPy's other loop (NDExpr.Steps.cs).
+            var still = looksAtSteps ? NDExprStillValues.Of(this, isParam) : null;
 
             // Parameter locals are declared by the prologue (emitted first, at kernel entry) and read
             // by the bodies through the context — the arrays are shared by closure.
@@ -705,7 +708,7 @@ namespace NumSharp.Backends.Iteration
             {
                 scalarShared?.BeginBody(il);
                 var ctx = new NDExprCompileContext(inputTypes, resolved, Array.Empty<LocalBuilder>(), vectorMode: false, nodeTypes,
-                    NPTypeCode.Empty, plan.Slots, plan.ParamIndex, paramScalar) { Shared = scalarShared, Operand = operand };
+                    NPTypeCode.Empty, plan.Slots, plan.ParamIndex, paramScalar) { Shared = scalarShared, Operand = operand, Still = still };
                 ctx.EmitScalar(il, this);
             };
 
@@ -716,7 +719,7 @@ namespace NumSharp.Backends.Iteration
                 {
                     vectorShared?.BeginBody(il);
                     var ctx = new NDExprCompileContext(inputTypes, resolved, Array.Empty<LocalBuilder>(), vectorMode: true, nodeTypes,
-                        laneType, plan.Slots, plan.ParamIndex, paramVector, mixedWidth) { Shared = vectorShared, Operand = operand };
+                        laneType, plan.Slots, plan.ParamIndex, paramVector, mixedWidth) { Shared = vectorShared, Operand = operand, Still = still };
                     ctx.EmitVector(il, this);
                 };
             }
@@ -783,7 +786,7 @@ namespace NumSharp.Backends.Iteration
             if (_kind == NDExprLiteralKind.Int && intTarget)
                 NDExprTypeRules.CheckIntLiteralFits(_i, adopted);
             else if (_kind == NDExprLiteralKind.UInt64)
-                NDExprTypeRules.CheckUInt64LiteralFits(_u, adopted);
+                NDExprTypeRules.CheckPyIntPacksIntoLoop(_u, adopted);
             nodeTypes[this] = adopted;
         }
 
@@ -871,13 +874,6 @@ namespace NumSharp.Backends.Iteration
 
                 _ => common,
             };
-
-            // NumPy raises for negative integer exponents; a literal exponent
-            // is checkable at typing time (array exponents are runtime-only —
-            // see the class doc divergence note).
-            if (_op == BinaryOp.Power && NDExprTypeRules.IsIntegerKind(result) &&
-                _right is ConstNode { IsIntegerLiteral: true, IntegerValue: < 0 })
-                throw new ArgumentException("Integers to negative integer powers are not allowed.");
 
             ResolveChild(_left, lt, result, nodeTypes);
             ResolveChild(_right, rt, result, nodeTypes);

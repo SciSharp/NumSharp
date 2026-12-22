@@ -167,7 +167,7 @@ namespace NumSharp.Tests.Backends.Iterators
         public void Power_NegativeIntegerLiteralExponent_RaisesLikeNumPy()
         {
             var i4 = np.ones(new Shape(2), np.int32);
-            var ex = Assert.ThrowsException<ArgumentException>(
+            var ex = Assert.ThrowsException<ValueError>(
                 () => np.evaluate(NDExpr.Power(NDExpr.Arr(i4), NDExpr.Const(-2))));
             StringAssert.Contains(ex.Message, "Integers to negative integer powers are not allowed.");
         }
@@ -2241,11 +2241,11 @@ namespace NumSharp.Tests.Backends.Iterators
                 "select with an empty condition list is not possible");
         }
 
-        /// <summary>np.clip: one-sided bounds lower to the NaN-propagating np.maximum / np.minimum,
-        /// two-sided to Min(Max(x, lo), hi) (the general clip ufunc). Result dtype is
-        /// result_type(x, lo, hi). Both bounds null raises NumPy's "One of max or min must be given".</summary>
+        /// <summary>np.clip: one-sided bounds are the NaN-propagating np.maximum / np.minimum, two-sided the clip ufunc,
+        /// no bound a copy (since NumPy 2.1; it raised "One of max or min must be given" before). Result dtype is
+        /// result_type(x, lo, hi).</summary>
         [TestMethod]
-        public void P43_Clip_OneSided_TwoSided_And_BothNullRaises()
+        public void P43_Clip_OneSided_TwoSided_And_WithoutBounds()
         {
             var x = np.array(new double[] { -5, -1, 0, 3, 8 });
             var lo = np.array(new double[] { -2, -2, -2, -2, -2 });
@@ -2266,9 +2266,9 @@ namespace NumSharp.Tests.Backends.Iterators
             Assert.AreEqual(NPTypeCode.Int32, iclip.typecode);
             CollectionAssert.AreEqual(new[] { 1, 1, 1, 3, 5 }, new[] { iclip.GetInt32(0), iclip.GetInt32(1), iclip.GetInt32(2), iclip.GetInt32(3), iclip.GetInt32(4) });
 
-            StringAssert.Contains(
-                Assert.ThrowsException<ArgumentException>(() => NDExpr.Clip((NDExpr)x, null, null)).Message,
-                "One of max or min must be given");
+            var copy = np.evaluate(NDExpr.Clip((NDExpr)x, null, null));
+            CollectionAssert.AreEqual(x.ToArray<double>(), copy.ToArray<double>());
+            Assert.IsFalse(np.shares_memory(x, copy));
         }
 
         /// <summary>The comparison operators <c>&lt; &gt; &lt;= &gt;=</c> build a Boolean ComparisonNode and

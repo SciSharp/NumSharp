@@ -108,12 +108,67 @@ namespace NumSharp.Backends.Iteration
 
         /// <summary>
         /// The parts of a numeric program that run as NumPy statements of their own (NDExpr.Statements.cs): a float32 / float64
-        /// fmax / fmin, and a delegate's value that several statements read. Each runs per call over whole arrays, and the
+        /// fmax / fmin, and a delegate's value that NumPy computes once. Each runs per call over whole arrays, and the
         /// remainder over their results is resolved per call through the positional program cache; null when the tree has no
         /// such part. Like a text program, one with such a plan carries no kernel, reduction or average of its own, so every
         /// route that reads those fields must first send it to its plan.
         /// </summary>
         internal readonly NDExprStatementPlan StatementPlan;
+
+        /// <summary>
+        /// The powers and clips of this program that a call's shapes may give another loop (NDExpr.Steps.cs), or null when it has
+        /// none. The kernel computes the loop of an ordinary call, so every route that runs it, or a reduction's streams, must
+        /// first take <see cref="ForStepsOf"/>.
+        /// </summary>
+        private readonly NDExprStepNodes _steps;
+
+        /// <summary>This program compiled with NumPy's other loop in some nodes of <see cref="_steps"/>.</summary>
+        /// <param name="Still">Those nodes, a flag per node.</param>
+        /// <param name="Program">The program.</param>
+        /// <param name="Next">The one compiled before it.</param>
+        private sealed record StepVariant(bool[] Still, NDExprProgram Program, StepVariant Next);
+
+        /// <summary>The variants a program keeps: one per set of nodes that some call needed. More start over, so that shapes
+        /// that change from call to call cannot collect programs without end.</summary>
+        private const int MostStepVariants = 16;
+
+        private StepVariant _stepVariants;
+        private int _stepVariantCount;
+
+        /// <summary>
+        /// The program that computes the loops NumPy runs for one call: this one, or a variant of it when the call repeats an
+        /// exponent or a bound that then stands still (NDExpr.Steps.cs).
+        /// </summary>
+        /// <param name="inputs">The call's inputs.</param>
+        /// <param name="out">The call's <c>out=</c>, or null.</param>
+        /// <param name="where">The call's <c>where=</c>, or null.</param>
+        /// <returns>The program, over the same inputs.</returns>
+        internal NDExprProgram ForStepsOf(NDArray[] inputs, NDArray @out, NDArray where)
+        {
+            if (_steps?.StandingStill(inputs, @out, where) is not { } still)
+                return this;
+            var kept = _stepVariants;
+            for (var v = kept; v is not null; v = v.Next)
+                if (v.Still.AsSpan().SequenceEqual(still))
+                    return v.Program;
+
+            NDExpr tree;
+            try
+            {
+                tree = _steps.WithTheOtherLoop(Bound, still);
+            }
+            catch (InsufficientExecutionStackException)
+            {
+                tree = NDExprStack.OnLargeStack(() => _steps.WithTheOtherLoop(Bound, still));
+            }
+
+            // Two threads may both compile it, to equal programs, and one of them is forgotten.
+            var program = Build(tree, InputTypes, IsParam);
+            bool full = _stepVariantCount >= MostStepVariants;
+            _stepVariants = new StepVariant(still, program, full ? null : kept);
+            _stepVariantCount = full ? 1 : _stepVariantCount + 1;
+            return program;
+        }
 
         /// <summary>
         /// Which places of the tree this program was built from read a node that an earlier place had read
@@ -137,7 +192,7 @@ namespace NumSharp.Backends.Iteration
         private NDExprProgram(NDExpr bound, NPTypeCode[] inputTypes, bool[] isParam, bool forcedScalar,
             NDInnerLoopFunc kernel, NPTypeCode resultType, ReduceNode reduce,
             WeightedAverageNode average = null, NDExprDirectOp directOp = default, NDExprTextPlan textPlan = null,
-            NDExprStatementPlan statementPlan = null)
+            NDExprStatementPlan statementPlan = null, NDExprStepNodes steps = null)
         {
             Bound = bound;
             InputTypes = inputTypes;
@@ -151,6 +206,7 @@ namespace NumSharp.Backends.Iteration
             DirectOp = directOp;
             TextPlan = textPlan;
             StatementPlan = statementPlan;
+            _steps = steps;
         }
 
         /// <summary>
@@ -527,39 +583,32 @@ namespace NumSharp.Backends.Iteration
             }
 
             // The nodes that run as NumPy statements of their own, a float fmax / fmin (its answer depends on NumPy's
-            // inner-loop calls, which a fused kernel does not have) and a delegate's value that several statements read
-            // (NDExpr.Statements.cs); the remainder over their results resolves per call like the text plan's. Typed with
-            // the remainder's NumPy result dtype, which is the tree's (a statement's result has its node's dtype).
-            var statementPlan = NDExprStatementPlan.TryLower(bound, inputTypes);
+            // inner-loop calls, which a fused kernel does not have) and a delegate's value that NumPy computes once
+            // (NDExpr.Statements.cs); the remainder over their results resolves per call like the text plan's. A statement's
+            // result has its node's dtype, so the remainder's result has the tree's.
+            var resolved = bound.ResolveNumPyTypes(inputTypes, out var nodeTypes);
+            var statementPlan = NDExprStatementPlan.TryLower(bound, inputTypes, isParam, nodeTypes);
             if (statementPlan is not null)
-            {
-                var planResult = statementPlan.Remainder.ResolveNumPyTypes(statementPlan.RemainderTypes, out _);
-                return new NDExprProgram(bound, inputTypes, isParam, forcedScalar, null, planResult, reduce: null,
+                return new NDExprProgram(bound, inputTypes, isParam, forcedScalar, null, resolved, reduce: null,
                     statementPlan: statementPlan);
-            }
 
+            var steps = NDExprStepNodes.Of(bound, nodeTypes, isParam);
             if (bound is ReduceNode reduce)
-            {
-                var resolved = reduce.ResolveNumPyTypes(inputTypes, out _);
-                return new NDExprProgram(bound, inputTypes, isParam, forcedScalar, null, resolved, reduce);
-            }
+                return new NDExprProgram(bound, inputTypes, isParam, forcedScalar, null, resolved, reduce, steps: steps);
 
             // The weighted average reduces over TWO sub-trees; like a ReduceNode it carries no kernel of
             // its own (the host runs np.average's statement over the operands AvgValues / AvgWeights, or streams
             // its two sums). Its children may not themselves reduce — a reduction is root-only.
             if (bound is WeightedAverageNode avg)
-            {
-                var resolved = avg.ResolveNumPyTypes(inputTypes, out _);
                 return new NDExprProgram(bound, inputTypes, isParam, forcedScalar, null, resolved,
-                    reduce: null, average: avg);
-            }
+                    reduce: null, average: avg, steps: steps);
 
-            var kernel = bound.CompileNumPy(inputTypes, isParam, out var resultType);
+            var kernel = bound.CompileNumPy(inputTypes, isParam, out _);
             // Phase 6.3: recognise a single-op-over-array-leaves root ONCE, here, so a cached program
             // carries the delegation plan and the per-call hot path is a single Kind != None check.
             var directOp = bound.AsDirectSingleOp();
-            return new NDExprProgram(bound, inputTypes, isParam, forcedScalar, kernel, resultType, null,
-                average: null, directOp: directOp);
+            return new NDExprProgram(bound, inputTypes, isParam, forcedScalar, kernel, resolved, null,
+                average: null, directOp: directOp, steps: steps);
         }
 
         /// <summary>

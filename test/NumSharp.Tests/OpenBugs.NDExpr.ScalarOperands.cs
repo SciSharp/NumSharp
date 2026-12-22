@@ -1,5 +1,6 @@
 using System;
 using System.Globalization;
+using System.Linq;
 using AwesomeAssertions.Execution;
 using NumSharp.Backends.Iteration;
 
@@ -8,9 +9,10 @@ namespace NumSharp.Tests
     public partial class OpenBugsNDExprTests
     {
         // ============================================================================
-        //  FINDING 2: the fused nodes run NumPy's array loop where NumPy runs its scalar-operand loop.
+        //  FINDING 2: the fused nodes ran NumPy's array loop where NumPy runs its scalar-operand loop.
+        //  FIXED 2026-12-22.
         //
-        //  Two of NumPy's ufuncs compute something else when an operand's step is 0, and np.evaluate knows neither:
+        //  Two of NumPy's ufuncs compute something else when an operand's step is 0, and np.evaluate knew neither:
         //    - np.power over float32 / float64 (DOUBLE_power / FLOAT_power, loops_umath_fp.dispatch.c.src) reads the
         //      exponent once and, for -1, 0, 0.5, 1 or 2, writes 1.0/x, 1.0, sqrt(x), x or x*x instead of calling pow.
         //      Not only the last bit: (-inf) ** 0.5 is nan (sqrt), pow gives +inf; (-0.0) ** 0.5 is -0.0, pow gives +0.0.
@@ -18,29 +20,43 @@ namespace NumSharp.Tests
         //    - np.clip with two scalar bounds keeps the element on a tie, so np.clip(-0.0, 0.0, 1.0) is -0.0, where the
         //      array-bound loop (min(max(x, lo), hi)) gives +0.0.
         //  np.power and np.clip follow both (Default.Power.StrideZero.cs, Default.ClipNDArray.ConstLoop.cs); BinaryNode
-        //  and MinMaxNode emit the array loop for every operand. The step is 0 for more than a literal: a 0-d array, a 0-d
+        //  and MinMaxNode emitted the array loop for every operand. The step is 0 for more than a literal: a 0-d array, a 0-d
         //  subtree (k * 2), a one-element exponent, and a column exponent against rows longer than half the buffer.
-        //  What it costs beyond the values: x ** 2 is the most common power there is, and through pow it runs 11-45 times
-        //  slower than np.power(x, 2) and a multiply (np.evaluate(Power(x, 2) + Power(y, 2)) took 481 us where NumPy takes
-        //  13). One library function inherits the values: np.kaiser evaluates ((n - alpha) / alpha) ** 2.0 through the
-        //  node and differs from NumPy in the last bits of 146 of 4,796 windows.
-        //  NDExpr.Clip's remarks call the clip difference a corner "NumSharp always takes the other way"; np.clip has
-        //  taken NumPy's since its const loop landed, so the two now disagree. (Clamp / Saturate are documented as
+        //  One library function inherited the values: np.kaiser evaluates ((n - alpha) / alpha) ** 2.0 through the node and
+        //  differed from NumPy in the last bits of 146 of 4,796 windows. (Clamp / Saturate are documented as
         //  np.minimum(np.maximum(x, lo), hi), whose answer is +0.0 in NumPy too: they are not part of this.)
-        //  The fix: decide by the exponent's VALUE and step, as NumPy does. A literal is known when the program is built;
-        //  a hoisted 0-d operand only per call, so its kernel needs both forms or the program two kernels.
+        //
+        //  Now a literal exponent is its short form in the kernel, a 0-d one is compared with the five once per vector, and
+        //  np.clip is a node of its own with both of NumPy's loops. A call that repeats an exponent or a bound along some axis
+        //  asks the engine's port of NumPy's decision which loop it is (NDExpr.Steps.cs). x ** 2, the most common power there
+        //  is, went through pow, and took the tree's vectors with it. 4,096 elements, microseconds per call:
+        //
+        //                                 .NET 10 before    now     .NET 8 before    now    as statements
+        //    x ** 2 * y                        37            1.5          37          1.5        3.0
+        //    x ** 2 + y ** 2                   72            1.2          69          1.3        5.0
+        //    x ** 0.5 * y                      36            3.2          36          3.1        5.6
+        //    x ** k * y, k = 2 (0-d)           37            2.4          36          2.2        2.9
+        //    exp(-x ** 2), float32             39            2.8          35          2.5        5.8
+        //    exp(-x ** 1.7), float32           40           23            35         28         25     (pow itself is 21)
+        //    x ** 2 - y, int32                  3.3          0.8           3.2        0.8        3.3
+        //    x ** 2 + f64, x float32           22            0.9          21          0.9        5.5
+        //    sum(x ** 2)                       37            1.0          34          1.3        2.6
+        //    clip(x, 1, 2) * y                  1.3          0.9           1.2        1.0        3.5
+        //
+        //  The wider coverage is NDEvaluateStepTests and block C16 of evaluate.jsonl.
         // ============================================================================
 
         /// <summary>
-        ///     <c>NDExpr.Power(x, e)</c> with the scalar exponents 2, 0.5 and -1 is <c>np.power(x, e)</c> bit for bit at
-        ///     float64 and float32, for a C# literal and for a 0-d array: x*x, sqrt(x) and 1/x, so <c>(-inf) ** 0.5</c> is
-        ///     nan and <c>(-0.0) ** 0.5</c> is -0.0. Today the node calls pow: +inf, +0.0 and other last bits.
+        ///     Regression pin (fixed 2026-12-22): <c>NDExpr.Power(x, e)</c> with the scalar exponents 2, 0.5 and -1 is
+        ///     <c>np.power(x, e)</c> bit for bit at float64 and float32, for a C# literal and for a 0-d array: x*x, sqrt(x) and
+        ///     1/x, so <c>(-inf) ** 0.5</c> is nan and <c>(-0.0) ** 0.5</c> is -0.0. The node called pow: +inf, +0.0 and other
+        ///     last bits.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while the node calls pow for a scalar
-        ///     exponent.</exception>
+        /// <exception cref="Exception">The assertion framework's failure exception when the node calls pow for a scalar
+        ///     exponent again.</exception>
         /// <remarks>The three finite bases of each dtype are values whose pow differs from the short form in NumPy 2.5.4,
         ///     one per exponent.</remarks>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-weakspots-2026-12-22-power-scalar-exponent")]
+        [TestMethod]
         public void Power_ScalarExponent_IsNumPysShortForm()
         {
             using var f64 = np.array(new[] { double.NegativeInfinity, -0.0, 948.7720307338383, 729.8301278994721, 579.4075742763787 });
@@ -70,14 +86,14 @@ namespace NumSharp.Tests
         }
 
         /// <summary>
-        ///     The other operands NumPy's power loop sees with step 0 take the same short form: a 0-d subtree, a one-element
-        ///     exponent, a column exponent against rows of 5,000, a <c>where=</c> call, and the power inside a reduction,
-        ///     whose sum over a -inf base is nan. Today every one is pow's answer (+inf).
+        ///     Regression pin (fixed 2026-12-22): the other operands NumPy's power loop sees with step 0 take the same short form:
+        ///     a 0-d subtree, a one-element exponent, a column exponent against rows of 5,000, a <c>where=</c> call, and the power
+        ///     inside a reduction, whose sum over a -inf base is nan. Every one was pow's answer (+inf).
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while any of them calls pow.</exception>
+        /// <exception cref="Exception">The assertion framework's failure exception when any of them calls pow again.</exception>
         /// <remarks>A column exponent against SHORT rows is buffered by NpyIter and calls pow in NumPy too, so the rows are
         ///     longer than half of <c>np.getbufsize()</c>; the engine's np.power models that rule.</remarks>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-weakspots-2026-12-22-power-step-zero-operands")]
+        [TestMethod]
         public void Power_EveryStepZeroExponent_IsNumPysShortForm()
         {
             const string Roots = "000000000000f8ff0000000000000080c5bb184359cd3e40fb4a612eef033b406987359d25123840";
@@ -106,12 +122,13 @@ namespace NumSharp.Tests
         }
 
         /// <summary>
-        ///     <c>np.kaiser(272, 5.0)</c> has NumPy's bits: element 13 and its mirror are 0x3fb79bb596a301c3. Today both end
-        ///     in ...c5, because the window squares through <c>NDExpr.Power(inner, 2.0)</c>, which calls pow.
+        ///     Regression pin (fixed 2026-12-22): <c>np.kaiser(272, 5.0)</c> has NumPy's bits: element 13 and its mirror are
+        ///     0x3fb79bb596a301c3. Both ended in ...c5, because the window squares through <c>NDExpr.Power(inner, 2.0)</c>, which
+        ///     called pow.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while the window squares through
-        ///     pow.</exception>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-weakspots-2026-12-22-kaiser-square")]
+        /// <exception cref="Exception">The assertion framework's failure exception when the window squares through pow
+        ///     again.</exception>
+        [TestMethod]
         public void Kaiser_SquaresAsNumPyDoes()
         {
             using var window = np.kaiser(272, 5.0);
@@ -122,14 +139,15 @@ namespace NumSharp.Tests
         }
 
         /// <summary>
-        ///     <c>NDExpr.Clip(x, lo, hi)</c> with two scalar bounds keeps an element equal to a bound, sign of zero included:
-        ///     <c>np.clip(-0.0, 0.0, 1.0)</c> is -0.0 and <c>np.clip(0.0, -1.0, 0.0)</c> 0.0, for literals and 0-d arrays, at
-        ///     float64 and float32. Today the bound wins the tie, which is NumPy's answer for ARRAY bounds only.
+        ///     Regression pin (fixed 2026-12-22): <c>NDExpr.Clip(x, lo, hi)</c> with two scalar bounds keeps an element equal to a
+        ///     bound, sign of zero included: <c>np.clip(-0.0, 0.0, 1.0)</c> is -0.0 and <c>np.clip(0.0, -1.0, 0.0)</c> 0.0, for
+        ///     literals and 0-d arrays, at float64 and float32. The bound won the tie, which is NumPy's answer for ARRAY bounds
+        ///     only.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while scalar bounds run the array-bound
-        ///     loop.</exception>
-        /// <remarks>The array-bound case is checked beside it: it agrees with NumPy today and must keep doing so.</remarks>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-weakspots-2026-12-22-clip-scalar-bounds")]
+        /// <exception cref="Exception">The assertion framework's failure exception when scalar bounds run the array-bound loop
+        ///     again.</exception>
+        /// <remarks>The array-bound case is checked beside it: there the bound wins.</remarks>
+        [TestMethod]
         public void Clip_ScalarBounds_KeepATiedElement()
         {
             using var f64 = np.array(new[] { -0.0, 0.0, 1.0, -2.0 });
@@ -164,41 +182,43 @@ namespace NumSharp.Tests
         }
 
         /// <summary>
-        ///     Squaring through a fused <c>Power</c> costs no more than the statements it stands for,
-        ///     <c>np.power(x, 2) * y</c>. Today it costs 11 to 45 times as much (pow per element, and a scalar kernel for the
-        ///     multiply too).
+        ///     Regression pin (fixed 2026-12-22): squaring through a fused <c>Power</c> is a product in a vector kernel: the tree
+        ///     has a vector plan, and its bits are x*x*y's on values whose pow is another number. It cost 11 to 45 times as much as
+        ///     <c>np.power(x, 2) * y</c>, a pow per element and an element-by-element kernel for the multiply too.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while the node calls pow for the exponent
-        ///     2.</exception>
-        /// <remarks>Two routes over the same 16,384 float64 values, batches alternating; a fused square and multiply takes
-        ///     about half of the two statements (measured on <c>x * x * y</c>), so the limit of 2 is far from both.</remarks>
-        [TestMethod, DoNotParallelize, OpenBugs(IssueUrl = "ndexpr-weakspots-2026-12-22-power-scalar-exponent-cost")]
-        public void Power_BySquare_CostsNoMoreThanItsStatements()
+        /// <exception cref="Exception">The assertion framework's failure exception when the square calls pow, or keeps the tree
+        ///     out of vector code, again.</exception>
+        [TestMethod]
+        public void Power_BySquare_IsAProduct()
         {
-            using var x = Spread(16384, 0.5, 2, NPTypeCode.Double, seed: 1);
-            using var y = Spread(16384, 0.5, 2, NPTypeCode.Double, seed: 2);
-            var tree = NDExpr.Power(x, 2) * NDExpr.Arr(y);
-
-            var (statements, fused) = OpenBugsOptunaSharpConsumerTests.BestOfAlternatingBatches(
-                () => { using var square = np.power(x, 2); using var r = square * y; },
-                () => np.evaluate(tree).Dispose());
-            (fused / statements).Should().BeLessThan(2.0,
-                "np.evaluate(Power(x, 2) * y) took {0:F1} us and np.power(x, 2) * y {1:F1} us", fused * 1000, statements * 1000);
+            using var x = np.array(Enumerable.Repeat(new[] { 948.7720307338383, 757.7617475757002, 318.6221618652344 }, 11).SelectMany(v => v).ToArray());
+            using var y = np.ones(x.Shape, NPTypeCode.Double);
+            NDExpr tree = NDExpr.Power(NDExpr.Input(0), 2) * NDExpr.Input(1);
+            var types = new[] { NPTypeCode.Double, NPTypeCode.Double };
+            tree.ResolveNumPyTypes(types, out var nodeTypes);
+            using var fused = np.evaluate(NDExpr.Power(x, 2) * NDExpr.Arr(y));
+            using var product = np.evaluate(NDExpr.Arr(x) * x * NDExpr.Arr(y));
+            using (new AssertionScope())
+            {
+                NDExprVectorPlan.TryPlan(tree, types, nodeTypes, out _, out _, out _).Should().Be(
+                    System.Runtime.Intrinsics.Vector256.IsHardwareAccelerated, "x ** 2 * y runs in vectors");
+                fused.ToArray<double>().Should().Equal(product.ToArray<double>(), "x ** 2 is x * x");
+                System.Math.Pow(757.7617475757002, 2).Should().NotBe(757.7617475757002 * 757.7617475757002, "the values tell the two apart");
+            }
         }
 
         /// <summary>
-        ///     A literal negative integer exponent is refused where NumPy refuses it, per element and after the literal has
-        ///     been packed into the loop's dtype. Today the node refuses it when the tree is typed, before any size, mask or
-        ///     dtype is known: an empty base raises, a call whose mask skips every element raises, and <c>uint8 ** -1</c>
-        ///     raises the integer-power error instead of the out-of-bounds one.
+        ///     Regression pin (fixed 2026-12-22): a literal negative integer exponent is refused where NumPy refuses it, per
+        ///     element and after the literal has been packed into the loop's dtype. The node refused it when the tree was typed,
+        ///     before any size, mask or dtype was known: an empty base raised, a call whose mask skips every element raised, and
+        ///     <c>uint8 ** -1</c> raised the integer-power error instead of the out-of-bounds one.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while the node decides at typing
-        ///     time.</exception>
+        /// <exception cref="Exception">The assertion framework's failure exception when the node decides at typing time
+        ///     again.</exception>
         /// <remarks>NumPy 2.5.4: <c>np.power(np.array([], np.int64), -1)</c> is <c>array([], dtype=int64)</c>;
         ///     <c>np.power(i, -1, out=o, where=[False, False])</c> leaves <c>o</c>;
-        ///     <c>np.power(np.uint8([1]), -1)</c> is <c>OverflowError: Python integer -1 out of bounds for uint8</c>. np.power
-        ///     has the last two right, not the first (<see cref="NegativeIntegerPower_IsNumPysValueError"/>).</remarks>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-weakspots-2026-12-22-negative-literal-exponent")]
+        ///     <c>np.power(np.uint8([1]), -1)</c> is <c>OverflowError: Python integer -1 out of bounds for uint8</c>.</remarks>
+        [TestMethod]
         public void Power_NegativeLiteralExponent_IsRefusedPerElement()
         {
             using var empty = np.array(new long[0]);
@@ -220,15 +240,15 @@ namespace NumSharp.Tests
         }
 
         /// <summary>
-        ///     An integer to a negative integer power is NumPy's <see cref="ValueError"/> on both routes, and
-        ///     <c>np.power</c> of an empty integer array returns the empty array. Today both raise a bare
-        ///     <see cref="ArgumentException"/>, and np.power refuses the empty array too.
+        ///     Regression pin (fixed 2026-12-22): an integer to a negative integer power is NumPy's <see cref="ValueError"/> on
+        ///     both routes, and <c>np.power</c> of an empty integer array returns the empty array. Both raised a bare
+        ///     <see cref="ArgumentException"/>, and np.power refused the empty array too.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while the class is not NumPy's or the
-        ///     empty call raises.</exception>
-        /// <remarks>The library half of the finding above: the 2026-11-21 review named it and pinned nothing. NumPy 2.5.4:
-        ///     <c>ValueError: Integers to negative integer powers are not allowed.</c></remarks>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-weakspots-2026-12-22-negative-integer-power-class")]
+        /// <exception cref="Exception">The assertion framework's failure exception when the class is not NumPy's or the empty
+        ///     call raises again.</exception>
+        /// <remarks>The library half of the finding above. NumPy 2.5.4: <c>ValueError: Integers to negative integer powers are not
+        ///     allowed.</c></remarks>
+        [TestMethod]
         public void NegativeIntegerPower_IsNumPysValueError()
         {
             const string Text = "Integers to negative integer powers are not allowed.";

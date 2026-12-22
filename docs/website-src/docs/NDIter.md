@@ -1038,7 +1038,7 @@ iter.ExecuteExpression(expr,
 | `Multiply(a,b)` | `a * b` | ✓ | `np.multiply` | |
 | `Divide(a,b)` | `a / b` | ✓ | `np.divide` | True-division for floats; integer division for ints. |
 | `Mod(a,b)` | `a % b` | - | `np.mod` | Floored modulo - result sign follows divisor (like Python `%`), unlike C# `%` which truncates toward zero. |
-| `Power(a,b)` | - | - | `np.power` | Routed through `Math.Pow(double, double)`; integer operands are promoted to double and the result converted back. |
+| `Power(a,b)` | - | - | `np.power` | NumPy's loops: a float exponent that is a literal or a 0-d array and equals -1, 0, 0.5, 1 or 2 is `1/a`, `1`, `sqrt(a)`, `a` or `a*a`, any other is the C library's `pow`; integers multiply and wrap in their own dtype, and a negative integer exponent is a `ValueError`. |
 | `FloorDivide(a,b)` | - | - | `np.floor_divide` | Floor toward negative infinity. For signed int operands, correctly returns `-4` (not `-3`) for `-10 // 3`. |
 | `ATan2(y,x)` | - | - | `np.arctan2` | Four-quadrant arctan via `Math.Atan2`. |
 
@@ -1056,7 +1056,8 @@ iter.ExecuteExpression(expr,
 |---------|-----------|------------------|
 | `Min(a,b)` | Delegates to `Math.Min` - NaN-propagating per IEEE 754. | `np.minimum` (**not** `np.fmin`) |
 | `Max(a,b)` | Delegates to `Math.Max` - NaN-propagating per IEEE 754. | `np.maximum` (**not** `np.fmax`) |
-| `Clamp(x,lo,hi)` | `Min(Max(x,lo),hi)` - sugar, shares the compiled kernel structure with the underlying pair. | `np.clip` |
+| `Clamp(x,lo,hi)` | `Min(Max(x,lo),hi)` - sugar, shares the compiled kernel structure with the underlying pair. | `np.minimum(np.maximum(x, lo), hi)` |
+| `Clip(x,lo,hi)` | `np.clip` itself: either bound may be left out, an integer literal past the limits of an integer `x` is ignored, and float bounds that are literals or 0-d arrays keep a value equal to them (`-0.0` between `0.0` and `1.0` stays `-0.0`). | `np.clip` |
 | `Where(cond,a,b)` | Branchy ternary select: if `cond != 0` return `a` else `b`. `cond` is evaluated in the output dtype, so floats, integers, and decimals all work uniformly. | `np.where` (with eager eval of both branches) |
 
 > `Where`'s branches are **both emitted** into the kernel but only the taken one runs per element - the `brfalse` branches past the untaken side. If one side is much more expensive (e.g. `Exp`), the cost is only paid on elements where it's selected, making `Where` a real optimization over `cond * a + (1-cond) * b` for expensive alternatives.
@@ -1139,6 +1140,8 @@ NaN semantics match IEEE 754: any comparison involving NaN produces 0 (false). `
 | `Call(Delegate func, params NDExpr[] args)` | Catch-all for pre-constructed delegates. Use when the arity exceeds 4 or when the typed overload is ambiguous. |
 | `Call(MethodInfo staticMethod, params NDExpr[] args)` | Invoke a reflection-obtained static method. |
 | `Call(MethodInfo instanceMethod, object target, params NDExpr[] args)` | Invoke a reflection-obtained instance method against `target`. |
+
+In `np.evaluate`, a call whose arguments read no array (`x + NDExpr.Call(f, k)` with a 0-d `k`, or a method without arguments) runs once per evaluation and gives one number, as `x + f(k)` does in NumPy. For a value per element, pass an array.
 
 See [Call - invoke supported .NET numeric methods](#call---invoke-supported-net-numeric-methods) below for dispatch paths, auto-conversion rules, supported signatures, performance envelope, and overload-disambiguation guidance.
 

@@ -24,14 +24,15 @@ NDArray s = np.evaluate(NDExpr.Sum((NDExpr)a * b), @out: x);        // one-pass 
 ```
 
 Sources: `Backends/Iterators/NDExpr.cs` (nodes and emission), `NDExpr.Nodes.cs` (what a node is to every pass),
-`NDExpr.SharedNodes.cs` (a node several others read), `NDExpr.Blocks.cs` (a large tree as several kernels),
+`NDExpr.SharedNodes.cs` (a node several others read), `NDExpr.Steps.cs` (power and clip over an operand that stands still),
+`NDExpr.Clip.cs` (np.clip's node), `NDExpr.Blocks.cs` (a large tree as several kernels),
 `NDExpr.DeepTrees.cs` (stack for the passes), `NDExpr.Typing.cs` (the per-node result_type pass),
 `NDExpr.Evaluate.cs` (array leaves, binding, operators, `NDExprReduceKind`), `NDExpr.Reductions.cs` (the reductions:
 factories, arguments, `ReduceNode`, `WeightedAverageNode`), `NDExpr.Statements.cs` and `NDExpr.StatementOperand.cs` (the
 parts that run as NumPy statements), `NDExpr.{Program,Structure,Params}.cs` (programs, the structural cache, parameters),
 and the host `Backends/Default/Math/DefaultEngine.Evaluate*.cs` (`.cs` the entry, the elementwise pass and the weighted
 average; `.Reduce.cs` the reductions' two routes; `.StatementPlan.cs` the statements before the kernel; `.Statements.cs` a
-statement's operand; `.Stream.cs`, `.Stream.Product.cs`, `.ArgStream.cs`, `.MinMax.cs`, `.MinMaxAxis.cs` the streams;
+statement's operand; `.Steps.cs` which loop NumPy runs; `.Stream.cs`, `.Stream.Product.cs`, `.ArgStream.cs`, `.MinMax.cs`, `.MinMaxAxis.cs` the streams;
 `.Trivial.cs`; `.Text.cs`). The kernels' loops: `Backends/Kernels/Direct/DirectILKernelGenerator.FusedLoop.cs`. Semantics are
 pinned in `NDEvaluateTests.cs`.
 
@@ -96,6 +97,33 @@ pinned in `NDEvaluateTests.cs`.
 - Gates: `NDEvaluateLargeTreeTests` (random trees of 300 nodes, every length around vectors and blocks, all 256 patterns of
   four inputs, 300 arrays, 60,000 levels, NaN bits, delegates and exceptions in branches, the number of kernels and of methods
   compiled), `OpenBugs.NDExpr.KernelSize.cs` (the stack a kernel writes), corpus block C15.
+
+## Operands that stand still (`np.power`, `np.clip`)
+
+- Two float32 / float64 loops of NumPy depend on the STEP of an operand (`ufuncs.md`): the exponent of power (-1, 0, 0.5, 1 and
+  2 are 1/x, 1, sqrt(x), x and x*x instead of pow when it is 0) and the two bounds of clip (an element equal to a bound stays
+  when both are 0). A node says which operands count in `StepOperands`.
+- What reads no array stands still whatever the shapes: a literal exponent is emitted as its short form, any other such
+  exponent through `PowerStrideZero*` (NumPy's five comparisons, once per vector), such bounds through clip's const loop
+  (`ctx.StandsStill`, `NDExprStillValues`). What has the shape of the result moves: the ordinary loop, one comparison of shapes
+  per input and call.
+- A call that REPEATS an exponent or a bound (a column, one element, a view that repeats itself, an `out=` with more axes)
+  asks NumPy's own decision, `NumPyUfuncInputSteps`, through `NDExprStepNodes.StandingStill`. A computed operand is DESCRIBED to
+  it, not computed: the array NumPy's earlier statement would have made is dense, in the K order of what it reads. When some
+  node stands still, the same tree compiled with the other loop in those nodes runs (`NDExprProgram.ForStepsOf`, a few
+  variants per program). It is one pass either way. A route that runs a program's kernel or streams takes `ForStepsOf` first.
+- An integer power by a literal 0, 1 or 2 is a product (exact in wrapping arithmetic) and has a vector body, as every float
+  power has: pow runs lane by lane (`PowerLanes*`), so that the rest of the tree stays in vectors. Helpers that kernels call
+  are `AggressiveOptimization`: a kernel is optimized at its first call and would wait for its helper to be promoted.
+- A negative integer exponent is refused by the kernel, element by element (`ValueError`), a literal one too: an empty base and
+  masked elements do not raise; one that does not fit the dtype is the literal's `OverflowError` at typing.
+- `NDExpr.Clip` is np.clip: one node with the drop rule for Python-int bounds, one dtype over its three operands
+  (`PromoteMixed(operands)`, NumPy's n-ary `result_type`; two at a time is another answer) and a literal first operand at its
+  default dtype. `NDExpr.Clamp` / `Saturate` are `np.minimum(np.maximum(x, lo), hi)`, whose ties go to the bound.
+- A delegate that reads no array (`x + f(k)`, `x + f()`) is a value NumPy computes once, so it is a statement
+  (`NDExprStatementPlan.AddStillCalls`). A value per element needs an array argument.
+- Gates: `NDEvaluateStepTests` (every kind of exponent and bound against np.power and np.clip, the decision against the port,
+  random expressions, the order of computed operands past half the buffer), corpus block C16, `OpenBugs.NDExpr.ScalarOperands.cs`.
 
 ## Typing
 
@@ -283,7 +311,7 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
   kernel runs once, the same call NDIter makes after coalescing (byte-identical). Everything else declines (never
   throws) to the NDIter pass. Hooks `NDExpr.DisableTrivialLoop` / `TrivialLoopRuns`; gate `NDEvaluateTrivialLoopTests`.
 - float32 / float64 `FMax` / `FMin` nodes are STATEMENTS, not fused (`NDExpr.Statements.cs`, `NDExprProgram.StatementPlan`,
-  `DefaultEngine.Evaluate.StatementPlan.cs`; a delegate's value several statements read is one too). NumPy's answer to a ±0 tie or a NaN pair depends on the element's place in its
+  `DefaultEngine.Evaluate.StatementPlan.cs`; a delegate's value that NumPy computes once is one too). NumPy's answer to a ±0 tie or a NaN pair depends on the element's place in its
   inner-loop calls (`comparison.md`), which no fused kernel has. So each such node runs per call as NumPy's own
   `np.fmax` / `np.fmin` over its children. A leaf is passed as it is, a literal as a Python scalar, and a computed subtree
   is evaluated over exactly the inputs it reads into the fresh array NumPy's ufunc would allocate (its K-order layout).

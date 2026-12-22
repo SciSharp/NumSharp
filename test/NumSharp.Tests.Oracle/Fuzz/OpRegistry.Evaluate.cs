@@ -20,6 +20,7 @@ namespace NumSharp.Tests.Fuzz
     ///       li:&lt;int&gt; lu:&lt;uint64&gt;  weak Python int          lf:&lt;float&gt;  weak Python float
     ///       lb:0|1                 weak Python bool         lc:&lt;re&gt;;&lt;im&gt; weak Python complex
     ///       lh:&lt;float&gt;            STRONG float16 scalar
+    ///       no:0                   an argument left out (None)
     ///       ls:&lt;hex&gt;              Python str (its UTF-32LE bytes; the string oracle's evaltext section)
     ///       fn(arg,...)            node — see BuildNode
     ///       name=expr|...|expr     named parts, then the tree: each is ONE node, read wherever its name stands
@@ -264,6 +265,7 @@ namespace NumSharp.Tests.Fuzz
                         return NDExpr.Const(new Complex(ParseDouble(parts[0]), ParseDouble(parts[1])));
                     }
                     case "lh": return NDExpr.Const((Half)ParseDouble(val));
+                    case "no": return null;   // an argument left out: None
                     // A Python str (the string oracle's evaltext section): its UTF-32LE bytes in hex, so a NUL or a code
                     // point above U+FFFF travels exactly; in the tree it is a C# string, NumPy's str.
                     case "ls": return (NDExpr)System.Text.Encoding.UTF32.GetString(Convert.FromHexString(val));
@@ -346,7 +348,7 @@ namespace NumSharp.Tests.Fuzz
                     case "gt": return NDExpr.Greater(a[0], a[1]);
                     case "ge": return NDExpr.GreaterEqual(a[0], a[1]);
                     case "where": return NDExpr.Where(a[0], a[1], a[2]);
-                    // np.clip(x, lo, hi): NDExpr.Clip's two clip halves (the string oracle's evaltext refusals over text).
+                    // np.clip(x, lo, hi), a bound left out as no:0 (over text: the string oracle's evaltext refusals)
                     case "clip": return NDExpr.Clip(a[0], a[1], a[2]);
                     // unary
                     case "neg": return NDExpr.Negate(a[0]);

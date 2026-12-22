@@ -32,10 +32,9 @@ namespace NumSharp.Tests
     ///     </para>
     ///     <para>
     ///     Found by the same review and NOT pinned here, because they are the library's and not the fused path's:
-    ///     <c>np.clip(int16, uint16, float16)</c> is float64 where NumPy's three-input ufunc gives float32 (the same pairwise
-    ///     promotion as <see cref="Clip_IsOneThreeInputUfunc"/>); <c>np.power(empty int64, -1)</c> raises where NumPy returns the
-    ///     empty array (and raises a bare <see cref="ArgumentException"/> where NumPy raises <c>ValueError</c>); a non-bool
-    ///     <c>where=</c> raises <see cref="ArgumentException"/> where NumPy raises <c>TypeError</c>.
+    ///     <c>np.clip(int16, uint16, float16)</c> was float64 where NumPy's three-input ufunc gives float32, and
+    ///     <c>np.power(empty int64, -1)</c> raised where NumPy returns the empty array (both fixed on 2026-12-22 with their
+    ///     nodes); a non-bool <c>where=</c> raises <see cref="ArgumentException"/> where NumPy raises <c>TypeError</c>.
     ///     </para>
     /// </remarks>
     [TestClass]
@@ -606,31 +605,32 @@ namespace NumSharp.Tests
         }
 
         // ============================================================================
-        //  BUG: NDExpr.Clip is two pairwise min / max nodes where np.clip is ONE three-input ufunc.
+        //  FIXED 2026-12-22 (regression pins): NDExpr.Clip was two pairwise min / max nodes where np.clip is ONE three-input
+        //  ufunc. It is a node of its own now (NDExpr.Clip.cs).
         //
-        //  NDExpr.Clip(x, lo, hi) lowers to Min(Max(x, lo), hi), each half typed over its own two operands. NumPy's clip
+        //  NDExpr.Clip(x, lo, hi) lowered to Min(Max(x, lo), hi), each half typed over its own two operands. NumPy's clip
         //  resolves one loop over result_type(x, lo, hi) and casts all three operands to it first. The two differ when:
         //    - the promotion is not associative: (int16, uint16, float16) is float32 in NumPy and float64 pairwise
-        //      (int16 with uint16 is int32, int32 with float16 is float64). NDExpr.Select, a chain of Where nodes, has
-        //      the same pairwise typing against np.select's result_type(*choices, default);
+        //      (int16 with uint16 is int32, int32 with float16 is float64). np.clip itself promoted pairwise too. NDExpr.Select,
+        //      a chain of Where nodes, has the same typing against np.select's result_type(*choices, default):
+        //      OpenBugsNDExprTests.Select_HasOneDtypeOverAllItsChoices;
         //    - a weak literal bound meets x before it meets the wider bound: Clip(float32, 0.1, float64) clips to
         //      float32(0.1) = 0.10000000149011612 where NumPy clips to 0.1;
         //    - x and lo are float16 and hi is wider: the first half runs NumPy's HALF tie rule (a tie keeps x) where
         //      NumPy's float32 loop takes the bound, so the sign of a zero differs.
-        //  Two more differences of NDExpr.Clip were known since 2026-10-04 and are pinned here for the first time
-        //  (np.clip itself follows NumPy): a Python-int bound outside x's dtype is DROPPED by NumPy
-        //  (fromnumeric._clip: `min <= iinfo.min` / `max >= iinfo.max` become None) where NDExpr.Clip raises
-        //  OverflowError, or clamps a wider operand's values to it; and np.clip(a, None, None) is a copy since NumPy
-        //  2.1 where NDExpr.Clip raises "One of max or min must be given".
+        //  Two more differences of NDExpr.Clip: a Python-int bound outside x's dtype is DROPPED by NumPy
+        //  (_methods._clip: `min <= iinfo.min` / `max >= iinfo.max` become None) where NDExpr.Clip raised OverflowError, or
+        //  clamped a wider operand's values to it; and np.clip(a, None, None) is a copy since NumPy 2.1 where NDExpr.Clip
+        //  raised "One of max or min must be given".
         // ============================================================================
 
         /// <summary>
-        ///     <c>NDExpr.Clip</c> has np.clip's three-operand typing: the result dtype, a weak bound's value and a float16
-        ///     tie; <c>NDExpr.Select</c> has np.select's (NumPy 2.5.4).
+        ///     Regression pin (fixed 2026-12-22): <c>NDExpr.Clip</c> has np.clip's three-operand typing: the result dtype, a weak
+        ///     bound's value and a float16 tie (NumPy 2.5.4). Each half was typed over two operands.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while each half is typed over two
-        ///     operands.</exception>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-review-2026-11-21-clip-three-input-typing")]
+        /// <exception cref="Exception">The assertion framework's failure exception when the three are promoted two at a time
+        ///     again.</exception>
+        [TestMethod]
         public void Clip_IsOneThreeInputUfunc()
         {
             using var x16 = np.array(new short[] { -5, 0, 5 });
@@ -641,35 +641,29 @@ namespace NumSharp.Tests
             using var zeros = np.array(new[] { (Half)(-0.0), (Half)0.0 });
             using var otherZeros = np.array(new[] { (Half)0.0, (Half)(-0.0) });
             using var five = np.array(new float[] { 5, 5 });
-            using var first = np.array(new[] { true, false, false });
-            using var second = np.array(new[] { false, true, false });
 
             using (new AssertionScope())
             {
                 using var triple = np.evaluate(NDExpr.Clip(NDExpr.Arr(x16), NDExpr.Arr(lo16), NDExpr.Arr(hi16)));
                 triple.typecode.Should().Be(NPTypeCode.Single, "np.clip(int16, uint16, float16) is float32");
+                using var eager = np.clip(x16, lo16, hi16);
+                eager.typecode.Should().Be(NPTypeCode.Single, "np.clip itself");
 
                 using var weakBound = np.evaluate(NDExpr.Clip(NDExpr.Arr(x32), NDExpr.Const(0.1), NDExpr.Arr(hi64)));
                 BitsShouldBe(weakBound, "9a9999999999b93f000000000000e03f", "np.clip(float32[0.05, 0.5], 0.1, float64[1, 1])");
 
                 using var tie = np.evaluate(NDExpr.Clip(NDExpr.Arr(zeros), NDExpr.Arr(otherZeros), NDExpr.Arr(five)));
                 BitsShouldBe(tie, "0000000000000080", "np.clip(float16[-0.0, 0.0], float16[0.0, -0.0], float32[5, 5])");
-
-                using var selected = np.evaluate(NDExpr.Select(
-                    new[] { NDExpr.Arr(first), NDExpr.Arr(second) },
-                    new[] { NDExpr.Arr(hi16), NDExpr.Arr(x16) },
-                    NDExpr.Arr(lo16)));
-                selected.typecode.Should().Be(NPTypeCode.Single, "np.select([..], [float16, int16], uint16) is float32");
             }
         }
 
         /// <summary>
-        ///     <c>NDExpr.Clip</c> drops a Python-int bound outside the clipped dtype's range and accepts two absent bounds,
-        ///     as <c>np.clip</c> does (NumPy 2.5.4).
+        ///     Regression pin (fixed 2026-12-22): <c>NDExpr.Clip</c> drops a Python-int bound outside the clipped dtype's range and
+        ///     accepts two absent bounds, as <c>np.clip</c> does (NumPy 2.5.4).
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while an out-of-range literal bound is
-        ///     packed into the loop dtype.</exception>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-review-2026-11-21-clip-python-int-bounds")]
+        /// <exception cref="Exception">The assertion framework's failure exception when an out-of-range literal bound is packed
+        ///     into the loop dtype again.</exception>
+        [TestMethod]
         public void Clip_PythonIntBoundOutsideTheDtype_IsDropped()
         {
             using var small = np.array(new sbyte[] { 1, 2, 3 });

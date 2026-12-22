@@ -52,15 +52,15 @@ namespace NumSharp.Tests
         }
 
         /// <summary>
-        ///     A delegate applied to a 0-d array runs once and its result is one number: <c>x + f(k)</c> adds the same value
-        ///     to every element. Today it runs per element of <c>x</c>, so <c>x + draw(sigma)</c> adds a different draw to
-        ///     each.
+        ///     Regression pin (fixed 2026-12-22): a delegate applied to a 0-d array runs once and its result is one number:
+        ///     <c>x + f(k)</c> adds the same value to every element. It ran per element of <c>x</c>, so <c>x + draw(sigma)</c>
+        ///     added a different draw to each. The wider coverage is <c>NDEvaluateStepTests</c>.
         /// </summary>
-        /// <exception cref="System.Exception">The assertion framework's failure exception while the delegate runs once per
-        ///     element of the result.</exception>
+        /// <exception cref="System.Exception">The assertion framework's failure exception when the delegate runs once per
+        ///     element of the result again.</exception>
         /// <remarks>NumPy: <c>x + np.vectorize(counter)(k)</c>, where the call returns a 0-d array (np.vectorize's extra
         ///     probing call aside, which <c>otypes=</c> removes).</remarks>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-weakspots-2026-12-22-delegate-over-scalar")]
+        [TestMethod]
         public void DelegateOverAScalar_IsCalledOnce()
         {
             using var x = np.zeros(new Shape(5), np.float64);

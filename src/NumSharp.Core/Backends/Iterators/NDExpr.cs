@@ -311,8 +311,8 @@ namespace NumSharp.Backends.Iteration
         // LogicalAnd/Or/Xor are a DEDICATED node (LogicalNode), not the 4.2
         // mechanical BinaryOp route: their result is always Boolean via a
         // NONZERO-TEST of each operand at its OWN dtype (`(a != 0) op (b != 0)`),
-        // which no engine BinaryOp expresses. Select and Clip are pure LOWERINGS
-        // over the existing WhereNode / MinMaxNode kernels — no new node.
+        // which no engine BinaryOp expresses. Select is a chain of WhereNodes;
+        // Clip has a node of its own (NDExpr.Clip.cs).
         // ===================================================================
 
         /// <summary>
@@ -385,42 +385,25 @@ namespace NumSharp.Backends.Iteration
         }
 
         /// <summary>
-        /// Clip (limit) the values of <paramref name="x"/> to a range (np.clip). Either bound may be
-        /// <c>null</c> (NumPy's <c>None</c>): a one-sided clip lowers to the NaN-propagating
-        /// <see cref="Max"/>/<see cref="Min"/> (<c>np.clip(x, lo, None) ≡ np.maximum(x, lo)</c>,
-        /// <c>np.clip(x, None, hi) ≡ np.minimum(x, hi)</c>), and a two-sided clip to the exact general clip ufunc
-        /// <c>_NPY_MIN(_NPY_MAX(x, lo), hi)</c>: two min/max nodes flagged as clip halves, which equal
-        /// <see cref="Clamp"/> (<c>Min(Max(x, lo), hi)</c>) for every dtype but complex128, where clip's selection is
-        /// strict (a tie takes the bound) and tests only the running value for NaN. Result dtype is
-        /// <c>result_type(x, lo, hi)</c>.
+        /// Limits the values of <paramref name="x"/> to a range: <c>np.clip(x, lo, hi)</c>, with np.clip's dtype, its treatment
+        /// of literal bounds and its answer for a value that equals a bound. <see cref="Clamp"/> is the shorter
+        /// <c>np.minimum(np.maximum(x, lo), hi)</c>, which differs from it in these three points.
         /// </summary>
         /// <param name="x">The values to clip.</param>
-        /// <param name="lo">Lower bound, or <c>null</c> for no lower bound.</param>
-        /// <param name="hi">Upper bound, or <c>null</c> for no upper bound.</param>
-        /// <returns>An expression node clipping <paramref name="x"/> to <c>[lo, hi]</c>.</returns>
+        /// <param name="lo">The lower bound, or null for none.</param>
+        /// <param name="hi">The upper bound, or null for none. Without either the result is a copy.</param>
+        /// <returns>An expression node clipping <paramref name="x"/> to <c>[lo, hi]</c>. Its dtype is
+        /// <c>result_type(x, lo, hi)</c>, promoted over the three together: int16 values between uint16 and float16 bounds are
+        /// float32, where two steps give float64.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="x"/> is null.</exception>
-        /// <exception cref="ArgumentException">Both bounds are null (NumPy "One of max or min must be given").</exception>
         /// <remarks>
-        /// Bit-exact with NumPy 2.4.2 for one-sided clips and for two-sided clips with ARRAY bounds. A
-        /// two-sided clip with SCALAR (0-d) bounds differs from NumPy ONLY in the pathological
-        /// signed-zero-exactly-at-a-finite-bound corner (e.g. <c>clip(-0.0, -inf, +0.0)</c>): NumPy's
-        /// const-scalar fast path returns <c>-0.0</c> while the general min(max) path — which NumSharp
-        /// always takes — returns <c>+0.0</c>; NaN-sign-of-bound corners are float-NaN differences the
-        /// oracle tokenizes.
+        /// <para>An integer literal at or past the limits of an integer <paramref name="x"/> clips nothing and is ignored
+        /// (<c>Clip(int8, -1000, 1000)</c> is a copy); any other literal that does not fit the dtype is an
+        /// <see cref="OverflowError"/> when the expression is evaluated.</para>
+        /// <para>Float bounds that are literals or 0-d arrays keep a value equal to them, sign of zero included:
+        /// <c>Clip(-0.0, 0.0, 1.0)</c> is -0.0. Bounds that are arrays win the tie, and it is 0.0.</para>
         /// </remarks>
-        public static NDExpr Clip(NDExpr x, NDExpr lo, NDExpr hi)
-        {
-            if (x is null) throw new ArgumentNullException(nameof(x));
-            if (lo is null && hi is null)
-                throw new ArgumentException("One of max or min must be given");
-            if (lo is null) return Min(x, hi);          // np.clip(x, None, hi) ≡ np.minimum(x, hi)
-            if (hi is null) return Max(x, lo);          // np.clip(x, lo, None) ≡ np.maximum(x, lo)
-            // _NPY_MIN(_NPY_MAX(x, lo), hi): um.clip's own halves, not the maximum / minimum ufuncs (they differ for
-            // complex128: clip.cpp's strict CGT / CLT against loops.c.src's CGE / CLE).
-            return new MinMaxNode(isMin: true,
-                new MinMaxNode(isMin: false, x, lo, clipSelection: true),
-                hi, clipSelection: true);
-        }
+        public static NDExpr Clip(NDExpr x, NDExpr lo = null, NDExpr hi = null) => new ClipNode(x, lo, hi);
 
         // ===================================================================
         // Elementwise binary ufunc family (Phase 4 coverage) — every node here
@@ -1115,6 +1098,16 @@ namespace NumSharp.Backends.Iteration
         /// </summary>
         internal NDExprSharedLocals? Shared { get; init; }
 
+        /// <summary>The values that read no array, or null when no node of the tree asks for them.</summary>
+        internal NDExprStillValues? Still { get; init; }
+
+        /// <summary>Whether an operand is one number for the whole evaluation, the question of the nodes whose loop depends on it
+        /// (<see cref="NDExpr.StepOperands"/>).</summary>
+        /// <param name="operand">The operand.</param>
+        /// <returns>True for a literal, a hoisted 0-d operand and what is computed from these alone. In the legacy mode only for
+        /// a literal: every input streams there.</returns>
+        internal bool StandsStill(NDExpr operand) => operand is ConstNode || Still is not null && Still.Contains(operand);
+
         /// <summary>
         /// Emits the scalar value of a node's operand, or of the root: the only way one node's body may emit another node,
         /// because a node that several others read is computed at the first of them and loaded from its local by the rest.
@@ -1660,6 +1653,8 @@ namespace NumSharp.Backends.Iteration
         public override void EmitScalar(ILGenerator il, NDExprCompileContext ctx)
         {
             var my = ctx.TypeOf(this);
+            if (TryEmitPower(il, ctx, my))
+                return;
             foreach (var operand in new[] { _left, _right })
             {
                 if (TryEmitIdentity(il, operand, my))
@@ -1684,8 +1679,8 @@ namespace NumSharp.Backends.Iteration
             }
 
             // NumPy's integer power loops refuse a negative exponent PER ELEMENT ("Integers to
-            // negative integer powers are not allowed."). A literal exponent is rejected at typing
-            // time; an exponent ARRAY can only be checked here, on the converted value.
+            // negative integer powers are not allowed."), a literal one too: an empty base has no
+            // element to refuse, and a masked call only those the mask selects.
             if (_op == BinaryOp.Power && NDExprTypeRules.IsSignedInteger(my))
                 EmitNegativeExponentGuard(il, my);
 
@@ -1752,9 +1747,11 @@ namespace NumSharp.Backends.Iteration
         internal const string NegativeIntegerPowerMessage = "Integers to negative integer powers are not allowed.";
 
         /// <summary>
-        /// Stack: [base, exp] → unchanged; throws NumPy's ValueError text when exp &lt; 0. Unsigned
-        /// exponents cannot be negative and skip the guard entirely.
+        /// Emits the check of an integer power's exponent: <see cref="ValueError"/> when it is negative, as NumPy raises it.
+        /// Unsigned exponents cannot be negative and skip the guard entirely.
         /// </summary>
+        /// <param name="il">The kernel's IL stream; the base and the exponent stay on its stack.</param>
+        /// <param name="expType">The exponent's dtype, a signed integer.</param>
         private static void EmitNegativeExponentGuard(ILGenerator il, NPTypeCode expType)
         {
             var ok = il.DefineLabel();
@@ -1762,8 +1759,8 @@ namespace NumSharp.Backends.Iteration
             if (expType == NPTypeCode.Int64) il.Emit(OpCodes.Ldc_I8, 0L); else il.Emit(OpCodes.Ldc_I4_0);
             il.Emit(OpCodes.Bge, ok);
             il.Emit(OpCodes.Ldstr, NegativeIntegerPowerMessage);
-            il.Emit(OpCodes.Newobj, typeof(ArgumentException).GetConstructor(new[] { typeof(string) })
-                ?? throw new MissingMethodException(typeof(ArgumentException).FullName, ".ctor(string)"));
+            il.Emit(OpCodes.Newobj, typeof(ValueError).GetConstructor(new[] { typeof(string) })
+                ?? throw new MissingMethodException(typeof(ValueError).FullName, ".ctor(string)"));
             il.Emit(OpCodes.Throw);
             il.MarkLabel(ok);
         }
@@ -1771,6 +1768,8 @@ namespace NumSharp.Backends.Iteration
         public override void EmitVector(ILGenerator il, NDExprCompileContext ctx)
         {
             var my = ctx.TypeOf(this);
+            if (TryEmitPower(il, ctx, my))
+                return;
 
             if (my == NPTypeCode.Boolean)
             {
@@ -1833,7 +1832,7 @@ namespace NumSharp.Backends.Iteration
         /// <inheritdoc/>
         internal override void WriteNode(StringBuilder sb, NDExprSignature nodes)
         {
-            sb.Append(_op).Append('(');
+            sb.Append(_op).Append(_exponentStandsStill ? "Still(" : "(");
             nodes.Write(_left);
             sb.Append(',');
             nodes.Write(_right);
@@ -2760,12 +2759,8 @@ namespace NumSharp.Backends.Iteration
     // Branch-free equivalent via Math.Min/Math.Max would handle NaN differently
     // (returns the non-NaN operand) — NumPy's np.minimum/np.maximum return NaN,
     // so the branchy lowering matches NumPy exactly. For NumPy's np.fmin/np.fmax
-    // (NaN-skipping) users can compose with IsNaN + Where.
-    //
-    // A node built by NDExpr.Clip with both bounds is one half of NumPy's clip loop
-    // instead (clip.cpp _NPY_MAX / _NPY_MIN): only complex128 selects differently
-    // there (strict CGT / CLT, a tie takes the bound), so the flag is part of the
-    // node's identity (signature, structural hash, equality).
+    // (NaN-skipping) users can compose with IsNaN + Where. np.clip has a node of its
+    // own (NDExpr.Clip.cs): its loops select differently at a tie.
     // =========================================================================
 
     public sealed partial class MinMaxNode : NDExpr
@@ -2773,13 +2768,6 @@ namespace NumSharp.Backends.Iteration
         private readonly bool _isMin;
         private readonly NDExpr _left;
         private readonly NDExpr _right;
-
-        /// <summary>
-        /// True when this node is one half of NumPy's two-bound clip loop (built by <see cref="NDExpr.Clip"/>), false for
-        /// np.maximum / np.minimum. It changes the selection of complex128 only (<see cref="DirectILKernelGenerator.EmitScalarClamp"/>);
-        /// every other dtype's clip halves equal its maximum / minimum loops.
-        /// </summary>
-        private readonly bool _clipSelection;
 
         /// <summary>
         /// Builds an np.minimum / np.maximum node: NaN-propagating, and for complex128 NumPy's <c>CLE</c> / <c>CGE</c>
@@ -2791,27 +2779,10 @@ namespace NumSharp.Backends.Iteration
         /// <param name="right">The second operand (<c>x2</c>).</param>
         /// <exception cref="ArgumentNullException"><paramref name="left"/> or <paramref name="right"/> is null.</exception>
         public MinMaxNode(bool isMin, NDExpr left, NDExpr right)
-            : this(isMin, left, right, clipSelection: false)
-        {
-        }
-
-        /// <summary>
-        /// Builds a minimum / maximum node, or — with <paramref name="clipSelection"/> — one half of NumPy's two-bound clip
-        /// loop, whose complex128 selection is clip.cpp's <c>_NPY_MIN</c> / <c>_NPY_MAX</c> (strict <c>CLT</c> / <c>CGT</c>:
-        /// a tie takes <paramref name="right"/>, the bound, and only <paramref name="left"/> is tested for NaN).
-        /// </summary>
-        /// <param name="isMin">True for the minimum (clip's upper half), false for the maximum (clip's lower half).</param>
-        /// <param name="left">The first operand (the element, or for the upper half the lower half's result).</param>
-        /// <param name="right">The second operand (the bound, for a clip half).</param>
-        /// <param name="clipSelection">True only for the two nodes <see cref="NDExpr.Clip"/> builds when both bounds are
-        /// given; a one-bound clip is np.maximum / np.minimum in NumPy too.</param>
-        /// <exception cref="ArgumentNullException"><paramref name="left"/> or <paramref name="right"/> is null.</exception>
-        internal MinMaxNode(bool isMin, NDExpr left, NDExpr right, bool clipSelection)
         {
             _isMin = isMin;
             _left = Reads(left, nameof(left));
             _right = Reads(right, nameof(right));
-            _clipSelection = clipSelection;
         }
 
         /// <inheritdoc/>
@@ -2819,8 +2790,8 @@ namespace NumSharp.Backends.Iteration
 
         /// <summary>
         /// Emits the per-element body: both children converted to this node's dtype, then the engine's own scalar clamp
-        /// (<see cref="DirectILKernelGenerator.EmitScalarClamp"/>), the body its maximum / minimum ufuncs and np.clip's
-        /// kernels run, so fused and unfused results agree bit for bit.
+        /// (<see cref="DirectILKernelGenerator.EmitScalarClamp"/>), the body its maximum / minimum ufuncs run, so fused and
+        /// unfused results agree bit for bit.
         /// </summary>
         /// <param name="il">The kernel's IL stream; one value of this node's dtype is left on its stack.</param>
         /// <param name="ctx">The compile context holding the per-node dtypes.</param>
@@ -2832,14 +2803,6 @@ namespace NumSharp.Backends.Iteration
             DirectILKernelGenerator.EmitConvertTo(il, ctx.TypeOf(_left), my);
             ctx.EmitScalar(il, _right);
             DirectILKernelGenerator.EmitConvertTo(il, ctx.TypeOf(_right), my);
-
-            // A clip half: um.clip's selection, which differs from the ufuncs' for complex128 only (a strict
-            // compare, the bound winning a tie, the bound's NaN counted only through the compare).
-            if (_clipSelection)
-            {
-                DirectILKernelGenerator.EmitScalarClamp(il, my, isMax: !_isMin, clipSelection: true);
-                return;
-            }
 
             // np.maximum / np.minimum: the engine's own scalar clamp, the body its ufunc kernels
             // run — NaN-propagating; a float32 / float64 ±0 tie goes to the SECOND operand (Math.Max
@@ -2875,16 +2838,10 @@ namespace NumSharp.Backends.Iteration
             DirectILKernelGenerator.EmitVectorMinOrMax(il, isMax: !_isMin, my, propagateNaN: true);
         }
 
-        /// <summary>
-        /// Appends this node's structural signature, the kernel-cache key component: <c>Min(..)</c> / <c>Max(..)</c>, or
-        /// <c>ClipMin(..)</c> / <c>ClipMax(..)</c> for a clip half, so a complex <see cref="NDExpr.Clip"/> and the
-        /// equivalent-looking <c>Min(Max(x, lo), hi)</c> never share a compiled kernel.
-        /// </summary>
-        /// <param name="sb">The builder the signature is appended to.</param>
-        /// <param name="nodes">Writes the operands.</param>
+        /// <inheritdoc/>
         internal override void WriteNode(StringBuilder sb, NDExprSignature nodes)
         {
-            sb.Append(_clipSelection ? (_isMin ? "ClipMin(" : "ClipMax(") : (_isMin ? "Min(" : "Max("));
+            sb.Append(_isMin ? "Min(" : "Max(");
             nodes.Write(_left);
             sb.Append(',');
             nodes.Write(_right);

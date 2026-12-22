@@ -198,13 +198,12 @@ mapped memory ends. Two tools make it fail:
   `OpenBugs.NDExprReview.cs` holds the 2026-11-21 review of `NDExpr` / `np.evaluate` (64,000 random trees against NumPy
   2.5.4 through every internal route, and a read of the binding, typing and host code), each asserted with NumPy's
   printed answers. Still open: an operand of a positional list the tree does not read
-  joins the broadcast of an elementwise tree; `NDExpr.Clip` / `NDExpr.Select` are
-  typed pairwise where NumPy's are one N-input statement, and `NDExpr.Clip` has no Python-int drop rule; a C# string
+  joins the broadcast of an elementwise tree; a C# string
   literal cannot stand in a positional tree; and
   the K-order result layout through a broadcast operand's intermediate. Regression pins since their fixes (2026-11-21, and
   2026-12-22 for the kernel's stack frame (it grew with the square of the operands: 90 arrays or a 600-node chain ended the
-  process; the pin measures the stack a kernel writes on a 64 MB thread), a reduction's `out=` rule, the integer axis mean and
-  a literal node used twice, which was typed once): a
+  process; the pin measures the stack a kernel writes on a 64 MB thread), a reduction's `out=` rule, the integer axis mean,
+  a literal node used twice, which was typed once, and `NDExpr.Clip`, two steps where np.clip is one three-operand ufunc): a
   0-d operand bound before an array of another dtype with a cast result (`dtype=` / `out=`) gave garbage (the iterator
   was told the parameter's dtype); two instantiations of a generic method passed to `NDExpr.Call` shared a kernel;
   `Input(i)` beside embedded arrays without an operand list read the i-th embedded array; an operand one of
@@ -216,12 +215,11 @@ mapped memory ends. Two tools make it fail:
   `FixedReview_EdgeCases_AreNumPys` holds those fixes' corners.
   `OpenBugs.NDExpr.*.cs` (one partial class, `OpenBugsNDExprTests`) holds the 2026-12-22 review of the same
   engine, one file per finding; each header tells how the neighbourhood was searched and what the fix is. Wrong answers
-  and crashes: `ScalarOperands` (`Power` and `Clip` run NumPy's array
-  loop where NumPy runs its scalar-operand one), `Operators` (`exprA == exprB` is the constant false, 188 of 658 operator
+  and crashes: `Operators` (`exprA == exprB` is the constant false, 188 of 658 operator
   forms do not compile), `Lifetime` (a hoisted tree or handle reads, and `out=`
   writes, a disposed array's memory; `ReplaceData` with another dtype keeps the old kernel), `ErrorParity`
-  (`Select`'s conditions; four complex nodes), `RepeatedWork` (a delegate
-  over a broadcast row or a 0-d array runs per element of the result), `Delegates` (closures never collected, a multicast
+  (`Select`'s conditions, literals and dtype; four complex nodes), `RepeatedWork` (a delegate
+  over a broadcast row runs per element of the result), `Delegates` (closures never collected, a multicast
   delegate's handlers, `np.vectorize` with two outputs). Cost: `ShortRows` (one kernel call per row: a channel-last image
   is 6 times slower fused), `EngineKernels` and `ScalarTrees` (a function, a dtype edge or a cast without a vector body
   makes the whole tree scalar), `Literals` (a kernel per number, in `np.trapezoid` and `np.unwrap` too), `Reductions`
@@ -235,7 +233,8 @@ mapped memory ends. Two tools make it fail:
   (`NDEvaluateReductionKeywordTests`), `SharedNodes` (a node used twice was processed once per use, so a 25-node
   recurrence ended the process and a factory that reads its argument twice called a delegate twice;
   `NDEvaluateSharedNodeTests`), `KernelSize` (a formula of 7 arrays or 14 nodes ran out of the JIT's 1,024 tracked variables;
-  `NDEvaluateLargeTreeTests`). A garbage collection on the measuring thread writes deeper than the call, so a stack pin with
+  `NDEvaluateLargeTreeTests`), `ScalarOperands` (`Power` and `Clip` ran NumPy's array loop where NumPy runs its scalar-operand
+  one; `NDEvaluateStepTests`), a delegate over a 0-d array. A garbage collection on the measuring thread writes deeper than the call, so a stack pin with
   a tight bound takes the smallest of a few measurements.
 - The LIFETIME OpenBugs (lost GC anchors) live in the Oracle project, because the bug exists only in optimized code and
   needs the lifetime child process (`oracle.md`): none is open; a new open gap gets a `Lifetime_LT<nn>_*` test beside the

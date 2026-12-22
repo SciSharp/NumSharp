@@ -292,7 +292,7 @@ namespace NumSharp.Backends
             // The vector body needs every kernel operand in the loop dtype (the shell's SIMD rule). The out operand
             // always is: a cast out is a buffered loop-dtype operand. So the body depends only on the key's dtypes.
             Action<ILGenerator> vectorBody = lhsType == loop && rhsType == loop
-                ? il => DirectILKernelGenerator.EmitPowerStrideZeroVectorBody(il, loop)
+                ? il => DirectILKernelGenerator.EmitPowerStrideZeroVectorBody(il, loop, DirectILKernelGenerator.VectorBits)
                 : null;
             var cacheKey = InnerLoopKernelKey.PowerStrideZero(lhsType, rhsType, loop);
 
