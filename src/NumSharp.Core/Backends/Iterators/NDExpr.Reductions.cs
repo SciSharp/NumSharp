@@ -922,7 +922,7 @@ namespace NumSharp.Backends.Iteration
         private static NDExpr NotNull(NDExpr a) => a ?? throw new ArgumentNullException(nameof(a));
 
         /// <summary>Types an expression that is a statement of its own (a reduction's mask or start value): a literal at its
-        ///     root takes its NEP 50 default, since nothing beside it could give it another dtype.</summary>
+        ///     root has its own dtype, since nothing beside it could give it another.</summary>
         /// <param name="tree">The expression, or null (nothing to type).</param>
         /// <param name="inputTypes">The program's input dtypes.</param>
         /// <param name="nodeTypes">Receives every node's dtype.</param>
@@ -931,7 +931,7 @@ namespace NumSharp.Backends.Iteration
             if (tree is null)
                 return;
             var t = tree.InferType(inputTypes, nodeTypes);
-            ResolveChild(tree, t, t.IsWeak ? t.DefaultCode : t.Code, nodeTypes);
+            ResolveChild(tree, t, t.Own, nodeTypes);
         }
     }
 
@@ -1268,8 +1268,8 @@ namespace NumSharp.Backends.Iteration
                 ? this
                 : new ReduceNode(_kind, child, arguments, _nanFamily);
 
-        /// <summary>Types the reduced expression (a literal takes its NEP 50 default, as np.asarray gives it one), the
-        ///     arguments, and the result.</summary>
+        /// <summary>Types the reduced expression (a literal has its own dtype, the one of the array that the function makes of
+        ///     it), the arguments, and the result.</summary>
         /// <param name="inputTypes">The program's input dtypes.</param>
         /// <param name="nodeTypes">Receives every node's dtype.</param>
         /// <returns>The result dtype, always a strong one.</returns>
@@ -1277,7 +1277,7 @@ namespace NumSharp.Backends.Iteration
             NPTypeCode[] inputTypes, Dictionary<NDExpr, NPTypeCode> nodeTypes)
         {
             var ct = _child.InferType(inputTypes, nodeTypes);
-            var childType = ResolveChild(_child, ct, ct.IsWeak ? ct.DefaultCode : ct.Code, nodeTypes);
+            var childType = ResolveChild(_child, ct, ct.Own, nodeTypes);
             _args.InferTypes(inputTypes, nodeTypes);
 
             var result = ResolveReduceResultType(_kind, childType, _args.Dtype);
@@ -1460,8 +1460,8 @@ namespace NumSharp.Backends.Iteration
                 : new WeightedAverageNode(v, w, _axis, _keepdims);
         }
 
-        /// <summary>Types both sub-trees to strong dtypes (a pure-constant one adopts its NEP 50 default, the dtype
-        ///     np.asanyarray gives NumPy's operand) and the result, so the dtype announced is the one np.average finds.</summary>
+        /// <summary>Types both sub-trees to strong dtypes (a literal has its own, the one of the array that np.average makes of
+        ///     it) and the result, so the dtype announced is the one np.average finds.</summary>
         /// <param name="inputTypes">The program's input dtypes.</param>
         /// <param name="nodeTypes">Receives every node's dtype.</param>
         /// <returns>The result dtype, always a strong one.</returns>
@@ -1469,9 +1469,9 @@ namespace NumSharp.Backends.Iteration
             NPTypeCode[] inputTypes, Dictionary<NDExpr, NPTypeCode> nodeTypes)
         {
             var vt = _values.InferType(inputTypes, nodeTypes);
-            var vType = ResolveChild(_values, vt, vt.IsWeak ? vt.DefaultCode : vt.Code, nodeTypes);
+            var vType = ResolveChild(_values, vt, vt.Own, nodeTypes);
             var wt = _weights.InferType(inputTypes, nodeTypes);
-            var wType = ResolveChild(_weights, wt, wt.IsWeak ? wt.DefaultCode : wt.Code, nodeTypes);
+            var wType = ResolveChild(_weights, wt, wt.Own, nodeTypes);
 
             var result = ResolveAverageResultType(vType, wType);
             nodeTypes[this] = result;

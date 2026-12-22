@@ -156,6 +156,12 @@ namespace NumSharp.Backends.Iteration
         public NDExprOperandScratch Numbering;
 
         /// <summary>
+        /// The numbers of the tree's literals, by the walk that collected them, for the one pass that binds an expression to be
+        /// evaluated; null in every other, which leaves a literal as it is: numbered already, or a constant of a raw kernel.
+        /// </summary>
+        public NDExprOperandScratch LiteralNumbers;
+
+        /// <summary>
         /// Asked before a node is entered (null in ordinary binding): a non-null answer takes its place, and what it reads is
         /// not visited for its sake. The division of a large tree (NDExpr.Blocks.cs) puts the value another part computes there.
         /// </summary>
@@ -359,11 +365,17 @@ namespace NumSharp.Backends.Iteration
 
     public sealed partial class ConstNode
     {
-        /// <summary>A literal is bound already; its second reader in the tree gets a copy
-        /// (<see cref="NDExprBindContext.ForReader"/>).</summary>
+        /// <summary>A literal gets its number (<see cref="NDExprBindContext.LiteralNumbers"/>); one that has it, or never gets
+        /// one, stays, and its second reader in the tree gets a copy (<see cref="NDExprBindContext.ForReader"/>).</summary>
         /// <param name="ctx">The binding pass.</param>
-        /// <returns>This literal or a copy of it.</returns>
-        internal override NDExpr BindNode(NDExprBindContext ctx) => ctx.ForReader(this);
+        /// <returns>This literal, a copy of it, or its numbered twin, which does not hold the value.</returns>
+        internal override NDExpr BindNode(NDExprBindContext ctx)
+        {
+            if (_isOfTheFormula || IsNumbered || ctx.LiteralNumbers is not { } numbers)
+                return ctx.ForReader(this);
+            int number = numbers.IndexOf(_value);
+            return number < 0 ? OfTheFormula() : new ConstNode(_value.Representative(), isOfTheFormula: false, number, _cast);
+        }
     }
 
     public sealed partial class BinaryNode

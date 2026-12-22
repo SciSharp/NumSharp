@@ -129,6 +129,7 @@ namespace NumSharp.Backends.Iteration
         ///     wrapping arithmetic: NumPy's integer loop multiplies too.</returns>
         private PowerForm FormOf(NPTypeCode my)
         {
+            // (One that the evaluation brings has none: IsOfTheFormula.)
             if (_op != BinaryOp.Power || _right is not ConstNode exponent)
                 return PowerForm.None;
 

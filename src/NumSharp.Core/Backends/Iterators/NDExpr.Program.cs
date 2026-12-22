@@ -74,6 +74,14 @@ namespace NumSharp.Backends.Iteration
         /// <summary>Number of hoisted parameters (0 when <see cref="IsParam"/> is null).</summary>
         internal readonly int ParamCount;
 
+        /// <summary>The places of the numbers that <see cref="Kernel"/> reads behind the parameters: the literals of the
+        /// expression, whose values each evaluation brings (NDExpr.Literals.cs). Empty for a program without a kernel.</summary>
+        internal readonly NDExprLiteralSlot[] Literals;
+
+        /// <summary>The slots of the aux block that <see cref="PackParams"/> fills and <see cref="Kernel"/> reads: the hoisted
+        /// parameters and the literals. 0 when the kernel needs no block.</summary>
+        internal readonly int AuxSlots;
+
         /// <summary>True when compiled under the <see cref="NDExpr.ForceScalar"/> test hook (its own cache entry).</summary>
         internal readonly bool ForcedScalar;
 
@@ -252,8 +260,10 @@ namespace NumSharp.Backends.Iteration
         private NDExprProgram(NDExpr bound, NPTypeCode[] inputTypes, bool[] isParam, bool forcedScalar,
             NDInnerLoopFunc kernel, NPTypeCode resultType, ReduceNode reduce,
             WeightedAverageNode average = null, NDExprDirectOp directOp = default, NDExprTextPlan textPlan = null,
-            NDExprStatementPlan statementPlan = null, NDExprStepNodes steps = null)
+            NDExprStatementPlan statementPlan = null, NDExprStepNodes steps = null, NDExprLiteralSlot[] literals = null)
         {
+            Literals = literals ?? Array.Empty<NDExprLiteralSlot>();
+            AuxSlots = Literals.Length + (isParam is null ? 0 : CountTrue(isParam));
             Bound = bound;
             InputTypes = inputTypes;
             IsParam = isParam;
@@ -550,15 +560,19 @@ namespace NumSharp.Backends.Iteration
 
         /// <summary>
         /// Copy each parameter's single element (its own dtype, raw bytes) into the aux block at
-        /// <paramref name="dst"/> + 16·j — the layout the kernel prologue reads. Reading happens BEFORE
+        /// <paramref name="dst"/> + 16·j — the layout the kernel prologue reads — and behind them the values
+        /// that the running evaluation brings for the literals. Reading happens BEFORE
         /// the pass, so a parameter that aliases the output keeps its original value.
         /// </summary>
         /// <param name="inputs">Every input of the call, in input order.</param>
-        /// <param name="dst">Parameter slot 0 of the aux block (16 bytes per parameter).</param>
+        /// <param name="dst">Slot 0 of the aux block (16 bytes per slot, <see cref="AuxSlots"/> of them).</param>
+        /// <exception cref="InvalidOperationException">No evaluation of the expression runs that would bring the literals: a
+        /// defect of the caller.</exception>
+        /// <exception cref="OverflowException">A float literal has to become a decimal and does not fit one.</exception>
         internal unsafe void PackParams(NDArray[] inputs, byte* dst)
         {
             var mask = IsParam;
-            for (int i = 0, j = 0; i < mask.Length; i++)
+            for (int i = 0; mask is not null && i < mask.Length; i++)
             {
                 if (!mask[i])
                     continue;
@@ -566,8 +580,17 @@ namespace NumSharp.Backends.Iteration
                 int size = a.typecode.SizeOf();
                 // Logical element 0 of a 0-d view: base address + the view's element offset.
                 byte* src = (byte*)a.Address + (long)a.Shape.offset * size;
-                Buffer.MemoryCopy(src, dst + NDExprParamPlan.SlotBytes * j, NDExprParamPlan.SlotBytes, size);
-                j++;
+                Buffer.MemoryCopy(src, dst, NDExprParamPlan.SlotBytes, size);
+                dst += NDExprParamPlan.SlotBytes;
+            }
+
+            if (Literals.Length == 0)
+                return;
+            var numbers = NDExprSupply.CurrentNumbers();
+            foreach (ref readonly var slot in Literals.AsSpan())
+            {
+                numbers[slot.Number].Write(slot, dst);
+                dst += NDExprParamPlan.SlotBytes;
             }
         }
 
@@ -581,21 +604,24 @@ namespace NumSharp.Backends.Iteration
         /// <param name="isParam">Per input, whether it is hoisted as a parameter; null for none. Must be null or match the input count.</param>
         /// <param name="overScalars">Whether every input is a 0-d array, none of which is then hoisted (a kernel streams
         /// something): np.select words its refusal of a literal by it.</param>
+        /// <param name="literals">The walk that numbered the literals of an expression, for the program of the expression itself;
+        /// null for a part or a variant of one, whose literals have their numbers.</param>
         /// <returns>A fresh program.</returns>
         /// <exception cref="ArgumentException">
         /// The embedded form references no arrays, a positional signature is given for a tree that
         /// embeds arrays (mixed binding styles), or the mask flags every input.
         /// </exception>
         /// <exception cref="NotSupportedException">A reduction sits below the root, or nests another.</exception>
-        internal static NDExprProgram Build(NDExpr root, NPTypeCode[] positionalTypes, bool[] isParam = null, bool overScalars = false)
+        internal static NDExprProgram Build(NDExpr root, NPTypeCode[] positionalTypes, bool[] isParam = null, bool overScalars = false,
+            NDExprOperandScratch literals = null)
         {
             try
             {
-                return BuildHere(root, positionalTypes, isParam, overScalars);
+                return BuildHere(root, positionalTypes, isParam, overScalars, literals);
             }
             catch (InsufficientExecutionStackException)
             {
-                return NDExprStack.OnLargeStack(() => BuildHere(root, positionalTypes, isParam, overScalars));
+                return NDExprStack.OnLargeStack(() => BuildHere(root, positionalTypes, isParam, overScalars, literals));
             }
         }
 
@@ -604,15 +630,16 @@ namespace NumSharp.Backends.Iteration
         /// <param name="positionalTypes">The positional dtype signature, or null for the embedded form.</param>
         /// <param name="isParam">Per input, whether it is hoisted as a parameter; null for none.</param>
         /// <param name="overScalars">Whether every input is a 0-d array.</param>
+        /// <param name="literals">The literals' numbers, or null.</param>
         /// <returns>A fresh program.</returns>
         /// <exception cref="ArgumentException">The binding styles are mixed, there is no array, or the mask does not
         /// fit.</exception>
         /// <exception cref="NotSupportedException">A reduction sits below the root, or nests another.</exception>
         /// <exception cref="InsufficientExecutionStackException">The tree is too deep for this thread
         /// (<see cref="NDExprStack"/>).</exception>
-        private static NDExprProgram BuildHere(NDExpr root, NPTypeCode[] positionalTypes, bool[] isParam, bool overScalars)
+        private static NDExprProgram BuildHere(NDExpr root, NPTypeCode[] positionalTypes, bool[] isParam, bool overScalars, NDExprOperandScratch literals)
         {
-            var bind = new NDExprBindContext();
+            var bind = new NDExprBindContext { LiteralNumbers = literals };
             var bound = root.BindArrays(bind);
 
             NPTypeCode[] inputTypes;
@@ -679,12 +706,12 @@ namespace NumSharp.Backends.Iteration
                 return new NDExprProgram(bound, inputTypes, isParam, forcedScalar, null, resolved,
                     reduce: null, average: avg, steps: steps);
 
-            var kernel = bound.CompileNumPy(inputTypes, isParam, out _);
+            var kernel = bound.CompileNumPy(inputTypes, isParam, out _, out var slots);
             // Phase 6.3: recognise a single-op-over-array-leaves root ONCE, here, so a cached program
             // carries the delegation plan and the per-call hot path is a single Kind != None check.
             var directOp = bound.AsDirectSingleOp();
             return new NDExprProgram(bound, inputTypes, isParam, forcedScalar, kernel, resolved, null,
-                average: null, directOp: directOp, steps: steps);
+                average: null, directOp: directOp, steps: steps, literals: slots);
         }
 
         /// <summary>
@@ -744,8 +771,11 @@ namespace NumSharp.Backends.Iteration
     /// One immutable object so the root publishes both with a single reference write — a reader can
     /// never pair a new program with a stale input list.
     /// </summary>
-    [NDBorrowed] // the inputs are the caller's arrays, referenced by the tree itself
-    internal sealed class NDExprResolution
+    /// <remarks>It is also what the root's evaluations bring to their kernels: the objects the expression calls and its
+    ///     literals' values are the tree's own, whatever it is evaluated over. The inputs are the caller's arrays, which the tree
+    ///     itself references.</remarks>
+    [NDBorrowed]
+    internal sealed class NDExprResolution : NDExprSupply
     {
         /// <summary>The program.</summary>
         public readonly NDExprProgram Program;
@@ -757,20 +787,17 @@ namespace NumSharp.Backends.Iteration
         /// embedded form.</summary>
         public readonly NDExprInputSources Sources;
 
-        /// <summary>The objects the expression calls, by number (NDExpr.Callees.cs); null when it calls none.</summary>
-        public readonly object[] Callees;
-
         /// <summary>Pairs a program with its inputs.</summary>
         /// <param name="program">The program.</param>
         /// <param name="inputs">The embedded form's input list, or null.</param>
         /// <param name="sources">The positional form's sources, or null.</param>
-        /// <param name="callees">The objects the expression calls, or null.</param>
-        public NDExprResolution(NDExprProgram program, NDArray[] inputs, NDExprInputSources sources, object[] callees)
+        /// <param name="scratch">The walk over the tree, for the objects it calls and the numbers its literals are.</param>
+        public NDExprResolution(NDExprProgram program, NDArray[] inputs, NDExprInputSources sources, NDExprOperandScratch scratch)
+            : base(scratch.ToCallees(), scratch.ToNumbers())
         {
             Program = program;
             Inputs = inputs;
             Sources = sources;
-            Callees = callees;
         }
     }
 
@@ -820,17 +847,15 @@ namespace NumSharp.Backends.Iteration
     /// Every hit is verified structurally before use; the hash only picks the candidate. One entry per
     /// hash: a genuine 64-bit collision between two live structures merely makes them evict each other
     /// (correct, slower), it can never pair a tree with a foreign program. Bounded by
-    /// <see cref="Capacity"/> — when full it is cleared wholesale (the compiled kernels stay in the
-    /// kernel cache, so a re-added entry costs a bind + typing pass, not a JIT).
+    /// <see cref="Capacity"/> — when full it is cleared wholesale, and the expressions' kernels with it, which are the memory
+    /// (<see cref="DirectILKernelGenerator._fusedLoopCache"/>). An evaluation or a handle that has a program keeps it.
     /// </summary>
     internal static class NDExprProgramCache
     {
         /// <summary>
-        /// Entry cap before a wholesale clear. A loop that bakes a NEW literal value into the tree every
-        /// call (<c>a * t</c> with a changing <c>t</c>) creates one program AND one kernel per value —
-        /// spell such a value as a 0-d array instead (a hoisted parameter, NDExpr.Params.cs: one kernel
-        /// for every value, no per-element cost); the cap keeps the literal footgun from growing the
-        /// cache without bound. Settable for tests.
+        /// Entry cap before a wholesale clear. A number that changes from call to call makes no new program (NDExpr.Literals.cs),
+        /// so this counts FORMULAS: a process that keeps inventing them, one that builds an expression of a changing length for
+        /// example, compiles each and must not keep them all, at 25 to 50 KB of kernel. Settable for tests.
         /// </summary>
         internal static int Capacity = 4096;
 
@@ -907,7 +932,11 @@ namespace NumSharp.Backends.Iteration
             if (operands.Revisits.Length != 0)
                 program.Revisits = operands.Revisits.ToArray();
             if (s_entries.Count >= Capacity)
+            {
                 s_entries.Clear();
+                DirectILKernelGenerator._fusedLoopCache.Clear();
+            }
+
             var first = s_entries.GetOrAdd(hash, program);
             if (ReferenceEquals(first, program) || Serves(first, root, operands, program.InputTypes, program.IsParam, program.ForcedScalar))
                 return first;
@@ -955,19 +984,26 @@ namespace NumSharp.Backends.Iteration
         }
 
         /// <summary>
-        /// The compiled program for this root (see <see cref="GetProgram(NDArray[], out NDArray[])"/>);
-        /// the input list is discarded.
+        /// The compiled program for this root (see <see cref="GetProgram(NDArray[], out NDArray[], out NDExprSupply)"/>);
+        /// the input list and what the tree brings to its kernels are discarded: to look at a program, not to run it.
         /// </summary>
         /// <param name="positional">The positional operands, or null for the embedded-array form.</param>
         /// <returns>The program serving this root for these inputs' dtypes and shape class.</returns>
-        internal NDExprProgram GetProgram(NDArray[] positional) => GetProgram(positional, out _);
+        internal NDExprProgram GetProgram(NDArray[] positional) => GetProgram(positional, out _, out _);
 
-        /// <summary><see cref="GetProgram(NDArray[], out NDArray[], out object[])"/> for a tree that is bound already: the
-        /// objects it calls have their numbers, and the evaluation it is part of has published them.</summary>
+        /// <summary><see cref="GetProgram(NDArray[], out NDArray[], out NDExprSupply)"/> for a tree that is bound already: the
+        /// objects it calls and its literals have their numbers, and the evaluation it is part of has published them.</summary>
         /// <param name="positional">The positional operands, or null for the embedded-array form.</param>
         /// <param name="inputs">The input list to evaluate over.</param>
         /// <returns>The program serving this root for these inputs' dtypes and shape class.</returns>
-        internal NDExprProgram GetProgram(NDArray[] positional, out NDArray[] inputs) => GetProgram(positional, out inputs, out _);
+        /// <exception cref="InvalidOperationException">The tree brings something of its own, which nobody would publish: a defect
+        /// of the caller, and a wrong answer if it went on.</exception>
+        internal NDExprProgram GetProgram(NDArray[] positional, out NDArray[] inputs)
+        {
+            var program = GetProgram(positional, out inputs, out var supply);
+            return supply is null ? program
+                : throw new InvalidOperationException("an expression that is evaluated as a part of another has an unbound literal or delegate.");
+        }
 
         /// <summary>
         /// The compiled program for this root and the input list to evaluate it against: the per-root
@@ -982,18 +1018,18 @@ namespace NumSharp.Backends.Iteration
         /// <param name="inputs">The input list <see cref="TensorEngine.Evaluate(NDExprProgram, NDArray[], NDArray)"/> takes, and
         ///     the only one: <paramref name="positional"/> itself when the tree reads each operand at its place, empty for a tree
         ///     of literals.</param>
-        /// <param name="callees">The objects the tree calls, to publish while the program runs (<see cref="NDExprCallees"/>); null
-        ///     when it calls none.</param>
+        /// <param name="supply">What the tree brings to its kernels besides arrays, to publish while the program runs
+        ///     (<see cref="NDExprSupply.Enter"/>); null when there is nothing.</param>
         /// <returns>The program serving this root for these inputs' dtypes and shape class.</returns>
         /// <exception cref="ArgumentException">The tree mixes binding styles, or names positions without an operand
         ///     list.</exception>
         /// <exception cref="InvalidOperationException">A leaf names a position past the operands.</exception>
         /// <exception cref="NotSupportedException">A reduction sits below the root, or nests another.</exception>
-        internal NDExprProgram GetProgram(NDArray[] positional, out NDArray[] inputs, out object[] callees)
+        internal NDExprProgram GetProgram(NDArray[] positional, out NDArray[] inputs, out NDExprSupply supply)
         {
             bool forceScalar = ForceScalar;
             var r = _resolved;
-            callees = r?.Callees;   // a tree's own: the same whatever it is evaluated over
+            supply = r?.OrNull;   // a tree's own: the same whatever it is evaluated over
             if (r is not null && r.Program.ForcedScalar == forceScalar)
             {
                 if (positional is null)
@@ -1026,7 +1062,7 @@ namespace NumSharp.Backends.Iteration
                 resolved = ResolveDeep(positional, forceScalar, out inputs);
             }
 
-            callees = resolved.Callees;
+            supply = resolved.OrNull;
             return resolved.Program;
         }
 
@@ -1103,18 +1139,45 @@ namespace NumSharp.Backends.Iteration
                 var program = NDExprProgramCache.TryFind(hash, this, scratch, types, mask, forceScalar);
                 if (program is null)
                 {
-                    program = NDExprProgram.Build(sources is null ? this : NumberedBy(scratch), embedded && inputs.Length != 0 ? null : types.ToArray(),
-                        mask.IsEmpty ? null : mask.ToArray(), overScalars: allParam);
+                    program = BuildFor(sources, embedded && inputs.Length != 0 ? null : types.ToArray(), mask.IsEmpty ? null : mask.ToArray(), allParam, scratch);
                     program = NDExprProgramCache.Add(hash, this, program, scratch);
                 }
 
-                var resolved = new NDExprResolution(program, embedded ? inputs : null, sources, scratch.ToCallees());
+                var resolved = new NDExprResolution(program, embedded ? inputs : null, sources, scratch);
                 _resolved = resolved;
                 return resolved;
             }
             finally
             {
                 scratch.Reset();
+            }
+        }
+
+        /// <summary>
+        /// Compiles the program of this tree for the caches. The literals are published meanwhile: they are bound, a refusal names
+        /// the value of one, and that is no part of what is compiled.
+        /// </summary>
+        /// <param name="sources">Where the inputs of a positional tree come from, or null when its operand list is the input
+        /// list.</param>
+        /// <param name="types">The dtype of each input; null to read them off the embedded arrays.</param>
+        /// <param name="mask">Which inputs are hoisted, or null for none.</param>
+        /// <param name="overScalars">Whether every input is a 0-d array.</param>
+        /// <param name="scratch">The hash walk over this tree.</param>
+        /// <returns>The program.</returns>
+        /// <exception cref="ArgumentException">The tree mixes binding styles.</exception>
+        /// <exception cref="NotSupportedException">A reduction sits below the root, or nests another.</exception>
+        /// <exception cref="InsufficientExecutionStackException">The tree is too deep for this thread
+        /// (<see cref="NDExprStack"/>).</exception>
+        private NDExprProgram BuildFor(NDExprInputSources sources, NPTypeCode[] types, bool[] mask, bool overScalars, NDExprOperandScratch scratch)
+        {
+            var outer = NDExprSupply.Enter(new NDExprSupply(null, scratch.ToNumbers()));
+            try
+            {
+                return NDExprProgram.Build(sources is null ? this : NumberedBy(scratch), types, mask, overScalars, scratch);
+            }
+            finally
+            {
+                NDExprSupply.Leave(outer);
             }
         }
 
@@ -1153,7 +1216,7 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The bound tree.</returns>
         /// <exception cref="InsufficientExecutionStackException">The tree is too deep for this thread
         /// (<see cref="NDExprStack"/>).</exception>
-        private NDExpr NumberedBy(NDExprOperandScratch scratch) => BindArrays(new NDExprBindContext { Numbering = scratch });
+        private NDExpr NumberedBy(NDExprOperandScratch scratch) => BindArrays(new NDExprBindContext { Numbering = scratch, LiteralNumbers = scratch });
 
         /// <summary>
         /// Close the structural hash with what else selects a program: the dtype signature (same tree,
@@ -1195,8 +1258,8 @@ namespace NumSharp.Backends.Iteration
                     "expression references no arrays — a positional tree (NDExpr.Input leaves) is compiled " +
                     "with Compile(params NPTypeCode[] inputTypes), which pins the operand dtypes.");
 
-            var program = GetProgram(null, out var inputs, out var callees);
-            return new CompiledExpression(this, program, inputs, null, null, callees);
+            var program = GetProgram(null, out var inputs, out var supply);
+            return new CompiledExpression(this, program, inputs, null, null, supply);
         }
 
         /// <summary>
@@ -1232,7 +1295,7 @@ namespace NumSharp.Backends.Iteration
             bool forceScalar = ForceScalar;
             var resolved = NDExprStack.WithRoom(() => ProgramFor(types, forceScalar));
             _resolved = resolved;
-            return new CompiledExpression(this, resolved.Program, null, types, resolved.Sources, resolved.Callees);
+            return new CompiledExpression(this, resolved.Program, null, types, resolved.Sources, resolved.OrNull);
         }
 
         /// <summary>The program of a positional tree for one dtype signature, from the global cache or built now.</summary>
@@ -1263,11 +1326,11 @@ namespace NumSharp.Backends.Iteration
                 var program = NDExprProgramCache.TryFind(hash, this, scratch, types, default, forceScalar);
                 if (program is null)
                 {
-                    program = NDExprProgram.Build(sources is null ? this : NumberedBy(scratch), types);
+                    program = BuildFor(sources, types, mask: null, overScalars: false, scratch);
                     program = NDExprProgramCache.Add(hash, this, program, scratch);
                 }
 
-                return new NDExprResolution(program, null, sources, scratch.ToCallees());
+                return new NDExprResolution(program, null, sources, scratch);
             }
             finally
             {
@@ -1292,7 +1355,7 @@ namespace NumSharp.Backends.Iteration
         private readonly NDArray[] _inputs;             // embedded form; null for the positional form
         private readonly NPTypeCode[] _signature;       // positional form: the dtypes it was compiled for, unread operands included
         private readonly NDExprInputSources _sources;   // positional form: null when the operand list is the input list
-        private readonly object[] _callees;             // the objects the expression calls, or null
+        private readonly NDExprSupply _supply;          // the objects the expression calls and its literals' values, or null
 
         /// <summary>A handle over a compiled program.</summary>
         /// <param name="root">The tree.</param>
@@ -1300,10 +1363,10 @@ namespace NumSharp.Backends.Iteration
         /// <param name="inputs">The embedded form's input list, or null.</param>
         /// <param name="signature">The positional form's operand dtypes, or null.</param>
         /// <param name="sources">Where the positional form's inputs come from, or null.</param>
-        /// <param name="callees">The objects the expression calls, or null.</param>
-        internal CompiledExpression(NDExpr root, NDExprProgram program, NDArray[] inputs, NPTypeCode[] signature, NDExprInputSources sources, object[] callees)
+        /// <param name="supply">What the expression brings to its kernels besides arrays, or null.</param>
+        internal CompiledExpression(NDExpr root, NDExprProgram program, NDArray[] inputs, NPTypeCode[] signature, NDExprInputSources sources, NDExprSupply supply)
         {
-            _callees = callees;
+            _supply = supply;
             _root = root;
             _program = program;
             _inputs = inputs;
@@ -1362,23 +1425,23 @@ namespace NumSharp.Backends.Iteration
             return Run(inputs.Length == 0 ? TensorEngine.Default : inputs[0].TensorEngine, inputs, @out);
         }
 
-        /// <summary>Evaluates the program with the objects the expression calls.</summary>
+        /// <summary>Evaluates the program with the objects the expression calls and the values of its literals.</summary>
         /// <param name="engine">The engine of the first operand.</param>
         /// <param name="inputs">The program's inputs.</param>
         /// <param name="out">The caller's result array, or null.</param>
         /// <returns>The evaluated array.</returns>
         private NDArray Run(TensorEngine engine, NDArray[] inputs, NDArray @out)
         {
-            if (_callees is null)
+            if (_supply is null)
                 return engine.Evaluate(_program, inputs, @out, NDEvaluateOptions.OfHandle);
-            var outer = NDExprCallees.Enter(_callees);
+            var outer = NDExprSupply.Enter(_supply);
             try
             {
                 return engine.Evaluate(_program, inputs, @out, NDEvaluateOptions.OfHandle);
             }
             finally
             {
-                NDExprCallees.Leave(outer);
+                NDExprSupply.Leave(outer);
             }
         }
 

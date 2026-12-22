@@ -208,7 +208,7 @@ OpenBlasEngine.Enable();     // reference NumSharp.Interop.OpenBLAS; products no
 Both exist. `np.vectorize((int a, int b) => a > b ? a - b : a + b)` returns a `Func<NDArray, NDArray, NDArray>` that reads like NumPy's `vfunc(a, b)` and broadcasts element-wise; a tuple-returning delegate (multi-output) or a gufunc `signature:` returns a `Vectorized` object you call with `.Call(...)` / `.CallMany(...)`. `np.frompyfunc(func, nin, nout)` is the typed sibling (NumSharp has no object dtype, so it produces typed arrays). The element-wise path is a fused `np.evaluate` + `NDExpr.Call` pass - a C# delegate call is ~50–100× cheaper than NumPy's per-element Python call, so it beats NumPy's for-loop `vectorize` by 3–30×. For a hot inner loop, drop to `np.evaluate` with `NDExpr.Call` or an `np.nditer<T>` loop directly.
 
 ### "My `np.evaluate` recompiles every call"
-A literal is part of the compiled kernel, so a number that changes from call to call compiles one kernel per value. Pass it as a 0-d `NDArray` instead (`NDArray.Scalar(rate)`).
+An expression is compiled once per form and dtypes. Its arrays, its numbers and the variables a lambda captures may change from call to call. A form that has not been seen before compiles: a sum whose number of terms grows, for example, or an integer that divides or shifts (`x % k`, `x << k`), because dividing by a number that the compiler knows is two to six times faster. Pass such a `k` as a 0-d `NDArray` when it changes (`NDArray.Scalar(k)`).
 
 ### "`nd.Unsafe.Span<T>()` threw"
 The Span/Memory/Bytes views require C-contiguity, the exact dtype, and ≤ `int.MaxValue` elements. Use `Pointer<T>()` + `nd.strides` for non-contiguous or huge arrays. See [Iterating & Enumerating → .NET interop](../iterating-and-enumerating.md).

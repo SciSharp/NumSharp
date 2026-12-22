@@ -151,7 +151,7 @@ namespace NumSharp.Tests.Backends.Iterators
         {
             NDExprProgramCache.Clear();
             NDArray a = np.array(new double[] { 1, 2, 3 }), b = np.array(new double[] { 4, 5, 6 }), c = np.ones(new Shape(7), np.int8);
-            var program = ((NDExpr)a * b).GetProgram(null, out var own);
+            var program = ((NDExpr)a * b).GetProgram(null, out var own, out _);
             own.Should().HaveCount(2);
             foreach (var (what, tree, operands, inputs) in new (string, NDExpr, NDArray[], NDArray[])[]
                      {
@@ -159,13 +159,13 @@ namespace NumSharp.Tests.Backends.Iterators
                          ("with another", NDExpr.Input(2) * NDExpr.Input(0), new[] { b, c, a }, new[] { a, b }), ("the last of many", NDExpr.Input(3) * NDExpr.Input(4), new[] { c, c, c, a, b }, new[] { a, b }),
                      })
             {
-                tree.GetProgram(operands, out var read).Should().BeSameAs(program, "{0}: the same expression over the same dtypes", what);
+                tree.GetProgram(operands, out var read, out _).Should().BeSameAs(program, "{0}: the same expression over the same dtypes", what);
                 read.Zip(inputs, ReferenceEquals).Should().OnlyContain(same => same, "{0}: its inputs in the order the leaves are met", what);
                 read.Should().HaveCount(2);
             }
 
             var list = new[] { a, b };
-            (NDExpr.Input(0) * NDExpr.Input(1)).GetProgram(list, out var given);
+            (NDExpr.Input(0) * NDExpr.Input(1)).GetProgram(list, out var given, out _);
             given.Should().BeSameAs(list, "a list that is the input list is not copied");
             var square = ((NDExpr)a * a).GetProgram(null);
             square.Should().NotBeSameAs(program);

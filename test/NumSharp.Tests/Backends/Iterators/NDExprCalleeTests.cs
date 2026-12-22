@@ -277,10 +277,10 @@ namespace NumSharp.Tests.Backends.Iterators
             bool throws = true;
             var failing = NDExpr.Call((double v) => throws && v > 2 ? throw new InvalidOperationException("at three") : v * 3, x);
             FluentActions.Invoking(() => np.evaluate(failing)).Should().ThrowExactly<InvalidOperationException>().WithMessage("at three");
-            NDExprCallees.Current().Should().BeNull("the thread refers to nothing of the evaluation that failed");
+            NDExprSupply.Current.Should().BeNull("the thread refers to nothing of the evaluation that failed");
             throws = false;
             np.evaluate(failing).ToArray<double>().Should().Equal(new double[] { 3, 6, 9, 12 }, "the tree still works");
-            NDExprCallees.Current().Should().BeNull();
+            NDExprSupply.Current.Should().BeNull();
         }
 
         /// <summary>

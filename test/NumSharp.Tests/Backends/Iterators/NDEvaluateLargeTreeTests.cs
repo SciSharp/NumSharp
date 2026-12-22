@@ -633,16 +633,23 @@ namespace NumSharp.Tests.Backends.Iterators
                 return JitInfo.GetCompiledMethodCount(currentThread: true) - before;
             }
 
-            // Literals nobody else uses make every tree a new one.
-            CompiledExpression New(double c) => (NDExpr.Input(0) * c + NDExpr.Input(1)).Compile(types);
+            // Every length is a new expression. (A new number is not: NDExpr.Literals.cs.)
+            CompiledExpression New(int products)
+            {
+                NDExpr t = NDExpr.Input(0) + NDExpr.Input(1);
+                for (int i = 0; i < products; i++)
+                    t = t * NDExpr.Input(1);
+                return t.Compile(types);
+            }
+
             for (int warm = 0; warm < 3; warm++)
             {
-                var e = New(0.7301 + warm * 1e-6);
+                var e = New(5 + warm);
                 foreach (var second in new[] { y, row, y, row })
                     Compiled(e, second);
             }
 
-            var fresh = New(0.7311);
+            var fresh = New(8);
             using (new AssertionScope())
             {
                 Compiled(fresh, y).Should().Be(1, "the loop over contiguous operands");

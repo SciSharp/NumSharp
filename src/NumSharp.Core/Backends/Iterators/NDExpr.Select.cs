@@ -109,8 +109,8 @@ namespace NumSharp.Backends.Iteration
             for (int i = n; i < OperandCount; i++)
             {
                 var value = OperandAt(i).InferType(inputTypes, nodeTypes);
-                // The table gets a literal's own dtype, the one of the array that np.select copies from.
-                ResolveChild(OperandAt(i), value, value.Code, nodeTypes);
+                // The table gets the dtype of the array that np.select makes of a literal and copies from.
+                ResolveChild(OperandAt(i), value, value.DefaultCode, nodeTypes);
                 // np.select keeps a Python int, float or complex as it is for the promotion. A bool is not among them: it is an
                 // array of bool there.
                 values.Add(value.Weak == NDExprWeak.Bool ? NDExprTypeInfo.Strong(NPTypeCode.Boolean) : value);
@@ -324,40 +324,16 @@ namespace NumSharp.Backends.Iteration
 
     public sealed partial class ConstNode
     {
-        /// <summary>
-        ///     The Python scalar as an element of another dtype after a cast: np.asarray's int64, float64 or complex128 array of
-        ///     it, converted like any array. An operand of a ufunc is not cast but packed into the ufunc's dtype
-        ///     (<see cref="AdoptWeakType"/>), and differs: there 300 does not fit an int8, and an int past 2^53 is rounded twice on
-        ///     its way to a float32.
-        /// </summary>
+        /// <summary>The literal after a cast (<see cref="NDExprNumber.CastTo"/>).</summary>
         /// <param name="dtype">The dtype.</param>
-        /// <returns>A literal that <paramref name="dtype"/> holds exactly, or this one where the two are the same.</returns>
+        /// <returns>A literal that <paramref name="dtype"/> holds exactly, or this one where the two are the same. One that the
+        ///     evaluation brings is cast there (<see cref="NDExprLiteralSlot.Cast"/>).</returns>
         internal ConstNode CastTo(NPTypeCode dtype)
         {
-            // A decimal cannot hold every float: the arrays' cast makes 0 of the others.
-            if (_kind == NDExprLiteralKind.Float && dtype == NPTypeCode.Decimal)
-                return new ConstNode(Converts.ToDecimal(_f));
-            if (_kind is not (NDExprLiteralKind.Int or NDExprLiteralKind.UInt64))
-                return this;
-            long bits = AsInt64();
-            switch (dtype)
-            {
-                case NPTypeCode.SByte: return new ConstNode((long)unchecked((sbyte)bits));
-                case NPTypeCode.Byte: return new ConstNode((long)unchecked((byte)bits));
-                case NPTypeCode.Int16: return new ConstNode((long)unchecked((short)bits));
-                case NPTypeCode.UInt16:
-                case NPTypeCode.Char: return new ConstNode((long)unchecked((ushort)bits));
-                case NPTypeCode.Int32: return new ConstNode((long)unchecked((int)bits));
-                case NPTypeCode.UInt32: return new ConstNode((long)unchecked((uint)bits));
-                case NPTypeCode.Int64: return new ConstNode(bits);
-                case NPTypeCode.UInt64: return new ConstNode(unchecked((ulong)bits));
-                case NPTypeCode.Single: return new ConstNode(ToSingle());
-                // NumPy converts an integer to float16 through float32.
-                case NPTypeCode.Half: return new ConstNode((double)(Half)ToSingle());
-                default: return this;
-            }
-
-            float ToSingle() => _kind == NDExprLiteralKind.UInt64 ? _u : _i;
+            var cast = _value.CastTo(dtype);
+            return IsNumbered ? new ConstNode(cast, isOfTheFormula: false, _number, dtype)
+                : cast.Equals(_value) ? this
+                : new ConstNode(cast, _isOfTheFormula, -1, NPTypeCode.Empty);
         }
     }
 }

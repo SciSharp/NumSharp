@@ -124,7 +124,8 @@ namespace NumSharp.Backends.Iteration
         /// <param name="input">The formula's input.</param>
         /// <param name="plan">The parameter plan of <see cref="Tree"/>'s inputs.</param>
         /// <param name="values">The parameters' scalar locals, the ones before this formula's assigned.</param>
-        internal void EmitFormula(ILGenerator il, int input, NDExprParamPlan plan, LocalBuilder[] values)
+        /// <param name="literals">The locals of the literals that the evaluation brings, or null.</param>
+        internal void EmitFormula(ILGenerator il, int input, NDExprParamPlan plan, LocalBuilder[] values, NDExprLiteralLocals literals)
         {
             var formula = FormulaOf(input);
             var type = formula.ResolveNumPyTypes(Types, out var types, IsParam);
@@ -132,7 +133,7 @@ namespace NumSharp.Backends.Iteration
             shared?.BeginBody(il);
             new NDExprCompileContext(Types, type, Array.Empty<LocalBuilder>(), vectorMode: false, types, NPTypeCode.Empty, plan.Slots, plan.ParamIndex, values)
             {
-                Shared = shared, Still = NDExprStillValues.Of(formula, IsParam),
+                Shared = shared, Still = NDExprStillValues.Of(formula, IsParam), Literals = literals,
             }.EmitScalar(il, formula);
         }
     }

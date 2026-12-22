@@ -55,7 +55,7 @@ namespace NumSharp.Tests.Backends.Iterators
         /// <returns>The plan's statements; -1 when the call has no such plan.</returns>
         private static int EvaluatedFirst(NDExpr tree)
         {
-            var program = tree.GetProgram(null, out var inputs);
+            var program = tree.GetProgram(null, out var inputs, out _);
             var streamed = program.IteratorOperands(inputs);
             var joint = Enumerable.Reverse(np.broadcast_shapes(streamed.Select(a => a.Shape).ToArray()).dimensions).ToArray();
             return program.Repeats?.PlanFor(program, inputs, joint)?.Statements.Length ?? -1;
@@ -229,7 +229,7 @@ namespace NumSharp.Tests.Backends.Iterators
                          ("f(k) * x", NDExpr.Call(Math2.Twice, k) * x, 0), ("x * lcm(j, l)", (NDExpr)x * NDExpr.Lcm(j, l), 1), ("sum(x * (k + 1))", NDExpr.Sum((NDExpr)x * ((NDExpr)k + 1)), 1),
                      })
             {
-                var program = tree.GetProgram(null, out _);
+                var program = tree.GetProgram(null, out _, out _);
                 var bound = program.Bound is ReduceNode sum ? sum.Child : program.Bound;
                 bound.ResolveNumPyTypes(program.InputTypes, out var types, program.IsParam);
                 var numbers = NDExprNumbers.Of(bound, program.InputTypes, program.IsParam, types);

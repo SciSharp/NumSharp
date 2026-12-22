@@ -36,8 +36,8 @@ namespace NumSharp.Tests.Backends.Iterators
             var c = Vec(9, 10, 11, 12);
             var root = (NDExpr)a * b + c;
 
-            var p1 = root.GetProgram(null, out var ops1);
-            var p2 = root.GetProgram(null, out var ops2);
+            var p1 = root.GetProgram(null, out var ops1, out _);
+            var p2 = root.GetProgram(null, out var ops2, out _);
             Assert.AreSame(p1, p2, "the second call must reuse the root's program");
             Assert.AreSame(ops1, ops2, "and the operand list resolved with it");
             CollectionAssert.AreEqual(new[] { a, b, c }, ops1, "operands in binding (first-visit) order");
@@ -48,7 +48,7 @@ namespace NumSharp.Tests.Backends.Iterators
             // the operand list is per root. This is what makes `np.evaluate((NDExpr)a * b + c)` inside a
             // loop as cheap as a hoisted tree.
             var other = (NDExpr)a * b + c;
-            var p3 = other.GetProgram(null, out var ops3);
+            var p3 = other.GetProgram(null, out var ops3, out _);
             Assert.AreSame(p1, p3, "same structure + same dtype signature → one program");
             Assert.AreSame(p1.Kernel, p3.Kernel);
             CollectionAssert.AreEqual(new[] { a, b, c }, ops3);
@@ -57,7 +57,7 @@ namespace NumSharp.Tests.Backends.Iterators
             var y = Vec(2, 2, 2, 2);
             var z = Vec(3, 3, 3, 3);
             var third = (NDExpr)x * y + z;
-            var p4 = third.GetProgram(null, out var ops4);
+            var p4 = third.GetProgram(null, out var ops4, out _);
             Assert.AreSame(p1, p4, "other arrays of the same dtypes share the program too");
             CollectionAssert.AreEqual(new[] { x, y, z }, ops4, "but resolve their own operand list");
             AssertSameArray(x * y + z, np.evaluate(third));
@@ -313,7 +313,7 @@ namespace NumSharp.Tests.Backends.Iterators
 
             // int32 operands: a different signature → a fresh program with the int32 loop.
             var ri = np.evaluate(root, new[] { ai, bi });
-            var pi = root.GetProgram(new[] { ai, bi }, out var opsI);
+            var pi = root.GetProgram(new[] { ai, bi }, out var opsI, out _);
             Assert.AreEqual(NPTypeCode.Int32, ri.typecode);
             AssertSameArray(ai * bi, ri);
             Assert.AreNotSame(pf, pi);
@@ -529,7 +529,7 @@ namespace NumSharp.Tests.Backends.Iterators
         }
 
         // =====================================================================
-        // Literal-as-parameter: a 0-d operand instead of a baked constant
+        // A 0-d operand is a parameter of the kernel
         // =====================================================================
 
         [TestMethod]
@@ -550,8 +550,7 @@ namespace NumSharp.Tests.Backends.Iterators
             }
 
             // A 0-d operand is a STRONG NumPy scalar (np.float64(k)), so it takes part in promotion,
-            // unlike a weak literal: int32 * float64-scalar → float64. Both spellings are legal;
-            // the literal is baked into the kernel (one kernel per distinct value), the operand is not.
+            // unlike a weak literal: int32 * float64-scalar → float64. Both spellings have one kernel for every value.
             var ai = np.array(new int[] { 1, 2, 3 });
             var strong = np.evaluate(NDExpr.Input(0) * NDExpr.Input(1), new[] { ai, NDArray.Scalar(2.0) });
             Assert.AreEqual(NPTypeCode.Double, strong.typecode);

@@ -8,8 +8,8 @@ using System.Text;
 // =============================================================================
 //
 // np.evaluate's compiled program (NDExpr.Program.cs) depends on the tree's STRUCTURE — node kinds,
-// ops, literal values, which array leaf is which operand — and on the operand dtype signature,
-// never on which NDArray instances sit at the leaves. The per-root cache serves a tree the caller
+// ops, which array leaf is which operand, which literals are equal — and on the operand dtype signature,
+// never on which NDArray instances sit at the leaves, nor on the literals' values (NDExpr.Literals.cs). The per-root cache serves a tree the caller
 // hoisted, but the natural spelling `np.evaluate((NDExpr)a * b + c)` inside a loop builds a NEW root
 // every call and could only pay the full bind + typing + string-key path again (~0.5 µs and ~2.5 KB
 // over the prebuilt path at n = 8 — the whole reason the 1K fused rows lost to the unfused chain).
@@ -123,6 +123,16 @@ namespace NumSharp.Backends.Iteration
 
         // The objects the tree calls, in first-visit order too.
         private readonly List<object> _callees = new();
+
+        // The numbers its literals are, in the same order. The first sixteen are searched one by one, the rest through the index.
+        private NDExprNumber[] _numbers = new NDExprNumber[SearchedNumbers];
+        private int _numberCount;
+        private Dictionary<NDExprNumber, int> _numberIndex;
+        private const int SearchedNumbers = 16;
+
+        /// <summary>The most numbers an evaluation brings; literals beyond them are part of the formula. Every kernel that runs
+        /// has its numbers on the stack, 16 bytes each, and an expression may have been built by a loop.</summary>
+        internal const int MostNumbers = 256;
 
         // The hash walk's nodes, each with the position it was entered at, and its REVISITS: the positions where it met one of
         // them again, each followed by the position of that node's entry. The comparing walk follows the second list.
@@ -412,11 +422,74 @@ namespace NumSharp.Backends.Iteration
         /// <returns>A new array, or null when there are none.</returns>
         internal object[] ToCallees() => _callees.Count == 0 ? null : _callees.ToArray();
 
+        /// <summary>The number of a literal's value, adding it when it is new.</summary>
+        /// <param name="value">The value, compared by its bits.</param>
+        /// <returns>Its 0-based number, or -1 when <see cref="MostNumbers"/> others came before it.</returns>
+        internal int NumberOf(in NDExprNumber value)
+        {
+            var numbers = _numbers;
+            int n = _numberCount;
+            if ((uint)n < (uint)numbers.Length && n < SearchedNumbers)
+            {
+                for (int i = 0; i < n; i++)
+                    if (NDExprNumber.Same(numbers[i], value))
+                        return i;
+                numbers[n] = value;
+                _numberCount = n + 1;
+                return n;
+            }
+
+            return NumberOfMore(value);
+        }
+
+        /// <summary>The rest of <see cref="NumberOf(in NDExprNumber)"/>: an expression with more numbers than are searched one by
+        /// one, or than there is room for.</summary>
+        /// <param name="value">The value.</param>
+        /// <returns>Its number, or -1.</returns>
+        private int NumberOfMore(in NDExprNumber value)
+        {
+            int known = IndexOf(value);
+            if (known >= 0 || _numberCount == MostNumbers)
+                return known;
+            if (_numberCount == _numbers.Length)
+                Array.Resize(ref _numbers, _numberCount * 2);
+            if (_numberCount >= SearchedNumbers)
+                (_numberIndex ??= new Dictionary<NDExprNumber, int>()).Add(value, _numberCount);
+            _numbers[_numberCount] = value;
+            return _numberCount++;
+        }
+
+        /// <summary>The number of a value that was collected already.</summary>
+        /// <param name="value">The value.</param>
+        /// <returns>Its number, or -1.</returns>
+        internal int IndexOf(in NDExprNumber value)
+        {
+            int searched = Math.Min(_numberCount, SearchedNumbers);
+            for (int i = 0; i < searched; i++)
+                if (NDExprNumber.Same(_numbers[i], value))
+                    return i;
+            return _numberCount > SearchedNumbers && _numberIndex.TryGetValue(value, out int number) ? number : -1;
+        }
+
+        /// <summary>Whether a value has a certain number: <see cref="IndexOf(in NDExprNumber)"/> without the search, for no two
+        /// values share one.</summary>
+        /// <param name="value">The value.</param>
+        /// <param name="number">The number.</param>
+        /// <returns>True when it is this value's.</returns>
+        internal bool Has(in NDExprNumber value, int number) => number < _numberCount && NDExprNumber.Same(_numbers[number], value);
+
+        /// <summary>The numbers the tree's literals are.</summary>
+        /// <returns>A new array, or null when there are none.</returns>
+        internal NDExprNumber[] ToNumbers() => _numberCount == 0 ? null : _numbers.AsSpan(0, _numberCount).ToArray();
+
         /// <summary>Drop every reference (the caller's arrays must not outlive the call through this scratch).</summary>
         public void Reset()
         {
             Array.Clear(_items, 0, _count);
             _callees.Clear();
+            if (_numberCount > SearchedNumbers)
+                _numberIndex.Clear();
+            _numberCount = 0;
             _count = 0;
             _visits = 0;
             _revisitsLength = 0;
@@ -549,62 +622,25 @@ namespace NumSharp.Backends.Iteration
         /// <inheritdoc/>
         internal override void HashNode(ref NDExprStructureHasher h, NDExprOperandScratch operands)
         {
-            h.Add(NDExprNodeTag.Const, (long)_kind | (long)_own << 8);
-            // The value by BITS: a literal is baked into the kernel's IL, so 2 and 2.0 (different kinds),
-            // 0.0 and -0.0, or two NaN payloads are different programs. The kernel key writes the same bits
-            // (ConstNode.AppendSignature), so a program can never be handed another literal's kernel.
-            switch (_kind)
-            {
-                case NDExprLiteralKind.UInt64: h.Add(_u); break;
-                case NDExprLiteralKind.Float:
-                case NDExprLiteralKind.Half: h.Add((ulong)BitConverter.DoubleToInt64Bits(_f)); break;
-                case NDExprLiteralKind.Complex:
-                    h.Add((ulong)BitConverter.DoubleToInt64Bits(_c.Real));
-                    h.Add((ulong)BitConverter.DoubleToInt64Bits(_c.Imaginary));
-                    break;
-                case NDExprLiteralKind.Decimal:
-                {
-                    Span<int> bits = stackalloc int[4];
-                    decimal.GetBits(_m, bits);
-                    h.Add(((ulong)(uint)bits[0] << 32) | (uint)bits[1]);
-                    h.Add(((ulong)(uint)bits[2] << 32) | (uint)bits[3]);
-                    break;
-                }
-                default: h.Add((ulong)_i); break;              // Bool / Int / Char
-            }
+            // What a compile knows of the literal: how it is typed, and either which of the evaluation's numbers it is, with what
+            // all the values it may have there have in common, or the value itself by its BITS, for the IL holds it: 0.0 and -0.0,
+            // or two NaN payloads, are different programs. The kernel key writes the same (WriteNode).
+            int number = _isOfTheFormula ? -1 : IsNumbered ? _number : operands.NumberOf(_value);
+            h.Add(NDExprNodeTag.Const, (long)Kind | (long)Own << 8 | (long)_cast << 16 | (long)_value.RangeClass << 24 | (number < 0 ? 0 : 1L << 32));
+            if (number < 0)
+                _value.HashInto(ref h);
+            else
+                h.Add((ulong)number);
         }
 
         /// <inheritdoc/>
         internal override bool NodeEquals(NDExpr bound, NDExprOperandScratch operands)
         {
-            if (bound is not ConstNode o || o._kind != _kind || o._own != _own)
+            if (bound is not ConstNode o || o.Kind != Kind || o.Own != Own || o._cast != _cast)
                 return false;
-            return _kind switch
-            {
-                NDExprLiteralKind.UInt64 => o._u == _u,
-                NDExprLiteralKind.Float or NDExprLiteralKind.Half
-                    => BitConverter.DoubleToInt64Bits(o._f) == BitConverter.DoubleToInt64Bits(_f),
-                NDExprLiteralKind.Complex
-                    => BitConverter.DoubleToInt64Bits(o._c.Real) == BitConverter.DoubleToInt64Bits(_c.Real)
-                       && BitConverter.DoubleToInt64Bits(o._c.Imaginary) == BitConverter.DoubleToInt64Bits(_c.Imaginary),
-                // decimal.Equals is VALUE equality (1.0m == 1.00m) but the IL bakes the scale bits, so two
-                // spellings of one value emit different constants — compare the raw bits.
-                NDExprLiteralKind.Decimal => DecimalBitsEqual(o._m, _m),
-                _ => o._i == _i,
-            };
-        }
-
-        /// <summary>Whether two decimals are the same 128 bits: 1.0m and 1.00m are equal values and two constants in IL.</summary>
-        /// <param name="x">One decimal.</param>
-        /// <param name="y">The other.</param>
-        /// <returns>True when value, sign and scale agree.</returns>
-        private static bool DecimalBitsEqual(decimal x, decimal y)
-        {
-            Span<int> bx = stackalloc int[4];
-            Span<int> by = stackalloc int[4];
-            decimal.GetBits(x, bx);
-            decimal.GetBits(y, by);
-            return bx.SequenceEqual(by);
+            if (o._number < 0)
+                return o._value.Equals(_value) && (_isOfTheFormula || operands.IndexOf(_value) < 0);
+            return !_isOfTheFormula && o._value.RangeClass == _value.RangeClass && (IsNumbered ? o._number == _number : operands.Has(_value, o._number));
         }
     }
 

@@ -17,8 +17,8 @@ using NumSharp.Backends.Kernels;
 //   one bound     np.maximum / np.minimum
 //   no bound      np.positive, a copy (which bool does not have)
 //
-// The first operand is an array to np.clip before anything else is looked at, so a literal there has its default dtype
-// instead of adopting a bound's.
+// The first operand is an array to np.clip before anything else is looked at, so a literal there has its own dtype instead of
+// adopting a bound's.
 //
 // Between two bounds, float32 and float64 have two loops, chosen by the step of the bounds (NDExpr.Steps.cs): the general
 // min(max(x, lo), hi), where a bound wins a tie, and one for bounds that stand still, where the element does. NDExpr.Clamp and
@@ -100,7 +100,7 @@ namespace NumSharp.Backends.Iteration
         internal override NDExprTypeInfo InferNode(NPTypeCode[] inputTypes, Dictionary<NDExpr, NPTypeCode> nodeTypes)
         {
             var xt = _x.InferType(inputTypes, nodeTypes);
-            var x = ResolveChild(_x, xt, xt.Code, nodeTypes);   // a literal's Code is its default dtype
+            var x = ResolveChild(_x, xt, xt.Own, nodeTypes);
             bool lower = HasLower(x), upper = HasUpper(x);
             if (!lower && !upper && x == NPTypeCode.Boolean)
                 throw new UFuncNoLoopError("positive", 1, DType.Boolean.Meta, null);
@@ -277,7 +277,10 @@ namespace NumSharp.Backends.Iteration
                 if (bound is null)
                     sb.Append('-');
                 else
+                {
                     nodes.Write(bound);
+                    ConstNode.WriteRange(sb, bound, limits: true);   // one that cannot clip is dropped
+                }
             }
 
             sb.Append(')');
@@ -337,14 +340,17 @@ namespace NumSharp.Backends.Iteration
         /// <param name="dtype">The dtype of the values.</param>
         /// <param name="lower">True for a lower bound.</param>
         /// <returns>False for a float, a bool, and for values that are not integers.</returns>
+        /// <remarks>The same for every value of a class (<see cref="NDExprNumber.RangeClass"/>), which tells a limit from what is
+        ///     inside it.</remarks>
         internal bool CannotClip(NPTypeCode dtype, bool lower)
         {
-            if (!NDExprTypeRules.IsIntegerKind(dtype) || _kind is not (NDExprLiteralKind.Int or NDExprLiteralKind.UInt64))
+            if (!NDExprTypeRules.IsIntegerKind(dtype) || Kind is not (NDExprLiteralKind.Int or NDExprLiteralKind.UInt64))
                 return false;
             (long min, ulong max) = NDExprTypeRules.IntBounds(dtype);
-            if (_kind == NDExprLiteralKind.UInt64)
-                return !lower && _u >= max;
-            return lower ? _i <= min : _i >= 0 && (ulong)_i >= max;
+            long value = IntegerValue;
+            if (Kind == NDExprLiteralKind.UInt64)
+                return !lower && (ulong)value >= max;
+            return lower ? value <= min : value >= 0 && (ulong)value >= max;
         }
     }
 

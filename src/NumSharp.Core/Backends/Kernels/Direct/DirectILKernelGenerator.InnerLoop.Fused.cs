@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Reflection;
 using System.Reflection.Emit;
@@ -216,6 +217,16 @@ namespace NumSharp.Backends.Kernels
         }
 
         /// <summary>
+        /// The inner loops of expressions, by <see cref="FusedLoopSource.Key"/>. Apart from <see cref="_innerLoopCache"/>, whose
+        /// kernels are one per ufunc and dtypes, because formulas have no end: at 25 to 50 KB a kernel this cache must let go of
+        /// them. It is cleared with the programs' (<see cref="NDExprProgramCache"/>), whose kernels nobody can reach then, and by
+        /// itself when raw kernels have filled it, which no program holds.
+        /// </summary>
+        /// <remarks>A kernel lives on for whoever has it: a program, a handle, a caller of the custom-op API. The same formula
+        /// compiled again is another kernel, equal to it.</remarks>
+        internal static readonly ConcurrentDictionary<string, NDInnerLoopFunc> _fusedLoopCache = new();
+
+        /// <summary>
         /// The inner loop of a fused expression, from the cache or prepared now (<see cref="FusedLoop"/>).
         /// </summary>
         /// <param name="source">What the loop is made from; <see cref="FusedLoopSource.Key"/> names everything the emitted IL
@@ -226,14 +237,21 @@ namespace NumSharp.Backends.Kernels
         {
             if (source.OperandTypes.Length < 2)
                 throw new ArgumentException("Need at least 1 input + 1 output operand.", "operandTypes");
-            return _innerLoopCache.GetOrAdd(source.Key, static (_, s) => new FusedLoop(s).Run, source);
+            return _fusedLoopCache.TryGetValue(source.Key, out var known) ? known : CachedFusedLoop(source.Key, new FusedLoop(source).Run);
         }
 
-        /// <summary>The inner loop known under a key, which is <paramref name="loop"/> unless there is one already.</summary>
+        /// <summary>The inner loop of an expression known under a key, which is <paramref name="loop"/> unless there is one
+        /// already.</summary>
         /// <param name="key">What the loop was made from, as <see cref="FusedLoopSource.Key"/>.</param>
         /// <param name="loop">An inner loop.</param>
-        /// <returns>The one every later caller with this key gets.</returns>
-        internal static NDInnerLoopFunc CachedInnerLoop(string key, NDInnerLoopFunc loop) => _innerLoopCache.GetOrAdd(key, loop);
+        /// <returns>The one every later caller with this key gets, until the cache is cleared.</returns>
+        internal static NDInnerLoopFunc CachedFusedLoop(string key, NDInnerLoopFunc loop)
+        {
+            // A program has one kernel, seldom more (the parts of a large expression, a reduction's child).
+            if (_fusedLoopCache.Count >= 2 * NDExprProgramCache.Capacity)
+                _fusedLoopCache.Clear();
+            return _fusedLoopCache.GetOrAdd(key, loop);
+        }
 
         /// <summary>
         /// Whether a same-width kernel's operand of <paramref name="opType"/> streams at its OWN dtype rather than as

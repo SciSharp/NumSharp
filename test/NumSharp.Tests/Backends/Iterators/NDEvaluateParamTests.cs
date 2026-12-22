@@ -8,7 +8,7 @@ namespace NumSharp.Tests.Backends.Iterators
     /// <summary>
     /// np.evaluate's hoisted parameters (ndexpr-evaluate.md 3.3, NDExpr.Params.cs): a 0-d input is
     /// copied into the kernel's aux block once per call and read from a local — one kernel for every
-    /// value (unlike a literal, which bakes one kernel per value) and no per-element cost (unlike a
+    /// value (as for a literal, NDExpr.Literals.cs) and no per-element cost (unlike a
     /// stride-0 iterator operand). These tests pin the semantics that make that substitution invisible:
     /// same values, same dtypes, same NEP50 promotion, every dtype, both kernel paths, reductions,
     /// aliasing, and the guards around it.
@@ -33,7 +33,7 @@ namespace NumSharp.Tests.Backends.Iterators
             var k = NDArray.Scalar(2.5);
             var root = (NDExpr)a * b + k;
 
-            var program = root.GetProgram(null, out var inputs);
+            var program = root.GetProgram(null, out var inputs, out _);
             CollectionAssert.AreEqual(new[] { false, false, true }, program.IsParam, "k is the parameter");
             Assert.AreEqual(1, program.ParamCount);
             Assert.AreEqual(3, inputs.Length, "the input list still carries every distinct array");

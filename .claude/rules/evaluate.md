@@ -407,8 +407,9 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
   the vector plan and the kernel lookup run once per (tree structure, input dtype signature, 0-d mask) and are cached
   twice: on the root instance (a hoisted or `Compile()`d tree: zero walks) and in a process-wide structural cache keyed
   by a 64-bit order-sensitive structural hash and VERIFIED node by node against the cached bound tree before use (a
-  hash-only hit would run the wrong kernel; one entry per hash; a 4096-entry cap with a wholesale clear when full; the
-  kernels stay in the kernel cache). So the natural spelling `np.evaluate((NDExpr)a * b + c)` rebuilt inside a loop is
+  hash-only hit would run the wrong kernel; one entry per hash; a 4096-entry cap with a wholesale clear when full, which
+  takes the expressions' kernels along: `_fusedLoopCache`, apart from the ufuncs' `_innerLoopCache`, and cleared by itself at
+  twice the cap when raw kernels fill it; what a program, a handle or a caller holds lives on). So the natural spelling `np.evaluate((NDExpr)a * b + c)` rebuilt inside a loop is
   cheap, and the library's consumers (`np.sinc`, the windows, `trapezoid`, `gradient`) spell their trees inline.
 - A 0-d input is a hoisted PARAMETER, not a stride-0 operand (`NDExpr.Params.cs`): its single element is copied into the
   kernel's aux block once per call and loaded into a local by the kernel prologue (the scalar, or its broadcast vector /
@@ -439,13 +440,29 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
   `ArgumentException`; the root knows whether it holds a positional leaf (`NDExprContent.Input`).
 - Gates: `NDEvaluateInputTests`; the oracle replays the evaluate corpus and the string oracle's `evaltext` section a second
   time over positional operands in reverse order behind an unread one (`OpRegistry.EvaluatesPositionally`).
-- Prefer a 0-d array over a literal for any scalar that varies at run time: a literal is baked into the IL and compiles
-  one kernel per value (a JIT each and a kernel-cache entry each; the structural cache clears at 4096).
-- A literal's kernel is keyed by the literal's BITS (`ConstNode.WriteNode`): the kernel bakes the literal into its
-  IL, so the text key must tell apart every two literals the IL tells apart. .NET's text does not: every NaN prints
-  alike, the .NET 10 runtime prints 2^-25 and the double below it alike, and an unqualified `ToString` prints
-  `Complex(1.5, 2)` and `Complex(1, 5.2)` both as `1,5,2` under a comma decimal separator; a collision runs another
+- A LITERAL IS AN INPUT OF THE EVALUATION (`NDExpr.Literals.cs`): the hash walk numbers the distinct values, the main build
+  binds each literal to its number (`NDExprBindContext.LiteralNumbers`, given by `ResolveSlow` / `ProgramFor` alone), the
+  kernel reads it behind the 0-d parameters in the aux block (`NDExprProgram.Literals`, `AuxSlots`, `PackParams`), and
+  `EvaluateForCaller` or the handle publishes the values (`NDExprSupply`). One program and one kernel serve every value.
+  - Compiled in, and so part of the structure by its bits: 0, 1, -1, 2, 0.5, a bool, a NaN, an exponent that rounds to one of
+    these in float32, an integer that divides or shifts (`BinaryNode.IsOfTheFormula`: a known divisor is 2 to 6 times faster),
+    what comes after 256 distinct ones, and every literal of a raw compile (`Compile(types, dtype, key)`, `CompileNumPy`).
+  - A bound literal holds a STAND-IN of its class (`NDExprNumber.Representative`), never the value of the evaluation that built
+    it. A compile may use only what a class has in common: the kind, the C# type and `RangeClass` (which integer dtypes hold it,
+    and whether it is a limit). A node whose kernel depends on the class writes it into the key (`ConstNode.WriteRange`: a
+    comparison, a clip, an integer power). A node that needs the value itself must keep the literal in the formula.
+  - A part of an expression (a statement operand, a remainder, a derived program) brings nothing: its literals have the whole's
+    numbers. `GetProgram(operands, out inputs)` is for those and throws for a tree with unbound literals; a caller that starts an
+    evaluation takes the overload with `out supply` and publishes it.
+  - A new route that runs a program's kernel packs `AuxSlots` slots, not `ParamCount`.
+- A literal that is compiled in is keyed by its BITS (`NDExprNumber.ToKey`): .NET's text does not tell every two apart (every
+  NaN prints alike, the .NET 10 runtime prints 2^-25 and the double below it alike, and an unqualified `ToString` prints
+  `Complex(1.5, 2)` and `Complex(1, 5.2)` both as `1,5,2` under a comma decimal separator), and a collision runs another
   literal's kernel, a silent wrong result. Never put culture- or runtime-formatted numbers into a kernel cache key.
+- A literal alone has the dtype of its C# type, as in the statement (`NDExprTypeInfo.Own`; two of them promote like two 0-d
+  arrays, `PromoteUfunc`), so `Sqrt(0.5f) * f4` is float32; np.where, np.clip's bounds and np.select take Python's int64 and
+  float64 (`PromoteMixed`), as their functions do. An int past int64 beside another int is NumPy's OverflowError (the library's
+  own functions compute it).
 - `expr.Compile()` / `expr.Compile(params NPTypeCode[] inputTypes)` → `CompiledExpression`, the explicit handle
   (numexpr's `NumExpr(expr)`): eager JIT, `Evaluate(out)` for embedded arrays / `Evaluate(operands, out)` for positional
   trees, `IsPositional`/`IsReduction`/`InputTypes`/`ResultType`. A positional handle PINS its dtype signature (a
@@ -464,12 +481,13 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
   `Invoke` and is typed by it, the signature its callers see. The kernel names the method (a generic method's type arguments
   included: `F<int>` and `F<long>` are two kernels).
 - THE OBJECTS A CALL NEEDS ARE INPUTS OF THE EVALUATION (`NDExpr.Callees.cs`): binding numbers the distinct ones as it numbers
-  the arrays, `GetProgram` hands them out beside the inputs, `NDExprCallees.Enter` publishes them for the thread while the
+  the arrays, `GetProgram` hands them out beside the inputs, `NDExprSupply.Enter` publishes them for the thread while the
   engine runs, and a kernel's prologue loads each into a local. So the closures of one lambda share a program and a kernel,
   nothing global refers to a closure, and whatever stores a tree for later (a plan, a handle, a divided evaluation) must bring
   the objects too. A path that runs a kernel without an evaluation wraps it (`NDExprCalleeLoop.Over`).
 - `np.vectorize` over a function of several outputs evaluates one `Call` whose first output is the expression's value; the
   others go into the call's own arrays in the order in which the elements are visited (`InMemoryOrderOf`), so the function
   runs once per element.
-- Gates: `NDEvaluateProgramTests`, `NDEvaluateParamTests`, `NDExprCalleeTests`, `np.vectorize.Test.cs`, the `evaluate.jsonl`
+- Gates: `NDEvaluateProgramTests`, `NDEvaluateParamTests`, `NDEvaluateLiteralTests` (every value against its statement, random
+  trees against themselves with the literals compiled in, exact kernel counts; corpus block C20), `NDExprCalleeTests`, `np.vectorize.Test.cs`, the `evaluate.jsonl`
   tier (its `pp_scalar_*` / `scalar_0d` layouts drive the parameter path bit-exact), `windows.jsonl`.

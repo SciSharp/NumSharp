@@ -53,7 +53,7 @@ namespace NumSharp.Tests
             Func<double, double> withdraws = v =>
             {
                 if (calls++ == 0)
-                    NDExprCallees.Enter(null);
+                    NDExprSupply.Enter(null);
                 return v + calls;
             };
             using var r = np.evaluate(NDExpr.Call(withdraws, x));

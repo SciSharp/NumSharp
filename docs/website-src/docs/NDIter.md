@@ -1165,7 +1165,8 @@ NDArray kept = np.evaluate(NDExpr.Where(((NDExpr)a > b) & (names != "n/a"), a, 0
 Every operator builds the node of its NumPy function: `+ - * / %`, `& | ^`, `<< >>`, the comparisons `< > <= >= == !=`, and the unary `- + ~ !`. The other operand is an expression, an array, a matrix, a string or any C# number, on either side.
 
 - `==` and `!=` compare elements, as an array's do. Ask `expr is null` for null; `if (expr == null)` does not compile. For text beside numbers the operators answer that every element differs, where `NDExpr.Equal` raises NumPy's `TypeError`.
-- A C# number has the dtype it has beside an array: `int`, `long`, `double` and `Complex` are Python's numbers and adopt the array's dtype (`uint8 + 2` is `uint8`), and where the array is of a lower kind the narrower types keep their width (`uint8 * 0.5f` is `float32`, `uint8 * 0.5` `float64`). `Half`, `char` and `decimal` promote like an array of their dtype.
+- A C# number has the dtype it has beside an array: `int`, `long`, `double` and `Complex` are Python's numbers and adopt the array's dtype (`uint8 + 2` is `uint8`), and where the array is of a lower kind the narrower types keep their width (`uint8 * 0.5f` is `float32`, `uint8 * 0.5` `float64`). So does a number alone: `NDExpr.Sqrt(0.5f)` is a `float32`. `Half`, `char` and `decimal` promote like an array of their dtype.
+- A number may change from call to call without compiling anything: `np.evaluate((NDExpr)w - rate * g)` has one kernel for every `rate`. Only an integer that divides or shifts is compiled in (`x % k`, `x << k`), which makes the division two to six times faster; pass one that changes as a 0-d array.
 - `expr * matrix` does not compile: NumPy's `*` is the matrix product there, and `*` is `np.multiply` everywhere else in an expression. Write `NDExpr.Multiply(expr, m)`.
 - `2 << expr` does not compile either, because C# wants the left operand of a shift to be the declaring type: `(NDExpr)2 << expr`.
 
@@ -1338,17 +1339,17 @@ A tree's `SupportsSimd` is true only if **every** node in it does. One unsupport
 Pass `cacheKey` to share the compiled delegate across iterators; omit it and the compiler auto-derives one from the tree's structural signature plus input/output dtypes. Actual examples (verified against `NDExpr.AppendSignature`):
 
 ```
-NDExpr:Add(Multiply(In[0],Const[2]),Const[3]):in=Double:out=Double
+NDExpr:Add(Multiply(In[0],Const1[2]),Const1[3]):in=Int32:out=Int32
 NDExpr:Sqrt(Add(Square(In[0]),Square(In[1]))):in=Single,Single:out=Single
-NDExpr:Where(CmpGreater(In[0],Const[0]),In[0],Multiply(Const[0.1],In[0])):in=Double:out=Double
+NDExpr:Where(CmpGreater(In[0],Const1[0]),In[0],Multiply(Const3[3FB999999999999A],In[0])):in=Double:out=Double
 NDExpr:Min(In[0],In[1]):in=Int32,Int32:out=Int32
 NDExpr:IsNan(In[0]):in=Double:out=Double
 NDExpr:LogicalNot(In[0]):in=Double:out=Double
 NDExpr:BitwiseNot(In[0]):in=Int32:out=Int32
-NDExpr:Mod(In[0],Const[3]):in=Double:out=Double
+NDExpr:Mod(In[0],Const1[3]):in=Double:out=Double
 NDExpr:Sqrt(In[0]):in=Int32:out=Double           ← int input, double output
-NDExpr:Call[System.Math.Sqrt#100663308@<guid>](In[0]):in=Double:out=Double
-NDExpr:Call[MyApp.Activations.Swish#167772171@<guid>,target#7](In[0]):in=Double:out=Double
+NDExpr:Multiply(Multiply(In[0],In[1]),@1):in=Double,Double:out=Double     ← one node read twice: its position
+NDExpr:Call0[System.Math.Sqrt#100664875@<guid>](In[0]):in=Double:out=Double
 ```
 
 Enum names appear verbatim (e.g. `Multiply`, not `Mul`; `IsNan`, not `IsNaN` - the enum is spelled `IsNan`).
@@ -1358,30 +1359,28 @@ Two trees with identical structure and types get the same auto-derived key and s
 | Node class | Signature fragment |
 |------------|--------------------|
 | `InputNode` | `In[i]` |
-| `ConstNode` | `Const[value]` (integer form if constructed from int/long; decimal form for float/double) |
+| `ConstNode` | `Const<kind>[value]`: digits for an integer, the bits in hexadecimal for a float; `t<dtype>` before the bracket for a C# type other than int, long and double |
 | `BinaryNode` | `<BinaryOp>(L,R)` (e.g. `Add(...)`, `Mod(...)`, `ATan2(...)`) |
 | `UnaryNode` | `<UnaryOp>(C)` (e.g. `Sqrt(...)`, `IsNan(...)`, `BitwiseNot(...)`) |
 | `ComparisonNode` | `Cmp<Op>(L,R)` (e.g. `CmpEqual(...)`, `CmpGreater(...)`) |
 | `MinMaxNode` | `Min(L,R)` or `Max(L,R)` |
 | `WhereNode` | `Where(C,A,B)` |
-| `CallNode` | `Call[<declaringType>.<name>#<metadataToken>@<moduleGuid>](args)` - for instance methods, additionally `,target#<slotId>` |
+| `CallNode` | `Call<kind>[<declaringType>.<name>#<metadataToken>@<moduleGuid>](args)` - for a method that needs an object, additionally `,#<number of the object>` |
 
-> **Constant value sensitivity.** Two trees that differ only in a constant value (e.g. `x + 1` vs `x + 2`) generate distinct keys - the constant is part of the signature, because it's baked into the emitted IL. If you need many kernels parameterized by a scalar, consider passing the scalar as a second input operand (as a 0-d `NDArray` or a broadcast view) rather than a compile-time constant.
->
-> **Integer/float const collision.** `NDExpr.Const(1)` and `NDExpr.Const(1.0)` both serialize to `Const[1]` when the `double` value is whole. With the same output dtype they produce identical IL, so sharing a cache entry is correct. If you need to distinguish - say, to force a specific integer vs float constant interpretation - construct both trees separately and supply an explicit `cacheKey`.
+> **Constant value sensitivity.** A raw kernel holds its constants: `x + 1` and `x + 2` are two kernels with two keys. If the number changes, pass it as an input (a 0-d `NDArray` or a broadcast view). `np.evaluate` and the handles of `expr.Compile()` do that by themselves: there a literal is an input of the evaluation, and one kernel serves every value.
 
 ##### Memory model and lifetime
 
-Compiled kernels stay, functions live as long as the expression that calls them, and operands as long as the iterator. That explains the steady-state memory profile of a Tier 3C-heavy program.
+Compiled kernels stay until there are thousands of them, functions live as long as the expression that calls them, and operands as long as the iterator. That explains the steady-state memory profile of a Tier 3C-heavy program.
 
-**1. Compiled kernels (`_innerLoopCache`).**
+**1. Compiled kernels (`_fusedLoopCache`).**
 
-Every unique `(structural signature, inputTypes, outputType)` triple retains one `DynamicMethod` in a process-wide `ConcurrentDictionary<string, NDInnerLoopFunc>` keyed by the cache-key string. Under first-use contention more than one equivalent method may be compiled, but only one value is published. The cache is append-only within the process lifetime. GC can collect the old tree nodes once compilation completes, while the retained delegate keeps its `DynamicMethod` handle alive.
+Every unique `(structural signature, inputTypes, outputType)` triple has one kernel in a process-wide `ConcurrentDictionary<string, NDInnerLoopFunc>` keyed by the cache-key string. It is one `DynamicMethod` for each memory pattern the calls have had (contiguous, strided, one operand repeated, ...), compiled when a call first needs it. Under first-use contention more than one equivalent kernel may be made, but only one is published. The tree nodes are garbage once the methods are compiled.
 
 Typical memory profile:
-- Each compiled kernel is ~2-5 KB of native code + its metadata in the runtime's dynamic-method table.
-- Typical application: a few dozen unique expressions → ~100-200 KB of steady-state cache.
-- Worst case: a hot loop whose trees hold a new constant every time → linear growth. Pass a changing number as an input.
+- A formula takes 25 to 50 KB, most of it the runtime's own for a dynamic method.
+- Typical application: a few dozen unique expressions → 1-2 MB of steady-state cache.
+- Worst case: a process that keeps inventing formulas. The cache is cleared when `np.evaluate` has seen 4,096 of them, or when it holds 8,192 kernels; a kernel that a handle or a caller still has lives on, and one that is needed again is compiled again.
 
 To inspect or reset during tests:
 ```csharp
@@ -1460,7 +1459,7 @@ Non-obvious but permanent behaviors of the DSL:
 
 - **Input dtype mismatch is silent.** If your `inputTypes[]` says `Int32` but the actual NDArray operand is `Int16`, the kernel reads 4 bytes starting at the int16 pointer - garbage. The iterator's buffer/cast machinery only kicks in with `BUFFERED | NPY_*_CASTING`. For ad-hoc Tier 3C use, make sure `inputTypes[i]` matches the actual NDArray dtype, or run the iterator with casting flags.
 
-- **Comparisons in non-float arithmetic can be off-by-one.** For integer-output trees, `NDExpr.Greater(x, Const(0.5))` with `x` as `Int32` will compare two integers - `Const(0.5)` gets emitted as `Ldc_I4 0`, because `ConstNode.EmitLoadTyped` converts the literal to the output dtype's CLI type. `Greater(int_x, 0)` is rarely the intended comparison. Use an explicit `Const(1)` with the correct integer threshold, or change the output dtype to a float.
+- **Comparisons in non-float arithmetic can be off-by-one.** For integer-output trees, `NDExpr.Greater(x, Const(0.5))` with `x` as `Int32` will compare two integers - `Const(0.5)` gets emitted as `Ldc_I4 0`, because a literal of a raw kernel is converted to the output dtype's CLI type. `Greater(int_x, 0)` is rarely the intended comparison. Use an explicit `Const(1)` with the correct integer threshold, or change the output dtype to a float.
 
 - **`Where` duplicates both branches in IL.** The true-branch IL and false-branch IL are emitted sequentially with a `br` skipping the false side when cond is true. Deeply-nested `Where`s quadruple IL size (1 → 2 → 4 → 8 branches). For more than ~10 levels of nesting, consider flattening with a lookup table via Tier 3B.
 

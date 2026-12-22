@@ -216,7 +216,7 @@ mapped memory ends. Two tools make it fail:
   engine, one file per finding; each header tells how the neighbourhood was searched and what the fix is. The wrong answers
   and crashes are fixed. Cost: `ShortRows` (one kernel call per row: a channel-last image
   is 6 times slower fused), `EngineKernels` and `ScalarTrees` (a function, a dtype edge or a cast without a vector body
-  makes the whole tree scalar), `Literals` (a kernel per number, in `np.trapezoid` and `np.unwrap` too), `Reductions`
+  makes the whole tree scalar), `Reductions`
   (a reduction of a broadcast, strided or mixed-order operand writes a temporary), `Masks` (`where=` per run), `Threads` (an
   array is two finalizable objects). `MissingFeatures` compares the factories with np.*'s functions by reflection.
   A cost pin counts something exact where it can (stack bytes, kernels, buffers, delegate calls) and otherwise times two

@@ -179,8 +179,8 @@ namespace NumSharp.Backends
 
             // The root's slot, else the global structural cache, else a build — and the distinct arrays the
             // tree references in binding order (the operand list the program was compiled against).
-            var program = expr.GetProgram(null, out var operands, out var callees);
-            return EvaluateForCaller(program, operands, callees, @out, options);
+            var program = expr.GetProgram(null, out var operands, out var supply);
+            return EvaluateForCaller(program, operands, supply, @out, options);
         }
 
         /// <summary>
@@ -235,11 +235,11 @@ namespace NumSharp.Backends
                 if (op is null)
                     throw new ArgumentNullException(nameof(operands), "no operand may be null.");
 
-            var program = expr.GetProgram(operands, out var inputs, out var callees);
+            var program = expr.GetProgram(operands, out var inputs, out var supply);
             // The refusal of a disposed operand counts them as the caller does.
             if (!ReferenceEquals(inputs, operands))
                 ThrowIfDisposed(operands, null, null);
-            return EvaluateForCaller(program, inputs, callees, @out, options);
+            return EvaluateForCaller(program, inputs, supply, @out, options);
         }
 
         /// <summary>
@@ -537,14 +537,14 @@ namespace NumSharp.Backends
                 masked ? EvalElementwiseMaskedFlags(nData) : EvalElementwiseFlags(nData),
                 opDtypes);
 
-            // Parameters: their single elements packed once, here, into the aux block the kernel's
-            // prologue loads (16 bytes per parameter) — read BEFORE the pass, so one aliasing `out`
+            // Parameters and literals: their single elements packed once, here, into the aux block the kernel's
+            // prologue loads (16 bytes per slot) — read BEFORE the pass, so a parameter aliasing `out`
             // keeps its original value.
             byte* aux = null;
-            if (program.ParamCount > 0)
+            if (program.AuxSlots > 0)
             {
                 // stackalloc memory lives until the METHOD returns, so the block-scoped declaration is safe.
-                byte* buf = stackalloc byte[NDExprParamPlan.SlotBytes * program.ParamCount];
+                byte* buf = stackalloc byte[NDExprParamPlan.SlotBytes * program.AuxSlots];
                 program.PackParams(inputs, buf);
                 aux = buf;
             }

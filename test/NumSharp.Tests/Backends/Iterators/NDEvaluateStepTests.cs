@@ -609,7 +609,7 @@ namespace NumSharp.Tests.Backends.Iterators
                 var fused = np.evaluate(tree);
                 NDEvaluateSharedNodeTests.Text(fused, anyNaN: true).Should().Be(NDEvaluateSharedNodeTests.Text(array, anyNaN: true),
                     "round {0}, {1}: {2}", round, dtype, text);
-                if (!ReferenceEquals(tree.GetProgram(null, out var inputs).ForStepsOf(inputs, null, null), tree.GetProgram(null)))
+                if (!ReferenceEquals(tree.GetProgram(null, out var inputs, out _).ForStepsOf(inputs, null, null), tree.GetProgram(null)))
                     settled++;
             }
 

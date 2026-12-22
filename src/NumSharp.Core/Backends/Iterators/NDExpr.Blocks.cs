@@ -111,12 +111,19 @@ namespace NumSharp.Backends.Iteration
         ///     it is. Every source once.</param>
         private readonly record struct Piece(NDExpr Tree, NPTypeCode[] Types, bool[] IsParam, int[] From);
 
+        /// <summary>A compiled part.</summary>
+        /// <param name="Kernel">Its kernel.</param>
+        /// <param name="Literals">The numbers the kernel reads behind its parameters (NDExpr.Literals.cs).</param>
+        internal readonly record struct Compiled(NDInnerLoopFunc Kernel, NDExprLiteralSlot[] Literals);
+
         private readonly NDExpr _root;
         private readonly NPTypeCode[] _inputTypes;
         private readonly bool[] _isParam;
         private readonly Dictionary<NDExpr, NPTypeCode> _types;
         private readonly bool _vector;
         private readonly NDExprNumbers _numbers;
+        private readonly NDExprLiteralSlot[] _literals;
+        private readonly int _firstLiteral;
         private readonly NDExprNodeMap<long> _workBelow = new();   // per node a part computes: its operations and those of all it reads
         private readonly NDExprNodeMap<bool> _raises = new();      // the nodes that raise for some values, or read one that does
         private readonly NDExprNodeMap<Part> _partOf = new();
@@ -128,7 +135,10 @@ namespace NumSharp.Backends.Iteration
         /// <param name="types">The typing pass's table.</param>
         /// <param name="vector">Whether its kernel has a vector body.</param>
         /// <param name="numbers">The formulas among the inputs, or null.</param>
-        private NDExprParts(NDExpr root, NPTypeCode[] inputTypes, bool[] isParam, Dictionary<NDExpr, NPTypeCode> types, bool vector, NDExprNumbers numbers)
+        /// <param name="literals">The numbers of its literals, as they lie in the caller's parameter block.</param>
+        /// <param name="firstLiteral">The slots of the block before them.</param>
+        private NDExprParts(NDExpr root, NPTypeCode[] inputTypes, bool[] isParam, Dictionary<NDExpr, NPTypeCode> types, bool vector, NDExprNumbers numbers,
+            NDExprLiteralSlot[] literals, int firstLiteral)
         {
             _root = root;
             _inputTypes = inputTypes;
@@ -136,6 +146,8 @@ namespace NumSharp.Backends.Iteration
             _types = types;
             _vector = vector;
             _numbers = numbers;
+            _literals = literals;
+            _firstLiteral = firstLiteral;
         }
 
         /// <summary>
@@ -151,16 +163,19 @@ namespace NumSharp.Backends.Iteration
         ///     node must come out at the dtype <paramref name="types"/> has for it.</param>
         /// <param name="numbers">The formulas of numbers among the inputs, or null. A part gets the formulas it reads back in its
         ///     tree and computes them in its own prologue: the caller's parameter block does not have them.</param>
+        /// <param name="literals">The numbers of the expression's literals, as they lie in the caller's parameter block; null for a
+        ///     raw compile, whose literals are constants.</param>
+        /// <param name="firstLiteral">The slots of the block before them: the hoisted 0-d operands.</param>
         /// <returns>The loop over the parts, or null when one kernel does better.</returns>
         internal static unsafe NDInnerLoopFunc TryCompile(NDExpr root, NPTypeCode[] inputTypes, bool[] isParam,
-            Dictionary<NDExpr, NPTypeCode> types, bool vector, int work, Func<NDExpr, NPTypeCode[], bool[], NDInnerLoopFunc> compile,
-            NDExprNumbers numbers = null)
+            Dictionary<NDExpr, NPTypeCode> types, bool vector, int work, Func<NDExpr, NPTypeCode[], bool[], Compiled> compile,
+            NDExprNumbers numbers = null, NDExprLiteralSlot[] literals = null, int firstLiteral = 0)
         {
             // A quarter more than a part holds is cheaper left whole than cut.
             int most = vector ? VectorOperations : ScalarOperations;
             if (work <= most + most / 4)
                 return null;
-            var division = new NDExprParts(root, inputTypes, isParam, types, vector, numbers);
+            var division = new NDExprParts(root, inputTypes, isParam, types, vector, numbers, literals, firstLiteral);
             var parts = division.Divide(work, most);
             return parts.Count < 2 ? null : division.Compile(parts, compile).Run;
         }
@@ -279,7 +294,7 @@ namespace NumSharp.Backends.Iteration
         /// <param name="parts">The parts, each before the parts it reads.</param>
         /// <param name="compile">Compiles one part.</param>
         /// <returns>The loop.</returns>
-        private NDExprBlockLoop Compile(List<Part> parts, Func<NDExpr, NPTypeCode[], bool[], NDInnerLoopFunc> compile)
+        private NDExprBlockLoop Compile(List<Part> parts, Func<NDExpr, NPTypeCode[], bool[], Compiled> compile)
         {
             // They run in the opposite order: what a part reads has run before it.
             parts.Reverse();
@@ -306,7 +321,7 @@ namespace NumSharp.Backends.Iteration
             for (int i = 0; i <= last; i++)
             {
                 var (tree, types, isParam, from) = pieces[i];
-                var kernel = compile(tree, types, isParam);
+                var (kernel, literals) = compile(tree, types, isParam);
                 var operands = new List<int>();
                 var parameters = new List<int>();
                 for (int k = 0; k < from.Length; k++)
@@ -318,6 +333,10 @@ namespace NumSharp.Backends.Iteration
                     else
                         operands.Add(plan.Slots is null ? from[k] : plan.Slots[from[k]]);
                 }
+
+                // Behind them the part's literals, each of which is one of the expression's at the same dtype.
+                foreach (var slot in literals)
+                    parameters.Add(_firstLiteral + Array.IndexOf(_literals, slot));
 
                 if (i == last)
                     operands.Add(plan.OperandCount);
@@ -401,7 +420,8 @@ namespace NumSharp.Backends.Iteration
         /// <summary>One part's kernel and where its operands are.</summary>
         /// <param name="Kernel">The kernel.</param>
         /// <param name="Operands">Its inputs and then its output: the iterator operand it is, or -1 - the buffer.</param>
-        /// <param name="Parameters">The expression's parameters it reads, in the order its own prologue loads them.</param>
+        /// <param name="Parameters">The slots of the expression's parameter block it reads, in the order its own prologue loads
+        ///     them.</param>
         internal readonly record struct Step(NDInnerLoopFunc Kernel, int[] Operands, int[] Parameters);
 
         /// <summary>What the buffers of one block may take together: half of the smallest first-level cache, which the arrays the

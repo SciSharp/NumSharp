@@ -18030,6 +18030,34 @@ def gen_evaluate():
             o, p = np.ones(shape, "complex128"), np.ones(shape, sb)
             emit(expr, [(o, o), (p, p)], "noloop", cid_tag=f"c19/{sb}/{expr}")
 
+    # ---- C20. one formula, many numbers (fix of 2026-12-23) --------------------------------------------------------
+    # A literal is an input of np.evaluate, so a program and a kernel serve numbers they were not made for. One formula per kind
+    # of node, over every dtype, with numbers on both sides of every integer dtype's limits, where an int stops fitting, is
+    # compared exactly and does not clip, and with floats that each float dtype rounds to another number. In no order, so that
+    # nearly every cell finds what another number has built.
+    verbatim += ("out of bounds for ", "Python int too large to convert", "Integers to negative integer powers")
+    rng = np.random.default_rng(20)
+    ints = [3, 7, 100, 126, 127, 128, 200, 255, 256, 1000, 32767, 32768, 65535, 65536, 100000, 2**31 - 1, -2, -5, -100, -128, -129, -32768, -32769, -100000, -2**31, 0, 1, -1, 2]
+    floats = ["3.7", "-0.3", "0.1", "1e+300", "5e-324", "65504.0", "65520.0", "2049.5", "0.50000001", "1.99999999", "16777217.0", "inf", "-inf", "nan", "0.5", "2.0", "1.0", "0.0", "-0.0"]
+    formulas = [
+        "add(in0,{k})", "sub({k},in0)", "mul(in0,{k})", "div(in0,{k})", "div({k},in0)", "mod(in0,{k})", "floordiv(in0,{k})", "fmod(in0,{k})", "pow(in0,{k})", "and(in0,{k})", "xor({k},in0)", "lshift(in0,{k})", "gcd(in0,{k})",
+        "max(in0,{k})", "min({k},in0)", "fmax(in0,{k})", "copysign(in0,{k})", "eq(in0,{k})", "ne({k},in0)", "lt({k},in0)", "ge(in0,{k})", "land(in0,{k})", "where(gt(in0,{k}),in0,{k})", "where(lt(in0,in1),{k},in1)",
+        "clip(in0,{k},no:0)", "clip(in0,no:0,{k})", "clip(in0,{k},li:90)", "select(gt(in0,in1),in0,{k})", "select(gt(in0,in1),{k},li:0)", "add(mul(in0,{k}),{k})", "add(mul(in0,{k}),mul(in1,{j}))", "add(mul(in0,{k}),mul(in1,{k}))",
+        "add(mul(in0,{k}),mul(sub({j},{k}),in1))", "mul(in0,sqrt(abs({k})))", "and(gt(in0,{k}),lt(in1,{j}))", "cast_float32(mul(in0,{k}))", "round_1(add(in0,{k}))",
+    ]
+    for i in range(1500):
+        dt = str(rng.choice(["float64", "float32", "float16", "int8", "uint8", "int16", "int32", "int64", "uint64", "bool", "complex128"]))
+        x = (rng.integers(-9 if dt[0] in "ifc" else 0, 2 if dt == "bool" else 127, 11) / (4.0 if dt[0] in "fc" else 1)).astype(dt)
+        y = (rng.integers(0, 2 if dt == "bool" else 127, 11) / (4.0 if dt[0] in "fc" else 1)).astype(dt)
+
+        def number():
+            kind = rng.choice(["li", "li", "li", "lf", "lf", "lc", "lb"], p=[.2, .2, .15, .2, .2, .03, .02])
+            return {"li": lambda: f"li:{rng.choice(ints)}", "lf": lambda: f"lf:{rng.choice(floats)}", "lc": lambda: f"lc:{rng.choice(['3.7;0', '0.1;-2', '3;0'])}", "lb": lambda: f"lb:{int(rng.integers(0, 2))}"}[str(kind)]()
+
+        expr = str(formulas[i % len(formulas)]).replace("{k}", number()).replace("{j}", number())
+        if ok_for(expr, dt):
+            emit(expr, [(x, x), (y, y)], "numbers", params={"reduce": {"kind": "sum", "axis": None, "keepdims": False}} if i % 7 == 0 and dt != "float16" else None, cid_tag=f"c20/{dt}")
+
     if skipped:
         print(f"  (skipped {skipped} evaluate cells: NumPy raised a non-verbatim error, or complex64 width)")
     return cases

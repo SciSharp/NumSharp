@@ -100,12 +100,12 @@ namespace NumSharp.Backends
             void** ptrs = stackalloc void*[nop + 1];
             long* strides = stackalloc long[nop + 1];
             BindChildStream(ref stream, ops, child.ResultType, bases, elemBytes, ptrs, strides);
-            if (child.ParamCount > 0)
+            if (child.AuxSlots > 0)
             {
                 // The child is an ELEMENTWISE program: its hoisted parameters live in the elementwise aux layout (slot 0
                 // onward). stackalloc memory lives until the METHOD returns, so this block-scoped buffer stays valid for
                 // every Produce below.
-                byte* paramBlock = stackalloc byte[NDExprParamPlan.SlotBytes * child.ParamCount];
+                byte* paramBlock = stackalloc byte[NDExprParamPlan.SlotBytes * child.AuxSlots];
                 child.PackParams(inputs, paramBlock);
                 stream.Aux = paramBlock;
             }

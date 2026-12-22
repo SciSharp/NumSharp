@@ -55,8 +55,10 @@ namespace NumSharp.Backends.Kernels
         /// <summary>Cached kernels in <c>DirectILKernelGenerator._filterAxis</c>.</summary>
         public static int FilterAxisCount => DirectILKernelGenerator._filterAxis.Count;
         // DirectILKernelGenerator.InnerLoop.cs
-        /// <summary>Cached kernels in <c>DirectILKernelGenerator._innerLoopCache</c>.</summary>
-        public static int InnerLoopCount => DirectILKernelGenerator._innerLoopCache.Count;
+        /// <summary>Cached kernels in <c>DirectILKernelGenerator._innerLoopCache</c>, the ufuncs' and custom ones, and in
+        /// <c>DirectILKernelGenerator._fusedLoopCache</c>, the expressions' (np.evaluate). It can go down: expressions have no end,
+        /// so their kernels are dropped when there are too many.</summary>
+        public static int InnerLoopCount => DirectILKernelGenerator._innerLoopCache.Count + DirectILKernelGenerator._fusedLoopCache.Count;
         // DirectILKernelGenerator.InnerLoop2D.cs
         /// <summary>Cached kernels in <c>DirectILKernelGenerator._innerLoop2DCache</c> (2-D block kernels for narrow strided rows).</summary>
         public static int InnerLoop2DCount => DirectILKernelGenerator._innerLoop2DCache.Count;
@@ -199,6 +201,7 @@ namespace NumSharp.Backends.Kernels
             // variants of both (same identity, compiled from the same bodies).
             DirectILKernelGenerator._innerLoopKeyCache.Clear();
             DirectILKernelGenerator._innerLoopCache.Clear();
+            DirectILKernelGenerator._fusedLoopCache.Clear();
             DirectILKernelGenerator._innerLoop2DCache.Clear();
             DirectILKernelGenerator._innerLoopReversedKeyCache.Clear();
             DirectILKernelGenerator._innerLoop2DReversedCache.Clear();

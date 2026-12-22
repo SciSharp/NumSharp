@@ -203,12 +203,12 @@ namespace NumSharp.Backends
                 dataptrs[j] = (byte*)ops[j].Address + ops[j].Shape.offset * ops[j].typecode.SizeOf();
             dataptrs[nIn] = (byte*)target.Address + target.Shape.offset * outItemSize;
 
-            // Parameters: packed into the aux block BEFORE the pass, like the NDIter path (a parameter that
+            // Parameters and literals: packed into the aux block BEFORE the pass, like the NDIter path (a parameter that
             // aliases the output must keep its original value). stackalloc lives until the method returns.
             byte* aux = null;
-            if (program.ParamCount > 0)
+            if (program.AuxSlots > 0)
             {
-                byte* buf = stackalloc byte[NDExprParamPlan.SlotBytes * program.ParamCount];
+                byte* buf = stackalloc byte[NDExprParamPlan.SlotBytes * program.AuxSlots];
                 program.PackParams(inputs, buf);
                 aux = buf;
             }

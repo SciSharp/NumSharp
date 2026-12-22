@@ -63,7 +63,8 @@ namespace NumSharp.Backends.Iteration
         /// </summary>
         /// <typeparam name="T">What the pass produces.</typeparam>
         /// <param name="pass">The pass, from its beginning. It must not read thread-static state of its caller; the
-        ///     scalar-kernels test hook is carried over.</param>
+        ///     scalar-kernels test hook and what the running evaluation brought (<see cref="NDExprSupply"/>) are carried
+        ///     over.</param>
         /// <returns>The pass's result.</returns>
         /// <exception cref="InsufficientExecutionStackException">The expression is too deep even for the large stack: catch it
         ///     and evaluate the expression in several calls.</exception>
@@ -73,9 +74,11 @@ namespace NumSharp.Backends.Iteration
             T result = default;
             ExceptionDispatchInfo failure = null;
             bool forceScalar = NDExpr.ForceScalar;
+            var supply = NDExprSupply.Current;
             var thread = new Thread(() =>
             {
                 NDExpr.ForceScalar = forceScalar;
+                NDExprSupply.Enter(supply);
                 try
                 {
                     result = pass();

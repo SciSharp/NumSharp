@@ -76,8 +76,8 @@ namespace NumSharp.Backends.Iteration
         /// <exception cref="ArgumentNullException"><paramref name="text"/> is null.</exception>
         /// <remarks>
         ///     The text is an INPUT of the evaluation, not IL: one compiled program serves every text value of the same
-        ///     tree, so a literal that varies per call compiles nothing new (unlike a numeric literal, which is baked into
-        ///     the kernel). Its width is read by the comparison per call. A C# <c>string</c> is always <c>str</c>; compare
+        ///     tree, so a literal that varies per call compiles nothing new, as a number does not (NDExpr.Literals.cs). Its width is
+        ///     read by the comparison per call. A C# <c>string</c> is always <c>str</c>; compare
         ///     an <c>S</c> array against a 0-d <c>S</c> array (<c>np.array(bytes, dtype: "S")</c> reshaped to 0-d), since
         ///     NumPy's <c>bytes</c> and <c>str</c> never compare (<c>UFuncTypeError</c>).
         /// </remarks>
@@ -910,35 +910,12 @@ namespace NumSharp.Backends.Iteration
         /// <inheritdoc/>
         internal override NDExprLowered LowerNode(NDExprTextLowering ctx) => NDExprLowered.Numeric(this);
 
-        /// <summary>
-        ///     This literal as the 0-d operand NumPy's ufunc would see: a Python <c>bool</c> / <c>int</c> / <c>float</c> /
-        ///     <c>complex</c> (marked weak), or the NumPy scalar a <c>Half</c> / <c>char</c> stands for, or a strong decimal —
-        ///     the marks <see cref="NDArray.MarkAsCSharpLiteral{TArray}"/> gives a C# literal, so a refusal names the class
-        ///     NumPy names (<c>_PyLongDType</c> for a Python int).
-        /// </summary>
+        /// <summary>This literal as the 0-d operand of a statement (<see cref="NDExprNumber.ToOperandArray"/>): the value it has in
+        ///     the running evaluation.</summary>
         /// <returns>A new 0-d array the caller owns.</returns>
-#pragma warning disable NDW012 // not a leak: MarkAsCSharpLiteral hands back the 0-d it was given (marked), which is returned to the caller that owns it
-        internal NDArray ToOperandArray() => _kind switch
-        {
-            NDExprLiteralKind.Bool => NDArray.MarkAsCSharpLiteral(NDArray.Scalar(_i != 0)),
-            NDExprLiteralKind.Int => NDArray.MarkAsCSharpLiteral(_own switch
-            {
-                NPTypeCode.SByte => NDArray.Scalar((sbyte)_i),
-                NPTypeCode.Byte => NDArray.Scalar((byte)_i),
-                NPTypeCode.Int16 => NDArray.Scalar((short)_i),
-                NPTypeCode.UInt16 => NDArray.Scalar((ushort)_i),
-                NPTypeCode.UInt32 => NDArray.Scalar((uint)_i),
-                NPTypeCode.UInt64 => NDArray.Scalar((ulong)_i),
-                _ => NDArray.Scalar(_i),
-            }),
-            NDExprLiteralKind.UInt64 => NDArray.MarkAsCSharpLiteral(NDArray.Scalar(_u)),
-            NDExprLiteralKind.Float => NDArray.MarkAsCSharpLiteral(_own == NPTypeCode.Single ? NDArray.Scalar((float)_f) : NDArray.Scalar(_f)),
-            NDExprLiteralKind.Complex => NDArray.MarkAsCSharpLiteral(NDArray.Scalar(_c)),
-            NDExprLiteralKind.Half => NDArray.MarkAsCSharpLiteral(NDArray.Scalar((Half)_f)),
-            NDExprLiteralKind.Decimal => NDArray.MarkAsCSharpLiteral(NDArray.Scalar(_m)),
-            _ => NDArray.MarkAsCSharpLiteral(NDArray.Scalar((char)_i)),
-        };
-#pragma warning restore NDW012
+        /// <exception cref="InvalidOperationException">The literal is bound and no evaluation runs that would bring its value: a
+        ///     defect of the caller.</exception>
+        internal NDArray ToOperandArray() => Current.ToOperandArray();
     }
 
     public sealed partial class BinaryNode

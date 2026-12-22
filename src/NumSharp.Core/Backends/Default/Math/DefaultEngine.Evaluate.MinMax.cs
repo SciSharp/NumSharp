@@ -1580,10 +1580,10 @@ namespace NumSharp.Backends
             long* strides = stackalloc long[nop + 1];
             BindChildStream(ref stream, ops, t, bases, elemBytes, ptrs, strides);
 
-            if (child.ParamCount > 0)
+            if (child.AuxSlots > 0)
             {
                 // Elementwise aux layout (slot 0 onward); stackalloc lives until the method returns.
-                byte* paramBlock = stackalloc byte[NDExprParamPlan.SlotBytes * child.ParamCount];
+                byte* paramBlock = stackalloc byte[NDExprParamPlan.SlotBytes * child.AuxSlots];
                 child.PackParams(inputs, paramBlock);
                 stream.Aux = paramBlock;
             }

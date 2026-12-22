@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
 using System.Text;
 using NumSharp.Backends.Kernels;
 
@@ -187,8 +188,8 @@ namespace NumSharp.Backends.Iteration
             }
 
             if (divide && NDExprParts.TryCompile(this, inputTypes, null, types, wantSimd, work,
-                    (part, partTypes, _) => part.CompileAt(partTypes, outputType, null, divide: false)) is { } loop)
-                return DirectILKernelGenerator.CachedInnerLoop(key, loop);
+                    (part, partTypes, _) => new(part.CompileAt(partTypes, outputType, null, divide: false), Array.Empty<NDExprLiteralSlot>())) is { } loop)
+                return DirectILKernelGenerator.CachedFusedLoop(key, loop);
 
             // The nodes that several others read, each kept in a local once computed (NDExpr.SharedNodes.cs); null for the
             // usual tree, which has none. The two bodies hold different types, so each has its own locals.
@@ -293,8 +294,12 @@ namespace NumSharp.Backends.Iteration
         /// <remarks>
         /// Beside an array of a lower kind there is no dtype to adopt, and the literal brings its own: <c>bool + 2</c> is int64 and
         /// <c>int8 * 2.0</c> float64, as in NumPy, and the narrower C# types keep their width, <c>bool + (short)2</c> int16 and
-        /// <c>int8 * 2f</c> float32. The value is compiled into the kernel, so a number that changes from call to call belongs in a
-        /// 0-d array.
+        /// <c>int8 * 2f</c> float32. So does a literal that is alone: <c>Sqrt(0.5f)</c> is a float32.
+        /// <para>
+        /// A number may change from call to call for free: each evaluation brings it to a kernel that serves every value. Only an
+        /// integer that divides or shifts (<c>x % k</c>, <c>x &lt;&lt; k</c>) is compiled in, because that makes the division two to
+        /// six times faster; give one that changes as a 0-d array.
+        /// </para>
         /// </remarks>
         public static NDExpr Const(double value) => new ConstNode(value);
 
@@ -1131,6 +1136,10 @@ namespace NumSharp.Backends.Iteration
         /// <summary>The objects the tree calls, loaded by the prologue; null when it calls none.</summary>
         internal NDExprCalleeLocals? Callees { get; init; }
 
+        /// <summary>The numbers that the evaluation brings for the tree's literals, loaded by the prologue; null when it has
+        /// none.</summary>
+        internal NDExprLiteralLocals? Literals { get; init; }
+
         /// <summary>Whether an operand is one number for the whole evaluation, the question of the nodes whose loop depends on it
         /// (<see cref="NDExpr.StepOperands"/>).</summary>
         /// <param name="operand">The operand.</param>
@@ -1358,109 +1367,137 @@ namespace NumSharp.Backends.Iteration
         Char,      // strong — NumSharp-only dtype
     }
 
+    /// <summary>
+    ///     A C# number in an expression: a Python literal, which adopts the dtype of the array it meets, or one of the scalars
+    ///     that have a dtype of their own (<see cref="NDExprLiteralKind"/>).
+    /// </summary>
+    /// <remarks>
+    ///     Its value is no part of a kernel. The evaluation brings it (NDExpr.Literals.cs), so a formula whose coefficient changes
+    ///     from call to call is compiled once. Only a value that decides what is computed is compiled in: 0, 1, -1, 2, 0.5, a
+    ///     bool, a NaN, an integer divisor and a shift count.
+    /// </remarks>
     public sealed partial class ConstNode : NDExpr
     {
-        private readonly NDExprLiteralKind _kind;
-        private readonly NPTypeCode _own;              // the dtype of the C# type it was written with
-        private readonly long _i;                      // Bool (0/1) / Int / Char (code unit)
-        private readonly ulong _u;                     // UInt64
-        private readonly double _f;                    // Float / Half (exact as double)
-        private readonly System.Numerics.Complex _c;   // Complex
-        private readonly decimal _m;                   // Decimal
+        private readonly NDExprNumber _value;     // of a numbered literal the one that stands for its class
+        private readonly int _number = -1;        // which of the evaluation's numbers it is, once bound; else -1
+        private readonly bool _isOfTheFormula;    // whether the value is compiled in, and never numbered
+        private readonly NPTypeCode _cast;        // the dtype np.select has it cast to first, else Empty
 
         /// <summary>A literal of one C# type (<see cref="NDExpr.Const(double)"/> says what the types mean).</summary>
         /// <param name="v">The value.</param>
-        public ConstNode(double v) : this(NDExprLiteralKind.Float, NPTypeCode.Double) { _f = v; }
+        public ConstNode(double v) : this(NDExprNumber.Of(v, NPTypeCode.Double)) { }
 
         /// <inheritdoc cref="ConstNode(double)"/>
-        public ConstNode(float v) : this(NDExprLiteralKind.Float, NPTypeCode.Single) { _f = v; }
+        public ConstNode(float v) : this(NDExprNumber.Of(v, NPTypeCode.Single)) { }
 
         /// <inheritdoc cref="ConstNode(double)"/>
-        public ConstNode(long v) : this(v, NPTypeCode.Int64) { }
+        public ConstNode(long v) : this(NDExprNumber.Of(v, NPTypeCode.Int64)) { }
 
         /// <inheritdoc cref="ConstNode(double)"/>
         /// <remarks>C#'s int is Python's int, whose own dtype is int64.</remarks>
-        public ConstNode(int v) : this(v, NPTypeCode.Int64) { }
+        public ConstNode(int v) : this(NDExprNumber.Of(v, NPTypeCode.Int64)) { }
 
         /// <inheritdoc cref="ConstNode(double)"/>
-        public ConstNode(uint v) : this(v, NPTypeCode.UInt32) { }
+        public ConstNode(uint v) : this(NDExprNumber.Of(v, NPTypeCode.UInt32)) { }
 
         /// <inheritdoc cref="ConstNode(double)"/>
-        public ConstNode(short v) : this(v, NPTypeCode.Int16) { }
+        public ConstNode(short v) : this(NDExprNumber.Of(v, NPTypeCode.Int16)) { }
 
         /// <inheritdoc cref="ConstNode(double)"/>
-        public ConstNode(ushort v) : this(v, NPTypeCode.UInt16) { }
+        public ConstNode(ushort v) : this(NDExprNumber.Of(v, NPTypeCode.UInt16)) { }
 
         /// <inheritdoc cref="ConstNode(double)"/>
-        public ConstNode(sbyte v) : this(v, NPTypeCode.SByte) { }
+        public ConstNode(sbyte v) : this(NDExprNumber.Of(v, NPTypeCode.SByte)) { }
 
         /// <inheritdoc cref="ConstNode(double)"/>
-        public ConstNode(byte v) : this(v, NPTypeCode.Byte) { }
+        public ConstNode(byte v) : this(NDExprNumber.Of(v, NPTypeCode.Byte)) { }
 
         /// <inheritdoc cref="ConstNode(double)"/>
-        public ConstNode(ulong v) : this(v <= long.MaxValue ? NDExprLiteralKind.Int : NDExprLiteralKind.UInt64, NPTypeCode.UInt64)
+        public ConstNode(ulong v) : this(NDExprNumber.Of(v)) { }
+
+        /// <inheritdoc cref="ConstNode(double)"/>
+        public ConstNode(bool v) : this(NDExprNumber.Of(v)) { }
+
+        /// <inheritdoc cref="ConstNode(double)"/>
+        public ConstNode(System.Numerics.Complex v) : this(NDExprNumber.Of(v)) { }
+
+        /// <inheritdoc cref="ConstNode(double)"/>
+        public ConstNode(Half v) : this(NDExprNumber.Of(v)) { }
+
+        /// <inheritdoc cref="ConstNode(double)"/>
+        public ConstNode(decimal v) : this(NDExprNumber.Of(v)) { }
+
+        /// <inheritdoc cref="ConstNode(double)"/>
+        public ConstNode(char v) : this(NDExprNumber.Of(v)) { }
+
+        /// <summary>A literal as it is written.</summary>
+        /// <param name="value">The value.</param>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private ConstNode(in NDExprNumber value) : base(NDExprContent.Nothing)
         {
-            // A Python int is one kind; only its VALUE decides whether int64 can hold it.
-            if (_kind == NDExprLiteralKind.Int) _i = (long)v;
-            else _u = v;
-            _f = v;
+            _value = value;
+            _isOfTheFormula = value.IsOfTheFormula;
         }
 
-        /// <inheritdoc cref="ConstNode(double)"/>
-        public ConstNode(bool v) : this(NDExprLiteralKind.Bool, NPTypeCode.Boolean) { _i = v ? 1 : 0; _f = _i; }
-
-        /// <inheritdoc cref="ConstNode(double)"/>
-        public ConstNode(System.Numerics.Complex v) : this(NDExprLiteralKind.Complex, NPTypeCode.Complex) { _c = v; _f = v.Real; }
-
-        /// <inheritdoc cref="ConstNode(double)"/>
-        public ConstNode(Half v) : this(NDExprLiteralKind.Half, NPTypeCode.Half) { _f = (double)v; }
-
-        /// <inheritdoc cref="ConstNode(double)"/>
-        public ConstNode(decimal v) : this(NDExprLiteralKind.Decimal, NPTypeCode.Decimal) { _m = v; _f = (double)v; }
-
-        /// <inheritdoc cref="ConstNode(double)"/>
-        public ConstNode(char v) : this(NDExprLiteralKind.Char, NPTypeCode.Char) { _i = v; _f = v; }
-
-        /// <summary>An integer literal written with a certain C# type.</summary>
-        /// <param name="v">The value.</param>
-        /// <param name="own">The type's dtype.</param>
-        private ConstNode(long v, NPTypeCode own) : this(NDExprLiteralKind.Int, own) { _i = v; _f = v; }
-
-        /// <summary>What the constructors share; each then sets the value.</summary>
-        /// <param name="kind">How the literal is typed.</param>
-        /// <param name="own">The dtype of its C# type.</param>
-        private ConstNode(NDExprLiteralKind kind, NPTypeCode own) : base(NDExprContent.Nothing)
+        /// <summary>A literal as a pass makes it of another.</summary>
+        /// <param name="value">The value, or the one that stands for its class.</param>
+        /// <param name="isOfTheFormula">Whether the value is compiled in.</param>
+        /// <param name="number">Which of the evaluation's numbers it is, or -1.</param>
+        /// <param name="cast">The dtype it is cast to before it is used, or <see cref="NPTypeCode.Empty"/>.</param>
+        private ConstNode(in NDExprNumber value, bool isOfTheFormula, int number, NPTypeCode cast) : base(NDExprContent.Nothing)
         {
-            _kind = kind;
-            _own = own;
+            _value = value;
+            _isOfTheFormula = isOfTheFormula;
+            _number = number;
+            _cast = cast;
         }
 
-        internal NDExprLiteralKind Kind => _kind;
+        /// <summary>How the literal is typed: which of Python's numbers it is, or a scalar with a dtype of its own.</summary>
+        internal NDExprLiteralKind Kind => _value.Kind;
 
         /// <summary>The dtype of the C# type the literal was written with: what a weak one is beside an array of a lower kind, where
         /// it has no dtype to adopt (<see cref="NDExprTypeRules.PromoteUfunc"/>).</summary>
-        internal NPTypeCode Own => _own;
+        internal NPTypeCode Own => _value.Own;
+
+        /// <summary>
+        ///     Whether each evaluation brings the value: then the ones below are not the literal's but those of the number that
+        ///     stands for its class (<see cref="NDExprNumber.Representative"/>), good for what every value of the class has in
+        ///     common.
+        /// </summary>
+        internal bool IsNumbered => _number >= 0;
+
+        /// <summary>Whether a power by this literal has a short form in some float loop.</summary>
+        internal bool IsShortExponent => _value.IsShortExponent;
 
         /// <summary>True for a Python-int literal that fits <c>long</c> (the negative-exponent check reads <see cref="IntegerValue"/>).</summary>
-        internal bool IsIntegerLiteral => _kind == NDExprLiteralKind.Int;
-        internal long IntegerValue => _i;
-        internal double FloatValue => _f;
+        internal bool IsIntegerLiteral => Kind == NDExprLiteralKind.Int;
+
+        /// <summary>The value as an int64, a bool as 0 or 1: of a numbered literal the one that stands for its class
+        /// (<see cref="IsNumbered"/>), whose sign and range are the literal's and whose digits are not.</summary>
+        internal long IntegerValue => _value.AsInt64();
+
+        /// <summary>The value as a float64, with the same caution as <see cref="IntegerValue"/>.</summary>
+        internal double FloatValue => _value.AsDouble();
 
         /// <summary>Whether the literal is a NaN, or a complex number with a NaN part.</summary>
-        internal bool HoldsNaN => _kind == NDExprLiteralKind.Complex
-            ? double.IsNaN(_c.Real) || double.IsNaN(_c.Imaginary)
-            : double.IsNaN(_f);
+        internal bool HoldsNaN => _value.HoldsNaN;
 
         /// <summary>Strong literals (Half / decimal / char) participate in promotion as a 0-d array of that dtype.</summary>
-        internal bool IsStrong => _kind == NDExprLiteralKind.Half || _kind == NDExprLiteralKind.Decimal || _kind == NDExprLiteralKind.Char;
+        internal bool IsStrong => Kind is NDExprLiteralKind.Half or NDExprLiteralKind.Decimal or NDExprLiteralKind.Char;
 
-        internal NPTypeCode StrongType => _kind switch
-        {
-            NDExprLiteralKind.Half => NPTypeCode.Half,
-            NDExprLiteralKind.Decimal => NPTypeCode.Decimal,
-            NDExprLiteralKind.Char => NPTypeCode.Char,
-            _ => throw new InvalidOperationException($"{_kind} literal is weak — it has no fixed dtype."),
-        };
+        /// <summary>The literal's value in the running evaluation.</summary>
+        /// <exception cref="InvalidOperationException">It is numbered and no evaluation runs: a defect of the caller.</exception>
+        private NDExprNumber Current => IsNumbered ? NDExprSupply.CurrentNumbers()[_number] : _value;
+
+        /// <summary>The value to name in a refusal: like <see cref="Current"/>, but good also where nothing was published. (An
+        ///     expression is compiled with its literals published, NDExpr.BuildFor.)</summary>
+        private NDExprNumber Shown => IsNumbered && NDExprSupply.Current?.Numbers is { } numbers && _number < numbers.Length ? numbers[_number] : _value;
+
+        /// <summary>
+        ///     This literal with its value compiled in: the operand of an operation that has a form of its own for the very value.
+        /// </summary>
+        /// <returns>This literal when that is so already, else a copy.</returns>
+        internal ConstNode OfTheFormula() => _isOfTheFormula ? this : new ConstNode(_value, isOfTheFormula: true, -1, _cast);
 
         /// <summary>
         ///     The Python scalar's <c>.real</c> as a new weak literal: an int (a bool's is the int 1 or 0) is itself, a
@@ -1469,12 +1506,12 @@ namespace NumSharp.Backends.Iteration
         /// <returns>A fresh node, never this one: one node at two places of a tree is typed once.</returns>
         /// <exception cref="InvalidOperationException">A strong literal (float16, decimal, char): its <c>.real</c> keeps
         ///     its dtype and is computed by a node.</exception>
-        internal ConstNode RealPart() => _kind switch
+        internal ConstNode RealPart() => Kind switch
         {
-            NDExprLiteralKind.Bool => new ConstNode(_i),
+            NDExprLiteralKind.Bool => new ConstNode(_value.AsInt64()),
             NDExprLiteralKind.Int or NDExprLiteralKind.UInt64 or NDExprLiteralKind.Float => Copy(),
-            NDExprLiteralKind.Complex => new ConstNode(_c.Real),
-            _ => throw new InvalidOperationException($"a {_kind} literal is strong: its real part is a node."),
+            NDExprLiteralKind.Complex => new ConstNode(_value.AsComplex().Real),
+            _ => throw new InvalidOperationException($"a {Kind} literal is strong: its real part is a node."),
         };
 
         /// <summary>
@@ -1483,29 +1520,50 @@ namespace NumSharp.Backends.Iteration
         /// </summary>
         /// <returns>A fresh node.</returns>
         /// <exception cref="InvalidOperationException">A strong literal (float16, decimal, char).</exception>
-        internal ConstNode ImagPart() => _kind switch
+        internal ConstNode ImagPart() => Kind switch
         {
             NDExprLiteralKind.Int or NDExprLiteralKind.Bool or NDExprLiteralKind.UInt64 => new ConstNode(0L),
             NDExprLiteralKind.Float => new ConstNode(0.0),
-            NDExprLiteralKind.Complex => new ConstNode(_c.Imaginary),
-            _ => throw new InvalidOperationException($"a {_kind} literal is strong: its imaginary part is a node."),
+            NDExprLiteralKind.Complex => new ConstNode(_value.AsComplex().Imaginary),
+            _ => throw new InvalidOperationException($"a {Kind} literal is strong: its imaginary part is a node."),
         };
 
         /// <inheritdoc/>
         internal override bool HasSimd => true;
 
+        /// <summary>Its place in the parameter block of a kernel, for a numbered literal.</summary>
+        /// <param name="type">The dtype it took.</param>
+        /// <param name="single">Whether a comparison reads it at complex64 (<see cref="EmitComplex64"/>).</param>
+        /// <returns>The place.</returns>
+        internal NDExprLiteralSlot SlotAt(NPTypeCode type, bool single = false) => new(_number, type, _cast, single);
+
+        /// <inheritdoc/>
+        /// <exception cref="NotSupportedException">The literal took a dtype that is no number.</exception>
+        /// <exception cref="OverflowException">A float that is compiled in has to become a decimal and does not fit
+        ///     one.</exception>
         public override void EmitScalar(ILGenerator il, NDExprCompileContext ctx)
         {
-            EmitLoadTyped(il, ctx.TypeOf(this));
+            var t = ctx.TypeOf(this);
+            if (IsNumbered)
+                ctx.Literals!.Emit(il, SlotAt(t), vector: false);
+            else
+                _value.EmitLoad(il, t);
         }
 
+        /// <inheritdoc/>
         public override void EmitVector(ILGenerator il, NDExprCompileContext ctx)
         {
             var t = ctx.TypeOf(this);
+            if (IsNumbered)
+            {
+                ctx.Literals!.Emit(il, SlotAt(t), vector: true);
+                return;
+            }
+
             if (t == NPTypeCode.Boolean && !ctx.ByteMode)
             {
                 // A Boolean-typed literal in W-mode is a constant lane mask.
-                if (AsDouble() != 0.0 || (_kind == NDExprLiteralKind.Complex && _c != System.Numerics.Complex.Zero))
+                if (_value.AsBoolean())
                     NDExprVec.EmitAllBitsSet(il, ctx.VectorLaneType);
                 else
                     NDExprVec.EmitZero(il, ctx.VectorLaneType);
@@ -1515,9 +1573,9 @@ namespace NumSharp.Backends.Iteration
             if (t == NPTypeCode.Half)
             {
                 // The f16 tree's lane is Vector256<ushort> of raw f16 bits, so a Half literal broadcasts
-                // its bit pattern — computed as (Half)AsDouble(), the SAME narrow EmitLoadTyped's scalar
+                // its bit pattern — computed as (Half)AsDouble(), the SAME narrow EmitLoad's scalar
                 // Half case runs — rather than a Half struct (which Vector256.Create(ushort) can't take).
-                ushort bits = System.BitConverter.HalfToUInt16Bits((Half)AsDouble());
+                ushort bits = System.BitConverter.HalfToUInt16Bits((Half)_value.AsDouble());
                 il.Emit(OpCodes.Ldc_I4, (int)bits);
                 il.Emit(OpCodes.Conv_U2);
                 DirectILKernelGenerator.EmitVectorCreate(il, NPTypeCode.Half);   // Vector256.Create(ushort)
@@ -1528,202 +1586,64 @@ namespace NumSharp.Backends.Iteration
             // mode (ContainerBits == VectorBits there, so this is the pre-P5.2 emission verbatim),
             // or the partial Vector128 of a half-lane dtype in mixed-width mode (e.g. the int32 `2`
             // of `i4*2+f8` — the parent's edge widens the PRODUCT, never the literal).
-            EmitLoadTyped(il, t);
+            _value.EmitLoad(il, t);
             DirectILKernelGenerator.EmitVectorCreateAt(il, t, ctx.ContainerBits(t));
         }
 
-        // ---- the literal's value in the widest carrier of each family --------------------
-
-        /// <summary>The value as an integer (truncating a float literal toward zero, like NumPy's int cast of an adopted float).</summary>
-        private long AsInt64() => _kind switch
-        {
-            NDExprLiteralKind.UInt64 => unchecked((long)_u),
-            NDExprLiteralKind.Float or NDExprLiteralKind.Half => (long)_f,
-            NDExprLiteralKind.Decimal => (long)_m,
-            NDExprLiteralKind.Complex => (long)_c.Real,
-            _ => _i,
-        };
-
-        private double AsDouble() => _kind switch
-        {
-            NDExprLiteralKind.UInt64 => _u,
-            NDExprLiteralKind.Decimal => (double)_m,
-            NDExprLiteralKind.Complex => _c.Real,
-            _ => _f,
-        };
-
-        private decimal AsDecimal() => _kind switch
-        {
-            NDExprLiteralKind.Decimal => _m,
-            NDExprLiteralKind.UInt64 => _u,
-            NDExprLiteralKind.Int or NDExprLiteralKind.Bool or NDExprLiteralKind.Char => _i,
-            NDExprLiteralKind.Complex => (decimal)_c.Real,
-            _ => (decimal)_f,
-        };
-
-        private System.Numerics.Complex AsComplex() => _kind switch
-        {
-            NDExprLiteralKind.Complex => _c,
-            _ => new System.Numerics.Complex(AsDouble(), 0.0),
-        };
-
-        /// <summary>
-        ///     Pushes a complex literal as NumPy's complex64 value: a <see cref="System.Numerics.Complex"/> whose parts are
-        ///     rounded to float32 (overflow to infinity), as <c>CFLOAT_setitem</c> packs a Python complex. Used where the
-        ///     literal meets a float16 / float32 operand in a comparison (<see cref="ComparisonNode"/>).
-        /// </summary>
+        /// <summary>Pushes a complex literal rounded to complex64, for a comparison with a float16 or float32 operand
+        /// (<see cref="NDExprNumber.EmitLoadComplex64"/>).</summary>
         /// <param name="il">The IL stream.</param>
-        /// <exception cref="InvalidOperationException">The literal is not a complex one — a caller bug.</exception>
-        internal void EmitLoadComplex64(ILGenerator il)
+        /// <param name="ctx">The compile context.</param>
+        internal void EmitComplex64(ILGenerator il, NDExprCompileContext ctx)
         {
-            if (_kind != NDExprLiteralKind.Complex)
-                throw new InvalidOperationException($"EmitLoadComplex64 needs a complex literal, not a {_kind} one.");
-            il.Emit(OpCodes.Ldc_R8, (double)(float)_c.Real);
-            il.Emit(OpCodes.Ldc_R8, (double)(float)_c.Imaginary);
-            il.Emit(OpCodes.Newobj, typeof(System.Numerics.Complex).GetConstructor(new[] { typeof(double), typeof(double) })
-                ?? throw new MissingMethodException(typeof(System.Numerics.Complex).FullName, ".ctor(double,double)"));
+            if (IsNumbered)
+                ctx.Literals!.Emit(il, SlotAt(NPTypeCode.Complex, single: true), vector: false);
+            else
+                _value.EmitLoadComplex64(il);
         }
 
-        /// <summary>
-        /// Pushes the literal as a complex number whose parts, where they are 1, 0 or -0, the JIT does not know the value of
-        /// (<see cref="DirectILKernelGenerator.EmitHiddenLiteral"/>): an operand of complex arithmetic.
-        /// </summary>
+        /// <summary>Pushes the literal as an operand of complex arithmetic (<see cref="NDExprNumber.EmitLoadComplexHidden"/>).</summary>
         /// <param name="il">The IL stream.</param>
-        internal void EmitLoadComplexHidden(ILGenerator il)
-        {
-            var z = AsComplex();
-            foreach (double part in new[] { z.Real, z.Imaginary })
-            {
-                if (part is 0 or 1)
-                    DirectILKernelGenerator.EmitHiddenLiteral(il, NPTypeCode.Double, part);
-                else
-                    il.Emit(OpCodes.Ldc_R8, part);
-            }
-
-            il.Emit(OpCodes.Newobj, typeof(System.Numerics.Complex).GetConstructor(new[] { typeof(double), typeof(double) })
-                ?? throw new MissingMethodException(typeof(System.Numerics.Complex).FullName, ".ctor(double,double)"));
-        }
-
-        /// <summary>Push the literal as a value of <paramref name="target"/> (its adopted / resolved dtype).</summary>
-        internal void EmitLoadTyped(ILGenerator il, NPTypeCode target)
-        {
-            switch (target)
-            {
-                case NPTypeCode.Single:
-                    il.Emit(OpCodes.Ldc_R4, (float)AsDouble());
-                    return;
-                case NPTypeCode.Double:
-                    il.Emit(OpCodes.Ldc_R8, AsDouble());
-                    return;
-                case NPTypeCode.Int64:
-                case NPTypeCode.UInt64:
-                    il.Emit(OpCodes.Ldc_I8, AsInt64());
-                    return;
-                case NPTypeCode.Boolean:
-                    // A bool's numeric value is exactly 0 or 1 (NumPy: bool(x) of a nonzero literal is True).
-                    il.Emit(AsDouble() != 0.0 || (_kind == NDExprLiteralKind.Complex && _c != System.Numerics.Complex.Zero)
-                        ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0);
-                    return;
-                // The IL stack holds sub-64-bit integers as int32 bit patterns — a uint32 above
-                // int.MaxValue is its two's-complement image, exactly what Ldc_I4 wants. A narrower one has to be
-                // in its dtype's range: what reads it from the stack (a comparison) takes all 32 bits. NumPy's typing
-                // lets no other literal through; Compile's single dtype does.
-                case NPTypeCode.Byte:
-                    il.Emit(OpCodes.Ldc_I4, (int)unchecked((byte)AsInt64()));
-                    return;
-                case NPTypeCode.SByte:
-                    il.Emit(OpCodes.Ldc_I4, (int)unchecked((sbyte)AsInt64()));
-                    return;
-                case NPTypeCode.Int16:
-                    il.Emit(OpCodes.Ldc_I4, (int)unchecked((short)AsInt64()));
-                    return;
-                case NPTypeCode.UInt16:
-                case NPTypeCode.Char:
-                    il.Emit(OpCodes.Ldc_I4, (int)unchecked((ushort)AsInt64()));
-                    return;
-                case NPTypeCode.Int32:
-                case NPTypeCode.UInt32:
-                    il.Emit(OpCodes.Ldc_I4, unchecked((int)AsInt64()));
-                    return;
-                case NPTypeCode.Half:
-                    // No Ldc for Half — load double then convert (Half consts arise from NEP50 weak
-                    // adoption: f2_array + 2.5 stays f2; a strong Half literal stores its exact double).
-                    il.Emit(OpCodes.Ldc_R8, AsDouble());
-                    DirectILKernelGenerator.EmitConvertTo(il, NPTypeCode.Double, NPTypeCode.Half);
-                    return;
-                case NPTypeCode.Decimal:
-                {
-                    // decimal(int lo, int mid, int hi, bool isNegative, byte scale) — exact for every
-                    // literal kind (an integer literal is a scale-0 decimal, a decimal literal is itself).
-                    int[] bits = decimal.GetBits(AsDecimal());
-                    il.Emit(OpCodes.Ldc_I4, bits[0]);
-                    il.Emit(OpCodes.Ldc_I4, bits[1]);
-                    il.Emit(OpCodes.Ldc_I4, bits[2]);
-                    il.Emit((bits[3] & unchecked((int)0x80000000)) != 0 ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0);
-                    il.Emit(OpCodes.Ldc_I4, (bits[3] >> 16) & 0xFF);
-                    il.Emit(OpCodes.Newobj, typeof(decimal).GetConstructor(new[] { typeof(int), typeof(int), typeof(int), typeof(bool), typeof(byte) })
-                        ?? throw new MissingMethodException(typeof(decimal).FullName, ".ctor(int,int,int,bool,byte)"));
-                    return;
-                }
-                case NPTypeCode.Complex:
-                {
-                    var z = AsComplex();
-                    il.Emit(OpCodes.Ldc_R8, z.Real);
-                    il.Emit(OpCodes.Ldc_R8, z.Imaginary);
-                    il.Emit(OpCodes.Newobj, typeof(System.Numerics.Complex).GetConstructor(new[] { typeof(double), typeof(double) })
-                        ?? throw new MissingMethodException(typeof(System.Numerics.Complex).FullName, ".ctor(double,double)"));
-                    return;
-                }
-                default:
-                    throw new NotSupportedException(
-                        $"ConstNode cannot emit for output dtype {target}.");
-            }
-        }
+        internal void EmitComplexHidden(ILGenerator il) => _value.EmitLoadComplexHidden(il);
 
         /// <summary>
-        ///     Appends the literal's part of the kernel key: its kind, the C# type it was written with and its exact value, so two
-        ///     literals that differ in any of them compile to distinct kernels (2, 2.0 and (short)2 type differently; 2m and 2 emit
-        ///     differently at a Decimal target).
+        ///     Appends the literal's part of the kernel key: its kind and the C# type it was written with, because 2, 2.0 and
+        ///     (short)2 type differently, and then its value where that is in the IL (<see cref="NDExprNumber.ToKey"/>), or which
+        ///     of the evaluation's numbers it is.
         /// </summary>
         /// <param name="sb">The key being built.</param>
         /// <param name="nodes">Unused: a literal reads nothing.</param>
         /// <remarks>
-        ///     The kernel cache is keyed by this text, and the kernel bakes the literal into its IL, so the text must be
-        ///     INJECTIVE over the values the IL can tell apart: a float is written as its 64 bits (hex), as the structural
-        ///     cache compares it (<see cref="StructureEquals"/>). Text from .NET's formatter is not injective, and a collision
-        ///     hands a tree another literal's kernel — a wrong result, silently: <c>ToString("R")</c> prints every NaN alike,
-        ///     on the .NET 10 runtime (10.0.1) prints 2^-25 and the double below it as the same 16 digits, and without an
-        ///     invariant culture prints <c>Complex(1.5, 2)</c> and <c>Complex(1, 5.2)</c> alike under a comma decimal separator
-        ///     ("1,5,2"). A decimal's invariant text is exact and keeps its scale (1.0m and 1.00m, which emit different
-        ///     constants, stay apart); an integer's digits are exact in every culture.
+        ///     Two texts must differ wherever two kernels do: a collision hands a tree another one's kernel, a wrong result
+        ///     without a word. How large a brought integer is does not show here: only a few nodes compile differently by it, and
+        ///     they say so (<see cref="WriteRange"/>). So a counter that passes 127 and 255 needs new programs, which check whether
+        ///     it still fits the dtype, and no new kernel.
         /// </remarks>
         internal override void WriteNode(StringBuilder sb, NDExprSignature nodes)
         {
-            sb.Append("Const").Append((int)_kind);
-            if (_own is not (NPTypeCode.Int64 or NPTypeCode.Double))
-                sb.Append('t').Append((int)_own);
-            sb.Append('[');
-            switch (_kind)
-            {
-                case NDExprLiteralKind.UInt64: sb.Append(_u); break;
-                case NDExprLiteralKind.Complex:
-                    AppendBits(sb, _c.Real);
-                    sb.Append(',');
-                    AppendBits(sb, _c.Imaginary);
-                    break;
-                case NDExprLiteralKind.Decimal: sb.Append(_m.ToString(System.Globalization.CultureInfo.InvariantCulture)); break;
-                case NDExprLiteralKind.Float:
-                case NDExprLiteralKind.Half: AppendBits(sb, _f); break;
-                default: sb.Append(_i); break;
-            }
-            sb.Append(']');
+            sb.Append("Const").Append((int)Kind);
+            if (Own is not (NPTypeCode.Int64 or NPTypeCode.Double))
+                sb.Append('t').Append((int)Own);
+            if (_cast != NPTypeCode.Empty)
+                sb.Append('c').Append((int)_cast);
+            if (IsNumbered)
+                sb.Append('#').Append(_number);
+            else
+                sb.Append('[').Append(_value.ToKey()).Append(']');
         }
 
-        /// <summary>Appends a double's 64 bits as 16 hex digits: the exact, culture-free key text of a float literal.</summary>
+        /// <summary>
+        ///     Appends how large an integer operand is, for a node whose kernel depends on it; nothing for any other operand, and
+        ///     for a literal whose value is in the key.
+        /// </summary>
         /// <param name="sb">The key being built.</param>
-        /// <param name="value">The value (every NaN payload and both zeros keep their own text).</param>
-        private static void AppendBits(StringBuilder sb, double value)
-            => sb.Append(BitConverter.DoubleToInt64Bits(value).ToString("X16", System.Globalization.CultureInfo.InvariantCulture));
+        /// <param name="operand">The operand.</param>
+        /// <param name="limits">Whether the limit of a dtype differs from the values inside it (<see cref="CannotClip"/>).</param>
+        internal static void WriteRange(StringBuilder sb, NDExpr operand, bool limits)
+        {
+            if (operand is ConstNode { IsNumbered: true } literal)
+                sb.Append('r').Append(limits ? literal._value.RangeClass : (literal._value.RangeClass + 1) / 2);
+        }
     }
 
     // =========================================================================
@@ -1740,8 +1660,27 @@ namespace NumSharp.Backends.Iteration
         {
             _op = op;
             _left = Reads(left, nameof(left));
-            _right = Reads(right, nameof(right));
+            _right = Reads(right is ConstNode literal && IsOfTheFormula(op, literal) ? literal.OfTheFormula() : right, nameof(right));
         }
+
+        /// <summary>
+        /// Whether the value of a literal on the right decides what the operation is or how it is computed, so that it is compiled
+        /// in, where another literal's comes with each evaluation (NDExpr.Literals.cs).
+        /// </summary>
+        /// <param name="op">The operation.</param>
+        /// <param name="literal">The literal.</param>
+        /// <returns>True for an exponent with a short form, and for an integer that divides or shifts.</returns>
+        /// <remarks>
+        /// Measured over 16,384 elements: with a divisor the JIT knows, <c>x // 8</c> takes a third of the time over int32, a fifth
+        /// over int64 and a sixth over uint8, and a shift two thirds. The price is a kernel per divisor: give one that changes from
+        /// call to call as a 0-d array.
+        /// </remarks>
+        private static bool IsOfTheFormula(BinaryOp op, ConstNode literal) => !literal.IsNumbered && op switch
+        {
+            BinaryOp.Power => literal.IsShortExponent,
+            BinaryOp.Mod or BinaryOp.FloorDivide or BinaryOp.Fmod or BinaryOp.LeftShift or BinaryOp.RightShift => literal.IsIntegerLiteral,
+            _ => false,
+        };
 
         /// <inheritdoc/>
         internal override bool HasSimd => IsSimdOp(_op);
@@ -1822,12 +1761,13 @@ namespace NumSharp.Backends.Iteration
         /// <returns>False, with nothing emitted, for every other operand.</returns>
         private bool TryEmitIdentity(ILGenerator il, NDExpr operand, NPTypeCode my)
         {
-            if (operand is not ConstNode literal)
+            // The JIT never knows the value of a literal that the evaluation brings.
+            if (operand is not ConstNode { IsNumbered: false } literal)
                 return false;
             if (my == NPTypeCode.Complex)
             {
                 // A real literal's imaginary part is 0, so z - 1 holds im - 0.
-                literal.EmitLoadComplexHidden(il);
+                literal.EmitComplexHidden(il);
                 return true;
             }
 
@@ -1940,6 +1880,8 @@ namespace NumSharp.Backends.Iteration
             nodes.Write(_left);
             sb.Append(',');
             nodes.Write(_right);
+            if (_op == BinaryOp.Power)
+                ConstNode.WriteRange(sb, _right, limits: false);   // a negative exponent raises: MayRaise
             sb.Append(')');
         }
     }
@@ -2794,16 +2736,29 @@ namespace NumSharp.Backends.Iteration
         private static void EmitOperandAt(ILGenerator il, NDExprCompileContext ctx, NDExpr child, NPTypeCode childType,
             NPTypeCode otherType, NPTypeCode cmpType)
         {
-            if (cmpType == NPTypeCode.Complex && child is ConstNode c && c.Kind == NDExprLiteralKind.Complex
-                && otherType is NPTypeCode.Half or NPTypeCode.Single)
+            if (cmpType == NPTypeCode.Complex && IsAtComplex64(child, otherType))
             {
-                c.EmitLoadComplex64(il);
+                ((ConstNode)child).EmitComplex64(il, ctx);
                 return;
             }
 
             ctx.EmitScalar(il, child);
             DirectILKernelGenerator.EmitConvertTo(il, childType, cmpType);
         }
+
+        /// <summary>Whether an operand of a complex comparison is a literal that takes part at complex64
+        /// (<see cref="EmitOperandAt"/>).</summary>
+        /// <param name="operand">The operand.</param>
+        /// <param name="other">The other operand's dtype.</param>
+        /// <returns>True for a complex literal beside a float16 or a float32.</returns>
+        private static bool IsAtComplex64(NDExpr operand, NPTypeCode other)
+            => operand is ConstNode { Kind: NDExprLiteralKind.Complex } && other is NPTypeCode.Half or NPTypeCode.Single;
+
+        /// <summary>The literal that this comparison reads at complex64, which is no dtype of the typing's table.</summary>
+        /// <param name="types">The typing pass's table.</param>
+        /// <returns>The literal, or null.</returns>
+        internal ConstNode LiteralAtComplex64(IReadOnlyDictionary<NDExpr, NPTypeCode> types)
+            => IsAtComplex64(_left, types[_right]) ? (ConstNode)_left : IsAtComplex64(_right, types[_left]) ? (ConstNode)_right : null;
 
         public override void EmitVector(ILGenerator il, NDExprCompileContext ctx)
         {
@@ -2867,8 +2822,10 @@ namespace NumSharp.Backends.Iteration
             // same IL, so they share one kernel. The program identity (NDExpr.Structure.cs) does carry it.
             sb.Append("Cmp").Append(_op).Append('(');
             nodes.Write(_left);
+            ConstNode.WriteRange(sb, _left, limits: false);   // an int that does not fit the other's dtype is compared exactly
             sb.Append(',');
             nodes.Write(_right);
+            ConstNode.WriteRange(sb, _right, limits: false);
             sb.Append(')');
         }
     }

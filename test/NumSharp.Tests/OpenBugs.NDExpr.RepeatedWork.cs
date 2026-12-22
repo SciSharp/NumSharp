@@ -102,7 +102,7 @@ namespace NumSharp.Tests
                              ("(m - row) / sqrt(column + eps)", ((NDExpr)m - row) / NDExpr.Sqrt((NDExpr)column + 1e-5), 1),
                          })
                 {
-                    var program = tree.GetProgram(null, out var inputs);
+                    var program = tree.GetProgram(null, out var inputs, out _);
                     var first = program.Repeats.PlanFor(program, inputs, new long[] { 256, 256 });
                     first.Should().NotBeNull("{0} repeats a row or a column", formula);
                     first?.Statements.Should().HaveCount(functions, "{0}", formula);

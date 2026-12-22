@@ -56,12 +56,13 @@ namespace NumSharp.Tests
         ///     A call writes some 4.5 KB for every formula, most of it the managed calls above the kernel. A garbage collection or a
         ///     refill of the buffer pool on the measuring thread writes deeper, never less deep, so the smallest of a few
         ///     measurements is the call's own and does not depend on what other tests do meanwhile. Each formula is compared
-        ///     with a small tree of its own form, since a streamed reduction stacks its block buffers too.
+        ///     with a small tree of its own form, since a streamed reduction stacks its block buffers too, and the numbers of its
+        ///     literals, 16 bytes each and written once, are not the kernel's.
         /// </remarks>
         [TestMethod]
         public void EverydayFormula_KeepsItsVectorsInRegisters()
         {
-            const int Slack = 1024;
+            const int Slack = 1536;   // the buffer pool's calls among it: spilled vectors take 5 KB and more
             var arrays = Enumerable.Range(0, 200).Select(i => Spread(64, 0.5, 0.9, NPTypeCode.Double, i)).ToArray();
             var singles = arrays.Take(2).Select(a => a.astype(NPTypeCode.Single)).ToArray();
             try
@@ -100,8 +101,10 @@ namespace NumSharp.Tests
                                  ("a degree-500 polynomial of one array", Horner(v[0], 500), small),
                                  ("three Gelu layers", layers, smallFloat),
                              })
-                        Stack(tree, control + Slack - 1).Should().BeLessThan(control + Slack,
-                            "{0} should compile to kernels whose vectors stay in registers", formula);
+                    {
+                        long limit = control + Slack + tree.GetProgram(null).AuxSlots * NDExprParamPlan.SlotBytes;
+                        Stack(tree, limit - 1).Should().BeLessThan(limit, "{0} should compile to kernels whose vectors stay in registers", formula);
+                    }
                 }
             }
             finally

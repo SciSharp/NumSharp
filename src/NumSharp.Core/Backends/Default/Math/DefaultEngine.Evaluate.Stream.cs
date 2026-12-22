@@ -349,9 +349,9 @@ namespace NumSharp.Backends
             // Hoisted 0-d parameters, packed once in the ELEMENTWISE aux layout the child kernel reads (slot 0
             // onward — the child program is an elementwise program, not the reduce kernel with its acc slot).
             // stackalloc memory lives until the METHOD returns, so the block-scoped declaration is safe.
-            if (child.ParamCount > 0)
+            if (child.AuxSlots > 0)
             {
-                byte* paramBlock = stackalloc byte[NDExprParamPlan.SlotBytes * child.ParamCount];
+                byte* paramBlock = stackalloc byte[NDExprParamPlan.SlotBytes * child.AuxSlots];
                 child.PackParams(inputs, paramBlock);
                 stream.Aux = paramBlock;
             }
@@ -456,10 +456,10 @@ namespace NumSharp.Backends
             long* strides = stackalloc long[nop + 1];
             BindChildStream(ref stream, ops, childType, bases, elemBytes, ptrs, strides);
 
-            if (child.ParamCount > 0)
+            if (child.AuxSlots > 0)
             {
                 // stackalloc memory lives until the METHOD returns, so the block-scoped declaration is safe.
-                byte* paramBlock = stackalloc byte[NDExprParamPlan.SlotBytes * child.ParamCount];
+                byte* paramBlock = stackalloc byte[NDExprParamPlan.SlotBytes * child.AuxSlots];
                 child.PackParams(inputs, paramBlock);
                 stream.Aux = paramBlock;
             }
@@ -759,10 +759,10 @@ namespace NumSharp.Backends
             long* strides = stackalloc long[nop + 1];
             BindChildStream(ref stream, ops, childType, bases, elemBytes, ptrs, strides);
 
-            if (child.ParamCount > 0)
+            if (child.AuxSlots > 0)
             {
                 // Elementwise aux layout (slot 0 onward); stackalloc lives until the method returns.
-                byte* paramBlock = stackalloc byte[NDExprParamPlan.SlotBytes * child.ParamCount];
+                byte* paramBlock = stackalloc byte[NDExprParamPlan.SlotBytes * child.AuxSlots];
                 child.PackParams(inputs, paramBlock);
                 stream.Aux = paramBlock;
             }
@@ -913,11 +913,11 @@ namespace NumSharp.Backends
                 long* strides = stackalloc long[nop + 1];
                 BindChildStream(ref stream, ops, NPTypeCode.Boolean, bases, elemBytes, ptrs, strides);
 
-                if (child.ParamCount > 0)
+                if (child.AuxSlots > 0)
                 {
                     // The child is an ELEMENTWISE program: its parameters live in the elementwise aux layout
                     // (slot 0 onward), not after a reduce accumulator. stackalloc lives until the method returns.
-                    byte* paramBlock = stackalloc byte[NDExprParamPlan.SlotBytes * child.ParamCount];
+                    byte* paramBlock = stackalloc byte[NDExprParamPlan.SlotBytes * child.AuxSlots];
                     child.PackParams(inputs, paramBlock);
                     stream.Aux = paramBlock;
                 }
@@ -1053,11 +1053,11 @@ namespace NumSharp.Backends
                 long* strides = stackalloc long[nop + 1];
                 BindChildStream(ref stream, ops, NPTypeCode.Boolean, bases, elemBytes, ptrs, strides);
 
-                if (child.ParamCount > 0)
+                if (child.AuxSlots > 0)
                 {
                     // Elementwise aux layout (slot 0 onward); stackalloc lives until the METHOD returns, so the
                     // block-scoped declarations stay valid for every Produce below.
-                    byte* paramBlock = stackalloc byte[NDExprParamPlan.SlotBytes * child.ParamCount];
+                    byte* paramBlock = stackalloc byte[NDExprParamPlan.SlotBytes * child.AuxSlots];
                     child.PackParams(inputs, paramBlock);
                     stream.Aux = paramBlock;
                 }
