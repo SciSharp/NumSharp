@@ -586,7 +586,7 @@ namespace NumSharp
             {
                 var s = src.Shape;
                 Backends.Kernels.MatrixCopy.Copy((byte*)src.Address + s.offset * size, s.strides[row], s.strides[^1],
-                    target, pitch, s.dimensions[row], s.dimensions[^1], size);
+                    target, pitch, s.dimensions[row], s.dimensions[^1], type);
                 target += advance * s.dimensions[axis];
             }
             GC.KeepAlive(sources);

@@ -42,6 +42,10 @@ public class MatrixCopyTests
         using var repeat = np.broadcast_to(column, new Shape(rows, cols));
         using var row = odds[":1,:"];
         using var tiled = np.broadcast_to(row, new Shape(rows, cols));
+        using var packed = odds.copy('C');
+        using var transposed = odds.T;
+        using var packedF = transposed.copy('F');
+        using var reversed = reverse.copy('C');
         using var f = reverse.copy('F');
         using var c = f.copy('C');
         Assert.IsTrue(f.Shape.IsFContiguous);
@@ -49,6 +53,12 @@ public class MatrixCopyTests
         T[] rev = new T[rows * 2 * cols];
         for (int i = 0; i < rev.Length; i++) rev[i] = data[(i / (cols * 2) + 1) * (cols * 2) - i % (cols * 2)];
         CollectionAssert.AreEqual(rev, c.ToArray<T>());
+        CollectionAssert.AreEqual(rev, reversed.ToArray<T>());
+        var expected = Enumerable.Range(0, rows * cols).Select(i => data[2 * i + 2]).ToArray();
+        CollectionAssert.AreEqual(expected, packed.ToArray<T>());
+        var permuted = Enumerable.Range(0, rows * cols).Select(i => expected[(i % rows) * cols + i / rows]).ToArray();
+        CollectionAssert.AreEqual(permuted, packedF.ToArray<T>());
+        Assert.IsTrue(packedF.flags.f_contiguous && packedF.flags.owndata && packed.flags.owndata);
 
         using var d = np.dstack(odds, back);
         using var horizontal = np.column_stack(tiled, repeat);
@@ -69,6 +79,20 @@ public class MatrixCopyTests
         CollectionAssert.AreEqual(grid, horizontal.ToArray<T>());
         CollectionAssert.AreEqual(columns, joined.ToArray<T>());
         CollectionAssert.AreEqual(data, root.ToArray<T>());
+    }
+
+    [TestMethod]
+    public void UnitFloatRangesKeepExactIndicesAndTheFirstTwoDescriptorValues()
+    {
+        foreach (int n in new[] { 63, 64, 65, 79, 95, 96, 127, 128, 129, 100003 })
+        {
+            using var array = np.arange(n, np.float32);
+            var data = array.ToArray<float>();
+            Assert.AreEqual(n, data.Length);
+            for (int i = 0; i < n; i++) Assert.AreEqual((float)i, data[i]);
+        }
+        using var negative = np.arange(-0.0, 129.0, 1.0, np.float32);
+        Assert.AreEqual(int.MinValue, BitConverter.SingleToInt32Bits(negative.ToArray<float>()[0]));
     }
 
     [TestMethod]

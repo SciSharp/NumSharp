@@ -54,6 +54,17 @@ namespace NumSharp.Backends.Kernels
             if (M == 0 || N == 0 || K == 0)
                 return;
 
+            // The small IKJ loop fuses complete vectors and rounds
+            // the products separately in the final one to seven columns.
+            if (Fma.IsSupported && Avx2.IsSupported && M is >= 4 and <= BLOCKING_THRESHOLD &&
+                N is >= 8 and <= BLOCKING_THRESHOLD && K is >= 8 and <= BLOCKING_THRESHOLD && bStride1 == 1)
+            {
+                if (SmallFloatRows(A, aStride0, aStride1, B, bStride0, C, M, N, K))
+                    return;
+                // Nonfinite arithmetic retains the original NaN priority.
+                new UnmanagedSpan<float>(C, M * N).Clear();
+            }
+
             // Contiguous fast path: route through the already-validated
             // MatMulFloat(A,B,C,M,N,K) so we don't regress any benchmarks.
             if (aStride0 == K && aStride1 == 1 && bStride0 == N && bStride1 == 1)
@@ -82,6 +93,62 @@ namespace NumSharp.Backends.Kernels
             }
 
             MatMulFloatBlockedStrided(A, aStride0, aStride1, B, bStride0, bStride1, C, M, N, K);
+        }
+
+        // Keep four rows in registers, accumulating in increasing k.
+        // Compute the unfused suffix first with an overlapping vector.
+        // The complete fused blocks then overwrite the overlap.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe bool SmallFloatRows(float* a, long rs, long cs, float* b, long bs,
+            float* output, long rows, long cols, long depth)
+        {
+            long complete = cols & -8L;
+            for (long i = 0; i < rows; i += 4)
+            {
+                long row = Math.Min(i, rows - 4);
+                for (long j = cols == complete ? 0 : -8; j < complete; j += 8)
+                {
+                    long col = j < 0 ? cols - 8 : j;
+                    float* x = a + row * rs;
+                    float* y = b + col;
+                    var p0 = Vector256<float>.Zero;
+                    var p1 = p0;
+                    var p2 = p0;
+                    var p3 = p0;
+                    if (j < 0)
+                    {
+                        for (long k = 0; k < depth; k++, x += cs, y += bs)
+                        {
+                            var v = Vector256.Load(y);
+                            p0 += Vector256.Create(x[0]) * v;
+                            p1 += Vector256.Create(x[rs]) * v;
+                            p2 += Vector256.Create(x[2 * rs]) * v;
+                            p3 += Vector256.Create(x[3 * rs]) * v;
+                        }
+                    }
+                    else
+                    {
+                        for (long k = 0; k < depth; k++, x += cs, y += bs)
+                        {
+                            var v = Vector256.Load(y);
+                            p0 = Fma.MultiplyAdd(Vector256.Create(x[0]), v, p0);
+                            p1 = Fma.MultiplyAdd(Vector256.Create(x[rs]), v, p1);
+                            p2 = Fma.MultiplyAdd(Vector256.Create(x[2 * rs]), v, p2);
+                            p3 = Fma.MultiplyAdd(Vector256.Create(x[3 * rs]), v, p3);
+                        }
+                    }
+                    var pair0 = Vector256.Max(Vector256.Abs(p0).AsInt32(), Vector256.Abs(p1).AsInt32());
+                    var pair1 = Vector256.Max(Vector256.Abs(p2).AsInt32(), Vector256.Abs(p3).AsInt32());
+                    if (Vector256.GreaterThanAny(Vector256.Max(pair0, pair1), Vector256.Create(0x7f7fffff)))
+                        return false;
+                    float* dst = output + row * cols + col;
+                    p0.Store(dst);
+                    p1.Store(dst + cols);
+                    p2.Store(dst + 2 * cols);
+                    p3.Store(dst + 3 * cols);
+                }
+            }
+            return true;
         }
 
         /// <summary>

@@ -91,6 +91,50 @@ public class DenseDivisionTests
     }
 
     [TestMethod]
+    public void ComplexPairsAndScalarsPreserveRoundingThroughTheLastPartialVector()
+    {
+        var rng = new System.Random(71);
+        Complex Value() => new(rng.NextDouble() * 4 - 2, rng.NextDouble() * 4 - 2);
+        foreach (int n in new[] { 1, 15, 16, 17, 18, 19, 64, 257, 4099 })
+        {
+            var first = Enumerable.Range(0, n + 1).Select(_ => Value()).ToArray();
+            var second = Enumerable.Range(0, n).Select(_ => Value()).ToArray();
+            first[^1] = new Complex(-0.0, 0);
+            if (n > 64)
+            {
+                first[n - 17] = new Complex(double.NaN, double.PositiveInfinity);
+                second[n - 17] = new Complex(0, -1);
+            }
+            var factor = new Complex(2, -1);
+            using var owner = np.array(first);
+            using var x = owner["1:"];
+            using var y = np.array(second);
+            using var scalar = NDArray.Scalar(factor);
+            using var sum = np.add(x, y);
+            using var difference = np.subtract(scalar, y);
+            using var product = np.multiply(x, y);
+            using var scale = np.multiply(x, scalar);
+            using var square = np.multiply(y, y);
+            Check(sum, i => first[i + 1] + second[i]);
+            Check(difference, i => factor - second[i]);
+            Check(product, i => NDComplexMath.Multiply(first[i + 1], second[i]));
+            Check(scale, i => NDComplexMath.Multiply(first[i + 1], factor));
+            Check(square, i => NDComplexMath.Multiply(second[i], second[i]));
+        }
+
+        static void Check(NDArray actual, Func<int, Complex> reference)
+        {
+            var values = actual.ToArray<Complex>();
+            for (int i = 0; i < values.Length; i++)
+            {
+                var z = reference(i);
+                Assert.AreEqual(BitConverter.DoubleToInt64Bits(z.Real), BitConverter.DoubleToInt64Bits(values[i].Real));
+                Assert.AreEqual(BitConverter.DoubleToInt64Bits(z.Imaginary), BitConverter.DoubleToInt64Bits(values[i].Imaginary));
+            }
+        }
+    }
+
+    [TestMethod]
     public void IntegerDivisionUsesFloorAndWrapsTheOverflowPair()
     {
         Check<sbyte>();

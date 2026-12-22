@@ -113,6 +113,12 @@ namespace NumSharp.Backends.Kernels
         /// </summary>
         private static MixedTypeKernel GenerateMixedTypeKernel(MixedTypeKernelKey key)
         {
+            if (key.IsSameType && key.ResultType == NPTypeCode.Complex &&
+                key.Op is BinaryOp.Add or BinaryOp.Subtract or BinaryOp.Multiply &&
+                key.Path is ExecutionPath.SimdFull or ExecutionPath.SimdScalarLeft or ExecutionPath.SimdScalarRight &&
+                System.Runtime.Intrinsics.X86.Avx2.IsSupported && System.Runtime.Intrinsics.X86.Fma.IsSupported)
+                return ComplexArithmetic.Create(key.Op, key.Path, GenerateBinaryLoop(key));
+
 #if NET8_0
             if (key.Op == BinaryOp.Multiply && key.IsSameType && key.ResultType is NPTypeCode.Int64 or NPTypeCode.UInt64 &&
                 key.Path is ExecutionPath.SimdFull or ExecutionPath.SimdScalarLeft or ExecutionPath.SimdScalarRight &&

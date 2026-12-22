@@ -616,7 +616,7 @@ namespace NumSharp
                             // materialize its broadcast directly into the fresh slab.
                             int bytes = res.dtypesize;
                             MatrixCopy.Copy((byte*)idx.Address + idx.Shape.offset * bytes, i == 0 ? 1 : 0, i == 1 ? 1 : 0,
-                                (byte*)res.Address + i * (res.size / 2) * bytes, dimensions[1], dimensions[0], dimensions[1], bytes);
+                                (byte*)res.Address + i * (res.size / 2) * bytes, dimensions[1], dimensions[0], dimensions[1], idx.typecode);
                             GC.KeepAlive(idx);
                             continue;
                         }

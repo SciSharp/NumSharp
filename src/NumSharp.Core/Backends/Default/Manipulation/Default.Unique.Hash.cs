@@ -288,21 +288,20 @@ namespace NumSharp.Backends
             var shape = a.Shape;
             int cols = (int)shape.size, rows = 1, multiple = 1;
             long inner = 1, outer = 0;
+            bool multiAxis = false;
             if (!shape.IsContiguous && !shape.IsFContiguous)
             {
-                if (a.ndim > 2) return default;
                 cols = (int)shape.dimensions[^1];
                 inner = shape.strides[^1];
-                if (a.ndim == 2)
+                multiAxis = a.ndim > 2;
+                if (multiAxis && (cols < 32 || typeof(T) == typeof(float) || typeof(T) == typeof(double)))
+                    return default;
+                for (int d = 0; d < a.ndim - 1; d++)
                 {
-                    rows = (int)shape.dimensions[0];
-                    outer = shape.strides[0];
-                    if (outer == 0)
-                    {
-                        multiple = rows;
-                        rows = 1;
-                    }
+                    if (shape.strides[d] == 0) multiple *= (int)shape.dimensions[d];
+                    else rows *= (int)shape.dimensions[d];
                 }
+                if (a.ndim == 2) outer = shape.strides[0];
                 if (inner == 0)
                 {
                     multiple *= cols;
@@ -316,7 +315,8 @@ namespace NumSharp.Backends
             if (!IntervalKey(data[0], bias, out ulong low)) return default;
             // Include both ends before committing to a histogram. Prefixes
             // alone underestimate the interval of a sorted or reversed view.
-            if (!IntervalKey(data[(rows - 1) * outer + (cols - 1) * inner], bias, out ulong lastKey)) return default;
+            long end = multiAxis ? IntervalRowOffset(shape, rows - 1) : (rows - 1) * outer;
+            if (!IntervalKey(data[end + (cols - 1) * inner], bias, out ulong lastKey)) return default;
             ulong high = System.Math.Max(lastKey, low);
             low = System.Math.Min(lastKey, low);
             int capacity = System.Math.Min(System.Math.Max(rows * cols, 512), 1 << 20);
@@ -350,9 +350,9 @@ namespace NumSharp.Backends
                 ulong origin = unchecked(low + bias);
                 int last = 0;
                 int first = bins;
-                for (int row = 0; row < rows; row++, data += outer)
+                for (int row = 0; row < rows; row++)
                 {
-                    T* ptr = data;
+                    T* ptr = data + (multiAxis ? IntervalRowOffset(shape, row) : row * outer);
                     for (int i = 0; i < cols; i++, ptr += inner)
                     {
                         if (!IntervalKey(*ptr, origin, out ulong key) || key >= (ulong)bins)
@@ -383,6 +383,21 @@ namespace NumSharp.Backends
             {
                 if (buffer != IntPtr.Zero) SizeBucketedBufferPool.Return(buffer, bytes);
             }
+        }
+
+        // A zero-stride axis was folded into the multiplicity above,
+        // so it contributes neither a coordinate nor an offset here.
+        private static long IntervalRowOffset(in Shape shape, int row)
+        {
+            long offset = 0;
+            for (int d = shape.NDim - 2; d >= 0 && row != 0; d--)
+            {
+                if (shape.strides[d] == 0) continue;
+                int extent = (int)shape.dimensions[d];
+                offset += (row % extent) * shape.strides[d];
+                row /= extent;
+            }
+            return offset;
         }
 
         /// <summary>

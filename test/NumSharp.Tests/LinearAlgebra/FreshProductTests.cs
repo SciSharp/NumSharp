@@ -10,6 +10,35 @@ namespace NumSharp.Tests.LinearAlgebra;
 public class FreshProductTests
 {
     [TestMethod]
+    public void SinglePanelsRespectReversedRowsAndUnfusedScalarColumns()
+    {
+        foreach (int n in new[] { 8, 9, 15, 16, 17, 23, 29, 31, 32, 33, 63, 96, 127, 128 })
+        {
+            const int m = 7, depth = 19, pitch = 2 * depth - 1;
+            float[] a = Enumerable.Range(0, m * pitch).Select(i => (i % 41 - 9) / 29f).ToArray();
+            float[] b = Enumerable.Range(0, depth * n).Select(i => (i % 17 - 5) / 11f).ToArray();
+            using var left = np.array(a);
+            using var right = np.array(b);
+            using var matrix = left.reshape(m, pitch);
+            using var view = matrix["::-1,::2"];
+            using var operand = right.reshape(depth, n);
+            using var product = np.matmul(view, operand);
+            var actual = product.ToArray<float>();
+            for (int i = 0; i < m; i++)
+            for (int j = 0; j < n; j++)
+            {
+                float sum = 0;
+                for (int k = 0; k < depth; k++)
+                {
+                    float x = a[(m - i - 1) * pitch + 2 * k], y = b[k * n + j];
+                    sum = Fma.IsSupported && j < n - n % 8 ? MathF.FusedMultiplyAdd(x, y, sum) : sum + x * y;
+                }
+                Assert.AreEqual(BitConverter.SingleToInt32Bits(sum), BitConverter.SingleToInt32Bits(actual[i * n + j]));
+            }
+        }
+    }
+
+    [TestMethod]
     public void DirectRowsAndPairedPanelsKeepTheScalarRemainder()
     {
         if (!Fma.IsSupported) return;

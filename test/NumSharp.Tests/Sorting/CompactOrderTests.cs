@@ -7,6 +7,36 @@ namespace NumSharp.Tests.Sorting;
 [TestClass]
 public class CompactOrderTests
 {
+    [TestMethod]
+    public void CountsFoldRepeatedAxesAndReadSteppedHigherRankViews()
+    {
+        // np.unique_counts on the views of (np.arange(4*3*2*257) % 57 - 49).reshape(4,3,2,257)
+        var data = Enumerable.Range(0, 4 * 3 * 2 * 257).Select(i => i % 57 - 49).ToArray();
+        using var root = np.array(data);
+        using var x = root.reshape(4, 3, 2, 257);
+        using var slice = x["1:2,:,:,:1"];
+        using var repeated = np.broadcast_to(slice, new Shape(5, 3, 2, 129));
+        var (keys, counts) = np.unique_counts(repeated);
+        using (keys)
+        using (counts)
+        {
+            CollectionAssert.AreEqual(new[] { -46, -45, -44, -17, -16, -15 }, keys.ToArray<int>());
+            CollectionAssert.AreEqual(Enumerable.Repeat(645L, 6).ToArray(), counts.ToArray<long>());
+        }
+
+        using var reversed = x["::-1,:,1:,::2"];
+        var (unique, freq) = np.unique_counts(reversed);
+        using (unique)
+        using (freq)
+        {
+            CollectionAssert.AreEqual(Enumerable.Range(-49, 57).ToArray(), unique.ToArray<int>());
+            var expected = new long[57];
+            for (int row = 1; row < 24; row += 2)
+            for (int j = 0; j < 257; j += 2) expected[(row * 257 + j) % 57]++;
+            CollectionAssert.AreEqual(expected, freq.ToArray<long>());
+        }
+    }
+
     private static void Check<T>(T[] data) where T : unmanaged, IComparable<T>
     {
         // The view ends at the last item of its allocation. Values between

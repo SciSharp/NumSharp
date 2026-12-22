@@ -23,13 +23,36 @@ internal static unsafe class MatrixCopy
         // A common flat layout already takes one memcpy.
         if (rows <= 1 || cols <= 1 || (cs == 1 && rs == cols)) return false;
         int size = src.dtypesize;
-        Copy((byte*)src.Address + s.offset * size, rs, cs, (byte*)dst.Address, cols, rows, cols, size);
+        var data = (byte*)src.Address + s.offset * size;
+        // For 16-byte transposes and pitched gathers of a stepped
+        // outer axis the iterator already has the better copy loop.
+        if ((size == 16 && rs == 1 && cs > 1) || (rs == 2 && cs > 2 && size >= 4))
+            return false;
+        Copy(data, rs, cs, (byte*)dst.Address, cols, rows, cols, src.typecode);
         return true;
     }
 
-    internal static void Copy(byte* src, long rs, long cs, byte* dst, long pitch, long rows, long cols, int size)
+    internal static void Copy(byte* src, long rs, long cs, byte* dst, long pitch, long rows, long cols, NPTypeCode type)
     {
         if (rows == 0 || cols == 0) return;
+        int size = type.SizeOf();
+        if (rs != 0 && cs is 2 or -1 && size <= 8)
+        {
+            // Reuse the same-dtype shuffle loops from the cast iterator.
+            // They can pack two adjacent loads for a step of two instead
+            // of gathering. Put the contiguous output axis last for F too.
+            var pack = size <= 2
+                ? DirectILKernelGenerator.TryGetSubwordCopyStridedKernel(type, type)
+                : DirectILKernelGenerator.TryGetWordCopyStridedKernel(type, type);
+            if (pack != null)
+            {
+                long* from = stackalloc long[2] { rs, cs };
+                long* to = stackalloc long[2] { pitch, 1 };
+                long* dims = stackalloc long[2] { rows, cols };
+                pack(src, dst, from, to, dims, 2);
+                return;
+            }
+        }
         if (rs is 1 or -1 && cs != 0)
         {
             // Bound the number of active destination rows even when
