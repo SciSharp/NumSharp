@@ -309,7 +309,7 @@ namespace NumSharp.Tests
             catch (RuntimeBinderException e)
             {
                 // The compile-time CS9342 / CS0457, seen by the runtime binder.
-                e.Message.Split('\n')[0].Should().BeNull("{0} must bind to one operator", text);
+                e.Message.Split('\n')[0].Should().BeNull("{0} must bind to one overload", text);
                 return Array.Empty<T>();
             }
             using var r = bound is NDExpr tree ? np.evaluate(tree) : (NDArray)bound;
