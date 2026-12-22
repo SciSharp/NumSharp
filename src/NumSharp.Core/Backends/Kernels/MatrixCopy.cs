@@ -1,6 +1,7 @@
 using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 
 namespace NumSharp.Backends.Kernels;
 
@@ -36,7 +37,14 @@ internal static unsafe class MatrixCopy
     {
         if (rows == 0 || cols == 0) return;
         int size = type.SizeOf();
-        if (rs != 0 && cs is 2 or -1 && size <= 8)
+        // A gathered column writes just one stream. On AVX2 this wins
+        // for dense 64-bit transposes in the 32 KiB to 2 MiB range when
+        // rows are long or the source pitch is not a multiple of 128 B.
+        // Above that range the tile avoids repeatedly missing in cache.
+        bool gather = size == 8 && Avx2.IsSupported && !Avx512F.IsSupported &&
+                      rs == 1 && cs == rows && pitch == cols && cols >= 128 &&
+                      rows * cols is >= 4096 and <= 262144 && (cols >= 1024 || (cs & 15) != 0);
+        if (gather || (rs != 0 && cs is 2 or -1 && size <= 8))
         {
             // Reuse the same-dtype shuffle loops from the cast iterator.
             // They can pack two adjacent loads for a step of two instead

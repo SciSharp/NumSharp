@@ -28,6 +28,39 @@ public class MatrixCopyTests
         Check(x => new Complex(-x, x + 1));
     }
 
+    [TestMethod]
+    public void DenseEightByteTransposesPreserveBitsAtCopyBoundaries()
+    {
+        foreach (var (rows, cols) in new[] { (31, 132), (32, 128), (17, 521), (48, 1023), (48, 1024),
+            (128, 2048), (129, 2048) })
+        {
+            int n = rows * cols;
+            var data = Enumerable.Range(0, n + 1).Select(i =>
+                unchecked((long)0xfff8000000000000UL + 0x4000000000L * i)).ToArray();
+            Verify(data);
+            Verify(data.Select(x => unchecked((ulong)x)).ToArray());
+            Verify(data.Select(BitConverter.Int64BitsToDouble).ToArray());
+
+            void Verify<T>(T[] values) where T : unmanaged
+            {
+                using var parent = np.array(values);
+                using var view = parent["1:"];
+                using var matrix = view.reshape(cols, rows);
+                using var transpose = matrix.T;
+                transpose.setflags(write: false);
+                using var copied = np.ascontiguousarray(transpose);
+                var actual = copied.ToArray<T>();
+                var expected = new T[n];
+                for (int j = 0; j < cols; j++)
+                for (int i = 0; i < rows; i++)
+                    expected[i * cols + j] = values[1 + j * rows + i];
+                Assert.IsTrue(copied.flags.owndata && copied.flags.c_contiguous && copied.flags.writeable);
+                Assert.IsTrue(System.Runtime.InteropServices.MemoryMarshal.AsBytes(actual.AsSpan())
+                    .SequenceEqual(System.Runtime.InteropServices.MemoryMarshal.AsBytes(expected.AsSpan())));
+            }
+        }
+    }
+
     private static void Check<T>(Func<int, T> convert) where T : unmanaged
     {
         const int rows = 35, cols = 67;
