@@ -202,12 +202,13 @@ sort_complex}.Test.cs` and the `sort`/`nanreduce` tiers. Sources:
     part in the swaps; `CDoubleLess` for complex). Long windows keep the block partition, whose stops and pairing are
     Hoare's, with Hoare's own loop finishing the crossing. So equal values (±0, the argpartition index of a tie, which
     NaN ends a line) land where NumPy puts them; gate `Sorting/np.partition.IntroselectTies.Test.cs`.
-  - A SINGLE kth keeps the select it always ran (`QuickSelect.SingleKth.cs`): NumPy hands it to x86-simd-sort for the
-    32- and 64-bit types, which sorts a short line whole (`np.partition([3, 4, 2, 1], 3)` is `[1, 2, 3, 4]`) and is not
-    reproducible beyond that. Floats move NaNs to the tail with their ORIGINAL bit patterns (unlike np.sort's
-    canonicalizing radix), and complex uses the CDOUBLE_LT comparator select, whose NaN order is positional ((1,NaN)
-    before (NaN,1)) and is not compacted. NumPy runs `introselect_` for one kth too on bool / int8 / uint8 / complex128
-    (every host) and on the 16-bit types without AVX-512; those single-kth arrangements are still the old select's.
+  - A SINGLE kth uses `QuickSelect.SingleKth.cs`. Order within each side is unspecified, including the position
+    chosen for tied indices. NumPy uses x86-simd-sort for many 32- and 64-bit types and can sort a short line whole.
+    NumSharp's `QuickSelect.Packed.cs` narrows eligible long lines on AVX2, using eight lanes except for 64-bit
+    keys without AVX-512. The selector verifies any ordered runs before accepting them. Short lines, outer ranks,
+    signed-zero ties and lines longer than int.MaxValue retain the block or edge selector. The single-kth floating
+    loops keep NaN payloads in encounter order at the tail. Complex keeps CDOUBLE_LT ordering, including (1, NaN)
+    before (NaN, 1). See `PartitionPackedTests`, `PartitionRankOracleTests` and `docs/plans/partition-journey5.md`.
   - An empty `int[]` kth is NumPy's `np.array([], intp)`: a valid no-op copy (Python's bare `[]` is float64 → TypeError;
     a typed array carries no such ambiguity). The result uses NumPy's `copy(order='K')`, preserving F order for an
     F input. A null axis flattens in C order.
@@ -219,8 +220,9 @@ sort_complex}.Test.cs` and the `sort`/`nanreduce` tiers. Sources:
     bounds error reports the wrapped value; 2^64−1 wraps to a legal −1); Char rides the integer route; 0-d and any layout
     are accepted.
 - `argpartition` uses the same driver and returns int64 indices. The source is only read (broadcast views are legal).
-  A contiguous output line is the working index column, initialized by `QuickSelect.FillIota` or the Decimal key
-  conversion. A strided output uses a scratch column and scatters into the output. Built on
+  Gather input lines directly from their strides. A contiguous output line is the working index column.
+  `QuickSelect.FillIota` or the Decimal key conversion initializes it. For one float rank with NaNs, compaction
+  writes indices at both ends and reverses the NaN tail. A strided output scatters from a scratch column. Built on
   the index-tracking QuickSelect overloads (`PartitionAtMany(T*, long*, …)`: values and their original indices swap in
   lockstep, the `RadixSort.ArgSortU32/U64` pattern). A 0-d input ravels to `(1,)` FIRST (NumPy's arg-side
   `PyArray_CheckAxis`: axis/kth errors then report dimension/size 1, the result is `[0]`), while `np.partition(0-d)`

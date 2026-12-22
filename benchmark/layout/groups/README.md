@@ -164,6 +164,54 @@ Keep the separate [ranked timings](../../../docs/plans/worker2-priority-roots-of
 and [layout timings](../../../docs/plans/worker2-priority-roots-sweep.csv)
 out of the earlier paired denominator.
 
+## Partition and argpartition
+
+The [partition report](../../../docs/plans/partition-journey5.md) keeps the
+36 original cases from priority 11, including the ndarray methods and the
+1M physical cap on the largest tier. Use `python -B summarize_partition.py`
+to verify group membership, recompute geometric means and compare the
+full-output hashes from the separate .NET 10 benchmark replay.
+
+Use identical Release probe assemblies from this revision in `before` and
+`after`. Replace only NumSharp.dll in each directory with the appropriate
+build for that runtime. See [the build instructions](#hyperbolic-group-replay).
+Run these commands here with NumPy 2.5.4. Each invocation needs an unused
+output path. Choose CPUs and monitor the host as in the priority report.
+
+```powershell
+$study = '../../../docs/plans/partition-journey5'
+$pair = @('--partitions','--dll','after/GroupProbe.dll','--previous','before/GroupProbe.dll')
+foreach ($phase in 'checks','official','stress','sweep') {
+    $rows = Import-Csv "$study-$phase.csv" | Where-Object { $_.host -eq 'local' -and $_.runtime -eq '10' }
+    ($rows.id -join ' ') | Set-Content -Encoding ascii "$phase.txt"
+    if ($phase -eq 'checks') {
+        try {
+            $env:NUMSHARP_DEBUG_GUARD_PAGES = '1'
+            python -B confirm15.py checks.jsonl @pair --cpus 2 4 --ids checks.txt --check-only
+        } finally {
+            $env:NUMSHARP_DEBUG_GUARD_PAGES = $null
+        }
+        continue
+    }
+    $cost = if ($phase -eq 'official') { @('--rounds','9','--ms','10') } else { @('--rounds','7','--ms','4') }
+    python -B confirm15.py "$phase-forward.jsonl" @pair --cpus 2 4 --ids "$phase.txt" @cost
+    python -B confirm15.py "$phase-reverse.jsonl" @pair --cpus 6 8 --ids "$phase.txt" @cost --reverse
+}
+```
+
+To repeat parity with the oracle pin, run the `--check-only` invocation with
+NumPy 2.4.2 and a new output filename. Timings require NumPy 2.5.4. For
+the [longer rechecks](../../../docs/plans/partition-journey5-recheck.csv),
+select the IDs for each host and runtime and use `--rounds 13 --ms 15`
+for both orders.
+
+Each result must contain the original bits or a complete index permutation.
+The validator checks the requested values and sorts only the intervals
+between ranks to verify both sides. An `order` verdict allows a valid
+permutation that differs from NumPy. The `reordered` field compares
+the candidate with the prior NumSharp build. Preserve full identity on
+the multi-rank and signed-zero controls when accepting a run.
+
 ## Exponential group replay
 
 [Results](../../../docs/plans/exponential-journey5.md) · [Cases](../../../docs/plans/exponential-journey5-cases.csv)

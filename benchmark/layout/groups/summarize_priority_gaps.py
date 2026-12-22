@@ -68,17 +68,18 @@ def replay(rows, focus=FOCUS, versions=("8", "10"), member=None):
                 yield host, version, name, dtype, len(items), *scores
 
 
-STUDIES = {
-    "worker2-priority-gaps": FOCUS,
-    "worker2-priority-products": {"Tensor products", "Broadcast arithmetic"},
-}
+STUDIES = (
+    ("worker2-priority-gaps", "paired", FOCUS),
+    ("worker2-priority-products", "paired", {"Tensor products", "Broadcast arithmetic"}),
+    ("partition-journey5", "official", {"Partition"}),
+)
 
 
 def latest():
     """Keep the original screen for unmodified groups. Never mix hosts or dtypes."""
     scores = {}
-    for study, focus in STUDIES.items():
-        for host, version, name, dtype, n, before, after, speedup, *_ in replay(read(f"{study}-paired"), focus):
+    for study, source, focus in STUDIES:
+        for host, version, name, dtype, n, before, after, speedup, *_ in replay(read(f"{study}-{source}"), focus):
             if version == "10":
                 assert (host, name, dtype) not in scores
                 scores[host, name, dtype] = n, before, after, speedup
@@ -100,8 +101,8 @@ def residuals():
     """Factor each worker2 shortfall into the two cross-host time ratios."""
     rows = read("worker2-priority-gaps-screen")
     matched = {}
-    for study in STUDIES:
-        for r in read(f"{study}-paired"):
+    for study, source, _ in STUDIES:
+        for r in read(f"{study}-{source}"):
             if r["runtime"] == "10":
                 matched[r["pair"], r["host"]] = r
     for row in rows:
@@ -130,8 +131,8 @@ if __name__ == "__main__":
     print("Screen — group, dtype, cases, Windows, worker2, Windows median, worker2 median")
     for row in screen(read("worker2-priority-gaps-screen")):
         print(*row[:3], *(f"{x:.4f}" for x in row[3:]))
-    for stem, focus in STUDIES.items():
-        for study, versions in [("paired", ("8", "10")), ("replay", ("10",))]:
+    for stem, source, focus in STUDIES:
+        for study, versions in [(source, ("8", "10")), ("replay", ("10",))]:
             print(study, "— host, runtime, group, dtype, cases, before, after, speedup, forward, reverse, median")
             for row in replay(read(f"{stem}-{study}"), focus, versions):
                 print(*row[:5], *(f"{x:.4f}" for x in row[5:]))

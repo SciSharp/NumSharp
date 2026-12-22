@@ -4,7 +4,8 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using NumSharp;
 
-record Case(string Op, string Dtype, string Layout, long[] Parent, long[] Shape, long[] Right, int K);
+record Case(string Op, string Dtype, string Layout, long[] Parent, long[] Shape, long[] Right, int K,
+            int? Axis = -1, int[] Ranks = null);
 
 sealed class Probe : IDisposable
 {
@@ -124,8 +125,17 @@ sealed class Probe : IDisposable
             "literal-multiply" => () => a * 2.0,
             "matvec" => () => np.matvec(a, b),
             "tensordot" => () => np.tensordot(a, b, axes: 1),
-            "partition" => () => np.partition(a, k),
-            "argpartition" => () => np.argpartition(a, k),
+            "partition" when c.Ranks != null => () => np.partition(a, c.Ranks, c.Axis),
+            "argpartition" when c.Ranks != null => () => np.argpartition(a, c.Ranks, c.Axis),
+            "partition" => () => np.partition(a, k, c.Axis),
+            "argpartition" => () => np.argpartition(a, k, c.Axis),
+            "a.argpartition" => () => a.argpartition(k),
+            "a.partition" => () =>
+            {
+                var copy = a.copy();
+                copy.partition(k);
+                return copy;
+            },
             "sort" => () => np.sort(a),
             "argsort" => () => np.argsort(a),
             "diag" => () => np.diag(a, k),

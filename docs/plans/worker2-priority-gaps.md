@@ -10,10 +10,11 @@
 | Verify dtype, values, layout, errors and memory safety | Complete. [22,196 checks](worker2-priority-gaps-checks.csv) and [oracle verdicts](worker2-priority-gaps-oracle.csv) |
 | Address #9 and #15 | [Tensor products and broadcast arithmetic](worker2-priority-products.md) |
 | Recheck the slower cube-root layouts | [Exceptional values and byte inputs](worker2-priority-roots.md) |
+| Close #11 on worker2 | [Partition and argpartition](partition-journey5.md) on .NET 8 and 10 |
 
 ## Top 15 status
 
-**11 of 15 groups now beat NumPy on worker2, up from seven.** The count for ranked dtypes rose from 19 of 46 to 25. The six that crossed 1× were complex FFT int32 and complex128, real FFT int32, powers and roots int32 and float64, and broadcast arithmetic float64. The [latest scorecard](worker2-priority-gaps-latest.csv) compares every dtype on both hosts. Windows leads on 44 of the 46 dtype slices. Its two exceptions are tensor products float64 and partition int32.
+**12 of 15 groups now beat NumPy on worker2, up from seven.** The [latest scorecard](worker2-priority-gaps-latest.csv) puts 29 of 46 group and dtype combinations above 1× on worker2, up from 19. The [partition follow-up](partition-journey5.md) accounts for the latest four gains. Windows leads on 45 of 46 combinations. The remaining gap is float64 tensor products.
 
 | # | Group | Windows screen | Worker2 screen | Windows latest | Worker2 latest | Worker2 dtypes below 1× |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
@@ -27,26 +28,25 @@
 | 8 | Circular trig | 1.574× | 0.653× | 1.574× | 0.653× | float32 0.364×, float64 0.533× |
 | 9 | Tensor products | 1.172× | 0.962× | 1.962× | 1.735× | float64 0.824× |
 | 10 | Powers and roots | 1.693× | 0.835× | 2.602× | 1.852× | — |
-| 11 | Partition | 1.284× | 0.717× | 1.284× | 0.717× | float32 0.872×, float64 0.840×, int32 0.567×, int64 0.635× |
+| 11 | [Partition](partition-journey5.md) | 1.284× | 0.717× | 1.894× | 1.242× | — |
 | 12 | Ranges and grids | 3.030× | 1.055× | 3.030× | 1.055× | — |
 | 13 | Sort | 1.722× | 1.026× | 1.722× | 1.026× | float64 0.790× |
 | 14 | Unique | 1.847× | 1.171× | 1.847× | 1.171× | float64 0.741× |
 | 15 | Broadcast arithmetic | 2.803× | 1.068× | 2.312× | 1.455× | — |
 
-The two screen columns are the initial .NET 10 run. Latest uses the paired results for the five groups above, and the screen elsewhere. Those five results come from the builds that changed each family. The small final cube-root follow-up is measured separately. Each column preserves the original membership. Do not divide a later result by an earlier screen result to estimate a speedup. Use the direct comparisons below. The 15-dtype stress cases have separate denominators.
+The two screen columns are the initial .NET 10 run. Latest uses the paired results for six groups, and the screen elsewhere. Those six results come from the builds that changed each family. The small final cube-root follow-up is measured separately. Each column preserves the original membership. Do not divide a later result by an earlier screen result to estimate a speedup. Use the direct comparisons below. The 15-dtype stress cases have separate denominators.
 
 ### Open work by member
 
-Using the same geometric weights at each level, focus on these members for the four groups below one. The required speedup applies to the **whole group** from its current worker2 score. The [screen](worker2-priority-gaps-screen.csv) also retains timings for each individual alias.
+Using the same geometric weights at each level, focus on these members for the three groups below one. The required speedup applies to the **whole group** from its current worker2 score. The [screen](worker2-priority-gaps-screen.csv) also retains timings for each individual alias.
 
 | Priority | Group | Worker2 member ratios | Group speedup to break even |
 | --- | --- | --- | ---: |
-| #11 | Partition | partition 0.559×, argpartition 0.919× | 1.40× |
 | #8 | Circular trig | tan 0.227×, sin 1.099×, cos 1.115× | 1.53× |
 | #3 | Inverse hyperbolic | arcsinh 0.279×, arctanh 0.320×, arccosh 0.379× | 3.09× |
 | #2 | Inverse trig | arctan 0.238×, arccos 0.253×, arcsin 0.298×, arctan2 0.533× | 3.20× |
 
-Partition loses the most on int32 values (0.362× for `partition` alone). The circular group has a specific bottleneck in `tan`, with float32 at 0.127× and float64 at 0.164×. Both inverse groups lose across the floating-point members. Among dtype slices just below one, float64 logarithms stand at 0.957×. Only `log10` trails NumPy for that dtype (0.665×). For inverse trig int32, `arctan` is lowest at 0.592×.
+The circular group has a specific bottleneck in `tan`, with float32 at 0.127× and float64 at 0.164×. Both inverse groups lose across the floating-point members. Among dtype slices just below one, float64 logarithms stand at 0.957×. Only `log10` trails NumPy for that dtype (0.665×). For inverse trig int32, `arctan` is lowest at 0.592×.
 
 ### Why worker2 is different
 

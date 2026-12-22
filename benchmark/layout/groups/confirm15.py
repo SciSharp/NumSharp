@@ -44,15 +44,18 @@ def time_rounds(fn, sides, reverse, rounds, ms):
 
 def run(args):
     pin(args.cpus)
-    if np.__version__ != "2.5.4":
+    pinned_check = args.partitions and args.check_only and np.__version__ == "2.4.2"
+    if np.__version__ != "2.5.4" and not pinned_check:
         raise RuntimeError("Use the study's NumPy 2.5.4 environment")
     np.seterr(all="ignore")
-    prepare_case = prepare
+    prepare_case, compare_result = prepare, None
     population = cases(survey=True)
     focused = (args.asin or args.exponential or args.logarithms or args.hyperbolic or args.radix
-               or args.atan2 or args.implementation or args.priorities or args.products)
+               or args.atan2 or args.implementation or args.priorities or args.products or args.partitions)
     if focused:
-        if args.products:
+        if args.partitions:
+            from partitioning import campaign, fixture, compare as compare_result
+        elif args.products:
             from products import campaign, fixture
         elif args.priorities:
             from priorities import campaign, fixture
@@ -99,7 +102,8 @@ def run(args):
             for name, send in workers.items():
                 results[name] = {}
                 tag, calls[name] = validate(case, paths[name], send, results[name], prepare_case,
-                                            audit_output=args.priorities or args.products)
+                                            audit_output=args.priorities or args.products or args.partitions,
+                                            compare_result=compare_result)
                 results[name]["check"] = tag
             record.update(results["cs"])
             timed = {}
@@ -114,6 +118,12 @@ def run(args):
                 if focused:
                     fields = ("check", "actual", "digest", "output", "output_flags", "output_strides",
                               "error", "managed_error", "observed")
+                    if args.partitions and old["check"] in COMPARABLE and record["check"] in COMPARABLE:
+                        # Each engine passed the full permutation and rank checks.
+                        # NaN payloads, duplicates and unselected order can affect the digest.
+                        record["reordered"] = old["digest"] != record["digest"]
+                        if profile not in ("many", "zero"):
+                            fields = tuple(k for k in fields if k not in ("check", "digest"))
                     changed = [field for field in fields if old.get(field) != record.get(field)]
                     if changed:
                         record["changed"] = changed
@@ -140,6 +150,7 @@ if __name__ == "__main__":
     suites.add_argument("--asin", action="store_true", help="Run the float64 arcsin campaign")
     suites.add_argument("--atan2", action="store_true", help="Run the dense arctan2 campaign")
     suites.add_argument("--radix", action="store_true", help="Run the Fourier prime-radix campaign")
+    suites.add_argument("--partitions", action="store_true", help="Run the partition and argpartition cases")
     suites.add_argument("--products", action="store_true", help="Run the tensor product and broadcast cases")
     suites.add_argument("--priorities", action="store_true", help="Run the Fourier, powers and roots workloads")
     suites.add_argument("--exponential", action="store_true", help="Run the exponential group and edge cases")

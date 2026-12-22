@@ -4,7 +4,7 @@
 
 The implementation pass targeted dense float64 hyperbolic functions on worker2 and a shared Fourier pass on both machines. [See the measured changes](#implementation-results) for a direct comparison against the refreshed baseline, including the unchanged controls.
 
-**22 December follow-up.** The [new top-15 scorecard](worker2-priority-gaps.md#top-15-status) measures the same 532 ranked cases after the intervening journey5 changes. Eleven groups now lead NumPy on worker2 and all fifteen lead on Windows. The original survey below retains its historical values. See the [dtype breakdown](worker2-priority-gaps-latest.csv), [cross-host timings for remaining gaps](worker2-priority-dtypes.md), [Fourier and powers results](worker2-priority-gaps.md#paired-performance), [tensor products and broadcasts](worker2-priority-products.md), and [cube-root controls](worker2-priority-roots.md).
+**22 December follow-up.** The [new top-15 scorecard](worker2-priority-gaps.md#top-15-status) measures the same 532 ranked cases after the intervening journey5 changes. The [partition follow-up](partition-journey5.md) brings worker2 to twelve groups ahead of NumPy. All fifteen lead on Windows. The original survey below retains its historical values. See the [dtype breakdown](worker2-priority-gaps-latest.csv), [cross-host timings for remaining gaps](worker2-priority-dtypes.md), [Fourier and powers results](worker2-priority-gaps.md#paired-performance), [tensor products and broadcasts](worker2-priority-products.md), and [cube-root controls](worker2-priority-roots.md).
 
 ## Status
 

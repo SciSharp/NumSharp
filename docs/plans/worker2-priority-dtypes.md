@@ -1,6 +1,6 @@
 # Why the remaining dtype scores differ on worker2
 
-**22 December 2026.** The [top-15 scorecard](worker2-priority-gaps.md#top-15-status) now has 25 of 46 ranked group and dtype combinations above NumPy on worker2. Of the remaining 21, **19 beat NumPy on Windows**. Float64 tensor products and int32 partition still trail on both machines.
+**22 December 2026.** On worker2, 29 of the 46 [ranked group and dtype combinations](worker2-priority-gaps.md#top-15-status) exceed 1×. Of the remaining 17, **16 beat NumPy on Windows**. Float64 tensor products still trail on both machines. The [partition follow-up](partition-journey5.md#per-dtype) moved all four combined dtype scores above 1×, though integer value selection still trails NumPy on worker2.
 
 ## What would move a score above one
 
@@ -11,7 +11,6 @@ The following are break-even calculations using the original equal weights. They
 | #2 inverse trig int32 | 0.988× | arctan | 1.048× | Compare promotion and lookup cost on dense and stepped inputs, including a late table miss |
 | #5 logarithms float64 | 0.957× | log10 | 1.193× | Separate the ordinary vector loop from scalar repairs around powers of ten |
 | #1 hyperbolic float32 | 0.902× | cosh | 1.362× | Profile range reduction and overflow handling against the current vector loop |
-| #11 partition overall | 0.717× | partition | 1.948× | Time copying, block scanning and swapping separately, retaining the pivot and tie order |
 | #8 circular trig overall | 0.653× | tan | 3.590× | Measure range reduction and scalar fallbacks by precision on each CPU |
 
 In the inverse groups, all float32 and float64 members are below 1×. The near-parity int32 opportunity is only one dtype. An int32 improvement alone would leave a large floating-point gap.
@@ -37,15 +36,11 @@ In the inverse groups, all float32 and float64 members are below 1×. The near-p
 | 8 | Circular trig | float32 | 1.385× | 0.364× | 0.415× | 1.576× | `tan` 0.127× |
 | 8 | Circular trig | float64 | 1.090× | 0.533× | 0.925× | 1.891× | `tan` 0.164× |
 | 9 | Tensor products | float64 | 0.828× | 0.824× | 1.858× | 1.869× | `matmul` 0.543× |
-| 11 | Partition | float32 | 1.415× | 0.872× | 0.763× | 1.239× | `partition` 0.712× |
-| 11 | Partition | float64 | 1.374× | 0.840× | 0.763× | 1.247× | `partition` 0.755× |
-| 11 | Partition | int32 | 0.920× | 0.567× | 0.777× | 1.262× | `partition` 0.362× |
-| 11 | Partition | int64 | 1.520× | 0.635× | 0.542× | 1.297× | `partition` 0.500× |
 | 13 | Sort | float64 | 1.305× | 0.790× | 0.790× | 1.306× | `sort` 0.560× |
 | 14 | Unique | float64 | 1.194× | 0.741× | 0.848× | 1.366× | `unique_values` 0.670× |
 
 - In **seven** cases both libraries were faster on worker2. NumPy improved more. For float64 logarithms, NumPy took 35.1% of its Windows time and NumSharp took 39.2%.
-- In **twelve** cases NumPy ran faster and NumSharp ran slower. For float32 inverse trig, NumPy took 10.6% of its Windows time while NumSharp took 117.7%.
+- In **eight** cases NumPy ran faster and NumSharp ran slower. For float32 inverse trig, NumPy took 10.6% of its Windows time while NumSharp took 117.7%.
 - In **two** cases both libraries took longer. Float16 inverse trig and float64 tensor products lost more time in NumSharp. The float64 tensor ratios were nearly the same across hosts.
 
-Use the [summary script](../../benchmark/layout/groups/summarize_priority_gaps.py) to reproduce these numbers. The script checks that multiplying Windows NPY/NS by NumPy W/L and dividing by NumSharp W/L yields worker2 NPY/NS. It uses the [fixed screen](worker2-priority-gaps-screen.csv) for untouched groups and the [Fourier and powers](worker2-priority-gaps-paired.csv) and [products and broadcasts](worker2-priority-products-paired.csv) .NET 10 pairs for the changed groups. These times capture the host, OS, runtime and numerical library together. They cannot identify a particular SIMD instruction as the cause.
+Use the [summary script](../../benchmark/layout/groups/summarize_priority_gaps.py) to reproduce these numbers. The script checks that multiplying Windows NPY/NS by NumPy W/L and dividing by NumSharp W/L yields worker2 NPY/NS. It uses the [fixed screen](worker2-priority-gaps-screen.csv) for untouched groups and the [Fourier and powers](worker2-priority-gaps-paired.csv), [products and broadcasts](worker2-priority-products-paired.csv) and [partition](partition-journey5-official.csv) .NET 10 pairs for the changed groups. These times capture the host, OS, runtime and numerical library together. They cannot identify a particular SIMD instruction as the cause.

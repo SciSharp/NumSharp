@@ -13,6 +13,44 @@ class ImplementationTests(unittest.TestCase):
     def setUpClass(cls):
         cls.rows = list(campaign())
 
+    def test_partition_replay(self):
+        import csv
+        from cases import CODES, LAYOUTS
+        from partitioning import campaign as selections, fixture as inputs, original_key
+
+        rows = list(selections())
+        self.assertEqual(len(rows), 3874)
+        self.assertEqual(len(set(rows)), len(rows))
+        scores = Path(__file__).resolve().parents[3] / "docs/plans/worker2-priority-gaps-screen.csv"
+        with scores.open(encoding="utf8", newline="") as source:
+            expected = {r["pair"] for r in csv.DictReader(source) if r["group"] == "Partition"}
+        self.assertEqual(expected, {original_key(c) for c in rows if original_key(c)})
+        self.assertEqual(len(expected), 36)
+        for op in ("partition", "argpartition"):
+            for profile in ("views", "axis0", "flat", "many"):
+                self.assertEqual({c[2:4] for c in rows if c[:2] == (profile, op)},
+                                 {(d, l) for d in CODES for l in LAYOUTS} - {("decimal", "unaligned")})
+        hashes = {"float32": "b7e2ab0eec2e2cf2", "float64": "9bdf8b077ed4ed47",
+                  "int32": "debb5093e5ef362d", "int64": "170e16bc6317241a"}
+        with tempfile.TemporaryDirectory() as folder:
+            for case in rows[:36]:
+                if case[4] == (1000,):
+                    _, a, _, _ = inputs(case, Path(folder))
+                    self.assertEqual(hashlib.sha256(a.tobytes()).hexdigest()[:16], hashes[case[2]])
+
+    def test_partition_validation(self):
+        import numpy as np
+        from partitioning import compare
+
+        a = np.array([4., 2., -0., 0., 6., 8.])
+        r = {"Op": "partition", "K": 3}
+        expected = np.sort(a)
+        self.assertEqual(compare(r, a, expected, np.array([2., 0., -0., 4., 8., 6.])), "order")
+        self.assertEqual(compare(r, a, expected, np.array([2., 0., 0., 4., 8., 6.])), "permutation")
+        self.assertEqual(compare(r, a, expected, np.array([6., 0., -0., 4., 8., 2.])), "partition")
+        r["Op"] = "argpartition"
+        self.assertEqual(compare(r, a, np.argpartition(a, 3), np.array([1, 2, 2, 0, 4, 5])), "indices")
+
     def test_product_replay(self):
         from cases import CODES, LAYOUTS
         from products import campaign as products, fixture as inputs

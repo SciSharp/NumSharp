@@ -73,7 +73,7 @@ def compare(op, a, expect, actual, k):
     return "ulp" if np.all(np.maximum(u, v) - np.minimum(u, v) <= 4) else "value"
 
 
-def validate(case, path, send, result, prepare_case=prepare, audit_output=False):
+def validate(case, path, send, result, prepare_case=prepare, audit_output=False, compare_result=None):
     _, op, dtype, layout, shape, k = case
     request, a, b, call = prepare_case(case, path)
     before = state(a, dtype)
@@ -125,6 +125,8 @@ def validate(case, path, send, result, prepare_case=prepare, audit_output=False)
             result["widened"] = compare(op, a, expected.astype(ret), actual, k)
         return "output-dtype", None
     actual = np.fromfile(path / "out.bin", dtype=expected.dtype).reshape(expected.shape)
+    if compare_result is not None:
+        return compare_result(request, a, expected, actual), call
     return compare(op, a, expected, actual, k), call
 
 
