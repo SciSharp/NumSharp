@@ -338,7 +338,7 @@ namespace NumSharp.Tests.Backends.Iterators
                 var types = new[] { x.typecode, e.typecode };
                 if (tree.ResolveNumPyTypes(types, out var nodeTypes) != loop)
                     continue;
-                bool fused = NDExprStepNodes.Of(tree, nodeTypes, null).StandingStill(new[] { x, e }, target, mask) is not null;
+                bool fused = NDExprStepNodes.Of(tree, nodeTypes, null).StandingStill(NDExprProgram.Build(tree, types), new[] { x, e }, target, mask) is not null;
                 bool numPy = DefaultEngine.NumPyPowerTakesStrideZeroLoop(x, e, target, mask, loop, iteration);
                 fused.Should().Be(numPy, "round {0}: {1} ** {2}, out {3}, where {4}", round, Describe(x), Describe(e),
                     target is null ? "none" : Describe(target), mask is null ? "none" : Describe(mask));

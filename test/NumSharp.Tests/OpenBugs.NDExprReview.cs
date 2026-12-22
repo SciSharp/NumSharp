@@ -876,23 +876,23 @@ namespace NumSharp.Tests
         }
 
         // ============================================================================
-        //  DIVERGENCE: the fresh result's K-order layout is taken over the tree's leaves, not over NumPy's statements.
+        //  FIXED 2026-12-22 (regression pin): the fresh result's K-order layout was taken over the tree's leaves, not over
+        //  NumPy's statements (now NDExpr.Layouts.cs and DefaultEngine.Evaluate.Layouts.cs).
         //
-        //  DefaultEngine.KeepOrderLayout documents the limit ("A tree whose intermediate permutations disagree with each
-        //  other could still differ (no such tree is known to the oracle)"); the fuzz found the tree. A broadcast operand
-        //  abstains from NpyIter's axis ordering, but the INTERMEDIATE NumPy computes from it is a fresh C-ordered array
-        //  that does not: `(a * 2) + b` with a row broadcast to (3, 17) and an F-ordered b is C-contiguous in NumPy (C
-        //  wins the conflict between the C intermediate and b), and F-contiguous fused, where a still abstains. The
-        //  values are equal; only the layout of the returned array differs.
+        //  The fuzz found the tree. A broadcast operand abstains from NpyIter's axis ordering, but the INTERMEDIATE NumPy
+        //  computes from it is a fresh C-ordered array that does not: `(a * 2) + b` with a row broadcast to (3, 17) and an
+        //  F-ordered b is C-contiguous in NumPy (C wins the conflict between the C intermediate and b), and was F-contiguous
+        //  fused, where a still abstained. The values were equal, and a sum over them was not: 57 of 4,000 random sums had
+        //  other last bits. More in NDEvaluateStatementLayoutTests.
         // ============================================================================
 
         /// <summary>
         ///     <c>(a * 2) + b</c> with a broadcast <c>a</c> and an F-ordered <c>b</c> is laid out as NumPy lays out the
         ///     statement sequence: C-contiguous (NumPy 2.5.4: <c>flags.c_contiguous</c> True, <c>f_contiguous</c> False).
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while the broadcast leaf abstains for
+        /// <exception cref="Exception">The assertion framework's failure exception when the broadcast leaf abstains for
         ///     the whole tree.</exception>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-review-2026-11-21-keeporder-through-an-intermediate")]
+        [TestMethod]
         public void KeepOrderLayout_ThroughABroadcastOperandsIntermediate_IsNumPys()
         {
             using var row = np.arange(17).astype(NPTypeCode.Double);

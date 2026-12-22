@@ -101,7 +101,7 @@ namespace NumSharp.Tests
         /// <param name="call">The call; it must dispose everything it makes.</param>
         /// <returns>The number of buffers.</returns>
         /// <remarks>The counters are the process's, so a caller runs under <c>[DoNotParallelize]</c>.</remarks>
-        private static long BuffersTakenBy(Action call)
+        internal static long BuffersTakenBy(Action call)
         {
             call();   // compile, and fill any first-use cache
             call();

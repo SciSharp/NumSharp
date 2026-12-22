@@ -46,6 +46,10 @@ namespace NumSharp.Backends
                                   && !options.HasDtype && !options.HasExplicitOrder
                                   && options.Casting == NPY_CASTING.NPY_SAME_KIND_CASTING;
 
+            // A root statement with no keyword is the answer in the layout NumPy gives it, unless an internal evaluation wants
+            // the fused one's (C, or F over F operands).
+            bool isAnswer = rootIsLast && @out is null && options.IsCallerKeepOrder && !options.HasWhere && !options.HasDtype;
+
             NDArray returned = null;
             try
             {
@@ -53,16 +57,16 @@ namespace NumSharp.Backends
                 {
                     bool last = k == count - 1;
                     all[n + k] = RunStatement(plan.Statements[k], all, keywordsToRoot && last ? @out : null,
-                        keywordsToRoot && last ? options.Where : null, keepsLayout: rootIsLast && last, out behind[k]);
+                        keywordsToRoot && last ? options.Where : null, keepsLayout: rootIsLast && last && !isAnswer, out behind[k]);
                 }
 
                 if (keywordsToRoot)
                     return returned = all[n + count - 1];
 
-                // A plain root statement is already the answer when it has the layout the fused evaluation would allocate;
-                // otherwise (and for every other plan) the remainder runs with the call's keywords.
-                if (rootIsLast && @out is null && !options.HasWhere && !options.HasDtype
-                    && !options.HasExplicitOrder && HasEvaluateLayout(all[n + count - 1], program.IteratorOperands(inputs)))
+                // Otherwise it is the answer when it has the layout asked for; if not, and for every other plan, the remainder
+                // runs with the call's keywords. A view of a buffer that this call releases is copied by it too.
+                if (behind[count - 1] is null && (isAnswer || rootIsLast && @out is null && !options.HasWhere && !options.HasDtype
+                    && !options.HasExplicitOrder && HasEvaluateLayout(all[n + count - 1], program.IteratorOperands(inputs))))
                     return returned = all[n + count - 1];
 
                 var remainderOps = new NDArray[plan.RemainderInputs.Length];

@@ -198,9 +198,8 @@ mapped memory ends. Two tools make it fail:
   `OpenBugs.NDExprReview.cs` holds the 2026-11-21 review of `NDExpr` / `np.evaluate` (64,000 random trees against NumPy
   2.5.4 through every internal route, and a read of the binding, typing and host code), each asserted with NumPy's
   printed answers. Still open: an operand of a positional list the tree does not read
-  joins the broadcast of an elementwise tree; a C# string
-  literal cannot stand in a positional tree; and
-  the K-order result layout through a broadcast operand's intermediate. Regression pins since their fixes (2026-11-21, and
+  joins the broadcast of an elementwise tree, and a C# string
+  literal cannot stand in a positional tree. Regression pins since their fixes (2026-11-21, and
   2026-12-22 for the kernel's stack frame (it grew with the square of the operands: 90 arrays or a 600-node chain ended the
   process; the pin measures the stack a kernel writes on a 64 MB thread), a reduction's `out=` rule, the integer axis mean,
   a literal node used twice, which was typed once, and `NDExpr.Clip`, two steps where np.clip is one three-operand ufunc): a
@@ -234,7 +233,8 @@ mapped memory ends. Two tools make it fail:
   recurrence ended the process and a factory that reads its argument twice called a delegate twice;
   `NDEvaluateSharedNodeTests`), `KernelSize` (a formula of 7 arrays or 14 nodes ran out of the JIT's 1,024 tracked variables;
   `NDEvaluateLargeTreeTests`), `ScalarOperands` (`Power` and `Clip` ran NumPy's array loop where NumPy runs its scalar-operand
-  one; `NDEvaluateStepTests`), a delegate over a 0-d array, `NDExpr.Select` as np.select (`NDEvaluateSelectTests`). A garbage collection on the measuring thread writes deeper than the call, so a stack pin with
+  one; `NDEvaluateStepTests`), a delegate over a 0-d array, `NDExpr.Select` as np.select (`NDEvaluateSelectTests`), the layout of a result through an
+  intermediate (`NDEvaluateStatementLayoutTests`). A garbage collection on the measuring thread writes deeper than the call, so a stack pin with
   a tight bound takes the smallest of a few measurements.
 - The LIFETIME OpenBugs (lost GC anchors) live in the Oracle project, because the bug exists only in optimized code and
   needs the lifetime child process (`oracle.md`): none is open; a new open gap gets a `Lifetime_LT<nn>_*` test beside the

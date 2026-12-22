@@ -54,6 +54,16 @@ namespace NumSharp.Tests.Fuzz
 
         internal static NDArray[] EvaluateOutFromCorpus(IReadOnlyDictionary<string, JsonElement> p, NDArray[] ops)
         {
+            // params["strides"] = true (block C18): the result and its strides in elements, 0 along an axis of one element.
+            if (p.TryGetValue("strides", out var strides) && strides.ValueKind == JsonValueKind.True)
+            {
+                var laid = np.evaluate(BuildEvaluateTree(p, ops, ops.Length));
+                var steps = new long[laid.ndim];
+                for (int i = 0; i < steps.Length; i++)
+                    steps[i] = laid.shape[i] == 1 ? 0 : laid.Shape.strides[i];
+                return new[] { laid, np.array(steps) };
+            }
+
             // params["where"]=true (plan P4.5) appends the boolean mask as the LAST operand, AFTER out:
             // the operand list is [inputs…, out, mask]. Without it, out is the last operand.
             bool hasWhere = p.TryGetValue("where", out var w) && w.ValueKind == JsonValueKind.True;

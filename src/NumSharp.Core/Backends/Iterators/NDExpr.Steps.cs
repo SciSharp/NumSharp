@@ -308,7 +308,7 @@ namespace NumSharp.Backends.Iteration
         /// <summary>An operand of such a node, as its ufunc call receives it.</summary>
         /// <param name="Reads">The streamed inputs it is computed from; none for a value that stands still.</param>
         /// <param name="IsLeaf">Whether it is the caller's array itself, with that array's strides. Any other is a new array to
-        ///     NumPy, dense and in the K order of what it is computed from.</param>
+        ///     NumPy, dense and laid out as the statements before it decide (NDExpr.Layouts.cs).</param>
         /// <param name="Dtype">Its dtype before the call casts it.</param>
         internal readonly record struct Operand(int[] Reads, bool IsLeaf, NPTypeCode Dtype);
 
@@ -428,6 +428,7 @@ namespace NumSharp.Backends.Iteration
         /// <summary>
         ///     The nodes for which NumPy runs its other loop in this call.
         /// </summary>
+        /// <param name="program">The program these nodes belong to.</param>
         /// <param name="inputs">The call's inputs.</param>
         /// <param name="out">The call's <c>out=</c>, or null.</param>
         /// <param name="where">The call's <c>where=</c>, or null.</param>
@@ -438,13 +439,13 @@ namespace NumSharp.Backends.Iteration
         ///     value repeated along some axis has to be looked into, and most calls repeat none. That is asked of all the nodes
         ///     together first, with a comparison per input.
         /// </remarks>
-        internal bool[] StandingStill(NDArray[] inputs, NDArray @out, NDArray where)
+        internal bool[] StandingStill(NDExprProgram program, NDArray[] inputs, NDArray @out, NDArray where)
         {
             if (!RepeatsAnInput(inputs, @out, where))
                 return null;
             bool[] still = null;
             for (int i = 0; i < _entries.Length; i++)
-                if (Repeats(_entries[i], inputs, @out, where) && DefaultEngine.StandsStillInNumPy(_entries[i], inputs, @out, where))
+                if (Repeats(_entries[i], inputs, @out, where) && DefaultEngine.StandsStillInNumPy(program, _entries[i], inputs, @out, where))
                     (still ??= new bool[_entries.Length])[i] = true;
             return still;
         }

@@ -151,7 +151,7 @@ namespace NumSharp.Backends
         /// (when <paramref name="allowF"/>) all F-contiguous, or (when <paramref name="allowPermuted"/>) any axis
         /// permutation of a dense block that every operand shares (<see cref="IsSharedDensePermutation"/>). That
         /// shared order is what makes "flat memory index k" the same logical element in every operand AND the
-        /// order NumPy reduces in.
+        /// order NumPy reduces in, the child's statements having kept it (<see cref="NDExprLayouts.KeepOneOrder"/>).
         /// </summary>
         /// <param name="child">The reduction's child elementwise program.</param>
         /// <param name="ops">The child's iterator operands (parameters excluded).</param>
@@ -185,7 +185,7 @@ namespace NumSharp.Backends
                 allF &= s.IsFContiguous;
             }
 
-            return allC || allF || (allowPermuted && IsSharedDensePermutation(ops));
+            return allC || (allF || allowPermuted && IsSharedDensePermutation(ops)) && child.Layouts.KeepOneOrder;
         }
 
         /// <summary>

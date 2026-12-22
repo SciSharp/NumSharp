@@ -151,6 +151,11 @@ namespace NumSharp.Backends.Iteration
             }
         }
 
+        /// <inheritdoc/>
+        /// <remarks>np.select fills a new array with the default and copies the choices into it, whatever order they
+        ///     have.</remarks>
+        internal override NDExprLayout ResultLayout(IReadOnlyDictionary<NDExpr, NPTypeCode> types) => NDExprLayout.RowMajor;
+
         // ---- the kernel ----------------------------------------------------------------------
 
         /// <summary>

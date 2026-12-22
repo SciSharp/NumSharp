@@ -25,14 +25,15 @@ NDArray s = np.evaluate(NDExpr.Sum((NDExpr)a * b), @out: x);        // one-pass 
 
 Sources: `Backends/Iterators/NDExpr.cs` (nodes and emission), `NDExpr.Nodes.cs` (what a node is to every pass),
 `NDExpr.SharedNodes.cs` (a node several others read), `NDExpr.Steps.cs` (power and clip over an operand that stands still),
-`NDExpr.Clip.cs` and `NDExpr.Select.cs` (np.clip's and np.select's node), `NDExpr.Blocks.cs` (a large tree as several kernels),
+`NDExpr.Clip.cs` and `NDExpr.Select.cs` (np.clip's and np.select's node), `NDExpr.Layouts.cs` (how the results of NumPy's
+statements lie in memory), `NDExpr.Blocks.cs` (a large tree as several kernels),
 `NDExpr.DeepTrees.cs` (stack for the passes), `NDExpr.Typing.cs` (the per-node result_type pass),
 `NDExpr.Evaluate.cs` (array leaves, binding, operators, `NDExprReduceKind`), `NDExpr.Reductions.cs` (the reductions:
 factories, arguments, `ReduceNode`, `WeightedAverageNode`), `NDExpr.Statements.cs` and `NDExpr.StatementOperand.cs` (the
 parts that run as NumPy statements), `NDExpr.{Program,Structure,Params}.cs` (programs, the structural cache, parameters),
 and the host `Backends/Default/Math/DefaultEngine.Evaluate*.cs` (`.cs` the entry, the elementwise pass and the weighted
 average; `.Reduce.cs` the reductions' two routes; `.StatementPlan.cs` the statements before the kernel; `.Statements.cs` a
-statement's operand; `.Steps.cs` which loop NumPy runs; `.Stream.cs`, `.Stream.Product.cs`, `.ArgStream.cs`, `.MinMax.cs`, `.MinMaxAxis.cs` the streams;
+statement's operand; `.Steps.cs` which loop NumPy runs; `.Layouts.cs` the memory order of a result; `.Stream.cs`, `.Stream.Product.cs`, `.ArgStream.cs`, `.MinMax.cs`, `.MinMaxAxis.cs` the streams;
 `.Trivial.cs`; `.Text.cs`). The kernels' loops: `Backends/Kernels/Direct/DirectILKernelGenerator.FusedLoop.cs`. Semantics are
 pinned in `NDEvaluateTests.cs`.
 
@@ -109,7 +110,7 @@ pinned in `NDEvaluateTests.cs`.
   per input and call.
 - A call that REPEATS an exponent or a bound (a column, one element, a view that repeats itself, an `out=` with more axes)
   asks NumPy's own decision, `NumPyUfuncInputSteps`, through `NDExprStepNodes.StandingStill`. A computed operand is DESCRIBED to
-  it, not computed: the array NumPy's earlier statement would have made is dense, in the K order of what it reads. When some
+  it, not computed: the array NumPy's earlier statement would have made is dense, in the order the next section finds. When some
   node stands still, the same tree compiled with the other loop in those nodes runs (`NDExprProgram.ForStepsOf`, a few
   variants per program). It is one pass either way. A route that runs a program's kernel or streams takes `ForStepsOf` first.
 - An integer power by a literal 0, 1 or 2 is a product (exact in wrapping arithmetic) and has a vector body, as every float
@@ -124,6 +125,23 @@ pinned in `NDEvaluateTests.cs`.
   (`NDExprStatementPlan.AddStillCalls`). A value per element needs an array argument.
 - Gates: `NDEvaluateStepTests` (every kind of exponent and bound against np.power and np.clip, the decision against the port,
   random expressions, the order of computed operands past half the buffer), corpus block C16, `OpenBugs.NDExpr.ScalarOperands.cs`.
+
+## How the results lie in memory
+
+- NumPy lays out every statement's result by that statement's operands, so the expression's leaves do not tell: a broadcast
+  operand has no say in the axis order, the array computed from it has. `r + b` of a broadcast row and a column-major `b` is
+  column-major, `r * 2 + b` row-major. It shows in the strides of the result, in the order `np.sum` adds (its last bits) and in
+  which loop a power runs.
+- `NumPyMemoryOrder` (`DefaultEngine.Evaluate.Layouts.cs`) answers for a program and a call: row-major when no operand has
+  anything against it, the shared order when all have one, else it follows the statements over the strides alone
+  (`FollowStatements`; `NDExprProgram.Layouts` lists them on first use). The root's fresh result, a materialized child
+  (`MaterializeChildNumPyLayout`) and a described operand (`NumPyResultLayout`) all ask it. Never take an order over the leaves.
+- `NDExpr.ResultLayout` names the functions with a rule of their own (`NDExprLayout`): `np.select` is row-major, `astype`
+  sorts the strides (a repeated axis, stride 0, comes out innermost), `np.real` / `np.imag` are views, `np.imag` of real
+  numbers is row-major unless the operand is column-major. A new node that is not a ufunc states its rule there.
+- `where=` is an operand of the last statement and votes with it. A reduction streams over a shared column-major or permuted
+  order only when every statement keeps it (`KeepOneOrder`).
+- Gates: `NDEvaluateStatementLayoutTests`, `NDEvaluateLayoutTests`, corpus block C18 (random expressions with their strides and sums).
 
 ## `np.select`
 
@@ -316,13 +334,11 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
   (a random mask mispredicts half the time: 0.46× the unfused np.where before the same-width plan). Every same-width rule
   reduces to the uniform one when the node's dtype is W, so uniform kernels are emitted unchanged. Gate:
   `NDEvaluateVectorTests` (vector == scalar byte for byte, the plan verdicts).
-- Result layout is NumPy's. A fresh elementwise result of the caller's `order='K'` (the default) is laid out in NpyIter's
-  K order over the call's leaf operands (`KeepOrderLayout`: C for C operands, F for F operands beside a broadcast or 0-d
-  one, a 3-D transpose's own permutation; C wins a conflict); `'A'` is F only when every input is strictly F, `'C'` /
-  `'F'` force. A reduction finishes in NumPy's reduce layout (`NumPyReduceLayout`: the child's K order with the axis
+- Result layout is NumPy's. A fresh elementwise result of the caller's `order='K'` (the default) lies as the last of
+  NumPy's statements leaves it (see "How the results lie in memory"); `'A'` is F only when every input is strictly F, `'C'` /
+  `'F'` force. A streamed reduction finishes in NumPy's reduce layout (`NumPyReduceLayout`: the child's K order with the axis
   removed, or kept at extent 1 at its memory position — `np.sum(t, axis=0, keepdims=True)` of a (3,4,2) transpose has
-  strides (32,8,32); C for `ArgMax` / `ArgMin`). The order is taken over the LEAVES; NumPy decides it per statement, which
-  agrees whenever the operands agree.
+  strides (32,8,32); C for `ArgMax` / `ArgMin`).
 - Trivially iterable calls skip NDIter (`DefaultEngine.Evaluate.Trivial.cs`, a port of NumPy's
   `try_trivial_single_output_loop`): identical dims on every non-0-d operand, each 1-D (any stride) or contiguous in one
   shared C/F order, no cast / `dtype=` / `where=`, and a provided `out` overlapping an input only exactly → the fused

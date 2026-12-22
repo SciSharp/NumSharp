@@ -16394,6 +16394,10 @@ def gen_evaluate():
                     np.copyto(ov, r, casting="same_kind")
                 cases.append(_case("evaluate", params, ops_desc,
                                    _tuple_expected([np.asarray(ov), ob.ravel()]), layout, "mixed", cid=cid))
+            elif params.get("strides"):
+                # block C18: where the result's elements lie, in elements; an axis of one element is never stepped along
+                strides = np.array([0 if d == 1 else s // r.itemsize for d, s in zip(r.shape, r.strides)], "int64")
+                cases.append(_case("evaluate", params, ops_desc, _tuple_expected([r, strides]), layout, "mixed", cid=cid))
             else:
                 cases.append(_case("evaluate", params, ops_desc, _arr_expected(r), layout, "mixed", cid=cid))
             n += 1
@@ -17933,8 +17937,6 @@ def gen_evaluate():
             view = base if view is None else view
             for expr in (f"fmax({chosen},in1)", f"pow(in0,select(gt(in1,li:2),li:2,li:1))", f"clip(in0,{chosen},no:0)", f"clip(in0,no:0,select(gt(in0,in1),in1,in0))"):
                 emit(expr, [(base, view), (b, b)], "select/operand", cid_tag=f"c17/{dt}/{lname}")
-            if lname == "f":
-                continue                            # np.select's result is C-ordered whatever it reads: the order of a sum over it
             for kind in ("sum", "mean", "max", "argmin", "var"):
                 for ax in (None, 0, 1):
                     emit(chosen, [(base, view), (b, b)], "select/reduction", params={"reduce": {"kind": kind, "axis": ax, "keepdims": False}}, cid_tag=f"c17/{dt}/{kind}/{lname}")
@@ -17944,6 +17946,48 @@ def gen_evaluate():
         for last in ("li:300", "lf:0.5"):
             cases_ = [f"eq(in0,li:{k})" for k in range(40)] + [f"add(in1,li:{k})" if k % 3 else f"cast_{('uint16', 'float16')[k % 2]}(in0)" for k in range(40)]
             emit(f"select({','.join(cases_)},{last})", [(which, which), (a, a)], "select/large", cid_tag=f"c17/{dt}[{count}]")
+
+    # ---- C18. how the results lie in memory (fix of 2026-12-22) ----------------------------------------------------
+    # Every statement lays its result out by its own operands, so the expression's leaves alone do not tell: a broadcast operand
+    # has no say, the array computed from it has. np.select, astype, np.real and np.imag have rules of their own. Random
+    # expressions over operands of random axis orders, reversed, repeated and with axes of one element: each result with its
+    # strides, and its sums, whose last bits follow the order the elements lie in.
+    rng = np.random.default_rng(18)
+
+    def _c18_operand(shape):
+        dims = [1 if rng.random() < 0.2 else d for d in shape]
+        if rng.random() < 0.25:
+            dims = dims[int(rng.integers(0, len(shape))):]
+        perm = [int(p) for p in rng.permutation(len(dims))] if rng.random() < 0.6 else list(range(len(dims)))
+        dt = np.dtype(str(rng.choice(["float64", "float64", "float32", "int32", "complex128"])))
+        v = rng.integers(1, 10**6, int(np.prod(dims, dtype=int))) / 7.0
+        base = (v % 100 if dt.kind == "i" else v + 1j * v[::-1] if dt.kind == "c" else v).astype(dt).reshape([dims[p] for p in perm])
+        view = base.transpose([int(p) for p in np.argsort(perm)])[tuple(slice(None, None, -1) if rng.random() < 0.15 else slice(None) for _ in dims)]
+        return base, np.broadcast_to(view, tuple(shape[len(shape) - len(dims):])) if rng.random() < 0.2 else view
+
+    def _c18_tree(size, leaves):
+        if size == 0:
+            return f"in{int(rng.integers(0, leaves))}"
+        op = str(rng.choice(["add", "mul", "sub", "max", "where", "select", "cast", "clip", "neg", "sqrt", "lit", "real", "imag", "abs", "cmp"]))
+        k = int(rng.integers(0, size))
+        sub = lambda n: _c18_tree(n, leaves)
+        return {"where": lambda: f"where(gt({sub(0)},li:50),{sub(k)},{sub(size - 1 - k)})", "select": lambda: f"select(gt({sub(0)},li:50),{sub(k)},{sub(size - 1 - k)})",
+                "clip": lambda: f"clip({sub(k)},no:0,{sub(size - 1 - k)})", "cmp": lambda: f"mul(le({sub(k)},{sub(size - 1 - k)}),li:3)",
+                "cast": lambda: f"cast_{rng.choice(['float32', 'float64', 'int32'])}({sub(size - 1)})", "lit": lambda: f"add(li:1,{sub(size - 1)})",
+                }.get(op, lambda: f"{op}({sub(k)},{sub(size - 1 - k)})" if op in ("add", "mul", "sub", "max") else f"{op}({sub(size - 1)})")()
+
+    for i in range(420):
+        shape = [int(rng.integers(2, 6)) for _ in range(int(rng.integers(2, 5)))]
+        leaves = int(rng.integers(1, 4))
+        ops = [_c18_operand(shape) for _ in range(leaves)]
+        expr = _c18_tree(int(rng.integers(1, 7)), leaves)
+        if re.match(r"(in|real\(|imag\()", expr):
+            expr = f"neg({expr})"                   # a view of an operand is no new array
+        if i % 3:
+            emit(expr, ops, "layouts", params={"strides": True}, cid_tag="c18")
+        else:
+            ax = int(rng.integers(-1, len(shape)))
+            emit(expr, ops, "layouts/sum", params={"reduce": {"kind": "sum", "axis": None if ax < 0 else ax, "keepdims": False}}, cid_tag="c18")
 
     if skipped:
         print(f"  (skipped {skipped} evaluate cells: NumPy raised a non-verbatim error, or complex64 width)")

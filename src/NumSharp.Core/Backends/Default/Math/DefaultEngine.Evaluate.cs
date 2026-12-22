@@ -416,12 +416,14 @@ namespace NumSharp.Backends
             Shape targetShape = wantFOrder
                 ? new Shape(iterShape.dimensions, 'F', copy: false)
                 : iterShape;
-            // order='K' (the default) is NumPy's ufunc output rule, not the strict-F heuristic: the fresh result is laid
-            // out in NpyIter's K order over the call's operands (KeepOrderLayout) - C for C operands, F for F operands
-            // even beside a broadcast or 0-d one, and a 3-D transpose's own permutation, which a C / F choice could
-            // not give (np.evaluate((NDExpr)x * 2) of a permuted x was C where NumPy's x * 2 keeps the permutation).
+            // order='K' (the default) is NumPy's own layout, not the strict-F heuristic: the fresh result lies as the last
+            // of NumPy's statements would leave it (NumPyMemoryOrder) - C for C operands, F for F operands even beside a
+            // broadcast or 0-d one, and a 3-D transpose's own permutation, which a C / F choice could not give
+            // (np.evaluate((NDExpr)x * 2) of a permuted x was C where NumPy's x * 2 keeps the permutation).
             if (@out is null && options.IsCallerKeepOrder)
-                targetShape = KeepOrderLayout(ops, iterShape);
+                targetShape = NumPyMemoryOrder(program, inputs, ops, where, iterShape) is { } memory
+                    ? DenseLayout(iterShape.dimensions, memory)
+                    : iterShape;
 
             var target = @out ?? NewArray(targetType, targetShape, false);
             if (target.size == 0)
@@ -632,47 +634,6 @@ namespace NumSharp.Backends
             }
 
             return anyPureF;
-        }
-
-        /// <summary>
-        /// The layout NumPy's ufunc allocates for a fresh <c>order='K'</c> result over <paramref name="ops"/>: dense,
-        /// positive strides, its axes in NpyIter's K order (<see cref="NumPyIteratorAxisOrder"/>, a port of
-        /// <c>npyiter_find_best_axis_ordering</c>: by stride magnitude, a broadcast / extent-1 axis abstaining, C winning
-        /// a conflict between operands). C for C operands, F for F operands (a broadcast or 0-d operand beside them
-        /// abstains), the shared permutation of permuted operands.
-        /// </summary>
-        /// <param name="ops">The call's iterator operands (each broadcastable to <paramref name="iterShape"/>).</param>
-        /// <param name="iterShape">The iteration (broadcast) shape.</param>
-        /// <returns><paramref name="iterShape"/> itself when the K order is C (or the result has at most one axis), else
-        /// a fresh dense shape over the same dimensions in the K order.</returns>
-        /// <remarks>
-        /// The order is taken over the call's LEAF operands, as the other NumPy-layout routes of np.evaluate take it
-        /// (<c>MaterializeChildNumPyLayout</c>); NumPy decides it per statement over that statement's operands, which
-        /// gives the same order whenever the operands agree and, on a conflict, C either way. A tree whose
-        /// intermediate permutations disagree with each other could still differ (no such tree is known to the oracle).
-        /// </remarks>
-        internal static Shape KeepOrderLayout(NDArray[] ops, Shape iterShape)
-        {
-            int nd = iterShape.NDim;
-            if (nd <= 1 || ops.Length == 0)
-                return iterShape;
-            int[] mem = NumPyIteratorAxisOrder(ops, iterShape);   // logical axes, OUTERMOST first
-            bool isC = true;
-            for (int i = 0; i < nd; i++)
-                isC &= mem[i] == i;
-            if (isC)
-                return iterShape;
-
-            // npyiter_new_temp_array: element strides accumulate from the innermost memory axis outward.
-            long[] dims = iterShape.dimensions;
-            var strides = new long[nd];
-            long acc = 1;
-            for (int i = nd - 1; i >= 0; i--)
-            {
-                strides[mem[i]] = acc;
-                acc *= dims[mem[i]];
-            }
-            return new Shape(dims, strides, copy: false);
         }
 
         /// <summary>

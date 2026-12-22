@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using NumSharp.Backends.Iteration;
@@ -307,9 +308,9 @@ namespace NumSharp.Backends
         }
 
         /// <summary>
-        /// Materialize a computed child in the layout NumPy's own ufunc would allocate for it: a dense, positive-stride
-        /// array whose memory axis order is NpyIter's K-order permutation over the child's operands
-        /// (<see cref="NumPyIteratorAxisOrder"/> — <c>npyiter_new_temp_array</c> lays the output out in the iterator's
+        /// Materialize a computed child in the layout NumPy's last statement would allocate for it: a dense, positive-stride
+        /// array in the memory order that <see cref="NumPyMemoryOrder"/> finds, usually NpyIter's K order over the child's
+        /// operands (<c>npyiter_new_temp_array</c> lays the output out in the iterator's
         /// axis order and never negates its strides, even on an axis the iterator flipped). When that is the layout
         /// <see cref="EvaluateCore"/> would pick on its own (C, or F for an all-strictly-F operand set) the plain fresh
         /// evaluation is returned; otherwise a C buffer over the permuted dims is allocated and the child is evaluated
@@ -331,15 +332,13 @@ namespace NumSharp.Backends
         {
             Shape iter = ResolveInputShape(ops);
             int nd = iter.NDim;
-            int[] mem = NumPyIteratorAxisOrder(ops, iter);
+            int[] mem = NumPyMemoryOrder(child, inputs, ops, null, iter);
             bool heuristicF = AreAllInputsStrictFContig(ops, iter);
 
-            bool isC = true, isF = true;
+            bool isC = mem is null, isF = true;
+            mem ??= Enumerable.Range(0, nd).ToArray();
             for (int i = 0; i < nd; i++)
-            {
-                isC &= mem[i] == i;
                 isF &= mem[i] == nd - 1 - i;
-            }
 
             if ((isC && !heuristicF) || (isF && heuristicF))
             {
@@ -410,8 +409,26 @@ namespace NumSharp.Backends
             var perm = new int[nd];
             for (int d = 0; d < nd; d++)
                 perm[d] = d;
+            SortAxesByVote(st, nop, perm);
 
-            for (int i0 = 1; i0 < nd; i0++)
+            // perm[0] is the innermost axisdata index; memory order outermost-first reads it backwards, and axisdata index
+            // d is logical axis nd-1-d.
+            var mem = new int[nd];
+            for (int i = 0; i < nd; i++)
+                mem[i] = nd - 1 - perm[nd - 1 - i];
+            return mem;
+        }
+
+        /// <summary>
+        /// The sort of <c>npyiter_find_best_axis_ordering</c> (see <see cref="NumPyIteratorAxisOrder"/>) over a table of strides.
+        /// </summary>
+        /// <param name="st">Operand <c>k</c>'s stride along axisdata index <c>d</c>, the last logical axis first, at
+        /// <c>[d * nop + k]</c>; 0 where the operand has no say.</param>
+        /// <param name="nop">The number of operands.</param>
+        /// <param name="perm">The axisdata indices, innermost first, in row-major order; receives the sorted ones.</param>
+        private static void SortAxesByVote(ReadOnlySpan<long> st, int nop, Span<int> perm)
+        {
+            for (int i0 = 1; i0 < perm.Length; i0++)
             {
                 int ipos = i0;
                 int j0 = perm[i0];
@@ -448,13 +465,6 @@ namespace NumSharp.Backends
                     perm[ipos] = j0;
                 }
             }
-
-            // perm[0] is the innermost axisdata index; memory order outermost-first reads it backwards, and axisdata index
-            // d is logical axis nd-1-d.
-            var mem = new int[nd];
-            for (int i = 0; i < nd; i++)
-                mem[i] = nd - 1 - perm[nd - 1 - i];
-            return mem;
         }
     }
 }

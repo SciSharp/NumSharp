@@ -145,7 +145,7 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The program, over the same inputs.</returns>
         internal NDExprProgram ForStepsOf(NDArray[] inputs, NDArray @out, NDArray where)
         {
-            if (_steps?.StandingStill(inputs, @out, where) is not { } still)
+            if (_steps?.StandingStill(this, inputs, @out, where) is not { } still)
                 return this;
             var kept = _stepVariants;
             for (var v = kept; v is not null; v = v.Next)
@@ -168,6 +168,40 @@ namespace NumSharp.Backends.Iteration
             _stepVariants = new StepVariant(still, program, full ? null : kept);
             _stepVariantCount = full ? 1 : _stepVariantCount + 1;
             return program;
+        }
+
+        private NDExprLayouts _layouts;
+
+        /// <summary>
+        /// The statements NumPy runs for this expression, for the memory order of their results. They are listed when a call first
+        /// asks: most programs only ever see operands in one order.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">The program is over text, whose statements are run and not
+        /// described.</exception>
+        internal NDExprLayouts Layouts
+        {
+            get
+            {
+                // Two threads may both list them, to the same effect.
+                if (_layouts is { } known)
+                    return known;
+                if (TextPlan is not null)
+                    throw new InvalidOperationException("a program over text has no list of statements.");
+                try
+                {
+                    return _layouts = List();
+                }
+                catch (InsufficientExecutionStackException)
+                {
+                    return _layouts = NDExprStack.OnLargeStack(List);
+                }
+
+                NDExprLayouts List()
+                {
+                    Bound.ResolveNumPyTypes(InputTypes, out var types, IsParam);
+                    return NDExprLayouts.Of(Bound, types, IsParam);
+                }
+            }
         }
 
         /// <summary>

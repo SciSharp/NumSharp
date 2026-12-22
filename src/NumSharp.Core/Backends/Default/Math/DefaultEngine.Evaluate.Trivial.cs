@@ -173,6 +173,10 @@ namespace NumSharp.Backends
                 // already canonical. Its classification joins the shared order BEFORE the allocation, so a
                 // layout conflict (order='F' over C-contiguous 2-D inputs) declines without allocating.
                 bool wantF = ResolveEvalOrder(order, AreAllInputsStrictFContig(ops, opShape));
+                // np.select's result is row-major over column-major operands too: another order than theirs, the iterator's
+                // business.
+                if (wantF && order is 'K' or 'k' && !program.Layouts.KeepOneOrder)
+                    return null;
                 Shape targetShape = opNdim == 0 ? Shape.NewScalar() : CanonicalResultShape(opShape, wantF);
                 if (opNdim == 0)
                     byteStrides[nIn] = 0;
