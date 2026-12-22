@@ -1165,20 +1165,24 @@ namespace NumSharp.Tests.Backends.Iterators
         }
 
         /// <summary>
-        /// A float16 / decimal result dtype is rejected with a directed <see cref="NotSupportedException"/>
-        /// (a bit-exact reduction there needs a pairwise sum kernel that dtype lacks — the gap M1/M2/
-        /// M4c-summation share); a float16 values tree with WIDER float32 weights (result float32) is fine.
+        /// A float16 or decimal average computes at that dtype (it raised <see cref="NotSupportedException"/> until
+        /// 2026-12-22); a float16 values tree with WIDER float32 weights gives float32. Bits against NumPy:
+        /// <c>NDEvaluateAverageTests.Float16AndDecimal_AreComputed</c>.
         /// </summary>
         [TestMethod]
-        public void M4cAvg_HalfAndDecimal_NotSupported()
+        public void M4cAvg_HalfAndDecimal_ComputeAtTheirDtype()
         {
             var h = np.array(new double[] { 1, 2, 3 }).astype(np.float16);   // f2 · f2 → f2 result
-            Assert.ThrowsException<NotSupportedException>(() => np.evaluate(NDExpr.Average((NDExpr)h, (NDExpr)h)));
+            var rh = np.evaluate(NDExpr.Average((NDExpr)h, (NDExpr)h));
+            Assert.AreEqual(NPTypeCode.Half, rh.typecode);
+            Assert.AreEqual(14.0 / 6, (double)(Half)rh, 1e-3);
 
             var d = np.array(new double[] { 1, 2, 3 }).astype(np.@decimal);
-            Assert.ThrowsException<NotSupportedException>(() => np.evaluate(NDExpr.Average((NDExpr)d, (NDExpr)d)));
+            var rd = np.evaluate(NDExpr.Average((NDExpr)d, (NDExpr)d));
+            Assert.AreEqual(NPTypeCode.Decimal, rd.typecode);
+            Assert.AreEqual(14m / 6m, (decimal)rd);
 
-            // f2 values with wider f4 weights → f4 result: served (not Half)
+            // f2 values with wider f4 weights → f4 result
             var wf = np.array(new float[] { 1, 2, 3 });
             var r = np.evaluate(NDExpr.Average((NDExpr)h, (NDExpr)wf));
             Assert.AreEqual(NPTypeCode.Single, r.typecode);

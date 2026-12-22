@@ -52,8 +52,8 @@ namespace NumSharp.Backends
                     NDArray left = null, right = null, ownL1 = null, ownL2 = null, ownR1 = null, ownR2 = null;
                     try
                     {
-                        left = StageOperand(stage.Left, all, out ownL1, out ownL2);
-                        right = StageOperand(stage.Right, all, out ownR1, out ownR2);
+                        left = StatementOperand(stage.Left, all, out ownL1, out ownL2);
+                        right = StatementOperand(stage.Right, all, out ownR1, out ownR2);
                         // dtype= is the node's NEP 50 dtype: the fused typing reads a 0-d array as strong, which the
                         // engine (that takes any 0-d operand for a Python scalar) would not; it never changes NumPy's loop.
                         bool last = k == stages - 1;
@@ -103,37 +103,6 @@ namespace NumSharp.Backends
                         r.Dispose();
                 }
             }
-        }
-
-        /// <summary>
-        /// One stage operand for this call: a positional input as it is, a literal as the 0-d operand NumPy's ufunc sees
-        /// (a Python scalar), or a computed subtree evaluated over exactly the operands it reads into the fresh array
-        /// NumPy's own ufunc would allocate for it (<see cref="MaterializeChildNumPyLayout"/>: the K-order layout of its
-        /// operands), so the stage's np.fmax sees NumPy's temporary — its layout decides NumPy's calls.
-        /// </summary>
-        /// <param name="child">The operand's description.</param>
-        /// <param name="all">The staged evaluation's inputs so far (original inputs, then earlier stage results).</param>
-        /// <param name="owned1">Receives an array this call created and must dispose (a literal, or the operand view), or null.</param>
-        /// <param name="owned2">Receives the buffer behind a view in <paramref name="owned1"/>, or null.</param>
-        /// <returns>The operand.</returns>
-        /// <exception cref="IncorrectShapeException">A computed subtree's operands do not broadcast.</exception>
-        private NDArray StageOperand(NDExprFMaxStageChild child, NDArray[] all, out NDArray owned1, out NDArray owned2)
-        {
-            owned1 = owned2 = null;
-            if (child.Input >= 0)
-                return all[child.Input];
-            if (child.Literal is not null)
-                return owned1 = child.Literal.ToOperandArray();
-
-            var ops = new NDArray[child.Inputs.Length];
-            for (int i = 0; i < ops.Length; i++)
-                ops[i] = all[child.Inputs[i]];
-            var childProgram = child.Tree.GetProgram(ops);
-            var view = MaterializeChildNumPyLayout(childProgram, ops, childProgram.IteratorOperands(ops), out var buffer);
-            owned1 = view;
-            if (!ReferenceEquals(view, buffer))
-                owned2 = buffer;
-            return view;
         }
 
         /// <summary>

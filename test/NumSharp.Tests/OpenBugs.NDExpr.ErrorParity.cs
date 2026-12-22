@@ -59,19 +59,19 @@ namespace NumSharp.Tests
         }
 
         /// <summary>
-        ///     <c>NDExpr.Average(x, weights, axis)</c> applies one-dimensional weights along <c>axis</c>, as
-        ///     <c>np.average(x, axis, weights)</c> does. Today they broadcast against the LAST axis: a square matrix averaged
-        ///     over its rows gives another average without an error, and any other shape an
-        ///     <see cref="IncorrectShapeException"/>.
+        ///     Regression pin (fixed 2026-12-22): <c>NDExpr.Average(x, weights, axis)</c> applies one-dimensional weights along
+        ///     <c>axis</c>, as <c>np.average(x, axis, weights)</c> does. They broadcast against the LAST axis: a square matrix
+        ///     averaged over its rows gave another average without an error, and any other shape an
+        ///     <see cref="IncorrectShapeException"/>. The wider coverage is <c>NDEvaluateAverageTests</c>.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while the weights follow the wrong
-        ///     axis.</exception>
+        /// <exception cref="Exception">The assertion framework's failure exception when the weights follow the wrong
+        ///     axis again.</exception>
         /// <remarks>
         ///     NumPy 2.5.4 for x = [[1, 2, 3], [4, 5, 6], [7, 8, 10]] and w = [1, 2, 4]: axis 0 [5.285714285714286,
         ///     6.285714285714286, 7.857142857142857]. np.average reshapes such weights to stand along the axis
         ///     (_function_base_impl.average). Axis 1 is the control: there the last axis is the right one.
         /// </remarks>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-weakspots-2026-12-22-average-weights-axis")]
+        [TestMethod]
         public void Average_OneDimensionalWeights_StandAlongTheAxis()
         {
             using var square = np.array(new double[,] { { 1, 2, 3 }, { 4, 5, 6 }, { 7, 8, 10 } });
@@ -98,13 +98,13 @@ namespace NumSharp.Tests
         }
 
         /// <summary>
-        ///     Weights of another shape need an axis: <c>np.average(x, weights: w)</c> over a matrix and three weights raises
-        ///     <c>TypeError: Axis must be specified when shapes of a and weights differ.</c> Today the node broadcasts them
-        ///     and returns 5.619047619047619.
+        ///     Regression pin (fixed 2026-12-22): weights of another shape need an axis: <c>np.average(x, weights: w)</c> over
+        ///     a matrix and three weights raises <c>TypeError: Axis must be specified when shapes of a and weights
+        ///     differ.</c> The node broadcast them and returned 5.619047619047619.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while the node computes a value NumPy
-        ///     refuses to define.</exception>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-weakspots-2026-12-22-average-weights-shape")]
+        /// <exception cref="Exception">The assertion framework's failure exception when the node computes a value NumPy
+        ///     refuses to define again.</exception>
+        [TestMethod]
         public void Average_WeightsOfAnotherShape_NeedAnAxis()
         {
             using var x = np.array(new double[,] { { 1, 2, 3 }, { 4, 5, 6 }, { 7, 8, 10 } });

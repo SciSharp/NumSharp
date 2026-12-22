@@ -516,31 +516,36 @@ namespace NumSharp.Backends
         /// Plan lever 4 — a weighted average's two sums, streamed: the numerator <c>Σ(v·w)</c> over
         /// <see cref="NDExprProgram.AvgNumeratorProgram"/> and the denominator <c>Σ(w)</c> over
         /// <see cref="NDExprProgram.AvgDenominatorProgram"/>, each through the flat / axis Sum streams above — no
-        /// materialized child, no product array, no weights copy (the materialize route allocated and wrote three
-        /// n-element arrays and read them back: 17.6 ms at 4M against NumPy's 11.7).
+        /// materialized child, no product array, no weights copy (materializing wrote three n-element arrays and read them
+        /// back: 17.6 ms at 4M against NumPy's 11.7). Weights that need a cast to the result dtype are summed by np.sum
+        /// instead, whose buffered cast has its own schedule (see that property's remarks).
         /// </summary>
         /// <remarks>
-        /// Bit-identical to the materialize route's <c>ExactSumArray(v·w)</c> / <c>ExactSumArray(w)</c> wherever that
-        /// route sums in the operands' memory order — C-contiguous operands, flat and axis: the streams run the
-        /// same pairwise recursion / PINNED / SLAB schedule over the same element values (the product of the
-        /// result-dtype casts is the same IEEE value however it is produced). For ALL-F operands the flat stream
-        /// sums in F memory order, which is NumPy's order for the F-contiguous product (<c>np.multiply</c> keeps K
-        /// order, <c>.sum()</c> walks memory) — the materialize route's C copy summed those in C order and was NOT
-        /// NumPy-exact there. The axis streams are C-only, so an F axis average still materializes. Declines (false,
-        /// outputs null) for anything the Sum streams decline — broadcast, strided, mixed order, more than
-        /// <see cref="EvaluateStreamMaxOperands"/> operands, a 0-d-only operand list — and for an EMPTY input, whose
-        /// zero total weight the materialize route reports with NumPy's error.
+        /// Bit-identical to NumPy's <c>np.multiply(v, w, dtype=rt).sum(axis)</c> and <c>w.sum(axis, dtype=rt)</c>: the
+        /// streams run the same pairwise recursion / PINNED / SLAB schedule over the same element values (the product of
+        /// the result-dtype casts is the same IEEE value however it is produced), in the operands' memory order — for ALL-F
+        /// operands NumPy's order for the F-contiguous product (<c>np.multiply</c> keeps K order, <c>.sum()</c> walks
+        /// memory). Declines (false, outputs null), leaving np.average's own statement to run, for:
+        /// <list type="bullet">
+        ///   <item>a side that is not of the operands' shape: weights along an axis, a scalar side (its shape rule or
+        ///   refusal is np.average's, not a broadcast's);</item>
+        ///   <item>weights that call a delegate: both sums read the weights, and NumPy evaluates them once;</item>
+        ///   <item>a float16 or decimal result, whose sums have no streamed schedule;</item>
+        ///   <item>anything the Sum streams decline (broadcast, strided, mixed order, more than
+        ///   <see cref="EvaluateStreamMaxOperands"/> operands, 0-d operands only) and an EMPTY input, whose zero total weight
+        ///   is np.average's error.</item>
+        /// </list>
         /// </remarks>
         /// <param name="program">The weighted-average program.</param>
         /// <param name="inputs">Every input of the call, in input order.</param>
         /// <param name="avg">The bound average node (its axis / keepdims).</param>
-        /// <param name="rt">The result dtype (Single / Double / Complex — Half and Decimal were rejected upstream).</param>
+        /// <param name="rt">The result dtype.</param>
         /// <param name="num">Receives the numerator sums (0-d for a flat average, the reduced shape for an axis one), or null.</param>
         /// <param name="den">Receives the denominator sums, same shape as <paramref name="num"/>, or null.</param>
         /// <param name="nax">Receives the normalized reduction axis, or null for a flat average.</param>
         /// <param name="childNdim">Receives the operands' rank — the flat keepdims result is <c>(1,)*childNdim</c>.</param>
-        /// <returns>True when both sums were streamed; false leaves every output unset for the materialize route.</returns>
-        /// <exception cref="AxisError">The average's axis is out of range for the operands' rank (the same error the materialize route raises).</exception>
+        /// <returns>True when both sums were computed; false leaves every output unset for np.average's statement.</returns>
+        /// <exception cref="AxisError">The average's axis is out of range for the operands' rank (the error np.average raises).</exception>
         private unsafe bool TryStreamWeightedAverage(NDExprProgram program, NDArray[] inputs, WeightedAverageNode avg, NPTypeCode rt,
             out NDArray num, out NDArray den, out int? nax, out int childNdim)
         {
@@ -549,39 +554,59 @@ namespace NumSharp.Backends
             nax = null;
             childNdim = 0;
 
-            var numProgram = program.AvgNumeratorProgram;
-            var denProgram = program.AvgDenominatorProgram;
+            if (rt is not (NPTypeCode.Single or NPTypeCode.Double or NPTypeCode.Complex))
+                return false;
 
-            // Both children carry this program's input signature, so they stream the same operand list; its shape
-            // is the average's (the streams accept only identical, unbroadcast dims).
-            var ops = numProgram.IteratorOperands(inputs);
+            // Every input of the call, whichever side reads it, must have ONE shape: the streams take identical dims only
+            // (CanStreamChild). Declining before the axis is checked against ops[0]'s rank below is what keeps a valid axis
+            // valid: a (4,) row named before a (2, 3, 4) block raised AxisError("axis 1 is out of bounds for array of
+            // dimension 1").
+            var ops = program.IteratorOperands(inputs);
             if (ops.Length == 0)
                 return false;
-            // The streams take identical dims only (CanStreamChild), so any other operand set goes to the materialize
-            // route, which normalizes the axis against the BROADCAST rank. Declining it here, before the axis is checked
-            // against ops[0]'s rank below, is what keeps a valid axis valid: a (4,) row named before a (2, 3, 4) block
-            // raised AxisError("axis 1 is out of bounds for array of dimension 1").
             for (int j = 1; j < ops.Length; j++)
                 if (!SameDims(ops[j].Shape, ops[0].Shape))
                     return false;
+
+            // With one shape among the streamed inputs, a side has that shape exactly when it reads one of them; a side of
+            // literals or 0-d arrays only is 0-d, and np.average has a rule for it, not a broadcast.
+            NDExprStatementOperand weights = program.AvgWeights;
+            if (!program.AvgValues.ReadsStreamedInput(program.IsParam) || !weights.ReadsStreamedInput(program.IsParam)
+                || weights.HoldsCall)
+                return false;
+
             long n = ops[0].size;
             if (n == 0)
                 return false;
             int nd = ops[0].ndim;
+            var numProgram = program.AvgNumeratorProgram;
+            var denProgram = program.AvgDenominatorProgram;   // null: the weights need a cast
 
             if (avg.Axis is null)
             {
-                byte* numSlot = stackalloc byte[NDExprParamPlan.SlotBytes];
-                byte* denSlot = stackalloc byte[NDExprParamPlan.SlotBytes];
-                *(ulong*)numSlot = 0; *(ulong*)(numSlot + 8) = 0;
-                *(ulong*)denSlot = 0; *(ulong*)(denSlot + 8) = 0;
-                if (!TryStreamFlatReduce(numProgram, inputs, n, sequentialProd: false, numSlot)
-                    || !TryStreamFlatReduce(denProgram, inputs, n, sequentialProd: false, denSlot))
+                byte* slot = stackalloc byte[NDExprParamPlan.SlotBytes];
+                *(ulong*)slot = 0; *(ulong*)(slot + 8) = 0;
+                if (!TryStreamFlatReduce(numProgram, inputs, n, sequentialProd: false, slot))
                     return false;
-
                 // The same 0-d result ExactSumArray builds from its accumulator slot.
-                num = ScalarFromSlot(numSlot, rt);
-                den = ScalarFromSlot(denSlot, rt);
+                num = ScalarFromSlot(slot, rt);
+
+                if (denProgram is null)
+                    den = SumOfCastWeights(program, inputs, null, rt);
+                else
+                {
+                    *(ulong*)slot = 0; *(ulong*)(slot + 8) = 0;
+                    if (!TryStreamFlatReduce(denProgram, inputs, n, sequentialProd: false, slot))
+                    {
+                        // Unreachable in practice (both children share the operand list and dtype, so the gates agree);
+                        // release the numerator and let np.average's statement compute both.
+                        num.Dispose();
+                        num = null;
+                        return false;
+                    }
+                    den = ScalarFromSlot(slot, rt);
+                }
+
                 childNdim = nd;
                 return true;
             }
@@ -595,11 +620,12 @@ namespace NumSharp.Backends
             var numArr = TryStreamAxisReduce(numProgram, inputs, ax, sequentialProd: false, reducedShape);
             if (numArr is null)
                 return false;
-            var denArr = TryStreamAxisReduce(denProgram, inputs, ax, sequentialProd: false, reducedShape);
+            var denArr = denProgram is null
+                ? SumOfCastWeights(program, inputs, ax, rt)
+                : TryStreamAxisReduce(denProgram, inputs, ax, sequentialProd: false, reducedShape);
             if (denArr is null)
             {
-                // Unreachable in practice (both children share the operand list and dtype, so the gates agree);
-                // release the numerator and let the materialize route recompute both.
+                // Unreachable in practice, as above.
                 numArr.Dispose();
                 return false;
             }
@@ -609,6 +635,31 @@ namespace NumSharp.Backends
             nax = ax;
             childNdim = nd;
             return true;
+        }
+
+        /// <summary>
+        /// NumPy's <c>wgt.sum(axis, dtype=result_dtype)</c> for weights that are not of the result dtype: np.sum's buffered
+        /// reduction, which casts and sums one <c>np.getbufsize()</c> fill at a time. The weights are read where they stand
+        /// when they are a leaf, and evaluated once into NumPy's temporary when they are computed.
+        /// </summary>
+        /// <param name="program">The weighted-average program.</param>
+        /// <param name="inputs">Every input of the call, in input order.</param>
+        /// <param name="axis">The normalized reduction axis, or null for every axis.</param>
+        /// <param name="rt">The result dtype: the sum's loop.</param>
+        /// <returns>The total weights: a fresh array (0-d without an axis).</returns>
+        private NDArray SumOfCastWeights(NDExprProgram program, NDArray[] inputs, int? axis, NPTypeCode rt)
+        {
+            NDArray owned1 = null, owned2 = null;
+            try
+            {
+                return Sum(StatementOperand(program.AvgWeights, inputs, out owned1, out owned2), axis, rt, false);
+            }
+            finally
+            {
+                // A view before the buffer it views.
+                owned1?.Dispose();
+                owned2?.Dispose();
+            }
         }
 
         /// <summary>

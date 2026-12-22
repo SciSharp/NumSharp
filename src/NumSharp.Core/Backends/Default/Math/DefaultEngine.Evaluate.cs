@@ -337,16 +337,11 @@ namespace NumSharp.Backends
 
             // A weighted average reduces over TWO sub-trees (values, weights); it is host-computed like
             // the M4c summation kinds, so it precedes the elementwise + single-child-reduce dispatch.
-            // Both reductions finish in the layout NumPy's own call allocates (AsNumPyReductionLayout): the routes
-            // below compute over a C-ordered child and apply keepdims as a reshape.
             if (program.Average is not null)
-            {
-                var avg = program.Average;
-                var avgOps = Concat(program.AvgValuesProgram.IteratorOperands(inputs), program.AvgWeightsProgram.IteratorOperands(inputs));
-                return AsNumPyReductionLayout(EvaluateWeightedAverage(program, inputs, @out, options), avgOps,
-                    avg.Axis, avg.Keepdims, argReduction: false, @out);
-            }
+                return EvaluateWeightedAverage(program, inputs, @out, options);
 
+            // A reduction finishes in the layout NumPy's own call allocates (AsNumPyReductionLayout): its routes compute
+            // over a C-ordered child and apply keepdims as a reshape.
             if (program.Reduce is not null)
             {
                 var reduce = program.Reduce;
@@ -1121,18 +1116,6 @@ namespace NumSharp.Backends
             return new Shape(dims, strides, copy: false);
         }
 
-        /// <summary>Two operand lists as one (the weighted average's values and weights leaves).</summary>
-        /// <param name="a">The first list.</param>
-        /// <param name="b">The second list.</param>
-        /// <returns>A new array holding <paramref name="a"/>'s then <paramref name="b"/>'s operands.</returns>
-        private static NDArray[] Concat(NDArray[] a, NDArray[] b)
-        {
-            var r = new NDArray[a.Length + b.Length];
-            a.CopyTo(r, 0);
-            b.CopyTo(r, a.Length);
-            return r;
-        }
-
         private unsafe NDArray EvaluateReduce(NDExprProgram program, NDArray[] inputs, NDArray @out, in NDEvaluateOptions options = default)
         {
             var reduce = program.Reduce;
@@ -1660,191 +1643,140 @@ namespace NumSharp.Backends
         }
 
         // =====================================================================================
-        // Plan P2 M4c-average — weighted np.average, host-computed over the TWO materialized children.
+        // Plan P2 M4c-average — weighted np.average over TWO sub-trees.
         //
-        // np.average(v, w) = Σ(v·w) / Σ(w), with BOTH sums and the product forced to ONE result dtype
-        // (NumPy's `np.multiply(v, w, dtype=rt).sum(dtype=rt) / w.sum(dtype=rt)`), so an integer average
-        // is a float64 computation with no integer wrap. The host materializes the two children once
-        // (the M1/M2 route — fresh, contiguous arrays at their natural dtypes), casts each to the result
-        // dtype, forms the product and reduces the product and the weights with the SAME NumPy-exact
-        // pairwise sum (`ExactSumArray`) the M1/M2 diverts use — NOT the drifting multi-accumulator
-        // engine sum the library `np.average` itself uses, which is exactly why the fused Average is
-        // BIT-EXACT with NumPy where the library `np.average` is only allclose at large N. Then divides.
+        // np.average(v, weights=w, axis) is a NumPy FUNCTION, not a formula over a broadcast: weights of the values' shape
+        // stand as they are, weights of another shape must be the reduced axis's and are laid along it
+        // (_weights_are_valid), and without an axis NumPy refuses them. So the statement needs each sub-tree's OWN shape:
+        //   • both sub-trees of one shape over operands np.sum's schedule can stream → the two sums, NumPy's
+        //     np.multiply(v, w, dtype=rt).sum(axis) and w.sum(axis, dtype=rt), run without a temporary
+        //     (TryStreamWeightedAverage), then divide;
+        //   • anything else → the engine's np.average (DefaultEngine.Average, NumPy's function statement by statement) over
+        //     the two operands as NumPy holds them (StatementOperand): its shape rules, errors, float16 and decimal.
+        // Before 2026-12-22 the second case materialized both sub-trees over ALL leaves, multiplied them and broadcast the
+        // weights to the product, so one-dimensional weights met the LAST axis whatever axis was asked: another number for a
+        // square array, a broadcast error for a (3, 4) one, and an answer where NumPy asks for an axis.
         //
-        // Zero total weight (an empty input included) raises DivideByZeroException with NumPy's verbatim
-        // "Weights sum to zero, can't be normalized" — checked BEFORE the divide, exactly as
-        // np.average does; a NaN weight makes the denominator NaN (NaN != 0), so it is not a zero and
-        // the result is NaN, matching NumPy. Half / Decimal result dtypes are rejected (no pairwise sum
-        // kernel — the gap M1/M2/M4c-summation share). Bit-exact vs NumPy 2.4.2 for Single/Double/
-        // Complex; NO MisalignedRegistry excuse.
+        // Both sums run at ONE result dtype (an int·int average is float64 arithmetic, never a wrapping product), and a zero
+        // total weight raises NumPy's ZeroDivisionError before anything is divided; a NaN weight is not zero and gives NaN.
         // =====================================================================================
         /// <summary>
-        ///     The weighted average's host route (see the block above): <c>Σ(v·w) / Σ(w)</c> at the result dtype, both sums
-        ///     NumPy's pairwise <c>add.reduce</c>, streamed when the operands allow and materialized otherwise.
+        ///     The weighted average's route (see the block above): NumPy's <c>np.average(values, axis, weights,
+        ///     keepdims=...)</c> over the two sub-trees, streamed when they have one shape and one memory order, otherwise
+        ///     through this engine's <see cref="Average"/>.
         /// </summary>
         /// <param name="program">The weighted-average program (its <c>Average</c> carries the axis and keepdims).</param>
         /// <param name="inputs">The call's operand arrays (both sub-trees read from this one list).</param>
         /// <param name="out">Optional destination: 0-d (or <c>(1,)*ndim</c> under keepdims) for a flat average, the reduced
         ///     shape for an axis one; null allocates a fresh result.</param>
         /// <param name="options">The call's options; only <see cref="NDEvaluateOptions.Casting"/> is read.</param>
-        /// <returns>The average, or <paramref name="out"/> itself when supplied.</returns>
-        /// <exception cref="ArgumentException">An out of the wrong shape (<see cref="ValueError"/>, the reduction texts
-        ///     naming <c>average</c>: np.average itself has no out=) or of a dtype the casting rule refuses.</exception>
-        /// <exception cref="IncorrectShapeException">An axis average's out does not broadcast with the reduction.</exception>
-        /// <exception cref="AxisError">The axis is out of range for the broadcast values' rank.</exception>
+        /// <returns>The average in the layout NumPy's division allocates (a read-only 0-d array for a flat average, NumPy's
+        ///     scalar), or <paramref name="out"/> itself when supplied.</returns>
+        /// <exception cref="ValueError">An out of the wrong shape (the reduction texts naming <c>average</c>: np.average
+        ///     itself has no out=), or weights that are not of the reduced axis's length (<c>Shape of weights must be
+        ///     consistent with shape of a along specified axis.</c>).</exception>
+        /// <exception cref="ArgumentException">An out of a dtype the casting rule refuses.</exception>
+        /// <exception cref="TypeError">Weights of another shape without an axis (<c>Axis must be specified when shapes of a
+        ///     and weights differ.</c>).</exception>
+        /// <exception cref="IncorrectShapeException">A sub-tree's own operands do not broadcast, or an axis average's out does
+        ///     not broadcast with the reduction.</exception>
+        /// <exception cref="AxisError">The axis is out of range for the VALUES' rank.</exception>
         /// <exception cref="ZeroDivisionError">A total weight is exactly zero (<c>Weights sum to zero, can't be
-        ///     normalized</c>).</exception>
-        /// <exception cref="NotSupportedException">A float16 or decimal result dtype.</exception>
-        private unsafe NDArray EvaluateWeightedAverage(NDExprProgram program, NDArray[] inputs, NDArray @out, in NDEvaluateOptions options = default)
+        ///     normalized</c>), an empty average's included.</exception>
+        /// <exception cref="OverflowException">A decimal product or sum leaves decimal's range.</exception>
+        private NDArray EvaluateWeightedAverage(NDExprProgram program, NDArray[] inputs, NDArray @out, in NDEvaluateOptions options = default)
         {
             var avg = program.Average;
-            NPTypeCode rt = program.ResultType;   // Single / Double / Complex (Half / Decimal rejected below)
 
-            // Validate the out cast up front (same order as every reduce path: the cast rule is checked
-            // before any compute), so an illegal out dtype fails with evaluate's message; an axis average's out
-            // shape too, over the broadcast of both sub-trees' operands (the final copy broadcasts).
+            // The out checks come first, before any work, in every reduce route's order: the cast rule, then the shape - over
+            // the VALUES' own shape, which is the shape np.average reduces (the weights only ever stand along its axis).
             if (@out is not null)
             {
-                ValidateOutCast(rt, @out.typecode, "evaluate", options.Casting);
+                ValidateOutCast(program.ResultType, @out.typecode, "evaluate", options.Casting);
+                long[] valueDims = StatementOperandDims(program.AvgValues, inputs);
                 if (avg.Axis is int outAxis)
-                    ValidateAxisReduceOut(@out,
-                        BroadcastInputDims(Concat(program.AvgValuesProgram.IteratorOperands(inputs),
-                                                  program.AvgWeightsProgram.IteratorOperands(inputs))),
-                        outAxis, avg.Keepdims, null);
+                    ValidateAxisReduceOut(@out, valueDims, outAxis, avg.Keepdims, null);
+                else
+                    ValidateFlatReduceOut(@out, valueDims, avg.Keepdims, "average");
             }
 
-            // A bit-exact float16 / decimal average needs a pairwise sum kernel that dtype lacks (the
-            // "Half not diverted" gap M1/M2/M4c-summation share). Reject with a directed message rather
-            // than silently returning a divergent value — use np.average directly for those.
-            if (rt == NPTypeCode.Half || rt == NPTypeCode.Decimal)
-                throw new NotSupportedException(
-                    $"np.evaluate average does not support the {rt} result dtype yet " +
-                    "(a bit-exact float16/decimal reduction needs a pairwise sum kernel that dtype lacks; " +
-                    "use np.average directly). Plan P2 M-Half/M-Decimal.");
-
-            NDArray num, den;
-            int? nax;
-            int avgChildNdim;
-
-            // Plan lever 4 — stream both sums with no temporaries (DefaultEngine.Evaluate.Stream.cs, the M3
-            // machinery): Σ(v·w) and Σ(w) are two NumPy-exact Sum reductions over the children
-            // AvgNumeratorProgram / AvgDenominatorProgram, each driven by the SAME pairwise recursion / axis
-            // schedule the materialize route's ExactSumArray runs — so the result is bit-identical to it for
-            // C-contiguous operands, and for all-F operands the flat stream walks MEMORY order exactly as
-            // NumPy's `.sum()` of the F-contiguous product does (the C copy below did not: it summed F inputs
-            // in C order). Anything the streams decline (broadcast, strided, mixed order, F along an axis,
-            // empty) takes the materialize route unchanged.
-            if (!TryStreamWeightedAverage(program, inputs, avg, rt, out num, out den, out nax, out avgChildNdim))
+            NDArray result = StreamedWeightedAverage(program, inputs, avg);
+            if (result is null)
             {
-                // Materialize both children once (fresh, contiguous, at their natural dtypes). NOT `using`:
-                // ToResultContig REUSES the materialized array when it is already result-dtype and
-                // C-contiguous (the common case — v/w bare arrays or a same-dtype expression), so vRt/wRt
-                // then ALIAS vMat/wMat and ownership is tracked by the ReferenceEquals guards below rather
-                // than a scope disposer that would double-dispose the shared array. The enclosing
-                // [NDScoped] Evaluate reclaims either on an exception between here and the disposes.
-                NDArray vMat = EvaluateCore(program.AvgValuesProgram, inputs, null);
-                NDArray wMat = EvaluateCore(program.AvgWeightsProgram, inputs, null);
-
-                // Bring each child to the result dtype as a C-contiguous array — REUSED when the
-                // materialize already produced one (no redundant copy; the whole ~23x-at-100K cost of the
-                // bare-array average was two such copies), else a fresh copy/astype. A fresh array leaves
-                // the now-spent materialize intermediate to dispose here; a reused one aliases it, so the
-                // single dispose of vRt/wRt below (995 / 1012) frees it exactly once.
-                NDArray vRt = ToResultContig(vMat, rt);
-                NDArray wRt = ToResultContig(wMat, rt);
-                if (!ReferenceEquals(vRt, vMat)) vMat.Dispose();
-                if (!ReferenceEquals(wRt, wMat)) wMat.Dispose();
-
-                // Product at the result dtype (the two children broadcast together, like any fused binary);
-                // guard C-contiguity for ExactSumArray (a C-input multiply is C, but stay defensive).
-                NDArray prod0 = vRt * wRt;
-                NDArray prod = prod0.Shape.IsContiguous ? prod0 : prod0.copy();
-                if (!ReferenceEquals(prod, prod0)) prod0.Dispose();
-                vRt.Dispose();
-
-                // Denominator weights at the result dtype, broadcast to the PRODUCT's shape so the total
-                // weight counts each element as many times as the numerator does (a same-shape average — the
-                // np.average contract — needs no broadcast; wForDen is then wRt itself).
-                NDArray wForDen = SameDims(wRt.Shape, prod.Shape)
-                    ? wRt
-                    : NDArray.broadcast_to(wRt, prod.Shape).copy();
-
-                // np.average's normalize_axis_tuple(axis, a.ndim, argname="axis"): NumPy's AxisError names the argument
-                // ("axis: axis 2 is out of bounds for array of dimension 2").
-                nax = avg.Axis is int rawAxis ? Shape.check_and_adjust_axis(prod.ndim, rawAxis, "axis") : (int?)null;
-                avgChildNdim = prod.ndim;                      // the (broadcast) rank — the flat keepdims result is (1,)*avgChildNdim
-
-                num = ExactSumArray(prod, nax, rt);            // Σ(v·w) at rt (pairwise / axis add.reduce)
-                den = ExactSumArray(wForDen, nax, rt);         // Σ(w)   at rt
-
-                prod.Dispose();
-                if (!ReferenceEquals(wForDen, wRt)) wForDen.Dispose();
-                wRt.Dispose();
-            }
-
-            // NumPy raises BEFORE dividing when any (per-slab) total weight is exactly zero.
-            if (AverageDenominatorHasZero(den, rt))
-            {
-                num.Dispose();
-                den.Dispose();
-                throw new ZeroDivisionError("Weights sum to zero, can't be normalized");
-            }
-
-            NDArray computed = num / den;                      // rt/rt → rt (complex divide is bit-exact)
-            num.Dispose();
-            den.Dispose();
-
-            if (avg.Keepdims && nax is int kdAxis)
-            {
-                NDArray kd = RelabelOrReshape(computed, WithUnitAxis(computed.Shape.dimensions, kdAxis));
-                computed = kd;
-            }
-            else if (avg.Axis is null)
-            {
-                // Flat keepdims (plan P2 M5): keep every axis as size 1 → (1,)*avgChildNdim over the
-                // (broadcast) product's rank. keepdims=false is a no-op; a 0-d child stays 0-d.
-                computed = KeepdimsFlat(computed, avgChildNdim, avg.Keepdims);
+                NDArray values1 = null, values2 = null, weights1 = null, weights2 = null;
+                try
+                {
+                    // Values, then weights, then the function: the order in which NumPy's sequence raises.
+                    NDArray values = StatementOperand(program.AvgValues, inputs, out values1, out values2);
+                    NDArray weights = StatementOperand(program.AvgWeights, inputs, out weights1, out weights2);
+                    result = Average(values, avg.Axis is int axis ? new[] { axis } : null, weights, returned: false, avg.Keepdims).avg;
+                }
+                finally
+                {
+                    // A view before the buffer it views; the average is a fresh array, never one of its operands.
+                    values1?.Dispose();
+                    values2?.Dispose();
+                    weights1?.Dispose();
+                    weights2?.Dispose();
+                }
             }
 
             if (@out is null)
-                return computed;
+                return result;
 
-            // A flat average's out must be 0-d (or (1,)*avgChildNdim under keepdims), checked with the reduction texts
-            // of the fold / delegating / stat paths over the broadcast of both sub-trees' operands (np.average has no
-            // out=, so the text names "average"). The axis out shape was checked before computing.
-            if (avg.Axis is null)
-                ValidateFlatReduceOut(@out,
-                    BroadcastInputDims(Concat(program.AvgValuesProgram.IteratorOperands(inputs),
-                                              program.AvgWeightsProgram.IteratorOperands(inputs))),
-                    avg.Keepdims, "average");
-
-            // The cast was validated under the caller's casting= up front: the copy itself is unchecked.
-            UnmanagedStorage.Copyto(@out, computed, NPY_CASTING.NPY_UNSAFE_CASTING);
+            try
+            {
+                // The cast was validated under the caller's casting= up front: the copy itself is unchecked.
+                UnmanagedStorage.Copyto(@out, result, NPY_CASTING.NPY_UNSAFE_CASTING);
+            }
+            finally
+            {
+                result.Dispose();
+            }
             return @out;
         }
 
         /// <summary>
-        /// A C-contiguous view of <paramref name="m"/> at dtype <paramref name="rt"/> for the weighted-average
-        /// pairwise sums: <paramref name="m"/> ITSELF when it is already result-dtype and C-contiguous (the
-        /// common case — the materialize already produced exactly that, so no copy is made), a C-order
-        /// <c>copy()</c> when it is result-dtype but not C-contiguous (F/strided — normalize so the memory-order
-        /// pairwise sum equals NumPy's C-order sum), or a fresh <c>astype(rt)</c> for a different dtype.
-        /// <para>
-        /// CALLER CONTRACT: the return value ALIASES <paramref name="m"/> in the first case, so the caller must
-        /// test <c>ReferenceEquals(result, m)</c> before disposing <paramref name="m"/> — disposing both would
-        /// double-free the shared array. Mirrors the reuse pattern of <see cref="EnsureContiguous"/>. The result
-        /// is always C-contiguous, which <see cref="ExactSumArray"/> requires for its memory-order fold.
-        /// </para>
+        ///     The weighted average computed from its two STREAMED sums (<see cref="TryStreamWeightedAverage"/>): NumPy's zero
+        ///     check, its division, keepdims, and the layout its ufunc gives the result.
         /// </summary>
-        /// <param name="m">A freshly materialized child (any dtype/layout).</param>
-        /// <param name="rt">The average's result dtype.</param>
-        /// <returns><paramref name="m"/> reused, or a fresh C-contiguous array at <paramref name="rt"/>.</returns>
-        private static NDArray ToResultContig(NDArray m, NPTypeCode rt)
-            => m.typecode == rt
-                ? (m.Shape.IsContiguous ? m : m.copy())   // already rt + C-contiguous → reuse (was a redundant copy); F/strided → normalize to C
-                : m.astype(DType.From(rt));               // a dtype change always yields a fresh C-contiguous array
+        /// <param name="program">The weighted-average program.</param>
+        /// <param name="inputs">The call's operand arrays.</param>
+        /// <param name="avg">The bound average node (its axis / keepdims).</param>
+        /// <returns>The average, a fresh array, or null when the operands do not stream (the caller then runs np.average's
+        ///     statement).</returns>
+        /// <exception cref="AxisError">The axis is out of range for the values' rank.</exception>
+        /// <exception cref="ZeroDivisionError">A total weight is exactly zero.</exception>
+        private NDArray StreamedWeightedAverage(NDExprProgram program, NDArray[] inputs, WeightedAverageNode avg)
+        {
+            if (!TryStreamWeightedAverage(program, inputs, avg, program.ResultType, out var num, out var den, out int? nax, out int ndim))
+                return null;
 
-        /// <summary>Do two shapes have identical dimensions (so no broadcast is needed for the denominator sum)?</summary>
+            NDArray computed;
+            try
+            {
+                // NumPy raises BEFORE dividing when any (per-slab) total weight is exactly zero.
+                if (AverageDenominatorHasZero(den, program.ResultType))
+                    throw new ZeroDivisionError("Weights sum to zero, can't be normalized");
+                computed = num / den;                      // rt/rt → rt (complex divide is bit-exact)
+            }
+            finally
+            {
+                num.Dispose();
+                den.Dispose();
+            }
+
+            if (avg.Keepdims)
+                computed = nax is int kept
+                    ? RelabelOrReshape(computed, WithUnitAxis(computed.Shape.dimensions, kept))
+                    : KeepdimsFlat(computed, ndim, true);   // (1,)*ndim over the values' rank (plan P2 M5)
+
+            // The streams write their sums in C order (or the F walk's), which is not always what NumPy's reduction of its
+            // K-ordered product allocates.
+            return AsNumPyReductionLayout(computed, program.IteratorOperands(inputs), avg.Axis, avg.Keepdims, argReduction: false, @out: null);
+        }
+
+        /// <summary>Do two shapes have identical dimensions (so nothing has to broadcast)?</summary>
         /// <param name="a">The first shape.</param>
         /// <param name="b">The second shape.</param>
         /// <returns>True when the dimension arrays match element for element.</returns>

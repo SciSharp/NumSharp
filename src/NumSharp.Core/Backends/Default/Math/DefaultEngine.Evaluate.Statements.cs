@@ -1,0 +1,84 @@
+using System;
+using NumSharp.Backends.Iteration;
+
+namespace NumSharp.Backends
+{
+    public partial class DefaultEngine
+    {
+        // =============================================================================
+        // The operands of a NumPy statement np.evaluate runs on its own (NDExpr.StatementOperand.cs)
+        // =============================================================================
+        //
+        // A staged fmax / fmin (DefaultEngine.Evaluate.FMaxStages.cs) and a weighted average whose operands do not stream
+        // (EvaluateWeightedAverage) run NumPy's own function instead of a fused kernel. Its operands are what NumPy holds at
+        // that point of the unfused sequence, with their OWN shapes: resolving them here, one at a time, is what lets the
+        // function apply its shape rules, which a broadcast of every leaf of the tree has already erased.
+        // =============================================================================
+
+        /// <summary>
+        /// One statement operand for this call: a positional input as it is, a literal as the 0-d operand NumPy's function
+        /// sees (a Python scalar), or a computed sub-tree evaluated over exactly the operands it reads into the fresh array
+        /// NumPy's own ufunc would allocate for it (<see cref="MaterializeChildNumPyLayout"/>: the K-order layout of its
+        /// operands), so the statement sees NumPy's temporary — its shape, and the layout that decides a later loop's order.
+        /// </summary>
+        /// <param name="operand">The operand's description.</param>
+        /// <param name="inputs">The evaluation's inputs (for a staged program, its original inputs, then the results of the
+        /// stages run so far).</param>
+        /// <param name="owned1">Receives an array this call created and must dispose (a literal, or the operand view), or
+        /// null.</param>
+        /// <param name="owned2">Receives the buffer behind a view in <paramref name="owned1"/>, or null: dispose it after
+        /// the view.</param>
+        /// <returns>The operand: one of <paramref name="inputs"/> (the caller's array), or the array in
+        /// <paramref name="owned1"/>.</returns>
+        /// <exception cref="IncorrectShapeException">A computed sub-tree's operands do not broadcast.</exception>
+        private NDArray StatementOperand(NDExprStatementOperand operand, NDArray[] inputs, out NDArray owned1, out NDArray owned2)
+        {
+            owned1 = owned2 = null;
+            if (operand.Input >= 0)
+                return inputs[operand.Input];
+            if (operand.Literal is not null)
+                return owned1 = operand.Literal.ToOperandArray();
+
+            if (operand.Inputs.Length == 0)
+            {
+                // A computed sub-tree of literals reads no array, and a program needs one to bind: it is evaluated over a
+                // 0-d operand it never reads, which gives the 0-d array NumPy makes of the Python number.
+                using var unread = NDArray.Scalar(false);
+                var one = new[] { unread };
+                return owned1 = EvaluateCore(operand.Tree.GetProgram(one), one, null);
+            }
+
+            var ops = new NDArray[operand.Inputs.Length];
+            for (int i = 0; i < ops.Length; i++)
+                ops[i] = inputs[operand.Inputs[i]];
+            var program = operand.Tree.GetProgram(ops);
+            var view = MaterializeChildNumPyLayout(program, ops, program.IteratorOperands(ops), out var buffer);
+            owned1 = view;
+            if (!ReferenceEquals(view, buffer))
+                owned2 = buffer;
+            return view;
+        }
+
+        /// <summary>
+        /// The dimensions <see cref="StatementOperand"/>'s array will have, without computing it: a check of the caller's
+        /// <c>out=</c> must come before any work, and over THIS operand's shape, not the broadcast of the whole tree.
+        /// </summary>
+        /// <param name="operand">The operand's description.</param>
+        /// <param name="inputs">The evaluation's inputs.</param>
+        /// <returns>The dimensions; empty for a 0-d operand. A leaf's own array: read it, never write into it.</returns>
+        /// <exception cref="IncorrectShapeException">A computed sub-tree's operands do not broadcast.</exception>
+        private static long[] StatementOperandDims(NDExprStatementOperand operand, NDArray[] inputs)
+        {
+            if (operand.Input >= 0)
+                return inputs[operand.Input].Shape.dimensions;
+            if (operand.Literal is not null || operand.Inputs.Length == 0)
+                return Array.Empty<long>();
+
+            // Hoisted 0-d arrays are among the inputs a sub-tree reads and add no dimension to the broadcast.
+            var ops = new NDArray[operand.Inputs.Length];
+            for (int i = 0; i < ops.Length; i++)
+                ops[i] = inputs[operand.Inputs[i]];
+            return BroadcastInputDims(ops);
+        }
+    }
+}

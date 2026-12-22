@@ -174,6 +174,12 @@ makes is part of the answer:
   not the innermost, `IsSequentialWideningAxisSum`), else casts in blocks of `CastLoopBlockElements` (128K) along the
   outermost kept axis. A FLAT integer / bool cast loop (order-free: modular addition, OR) casts and sums in blocks along
   the outermost axis in memory.
+- A cast loop over a RUN longer than one buffer fill (the reduced axis is the operand's innermost in memory and holds more
+  than `np.getbufsize()` elements, `IsRunLongerThanTheBuffer`) goes through the reduction iterator
+  (`ReduceAddThroughIterator`): NumPy casts and sums one fill at a time, so a run is several pairwise sums, where a cast
+  copy is one. It covers `np.sum(dtype=)`, `np.mean` of integers and float16, `np.var` / `np.std` in another loop, `np.nansum`
+  and `np.nanmean`, and is faster than the cast copy (1.1x–3x at 10M elements). Never sum a cast copy in one call where NumPy
+  passes `dtype=` to the reduction.
 - The flat engine (`NumPyAddReduce`; float16 / float32 / float64 / complex128 loops, the input already the loop dtype or
   cast into it) follows NpyIter's call schedule: axes sorted by |stride| and coalesced signed
   (`NumPyMinMaxReduce.FlatIteratorAxes`), then `npyiter_find_buffering_setup`'s cost model (`FlatBufferingDim`; a cast
@@ -227,7 +233,7 @@ makes is part of the answer:
   (`OpenBugsReductionTests.Sum_CastLoopAxis_RowLongerThanTheBuffer_SplitsAcrossFills`; `np.var`/`np.std` with `dtype=`
   inherit it), except when the axis leaves ONE output (a 1-D operand's only axis, or siblings all of extent 1), which
   NumPy runs as the flat schedule and so does NumSharp (`TryExactOneOutputAxisSum`), a one-output reversed axis included.
-- Gates: `sum_identity.jsonl` (zero excuses; section "s" holds order-sensitive flat schedules under `np.setbufsize`
+- Gates: `sum_identity.jsonl` (zero excuses; section "r" holds axis runs around the buffer size; section "s" holds order-sensitive flat schedules under `np.setbufsize`
   16 / 32, section "o" one-output axis schedules), `reduce_start.jsonl` (zero excuses),
   `Math/np.sum.{Identity,FlatSchedule,CastLoopBlocks}.Test.cs`, `Backends/Kernels/{PairwiseFoldRunKind,CopyRunSubword}Tests.cs`.
 

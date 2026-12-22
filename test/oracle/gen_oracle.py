@@ -2576,6 +2576,9 @@ def gen_minmax_kwargs(dtypes=None):
 #     (source, loop) pairs. NumPy's iterator drops the extent-1 axes, so this is the flat schedule above, buffer
 #     fills of a cast loop included; NumSharp's axis routes summed a cast loop's whole cast copy in one call
 #     (plan docs/plans/api-parameter-parity.md, item X5).
+#   * section "r": an AXIS that leaves SEVERAL outputs, each a run longer than, as long as and shorter than one buffer
+#     fill (the same small buffer sizes and pairs): the iterator cuts every run of a cast loop into fills, so np.mean of
+#     int64 rows past 8192 elements is a sum of pairwise sums. NumSharp cast the operand and summed each run in one call.
 # ---------------------------------------------------------------------------------------------
 SUM_IDENTITY_INEXACT = ["float16", "float32", "float64", "complex128"]
 
@@ -2597,6 +2600,24 @@ _SUM_ONE_OUTPUT_LAYOUTS = [
     ("row_1xn", (1, 83), lambda b: b, 1),
     ("row_reversed_1xn", (1, 69), lambda b: b[:, ::-1], 1),
     ("mid_1xnx1", (1, 83, 1), lambda b: b, 1),
+]
+# Section "r": (name, base shape, view builder, the reduced axis); the runs hold 83 / 70 / 33 / 32 / 16 / 5 elements.
+_SUM_RUN_LAYOUTS = [
+    ("rows_3x83", (3, 83), lambda b: b, 1),
+    ("rows_4x33", (4, 33), lambda b: b, 1),
+    ("rows_4x32", (4, 32), lambda b: b, 1),
+    ("rows_9x16", (9, 16), lambda b: b, 1),
+    ("rows_9x5", (9, 5), lambda b: b, 1),
+    ("strided_rows", (3, 166), lambda b: b[:, ::2], 1),
+    ("offset_rows", (4, 90), lambda b: b[1:, 7:], 1),
+    ("reversed_rows", (3, 83), lambda b: b[:, ::-1], 1),
+    ("rows_back_to_front", (3, 83), lambda b: b[::-1], 1),
+    ("f_order_runs", (3, 83), lambda b: b.T, 0),
+    ("slabs_83x3", (83, 3), lambda b: b, 0),
+    ("last_of_3d", (2, 3, 70), lambda b: b, 2),
+    ("first_of_permuted_3d", (2, 3, 70), lambda b: b.transpose(2, 0, 1), 0),
+    ("middle_of_permuted_3d", (2, 3, 70), lambda b: b.transpose(1, 2, 0), 1),
+    ("run_beside_a_unit_axis", (3, 1, 83), lambda b: b, 2),
 ]
 _SUM_SCHED_BUFSIZES = [16, 32]
 # (name, base shape, view builder) — view operations only. Sized for buffer sizes of 16 / 32 elements.
@@ -2888,6 +2909,44 @@ def gen_sum_identity():
                             emit("sum", base, view, params,
                                  lambda v, loop=loop, ax=ax, kd=kd: np.sum(v, axis=ax, keepdims=kd, dtype=loop), ln,
                                  f"o/{src}->{loop or src}/b{bufsize}")
+        finally:
+            np.setbufsize(previous)
+
+    # Section "r" (after "o" for the same reason): several outputs, each a run of the buffered iterator. np.mean's own
+    # casts (integers and bool in float64, float16 in float32), np.nansum / np.nanmean over a NaN, and a cast weight sum
+    # (np.average's wgt.sum(axis, dtype=result_dtype)) all go through the same reduction.
+    for bufsize in _SUM_SCHED_BUFSIZES:
+        previous = np.setbufsize(bufsize)
+        try:
+            for li, (ln, shape, fn, ax) in enumerate(_SUM_RUN_LAYOUTS):
+                if bufsize != 16 and not ln.startswith("rows_4x"):
+                    continue                                 # both sizes only where the run sits on the boundary
+                for si, (src, loop) in enumerate(_SUM_SCHED_PAIRS + [("int64", "float64"), ("uint64", "float32")]):
+                    base = _sum_sched_values(shape, src, 13000 + 97 * li + si)
+                    if src in ("int64", "uint64"):
+                        base = base * np.array(3 ** 20, dtype=src)      # past 2**53, so the float64 cast itself rounds
+                    view = fn(base)
+                    params = {"axis": ax, "keepdims": False, "bufsize": bufsize}
+                    if loop is not None:
+                        params["dtype"] = loop
+                    emit("sum", base, view, params, lambda v, loop=loop, ax=ax: np.sum(v, axis=ax, dtype=loop), ln,
+                         f"r/{src}->{loop or src}/b{bufsize}")
+                    if src in ("float32", "float64", "float16") and loop is not None and ln in ("rows_3x83", "f_order_runs"):
+                        holed = base.copy()
+                        holed.reshape(-1)[::7] = np.nan
+                        hv = fn(holed)
+                        emit("nansum", holed, hv, params, lambda v, loop=loop, ax=ax: np.nansum(v, axis=ax, dtype=loop), ln,
+                             f"r/{src}->{loop}/b{bufsize}")
+                        emit("nanmean", holed, hv, params, lambda v, loop=loop, ax=ax: np.nanmean(v, axis=ax, dtype=loop), ln,
+                             f"r/{src}->{loop}/b{bufsize}")
+                for si, src in enumerate(_SUM_SCHED_MEAN_SRCS + ["int64", "uint64"]):
+                    base = _sum_sched_values(shape, src, 15000 + 97 * li + si)
+                    if src in ("int64", "uint64"):
+                        base = base * np.array(3 ** 20, dtype=src)
+                    view = fn(base)
+                    for kd in (False, True):
+                        emit("mean", base, view, {"axis": ax, "keepdims": kd, "bufsize": bufsize},
+                             lambda v, ax=ax, kd=kd: np.mean(v, axis=ax, keepdims=kd), ln, f"r/{src}/b{bufsize}")
         finally:
             np.setbufsize(previous)
     if skipped:
@@ -16201,6 +16260,10 @@ _EV_VERBATIM_ERRORS = (
     "not supported for the input types, and the inputs could not be safely coerced",
     # normalize_axis_index's AxisError (block C10: a reduction's out-of-range axis, np.average's "axis: " prefix).
     "is out of bounds for array of dimension",
+    # np.average's own refusals (block C11): _weights_are_valid's two shape errors and the zero total weight.
+    "Axis must be specified when shapes of a and weights differ.",
+    "Shape of weights must be consistent with shape of a along specified axis.",
+    "Weights sum to zero, can't be normalized",
 )
 
 _EV_FLOAT_DTYPES = {"float16", "float32", "float64"}
@@ -16229,8 +16292,8 @@ def gen_evaluate():
                 rk = red["kind"]
                 if rk == "average":
                     # Weighted average reduces over TWO trees: the values tree in "expr" and the
-                    # weights tree in red["weights"]. np.average(v, weights=w) IS the fused contract
-                    # (Σ(v·w)/Σ(w)); same-shape operands, so no 1-D-along-axis convenience is needed.
+                    # weights tree in red["weights"]. np.average(v, weights=w) IS the fused contract,
+                    # its rule for weights of another shape included (block C11).
                     w = _ev_eval(red["weights"], views)
                     r = np.average(r, weights=w, axis=red.get("axis"),
                                    keepdims=bool(red.get("keepdims", False)))
@@ -17059,9 +17122,8 @@ def gen_evaluate():
     # np.average itself uses, so the FUSED Average is BIT-EXACT with NumPy where np.average is only
     # allclose at large N (this block's wide-N cases are the teeth). in0 = values, in1 = weights.
     # Weights are POSITIVE (Σw ≠ 0 — the zero-weight DivideByZeroException is unit-tested, not corpus'd).
-    # Result dtype is float/complex; (float16,float16)→float16 and decimal are rejected (no pairwise
-    # kernel) and held out — every pair below resolves to Single/Double/Complex. Like C7, the strict-F
-    # multi-D AXIS corner is FLAT-only (M2's excused corner).
+    # Result dtype is float/complex; every pair below resolves to Single/Double/Complex (the float16 results
+    # are block C11's). Like C7, the strict-F multi-D AXIS corner is FLAT-only (M2's excused corner).
     def _c8_values(N, npdt):
         if npdt == np.bool_:
             base = np.array([True, False, True, True, False, True, False, True])
@@ -17333,6 +17395,121 @@ def gen_evaluate():
             m = np.arange(1.0, 7.0).reshape(2, 3)
             emit("mul(in0,in1)", [(z, z), (m, m)], "scalar_by_2d",
                  params={"reduce": {"kind": kind, "axis": ax, "keepdims": False}}, cid_tag=f"c10/{kind}_0d_by_2d[{ax}]")
+
+    # ---- C11. np.average's rule for its WEIGHTS (pins ndexpr-weakspots-2026-12-22-average-weights-*) ----------------
+    # np.average is a function of two arrays, not a formula over their broadcast (_weights_are_valid): weights of the
+    # values' shape stand as they are; weights of another shape must be ONE-dimensional with the reduced axis's length and
+    # are laid along that axis, whichever it is; without an axis they are refused. The fused node broadcast the two trees
+    # together, so 1-D weights met the LAST axis: another number for a square array, an error for any other shape, and an
+    # answer where NumPy asks for an axis. in0 = values, in1 = weights; every layout of either side, since the values'
+    # layout decides the product's and with it the order of both sums.
+    def _c11_values(shape, npdt):
+        return _c8_values(int(np.prod(shape)), npdt).reshape(shape)
+
+    def _c11_views(a):
+        """(name, base, view) spellings of the same logical array `a`: C, F, a stepped, a reversed and a permuted view."""
+        yield "c", np.array(a, order="C"), None
+        if a.ndim > 1:
+            fb = np.array(a.T, order="C")          # describe() reads a base in memory order: F is a transposed C buffer
+            yield "f", fb, fb.T
+        wide = np.zeros(a.shape[:-1] + (a.shape[-1] * 2,), a.dtype)
+        wide[..., ::2] = a
+        yield "step2", wide, wide[..., ::2]
+        rev = np.array(a[::-1], order="C")
+        yield "rev0", rev, rev[::-1]
+        if a.ndim > 2:
+            perm = (1, 2, 0)                       # neither C nor F: the reduction's order follows the permutation
+            pb = np.array(np.transpose(a, perm), order="C")
+            yield "perm", pb, np.transpose(pb, np.argsort(perm))
+
+    def _c11(expr, vb, vv, wb, wv, axis, kd, tag, weights="in1", extra=()):
+        red = {"kind": "average", "axis": axis, "keepdims": kd, "weights": weights}
+        emit(expr, [(vb, vb if vv is None else vv), (wb, wb if wv is None else wv), *extra], "average_weights",
+             params={"reduce": red}, cid_tag=f"c11/{tag}[{axis},{int(kd)}]")
+
+    c11_shapes = [(3, 3), (2, 3), (4, 1), (1, 4), (2, 3, 4), (3, 3, 3), (5,)]
+    f8 = np.dtype("float64")
+    for shape in c11_shapes:
+        for vname, vb, vv in _c11_views(_c11_values(shape, f8)):
+            for ax in range(-len(shape), len(shape)):
+                w = _c8_weights(shape[ax], f8)
+                for wname, wb, wv in _c11_views(w):
+                    if vname != "c" and wname != "c" and shape != (3, 3):
+                        continue                    # one side's layout at a time, except on the square
+                    _c11("in0", vb, vv, wb, wv, ax, ax >= 0 and vname == "c", f"f8/{'x'.join(map(str, shape))}/{vname},{wname}")
+    # every dtype pair, the float16 results included (np.average's HALF loops), over a square and a 3-D block
+    for (vt, wt) in c8_pairs + [("float16", "float16"), ("float16", "bool"), ("bool", "float16"), ("bool", "bool"),
+                                ("float16", "int8"), ("uint64", "int64"), ("int16", "float32"), ("float64", "float16"),
+                                ("float32", "complex128")]:
+        for shape in ((3, 3), (2, 3, 4)):
+            v = _c11_values(shape, np.dtype(vt))
+            for ax in range(len(shape)):
+                _c11("in0", v, None, _c8_weights(shape[ax], np.dtype(wt)), None, ax, False,
+                     f"{vt},{wt}/{'x'.join(map(str, shape))}")
+        # the same pairs with weights of the values' shape, flat and per axis (the streamed route, or HALF's own)
+        v = _c11_values((3, 5), np.dtype(vt))
+        w = _c8_weights(15, np.dtype(wt)).reshape(3, 5)
+        for ax, kd in ((None, False), (None, True), (0, False), (1, True)):
+            _c11("in0", v, None, w, None, ax, kd, f"{vt},{wt}/same")
+    # both sides computed: each tree has its own broadcast (in2 = a row that only the values read, or a column)
+    sq, w3 = _c11_values((3, 3), f8), _c8_weights(3, f8)
+    row, col = np.array([0.5, 1.5, -2.0]), np.array([[2.0], [0.25], [1.0]])
+    for ax in (0, 1, -1):
+        for kd in (False, True):
+            _c11("add(mul(in0,in0),lf:1.0)", sq, None, w3, None, ax, kd, "tree,leaf")
+            _c11("in0", sq, None, w3, None, ax, kd, "leaf,tree", weights="add(mul(in1,in1),li:1)")
+            _c11("mul(in0,in2)", sq, None, w3, None, ax, kd, "row,tree", weights="sqrt(in1)", extra=[(row, row)])
+            _c11("mul(in0,in2)", sq, None, w3, None, ax, kd, "col,leaf", extra=[(col, col)])
+            _c11("mul(in2,in2)", sq, None, w3, None, 0, kd, "values read one operand", extra=[(col, col)])
+    # long axes: both sums cross the pairwise block (128) and NumPy's 8-lane unroll with 1-D weights on either side
+    for shape in ((3, 300), (300, 3), (2, 129), (129, 2)):
+        for dt in ("float32", "float64", "complex128", "float16"):
+            npdt = np.dtype(dt)
+            pool = _wide_sum_pool(int(np.prod(shape))) if dt != "float16" else _c8_values(int(np.prod(shape)), f8)
+            v = pool.astype(npdt).reshape(shape)
+            for ax in (0, 1):
+                w = (np.abs(_wide_sum_pool(shape[ax])) + 0.5).astype(npdt) if dt != "float16" else _c8_weights(shape[ax], npdt)
+                _c11("in0", v, None, w, None, ax, False, f"wide/{dt}/{'x'.join(map(str, shape))}")
+                fb = np.array(v.T, order="C")
+                _c11("in0", fb, fb.T, w, None, ax, False, f"wideF/{dt}/{'x'.join(map(str, shape))}")
+    # weights that need a cast are summed one np.getbufsize() (8192) fill at a time: seed 1 of n = 8200 is a set on which
+    # one pairwise sum over the cast weights gives another float64 total, and another average.
+    rs = np.random.RandomState(1)
+    w8200 = (rs.random_sample(8200) * np.exp2(rs.randint(-30, 30, 8200))).astype(np.float32)
+    v8200 = rs.randint(-100, 100, 8200).astype(np.int8)
+    _c11("in0", v8200, None, w8200, None, None, False, "castfill/flat")
+    _c11("in0", v8200, None, w8200, None, 0, True, "castfill/axis0")
+    _c11("in0", v8200.reshape(1, 8200), None, w8200, None, 1, False, "castfill/1d-weights")
+    _c11("in0", np.stack([v8200, v8200[::-1]]), None, np.stack([w8200, w8200[::-1]]), None, 1, False, "castfill/rows")
+    # the refusals, verbatim: no axis, another length, a broadcastable but wrong shape, a scalar, an axis out of range
+    # (raised first), and a zero total weight (a slice's too), computed weights included.
+    for wname, w in (("three", w3), ("one", np.array([2.0])), ("0d", np.array(2.0)), ("row", w3.reshape(1, 3)),
+                     ("col", w3.reshape(3, 1)), ("four", _c8_weights(4, f8)), ("transposed-shape", np.ones((3, 3, 1)))):
+        for ax in (None, 0, 1, -1, 2):
+            if ax in (0, 1, -1) and wname == "three":
+                continue                            # the valid pairs above
+            _c11("in0", sq, None, w, None, ax, False, f"refused/{wname}")
+    s0 = np.array(1.5)                              # a 0-d array: a hoisted parameter of the fused kernel
+    for lit in ("lf:2.0", "li:1", "mul(li:2,li:3)", "in2"):
+        for ax in (None, 0):
+            _c11("in0", sq, None, w3, None, ax, False, f"refused/scalar weights {lit}", weights=lit, extra=[(s0, s0)])
+            _c11(lit, sq, None, w3, None, ax, False, f"refused/scalar values {lit}", extra=[(s0, s0)])
+    zero = np.array([1.0, -2.0, 1.0])
+    for ax in (0, 1):
+        _c11("in0", sq, None, zero, None, ax, False, "zero/1d")
+        _c11("in0", sq, None, np.stack([w3, zero, w3], axis=1 - ax), None, ax, False, "zero/one slice")
+        _c11("in0", sq, None, w3, None, ax, False, "zero/computed", weights="sub(in1,in1)")
+    # 0-d on both sides: np.average(2.5, weights=2.0) is 2.5; an axis of a 0-d value is out of range
+    z, zw = np.array(2.5), np.array(2.0)
+    for ax in (None, 0, -1):
+        _c11("in0", z, None, zw, None, ax, False, "0d")
+        _c11("in0", z, None, zw, None, ax, True, "0d literal weights", weights="lf:4.0")
+    # empty values: no element, no weight, NumPy's zero total — and an empty RESULT beside real weights
+    e03, e30 = np.zeros((0, 3)), np.zeros((3, 0))
+    for ax in (None, 0, 1):
+        _c11("in0", e03, None, w3, None, ax, False, "empty/0x3,w3")
+        _c11("in0", e03, None, e03.copy(), None, ax, False, "empty/0x3,same")
+        _c11("in0", e30, None, w3, None, ax, False, "empty/3x0,w3")
 
     if skipped:
         print(f"  (skipped {skipped} evaluate cells: NumPy raised a non-verbatim error, or complex64 width)")

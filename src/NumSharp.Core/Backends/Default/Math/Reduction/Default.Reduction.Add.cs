@@ -250,6 +250,20 @@ namespace NumSharp.Backends
                 return ReduceAddThroughIterator(arr, flags, keepdims, loopType);
             }
 
+            // A cast loop over a contiguous run LONGER than NumPy's buffer: the buffered iterator casts and sums one fill
+            // (np.getbufsize() elements) at a time, each a pairwise sum of its own, where the cast copy below sums the whole
+            // run in one pairwise call - np.mean of an int64 row of 20,000 elements missed its last bits. The reduction
+            // iterator has the fills; it also needs no cast copy. Runs of a fill or less are one call on both sides.
+            if (axis_ != null && loopType != inputType && @out is null && NumPyAddReduce.SupportsLoop(loopType)
+                && inputType != NPTypeCode.Decimal && DirectILKernelGenerator.Enabled
+                && IsRunLongerThanTheBuffer(shape, axis_.Value)
+                && !IsExactIntegerWideningAxisSum(arr, axis_.Value, inputType, loopType))
+            {
+                var flags = new bool[shape.NDim];
+                flags[NormalizeAxis(axis_.Value, shape.NDim)] = true;
+                return ReduceAddThroughIterator(arr, flags, keepdims, loopType);
+            }
+
             // A loop dtype that is neither the input's own nor its default accumulator: NumPy casts every element into it
             // before the add loop runs, so the cast copy is reduced in its own dtype (no kernel converts per element for
             // every such pair — see the remarks). The axis kernels' own widening paths are NOT the cast copy's order in
@@ -327,6 +341,32 @@ namespace NumSharp.Backends
                 if (dims[d] > 1 && strides[d] <= 0)
                     return true;
             return false;
+        }
+
+        /// <summary>
+        ///     Whether a reduction along <paramref name="axis"/> sums RUNS that NumPy's buffered iterator cuts: the axis is
+        ///     the operand's innermost one in memory (each output is then a pairwise sum over the axis, not one addition per
+        ///     outer step) and holds more elements than one buffer fill (<see cref="np.getbufsize"/>, thread-local).
+        /// </summary>
+        /// <param name="shape">The operand's shape.</param>
+        /// <param name="axis">The reduced axis (negative counts from the last; out of range returns false so the route that
+        /// follows raises NumPy's AxisError).</param>
+        /// <returns>True when a cast loop over the axis takes more than one fill per output.</returns>
+        private static bool IsRunLongerThanTheBuffer(Shape shape, int axis)
+        {
+            int nd = shape.NDim;
+            if (axis < -nd || axis >= nd)
+                return false;
+            int ax = axis < 0 ? axis + nd : axis;
+            if (shape.dimensions[ax] <= NDIterBufferManager.CurrentBufferSize)
+                return false;
+            // A kept axis with a strictly smaller stride is iterated inside the reduced one: every output is then a
+            // sequential sum in both routes, whatever the fills. (A tie counts as a run: the iterator decides it.)
+            long axisStride = Math.Abs(shape.strides[ax]);
+            for (int d = 0; d < nd; d++)
+                if (d != ax && shape.dimensions[d] > 1 && Math.Abs(shape.strides[d]) < axisStride)
+                    return false;
+            return true;
         }
 
         /// <summary>

@@ -168,6 +168,13 @@ namespace NumSharp.Backends.Iteration
         /// </summary>
         public bool HoldsStageOnlyNode;
 
+        /// <summary>
+        /// Set by every <see cref="CallNode"/> the pass visits: the tree runs the caller's own code for each element. A
+        /// route that would evaluate such a tree twice must evaluate it once into an array instead, as NumPy's statement
+        /// does — a random source would give the two passes different values, and a slow function would run twice.
+        /// </summary>
+        public bool HoldsCall;
+
         public int IndexOf(NDArray array)
         {
             for (int i = 0; i < Operands.Count; i++)
@@ -599,43 +606,56 @@ namespace NumSharp.Backends.Iteration
         // reduces over TWO operand trees, which the single-child ReduceNode cannot carry.  It is its
         // own node (WeightedAverageNode) rather than a factory rewrite because both sums must run at
         // ONE result dtype that neither child's natural dtype equals (NumPy forces the product AND both
-        // sums to `result_dtype`, e.g. int·int → a float64 product, never the wrapping int64 one), and
-        // because the division of two reductions is not itself an elementwise node.  The numerics are
-        // already available: both sums are the M1/M2-exact pairwise, so this is a node-shape change, not
-        // a new kernel — the host materializes both children once and reproduces NumPy's own average op
-        // for op (see DefaultEngine.EvaluateWeightedAverage), BIT-EXACT for the Single/Double/Complex
-        // result dtypes with NO MisalignedRegistry excuse; Half/Decimal are rejected (the "no float16
-        // pairwise kernel" gap M1/M2/M4c-summation share).
+        // sums to `result_dtype`, e.g. int·int → a float64 product, never the wrapping int64 one),
+        // because the division of two reductions is not itself an elementwise node, and because the
+        // weights' own SHAPE decides how they meet the values.  The host (DefaultEngine.EvaluateWeightedAverage)
+        // streams both sums when the two trees have one shape, and otherwise runs the engine's np.average
+        // over the two evaluated trees; both are bit-exact with NumPy.
 
         /// <summary>
-        /// One-pass fused <c>np.average</c>: the weighted mean <c>Σ(values·weights) / Σ(weights)</c> of
-        /// two expression trees (flattened). The two trees BROADCAST together like any fused binary, and
-        /// the result matches <c>np.average(V, weights=W)</c> on same-shape operands. The result dtype is
-        /// <b>float/complex</b> (NumPy's rule, keyed on the VALUES dtype: an integer/bool values tree
-        /// promotes to <c>result_type(values, weights, float64)</c>, else <c>result_type(values,
-        /// weights)</c>) — so an integer average is always at least float64, and the product/sums run at
-        /// that dtype (no integer wrap). A NaN in either tree PROPAGATES to NaN. Weights that sum to zero
-        /// (an empty input included) raise <see cref="DivideByZeroException"/> "Weights sum to zero, can't
-        /// be normalized", exactly as <see cref="np.average(NDArray, NDAxis?, NDArray, bool, bool)"/> does. A
-        /// float16 or decimal result dtype is rejected with a directed <see cref="NotSupportedException"/>
-        /// (a bit-exact reduction there needs a pairwise sum kernel that dtype lacks).
+        /// Fused <c>np.average(values, weights=weights)</c>: the weighted mean <c>Σ(values·weights) / Σ(weights)</c> over
+        /// every element, without the product array NumPy allocates. Use it only for weights of the values' own shape:
+        /// one weight per row or column needs the axis it stands along
+        /// (<see cref="Average(NDExpr,NDExpr,int,bool)"/>), and any other shape raises NumPy's error instead of broadcasting.
         /// </summary>
         /// <param name="values">The value expression to average.</param>
-        /// <param name="weights">The weight expression; each value is weighted by the aligned weight, and the sum is normalized by the total weight.</param>
+        /// <param name="weights">The weight expression, of the values' shape.</param>
         /// <returns>The fused weighted-average node (root-only, like every reduction).</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="values"/> or <paramref name="weights"/> is null.</exception>
+        /// <remarks>
+        /// <para>
+        /// The result dtype is NumPy's, keyed on the VALUES: an integer or bool values tree gives
+        /// <c>result_type(values, weights, float64)</c>, any other <c>result_type(values, weights)</c>. The product and both
+        /// sums run at that dtype, so an integer average never wraps. A NaN in either tree gives NaN.
+        /// </para>
+        /// <para>
+        /// Evaluating it raises <see cref="TypeError"/> <c>Axis must be specified when shapes of a and weights differ.</c>
+        /// for weights of another shape (a scalar weight included), and <see cref="ZeroDivisionError"/> <c>Weights sum to
+        /// zero, can't be normalized</c> for a zero total weight, an empty average included.
+        /// </para>
+        /// </remarks>
         public static NDExpr Average(NDExpr values, NDExpr weights) => new WeightedAverageNode(values, weights);
 
         /// <summary>
-        /// One-pass fused <c>np.average</c> along <paramref name="axis"/>: <c>Σ(values·weights) /
-        /// Σ(weights)</c> reduced over a single axis (the <see cref="Average(NDExpr,NDExpr)"/> twin — same
-        /// result dtype, NaN propagation, and zero-weight <see cref="DivideByZeroException"/>). Both sums
-        /// reduce along <paramref name="axis"/>; <paramref name="keepdims"/> re-inserts it as size 1.
+        /// Fused <c>np.average(values, axis, weights)</c>: the weighted mean along one axis. The weights are either of the
+        /// values' shape or ONE-dimensional with the axis's length, and then stand along <paramref name="axis"/> — one weight
+        /// per row for <c>axis: 0</c>, whichever axis that is. They never broadcast: a <c>(3, 1)</c> column of weights for a
+        /// <c>(3, 4)</c> array is refused, as in NumPy.
         /// </summary>
         /// <param name="values">The value expression to average.</param>
-        /// <param name="weights">The weight expression aligned with <paramref name="values"/>.</param>
-        /// <param name="axis">The axis to reduce (negative counts from the end).</param>
+        /// <param name="weights">The weight expression: of the values' shape, or one-dimensional with the length of
+        /// <paramref name="axis"/>.</param>
+        /// <param name="axis">The axis to reduce (negative counts from the end of the values' rank).</param>
         /// <param name="keepdims">When true, the reduced axis is kept as a size-1 dimension.</param>
         /// <returns>The fused weighted-average node reducing along <paramref name="axis"/>.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="values"/> or <paramref name="weights"/> is null.</exception>
+        /// <remarks>
+        /// Same result dtype and NaN rule as <see cref="Average(NDExpr,NDExpr)"/>. Evaluating it raises
+        /// <see cref="AxisError"/> for an axis outside the values' rank (<c>axis: axis 2 is out of bounds for array of
+        /// dimension 2</c>), <see cref="ValueError"/> <c>Shape of weights must be consistent with shape of a along specified
+        /// axis.</c> for weights of any other shape, and <see cref="ZeroDivisionError"/> when the weights of any slice sum to
+        /// zero.
+        /// </remarks>
         public static NDExpr Average(NDExpr values, NDExpr weights, int axis, bool keepdims = false)
             => new WeightedAverageNode(values, weights, axis, keepdims);
 
@@ -713,11 +733,14 @@ namespace NumSharp.Backends.Iteration
         /// <param name="ddof">Delta degrees of freedom; the divisor is <c>max(N − ddof, 0)</c>.</param>
         public static NDExpr Std(NDExpr x, bool keepdims, int ddof = 0) => new ReduceNode(NDExprReduceKind.Std, x, null, keepdims, ddof);
 
-        /// <summary>One-pass fused <c>np.average(values, weights=weights, axis=None, keepdims=True)</c> — the whole-array weighted mean kept as shape (1,…,1).</summary>
+        /// <summary>Fused <c>np.average(values, weights=weights, keepdims=True)</c> — the whole-array weighted mean kept as
+        /// shape (1,…,1), so it broadcasts back against the values; the weights need the values' shape, as in
+        /// <see cref="Average(NDExpr,NDExpr)"/>.</summary>
         /// <param name="values">The value expression to average.</param>
-        /// <param name="weights">The weight expression aligned with <paramref name="values"/>.</param>
-        /// <param name="keepdims">Kept for API shape; a flat weighted average kept as size-1 everywhere.</param>
+        /// <param name="weights">The weight expression, of the values' shape.</param>
+        /// <param name="keepdims">True keeps every axis as size 1; false is the 0-d form.</param>
         /// <returns>The fused weighted-average node reducing the whole array, result kept as shape (1,…,1).</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="values"/> or <paramref name="weights"/> is null.</exception>
         public static NDExpr Average(NDExpr values, NDExpr weights, bool keepdims)
             => new WeightedAverageNode(values, weights, null, keepdims);
 
@@ -920,6 +943,7 @@ namespace NumSharp.Backends.Iteration
 
         internal override NDExpr BindArrays(NDExprBindContext ctx)
         {
+            ctx.HoldsCall = true;
             NDExpr[]? rebound = null;
             for (int i = 0; i < _args.Length; i++)
             {
@@ -1767,24 +1791,23 @@ namespace NumSharp.Backends.Iteration
     // (plan P2 M4c-average). np.average(values, weights) = Σ(values·weights) / Σ(weights).
     //
     // Unlike every other reduction it reduces over TWO operand trees, which the single-child
-    // ReduceNode cannot carry — so it is its own root node, host-computed. The host materializes
-    // BOTH children once (the M1/M2 route), casts each to the ONE result dtype (NumPy forces the
-    // product and both sums to `result_dtype`, so an int·int product is a float64 product, never a
-    // wrapping int64 one), forms the product, and reduces the product and the weights with the SAME
-    // NumPy-exact pairwise sum np.average runs (`ExactSumArray`, not the drifting multi-accumulator
-    // engine sum np.average itself uses — which is why the fused Average is bit-exact where the
-    // library np.average is only allclose at large N), then divides. See
-    // DefaultEngine.EvaluateWeightedAverage.
+    // ReduceNode cannot carry — so it is its own root node, host-computed. NumPy's np.average is a
+    // function with rules about its operands, not a formula over their broadcast: weights of another
+    // shape than the values' must be the reduced axis's, and stand along it. So the host needs each
+    // tree's OWN shape (NDExprProgram.AvgValues / AvgWeights). Trees of one shape stream NumPy's two
+    // sums, both at the ONE result dtype (an int·int product is a float64 product, never a wrapping
+    // int64 one); every other pair is evaluated into the arrays NumPy's sequence holds and handed to
+    // the engine's np.average. See DefaultEngine.EvaluateWeightedAverage.
     //
     // dtype rule (NumPy _average, probed 2.4.2 — keyed on the VALUES dtype, NOT the combined type):
     //   values integer/bool → result_type(values, weights, float64)   (int average is ≥ float64)
-    //   else                → result_type(values, weights)             (f2/f2 → f2 — rejected: no f16 kernel)
+    //   else                → result_type(values, weights)             (f2/f2 → f2)
     // =========================================================================
 
     /// <summary>
     /// A root-only fused weighted average <c>Σ(values·weights) / Σ(weights)</c> over two elementwise
-    /// sub-trees (<see cref="NDExpr.Average(NDExpr,NDExpr)"/>). Like <see cref="ReduceNode"/> it is
-    /// host-driven (no elementwise emit) and must be the root of the expression.
+    /// sub-trees (<see cref="NDExpr.Average(NDExpr,NDExpr)"/>), with <c>np.average</c>'s own rules for weights of another
+    /// shape. Like <see cref="ReduceNode"/> it is host-driven (no elementwise emit) and must be the root of the expression.
     /// </summary>
     public sealed partial class WeightedAverageNode : NDExpr
     {
@@ -1856,8 +1879,8 @@ namespace NumSharp.Backends.Iteration
 
         internal override NDExpr BindArrays(NDExprBindContext ctx)
         {
-            // Values FIRST, then weights — the order the structural hash and the two sub-programs
-            // (AvgValuesProgram / AvgWeightsProgram) rely on; changing it desynchronizes operand indices.
+            // Values FIRST, then weights — the order the structural hash numbers the arrays in, and the order NumPy
+            // evaluates them in; changing it desynchronizes operand indices.
             var v = _values.BindArrays(ctx);
             var w = _weights.BindArrays(ctx);
             return ReferenceEquals(v, _values) && ReferenceEquals(w, _weights)
@@ -1873,9 +1896,8 @@ namespace NumSharp.Backends.Iteration
         internal override NDExprTypeInfo InferType(
             NPTypeCode[] inputTypes, Dictionary<NDExpr, NPTypeCode> nodeTypes)
         {
-            // Resolve each child to a strong dtype (a pure-constant child adopts its NEP50 default), the
-            // dtypes the two sub-programs will independently resolve to — so the result dtype computed
-            // here matches what the materialized children will be.
+            // Resolve each child to a strong dtype (a pure-constant child adopts its NEP50 default), the dtype
+            // np.asanyarray gives NumPy's operand — so the result dtype computed here is the one np.average finds.
             var vt = _values.InferType(inputTypes, nodeTypes);
             var vType = ResolveChild(_values, vt, vt.IsWeak ? vt.DefaultCode : vt.Code, nodeTypes);
             var wt = _weights.InferType(inputTypes, nodeTypes);
@@ -1890,8 +1912,8 @@ namespace NumSharp.Backends.Iteration
         /// NumPy's <c>np.average</c> result dtype (probed 2.4.2), keyed on the VALUES dtype: an
         /// integer/bool values tree lifts the pair to <c>result_type(values, weights, float64)</c> (so an
         /// integer average is always at least float64 and the product never wraps), otherwise the plain
-        /// <c>result_type(values, weights)</c> (which can be float16 when both are float16 — the host then
-        /// rejects it). Always a float/complex/decimal dtype; the host serves Single/Double/Complex.
+        /// <c>result_type(values, weights)</c> (float16 when both are float16). Always a float, complex or
+        /// decimal dtype.
         /// </summary>
         /// <param name="values">The values sub-tree's resolved dtype.</param>
         /// <param name="weights">The weights sub-tree's resolved dtype.</param>

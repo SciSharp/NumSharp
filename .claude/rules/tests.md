@@ -214,14 +214,14 @@ mapped memory ends. Two tools make it fail:
   eleven no-loop nodes raised `NotSupportedException` where the library raises `TypeError`; `NDExpr.Call` refused a
   delegate compiled from an expression tree; `np.real` / `np.imag` of a literal turned strong; and
   `FixedReview_EdgeCases_AreNumPys` holds those fixes' corners.
-  `OpenBugs.NDExpr.*.cs` (one partial class, `OpenBugsNDExprTests`, 78 pins) holds the 2026-12-22 review of the same
+  `OpenBugs.NDExpr.*.cs` (one partial class, `OpenBugsNDExprTests`) holds the 2026-12-22 review of the same
   engine, one file per finding; each header tells how the neighbourhood was searched and what the fix is. Wrong answers
   and crashes: `SharedNodes` (a node used twice is processed once per use, so a 25-node recurrence ends the process; a
   factory that reads its argument twice calls a delegate twice), `ScalarOperands` (`Power` and `Clip` run NumPy's array
   loop where NumPy runs its scalar-operand one), `Operators` (`exprA == exprB` is the constant false, `Var(x, 1)` takes
   the 1 for ddof, 188 of 658 operator forms do not compile), `Lifetime` (a hoisted tree or handle reads, and `out=`
   writes, a disposed array's memory; `ReplaceData` with another dtype keeps the old kernel), `ErrorParity`
-  (`Average(x, w, axis)` weights the wrong axis; `Select`'s conditions; four complex nodes), `RepeatedWork` (a delegate
+  (`Select`'s conditions; four complex nodes), `RepeatedWork` (a delegate
   over a broadcast row or a 0-d array runs per element of the result), `Delegates` (closures never collected, a multicast
   delegate's handlers, `np.vectorize` with two outputs). Cost: `KernelSize` (the JIT's 1,024 tracked locals: 7 arrays or
   14 nodes on .NET 10, 11 arrays or some 40 nodes on .NET 8), `ShortRows` (one kernel call per row: a channel-last image
@@ -231,7 +231,8 @@ mapped memory ends. Two tools make it fail:
   is two finalizable objects). `MissingFeatures` compares the factories and their keywords with np.*'s by reflection.
   A cost pin counts something exact where it can (stack bytes, kernels, buffers, delegate calls) and otherwise times two
   routes in one process (`ShouldCostAtMost`), alone. The two warnings the build does not give are `NDExprOpenBugsTests`
-  in `NumSharp.Tests.Build.Analyzer`.
+  in `NumSharp.Tests.Build.Analyzer`. Regression pins since their fixes: `Average`'s weights along the axis and its shape
+  errors (the wider coverage: `NDEvaluateAverageTests`).
 - The LIFETIME OpenBugs (lost GC anchors) live in the Oracle project, because the bug exists only in optimized code and
   needs the lifetime child process (`oracle.md`): none is open; a new open gap gets a `Lifetime_LT<nn>_*` test beside the
   aggregate `Lifetime_KnownGaps` (and `LifetimeOracleTests.Scaled.cs`'s `LifetimeScaled_KnownGaps`).

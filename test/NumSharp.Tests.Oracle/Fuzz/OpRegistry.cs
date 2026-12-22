@@ -1320,6 +1320,9 @@ namespace NumSharp.Tests.Fuzz
                     : null;
                 return np.nanmean(a, ParseAxis(p), keepdims: ParseKeepdims(p), dtype: loop);
             }
+            // sum_identity.jsonl section "r": np.nansum with dtype=, np.sum of the NaN-replaced copy in that loop.
+            if (op == "nansum" && p.TryGetValue("dtype", out var nansumDtype))
+                return np.nansum(a, ParseAxis(p), keepdims: ParseKeepdims(p), dtype: (DType)FuzzCorpus.DtypeToTC(nansumDtype.GetString()));
             if (op == "sum" && p.TryGetValue("dtype", out var sumDtype))
                 return np.sum(a, ParseAxis(p), keepdims: ParseKeepdims(p), dtype: (DType)FuzzCorpus.DtypeToTC(sumDtype.GetString()));
             return ApplyReduce(op, ParseAxis(p), ParseKeepdims(p), a);

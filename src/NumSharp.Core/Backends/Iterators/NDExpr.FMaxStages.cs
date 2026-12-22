@@ -30,71 +30,6 @@ namespace NumSharp.Backends.Iteration
     }
 
     /// <summary>
-    /// One operand of an <see cref="NDExprFMaxStage"/>: a positional input of the staged evaluation (an original input or an
-    /// earlier stage's result), a literal, or a computed subtree evaluated over just the inputs it reads.
-    /// </summary>
-    internal sealed class NDExprFMaxStageChild
-    {
-        /// <summary>The input index when the child is a bare positional leaf; -1 otherwise.</summary>
-        internal readonly int Input;
-
-        /// <summary>The literal when the child is a constant (the Python scalar NumPy would see); null otherwise.</summary>
-        internal readonly ConstNode Literal;
-
-        /// <summary>The computed subtree over positional leaves 0..<c>Inputs.Length - 1</c>; null for a leaf or a literal.</summary>
-        internal readonly NDExpr Tree;
-
-        /// <summary>For <see cref="Tree"/>: the staged evaluation's input index behind each of the subtree's positional
-        /// leaves, in leaf order.</summary>
-        internal readonly int[] Inputs;
-
-        /// <summary>Stores the parts; only <see cref="Of"/> builds a child.</summary>
-        /// <param name="input">The leaf's input index, or -1.</param>
-        /// <param name="literal">The literal, or null.</param>
-        /// <param name="tree">The renumbered subtree, or null.</param>
-        /// <param name="inputs">The subtree's input map, or null.</param>
-        private NDExprFMaxStageChild(int input, ConstNode literal, NDExpr tree, int[] inputs)
-        {
-            Input = input;
-            Literal = literal;
-            Tree = tree;
-            Inputs = inputs;
-        }
-
-        /// <summary>
-        /// Classifies a stage's (already rewritten) child: a positional leaf, a literal, or a subtree, which is renumbered
-        /// so that its leaves are 0..m-1 in first-reference order — evaluated later over exactly those m operands, so an
-        /// unread input neither joins its broadcast nor its iterator.
-        /// </summary>
-        /// <param name="child">The child, over the staged evaluation's positional inputs.</param>
-        /// <returns>The classified child.</returns>
-        internal static NDExprFMaxStageChild Of(NDExpr child)
-        {
-            if (child is InputNode leaf)
-                return new NDExprFMaxStageChild(leaf.Index, null, null, null);
-            if (child is ConstNode literal)
-                return new NDExprFMaxStageChild(-1, literal, null, null);
-
-            var map = new List<int>();
-            var renumber = new NDExprBindContext
-            {
-                InputRewrite = node =>
-                {
-                    int k = map.IndexOf(node.Index);
-                    if (k < 0)
-                    {
-                        map.Add(node.Index);
-                        k = map.Count - 1;
-                    }
-                    return NDExpr.Input(k);
-                },
-            };
-            var tree = child.BindArrays(renumber);
-            return new NDExprFMaxStageChild(-1, null, tree, map.ToArray());
-        }
-    }
-
-    /// <summary>
     /// One staged node: <c>np.fmax</c> / <c>np.fmin</c> over two children at the node's float loop dtype.
     /// </summary>
     internal sealed class NDExprFMaxStage
@@ -103,10 +38,10 @@ namespace NumSharp.Backends.Iteration
         internal readonly BinaryOp Op;
 
         /// <summary>The first operand.</summary>
-        internal readonly NDExprFMaxStageChild Left;
+        internal readonly NDExprStatementOperand Left;
 
         /// <summary>The second operand.</summary>
-        internal readonly NDExprFMaxStageChild Right;
+        internal readonly NDExprStatementOperand Right;
 
         /// <summary>The node's NEP 50 result dtype (float32 or float64), passed as the ufunc's <c>dtype=</c> so a 0-d array
         /// operand promotes as the fused typing says (strong), not as a Python scalar.</summary>
@@ -117,7 +52,7 @@ namespace NumSharp.Backends.Iteration
         /// <param name="left">The first operand.</param>
         /// <param name="right">The second operand.</param>
         /// <param name="dtype">The loop dtype.</param>
-        internal NDExprFMaxStage(BinaryOp op, NDExprFMaxStageChild left, NDExprFMaxStageChild right, NPTypeCode dtype)
+        internal NDExprFMaxStage(BinaryOp op, NDExprStatementOperand left, NDExprStatementOperand right, NPTypeCode dtype)
         {
             Op = op;
             Left = left;
@@ -212,7 +147,7 @@ namespace NumSharp.Backends.Iteration
                         || (!lReads && !rReads)
                         || (!lReads && l is not ConstNode) || (!rReads && r is not ConstNode))
                         return null;
-                    stages.Add(new NDExprFMaxStage(node.Op, NDExprFMaxStageChild.Of(l), NDExprFMaxStageChild.Of(r), t));
+                    stages.Add(new NDExprFMaxStage(node.Op, NDExprStatementOperand.Of(l), NDExprStatementOperand.Of(r), t));
                     types.Add(t);
                     return NDExpr.Input(inputTypes.Length + stages.Count - 1);
                 },

@@ -121,10 +121,11 @@ namespace NumSharp.Backends.Iteration
         private NDInnerLoopFunc _flatReduce;
         private NDInnerLoopFunc _axisReduce;
         private NDExprProgram _childElementwise;
-        private NDExprProgram _avgValues;
-        private NDExprProgram _avgWeights;
+        private NDExprStatementOperand _avgValues;
+        private NDExprStatementOperand _avgWeights;
         private NDExprProgram _avgNumerator;
         private NDExprProgram _avgDenominator;
+        private bool _avgDenominatorResolved;
         private NDExprProgram _nonzeroBoolOperand;
         private bool _nonzeroBoolOperandResolved;
         private NDExprProgram _childAsFloat64;
@@ -194,27 +195,20 @@ namespace NumSharp.Backends.Iteration
                 : _childElementwise ??= Build(Reduce.Child, InputTypes, IsParam);
 
         /// <summary>
-        /// The weighted average's VALUES sub-tree as its own elementwise program (null when this is not a
-        /// weighted average). Built once and cached, sharing this program's input signature and parameter
-        /// mask — so the host materializes the values through the already-bit-exact elementwise engine at
-        /// the child's natural dtype (<see cref="EvaluateWeightedAverage"/> then casts it to the result
-        /// dtype before the product). Mirrors <see cref="ChildElementwiseProgram"/>.
+        /// The weighted average's VALUES as the first operand of NumPy's <c>np.average</c> statement (null when this is
+        /// not a weighted average): a leaf, a literal, or the sub-tree over exactly the inputs it reads, so its shape is
+        /// the values' own. Built once and cached.
         /// </summary>
-        internal NDExprProgram AvgValuesProgram
-            => Average is null
-                ? null
-                : _avgValues ??= Build(Average.Values, InputTypes, IsParam);
+        internal NDExprStatementOperand AvgValues
+            => Average is null ? null : _avgValues ??= NDExprStatementOperand.Of(Average.Values);
 
         /// <summary>
-        /// The weighted average's WEIGHTS sub-tree as its own elementwise program (null when this is not a
-        /// weighted average). The twin of <see cref="AvgValuesProgram"/>: materializes the weights at
-        /// their natural dtype, which the host casts to the result dtype for BOTH the product and the
-        /// denominator sum (<c>Σ weights</c>).
+        /// The weighted average's WEIGHTS as the <c>weights=</c> operand of NumPy's <c>np.average</c> statement (null when
+        /// this is not a weighted average). Their OWN shape decides how they meet the values — equal, or the reduced
+        /// axis's extent — so no route may broadcast the two sub-trees together. Built once and cached.
         /// </summary>
-        internal NDExprProgram AvgWeightsProgram
-            => Average is null
-                ? null
-                : _avgWeights ??= Build(Average.Weights, InputTypes, IsParam);
+        internal NDExprStatementOperand AvgWeights
+            => Average is null ? null : _avgWeights ??= NDExprStatementOperand.Of(Average.Weights);
 
         /// <summary>
         /// The weighted average's NUMERATOR child for the streaming path (plan lever 4,
@@ -227,27 +221,48 @@ namespace NumSharp.Backends.Iteration
         /// mask, so the same inputs drive it.
         /// </summary>
         /// <remarks>
-        /// Streaming its pairwise sum is bit-identical to the materialize path's <c>ExactSumArray(v·w)</c> over the
-        /// same memory order, because the elementwise product of the result-dtype casts is the same IEEE value
-        /// either way; the dtype casts are the widening ones <c>result_type</c> implies.
+        /// Streaming its pairwise sum gives <c>np.sum</c>'s bits over the product array NumPy forms, because the
+        /// elementwise product of the result-dtype casts is the same IEEE value whether or not it is stored first; the
+        /// dtype casts are the widening ones <c>result_type</c> implies.
         /// </remarks>
         internal NDExprProgram AvgNumeratorProgram
             => Average is null
                 ? null
                 : _avgNumerator ??= Build(
-                    AsResultDtype(Average.Values, AvgValuesProgram.ResultType)
-                    * AsResultDtype(Average.Weights, AvgWeightsProgram.ResultType),
+                    AsResultDtype(Average.Values, Average.Values.ResolveNumPyTypes(InputTypes, out _))
+                    * AsResultDtype(Average.Weights, Average.Weights.ResolveNumPyTypes(InputTypes, out _)),
                     InputTypes, IsParam);
 
         /// <summary>
-        /// The weighted average's DENOMINATOR child for the streaming path: the weights brought to the result
-        /// dtype (NumPy's <c>wgt.sum(dtype=result_dtype)</c> sums the weights AT the result dtype), uncast when
-        /// already there. Null when this is not a weighted average. See <see cref="AvgNumeratorProgram"/>.
+        /// The weighted average's DENOMINATOR child for the streaming path — the weights sub-tree itself — or null when
+        /// its dtype is not the result's (and when this is not a weighted average). Resolved once and cached, the null
+        /// answer included.
         /// </summary>
+        /// <remarks>
+        /// NumPy sums the weights with <c>wgt.sum(axis, dtype=result_dtype)</c>. A cast makes that a BUFFERED reduction:
+        /// the elements are converted one <c>np.getbufsize()</c> fill at a time and each fill is a pairwise sum of its own,
+        /// so streaming <c>Cast(w)</c> as ONE pairwise sum misses the last bits past the first fill (100,000 float32
+        /// weights beside float64 values gave …05f where NumPy gives …05d). Cast weights therefore go to the engine's
+        /// np.sum, which has that schedule.
+        /// </remarks>
         internal NDExprProgram AvgDenominatorProgram
-            => Average is null
-                ? null
-                : _avgDenominator ??= Build(AsResultDtype(Average.Weights, AvgWeightsProgram.ResultType), InputTypes, IsParam);
+        {
+            get
+            {
+                // A benign race, as in NonzeroBoolOperandProgram: two threads may both resolve it, to equivalent programs;
+                // the Volatile pair publishes the program before the flag that says it is ready.
+                if (!Volatile.Read(ref _avgDenominatorResolved))
+                {
+                    // The typing pass alone answers "is a cast needed?", so no kernel is compiled for cast weights.
+                    _avgDenominator = Average is not null && Average.Weights.ResolveNumPyTypes(InputTypes, out _) == ResultType
+                        ? Build(Average.Weights, InputTypes, IsParam)
+                        : null;
+                    Volatile.Write(ref _avgDenominatorResolved, true);
+                }
+
+                return _avgDenominator;
+            }
+        }
 
         /// <summary>
         /// For a reduction whose child is the factories' nonzero test over an already-BOOLEAN expression —
@@ -482,8 +497,8 @@ namespace NumSharp.Backends.Iteration
             }
 
             // The weighted average reduces over TWO sub-trees; like a ReduceNode it carries no kernel of
-            // its own (the host materializes the two children through AvgValuesProgram/AvgWeightsProgram
-            // and computes the average). Its children may not themselves reduce — a reduction is root-only.
+            // its own (the host runs np.average's statement over the operands AvgValues / AvgWeights, or streams
+            // its two sums). Its children may not themselves reduce — a reduction is root-only.
             if (bound is WeightedAverageNode avg)
             {
                 var resolved = avg.ResolveNumPyTypes(inputTypes, out _);

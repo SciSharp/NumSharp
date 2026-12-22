@@ -143,13 +143,20 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
   (`|x − mean|²` computed as `re² + im²`, not an FMA). FLAT folds the child buffer in memory order (bit-exact for a C or F
   child); AXIS rides the engine's C-contiguous axis add.reduce. float16 and decimal result dtypes are refused
   (`NotSupportedException`: NumPy accumulates a float16 variance in float16).
-- The weighted `Average` = `Σ(values·weights) / Σ(weights)` (`NDExpr.Average(values, weights[, axis, keepdims])`) has its
-  own root node, `WeightedAverageNode`. Both children are cast to one result dtype and reduced with the pairwise sum
-  (`ExactSumArray`); both sums stream (`TryStreamWeightedAverage` over `AvgNumeratorProgram`/`AvgDenominatorProgram`, no
-  temporaries). The result dtype is keyed on the VALUES tree (int/bool → `result_type(values, weights, float64)`, else
-  `result_type(values, weights)`; always float or complex, so an int·int product is float64). A zero total weight (an
-  empty input included) raises `ZeroDivisionError("Weights sum to zero, can't be normalized")`; a NaN weight gives
-  NaN. float16 and decimal results are refused.
+- The weighted `Average` (`NDExpr.Average(values, weights[, axis, keepdims])`, `WeightedAverageNode`) is
+  `np.average(V, axis, W)` over the two sub-trees' VALUES, not a formula over their broadcast: weights of the values'
+  shape stand as they are, weights of another shape must be one-dimensional with the axis's length and stand along it,
+  and every other shape (a scalar, a row that would broadcast, no axis) is NumPy's `TypeError` / `ValueError`. So each
+  sub-tree is a STATEMENT OPERAND (`NDExprStatementOperand`, `NDExprProgram.AvgValues` / `AvgWeights`: a leaf, a literal,
+  or the sub-tree over exactly the inputs it reads; `DefaultEngine.StatementOperand` evaluates it into NumPy's
+  temporary), as a staged `FMax`'s children are. Two sub-trees of one shape whose operands stream give the two sums
+  without a temporary (`TryStreamWeightedAverage` over `AvgNumeratorProgram` / `AvgDenominatorProgram`); every other
+  call runs the engine's `np.average` (`DefaultEngine.Average`) over the two operands, float16 and decimal included.
+  Weights that need a cast are summed by np.sum (NumPy's buffered fills), and weights that hold a delegate
+  (`NDExprStatementOperand.HoldsCall`) are evaluated once. The result dtype is keyed on the VALUES (int/bool →
+  `result_type(values, weights, float64)`, else `result_type(values, weights)`), `out=` is checked over the values'
+  reduced shape, and a zero total weight (an empty input included) raises `ZeroDivisionError`. Gates:
+  `NDEvaluateAverageTests`, corpus blocks C8 and C11.
 - `axis=None` + `keepdims` exists for every reduction kind: each flat factory has a `keepdims` overload (a REQUIRED
   `bool`, so `Sum(x)` stays 0-d and `Sum(x, keepdims: true)` is `(1,)*ndim`), relabelling the 0-d result (it keeps
   owning its buffer; a 0-d child stays 0-d; a direct `out=` is validated for the keepdims shape).
