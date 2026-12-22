@@ -66,7 +66,7 @@ namespace NumSharp.Backends.Iteration
         /// type-independent — prefer <see cref="SupportsSimdAt"/> for the compile decision, since
         /// some ops only vectorize at certain element types/runtimes.
         /// </summary>
-        public abstract bool SupportsSimd { get; }
+        public bool SupportsSimd => EveryNode(static node => node.HasSimd);
 
         /// <summary>
         /// Whether this node and its sub-tree have a SIMD emit path WHEN every operand and the
@@ -78,13 +78,37 @@ namespace NumSharp.Backends.Iteration
         /// vectorizing them at an integer type (or on a runtime without the method) would hit the
         /// emitter's "Could not find ..." throw — this gate routes those to scalar instead.
         /// </summary>
-        public virtual bool SupportsSimdAt(NPTypeCode t) => SupportsSimd;
+        /// <param name="t">The one element type of every operand and the output.</param>
+        /// <returns>False when any node of the tree has to run element by element.</returns>
+        public bool SupportsSimdAt(NPTypeCode t) => EveryNode(node => node.HasSimdAt(t));
+
+        /// <summary>Whether this node itself, whatever its operands are, has a SIMD emit path at some element type: one node's
+        /// part of <see cref="SupportsSimd"/>.</summary>
+        internal abstract bool HasSimd { get; }
+
+        /// <summary>Whether this node itself has a SIMD emit path at one element type: one node's part of
+        /// <see cref="SupportsSimdAt"/>, to override where the type or the runtime decides.</summary>
+        /// <param name="t">The element type.</param>
+        /// <returns>False when the node has to run element by element at that type.</returns>
+        internal virtual bool HasSimdAt(NPTypeCode t) => HasSimd;
 
         /// <summary>
         /// Stable structural signature. Used to derive a cache key when the
         /// user doesn't supply one.
         /// </summary>
-        public abstract void AppendSignature(StringBuilder sb);
+        /// <param name="sb">Receives the text.</param>
+        /// <remarks>
+        /// A node that several others read is written once and only named after that. So the text grows with the nodes, not with
+        /// the paths to them, and two trees whose kernels compute differently (one delegate call per element that two nodes
+        /// read, or two calls) have two texts.
+        /// </remarks>
+        public void AppendSignature(StringBuilder sb) => new NDExprSignature(sb).Write(this);
+
+        /// <summary>One node's part of <see cref="AppendSignature"/>: what it is, then its operands.</summary>
+        /// <param name="sb">Receives the text.</param>
+        /// <param name="nodes">Writes the operands. Never write one any other way: it is what keeps a shared one from being
+        /// written again.</param>
+        internal abstract void WriteNode(StringBuilder sb, NDExprSignature nodes);
 
         // ----- Compilation -----
 
@@ -105,6 +129,12 @@ namespace NumSharp.Backends.Iteration
             // have no Vector{N} method for integers or on pre-.NET-9 runtimes).
             bool wantSimd = AllEqual(inputTypes, outputType) && SupportsSimdAt(outputType);
 
+            // The nodes that several others read, each kept in a local once computed (NDExpr.SharedNodes.cs); null for the
+            // usual tree, which has none. The two bodies hold different types, so each has its own locals.
+            var shared = NDExprSharedNodes.Of(this);
+            var scalarShared = NDExprSharedLocals.For(shared);
+            var vectorShared = wantSimd ? NDExprSharedLocals.For(shared) : null;
+
             Action<ILGenerator> scalarBody = il =>
             {
                 // Shell delivers N inputs on stack: stack[bottom]=in0, stack[top]=inN-1.
@@ -115,8 +145,9 @@ namespace NumSharp.Backends.Iteration
                     scalarLocals[i] = il.DeclareLocal(DirectILKernelGenerator.GetClrType(inputTypes[i]));
                     il.Emit(OpCodes.Stloc, scalarLocals[i]);
                 }
-                var ctx = new NDExprCompileContext(inputTypes, outputType, scalarLocals, vectorMode: false);
-                EmitScalar(il, ctx);
+                scalarShared?.BeginBody(il);
+                var ctx = new NDExprCompileContext(inputTypes, outputType, scalarLocals, vectorMode: false) { Shared = scalarShared };
+                ctx.EmitScalar(il, this);
                 // Stack now: [result : outputType]  — factory stores it.
             };
 
@@ -134,8 +165,9 @@ namespace NumSharp.Backends.Iteration
                         vectorLocals[i] = il.DeclareLocal(vecType);
                         il.Emit(OpCodes.Stloc, vectorLocals[i]);
                     }
-                    var ctx = new NDExprCompileContext(inputTypes, outputType, vectorLocals, vectorMode: true);
-                    EmitVector(il, ctx);
+                    vectorShared?.BeginBody(il);
+                    var ctx = new NDExprCompileContext(inputTypes, outputType, vectorLocals, vectorMode: true) { Shared = vectorShared };
+                    ctx.EmitVector(il, this);
                 };
             }
 
@@ -1032,6 +1064,91 @@ namespace NumSharp.Backends.Iteration
             MixedWidth = mixedWidth;
         }
 
+        /// <summary>
+        /// The locals of the nodes that several others read, or null when the tree has none. Set together with
+        /// <see cref="NDExprSharedLocals.BeginBody"/>: a context serves one copy of a body.
+        /// </summary>
+        internal NDExprSharedLocals? Shared { get; init; }
+
+        /// <summary>
+        /// Emits the scalar value of a node's operand, or of the root: the only way one node's body may emit another node,
+        /// because a node that several others read is computed at the first of them and loaded from its local by the rest.
+        /// </summary>
+        /// <param name="il">The kernel's IL stream; one value of the node's dtype is left on its stack.</param>
+        /// <param name="node">The node to emit.</param>
+        internal void EmitScalar(ILGenerator il, NDExpr node)
+        {
+            if (Shared is null || !Shared.Nodes.TryGetSlot(node, out int slot))
+            {
+                node.EmitScalar(il, this);
+                return;
+            }
+
+            if (!Shared.IsComputed(slot))
+                EmitShared(il, node, slot);
+            Shared.Load(il, slot);
+        }
+
+        /// <summary>The vector twin of <see cref="EmitScalar"/>. A vector body has no branches, so the first reader in the
+        /// order of emission always runs before the others.</summary>
+        /// <param name="il">The kernel's IL stream; the node's vector is left on its stack.</param>
+        /// <param name="node">The node to emit.</param>
+        internal void EmitVector(ILGenerator il, NDExpr node)
+        {
+            if (Shared is null || !Shared.Nodes.TryGetSlot(node, out int slot))
+            {
+                node.EmitVector(il, this);
+                return;
+            }
+
+            if (!Shared.IsComputed(slot))
+            {
+                node.EmitVector(il, this);
+                Shared.Store(il, slot, VectorTypeOf(TypeOf(node)));
+            }
+
+            Shared.Load(il, slot);
+        }
+
+        /// <summary>
+        /// Computes the shared nodes that a branch of <paramref name="where"/> reads and code outside the branch reads too.
+        /// Emitted before the test: a value computed inside a branch exists only for the elements that take it, so a later
+        /// reader would load what an earlier element left in the local.
+        /// </summary>
+        /// <param name="il">The kernel's IL stream; nothing is left on its stack.</param>
+        /// <param name="where">The where about to be emitted.</param>
+        internal void EmitBeforeBranches(ILGenerator il, WhereNode where)
+        {
+            if (Shared?.Nodes.ComputedBefore(where) is not { } nodes)
+                return;
+            foreach (var node in nodes)
+                if (Shared.Nodes.TryGetSlot(node, out int slot) && !Shared.IsComputed(slot))
+                    EmitShared(il, node, slot);
+        }
+
+        /// <summary>Computes a shared node into its local.</summary>
+        /// <param name="il">The kernel's IL stream; nothing is left on its stack.</param>
+        /// <param name="node">The node.</param>
+        /// <param name="slot">Its number.</param>
+        private void EmitShared(ILGenerator il, NDExpr node, int slot)
+        {
+            node.EmitScalar(il, this);
+            Shared!.Store(il, slot, DirectILKernelGenerator.GetClrType(TypeOf(node)));
+        }
+
+        /// <summary>The CLR type of the vector a node of dtype <paramref name="t"/> leaves on the stack, which its local must
+        /// have: its own container in mixed-width mode; otherwise a full vector, of the lane for a mask and of its own dtype
+        /// for a value.</summary>
+        /// <param name="t">The node's dtype.</param>
+        /// <returns>A closed <c>Vector128</c> / <c>Vector256</c> / <c>Vector512</c> type.</returns>
+        private Type VectorTypeOf(NPTypeCode t)
+        {
+            if (MixedWidth)
+                return VectorMethodCache.V(ContainerBits(t), DirectILKernelGenerator.GetClrType(t));
+            var element = t == NPTypeCode.Boolean ? VectorLaneType : t;
+            return DirectILKernelGenerator.GetVectorType(DirectILKernelGenerator.GetSimdLaneType(element));
+        }
+
         /// <summary>The local holding input <paramref name="index"/>'s current value (operand local or parameter local).</summary>
         /// <param name="index">The input index (the <see cref="InputNode"/> index).</param>
         /// <returns>The local to <c>Ldloc</c>.</returns>
@@ -1062,7 +1179,12 @@ namespace NumSharp.Backends.Iteration
     public sealed partial class InputNode : NDExpr
     {
         private readonly int _index;
-        public InputNode(int index)
+
+        /// <summary>A leaf that stands for operand <paramref name="index"/> of the evaluation.</summary>
+        /// <param name="index">The 0-based position in the operand list.</param>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="index"/> is negative. One past the operand list is only
+        /// found when the tree is typed: the leaf does not know the list.</exception>
+        public InputNode(int index) : base(NDExprContent.Input)
         {
             if (index < 0) throw new ArgumentOutOfRangeException(nameof(index));
             _index = index;
@@ -1072,7 +1194,8 @@ namespace NumSharp.Backends.Iteration
         // method of the base class and never called through a leaf.
         internal new int Index => _index;
 
-        public override bool SupportsSimd => true;
+        /// <inheritdoc/>
+        internal override bool HasSimd => true;
 
         public override void EmitScalar(ILGenerator il, NDExprCompileContext ctx)
         {
@@ -1106,7 +1229,8 @@ namespace NumSharp.Backends.Iteration
             il.Emit(OpCodes.Ldloc, ctx.LocalOfInput(_index));
         }
 
-        public override void AppendSignature(StringBuilder sb)
+        /// <inheritdoc/>
+        internal override void WriteNode(StringBuilder sb, NDExprSignature nodes)
             => sb.Append("In[").Append(_index).Append(']');
     }
 
@@ -1145,22 +1269,22 @@ namespace NumSharp.Backends.Iteration
         private readonly System.Numerics.Complex _c;   // Complex
         private readonly decimal _m;                   // Decimal
 
-        public ConstNode(double v) { _kind = NDExprLiteralKind.Float; _f = v; }
-        public ConstNode(float v) { _kind = NDExprLiteralKind.Float; _f = v; }
-        public ConstNode(long v) { _kind = NDExprLiteralKind.Int; _i = v; _f = v; }
-        public ConstNode(int v) { _kind = NDExprLiteralKind.Int; _i = v; _f = v; }
-        public ConstNode(uint v) { _kind = NDExprLiteralKind.Int; _i = v; _f = v; }
-        public ConstNode(ulong v)
+        public ConstNode(double v) : base(NDExprContent.Nothing) { _kind = NDExprLiteralKind.Float; _f = v; }
+        public ConstNode(float v) : base(NDExprContent.Nothing) { _kind = NDExprLiteralKind.Float; _f = v; }
+        public ConstNode(long v) : base(NDExprContent.Nothing) { _kind = NDExprLiteralKind.Int; _i = v; _f = v; }
+        public ConstNode(int v) : base(NDExprContent.Nothing) { _kind = NDExprLiteralKind.Int; _i = v; _f = v; }
+        public ConstNode(uint v) : base(NDExprContent.Nothing) { _kind = NDExprLiteralKind.Int; _i = v; _f = v; }
+        public ConstNode(ulong v) : base(NDExprContent.Nothing)
         {
             // A Python int is one kind; only its VALUE decides whether int64 can hold it.
             if (v <= long.MaxValue) { _kind = NDExprLiteralKind.Int; _i = (long)v; _f = v; }
             else { _kind = NDExprLiteralKind.UInt64; _u = v; _f = v; }
         }
-        public ConstNode(bool v) { _kind = NDExprLiteralKind.Bool; _i = v ? 1 : 0; _f = _i; }
-        public ConstNode(System.Numerics.Complex v) { _kind = NDExprLiteralKind.Complex; _c = v; _f = v.Real; }
-        public ConstNode(Half v) { _kind = NDExprLiteralKind.Half; _f = (double)v; }
-        public ConstNode(decimal v) { _kind = NDExprLiteralKind.Decimal; _m = v; _f = (double)v; }
-        public ConstNode(char v) { _kind = NDExprLiteralKind.Char; _i = v; _f = v; }
+        public ConstNode(bool v) : base(NDExprContent.Nothing) { _kind = NDExprLiteralKind.Bool; _i = v ? 1 : 0; _f = _i; }
+        public ConstNode(System.Numerics.Complex v) : base(NDExprContent.Nothing) { _kind = NDExprLiteralKind.Complex; _c = v; _f = v.Real; }
+        public ConstNode(Half v) : base(NDExprContent.Nothing) { _kind = NDExprLiteralKind.Half; _f = (double)v; }
+        public ConstNode(decimal v) : base(NDExprContent.Nothing) { _kind = NDExprLiteralKind.Decimal; _m = v; _f = (double)v; }
+        public ConstNode(char v) : base(NDExprContent.Nothing) { _kind = NDExprLiteralKind.Char; _i = v; _f = v; }
 
         internal NDExprLiteralKind Kind => _kind;
 
@@ -1210,7 +1334,8 @@ namespace NumSharp.Backends.Iteration
             _ => throw new InvalidOperationException($"a {_kind} literal is strong: its imaginary part is a node."),
         };
 
-        public override bool SupportsSimd => true;
+        /// <inheritdoc/>
+        internal override bool HasSimd => true;
 
         public override void EmitScalar(ILGenerator il, NDExprCompileContext ctx)
         {
@@ -1373,6 +1498,7 @@ namespace NumSharp.Backends.Iteration
         ///     either compile to distinct kernels (2 and 2.0 type differently; 2m and 2 emit differently at a Decimal target).
         /// </summary>
         /// <param name="sb">The key being built.</param>
+        /// <param name="nodes">Unused: a literal reads nothing.</param>
         /// <remarks>
         ///     The kernel cache is keyed by this text, and the kernel bakes the literal into its IL, so the text must be
         ///     INJECTIVE over the values the IL can tell apart: a float is written as its 64 bits (hex), as the structural
@@ -1383,7 +1509,7 @@ namespace NumSharp.Backends.Iteration
         ///     ("1,5,2"). A decimal's invariant text is exact and keeps its scale (1.0m and 1.00m, which emit different
         ///     constants, stay apart); an integer's digits are exact in every culture.
         /// </remarks>
-        public override void AppendSignature(StringBuilder sb)
+        internal override void WriteNode(StringBuilder sb, NDExprSignature nodes)
         {
             sb.Append("Const").Append((int)_kind).Append('[');
             switch (_kind)
@@ -1422,15 +1548,12 @@ namespace NumSharp.Backends.Iteration
         public BinaryNode(BinaryOp op, NDExpr left, NDExpr right)
         {
             _op = op;
-            _left = left ?? throw new ArgumentNullException(nameof(left));
-            _right = right ?? throw new ArgumentNullException(nameof(right));
+            _left = Reads(left, nameof(left));
+            _right = Reads(right, nameof(right));
         }
 
-        public override bool SupportsSimd
-            => _left.SupportsSimd && _right.SupportsSimd && IsSimdOp(_op);
-
-        public override bool SupportsSimdAt(NPTypeCode t)
-            => _left.SupportsSimdAt(t) && _right.SupportsSimdAt(t) && IsSimdOp(_op);
+        /// <inheritdoc/>
+        internal override bool HasSimd => IsSimdOp(_op);
 
         // Must match DirectILKernelGenerator.EmitVectorOperation's supported set.
         // Mod, Power, FloorDivide, ATan2 are scalar-only.
@@ -1443,9 +1566,9 @@ namespace NumSharp.Backends.Iteration
         public override void EmitScalar(ILGenerator il, NDExprCompileContext ctx)
         {
             var my = ctx.TypeOf(this);
-            _left.EmitScalar(il, ctx);
+            ctx.EmitScalar(il, _left);
             DirectILKernelGenerator.EmitConvertTo(il, ctx.TypeOf(_left), my);
-            _right.EmitScalar(il, ctx);
+            ctx.EmitScalar(il, _right);
             DirectILKernelGenerator.EmitConvertTo(il, ctx.TypeOf(_right), my);
 
             // NumPy's bool loops: add(bool,bool) is logical OR, multiply is
@@ -1550,12 +1673,13 @@ namespace NumSharp.Backends.Iteration
             DirectILKernelGenerator.EmitVectorOperationAt(il, _op, my, ctx.ContainerBits(my), NaNOperandOrder.NumPyUfunc);
         }
 
-        public override void AppendSignature(StringBuilder sb)
+        /// <inheritdoc/>
+        internal override void WriteNode(StringBuilder sb, NDExprSignature nodes)
         {
             sb.Append(_op).Append('(');
-            _left.AppendSignature(sb);
+            nodes.Write(_left);
             sb.Append(',');
-            _right.AppendSignature(sb);
+            nodes.Write(_right);
             sb.Append(')');
         }
     }
@@ -1572,14 +1696,14 @@ namespace NumSharp.Backends.Iteration
         public UnaryNode(UnaryOp op, NDExpr child)
         {
             _op = op;
-            _child = child ?? throw new ArgumentNullException(nameof(child));
+            _child = Reads(child, nameof(child));
         }
 
-        public override bool SupportsSimd
-            => _child.SupportsSimd && IsSimdUnary(_op);
+        /// <inheritdoc/>
+        internal override bool HasSimd => IsSimdUnary(_op);
 
-        public override bool SupportsSimdAt(NPTypeCode t)
-            => _child.SupportsSimdAt(t) && IsSimdUnaryAt(_op, t);
+        /// <inheritdoc/>
+        internal override bool HasSimdAt(NPTypeCode t) => IsSimdUnaryAt(_op, t);
 
         // Type/runtime-aware refinement of IsSimdUnary. The rounding family binds a per-type
         // Vector{N} BCL method that exists only for float/double on a capable runtime (Floor/Ceil
@@ -1603,7 +1727,7 @@ namespace NumSharp.Backends.Iteration
                         ? (t == NPTypeCode.Single || t == NPTypeCode.Double)
                         : IsSimdUnary(op);
 
-        // Structural SIMD set used by the type-independent SupportsSimd. The rounding family
+        // Structural SIMD set used by the type-independent HasSimd. The rounding family
         // (Floor/Ceil/Round/Truncate) is gated per type+runtime by IsSimdUnaryAt instead, so it is
         // omitted here — SupportsSimdAt is the gate the compiler actually consults.
         //
@@ -1682,7 +1806,7 @@ namespace NumSharp.Backends.Iteration
             // The test runs at the CHILD's dtype (NumPy: logical_not(f8) inspects f8).
             if (_op == UnaryOp.LogicalNot)
             {
-                _child.EmitScalar(il, ctx);
+                ctx.EmitScalar(il, _child);
                 WhereNode.EmitPushZeroPublic(il, childType);
                 DirectILKernelGenerator.EmitComparisonOperation(il, ComparisonOp.Equal, childType);
                 DirectILKernelGenerator.EmitConvertTo(il, NPTypeCode.Int32, my);
@@ -1700,7 +1824,7 @@ namespace NumSharp.Backends.Iteration
             if (IsPredicateResult(_op) || _op == UnaryOp.SignBit ||
                 _op == UnaryOp.IsPosInf || _op == UnaryOp.IsNegInf || _op == UnaryOp.BitwiseCount)
             {
-                _child.EmitScalar(il, ctx);
+                ctx.EmitScalar(il, _child);
                 DirectILKernelGenerator.EmitUnaryScalarOperation(il, _op, childType);
                 DirectILKernelGenerator.EmitConvertTo(il, NPTypeCode.Int32, my);
                 return;
@@ -1712,7 +1836,7 @@ namespace NumSharp.Backends.Iteration
             // edge conversion applies (the typing pass resolves this node to Double).
             if (_op == UnaryOp.Abs && childType == NPTypeCode.Complex)
             {
-                _child.EmitScalar(il, ctx);
+                ctx.EmitScalar(il, _child);
                 il.EmitCall(OpCodes.Call, s_complexAbs, null);   // Complex -> double (npy_cabs)
                 DirectILKernelGenerator.EmitConvertTo(il, NPTypeCode.Double, my);
                 return;
@@ -1727,7 +1851,7 @@ namespace NumSharp.Backends.Iteration
             // never reaches the SIMD path (scalar-only), so these live only in the scalar emit.
             if (_op == UnaryOp.Real)
             {
-                _child.EmitScalar(il, ctx);
+                ctx.EmitScalar(il, _child);
                 if (childType == NPTypeCode.Complex)
                 {
                     il.EmitCall(OpCodes.Call, s_complexReal, null);          // Complex -> double (z.Real)
@@ -1740,7 +1864,7 @@ namespace NumSharp.Backends.Iteration
             {
                 if (childType == NPTypeCode.Complex)
                 {
-                    _child.EmitScalar(il, ctx);
+                    ctx.EmitScalar(il, _child);
                     il.EmitCall(OpCodes.Call, s_complexImag, null);          // Complex -> double (z.Imaginary)
                     DirectILKernelGenerator.EmitConvertTo(il, NPTypeCode.Double, my);   // my == Double: no-op
                 }
@@ -1757,7 +1881,7 @@ namespace NumSharp.Backends.Iteration
             {
                 if (childType == NPTypeCode.Complex)
                 {
-                    _child.EmitScalar(il, ctx);
+                    ctx.EmitScalar(il, _child);
                     il.EmitCall(OpCodes.Call, s_complexAngle, null);         // Complex -> double atan2(im,re)
                     DirectILKernelGenerator.EmitConvertTo(il, NPTypeCode.Double, my);   // my == Double: no-op
                 }
@@ -1767,7 +1891,7 @@ namespace NumSharp.Backends.Iteration
                     // possible outputs {+0, pi, NaN} narrow to the AngleRealTier exactly, so this matches
                     // NumPy computing arctan2 directly at that tier — the engine np.angle route).
                     il.Emit(OpCodes.Ldc_R8, 0.0);                            // y = 0
-                    _child.EmitScalar(il, ctx);
+                    ctx.EmitScalar(il, _child);
                     DirectILKernelGenerator.EmitConvertTo(il, childType, NPTypeCode.Double);   // x -> double
                     il.EmitCall(OpCodes.Call, s_atan2, null);               // Math.Atan2(0, x)
                     DirectILKernelGenerator.EmitConvertTo(il, NPTypeCode.Double, my);
@@ -1775,7 +1899,7 @@ namespace NumSharp.Backends.Iteration
                 return;
             }
 
-            _child.EmitScalar(il, ctx);
+            ctx.EmitScalar(il, _child);
             DirectILKernelGenerator.EmitConvertTo(il, childType, my);
 
             // Identity cases at integer/bool dtypes (NumPy preserves the value).
@@ -1837,7 +1961,7 @@ namespace NumSharp.Backends.Iteration
                 {
                     case UnaryOp.LogicalNot:
                     case UnaryOp.BitwiseNot:
-                        _child.EmitVector(il, ctx);
+                        ctx.EmitVector(il, _child);
                         DirectILKernelGenerator.EmitUnaryVectorOperation(il, UnaryOp.LogicalNot, NPTypeCode.Boolean);
                         return;
                     case UnaryOp.IsNan:
@@ -1849,7 +1973,7 @@ namespace NumSharp.Backends.Iteration
                         DirectILKernelGenerator.EmitVectorCreate(il, NPTypeCode.Boolean);
                         return;
                     default:                              // abs / floor / ceil / trunc on bool: identity
-                        _child.EmitVector(il, ctx);
+                        ctx.EmitVector(il, _child);
                         return;
                 }
             }
@@ -1862,19 +1986,19 @@ namespace NumSharp.Backends.Iteration
                 case UnaryOp.LogicalNot:
                     if (childType == NPTypeCode.Boolean)
                     {
-                        _child.EmitVector(il, ctx);
+                        ctx.EmitVector(il, _child);
                         NDExprVec.EmitNot(il, lane);
                     }
                     else
                     {
-                        _child.EmitVector(il, ctx);       // value at its own dtype
+                        ctx.EmitVector(il, _child);       // value at its own dtype
                         NDExprVec.EmitIsZeroMask(il, childType);
                         NDExprVec.EmitReinterpret(il, childType, lane);
                     }
                     return;
 
                 case UnaryOp.BitwiseNot:                  // ~bool == logical not (child is bool by the gate)
-                    _child.EmitVector(il, ctx);
+                    ctx.EmitVector(il, _child);
                     NDExprVec.EmitNot(il, lane);
                     return;
 
@@ -1884,7 +2008,7 @@ namespace NumSharp.Backends.Iteration
                         NDExprVec.EmitZero(il, lane);      // integers / bools are never NaN
                         return;
                     }
-                    _child.EmitVector(il, ctx);
+                    ctx.EmitVector(il, _child);
                     il.Emit(OpCodes.Dup);
                     il.EmitCall(OpCodes.Call, VectorMethodCache.Equals(DirectILKernelGenerator.VectorBits, DirectILKernelGenerator.GetClrType(childType)), null);
                     NDExprVec.EmitNot(il, childType);      // ~(x == x)
@@ -1897,7 +2021,7 @@ namespace NumSharp.Backends.Iteration
                         NDExprVec.EmitZero(il, lane);
                         return;
                     }
-                    _child.EmitVector(il, ctx);
+                    ctx.EmitVector(il, _child);
                     NDExprVec.EmitAbs(il, childType);
                     NDExprVec.EmitPositiveInfinity(il, childType);
                     il.EmitCall(OpCodes.Call, VectorMethodCache.Equals(DirectILKernelGenerator.VectorBits, DirectILKernelGenerator.GetClrType(childType)), null);
@@ -1910,7 +2034,7 @@ namespace NumSharp.Backends.Iteration
                         NDExprVec.EmitAllBitsSet(il, lane);
                         return;
                     }
-                    _child.EmitVector(il, ctx);
+                    ctx.EmitVector(il, _child);
                     NDExprVec.EmitAbs(il, childType);
                     NDExprVec.EmitPositiveInfinity(il, childType);
                     il.EmitCall(OpCodes.Call, VectorMethodCache.LessThan(DirectILKernelGenerator.VectorBits, DirectILKernelGenerator.GetClrType(childType)), null);
@@ -1918,15 +2042,16 @@ namespace NumSharp.Backends.Iteration
                     return;                                // |x| < inf: NaN lanes compare false, like np.isfinite
 
                 default:                                   // abs / floor / ceil / trunc on a bool mask: identity
-                    _child.EmitVector(il, ctx);
+                    ctx.EmitVector(il, _child);
                     return;
             }
         }
 
-        public override void AppendSignature(StringBuilder sb)
+        /// <inheritdoc/>
+        internal override void WriteNode(StringBuilder sb, NDExprSignature nodes)
         {
             sb.Append(_op).Append('(');
-            _child.AppendSignature(sb);
+            nodes.Write(_child);
             sb.Append(')');
         }
     }
@@ -1959,7 +2084,7 @@ namespace NumSharp.Backends.Iteration
         ///     (<see cref="NDExpr.Cast(NDExpr, DType)"/>) — the refusal <see cref="DType.From(NPTypeCode)"/> gives the lane.</exception>
         public CastNode(NDExpr child, NPTypeCode target)
         {
-            _child = child ?? throw new ArgumentNullException(nameof(child));
+            _child = Reads(child, nameof(child));
             // A bare lane would reach the cast stage with no descriptor to cast to: refuse it here, with the text every
             // other lane-only dtype request gets, rather than at the first evaluation.
             if (target == NPTypeCode.String)
@@ -1977,9 +2102,13 @@ namespace NumSharp.Backends.Iteration
         /// <exception cref="ArgumentNullException"><paramref name="child"/> is null.</exception>
         internal CastNode(NDExpr child, DType target)
         {
-            _child = child ?? throw new ArgumentNullException(nameof(child));
+            _child = Reads(child, nameof(child));
             _target = target.typecode;
             _textTarget = _target == NPTypeCode.String ? target : null;
+            // A cast TO text has no kernel: only the text plan runs it, as NumPy's astype stage, so a tree over numbers alone
+            // (Cast(age, "U5")) has to take that plan too.
+            if (_textTarget is not null)
+                Is(NDExprContent.TextFunction);
         }
 
         /// <summary>The target dtype this node converts to (its result dtype; <see cref="NPTypeCode.String"/> for a text
@@ -1996,9 +2125,10 @@ namespace NumSharp.Backends.Iteration
             typeof(NumSharp.Utilities.NDComplexMath).GetMethod("RealPart", new[] { typeof(System.Numerics.Complex) })
             ?? throw new MissingMethodException(typeof(NumSharp.Utilities.NDComplexMath).FullName, "RealPart");
 
-        // Scalar-only: the SIMD-widening cast lanes are Phase 5. Keeping SupportsSimd false is
+        // Scalar-only: the SIMD-widening cast lanes are Phase 5. Keeping HasSimd false is
         // consistent with CanEmitVectorV2 (the gate np.evaluate actually consults) returning false.
-        public override bool SupportsSimd => false;
+        /// <inheritdoc/>
+        internal override bool HasSimd => false;
 
         public override void EmitScalar(ILGenerator il, NDExprCompileContext ctx)
         {
@@ -2007,7 +2137,7 @@ namespace NumSharp.Backends.Iteration
             // Identity — nothing to convert.
             if (_target == childType)
             {
-                _child.EmitScalar(il, ctx);
+                ctx.EmitScalar(il, _child);
                 return;
             }
 
@@ -2019,7 +2149,7 @@ namespace NumSharp.Backends.Iteration
             // a 0/1 the Boolean store writes as-is.
             if (_target == NPTypeCode.Boolean)
             {
-                _child.EmitScalar(il, ctx);
+                ctx.EmitScalar(il, _child);
                 WhereNode.EmitPushZeroPublic(il, childType);
                 DirectILKernelGenerator.EmitComparisonOperation(il, ComparisonOp.NotEqual, childType);
                 return;
@@ -2031,7 +2161,7 @@ namespace NumSharp.Backends.Iteration
             // first and let EmitConvertTo do the real→target step it already handles bit-exactly.
             if (childType == NPTypeCode.Complex)
             {
-                _child.EmitScalar(il, ctx);
+                ctx.EmitScalar(il, _child);
                 il.EmitCall(OpCodes.Call, s_complexRealForCast, null);        // Complex -> double (real part)
                 DirectILKernelGenerator.EmitConvertTo(il, NPTypeCode.Double, _target);
                 return;
@@ -2039,7 +2169,7 @@ namespace NumSharp.Backends.Iteration
 
             // Everything else — real→real, int→int, float→int (NumPy-faithful Converts.*), any→complex,
             // real↔half, decimal — is what EmitConvertTo handles bit-exactly at node edges.
-            _child.EmitScalar(il, ctx);
+            ctx.EmitScalar(il, _child);
             DirectILKernelGenerator.EmitConvertTo(il, childType, _target);
         }
 
@@ -2055,13 +2185,14 @@ namespace NumSharp.Backends.Iteration
         ///     <c>Cast(x, "U3")</c> share the lane but not the result.
         /// </summary>
         /// <param name="sb">The key under construction.</param>
-        public override void AppendSignature(StringBuilder sb)
+        /// <param name="nodes">Writes the operand.</param>
+        internal override void WriteNode(StringBuilder sb, NDExprSignature nodes)
         {
             sb.Append("cast").Append((int)_target);
             if (_textTarget is not null)
                 sb.Append('[').Append(_textTarget.ToString(true)).Append(']');
             sb.Append('(');
-            _child.AppendSignature(sb);
+            nodes.Write(_child);
             sb.Append(')');
         }
     }
@@ -2088,7 +2219,7 @@ namespace NumSharp.Backends.Iteration
         /// <exception cref="ArgumentNullException"><paramref name="child"/> is null.</exception>
         public RoundNode(NDExpr child, int decimals)
         {
-            _child = child ?? throw new ArgumentNullException(nameof(child));
+            _child = Reads(child, nameof(child));
             _decimals = decimals;
         }
 
@@ -2111,7 +2242,8 @@ namespace NumSharp.Backends.Iteration
             typeof(Half).GetMethod("op_Explicit", new[] { typeof(float) })
             ?? throw new MissingMethodException(typeof(Half).FullName, "op_Explicit(float)");
 
-        public override bool SupportsSimd => false;
+        /// <inheritdoc/>
+        internal override bool HasSimd => false;
 
         // NumPy's power_of_ten (calculation.c): a small exact table for n < 9, then 1e9 multiplied by
         // 10 exactly (n-9) more times — reproduced so `f` is bit-identical to NumPy's (Math.Pow(10,n)
@@ -2172,7 +2304,7 @@ namespace NumSharp.Backends.Iteration
             // Complex: round each float64 lane and reassemble (NumPy rounds .real and .imag separately).
             if (ct == NPTypeCode.Complex)
             {
-                _child.EmitScalar(il, ctx);
+                ctx.EmitScalar(il, _child);
                 var zloc = il.DeclareLocal(typeof(System.Numerics.Complex));
                 il.Emit(OpCodes.Stloc, zloc);
                 il.Emit(OpCodes.Ldloc, zloc); il.EmitCall(OpCodes.Call, s_realPart, null);   // -> double (real)
@@ -2187,7 +2319,7 @@ namespace NumSharp.Backends.Iteration
             // round-trip, so a huge int64 is untouched). Result dtype = the integer dtype.
             if (IsIntType(ct) && _decimals > 0)
             {
-                _child.EmitScalar(il, ctx);
+                ctx.EmitScalar(il, _child);
                 return;
             }
 
@@ -2196,7 +2328,7 @@ namespace NumSharp.Backends.Iteration
             // at its own precision; an integer/decimal child rounds in float64.
             NPTypeCode w = (ct == NPTypeCode.Half || ct == NPTypeCode.Single || ct == NPTypeCode.Double)
                 ? ct : NPTypeCode.Double;
-            _child.EmitScalar(il, ctx);
+            ctx.EmitScalar(il, _child);
             DirectILKernelGenerator.EmitConvertTo(il, ct, w);   // int/decimal -> double; float ct==w no-op
             EmitRoundSequence(il, w);
             DirectILKernelGenerator.EmitConvertTo(il, w, my);   // double -> int (WRAP) / decimal; float w==my no-op
@@ -2207,10 +2339,11 @@ namespace NumSharp.Backends.Iteration
             => throw new InvalidOperationException(
                 "RoundNode is scalar-only; it must not reach the vector body.");
 
-        public override void AppendSignature(StringBuilder sb)
+        /// <inheritdoc/>
+        internal override void WriteNode(StringBuilder sb, NDExprSignature nodes)
         {
             sb.Append("round").Append(_decimals).Append('(');
-            _child.AppendSignature(sb);
+            nodes.Write(_child);
             sb.Append(')');
         }
     }
@@ -2296,8 +2429,8 @@ namespace NumSharp.Backends.Iteration
         internal ComparisonNode(ComparisonOp op, NDExpr left, NDExpr right, bool truthTest)
         {
             _op = op;
-            _left = left ?? throw new ArgumentNullException(nameof(left));
-            _right = right ?? throw new ArgumentNullException(nameof(right));
+            _left = Reads(left, nameof(left));
+            _right = Reads(right, nameof(right));
             _truthTest = truthTest;
         }
 
@@ -2327,7 +2460,8 @@ namespace NumSharp.Backends.Iteration
                 ? _left
                 : null;
 
-        public override bool SupportsSimd => false;
+        /// <inheritdoc/>
+        internal override bool HasSimd => false;
 
         public override void EmitScalar(ILGenerator il, NDExprCompileContext ctx)
         {
@@ -2377,7 +2511,7 @@ namespace NumSharp.Backends.Iteration
                 return;
             }
 
-            child.EmitScalar(il, ctx);
+            ctx.EmitScalar(il, child);
             DirectILKernelGenerator.EmitConvertTo(il, childType, cmpType);
         }
 
@@ -2436,14 +2570,15 @@ namespace NumSharp.Backends.Iteration
                 NDExprVec.EmitReinterpret(il, cmpType, lane);
         }
 
-        public override void AppendSignature(StringBuilder sb)
+        /// <inheritdoc/>
+        internal override void WriteNode(StringBuilder sb, NDExprSignature nodes)
         {
             // The truth-test flag is left out on purpose: this text keys the KERNEL, and the flagged and plain x != 0 emit
             // the same IL, so they share one kernel. The program identity (NDExpr.Structure.cs) does carry the flag.
             sb.Append("Cmp").Append(_op).Append('(');
-            _left.AppendSignature(sb);
+            nodes.Write(_left);
             sb.Append(',');
-            _right.AppendSignature(sb);
+            nodes.Write(_right);
             sb.Append(')');
         }
     }
@@ -2508,12 +2643,13 @@ namespace NumSharp.Backends.Iteration
         internal MinMaxNode(bool isMin, NDExpr left, NDExpr right, bool clipSelection)
         {
             _isMin = isMin;
-            _left = left ?? throw new ArgumentNullException(nameof(left));
-            _right = right ?? throw new ArgumentNullException(nameof(right));
+            _left = Reads(left, nameof(left));
+            _right = Reads(right, nameof(right));
             _clipSelection = clipSelection;
         }
 
-        public override bool SupportsSimd => false;
+        /// <inheritdoc/>
+        internal override bool HasSimd => false;
 
         /// <summary>
         /// Emits the per-element body: both children converted to this node's dtype, then the engine's own scalar clamp
@@ -2526,9 +2662,9 @@ namespace NumSharp.Backends.Iteration
         public override void EmitScalar(ILGenerator il, NDExprCompileContext ctx)
         {
             var my = ctx.TypeOf(this);
-            _left.EmitScalar(il, ctx);
+            ctx.EmitScalar(il, _left);
             DirectILKernelGenerator.EmitConvertTo(il, ctx.TypeOf(_left), my);
-            _right.EmitScalar(il, ctx);
+            ctx.EmitScalar(il, _right);
             DirectILKernelGenerator.EmitConvertTo(il, ctx.TypeOf(_right), my);
 
             // A clip half: um.clip's selection, which differs from the ufuncs' for complex128 only (a strict
@@ -2579,12 +2715,13 @@ namespace NumSharp.Backends.Iteration
         /// equivalent-looking <c>Min(Max(x, lo), hi)</c> never share a compiled kernel.
         /// </summary>
         /// <param name="sb">The builder the signature is appended to.</param>
-        public override void AppendSignature(StringBuilder sb)
+        /// <param name="nodes">Writes the operands.</param>
+        internal override void WriteNode(StringBuilder sb, NDExprSignature nodes)
         {
             sb.Append(_clipSelection ? (_isMin ? "ClipMin(" : "ClipMax(") : (_isMin ? "Min(" : "Max("));
-            _left.AppendSignature(sb);
+            nodes.Write(_left);
             sb.Append(',');
-            _right.AppendSignature(sb);
+            nodes.Write(_right);
             sb.Append(')');
         }
     }
@@ -2604,13 +2741,22 @@ namespace NumSharp.Backends.Iteration
 
         public WhereNode(NDExpr cond, NDExpr a, NDExpr b)
         {
-            _cond = cond ?? throw new ArgumentNullException(nameof(cond));
-            _a = a ?? throw new ArgumentNullException(nameof(a));
-            _b = b ?? throw new ArgumentNullException(nameof(b));
+            _cond = Reads(cond, nameof(cond));
+            _a = Reads(a, nameof(a));
+            _b = Reads(b, nameof(b));
         }
 
-        public override bool SupportsSimd => false;
+        /// <inheritdoc/>
+        internal override bool HasSimd => false;
 
+        /// <summary>
+        /// Emits the choice for one element: the condition, then only the branch it selects.
+        /// </summary>
+        /// <param name="il">The kernel's IL stream; one value of this node's dtype is left on its stack.</param>
+        /// <param name="ctx">The compile context holding the per-node dtypes.</param>
+        /// <remarks>NumPy computes both branches for every element before np.where chooses. Computing one gives the same values and
+        /// less work, and is visible only through a delegate, which is not called for the elements that take the other branch. A
+        /// node that is also read outside the branches is computed first, whichever branch runs.</remarks>
         public override void EmitScalar(ILGenerator il, NDExprCompileContext ctx)
         {
             var my = ctx.TypeOf(this);
@@ -2618,21 +2764,23 @@ namespace NumSharp.Backends.Iteration
             var lblElse = il.DefineLabel();
             var lblEnd = il.DefineLabel();
 
+            ctx.EmitBeforeBranches(il, this);
+
             // Evaluate cond at its own dtype (NumPy nonzero-tests the
             // condition without promoting it), then compare to zero so we
             // have a verifiable I4 0/1 on the stack before brfalse.
-            _cond.EmitScalar(il, ctx);
+            ctx.EmitScalar(il, _cond);
             EmitPushZero(il, condType);
             DirectILKernelGenerator.EmitComparisonOperation(il, ComparisonOp.NotEqual, condType);
 
             il.Emit(OpCodes.Brfalse, lblElse);
 
-            _a.EmitScalar(il, ctx);
+            ctx.EmitScalar(il, _a);
             DirectILKernelGenerator.EmitConvertTo(il, ctx.TypeOf(_a), my);
             il.Emit(OpCodes.Br, lblEnd);
 
             il.MarkLabel(lblElse);
-            _b.EmitScalar(il, ctx);
+            ctx.EmitScalar(il, _b);
             DirectILKernelGenerator.EmitConvertTo(il, ctx.TypeOf(_b), my);
 
             il.MarkLabel(lblEnd);
@@ -2722,14 +2870,15 @@ namespace NumSharp.Backends.Iteration
             NDExprVec.EmitSelect(il, sel);
         }
 
-        public override void AppendSignature(StringBuilder sb)
+        /// <inheritdoc/>
+        internal override void WriteNode(StringBuilder sb, NDExprSignature nodes)
         {
             sb.Append("Where(");
-            _cond.AppendSignature(sb);
+            nodes.Write(_cond);
             sb.Append(',');
-            _a.AppendSignature(sb);
+            nodes.Write(_a);
             sb.Append(',');
-            _b.AppendSignature(sb);
+            nodes.Write(_b);
             sb.Append(')');
         }
     }
@@ -2766,11 +2915,12 @@ namespace NumSharp.Backends.Iteration
         public LogicalNode(LogicalOp op, NDExpr left, NDExpr right)
         {
             _op = op;
-            _left = left ?? throw new ArgumentNullException(nameof(left));
-            _right = right ?? throw new ArgumentNullException(nameof(right));
+            _left = Reads(left, nameof(left));
+            _right = Reads(right, nameof(right));
         }
 
-        public override bool SupportsSimd => false;
+        /// <inheritdoc/>
+        internal override bool HasSimd => false;
 
         public override void EmitScalar(ILGenerator il, NDExprCompileContext ctx)
         {
@@ -2798,7 +2948,7 @@ namespace NumSharp.Backends.Iteration
         private static void EmitNonzero(ILGenerator il, NDExprCompileContext ctx, NDExpr child)
         {
             var ct = ctx.TypeOf(child);
-            child.EmitScalar(il, ctx);
+            ctx.EmitScalar(il, child);
             WhereNode.EmitPushZeroPublic(il, ct);
             DirectILKernelGenerator.EmitComparisonOperation(il, ComparisonOp.NotEqual, ct);
         }
@@ -2834,12 +2984,13 @@ namespace NumSharp.Backends.Iteration
             }
         }
 
-        public override void AppendSignature(StringBuilder sb)
+        /// <inheritdoc/>
+        internal override void WriteNode(StringBuilder sb, NDExprSignature nodes)
         {
             sb.Append("Logical").Append(_op).Append('(');
-            _left.AppendSignature(sb);
+            nodes.Write(_left);
             sb.Append(',');
-            _right.AppendSignature(sb);
+            nodes.Write(_right);
             sb.Append(')');
         }
     }
@@ -2920,7 +3071,7 @@ namespace NumSharp.Backends.Iteration
             foreach (var a in args)
                 if (a is null) throw new ArgumentNullException(nameof(args), "No arg may be null.");
 
-            _args = args;
+            _args = ReadsAll(args);
             _delegateType = func.GetType();
 
             var mi = func.Method;
@@ -2968,7 +3119,7 @@ namespace NumSharp.Backends.Iteration
             foreach (var a in args)
                 if (a is null) throw new ArgumentNullException(nameof(args), "No arg may be null.");
 
-            _args = args;
+            _args = ReadsAll(args);
             _delegateType = null!;
 
             var parameters = method.GetParameters();
@@ -3006,6 +3157,20 @@ namespace NumSharp.Backends.Iteration
             }
 
             _signatureId = BuildMethodSignatureId(method);
+        }
+
+        /// <summary>Takes the arguments as this node's operands, in an array of its own: the caller's (a <c>params</c> array, or
+        /// one they go on filling) may change after the node is built, and a node must not.</summary>
+        /// <param name="args">The arguments, none null.</param>
+        /// <returns>The operands to store.</returns>
+        private NDExpr[] ReadsAll(NDExpr[] args)
+        {
+            var own = new NDExpr[args.Length];
+            for (int i = 0; i < own.Length; i++)
+                own[i] = Reads(args[i], nameof(args));
+            // Recorded with the operands, which every constructor takes: evaluating the tree runs the caller's code.
+            Is(NDExprContent.Call);
+            return own;
         }
 
         private static NPTypeCode[] MapParamCodes(System.Reflection.ParameterInfo[] parameters)
@@ -3120,7 +3285,8 @@ namespace NumSharp.Backends.Iteration
             sb.Append(']');
         }
 
-        public override bool SupportsSimd => false;
+        /// <inheritdoc/>
+        internal override bool HasSimd => false;
 
         public override void EmitScalar(ILGenerator il, NDExprCompileContext ctx)
         {
@@ -3167,7 +3333,7 @@ namespace NumSharp.Backends.Iteration
         {
             for (int i = 0; i < _args.Length; i++)
             {
-                _args[i].EmitScalar(il, ctx);
+                ctx.EmitScalar(il, _args[i]);
                 // Each arg leaves its own resolved dtype on the stack
                 // (== ctx.OutputType in legacy mode) — convert to the
                 // method's parameter dtype if different.
@@ -3180,7 +3346,8 @@ namespace NumSharp.Backends.Iteration
             throw new InvalidOperationException("CallNode has no vector path.");
         }
 
-        public override void AppendSignature(StringBuilder sb)
+        /// <inheritdoc/>
+        internal override void WriteNode(StringBuilder sb, NDExprSignature nodes)
         {
             sb.Append("Call[").Append(_signatureId);
             // The slot is part of the kernel's identity for BOTH slot-backed kinds: the IL bakes the slot
@@ -3195,7 +3362,7 @@ namespace NumSharp.Backends.Iteration
             for (int i = 0; i < _args.Length; i++)
             {
                 if (i > 0) sb.Append(',');
-                _args[i].AppendSignature(sb);
+                nodes.Write(_args[i]);
             }
             sb.Append(')');
         }

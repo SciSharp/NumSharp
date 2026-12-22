@@ -113,7 +113,7 @@ contiguous calls stays possible later (it would sit behind the same lowering).
 - **E2: statement stages.** `IsNaN` of text is `TensorEngine.IsNan` (NaN-like StringDType NA; NumPy's refusal for S / U);
   `Cast` of text to a number is `astype` (NumPy's parse, its own statement in NumPy); the numpy.strings factories
   (`NDExpr.Strings.cs`: `StringsNode`, never IL) are `NDStringMethods.StrLen` / `Predicate` / `FindLike`. A tree with a
-  `StringsNode` takes the text plan even with no text input (`NDExprBindContext.HoldsStageOnlyNode`), so the stage raises
+  `StringsNode` takes the text plan even with no text input (`NDExprContent.TextFunction`), so the stage raises
   NumPy's own no-loop error for `StrLen(int array)`.
 - **E2: computed operands.** A stage operand may be any numeric sub-tree (a search's `start`, the number a comparison
   meets): renumbered over the remainder inputs it reads and evaluated per call into the temporary NumPy's unfused sequence

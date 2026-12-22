@@ -1,0 +1,239 @@
+using System;
+using System.Collections.Generic;
+using NumSharp.Backends.Kernels;
+
+// =============================================================================
+// NDExpr.Statements.cs — the parts of a tree np.evaluate runs as NumPy statements of their own, before the fused kernel
+// =============================================================================
+//
+// np.evaluate promises the answer of the unfused NumPy sequence and fuses that sequence into one pass. Two kinds of node
+// cannot be fused and keep that promise, so each is LOWERED into a statement: per call its operands are evaluated on their
+// own (a leaf as it is, a literal as the Python scalar NumPy would see, a computed subtree into the fresh array NumPy's
+// ufunc would allocate — its K-order layout), the statement runs over whole arrays, and its result joins the rest of the
+// tree as a positional input. The rest stays fused. A statement's operands are lowered before it, so they never hold one.
+//
+//   • float32 / float64 fmax / fmin (parity QA-20). NumPy gives a ±0 tie and a NaN pair one answer inside whole SIMD
+//     vectors of an inner-loop call and the C library's answer elsewhere (DefaultEngine, Default.FMaxFMin.Positions.cs), so
+//     an element's bits depend on where it falls in the calls NumPy makes for that ufunc call: on the operands' layouts, the
+//     broadcast, NpyIter's buffering. A fused kernel has no such calls and would answer every element by one rule; the
+//     engine's np.fmax / np.fmin has NumPy's. Only float32 / float64 nodes (float16, the integers and complex have
+//     position-independent loops), and only over at least one array: a constant-only fmax stays fused.
+//   • a value that calls a DELEGATE and that several statements read: an operand of each of two fmax calls, a reduction's
+//     operand and its where= mask, an average's values and weights. Every statement is evaluated separately, so the delegate
+//     would be called again for each, and a random source or a counter would answer differently. NumPy computes v = f(x)
+//     once; so does the statement (NDExprSharedNodes.CallsReadByStatements). Inside ONE kernel a shared value needs no
+//     statement: it is kept in a local (NDExpr.SharedNodes.cs).
+// =============================================================================
+
+namespace NumSharp.Backends.Iteration
+{
+    public sealed partial class BinaryNode
+    {
+        /// <summary>The binary op this node applies (read by the lowering, which makes statements of fmax / fmin only).</summary>
+        internal BinaryOp Op => _op;
+    }
+
+    /// <summary>
+    /// One statement of a <see cref="NDExprStatementPlan"/>. Immutable and shared by every call of its program.
+    /// </summary>
+    internal abstract class NDExprStatement
+    {
+        /// <summary>The operands, in the statement's argument order. Each is evaluated for this statement alone.</summary>
+        internal readonly NDExprStatementOperand[] Operands;
+
+        /// <summary>The dtype of the result: the remainder reads it as an input of this dtype.</summary>
+        internal readonly NPTypeCode Dtype;
+
+        /// <summary>Stores the parts.</summary>
+        /// <param name="dtype">The result's dtype.</param>
+        /// <param name="operands">The operands.</param>
+        protected NDExprStatement(NPTypeCode dtype, params NDExprStatementOperand[] operands)
+        {
+            Dtype = dtype;
+            Operands = operands;
+        }
+
+        /// <summary>Whether the statement is a ufunc call, which takes the evaluation's <c>out=</c> and <c>where=</c> itself when
+        /// it is the whole expression: NumPy's masked or <c>out=</c> call has inner-loop positions of its own.</summary>
+        internal virtual bool TakesOutAndWhere => false;
+
+        /// <summary>Runs the statement for one call.</summary>
+        /// <param name="engine">The engine evaluating the call.</param>
+        /// <param name="args">The operands' arrays, parallel to <see cref="Operands"/>.</param>
+        /// <param name="out">The evaluation's <c>out=</c> when the statement takes it, or null.</param>
+        /// <param name="where">The evaluation's <c>where=</c> when the statement takes it, or null.</param>
+        /// <returns>The result: a fresh array, <paramref name="out"/>, or one of <paramref name="args"/> that the call
+        /// made.</returns>
+        internal abstract NDArray Run(DefaultEngine engine, NDArray[] args, NDArray @out, NDArray where);
+    }
+
+    /// <summary><c>np.fmax</c> / <c>np.fmin</c> of two operands at the node's float loop dtype.</summary>
+    internal sealed class NDExprUfuncStatement : NDExprStatement
+    {
+        /// <summary><see cref="BinaryOp.FMax"/> or <see cref="BinaryOp.FMin"/>.</summary>
+        internal readonly BinaryOp Op;
+
+        /// <summary>Stores the call.</summary>
+        /// <param name="op">The op.</param>
+        /// <param name="left">The first operand.</param>
+        /// <param name="right">The second operand.</param>
+        /// <param name="dtype">The node's NEP 50 dtype (float32 or float64).</param>
+        internal NDExprUfuncStatement(BinaryOp op, NDExprStatementOperand left, NDExprStatementOperand right, NPTypeCode dtype)
+            : base(dtype, left, right)
+            => Op = op;
+
+        /// <inheritdoc/>
+        internal override bool TakesOutAndWhere => true;
+
+        /// <inheritdoc/>
+        /// <remarks><c>dtype=</c> is the node's NEP 50 dtype: the fused typing reads a 0-d array as strong, which the engine (it
+        /// takes any 0-d operand for a Python scalar) would not. It never changes NumPy's loop.</remarks>
+        /// <exception cref="IncorrectShapeException">The operands do not broadcast, or not into <paramref name="out"/>.</exception>
+        /// <exception cref="TypeError"><paramref name="out"/> cannot hold the result's dtype.</exception>
+        internal override NDArray Run(DefaultEngine engine, NDArray[] args, NDArray @out, NDArray where)
+            => engine.ExecuteBinaryOp(args[0], args[1], Op, @out, where, Dtype);
+    }
+
+    /// <summary>A value evaluated once because several statements read it and it calls a delegate.</summary>
+    internal sealed class NDExprValueStatement : NDExprStatement
+    {
+        /// <summary>Stores the value.</summary>
+        /// <param name="value">The computed subtree.</param>
+        /// <param name="dtype">Its dtype.</param>
+        internal NDExprValueStatement(NDExprStatementOperand value, NPTypeCode dtype) : base(dtype, value)
+        {
+        }
+
+        /// <inheritdoc/>
+        /// <remarks>Evaluating the operand was the statement: its array is the result, and the call keeps it.</remarks>
+        internal override NDArray Run(DefaultEngine engine, NDArray[] args, NDArray @out, NDArray where) => args[0];
+    }
+
+    /// <summary>
+    /// A program's statements (see the file header) in evaluation order, and the remainder tree over the original inputs
+    /// followed by one positional input per statement result. Immutable and shared by every call of its program; the remainder's
+    /// and each computed operand's programs cache on their own roots.
+    /// </summary>
+    internal sealed class NDExprStatementPlan
+    {
+        /// <summary>The statements, inner first (one reads only original inputs and earlier statements' results).</summary>
+        internal readonly NDExprStatement[] Statements;
+
+        /// <summary>The tree with every lowered node replaced by the positional leaf of its result, renumbered over just
+        /// the operands it reads (<see cref="RemainderInputs"/>), so an input only the statements read joins neither its
+        /// broadcast nor its iterator.</summary>
+        internal readonly NDExpr Remainder;
+
+        /// <summary>The number of original inputs (statement <c>k</c>'s result is input <c>InputCount + k</c> of the plan).</summary>
+        internal readonly int InputCount;
+
+        /// <summary>For each of the remainder's positional leaves, the plan's input behind it (an original
+        /// input index, or <c>InputCount + k</c> for statement <c>k</c>'s result).</summary>
+        internal readonly int[] RemainderInputs;
+
+        /// <summary>The remainder's input dtypes, in its leaf order.</summary>
+        internal readonly NPTypeCode[] RemainderTypes;
+
+        /// <summary>Stores a plan; only <see cref="TryLower"/> builds one.</summary>
+        /// <param name="statements">The statements.</param>
+        /// <param name="remainder">The renumbered remainder tree.</param>
+        /// <param name="inputCount">The original input count.</param>
+        /// <param name="remainderInputs">The remainder's input map.</param>
+        /// <param name="remainderTypes">The remainder's input dtypes.</param>
+        private NDExprStatementPlan(NDExprStatement[] statements, NDExpr remainder, int inputCount, int[] remainderInputs,
+                                    NPTypeCode[] remainderTypes)
+        {
+            Statements = statements;
+            Remainder = remainder;
+            InputCount = inputCount;
+            RemainderInputs = remainderInputs;
+            RemainderTypes = remainderTypes;
+        }
+
+        /// <summary>Whether the remainder's root is a reduction.</summary>
+        internal bool IsReduction => Remainder is ReduceNode or WeightedAverageNode;
+
+        /// <summary>
+        /// Whether the remainder is just the LAST statement's result — the expression was one float fmax / fmin at its root, so
+        /// that statement can take the call's out= / where= itself.
+        /// </summary>
+        internal bool RootIsLastStatement
+            => Remainder is InputNode leaf && RemainderInputs[leaf.Index] == InputCount + Statements.Length - 1;
+
+        /// <summary>
+        /// Lowers a bound tree's float32 / float64 fmax / fmin nodes, and the delegate values that several statements read, into
+        /// statements; null when it has neither.
+        /// </summary>
+        /// <param name="bound">The bound tree (positional leaves; a reduction, if any, at its root only).</param>
+        /// <param name="inputTypes">The program's input dtypes.</param>
+        /// <returns>The plan, or null.</returns>
+        internal static NDExprStatementPlan TryLower(NDExpr bound, NPTypeCode[] inputTypes)
+        {
+            bound.ResolveNumPyTypes(inputTypes, out var nodeTypes);
+            HashSet<NDExpr> fmax = null;
+            foreach (var (node, type) in nodeTypes)
+                if (node is BinaryNode { Op: BinaryOp.FMax or BinaryOp.FMin } && type is NPTypeCode.Single or NPTypeCode.Double)
+                    (fmax ??= new HashSet<NDExpr>(ReferenceEqualityComparer.Instance)).Add(node);
+            // A float fmax over constants alone is counted here and stays fused below: a delegate's value it shares with the
+            // rest is then stored where a local would do.
+            var once = NDExprSharedNodes.CallsReadByStatements(bound, node => fmax is not null && fmax.Contains(node));
+            if (fmax is null && once is null)
+                return null;
+
+            var statements = new List<NDExprStatement>();
+            var types = new List<NPTypeCode>(inputTypes);
+            var remainder = bound.BindArrays(new NDExprBindContext
+            {
+                NodeRewrite = (node, rebuilt) =>
+                {
+                    if (fmax is not null && fmax.Contains(node))
+                    {
+                        var left = rebuilt.OperandAt(0);
+                        var right = rebuilt.OperandAt(1);
+                        // An operand must be something NumPy's unfused call holds: an array (it reads an input) or a bare literal
+                        // (a Python scalar). An arithmetic expression of literals has no temporary, and a constant-only fmax
+                        // keeps its weak NEP 50 type in the fused tree: neither is lowered.
+                        bool leftReads = left.Holds(NDExprContent.Input), rightReads = right.Holds(NDExprContent.Input);
+                        if ((leftReads || rightReads) && (leftReads || left is ConstNode) && (rightReads || right is ConstNode))
+                            return Lowered(new NDExprUfuncStatement(((BinaryNode)node).Op, NDExprStatementOperand.Of(left),
+                                NDExprStatementOperand.Of(right), nodeTypes[node]));
+                    }
+
+                    return once is not null && once.Contains(node)
+                        ? Lowered(new NDExprValueStatement(NDExprStatementOperand.Of(rebuilt), nodeTypes[node]))
+                        : null;
+                },
+            });
+            if (statements.Count == 0)
+                return null;
+
+            // Renumber the remainder over the inputs it reads, in first-reference order.
+            var map = new List<int>();
+            remainder = remainder.BindArrays(new NDExprBindContext
+            {
+                InputRewrite = node =>
+                {
+                    int k = map.IndexOf(node.Index);
+                    if (k < 0)
+                    {
+                        map.Add(node.Index);
+                        k = map.Count - 1;
+                    }
+                    return NDExpr.Input(k);
+                },
+            });
+            var remainderTypes = new NPTypeCode[map.Count];
+            for (int i = 0; i < map.Count; i++)
+                remainderTypes[i] = types[map[i]];
+            return new NDExprStatementPlan(statements.ToArray(), remainder, inputTypes.Length, map.ToArray(), remainderTypes);
+
+            // Records a statement and gives the leaf that stands for its result.
+            NDExpr Lowered(NDExprStatement statement)
+            {
+                statements.Add(statement);
+                types.Add(statement.Dtype);
+                return NDExpr.Input(types.Count - 1);
+            }
+        }
+    }
+}

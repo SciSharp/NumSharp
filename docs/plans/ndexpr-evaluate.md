@@ -998,7 +998,7 @@ Logic") that have **no NDExpr node**:
 | P5 | mixed dtypes | `i4*2+f8` 2.5× NumPy but scalar (1.25× unfused @4M) | one-dtype SIMD gate |
 | P6 | unary-only trees | `abs(a)` 0.87× unfused @4M, 0.65× NumPy @100K | iterator + generic shell vs the direct unary kernel; no fusion benefit to amortize |
 | P7 | f64 transcendental chains | `exp(a)*b` 1.66×, `sin*cos` 1.53× — parity-class | CRT-bound on both sides (the NumSharp float64 loops are the same `ucrtbase` calls); only the f32 ports vectorize |
-| P8 | no CSE / constant folding | `exp(x)/(1+exp(x))` evaluates `exp` twice | tree is emitted verbatim |
+| P8 | no CSE / constant folding | `exp(x)/(1+exp(x))` evaluates `exp` twice | tree is emitted verbatim (one NODE read twice is computed once since 2026-12-22, `NDExpr.SharedNodes.cs`; equal nodes still are not merged) |
 | P9 | single-threaded | numexpr's headline lever is absent | house rule: threading is opt-in only (`np.multithreading`, `TensorEngine.Threading`) |
 
 ### 3.4 API and ergonomics

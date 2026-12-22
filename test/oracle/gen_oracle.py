@@ -15961,11 +15961,14 @@ def gen_windows():
 #   lc:<re>;<im>               weak Python complex
 #   lh:<float>                 STRONG np.float16 scalar (Half in C#)
 #   <fn>(<arg>,...)            a node — see _EV_BINARY / _EV_UNARY / where
+#   <name>=<expr>|...|<expr>   named parts before the tree itself (block C14): NumPy's statements `t = ...`, and in the
+#                              tree ONE node that everything naming it reads; a literal may be named too (a Python variable)
 #
 # Reductions are root-only in NDExpr, so they ride params["reduce"] = {kind, axis, keepdims}
 # over the tree in "expr" (kind: the np.* function's name). The function's other arguments ride there too (block C13): an
 # axis list is NumPy's tuple, "dtype" a dtype name, "ddof" / "correction" integers, "where" and "initial" expressions of this
-# grammar over the same operands, and "mean": true the mean of the reduced array over the same axes, kept.
+# grammar over the same operands and the parts "expr" named, and "mean": true the mean of the reduced array over the same axes,
+# kept.
 #
 # "out" cases (params["out"] = true) carry the out view as the LAST operand and record the
 # out_where tuple shape [returned, out_base] so a kernel writing outside a strided / offset
@@ -16174,6 +16177,11 @@ def _ev_tokens(expr):
     return out
 
 
+def _ev_parts(expr):
+    """The named parts of an expression, then the expression itself: a list of (name or None, prefix tree)."""
+    return [tuple(part.split("=", 1)) if "=" in part else (None, part) for part in expr.split("|")]
+
+
 def _ev_literal(tok):
     kind, _, val = tok.partition(":")
     if kind == "li" or kind == "lu":
@@ -16190,8 +16198,22 @@ def _ev_literal(tok):
     raise ValueError(f"unknown literal {tok!r}")
 
 
-def _ev_eval(expr, operands):
-    """Evaluate a prefix-grammar tree with NumPy, node by node (the unfused chain)."""
+def _ev_eval(expr, operands, named=None):
+    """Evaluate a prefix-grammar expression with NumPy, node by node (the unfused chain).
+
+    named: the values of the parts named so far, by name; the expression's own named parts are evaluated once each, in
+    order, and added to it.
+    """
+    named = {} if named is None else named
+    for name, part in _ev_parts(expr):
+        r = _ev_eval_tree(part, operands, named)
+        if name is not None:
+            named[name] = r
+    return r
+
+
+def _ev_eval_tree(expr, operands, named):
+    """Evaluate one prefix tree; named: the parts it may name."""
     toks = _ev_tokens(expr)
     pos = [0]
 
@@ -16200,6 +16222,8 @@ def _ev_eval(expr, operands):
         pos[0] += 1
         if tok.startswith("in") and tok[2:].isdigit():
             return operands[int(tok[2:])]
+        if tok in named and (pos[0] == len(toks) or toks[pos[0]] != "("):
+            return named[tok]
         if ":" in tok:
             return _ev_literal(tok)
         assert toks[pos[0]] == "(", f"expected '(' after {tok} in {expr}"
@@ -16237,7 +16261,8 @@ def _ev_eval(expr, operands):
 
 def _ev_ops_in_expr(expr):
     """Node names used by a tree (for the generator's per-op dtype filters)."""
-    return {t for t in _ev_tokens(expr) if t not in "()," and ":" not in t and not (t.startswith("in") and t[2:].isdigit())}
+    return {t for _, part in _ev_parts(expr) for t in _ev_tokens(part)
+            if t not in "()," and ":" not in t and not (t.startswith("in") and t[2:].isdigit())}
 
 
 # NumPy raises on these cells with a message NumSharp reproduces verbatim — recorded as error
@@ -16265,11 +16290,12 @@ _EV_VERBATIM_ERRORS = (
 )
 
 
-def _ev_reduce_keywords(red, views, t):
+def _ev_reduce_keywords(red, views, t, named):
     """The np.* call of a reduction that carries more than one axis and keepdims (block C13).
 
-    red: the case's params["reduce"]; views: the operands; t: the reduced array. A key that is absent is an argument that was
-    not given, which NumPy tells from None (where=<no value>).
+    red: the case's params["reduce"]; views: the operands; t: the reduced array; named: the parts "expr" named, which the
+    arguments may read (block C14). A key that is absent is an argument that was not given, which NumPy tells from None
+    (where=<no value>).
     """
     ax = red.get("axis")
     kw = {"axis": tuple(ax) if isinstance(ax, list) else ax, "keepdims": bool(red.get("keepdims", False))}
@@ -16280,7 +16306,7 @@ def _ev_reduce_keywords(red, views, t):
             kw[name] = int(red[name])
     for name in ("where", "initial"):
         if name in red:
-            kw[name] = _ev_eval(red[name], views)
+            kw[name] = _ev_eval(red[name], views, named)
     if red.get("mean"):
         kw["mean"] = np.mean(t, axis=kw["axis"], keepdims=True)
     return getattr(np, red["kind"])(t, **kw)
@@ -16305,7 +16331,8 @@ def gen_evaluate():
         ops_desc = [describe(b, v) for (b, v) in operands_bv]
         cid = f"evaluate/{layout}/{cid_tag}/{n}"
         try:
-            r = _ev_eval(expr, views)
+            named = {}
+            r = _ev_eval(expr, views, named)
             red = params.get("reduce")
             if red:
                 rk = red["kind"]
@@ -16313,12 +16340,12 @@ def gen_evaluate():
                     # Weighted average reduces over TWO trees: the values tree in "expr" and the
                     # weights tree in red["weights"]. np.average(v, weights=w) IS the fused contract,
                     # its rule for weights of another shape included (block C11).
-                    w = _ev_eval(red["weights"], views)
+                    w = _ev_eval(red["weights"], views, named)
                     ax = red.get("axis")
                     r = np.average(r, weights=w, axis=tuple(ax) if isinstance(ax, list) else ax,
                                    keepdims=bool(red.get("keepdims", False)))
                 elif isinstance(red.get("axis"), list) or any(k in red for k in ("dtype", "where", "initial", "mean", "correction")):
-                    r = _ev_reduce_keywords(red, views, r)
+                    r = _ev_reduce_keywords(red, views, r, named)
                 elif rk in ("var", "std"):   # the ddof-carrying kinds
                     r = _EV_REDUCE[rk](r, red.get("axis"), bool(red.get("keepdims", False)), int(red.get("ddof", 0)))
                 else:
@@ -16372,7 +16399,7 @@ def gen_evaluate():
     def ok_for(expr, *dts):
         """Per-op dtype filter: keep NumPy's no-loop / width-only cells out of the value tier."""
         ops = _ev_ops_in_expr(expr)
-        toks = _ev_tokens(expr)
+        toks = [t for _, part in _ev_parts(expr) for t in _ev_tokens(part)]
         anyfloat = any(d in _EV_FLOAT_DTYPES for d in dts)
         anycomplex = any(d == "complex128" for d in dts)
         allintbool = all(d in _EV_INTBOOL for d in dts)
@@ -17659,6 +17686,62 @@ def gen_evaluate():
                          cid_tag=f"c13/{dt}/average{ax}")
         emit("in0", [(v, v), (plane, plane)], "reduction_keywords", params={"reduce": {"kind": "average", "axis": [0, 2], "keepdims": False, "weights": "in1"}},
              cid_tag=f"c13/{dt}/average[plane]")
+
+    # ---- C14. a part that several others read (fix of 2026-12-22) --------------------------------------------------
+    # `t = a * b` read twice is one node of the tree, computed once into a local of the kernel. The scalar kernel branches in
+    # where, so WHERE the value is computed matters: before the branch when code outside it reads the value too. Named parts
+    # in every such place, over uniform and mixed dtypes, each template and pair in the next pair layout; masks, float
+    # functions and literals (a named literal is a Python variable: each reader's array gives it its dtype).
+    templates_c14 = [
+        "t=mul(in0,in1)|add(mul(t,t),t)",
+        "t=add(mul(in0,lf:0.5),in1)|s=mul(t,t)|sub(s,add(t,s))",
+        "t=square(in0)|u=add(t,in1)|v=mul(u,u)|w=add(v,u)|sub(mul(w,w),w)",
+        "t=add(in0,in1)|where(gt(in0,li:0),t,mul(t,li:2))",
+        "t=sub(in0,in1)|where(gt(t,li:0),t,neg(t))",
+        "t=mul(in0,in1)|add(where(gt(in0,in1),t,in0),t)",
+        "t=mul(in0,in1)|add(t,where(gt(in0,in1),in1,t))",
+        "t=add(in0,in1)|where(gt(in0,li:0),where(gt(in1,li:0),t,in0),mul(t,li:2))",
+        "t=add(in0,in1)|where(gt(in0,li:0),add(t,t),in1)",
+        "t=add(in0,in1)|add(where(gt(in0,li:0),t,in1),where(gt(in1,li:0),t,in0))",
+        "t=add(in0,in1)|s=where(gt(in0,li:0),t,in1)|add(mul(s,s),t)",
+        "c=gt(in0,in1)|t=where(c,in0,in1)|add(t,where(c,in1,t))",
+        "c=lt(in0,in1)|mul(where(c,in0,in1),add(c,li:1))",
+        "c=isnan(in0)|t=where(c,in1,in0)|add(t,where(lnot(c),t,lf:0.0))",
+        "t=sqrt(abs(in0))|u=add(t,in1)|div(u,add(mul(u,u),t))",
+        "t=exp(neg(abs(in0)))|div(t,add(li:1,t))",
+        "t=max(in0,in1)|s=min(in0,in1)|sub(mul(t,li:2),add(s,t))",
+        "t=fmax(in0,in1)|add(mul(t,t),fmin(t,in0))",
+        "t=cast_float32(in0)|add(t,mul(t,in1))",
+        "t=mod(in0,in1)|where(eq(t,li:0),in0,add(in0,t))",
+        "t=xor(in0,in1)|or(and(t,in0),t)",
+        "k=lf:0.7|add(mul(in0,k),mul(in1,k))",
+        "k=li:3|where(gt(in0,k),mul(in0,k),add(in1,k))",
+        "k=lf:2.5|t=mul(in0,k)|add(mul(t,k),in1)",
+    ]
+    pair_dts_c14 = pair_dts + [("float64", "float32"), ("int64", "float64"), ("int16", "float32"), ("uint8", "int16"),
+                               ("bool", "float64"), ("float16", "float32")]
+    c14_layouts = list(PAIR_LAYOUTS.items())
+    for ei, expr in enumerate(templates_c14):
+        for pi, (sa, sb) in enumerate(pair_dts_c14):
+            if ok_for(expr, sa, sb) is False:
+                continue
+            for step in (0, 3):
+                ln, fn = c14_layouts[(ei + pi + step) % len(c14_layouts)]
+                ba, va, bb, vb = fn(np.dtype(sa), np.dtype(sb))
+                emit(expr, [(ba, va), (bb, vb)], ln, cid_tag=f"c14/{sa},{sb}/{expr}")
+    # the same part read by a reduction and by its arguments: statements of their own, over one array
+    for di, dt in enumerate(("float64", "float32", "int64", "complex128")):
+        a, b = _c12_values((3, 4, 5), dt, 24000 + di), _c12_values((3, 4, 5), dt, 24100 + di)
+        parts = "t=mul(in0,li:1)|s=add(t,in1)|"
+        calls = [("sum", "sub(s,t)", {"where": "gt(real(t),li:0)"}), ("mean", "s", {"where": "lt(real(s),real(t))"}),
+                 ("max", "real(s)", {"initial": "li:0", "where": "gt(real(t),li:0)"}), ("var", "sub(s,t)", {"mean": True, "ddof": 1}),
+                 ("average", "s", {"weights": "add(square(real(t)),li:1)"}), ("nansum", "sub(s,t)", {})]
+        for lname, base, view in _c12_views(a):
+            view = base if view is None else view
+            for kind, body, extra in calls:
+                for ax in (None, 0, 2):
+                    emit(parts + body, [(base, view), (b, b)], "shared_nodes",
+                         params={"reduce": dict({"kind": kind, "axis": ax, "keepdims": ax == 2}, **extra)}, cid_tag=f"c14/{dt}/{kind}/{lname}")
 
     if skipped:
         print(f"  (skipped {skipped} evaluate cells: NumPy raised a non-verbatim error, or complex64 width)")

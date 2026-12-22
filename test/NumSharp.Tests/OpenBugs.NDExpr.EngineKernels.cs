@@ -24,7 +24,7 @@ namespace NumSharp.Tests
         //              fmax / fmin .12 to .6, bitwise_count .15 to .6, sign .08 to .75, int32 shifts .5
         //
         //  The fix: run such a node through the engine's kernel over the block, as float FMax / FMin already are
-        //  (NDExpr.FMaxStages.cs), instead of keeping a second implementation of every function in the emitter.
+        //  (NDExpr.Statements.cs), instead of keeping a second implementation of every function in the emitter.
         // ============================================================================
 
         /// <summary>

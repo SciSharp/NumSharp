@@ -22,6 +22,7 @@ namespace NumSharp.Tests.Fuzz
     ///       lh:&lt;float&gt;            STRONG float16 scalar
     ///       ls:&lt;hex&gt;              Python str (its UTF-32LE bytes; the string oracle's evaltext section)
     ///       fn(arg,...)            node — see BuildNode
+    ///       name=expr|...|expr     named parts, then the tree: each is ONE node, read wherever its name stands
     ///     </code>
     ///     params["reduce"] = {kind, axis, keepdims, ...} wraps the tree in a root reduction (<see cref="BuildReduction"/>);
     ///     params["out"] = true names the LAST operand as the out= target (tuple result:
@@ -84,12 +85,13 @@ namespace NumSharp.Tests.Fuzz
 
         private static NDExpr BuildEvaluateTree(IReadOnlyDictionary<string, JsonElement> p, NDArray[] ops, int nInputs)
         {
-            var parser = new EvaluateExprParser(p["expr"].GetString(), ops, nInputs);
+            var named = new Dictionary<string, NDExpr>();
+            var parser = new EvaluateExprParser(p["expr"].GetString(), ops, nInputs, named);
             NDExpr tree = parser.Parse();
 
             if (p.TryGetValue("reduce", out var red) && red.ValueKind == JsonValueKind.Object)
             {
-                return BuildReduction(red, tree, ops, nInputs);
+                return BuildReduction(red, tree, ops, nInputs, named);
             }
 
             return tree;
@@ -105,13 +107,14 @@ namespace NumSharp.Tests.Fuzz
         /// <param name="tree">The reduced tree.</param>
         /// <param name="ops">The case's operands.</param>
         /// <param name="nInputs">How many of them the expressions may read.</param>
+        /// <param name="named">The parts the tree named, which the arguments may read as well.</param>
         /// <returns>The node.</returns>
         /// <exception cref="NotSupportedException">A kind without a factory here.</exception>
-        private static NDExpr BuildReduction(JsonElement red, NDExpr tree, NDArray[] ops, int nInputs)
+        private static NDExpr BuildReduction(JsonElement red, NDExpr tree, NDArray[] ops, int nInputs, Dictionary<string, NDExpr> named)
         {
             int? Integer(string name) => red.TryGetProperty(name, out var j) && j.ValueKind == JsonValueKind.Number ? j.GetInt32() : null;
             NDExpr Expression(string name) => red.TryGetProperty(name, out var j) && j.ValueKind == JsonValueKind.String
-                ? new EvaluateExprParser(j.GetString(), ops, nInputs).Parse()
+                ? new EvaluateExprParser(j.GetString(), ops, nInputs, named).Parse()
                 : null;
 
             NDAxis? axis = Integer("axis") is int one ? new NDAxis(one)
@@ -151,19 +154,27 @@ namespace NumSharp.Tests.Fuzz
             };
         }
 
-        /// <summary>Recursive-descent parser over the prefix grammar; one instance per case.</summary>
+        /// <summary>Recursive-descent parser over the prefix grammar; one instance per expression.</summary>
         private sealed class EvaluateExprParser
         {
-            private readonly List<string> _tokens;
+            private readonly string _expr;
             private readonly NDArray[] _ops;
             private readonly int _nInputs;
+            private readonly Dictionary<string, NDExpr> _named;
+            private List<string> _tokens;
             private int _pos;
 
-            public EvaluateExprParser(string expr, NDArray[] ops, int nInputs)
+            /// <summary>Prepares to parse one expression.</summary>
+            /// <param name="expr">Its text: named parts, then the tree.</param>
+            /// <param name="ops">The case's operands.</param>
+            /// <param name="nInputs">How many of them it may read.</param>
+            /// <param name="named">The nodes named so far, by name; the expression's own named parts are added to it.</param>
+            public EvaluateExprParser(string expr, NDArray[] ops, int nInputs, Dictionary<string, NDExpr> named)
             {
-                _tokens = Tokenize(expr);
+                _expr = expr;
                 _ops = ops;
                 _nInputs = nInputs;
+                _named = named;
             }
 
             private static List<string> Tokenize(string expr)
@@ -182,11 +193,24 @@ namespace NumSharp.Tests.Fuzz
                 return toks;
             }
 
+            /// <summary>Parses the named parts in order, then the tree.</summary>
+            /// <returns>The tree. Everywhere it names a part it holds that part's one node, literals included.</returns>
+            /// <exception cref="FormatException">The text is not of the grammar.</exception>
             public NDExpr Parse()
             {
-                var e = ParseNode();
-                if (_pos != _tokens.Count)
-                    throw new FormatException($"trailing tokens in evaluate expr at {_pos}");
+                NDExpr e = null;
+                foreach (string part in _expr.Split('|'))
+                {
+                    int equals = part.IndexOf('=');
+                    _tokens = Tokenize(part.Substring(equals + 1));
+                    _pos = 0;
+                    e = ParseNode();
+                    if (_pos != _tokens.Count)
+                        throw new FormatException($"trailing tokens in evaluate expr at {_pos}");
+                    if (equals > 0)
+                        _named[part.Substring(0, equals)] = e;
+                }
+
                 return e;
             }
 
@@ -200,6 +224,9 @@ namespace NumSharp.Tests.Fuzz
                     if (k >= _nInputs) throw new FormatException($"in{k} out of range ({_nInputs} inputs)");
                     return NDExpr.Arr(_ops[k]);
                 }
+
+                if (_named.TryGetValue(tok, out var part) && (_pos == _tokens.Count || _tokens[_pos] != "("))
+                    return part;
 
                 int colon = tok.IndexOf(':');
                 if (colon > 0)

@@ -9,8 +9,8 @@ namespace NumSharp.Backends
         // The operands of a NumPy statement np.evaluate runs on its own (NDExpr.StatementOperand.cs)
         // =============================================================================
         //
-        // A staged fmax / fmin (DefaultEngine.Evaluate.FMaxStages.cs) and a weighted average whose operands do not stream
-        // (EvaluateWeightedAverage) run NumPy's own function instead of a fused kernel. Its operands are what NumPy holds at
+        // A float fmax / fmin (DefaultEngine.Evaluate.StatementPlan.cs), a reduction and a weighted average whose operands do
+        // not stream run NumPy's own function instead of a fused kernel. Its operands are what NumPy holds at
         // that point of the unfused sequence, with their OWN shapes: resolving them here, one at a time, is what lets the
         // function apply its shape rules, which a broadcast of every leaf of the tree has already erased.
         // =============================================================================

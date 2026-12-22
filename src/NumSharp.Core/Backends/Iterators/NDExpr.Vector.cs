@@ -385,7 +385,7 @@ namespace NumSharp.Backends.Iteration
                 // f16 rides a widen-compute-narrow Vector256<ushort> lane (Phase 5.1): only PURE
                 // arithmetic vectorizes, on a 256-bit AVX2 host. Any comparison / where / min-max /
                 // transcendental / unary Half node returns false from CanEmitVectorV2 below, which
-                // (ANDed up through the root) keeps such a tree scalar — as does a non-256-bit host.
+                // keeps such a tree scalar — as does a non-256-bit host.
                 bool laneOk = lane == NPTypeCode.Boolean
                     || (lane == NPTypeCode.Half
                         ? DirectILKernelGenerator.FusedHalfArithAvailable
@@ -412,7 +412,7 @@ namespace NumSharp.Backends.Iteration
                         if (lane != NPTypeCode.Boolean && boolStreamedInput && !DirectILKernelGenerator.FusedBoolInputMasksAvailable(lane))
                             return false;
 
-                        return root.CanEmitVectorV2(lane, nodeTypes);
+                        return EveryNodeEmits(lane, nodeTypes);
                     }
                     // Nodes promote past the uniform input dtype (a weak literal lifted the tree,
                     // e.g. i4 + 2.5 → f8): the mixed plan below can still vectorize it.
@@ -508,7 +508,7 @@ namespace NumSharp.Backends.Iteration
                 return false;
             if (boolStreamedInput && !DirectILKernelGenerator.FusedBoolInputMasksAvailable(w))
                 return false;
-            if (!root.CanEmitVectorV2(w, nodeTypes))
+            if (!EveryNodeEmits(w, nodeTypes))
                 return false;
 
             lane = w;
@@ -586,11 +586,27 @@ namespace NumSharp.Backends.Iteration
                     return false;
             }
 
-            if (!root.CanEmitVectorMixed(nodeTypes))
-                return false;
+            foreach (var node in nodeTypes.Keys)
+                if (!node.CanEmitVectorMixed(nodeTypes))
+                    return false;
 
             lane = rootType;
             mixedWidth = true;
+            return true;
+        }
+
+        /// <summary>
+        /// Whether every node of the tree has a v2 vector emit: one that has not makes the whole tree scalar. The typing pass
+        /// met every node once, so its table is the list of them, and a node that several others read is asked once.
+        /// </summary>
+        /// <param name="lane">The kernel's lane dtype W.</param>
+        /// <param name="nodeTypes">The typing pass's node→dtype table.</param>
+        /// <returns>False when any node declines.</returns>
+        private static bool EveryNodeEmits(NPTypeCode lane, IReadOnlyDictionary<NDExpr, NPTypeCode> nodeTypes)
+        {
+            foreach (var node in nodeTypes.Keys)
+                if (!node.CanEmitVectorV2(lane, nodeTypes))
+                    return false;
             return true;
         }
     }
@@ -605,23 +621,27 @@ namespace NumSharp.Backends.Iteration
         [ThreadStatic] internal static bool ForceScalar;
 
         /// <summary>
-        /// Whether this node (and its subtree) has a v2 vector emit when the kernel's lane dtype is
+        /// Whether this node, given its operands' vectors, has a v2 vector emit when the kernel's lane dtype is
         /// <paramref name="lane"/> and nodes carry the dtypes in <paramref name="types"/> (each one is
-        /// <paramref name="lane"/> or Boolean — the plan checks that before asking).
+        /// <paramref name="lane"/> or Boolean — the plan checks that before asking). The plan asks every node of the
+        /// tree, so a node answers for itself alone.
         /// </summary>
+        /// <param name="lane">The kernel's lane dtype W.</param>
+        /// <param name="types">The typing pass's node→dtype table.</param>
+        /// <returns>False sends the whole tree to the scalar body.</returns>
         internal abstract bool CanEmitVectorV2(NPTypeCode lane, IReadOnlyDictionary<NDExpr, NPTypeCode> types);
 
         /// <summary>
-        /// Whether this node (and its subtree) has a MIXED-WIDTH vector emit (P5.2): nodes compute
+        /// Whether this node, given its operands' vectors, has a MIXED-WIDTH vector emit (P5.2): nodes compute
         /// at their own dtype, every child edge an exact half→full-lane widening. Default false —
-        /// a node kind that has not opted in keeps its whole tree on the scalar path (the plan's
-        /// root call ANDs this up the tree). This increment opts in the leaves (Input/Const) and
+        /// a node kind that has not opted in keeps its whole tree on the scalar path (the plan
+        /// asks every node). This increment opts in the leaves (Input/Const) and
         /// binary arithmetic/bitwise only — the P5.1 "pure arithmetic" shape; comparison / where /
         /// min-max / logical / unary / cast nodes stay scalar in a mixed tree because their mask
         /// and single-lane emitters are written for ONE shared lane width.
         /// </summary>
         /// <param name="types">The typing pass's node→dtype table (every dtype already passed the plan's container rule).</param>
-        /// <returns>True when the subtree can emit under the mixed-width contract.</returns>
+        /// <returns>True when the node can emit under the mixed-width contract.</returns>
         internal virtual bool CanEmitVectorMixed(IReadOnlyDictionary<NDExpr, NPTypeCode> types) => false;
 
         /// <summary>
@@ -643,7 +663,7 @@ namespace NumSharp.Backends.Iteration
         /// the mixed-width plan (a plan bug: <see cref="NDExprVec.IsVectorEdge"/> refuses such trees).</exception>
         private protected static void EmitVectorChildAs(ILGenerator il, NDExprCompileContext ctx, NDExpr child, NPTypeCode target)
         {
-            child.EmitVector(il, ctx);
+            ctx.EmitVector(il, child);
             var from = ctx.TypeOf(child);
             if (from == target)
                 return;
@@ -680,25 +700,30 @@ namespace NumSharp.Backends.Iteration
 
     public sealed partial class InputNode
     {
+        /// <inheritdoc/>
         internal override bool CanEmitVectorV2(NPTypeCode lane, IReadOnlyDictionary<NDExpr, NPTypeCode> types) => true;
 
         // An input's local already holds its own-dtype (possibly partial) vector — the consuming
         // parent's edge does any widening — so a leaf is always mixed-emittable.
+        /// <inheritdoc/>
         internal override bool CanEmitVectorMixed(IReadOnlyDictionary<NDExpr, NPTypeCode> types) => true;
     }
 
     public sealed partial class ConstNode
     {
+        /// <inheritdoc/>
         internal override bool CanEmitVectorV2(NPTypeCode lane, IReadOnlyDictionary<NDExpr, NPTypeCode> types) => true;
 
         // A literal broadcasts at its ADOPTED dtype's own container (EmitVectorCreateAt) — the
         // parent edge widens like any child — so it is always mixed-emittable. (A Boolean-typed
         // literal cannot occur here: the mixed plan rejects Boolean nodes tree-wide.)
+        /// <inheritdoc/>
         internal override bool CanEmitVectorMixed(IReadOnlyDictionary<NDExpr, NPTypeCode> types) => true;
     }
 
     public sealed partial class ArrayNode
     {
+        /// <inheritdoc/>
         internal override bool CanEmitVectorV2(NPTypeCode lane, IReadOnlyDictionary<NDExpr, NPTypeCode> types) => false;
     }
 
@@ -710,10 +735,9 @@ namespace NumSharp.Backends.Iteration
         internal static bool IsHalfVectorArith(BinaryOp op)
             => op == BinaryOp.Add || op == BinaryOp.Subtract || op == BinaryOp.Multiply || op == BinaryOp.Divide;
 
+        /// <inheritdoc/>
         internal override bool CanEmitVectorV2(NPTypeCode lane, IReadOnlyDictionary<NDExpr, NPTypeCode> types)
         {
-            if (!_left.CanEmitVectorV2(lane, types) || !_right.CanEmitVectorV2(lane, types))
-                return false;
             var my = types[this];
             if (my == NPTypeCode.Boolean)
                 return _op == BinaryOp.Add || _op == BinaryOp.Multiply ||
@@ -747,21 +771,18 @@ namespace NumSharp.Backends.Iteration
             var rt = types[_right];
             if (lt != my && !NDExprVec.HasWidenEdge(lt, my))
                 return false;
-            if (rt != my && !NDExprVec.HasWidenEdge(rt, my))
-                return false;
-            return _left.CanEmitVectorMixed(types) && _right.CanEmitVectorMixed(types);
+            return rt == my || NDExprVec.HasWidenEdge(rt, my);
         }
     }
 
     public sealed partial class UnaryNode
     {
+        /// <inheritdoc/>
         internal override bool CanEmitVectorV2(NPTypeCode lane, IReadOnlyDictionary<NDExpr, NPTypeCode> types)
         {
             // Phase 5 vectorizes only f16 ARITHMETIC (BinaryNode); a Half unary (abs/negate/square/
             // rounding/transcendental) has no Vector256<ushort> body, so it keeps its whole tree scalar.
             if (lane == NPTypeCode.Half)
-                return false;
-            if (!_child.CanEmitVectorV2(lane, types))
                 return false;
             var my = types[this];
             var ct = types[_child];
@@ -787,7 +808,8 @@ namespace NumSharp.Backends.Iteration
     public sealed partial class CastNode
     {
         // Scalar-only: the SIMD-widening cast lanes are Phase 5. Returning false forces the whole
-        // tree scalar (a subtree's false propagates up through the ANDed root gate).
+        // tree scalar (the plan needs every node).
+        /// <inheritdoc/>
         internal override bool CanEmitVectorV2(NPTypeCode lane, IReadOnlyDictionary<NDExpr, NPTypeCode> types) => false;
     }
 
@@ -795,18 +817,18 @@ namespace NumSharp.Backends.Iteration
     {
         // Scalar-only: the multi-step mul→rint→div composition (and the integer float64 round-trip /
         // complex per-lane path) is not vectorized here. Forces the whole tree scalar.
+        /// <inheritdoc/>
         internal override bool CanEmitVectorV2(NPTypeCode lane, IReadOnlyDictionary<NDExpr, NPTypeCode> types) => false;
     }
 
     public sealed partial class ComparisonNode
     {
+        /// <inheritdoc/>
         internal override bool CanEmitVectorV2(NPTypeCode lane, IReadOnlyDictionary<NDExpr, NPTypeCode> types)
         {
             // A comparison in a Half tree (its lane is the Vector256<ushort> f16 arithmetic lane) has
             // no vector body here — keep the whole tree scalar (Phase 5 is f16 arithmetic only).
             if (lane == NPTypeCode.Half)
-                return false;
-            if (!_left.CanEmitVectorV2(lane, types) || !_right.CanEmitVectorV2(lane, types))
                 return false;
             var cmp = NDExprTypeRules.ComparisonType(types[_left], types[_right]);
             if (cmp == NPTypeCode.Boolean)
@@ -824,9 +846,9 @@ namespace NumSharp.Backends.Iteration
     {
         // The min / max runs at this node's own dtype (W, or a same-width dtype); both operands
         // arrive at it as the same dtype or a bool mask (a bool result is the mask and / or).
+        /// <inheritdoc/>
         internal override bool CanEmitVectorV2(NPTypeCode lane, IReadOnlyDictionary<NDExpr, NPTypeCode> types)
             => lane != NPTypeCode.Half   // no f16 min/max vector body (Phase 5 = f16 arithmetic only)
-               && _left.CanEmitVectorV2(lane, types) && _right.CanEmitVectorV2(lane, types)
                && NDExprVec.IsVectorEdge(types[_left], types[this]) && NDExprVec.IsVectorEdge(types[_right], types[this]);
     }
 
@@ -835,35 +857,38 @@ namespace NumSharp.Backends.Iteration
         // The condition is a mask slot (any child); the branches arrive at this node's dtype — the
         // same dtype or a bool mask — so a same-width tree selects float64 under an int64 mask, but a
         // branch needing int64 → float64 keeps the tree scalar.
+        /// <inheritdoc/>
         internal override bool CanEmitVectorV2(NPTypeCode lane, IReadOnlyDictionary<NDExpr, NPTypeCode> types)
             => lane != NPTypeCode.Half   // no f16 select vector body (Phase 5 = f16 arithmetic only)
-               && _cond.CanEmitVectorV2(lane, types) && _a.CanEmitVectorV2(lane, types) && _b.CanEmitVectorV2(lane, types)
                && NDExprVec.IsVectorEdge(types[_a], types[this]) && NDExprVec.IsVectorEdge(types[_b], types[this]);
     }
 
     public sealed partial class LogicalNode
     {
-        // Bool result via mask AND/OR/XOR; vectorizes whenever both operands do (each becomes a
-        // truthiness lane mask). The plan gates the lane to a SIMD-capable dtype, so complex/decimal/
+        // Bool result via mask AND/OR/XOR: each operand's vector becomes a truthiness lane mask.
+        // The plan gates the lane to a SIMD-capable dtype, so complex/decimal/
         // Half operands never reach the vector path (their lane is not SIMD-capable → whole tree scalar).
+        /// <inheritdoc/>
         internal override bool CanEmitVectorV2(NPTypeCode lane, IReadOnlyDictionary<NDExpr, NPTypeCode> types)
-            => lane != NPTypeCode.Half   // no f16 logical vector body (Phase 5 = f16 arithmetic only)
-               && _left.CanEmitVectorV2(lane, types) && _right.CanEmitVectorV2(lane, types);
+            => lane != NPTypeCode.Half;   // no f16 logical vector body (Phase 5 = f16 arithmetic only)
     }
 
     public sealed partial class CallNode
     {
+        /// <inheritdoc/>
         internal override bool CanEmitVectorV2(NPTypeCode lane, IReadOnlyDictionary<NDExpr, NPTypeCode> types) => false;
     }
 
     public sealed partial class ReduceNode
     {
+        /// <inheritdoc/>
         internal override bool CanEmitVectorV2(NPTypeCode lane, IReadOnlyDictionary<NDExpr, NPTypeCode> types) => false;
     }
 
     public sealed partial class WeightedAverageNode
     {
         // Host-driven (no elementwise vector body); the two child sub-programs vectorize on their own.
+        /// <inheritdoc/>
         internal override bool CanEmitVectorV2(NPTypeCode lane, IReadOnlyDictionary<NDExpr, NPTypeCode> types) => false;
     }
 }

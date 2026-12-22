@@ -1,5 +1,6 @@
 using System;
 using System.Runtime.CompilerServices;
+using System.Text;
 
 // =============================================================================
 // NDExpr.Structure.cs — structural identity of an expression tree (the global program cache's key)
@@ -23,6 +24,11 @@ using System.Runtime.CompilerServices;
 // The walks mirror BindArrays' child order exactly (left → right, cond → a → b, args in order);
 // changing one without the other desynchronizes the operand indices and the cache would pair a
 // program with the wrong operand list — which is why both live here, side by side.
+//
+// WHICH nodes several others read is part of the structure too. `v - v` over one delegate node calls the delegate once per
+// element and `f(x) - f(x)` over two calls it twice: two programs. So both walks enter a node once and from its second
+// reader on only name it, by the position of its first visit — which also keeps them proportional to the nodes, not to the
+// paths. The same rule writes the kernel cache's text key (NDExprSignature).
 // =============================================================================
 
 namespace NumSharp.Backends.Iteration
@@ -41,9 +47,11 @@ namespace NumSharp.Backends.Iteration
         private ulong _h;
 
         /// <summary>Start a hash; the seed keeps an empty structure from hashing to zero.</summary>
+        /// <returns>The accumulator, to carry through the walk by <c>ref</c>: a copy would lose what the callee added.</returns>
         public static NDExprStructureHasher Create() => new() { _h = 0x9E3779B97F4A7C15UL };
 
         /// <summary>Fold one 64-bit word in (a multiply-xorshift mix — cheap, order-sensitive, avalanching).</summary>
+        /// <param name="v">The word.</param>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void Add(ulong v)
         {
@@ -56,6 +64,8 @@ namespace NumSharp.Backends.Iteration
         }
 
         /// <summary>Fold a node tag and a small integer field in one step (tag in the high byte, so a tag/field pair never aliases a plain value).</summary>
+        /// <param name="tag">The node's kind.</param>
+        /// <param name="field">Its own setting: an op, an index, a flag set.</param>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void Add(NDExprNodeTag tag, long field) => Add(((ulong)tag << 56) ^ (ulong)field);
 
@@ -83,6 +93,7 @@ namespace NumSharp.Backends.Iteration
         Round = 12,
         Logical = 13,
         Strings = 14,   // a numpy.strings function (NDExpr.Strings.cs), always run as a text stage
+        MetBefore = 15, // a node the walk has entered already: the field is the position of that visit
     }
 
     /// <summary>
@@ -97,21 +108,104 @@ namespace NumSharp.Backends.Iteration
     {
         private NDArray[] _items = new NDArray[8];
         private int _count;
-        private bool _sawPositionalLeaf;
+
+        // The hash walk's nodes, each with the position it was entered at, and its REVISITS: the positions where it met one of
+        // them again, each followed by the position of that node's entry. The comparing walk follows the second list.
+        private readonly NDExprNodeMap<int> _entered = new();
+        private int[] _revisits = new int[8];
+        private int _revisitsLength;
+        private int _visits;
+        private int _nextRevisit;     // the comparing walk's place in _revisits
+        private int _nextRevisitAt;   // the position there, or -1 when none is left
+
+        // The same for the nodes built up to 64 nodes before the root, which are nearly always all of a tree that a call builds:
+        // a bit per node, by its distance from the root in serial numbers, and the position it was entered at.
+        private readonly int[] _recentEntries = new int[64];
+        private ulong _recent;
+        private ulong _rootSerial;
 
         /// <summary>Number of distinct arrays collected so far.</summary>
         public int Count => _count;
 
-        /// <summary>
-        /// Whether the walk met an <see cref="InputNode"/> (<c>NDExpr.Input(i)</c>): a leaf that names an operand of a
-        /// positional operand list, which a tree evaluated over its embedded arrays does not have.
-        /// </summary>
-        /// <remarks>Read it before deciding the binding style: the embedded form numbers its arrays 0, 1, … in visit
-        /// order, so an <c>Input(i)</c> beside them would silently read the i-th embedded array.</remarks>
-        public bool SawPositionalLeaf => _sawPositionalLeaf;
+        /// <summary>Starts the hash walk over a tree.</summary>
+        /// <param name="root">Its root.</param>
+        internal void BeginHashing(NDExpr root) => _rootSerial = root.Serial;
 
-        /// <summary>Records that the walk met a positional leaf (see <see cref="SawPositionalLeaf"/>).</summary>
-        public void MarkPositionalLeaf() => _sawPositionalLeaf = true;
+        /// <summary>
+        /// Counts one visit of the hash walk and says whether it enters the node: it does the first time.
+        /// </summary>
+        /// <param name="node">The node being visited.</param>
+        /// <param name="first">Receives the position at which the node was entered: this visit's, or an earlier one's.</param>
+        /// <returns>False for a node met before: the walk hashes <paramref name="first"/> in its place.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal bool Enters(NDExpr node, out int first)
+        {
+            int here = _visits++;
+            first = here;
+            if (node.IsLeaf)
+                return true;
+            // Serial numbers are unique, so a node's distance from the root names it. A bit costs a tenth of a map's entry,
+            // which has to store a reference and be cleared again after the call.
+            ulong distance = _rootSerial - node.Serial;
+            if (distance < 64 && (_recent & (1UL << (int)distance)) == 0)
+            {
+                _recent |= 1UL << (int)distance;
+                _recentEntries[(int)distance] = here;
+                return true;
+            }
+
+            return EntersOlder(node, distance, here, out first);
+        }
+
+        /// <summary>The rest of <see cref="Enters"/>: a node built long before the root (part of a tree kept from an earlier
+        /// call, or of a very large one), or any node met before, whose visit is recorded.</summary>
+        /// <param name="node">The node.</param>
+        /// <param name="distance">Its distance from the root in serial numbers.</param>
+        /// <param name="here">The position of the visit.</param>
+        /// <param name="first">Receives the position at which the node was entered.</param>
+        /// <returns>True when this visit enters it.</returns>
+        private bool EntersOlder(NDExpr node, ulong distance, int here, out int first)
+        {
+            if (distance < 64)
+                first = _recentEntries[(int)distance];
+            else if (_entered.TryAdd(node, here, out first))
+                return true;
+
+            if (_revisitsLength + 2 > _revisits.Length)
+                Array.Resize(ref _revisits, _revisits.Length * 2);
+            _revisits[_revisitsLength++] = here;
+            _revisits[_revisitsLength++] = first;
+            return false;
+        }
+
+        /// <summary>
+        /// Which places of the hashed tree read a node that an earlier place had read: the position of each such place in the
+        /// walk and the position where the node was entered, in turn. Two trees that agree on this list and node by node share
+        /// the same nodes in the same places; without it <c>v - v</c>, which calls a delegate once, would pass for
+        /// <c>f(x) - f(x)</c>, which calls it twice. Empty for an ordinary tree.
+        /// </summary>
+        /// <remarks>Valid until the next walk of this thread; a program keeps a copy (<see cref="NDExprProgram.Revisits"/>).</remarks>
+        internal ReadOnlySpan<int> Revisits => new(_revisits, 0, _revisitsLength);
+
+        /// <summary>Starts the comparing walk over the hashed tree and a cached one with the same <see cref="Revisits"/>.</summary>
+        internal void BeginComparing()
+        {
+            _visits = 0;
+            _nextRevisit = 0;
+            _nextRevisitAt = _revisitsLength == 0 ? -1 : _revisits[0];
+        }
+
+        /// <summary>Counts one visit of the comparing walk and says whether the node there was compared at an earlier one.</summary>
+        /// <returns>True at a revisit: both trees read there the node they read at the same earlier place.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal bool WasCompared()
+        {
+            if (_visits++ != _nextRevisitAt)
+                return false;
+            _nextRevisit += 2;
+            _nextRevisitAt = _nextRevisit == _revisitsLength ? -1 : _revisits[_nextRevisit];
+            return true;
+        }
 
         /// <summary>The i-th distinct array (bound operand <c>Input(i)</c>).</summary>
         public NDArray this[int i] => _items[i];
@@ -191,7 +285,40 @@ namespace NumSharp.Backends.Iteration
         {
             Array.Clear(_items, 0, _count);
             _count = 0;
-            _sawPositionalLeaf = false;
+            _visits = 0;
+            _revisitsLength = 0;
+            _recent = 0;
+            _entered.Clear();
+        }
+    }
+
+    /// <summary>
+    /// A tree's structure being written as text, the kernel cache's key: the third walk over it, with the same rule for a node
+    /// that several others read (the file header).
+    /// </summary>
+    /// <remarks>One per key: the positions it names are those of one text.</remarks>
+    internal sealed class NDExprSignature
+    {
+        private readonly StringBuilder _text;
+        private readonly NDExprNodeMap<int> _written = new();
+        private int _position;
+
+        /// <summary>Starts a text.</summary>
+        /// <param name="text">Receives it.</param>
+        internal NDExprSignature(StringBuilder text) => _text = text;
+
+        /// <summary>Writes a node: its own text the first time, <c>@</c> and the position it was first written at every other
+        /// time.</summary>
+        /// <param name="node">The node.</param>
+        /// <remarks>The position counts the nodes written so far, leaves and namings included, so the text needs no mark where a
+        /// node is written first.</remarks>
+        internal void Write(NDExpr node)
+        {
+            int here = _position++;
+            if (node.IsLeaf || _written.TryAdd(node, here, out int first))
+                node.WriteNode(_text, this);
+            else
+                _text.Append('@').Append(first);
         }
     }
 
@@ -204,7 +331,21 @@ namespace NumSharp.Backends.Iteration
         /// </summary>
         /// <param name="h">The running structural hash.</param>
         /// <param name="operands">The operand collector; an <see cref="ArrayNode"/> registers its array here.</param>
-        internal abstract void HashStructure(ref NDExprStructureHasher h, NDExprOperandScratch operands);
+        /// <remarks>Inlined into the node's caller: one call a node instead of two, on every call that builds its tree.</remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal void HashStructure(ref NDExprStructureHasher h, NDExprOperandScratch operands)
+        {
+            if (operands.Enters(this, out int first))
+                HashNode(ref h, operands);
+            else
+                h.Add(NDExprNodeTag.MetBefore, first);
+        }
+
+        /// <summary>One node's part of <see cref="HashStructure"/>: its tag and settings, then its operands in
+        /// <see cref="BindArrays"/>'s order.</summary>
+        /// <param name="h">The running structural hash.</param>
+        /// <param name="operands">The operand collector.</param>
+        internal abstract void HashNode(ref NDExprStructureHasher h, NDExprOperandScratch operands);
 
         /// <summary>
         /// Is this (possibly unbound) tree structurally identical to <paramref name="bound"/>, a tree whose
@@ -213,38 +354,51 @@ namespace NumSharp.Backends.Iteration
         /// condition under which a compiled program of <paramref name="bound"/> is correct for this tree.
         /// </summary>
         /// <param name="bound">The cached program's bound tree.</param>
-        /// <param name="operands">The operand list collected by <see cref="HashStructure"/> over THIS tree.</param>
-        /// <returns>True when a program compiled for <paramref name="bound"/> computes exactly this tree.</returns>
-        internal abstract bool StructureEquals(NDExpr bound, NDExprOperandScratch operands);
+        /// <param name="operands">The operand list collected by <see cref="HashStructure"/> over THIS tree, whose
+        /// <see cref="NDExprOperandScratch.Revisits"/> are the cached tree's too.</param>
+        /// <returns>True when a program compiled for <paramref name="bound"/> computes exactly this tree: the same nodes, read by
+        /// the same others.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal bool StructureEquals(NDExpr bound, NDExprOperandScratch operands)
+            => operands.WasCompared() || NodeEquals(bound, operands);
+
+        /// <summary>One node's part of <see cref="StructureEquals"/>: its kind and settings, then its operands in
+        /// <see cref="BindArrays"/>'s order.</summary>
+        /// <param name="bound">The cached tree's node at this place.</param>
+        /// <param name="operands">The operand list of this tree.</param>
+        /// <returns>True when the two are the same node over equal operands.</returns>
+        internal abstract bool NodeEquals(NDExpr bound, NDExprOperandScratch operands);
     }
 
     public sealed partial class InputNode
     {
-        internal override void HashStructure(ref NDExprStructureHasher h, NDExprOperandScratch operands)
-        {
-            // An ArrayNode hashes as the Input of its dedup index, so the hash alone cannot tell Input(0) from the first
-            // embedded array: the walk records that a positional leaf was met, for the binding check.
-            operands.MarkPositionalLeaf();
-            h.Add(NDExprNodeTag.Input, _index);
-        }
+        // An ArrayNode hashes as the Input of its dedup index, so the hash alone cannot tell Input(0) from the first embedded
+        // array: the binding check asks the tree what it holds (NDExprContent.Input).
+        /// <inheritdoc/>
+        internal override void HashNode(ref NDExprStructureHasher h, NDExprOperandScratch operands)
+            => h.Add(NDExprNodeTag.Input, _index);
 
-        internal override bool StructureEquals(NDExpr bound, NDExprOperandScratch operands)
+        /// <inheritdoc/>
+        internal override bool NodeEquals(NDExpr bound, NDExprOperandScratch operands)
             => bound is InputNode o && o._index == _index;
     }
 
     public sealed partial class ArrayNode
     {
         // An array leaf IS the input its binding would produce: hash the dedup index, not the array.
-        internal override void HashStructure(ref NDExprStructureHasher h, NDExprOperandScratch operands)
+        /// <inheritdoc/>
+        internal override void HashNode(ref NDExprStructureHasher h, NDExprOperandScratch operands)
             => h.Add(NDExprNodeTag.Input, operands.IndexOrAdd(_array));
 
-        internal override bool StructureEquals(NDExpr bound, NDExprOperandScratch operands)
+        /// <inheritdoc/>
+        internal override bool NodeEquals(NDExpr bound, NDExprOperandScratch operands)
             => bound is InputNode o && operands.IndexOf(_array) == o.Index;
     }
 
     public sealed partial class ConstNode
     {
-        internal override void HashStructure(ref NDExprStructureHasher h, NDExprOperandScratch operands)
+        /// <inheritdoc/>
+        internal override void HashNode(ref NDExprStructureHasher h, NDExprOperandScratch operands)
         {
             h.Add(NDExprNodeTag.Const, (long)_kind);
             // The value by BITS: a literal is baked into the kernel's IL, so 2 and 2.0 (different kinds),
@@ -271,7 +425,8 @@ namespace NumSharp.Backends.Iteration
             }
         }
 
-        internal override bool StructureEquals(NDExpr bound, NDExprOperandScratch operands)
+        /// <inheritdoc/>
+        internal override bool NodeEquals(NDExpr bound, NDExprOperandScratch operands)
         {
             if (bound is not ConstNode o || o._kind != _kind)
                 return false;
@@ -290,6 +445,10 @@ namespace NumSharp.Backends.Iteration
             };
         }
 
+        /// <summary>Whether two decimals are the same 128 bits: 1.0m and 1.00m are equal values and two constants in IL.</summary>
+        /// <param name="x">One decimal.</param>
+        /// <param name="y">The other.</param>
+        /// <returns>True when value, sign and scale agree.</returns>
         private static bool DecimalBitsEqual(decimal x, decimal y)
         {
             Span<int> bx = stackalloc int[4];
@@ -302,14 +461,16 @@ namespace NumSharp.Backends.Iteration
 
     public sealed partial class BinaryNode
     {
-        internal override void HashStructure(ref NDExprStructureHasher h, NDExprOperandScratch operands)
+        /// <inheritdoc/>
+        internal override void HashNode(ref NDExprStructureHasher h, NDExprOperandScratch operands)
         {
             h.Add(NDExprNodeTag.Binary, (long)_op);
             _left.HashStructure(ref h, operands);
             _right.HashStructure(ref h, operands);
         }
 
-        internal override bool StructureEquals(NDExpr bound, NDExprOperandScratch operands)
+        /// <inheritdoc/>
+        internal override bool NodeEquals(NDExpr bound, NDExprOperandScratch operands)
             => bound is BinaryNode o && o._op == _op
                && _left.StructureEquals(o._left, operands)
                && _right.StructureEquals(o._right, operands);
@@ -317,13 +478,15 @@ namespace NumSharp.Backends.Iteration
 
     public sealed partial class UnaryNode
     {
-        internal override void HashStructure(ref NDExprStructureHasher h, NDExprOperandScratch operands)
+        /// <inheritdoc/>
+        internal override void HashNode(ref NDExprStructureHasher h, NDExprOperandScratch operands)
         {
             h.Add(NDExprNodeTag.Unary, (long)_op);
             _child.HashStructure(ref h, operands);
         }
 
-        internal override bool StructureEquals(NDExpr bound, NDExprOperandScratch operands)
+        /// <inheritdoc/>
+        internal override bool NodeEquals(NDExpr bound, NDExprOperandScratch operands)
             => bound is UnaryNode o && o._op == _op && _child.StructureEquals(o._child, operands);
     }
 
@@ -336,7 +499,7 @@ namespace NumSharp.Backends.Iteration
         /// </summary>
         /// <param name="h">The running structural hash.</param>
         /// <param name="operands">The operand scratch the leaves record their slots in.</param>
-        internal override void HashStructure(ref NDExprStructureHasher h, NDExprOperandScratch operands)
+        internal override void HashNode(ref NDExprStructureHasher h, NDExprOperandScratch operands)
         {
             // The TARGET dtype is part of the program identity — Cast(x, f4) and Cast(x, i4) are
             // different kernels, so it must fold into the hash (like ReduceNode's kind/ddof).
@@ -354,14 +517,15 @@ namespace NumSharp.Backends.Iteration
         /// <param name="bound">The cached bound tree's node at this position.</param>
         /// <param name="operands">The operand scratch the leaves compare their slots through.</param>
         /// <returns>True when the structures match node for node.</returns>
-        internal override bool StructureEquals(NDExpr bound, NDExprOperandScratch operands)
+        internal override bool NodeEquals(NDExpr bound, NDExprOperandScratch operands)
             => bound is CastNode o && o._target == _target && Equals(o._textTarget, _textTarget)
                && _child.StructureEquals(o._child, operands);
     }
 
     public sealed partial class RoundNode
     {
-        internal override void HashStructure(ref NDExprStructureHasher h, NDExprOperandScratch operands)
+        /// <inheritdoc/>
+        internal override void HashNode(ref NDExprStructureHasher h, NDExprOperandScratch operands)
         {
             // The decimals count is part of the program identity — round(x,2) and round(x,-1) compile
             // different kernels (different f, different op order), so it must fold into the hash.
@@ -369,7 +533,8 @@ namespace NumSharp.Backends.Iteration
             _child.HashStructure(ref h, operands);
         }
 
-        internal override bool StructureEquals(NDExpr bound, NDExprOperandScratch operands)
+        /// <inheritdoc/>
+        internal override bool NodeEquals(NDExpr bound, NDExprOperandScratch operands)
             => bound is RoundNode o && o._decimals == _decimals && _child.StructureEquals(o._child, operands);
     }
 
@@ -381,7 +546,7 @@ namespace NumSharp.Backends.Iteration
         /// </summary>
         /// <param name="h">The running structural hash.</param>
         /// <param name="operands">The operand scratch the leaves record their slots in.</param>
-        internal override void HashStructure(ref NDExprStructureHasher h, NDExprOperandScratch operands)
+        internal override void HashNode(ref NDExprStructureHasher h, NDExprOperandScratch operands)
         {
             h.Add(NDExprNodeTag.Comparison, (long)_op | (_truthTest ? 1L << 8 : 0L));
             _left.HashStructure(ref h, operands);
@@ -395,7 +560,7 @@ namespace NumSharp.Backends.Iteration
         /// <param name="bound">The cached bound tree's node at this position.</param>
         /// <param name="operands">The operand scratch the leaves compare their slots through.</param>
         /// <returns>True when the structures match node for node.</returns>
-        internal override bool StructureEquals(NDExpr bound, NDExprOperandScratch operands)
+        internal override bool NodeEquals(NDExpr bound, NDExprOperandScratch operands)
             => bound is ComparisonNode o && o._op == _op && o._truthTest == _truthTest
                && _left.StructureEquals(o._left, operands)
                && _right.StructureEquals(o._right, operands);
@@ -409,7 +574,7 @@ namespace NumSharp.Backends.Iteration
         /// </summary>
         /// <param name="h">The running structural hash.</param>
         /// <param name="operands">The operand scratch the leaves record their slots in.</param>
-        internal override void HashStructure(ref NDExprStructureHasher h, NDExprOperandScratch operands)
+        internal override void HashNode(ref NDExprStructureHasher h, NDExprOperandScratch operands)
         {
             h.Add(NDExprNodeTag.MinMax, (_isMin ? 1 : 0) | (_clipSelection ? 2 : 0));
             _left.HashStructure(ref h, operands);
@@ -423,7 +588,7 @@ namespace NumSharp.Backends.Iteration
         /// <param name="bound">The cached bound tree's node at this position.</param>
         /// <param name="operands">The operand scratch the leaves compare their slots through.</param>
         /// <returns>True when the structures match node for node.</returns>
-        internal override bool StructureEquals(NDExpr bound, NDExprOperandScratch operands)
+        internal override bool NodeEquals(NDExpr bound, NDExprOperandScratch operands)
             => bound is MinMaxNode o && o._isMin == _isMin && o._clipSelection == _clipSelection
                && _left.StructureEquals(o._left, operands)
                && _right.StructureEquals(o._right, operands);
@@ -431,7 +596,8 @@ namespace NumSharp.Backends.Iteration
 
     public sealed partial class WhereNode
     {
-        internal override void HashStructure(ref NDExprStructureHasher h, NDExprOperandScratch operands)
+        /// <inheritdoc/>
+        internal override void HashNode(ref NDExprStructureHasher h, NDExprOperandScratch operands)
         {
             h.Add(NDExprNodeTag.Where, 0);
             _cond.HashStructure(ref h, operands);
@@ -439,7 +605,8 @@ namespace NumSharp.Backends.Iteration
             _b.HashStructure(ref h, operands);
         }
 
-        internal override bool StructureEquals(NDExpr bound, NDExprOperandScratch operands)
+        /// <inheritdoc/>
+        internal override bool NodeEquals(NDExpr bound, NDExprOperandScratch operands)
             => bound is WhereNode o
                && _cond.StructureEquals(o._cond, operands)
                && _a.StructureEquals(o._a, operands)
@@ -448,14 +615,16 @@ namespace NumSharp.Backends.Iteration
 
     public sealed partial class LogicalNode
     {
-        internal override void HashStructure(ref NDExprStructureHasher h, NDExprOperandScratch operands)
+        /// <inheritdoc/>
+        internal override void HashNode(ref NDExprStructureHasher h, NDExprOperandScratch operands)
         {
             h.Add(NDExprNodeTag.Logical, (long)_op);
             _left.HashStructure(ref h, operands);
             _right.HashStructure(ref h, operands);
         }
 
-        internal override bool StructureEquals(NDExpr bound, NDExprOperandScratch operands)
+        /// <inheritdoc/>
+        internal override bool NodeEquals(NDExpr bound, NDExprOperandScratch operands)
             => bound is LogicalNode o && o._op == _op
                && _left.StructureEquals(o._left, operands)
                && _right.StructureEquals(o._right, operands);
@@ -463,7 +632,8 @@ namespace NumSharp.Backends.Iteration
 
     public sealed partial class CallNode
     {
-        internal override void HashStructure(ref NDExprStructureHasher h, NDExprOperandScratch operands)
+        /// <inheritdoc/>
+        internal override void HashNode(ref NDExprStructureHasher h, NDExprOperandScratch operands)
         {
             // The emitted IL is decided by (kind, method identity, slot): a direct `call` to a static
             // method, or a slot lookup of a captured delegate / bound target followed by callvirt. Two
@@ -477,7 +647,8 @@ namespace NumSharp.Backends.Iteration
                 _args[i].HashStructure(ref h, operands);
         }
 
-        internal override bool StructureEquals(NDExpr bound, NDExprOperandScratch operands)
+        /// <inheritdoc/>
+        internal override bool NodeEquals(NDExpr bound, NDExprOperandScratch operands)
         {
             if (bound is not CallNode o || o._kind != _kind || o._slotId != _slotId
                 || o._args.Length != _args.Length
@@ -503,7 +674,7 @@ namespace NumSharp.Backends.Iteration
         ///     <c>Sum(Where(IsNaN(x), 0, x))</c> — np.nansum against the statements — so the two must not share one either.
         ///     The child before the arguments' expressions: BindArrays' order, which numbers the arrays.
         /// </remarks>
-        internal override void HashStructure(ref NDExprStructureHasher h, NDExprOperandScratch operands)
+        internal override void HashNode(ref NDExprStructureHasher h, NDExprOperandScratch operands)
         {
             h.Add(NDExprNodeTag.Reduce, (long)_kind);
             h.Add(_nanFamily ? 1UL : 0UL);
@@ -515,14 +686,15 @@ namespace NumSharp.Backends.Iteration
         /// <param name="bound">The bound node.</param>
         /// <param name="operands">The walk's operand numbering.</param>
         /// <returns>True when they agree.</returns>
-        internal override bool StructureEquals(NDExpr bound, NDExprOperandScratch operands)
+        internal override bool NodeEquals(NDExpr bound, NDExprOperandScratch operands)
             => bound is ReduceNode o && o._kind == _kind && o._nanFamily == _nanFamily
                && _child.StructureEquals(o._child, operands) && _args.StructureEquals(o._args, operands);
     }
 
     public sealed partial class WeightedAverageNode
     {
-        internal override void HashStructure(ref NDExprStructureHasher h, NDExprOperandScratch operands)
+        /// <inheritdoc/>
+        internal override void HashNode(ref NDExprStructureHasher h, NDExprOperandScratch operands)
         {
             // Axis / keepdims are read by the HOST per evaluation (flat vs axis path, output shape), so
             // two averages that differ only there must be two programs. Values THEN weights — the
@@ -533,7 +705,8 @@ namespace NumSharp.Backends.Iteration
             _weights.HashStructure(ref h, operands);
         }
 
-        internal override bool StructureEquals(NDExpr bound, NDExprOperandScratch operands)
+        /// <inheritdoc/>
+        internal override bool NodeEquals(NDExpr bound, NDExprOperandScratch operands)
             => bound is WeightedAverageNode o && Nullable.Equals(o._axis, _axis) && o._keepdims == _keepdims
                && _values.StructureEquals(o._values, operands)
                && _weights.StructureEquals(o._weights, operands);

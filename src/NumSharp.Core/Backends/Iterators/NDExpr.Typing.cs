@@ -479,7 +479,24 @@ namespace NumSharp.Backends.Iteration
         /// weak literals return without recording and are adopted by their
         /// parent via <see cref="AdoptWeakType"/>.
         /// </summary>
-        internal abstract NDExprTypeInfo InferType(
+        /// <param name="inputTypes">Every input's dtype.</param>
+        /// <param name="nodeTypes">Receives every node's dtype.</param>
+        /// <returns>The node's dtype, or a weak literal's kind.</returns>
+        /// <remarks>A node that several others read is typed for the first of them: an operation's dtype comes from what it reads,
+        /// never from who reads it. Only a literal's depends on its reader, and in a bound tree each literal has one
+        /// (<see cref="NDExprBindContext.ForReader"/>).</remarks>
+        internal NDExprTypeInfo InferType(
+            NPTypeCode[] inputTypes, Dictionary<NDExpr, NPTypeCode> nodeTypes)
+            => !IsLeaf && nodeTypes.TryGetValue(this, out var known)
+                ? NDExprTypeInfo.Strong(known)
+                : InferNode(inputTypes, nodeTypes);
+
+        /// <summary>One node's part of <see cref="InferType"/>: types the operands, applies the ufunc's rule and records the
+        /// result.</summary>
+        /// <param name="inputTypes">Every input's dtype.</param>
+        /// <param name="nodeTypes">Receives every node's dtype.</param>
+        /// <returns>The node's dtype, or a weak literal's kind.</returns>
+        internal abstract NDExprTypeInfo InferNode(
             NPTypeCode[] inputTypes, Dictionary<NDExpr, NPTypeCode> nodeTypes);
 
         /// <summary>
@@ -534,9 +551,21 @@ namespace NumSharp.Backends.Iteration
         /// receives the tree's result dtype — the output operand's dtype.
         /// SIMD engages iff the whole tree resolves to one SIMD-capable dtype.
         /// </summary>
+        /// <param name="inputTypes">The dtype behind each <see cref="Input"/> leaf.</param>
+        /// <param name="resolvedType">Receives the tree's NumPy result dtype.</param>
+        /// <param name="cacheKey">An explicit kernel cache key, or null to derive one from the tree.</param>
+        /// <returns>The compiled (cached) fused inner loop.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="inputTypes"/> is null.</exception>
+        /// <exception cref="InvalidOperationException">The tree embeds arrays, or reads an input past the list.</exception>
         public NDInnerLoopFunc CompileNumPy(
             NPTypeCode[] inputTypes, out NPTypeCode resolvedType, string? cacheKey = null)
-            => CompileNumPy(inputTypes, null, out resolvedType, cacheKey);
+        {
+            if (inputTypes is null) throw new ArgumentNullException(nameof(inputTypes));
+            // Binding a positional tree changes nothing but its literals: one that two nodes read becomes two, each typed by its
+            // own reader. A tree with arrays is left as it is, for the typing pass to refuse.
+            var tree = Holds(NDExprContent.Array) ? this : BindArrays(new NDExprBindContext());
+            return tree.CompileNumPy(inputTypes, null, out resolvedType, cacheKey);
+        }
 
         /// <summary>
         /// <see cref="CompileNumPy(NPTypeCode[], out NPTypeCode, string)"/> with a parameter mask:
@@ -580,6 +609,12 @@ namespace NumSharp.Backends.Iteration
             // streamed bool operand (host-dependent x86 byte→lane expansion).
             bool wantSimd = !forceScalar && NDExprVectorPlan.TryPlan(this, inputTypes, nodeTypes, out lane, out mixedWidth, out sameWidth, isParam);
 
+            // The nodes that several others read, each kept in a local once computed (NDExpr.SharedNodes.cs); null for the
+            // usual tree, which has none. The two bodies hold different types, so each has its own locals.
+            var shared = NDExprSharedNodes.Of(this);
+            var scalarShared = NDExprSharedLocals.For(shared);
+            var vectorShared = wantSimd ? NDExprSharedLocals.For(shared) : null;
+
             // Parameter locals are declared by the prologue (emitted first, at kernel entry) and read
             // by the bodies through the context — the arrays are shared by closure.
             LocalBuilder[]? paramScalar = plan.ParamCount > 0 ? new LocalBuilder[plan.ParamCount] : null;
@@ -611,9 +646,10 @@ namespace NumSharp.Backends.Iteration
                     scalarLocals[i] = il.DeclareLocal(DirectILKernelGenerator.GetClrType(plan.OperandTypes[i]));
                     il.Emit(OpCodes.Stloc, scalarLocals[i]);
                 }
+                scalarShared?.BeginBody(il);
                 var ctx = new NDExprCompileContext(inputTypes, resolved, scalarLocals, vectorMode: false, nodeTypes,
-                    NPTypeCode.Empty, plan.Slots, plan.ParamIndex, paramScalar);
-                EmitScalar(il, ctx);
+                    NPTypeCode.Empty, plan.Slots, plan.ParamIndex, paramScalar) { Shared = scalarShared };
+                ctx.EmitScalar(il, this);
             };
 
             Action<ILGenerator>? vectorBody = null;
@@ -646,9 +682,10 @@ namespace NumSharp.Backends.Iteration
                         vectorLocals[i] = il.DeclareLocal(localType);
                         il.Emit(OpCodes.Stloc, vectorLocals[i]);
                     }
+                    vectorShared?.BeginBody(il);
                     var ctx = new NDExprCompileContext(inputTypes, resolved, vectorLocals, vectorMode: true, nodeTypes,
-                        laneType, plan.Slots, plan.ParamIndex, paramVector, mixedWidth);
-                    EmitVector(il, ctx);
+                        laneType, plan.Slots, plan.ParamIndex, paramVector, mixedWidth) { Shared = vectorShared };
+                    ctx.EmitVector(il, this);
                 };
             }
 
@@ -667,7 +704,8 @@ namespace NumSharp.Backends.Iteration
 
     public sealed partial class InputNode
     {
-        internal override NDExprTypeInfo InferType(
+        /// <inheritdoc/>
+        internal override NDExprTypeInfo InferNode(
             NPTypeCode[] inputTypes, Dictionary<NDExpr, NPTypeCode> nodeTypes)
         {
             if (_index >= inputTypes.Length)
@@ -680,7 +718,8 @@ namespace NumSharp.Backends.Iteration
 
     public sealed partial class ConstNode
     {
-        internal override NDExprTypeInfo InferType(
+        /// <inheritdoc/>
+        internal override NDExprTypeInfo InferNode(
             NPTypeCode[] inputTypes, Dictionary<NDExpr, NPTypeCode> nodeTypes)
         {
             switch (_kind)
@@ -728,7 +767,8 @@ namespace NumSharp.Backends.Iteration
 
     public sealed partial class BinaryNode
     {
-        internal override NDExprTypeInfo InferType(
+        /// <inheritdoc/>
+        internal override NDExprTypeInfo InferNode(
             NPTypeCode[] inputTypes, Dictionary<NDExpr, NPTypeCode> nodeTypes)
         {
             var lt = _left.InferType(inputTypes, nodeTypes);
@@ -917,7 +957,8 @@ namespace NumSharp.Backends.Iteration
             _ => false,
         };
 
-        internal override NDExprTypeInfo InferType(
+        /// <inheritdoc/>
+        internal override NDExprTypeInfo InferNode(
             NPTypeCode[] inputTypes, Dictionary<NDExpr, NPTypeCode> nodeTypes)
         {
             var ct = _child.InferType(inputTypes, nodeTypes);
@@ -1053,7 +1094,8 @@ namespace NumSharp.Backends.Iteration
 
     public sealed partial class CastNode
     {
-        internal override NDExprTypeInfo InferType(
+        /// <inheritdoc/>
+        internal override NDExprTypeInfo InferNode(
             NPTypeCode[] inputTypes, Dictionary<NDExpr, NPTypeCode> nodeTypes)
         {
             // astype: the result IS the target, independent of the child. A WEAK child resolves to its
@@ -1070,7 +1112,8 @@ namespace NumSharp.Backends.Iteration
 
     public sealed partial class RoundNode
     {
-        internal override NDExprTypeInfo InferType(
+        /// <inheritdoc/>
+        internal override NDExprTypeInfo InferNode(
             NPTypeCode[] inputTypes, Dictionary<NDExpr, NPTypeCode> nodeTypes)
         {
             var ct = _child.InferType(inputTypes, nodeTypes);
@@ -1094,7 +1137,8 @@ namespace NumSharp.Backends.Iteration
 
     public sealed partial class ComparisonNode
     {
-        internal override NDExprTypeInfo InferType(
+        /// <inheritdoc/>
+        internal override NDExprTypeInfo InferNode(
             NPTypeCode[] inputTypes, Dictionary<NDExpr, NPTypeCode> nodeTypes)
         {
             var lt = _left.InferType(inputTypes, nodeTypes);
@@ -1122,7 +1166,8 @@ namespace NumSharp.Backends.Iteration
 
     public sealed partial class MinMaxNode
     {
-        internal override NDExprTypeInfo InferType(
+        /// <inheritdoc/>
+        internal override NDExprTypeInfo InferNode(
             NPTypeCode[] inputTypes, Dictionary<NDExpr, NPTypeCode> nodeTypes)
         {
             var lt = _left.InferType(inputTypes, nodeTypes);
@@ -1138,7 +1183,8 @@ namespace NumSharp.Backends.Iteration
 
     public sealed partial class WhereNode
     {
-        internal override NDExprTypeInfo InferType(
+        /// <inheritdoc/>
+        internal override NDExprTypeInfo InferNode(
             NPTypeCode[] inputTypes, Dictionary<NDExpr, NPTypeCode> nodeTypes)
         {
             var condT = _cond.InferType(inputTypes, nodeTypes);
@@ -1157,7 +1203,8 @@ namespace NumSharp.Backends.Iteration
 
     public sealed partial class LogicalNode
     {
-        internal override NDExprTypeInfo InferType(
+        /// <inheritdoc/>
+        internal override NDExprTypeInfo InferNode(
             NPTypeCode[] inputTypes, Dictionary<NDExpr, NPTypeCode> nodeTypes)
         {
             // Each operand is nonzero-tested at its OWN dtype (like Where's condition — no promotion
@@ -1174,7 +1221,8 @@ namespace NumSharp.Backends.Iteration
 
     public sealed partial class CallNode
     {
-        internal override NDExprTypeInfo InferType(
+        /// <inheritdoc/>
+        internal override NDExprTypeInfo InferNode(
             NPTypeCode[] inputTypes, Dictionary<NDExpr, NPTypeCode> nodeTypes)
         {
             for (int i = 0; i < _args.Length; i++)

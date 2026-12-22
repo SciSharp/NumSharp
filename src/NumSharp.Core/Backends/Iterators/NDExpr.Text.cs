@@ -53,6 +53,10 @@ using NumSharp.Backends.Strings;
 // sequence would hold (its K-order layout), so the stage meets NumPy's operand — and the sub-tree's own
 // errors come first, as in NumPy's statement order.
 //
+// A node that several others read is lowered once: `e = names == "paris"; e & ~e` is one comparison, and all its readers get
+// that stage's result. A shared node that calls a DELEGATE becomes a stage of its own (NDExprValueStage) even though it
+// computes on numbers, because its readers may end up in several statements and each would call the delegate again.
+//
 // Only a delegate (NDExpr.Call) refuses text, in every phase: its parameters are numbers, and NumPy has
 // no such node to follow (StringComputationNotSupportedException). Every other answer, value or error,
 // is NumPy's own, raised per call when the statement runs.
@@ -96,7 +100,22 @@ namespace NumSharp.Backends.Iteration
         ///     program-build bug, never a user's error.</exception>
         /// <remarks>Every other answer about text — NumPy's value or NumPy's error — comes from the stage when the call runs,
         ///     in NumPy's statement order, never from the lowering.</remarks>
-        internal abstract NDExprLowered LowerText(NDExprTextLowering ctx);
+        internal NDExprLowered LowerText(NDExprTextLowering ctx)
+        {
+            if (IsLeaf)
+                return LowerNode(ctx);
+            if (ctx.Lowered.TryGet(this, out var done))
+                return done;
+            var lowered = ctx.ComputedOnce(this, LowerNode(ctx));
+            ctx.Lowered.Set(this, lowered);
+            return lowered;
+        }
+
+        /// <summary>One node's part of <see cref="LowerText"/>: lowers the operands, in evaluation order, then this node over
+        ///     them.</summary>
+        /// <param name="ctx">The lowering of one program.</param>
+        /// <returns>The lowered node, or a text value.</returns>
+        internal abstract NDExprLowered LowerNode(NDExprTextLowering ctx);
     }
 
     /// <summary>
@@ -155,6 +174,14 @@ namespace NumSharp.Backends.Iteration
         /// <summary>The program's input signature; <see cref="NPTypeCode.String"/> marks a text input.</summary>
         private readonly NPTypeCode[] _inputTypes;
 
+        /// <summary>The nodes that must be evaluated once whatever reads them, or null
+        ///     (<see cref="NDExprSharedNodes.CallsReadByStatements"/>).</summary>
+        private readonly HashSet<NDExpr> _once;
+
+        /// <summary>What each node was lowered to, for its other readers: its stages exist, and must not be recorded
+        ///     again.</summary>
+        internal readonly NDExprNodeMap<NDExprLowered> Lowered = new();
+
         /// <summary>Per original input: its index among the remainder's inputs, or -1 for a text input.</summary>
         private readonly int[] _remainderIndex;
 
@@ -179,9 +206,11 @@ namespace NumSharp.Backends.Iteration
         /// <summary>Creates the lowering of a program over <paramref name="inputTypes"/>.</summary>
         /// <param name="inputTypes">The program's input signature (embedded arrays in binding order, or the positional
         ///     operands).</param>
-        internal NDExprTextLowering(NPTypeCode[] inputTypes)
+        /// <param name="once">The nodes to evaluate into an array before anything reads them, or null.</param>
+        internal NDExprTextLowering(NPTypeCode[] inputTypes, HashSet<NDExpr> once = null)
         {
             _inputTypes = inputTypes;
+            _once = once;
             _remainderIndex = new int[inputTypes.Length];
             for (int i = 0; i < inputTypes.Length; i++)
             {
@@ -200,6 +229,22 @@ namespace NumSharp.Backends.Iteration
         /// <summary>A lowering over the same inputs whose stages nobody runs: for asking what a sub-tree would become.</summary>
         /// <returns>A fresh lowering.</returns>
         internal NDExprTextLowering Probe() => new(_inputTypes);
+
+        /// <summary>
+        ///     Makes a node that calls a delegate and has several readers a stage of its own, so that they all read one array,
+        ///     NumPy's statement <c>v = f(x)</c>; any other node is returned as it is.
+        /// </summary>
+        /// <param name="node">The node before lowering.</param>
+        /// <param name="lowered">The node after lowering.</param>
+        /// <returns>The leaf of the stage's result, or <paramref name="lowered"/>.</returns>
+        internal NDExprLowered ComputedOnce(NDExpr node, in NDExprLowered lowered)
+        {
+            // Text, or a leaf: its stage has run already.
+            if (_once is null || lowered.IsText || lowered.Node.IsLeaf || !_once.Contains(node))
+                return lowered;
+            var type = lowered.Node.ResolveNumPyTypes(RemainderTypes.ToArray(), out _);
+            return AddStage(new NDExprValueStage(type, NDExprStageOperand.Computed(lowered.Node)));
+        }
 
         /// <summary>Whether original input <paramref name="index"/> holds text (S, U or StringDType).</summary>
         /// <param name="index">The original input index.</param>
@@ -473,8 +518,9 @@ namespace NumSharp.Backends.Iteration
         /// <param name="engine">The engine evaluating the call (its members are NumPy's statements).</param>
         /// <param name="args">The operand arrays, parallel to <see cref="Operands"/> (null for an absent one). The caller owns
         ///     them and disposes the ones it made after the call.</param>
-        /// <returns>A fresh array the caller owns (never one of <paramref name="args"/>), of <see cref="ResultType"/> (a text
-        ///     result's own descriptor).</returns>
+        /// <returns>A fresh array the caller owns, of <see cref="ResultType"/> (a text result's own descriptor). One of
+        ///     <paramref name="args"/> only when the call made it (<see cref="NDExprValueStage"/>): it is then the caller's to
+        ///     keep.</returns>
         internal abstract NDArray Execute(DefaultEngine engine, NDArray[] args);
 
         /// <summary>
@@ -489,6 +535,25 @@ namespace NumSharp.Backends.Iteration
         /// <exception cref="InvalidOperationException">The stage takes no keywords — a driver bug.</exception>
         internal virtual NDArray ExecuteInto(DefaultEngine engine, NDArray[] args, NDArray @out, NDArray where)
             => throw new InvalidOperationException($"np.evaluate's '{Name}' stage takes no out= / where= of its own: a driver bug.");
+    }
+
+    /// <summary>
+    ///     A numeric value that several statements read and that calls a delegate: evaluated once, into the array NumPy's own
+    ///     statement makes of it (<see cref="NDExprSharedNodes.CallsReadByStatements"/>).
+    /// </summary>
+    internal sealed class NDExprValueStage : NDExprTextStage
+    {
+        /// <summary>Creates a value stage.</summary>
+        /// <param name="type">The value's dtype.</param>
+        /// <param name="value">The computed sub-tree.</param>
+        internal NDExprValueStage(NPTypeCode type, NDExprStageOperand value) : base("value", type, value)
+        {
+        }
+
+        /// <inheritdoc/>
+        /// <returns>The operand's own array: evaluating it was the statement. The caller keeps the operand it is handed back
+        ///     instead of releasing it.</returns>
+        internal override NDArray Execute(DefaultEngine engine, NDArray[] args) => args[0];
     }
 
     /// <summary>
@@ -811,7 +876,10 @@ namespace NumSharp.Backends.Iteration
         /// <exception cref="StringComputationNotSupportedException">A delegate (<c>NDExpr.Call</c>) gets a text argument.</exception>
         internal static NDExprTextPlan Lower(NDExpr bound, NPTypeCode[] inputTypes)
         {
-            var ctx = new NDExprTextLowering(inputTypes);
+            // Any node may turn out to have a text operand, and then runs on its own: a delegate's value that several nodes read
+            // is evaluated first whoever they are. One temporary more than needed when they stay fused.
+            var once = NDExprSharedNodes.CallsReadByStatements(bound, static _ => true);
+            var ctx = new NDExprTextLowering(inputTypes, once);
             var root = bound.LowerText(ctx);
             // A text value at the root is the evaluation's result itself: a text stage's array, or a copy of a text input
             // (np.evaluate always answers with an array of its own); the call casts it into the keywords.
@@ -828,14 +896,14 @@ namespace NumSharp.Backends.Iteration
     public sealed partial class InputNode
     {
         /// <inheritdoc/>
-        internal override NDExprLowered LowerText(NDExprTextLowering ctx)
+        internal override NDExprLowered LowerNode(NDExprTextLowering ctx)
             => ctx.IsTextInput(_index) ? NDExprLowered.Text(_index) : NDExprLowered.Numeric(ctx.Renumber(this));
     }
 
     public sealed partial class ConstNode
     {
         /// <inheritdoc/>
-        internal override NDExprLowered LowerText(NDExprTextLowering ctx) => NDExprLowered.Numeric(this);
+        internal override NDExprLowered LowerNode(NDExprTextLowering ctx) => NDExprLowered.Numeric(this);
 
         /// <summary>
         ///     This literal as the 0-d operand NumPy's ufunc would see: a Python <c>bool</c> / <c>int</c> / <c>float</c> /
@@ -866,7 +934,7 @@ namespace NumSharp.Backends.Iteration
         ///     np.add concatenates two strings of one class (StringDType with U or a Python str too), np.multiply repeats a
         ///     StringDType string an integer number of times, and every other pair — S with U, text with a number, any other
         ///     ufunc — raises NumPy's no-loop error when the call runs.</remarks>
-        internal override NDExprLowered LowerText(NDExprTextLowering ctx)
+        internal override NDExprLowered LowerNode(NDExprTextLowering ctx)
         {
             var l = _left.LowerText(ctx);
             var r = _right.LowerText(ctx);
@@ -894,7 +962,7 @@ namespace NumSharp.Backends.Iteration
         ///     np.imag of text compute (the array itself, an all-empty array of its dtype); every other unary ufunc —
         ///     logical_not included — is NumPy's own refusal, raised by the engine's member when the call runs
         ///     (<see cref="NDExprUnaryStage"/>).</remarks>
-        internal override NDExprLowered LowerText(NDExprTextLowering ctx)
+        internal override NDExprLowered LowerNode(NDExprTextLowering ctx)
         {
             var c = _child.LowerText(ctx);
             if (c.IsText)
@@ -913,7 +981,7 @@ namespace NumSharp.Backends.Iteration
         /// <remarks>A cast with text on either side is <c>x.astype(target)</c>, NumPy's own statement: text to a number is
         ///     NumPy's parse, a number to text NumPy's formatting cut to the width, text to text a recast
         ///     (<see cref="NDExprCastStage"/>). A cast of numbers to numbers stays fused.</remarks>
-        internal override NDExprLowered LowerText(NDExprTextLowering ctx)
+        internal override NDExprLowered LowerNode(NDExprTextLowering ctx)
         {
             var c = _child.LowerText(ctx);
             if (c.IsText || _textTarget is not null)
@@ -928,7 +996,7 @@ namespace NumSharp.Backends.Iteration
         /// <inheritdoc/>
         /// <remarks><c>np.round(text, decimals)</c> is NumPy's refusal (its first step, <c>np.multiply</c> by 10^decimals,
         ///     has no text loop), raised by the engine's own round when the call runs (<see cref="NDExprRoundStage"/>).</remarks>
-        internal override NDExprLowered LowerText(NDExprTextLowering ctx)
+        internal override NDExprLowered LowerNode(NDExprTextLowering ctx)
         {
             var c = _child.LowerText(ctx);
             if (c.IsText)
@@ -955,7 +1023,7 @@ namespace NumSharp.Backends.Iteration
         /// </remarks>
         /// <exception cref="InvalidOperationException">A truth test over text reached here, which only a lowering bug can
         ///     cause (its reduction lowers it).</exception>
-        internal override NDExprLowered LowerText(NDExprTextLowering ctx)
+        internal override NDExprLowered LowerNode(NDExprTextLowering ctx)
         {
             var l = _left.LowerText(ctx);
             var r = _right.LowerText(ctx);
@@ -1000,7 +1068,7 @@ namespace NumSharp.Backends.Iteration
         ///     one-sided clip is np.maximum / np.minimum in NumPy too, and lowers as one.
         ///     </para>
         /// </remarks>
-        internal override NDExprLowered LowerText(NDExprTextLowering ctx)
+        internal override NDExprLowered LowerNode(NDExprTextLowering ctx)
         {
             if (_clipSelection && _isMin && _left is MinMaxNode { _clipSelection: true, _isMin: false } inner)
             {
@@ -1056,7 +1124,7 @@ namespace NumSharp.Backends.Iteration
         ///     and the where stays fused over its bool result.
         ///     </para>
         /// </remarks>
-        internal override NDExprLowered LowerText(NDExprTextLowering ctx)
+        internal override NDExprLowered LowerNode(NDExprTextLowering ctx)
         {
             var c = _cond.LowerText(ctx);
             var a = _a.LowerText(ctx);
@@ -1076,7 +1144,7 @@ namespace NumSharp.Backends.Iteration
         /// <remarks>logical_and / logical_or / logical_xor read every text operand through its bool cast (NumPy's
         ///     <c>logical_ufunc_promoter</c>), for any mix of S, U, StringDType and numbers: each text operand becomes a truth
         ///     stage, and the logical node stays fused over the bool results.</remarks>
-        internal override NDExprLowered LowerText(NDExprTextLowering ctx)
+        internal override NDExprLowered LowerNode(NDExprTextLowering ctx)
         {
             var l = _left.LowerText(ctx);
             var r = _right.LowerText(ctx);
@@ -1093,7 +1161,7 @@ namespace NumSharp.Backends.Iteration
         /// <inheritdoc/>
         /// <remarks>A delegate's parameters are numbers, so a text argument is refused in every phase: compute the text
         ///     part first (a stage in the same tree, or the string functions) and pass its numeric result.</remarks>
-        internal override NDExprLowered LowerText(NDExprTextLowering ctx)
+        internal override NDExprLowered LowerNode(NDExprTextLowering ctx)
         {
             NDExpr[] lowered = null;   // allocated at the first argument the lowering changes
             for (int i = 0; i < _args.Length; i++)
@@ -1120,7 +1188,7 @@ namespace NumSharp.Backends.Iteration
         /// <inheritdoc/>
         /// <exception cref="InvalidOperationException">Always: lowering runs on a BOUND tree, where every array leaf is
         ///     already positional.</exception>
-        internal override NDExprLowered LowerText(NDExprTextLowering ctx)
+        internal override NDExprLowered LowerNode(NDExprTextLowering ctx)
             => throw new InvalidOperationException("ArrayNode must be bound before the text lowering — a program-build bug.");
     }
 
@@ -1138,8 +1206,7 @@ namespace NumSharp.Backends.Iteration
         ///     <para>
         ///     <c>NanSum</c> / <c>NanProd</c> (<see cref="IsNanFamily"/>) are np.nansum / np.nanprod of their operand: over
         ///     text, NumPy's NaN replacement leaves the array as it is and the call is np.sum / np.prod of it (a reduction
-        ///     stage); over numbers the replacement stays as built, its operand lowered ONCE and shared by the test and the
-        ///     selection (a strings function inside runs one stage, not two).
+        ///     stage); over numbers the replacement stays as built.
         ///     </para>
         ///     <para>
         ///     Every other reduction of a text child is a stage running NumPy's own call (<see cref="NDExprReduceStage"/>):
@@ -1148,7 +1215,7 @@ namespace NumSharp.Backends.Iteration
         ///     call runs.
         ///     </para>
         /// </remarks>
-        internal override NDExprLowered LowerText(NDExprTextLowering ctx)
+        internal override NDExprLowered LowerNode(NDExprTextLowering ctx)
         {
             // A start value, mask or mean that is text itself: the function answers for it (NumPy parses an initial="5" and
             // refuses the others), so the whole call is a stage, over numbers too.
@@ -1175,17 +1242,11 @@ namespace NumSharp.Backends.Iteration
                 return NDExprLowered.Numeric(With(test, LowerArguments(ctx)));
             }
 
-            if (TryGetNanReplacement(out var nanOperand, out var fill))
+            if (TryGetNanReplacement(out var nanOperand, out _))
             {
-                // Lowered once: the replacement reads the same operand twice (IsNaN's and the selection's), which binding made
-                // into two equal sub-trees; lowering both would record their stages twice.
                 var x = nanOperand.LowerText(ctx);
                 if (x.IsText)
                     return ReductionStage(ctx, x, nanOperand);
-                var replaced = ReferenceEquals(x.Node, nanOperand)
-                    ? _child
-                    : new WhereNode(new UnaryNode(UnaryOp.IsNan, x.Node), fill, x.Node);
-                return NDExprLowered.Numeric(With(replaced, LowerArguments(ctx)));
             }
 
             var c = _child.LowerText(ctx);
@@ -1245,7 +1306,7 @@ namespace NumSharp.Backends.Iteration
         /// <remarks>A weighted average with text values or weights is NumPy's own <c>np.average(values, axis, weights,
         ///     keepdims=...)</c> (<see cref="NDExprAverageStage"/>): its dtype resolution refuses text beside the float weights
         ///     (NumPy's DTypePromotionError) or the sum refuses the text, raised when the call runs.</remarks>
-        internal override NDExprLowered LowerText(NDExprTextLowering ctx)
+        internal override NDExprLowered LowerNode(NDExprTextLowering ctx)
         {
             var v = _values.LowerText(ctx);
             var w = _weights.LowerText(ctx);
@@ -1263,7 +1324,7 @@ namespace NumSharp.Backends.Iteration
         /// <remarks>Always a stage: the engine's numpy.strings function over the operands, in NumPy's argument order (an
         ///     omitted <c>start</c> / <c>end</c> is NumPy's default). Every operand lowers first, so a stage inside one (a
         ///     comparison, another strings function) runs before this one, as NumPy evaluates the arguments first.</remarks>
-        internal override NDExprLowered LowerText(NDExprTextLowering ctx)
+        internal override NDExprLowered LowerNode(NDExprTextLowering ctx)
         {
             var a = _a.LowerText(ctx);
             var x = ctx.Operand(a, _a);

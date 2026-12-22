@@ -1014,10 +1014,6 @@ namespace NumSharp.Backends.Iteration
         internal NDExprReduceArguments BindArrays(NDExprBindContext ctx)
             => HasOperands ? WithOperands(Initial?.BindArrays(ctx), Where?.BindArrays(ctx), Mean?.BindArrays(ctx)) : this;
 
-        /// <summary>The first array the expressions embed, in visiting order, or null.</summary>
-        /// <returns>The array.</returns>
-        internal NDArray FirstArray() => Initial?.FirstArray() ?? Where?.FirstArray() ?? Mean?.FirstArray();
-
         /// <summary>
         ///     Types the expressions, each on its own: they are statements, so none takes part in the reduced expression's
         ///     promotion. Needed all the same, because a node NumPy has no loop for is refused at typing.
@@ -1067,7 +1063,8 @@ namespace NumSharp.Backends.Iteration
         /// <summary>Writes the arguments into a node's text signature; the plain ones (no axis, no keyword) write
         ///     nothing.</summary>
         /// <param name="sb">The signature.</param>
-        internal void AppendSignature(StringBuilder sb)
+        /// <param name="nodes">Writes the arguments that are expressions.</param>
+        internal void WriteNode(StringBuilder sb, NDExprSignature nodes)
         {
             if (Axis is { } axis) sb.Append("_ax").Append(axis);
             if (Keepdims) sb.Append("_kd");
@@ -1083,7 +1080,7 @@ namespace NumSharp.Backends.Iteration
                 if (operand is null)
                     return;
                 sb.Append(name).Append('(');
-                operand.AppendSignature(sb);
+                nodes.Write(operand);
                 sb.Append(')');
             }
         }
@@ -1147,9 +1144,14 @@ namespace NumSharp.Backends.Iteration
         internal ReduceNode(NDExprReduceKind kind, NDExpr child, NDExprReduceArguments arguments, bool nanFamily = false)
         {
             _kind = kind;
-            _child = child ?? throw new ArgumentNullException(nameof(child));
+            _child = Reads(child, nameof(child));
             _args = arguments;
             _nanFamily = nanFamily;
+            Is(NDExprContent.Reduction);
+
+            // The arguments that are expressions are this node's operands too.
+            for (int i = 1; i < OperandCount; i++)
+                Reads(OperandAt(i), nameof(arguments));
         }
 
         /// <summary>The reduction.</summary>
@@ -1219,7 +1221,7 @@ namespace NumSharp.Backends.Iteration
                && (_args.Dtype is null || _args.Dtype.typecode == ResolveReduceResultType(_kind, childType, null));
 
         /// <summary>Never SIMD: a reduction has no elementwise vector body; the host drives it.</summary>
-        public override bool SupportsSimd => false;
+        internal override bool HasSimd => false;
 
         /// <summary>A reduction is driven by np.evaluate as the tree root; it emits no elementwise value.</summary>
         /// <param name="il">Unused.</param>
@@ -1240,12 +1242,13 @@ namespace NumSharp.Backends.Iteration
 
         /// <summary>Folds the node into a text signature: the kind, every argument and the reduced expression.</summary>
         /// <param name="sb">The signature.</param>
-        public override void AppendSignature(StringBuilder sb)
+        /// <param name="nodes">Writes the operands.</param>
+        internal override void WriteNode(StringBuilder sb, NDExprSignature nodes)
         {
             sb.Append("Reduce").Append(_kind);
-            _args.AppendSignature(sb);
+            _args.WriteNode(sb, nodes);
             sb.Append('(');
-            _child.AppendSignature(sb);
+            nodes.Write(_child);
             sb.Append(')');
         }
 
@@ -1253,7 +1256,7 @@ namespace NumSharp.Backends.Iteration
         ///     NaN-family mark, part of its identity).</summary>
         /// <param name="ctx">The binding pass.</param>
         /// <returns>This node, or a copy over the bound expressions.</returns>
-        internal override NDExpr BindArrays(NDExprBindContext ctx)
+        internal override NDExpr BindNode(NDExprBindContext ctx)
             => With(_child.BindArrays(ctx), _args.BindArrays(ctx));
 
         /// <summary>This reduction over another child and other arguments.</summary>
@@ -1265,19 +1268,12 @@ namespace NumSharp.Backends.Iteration
                 ? this
                 : new ReduceNode(_kind, child, arguments, _nanFamily);
 
-        /// <summary>Always true: the root checks ask it.</summary>
-        internal override bool ContainsReduce => true;
-
-        /// <summary>The first embedded array, the reduced expression's before the arguments'.</summary>
-        /// <returns>The array, or null for a positional tree.</returns>
-        internal override NDArray FirstArray() => _child.FirstArray() ?? _args.FirstArray();
-
         /// <summary>Types the reduced expression (a literal takes its NEP 50 default, as np.asarray gives it one), the
         ///     arguments, and the result.</summary>
         /// <param name="inputTypes">The program's input dtypes.</param>
         /// <param name="nodeTypes">Receives every node's dtype.</param>
         /// <returns>The result dtype, always a strong one.</returns>
-        internal override NDExprTypeInfo InferType(
+        internal override NDExprTypeInfo InferNode(
             NPTypeCode[] inputTypes, Dictionary<NDExpr, NPTypeCode> nodeTypes)
         {
             var ct = _child.InferType(inputTypes, nodeTypes);
@@ -1396,10 +1392,11 @@ namespace NumSharp.Backends.Iteration
         /// <exception cref="ArgumentNullException"><paramref name="values"/> or <paramref name="weights"/> is null.</exception>
         public WeightedAverageNode(NDExpr values, NDExpr weights, NDAxis? axis = null, bool keepdims = false)
         {
-            _values = values ?? throw new ArgumentNullException(nameof(values));
-            _weights = weights ?? throw new ArgumentNullException(nameof(weights));
+            _values = Reads(values, nameof(values));
+            _weights = Reads(weights, nameof(weights));
             _axis = axis;
             _keepdims = keepdims;
+            Is(NDExprContent.Reduction);
         }
 
         /// <summary>The value sub-tree.</summary>
@@ -1415,7 +1412,7 @@ namespace NumSharp.Backends.Iteration
         internal bool Keepdims => _keepdims;
 
         /// <summary>Never SIMD — a reduction has no elementwise vector body; the host drives it.</summary>
-        public override bool SupportsSimd => false;
+        internal override bool HasSimd => false;
 
         /// <summary>A weighted average is host-driven as the tree root; it emits no elementwise scalar value.</summary>
         /// <param name="il">Unused.</param>
@@ -1435,7 +1432,8 @@ namespace NumSharp.Backends.Iteration
 
         /// <summary>Fold the node's identity into a structural signature (axis / keepdims + both children).</summary>
         /// <param name="sb">The signature builder.</param>
-        public override void AppendSignature(StringBuilder sb)
+        /// <param name="nodes">Writes the operands.</param>
+        internal override void WriteNode(StringBuilder sb, NDExprSignature nodes)
         {
             // Axis / keepdims are read by the host per evaluation (flat vs axis path, output shape), so
             // they are part of the identity even though the two child kernels are axis-independent.
@@ -1443,9 +1441,9 @@ namespace NumSharp.Backends.Iteration
             if (_axis is { } ax) sb.Append("_ax").Append(ax);
             if (_keepdims) sb.Append("_kd");
             sb.Append('(');
-            _values.AppendSignature(sb);
+            nodes.Write(_values);
             sb.Append(',');
-            _weights.AppendSignature(sb);
+            nodes.Write(_weights);
             sb.Append(')');
         }
 
@@ -1453,7 +1451,7 @@ namespace NumSharp.Backends.Iteration
         ///     evaluates them in, so changing it desynchronizes operand indices.</summary>
         /// <param name="ctx">The binding pass.</param>
         /// <returns>This node, or a copy over the bound sub-trees.</returns>
-        internal override NDExpr BindArrays(NDExprBindContext ctx)
+        internal override NDExpr BindNode(NDExprBindContext ctx)
         {
             var v = _values.BindArrays(ctx);
             var w = _weights.BindArrays(ctx);
@@ -1462,19 +1460,12 @@ namespace NumSharp.Backends.Iteration
                 : new WeightedAverageNode(v, w, _axis, _keepdims);
         }
 
-        /// <summary>Always true: the root checks ask it.</summary>
-        internal override bool ContainsReduce => true;
-
-        /// <summary>The first embedded array, whichever sub-tree holds it (np.evaluate dispatches on its engine).</summary>
-        /// <returns>The array, or null for a positional tree.</returns>
-        internal override NDArray FirstArray() => _values.FirstArray() ?? _weights.FirstArray();
-
         /// <summary>Types both sub-trees to strong dtypes (a pure-constant one adopts its NEP 50 default, the dtype
         ///     np.asanyarray gives NumPy's operand) and the result, so the dtype announced is the one np.average finds.</summary>
         /// <param name="inputTypes">The program's input dtypes.</param>
         /// <param name="nodeTypes">Receives every node's dtype.</param>
         /// <returns>The result dtype, always a strong one.</returns>
-        internal override NDExprTypeInfo InferType(
+        internal override NDExprTypeInfo InferNode(
             NPTypeCode[] inputTypes, Dictionary<NDExpr, NPTypeCode> nodeTypes)
         {
             var vt = _values.InferType(inputTypes, nodeTypes);

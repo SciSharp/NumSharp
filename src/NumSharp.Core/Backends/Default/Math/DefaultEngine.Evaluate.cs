@@ -319,10 +319,10 @@ namespace NumSharp.Backends
             if (options.HasTextDtype || (@out is not null && @out.typecode == NPTypeCode.String))
                 return EvaluateIntoText(program, inputs, @out, options);
 
-            // Staged float fmax / fmin nodes run as NumPy's own ufunc calls before the remainder (NDExpr.FMaxStages.cs):
-            // their answers depend on NumPy's inner-loop calls, which no fused kernel has.
-            if (program.FMaxPlan is not null)
-                return EvaluateFMaxPlan(program, inputs, @out, options);
+            // The nodes that are NumPy statements of their own run before the remainder (NDExpr.Statements.cs): a float
+            // fmax / fmin, whose answers depend on NumPy's inner-loop calls, and a delegate's value several statements read.
+            if (program.StatementPlan is not null)
+                return EvaluateStatementPlan(program, inputs, @out, options);
 
             // A weighted average reduces over TWO sub-trees (values, weights); it is host-computed like
             // the M4c summation kinds, so it precedes the elementwise + single-child-reduce dispatch.

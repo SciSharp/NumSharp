@@ -152,13 +152,15 @@ var (q, r) = np.evaluate(NDExpr.DivmodRoots((NDExpr)a, b));   // == np.divmod(a,
 - **Reference-CSE** (the minimum needed for the AdamW shape): the compile context memoizes emitted
   subtrees BY REFERENCE (`Dictionary<NDExpr, LocalBuilder>` per body), so a subtree the user shares
   between roots (`mNew` above) is computed once and read from a local. Structural CSE across
-  non-identical instances stays P6.1.
+  non-identical instances stays P6.1. **Landed for one root (2026-12-22, `NDExpr.SharedNodes.cs`)**: the
+  locals are placed for the scalar body's `Where` branches too; a forest needs the same analysis over
+  its roots together.
 - **Reduce forests**: the flat reduce kernel becomes K-accumulator (aux slots 0..K-1, parameters after
   them); the axis kernel writes K output operands (K `REDUCE_OK` operands, each pre-seeded).
 - **Program**: `Kernel` + `ResultTypes[]`; the hash folds every root (`NDExprStructureHasher.Add(root
-  count)` then each root's structure); `StructureEquals` walks root by root. Reference-CSE does not
-  change the key — two roots sharing a subtree by reference vs by copy compute the same thing (only
-  the emitted code differs), so the key must NOT distinguish them; the memo is keyed per compile.
+  count)` then each root's structure); `StructureEquals` walks root by root. ~~Reference-CSE does not
+  change the key~~ Sharing IS part of the key (2026-12-22): a delegate read twice and two calls of it are
+  two different values, and a walk that did not enter a node once would follow every path to it.
 - **Host**: `EvaluateCore` allocates K targets, K `out` validations; `EvaluateReduce` reads K slots.
 
 ### Edge cases to pin

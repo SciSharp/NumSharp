@@ -6,7 +6,8 @@ using System.Collections.Generic;
 //
 // np.evaluate promises the answer of the unfused NumPy sequence, and fuses that sequence into one kernel. Some calls in it
 // have to stay NumPy's own statement:
-//   • a float32 / float64 fmax / fmin, whose bits depend on the inner-loop calls NumPy makes for it (NDExpr.FMaxStages.cs);
+//   • a float32 / float64 fmax / fmin, whose bits depend on the inner-loop calls NumPy makes for it (NDExpr.Statements.cs);
+//   • a value that calls a delegate and that several of these statements read: NumPy computes it once (NDExpr.Statements.cs);
 //   • a weighted average whose weights do not have the values' shape: np.average lines them up with the axis by their OWN
 //     shape (or refuses them), which a broadcast of all the leaves has already lost (DefaultEngine.EvaluateWeightedAverage).
 // Such a call takes its operands as NumPy holds them at that point: a leaf array as it is, a literal as the Python scalar,
@@ -38,25 +39,22 @@ namespace NumSharp.Backends.Iteration
         internal readonly int[] Inputs;
 
         /// <summary>
-        /// Whether the sub-tree runs the caller's own code (a <see cref="CallNode"/>). NumPy evaluates the operand once, so
-        /// a route that reads the operand more than once must hold it in an array when this is set: a delegate with a state
-        /// or a random source answers the second pass differently.
+        /// Whether the sub-tree runs the caller's own code (<see cref="NDExprContent.Call"/>): a route that reads the operand
+        /// more than once must then hold it in an array.
         /// </summary>
-        internal readonly bool HoldsCall;
+        internal bool HoldsCall => Tree is not null && Tree.Holds(NDExprContent.Call);
 
         /// <summary>Stores the parts; only <see cref="Of"/> builds an operand.</summary>
         /// <param name="input">The leaf's input index, or -1.</param>
         /// <param name="literal">The literal, or null.</param>
         /// <param name="tree">The renumbered sub-tree, or null.</param>
         /// <param name="inputs">The sub-tree's input map, or null.</param>
-        /// <param name="holdsCall">Whether the sub-tree holds a delegate call.</param>
-        private NDExprStatementOperand(int input, ConstNode literal, NDExpr tree, int[] inputs, bool holdsCall)
+        private NDExprStatementOperand(int input, ConstNode literal, NDExpr tree, int[] inputs)
         {
             Input = input;
             Literal = literal;
             Tree = tree;
             Inputs = inputs;
-            HoldsCall = holdsCall;
         }
 
         /// <summary>
@@ -70,9 +68,9 @@ namespace NumSharp.Backends.Iteration
         internal static NDExprStatementOperand Of(NDExpr tree)
         {
             if (tree is InputNode leaf)
-                return new NDExprStatementOperand(leaf.Index, null, null, null, false);
+                return new NDExprStatementOperand(leaf.Index, null, null, null);
             if (tree is ConstNode literal)
-                return new NDExprStatementOperand(-1, literal, null, null, false);
+                return new NDExprStatementOperand(-1, literal, null, null);
 
             var map = new List<int>();
             var renumber = new NDExprBindContext
@@ -89,7 +87,7 @@ namespace NumSharp.Backends.Iteration
                 },
             };
             var renumbered = tree.BindArrays(renumber);
-            return new NDExprStatementOperand(-1, null, renumbered, map.ToArray(), renumber.HoldsCall);
+            return new NDExprStatementOperand(-1, null, renumbered, map.ToArray());
         }
 
         /// <summary>

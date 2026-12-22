@@ -1,0 +1,198 @@
+using System;
+using NumSharp.Backends.Iteration;
+using NumSharp.Backends.Kernels;
+
+namespace NumSharp.Backends
+{
+    public partial class DefaultEngine
+    {
+        // =============================================================================
+        // The statements np.evaluate runs before its fused kernel (NDExpr.Statements.cs)
+        // =============================================================================
+        //
+        // A float fmax / fmin is NumPy's own np.fmax / np.fmin call (parity QA-20) and a delegate's value that several
+        // statements read is NumPy's own `v = f(x)`. The operands are evaluated as NumPy's unfused sequence would hold them (a
+        // leaf as it is, a literal as a Python scalar, a computed subtree in the fresh layout NumPy's ufunc allocates), the
+        // statement runs over them, and the remainder over the results is an ordinary program. When the expression IS one
+        // fmax / fmin, its call takes out= and where= itself, because NumPy's masked or out= call has positions of its own.
+        // =============================================================================
+
+        /// <summary>
+        /// Evaluates a program some of whose nodes run as statements of their own (see the section header): the statements in
+        /// order, then the remainder over the original inputs and the statements' results, with the call's keywords.
+        /// </summary>
+        /// <param name="program">The program (<see cref="NDExprProgram.StatementPlan"/> non-null).</param>
+        /// <param name="inputs">The call's inputs, in the program's input order.</param>
+        /// <param name="out">The caller's out= array, or null.</param>
+        /// <param name="options">The call's resolved keywords.</param>
+        /// <returns>The result: <paramref name="out"/> when given, else a fresh array.</returns>
+        /// <exception cref="IncorrectShapeException">The operands do not broadcast (a statement's or the remainder's), or out=
+        /// does not have the result's shape.</exception>
+        /// <exception cref="TypeError">out= cannot hold the result's dtype under the casting rule.</exception>
+        /// <exception cref="ArgumentException">where= is not a bool array.</exception>
+        private NDArray EvaluateStatementPlan(NDExprProgram program, NDArray[] inputs, NDArray @out, in NDEvaluateOptions options)
+        {
+            var plan = program.StatementPlan;
+            int n = plan.InputCount, count = plan.Statements.Length;
+            var all = new NDArray[n + count];
+            Array.Copy(inputs, all, n);
+            // The buffer behind a result that is a view of it: the call's too, to be released after the view.
+            var behind = new NDArray[count];
+
+            // A root fmax / fmin takes out= and where= itself, NumPy's call with those keywords, when nothing else shapes
+            // the result: no dtype= (a result cast), no explicit order=, the default same_kind casting the ufunc applies.
+            bool rootIsLast = plan.RootIsLastStatement;
+            bool keywordsToRoot = rootIsLast && plan.Statements[count - 1].TakesOutAndWhere && (@out is not null || options.HasWhere)
+                                  && !options.HasDtype && !options.HasExplicitOrder
+                                  && options.Casting == NPY_CASTING.NPY_SAME_KIND_CASTING;
+
+            NDArray returned = null;
+            try
+            {
+                for (int k = 0; k < count; k++)
+                {
+                    bool last = k == count - 1;
+                    all[n + k] = RunStatement(plan.Statements[k], all, keywordsToRoot && last ? @out : null,
+                        keywordsToRoot && last ? options.Where : null, keepsLayout: rootIsLast && last, out behind[k]);
+                }
+
+                if (keywordsToRoot)
+                    return returned = all[n + count - 1];
+
+                // A plain root statement is already the answer when it has the layout the fused evaluation would allocate;
+                // otherwise (and for every other plan) the remainder runs with the call's keywords.
+                if (rootIsLast && @out is null && !options.HasWhere && !options.HasDtype
+                    && !options.HasExplicitOrder && HasEvaluateLayout(all[n + count - 1], program.IteratorOperands(inputs)))
+                    return returned = all[n + count - 1];
+
+                var remainderOps = new NDArray[plan.RemainderInputs.Length];
+                for (int i = 0; i < remainderOps.Length; i++)
+                    remainderOps[i] = all[plan.RemainderInputs[i]];
+                var remainder = plan.Remainder.GetProgram(remainderOps);
+                return returned = EvaluateCore(remainder, remainderOps, @out, options);
+            }
+            finally
+            {
+                // The results are this call's temporaries, except the one returned (an out= is the caller's). A view goes before
+                // the buffer it views.
+                for (int k = 0; k < count; k++)
+                {
+                    var r = all[n + k];
+                    if (r is not null && !ReferenceEquals(r, returned) && !ReferenceEquals(r, @out))
+                        r.Dispose();
+                    behind[k]?.Dispose();
+                }
+            }
+        }
+
+        /// <summary>
+        /// Runs one statement for one call: evaluates its operands, runs it, and releases what the call made for it.
+        /// </summary>
+        /// <param name="statement">The statement.</param>
+        /// <param name="all">The call's inputs, then the results of the statements run so far.</param>
+        /// <param name="out">The evaluation's out= when this statement takes it, or null.</param>
+        /// <param name="where">The evaluation's where= when this statement takes it, or null.</param>
+        /// <param name="keepsLayout">Whether the result may stay as the engine laid it out: it is the evaluation's own result, which
+        /// the call's keywords shape. Any other result is a temporary that a later statement or the remainder reads, and must
+        /// be the one NumPy holds: its layout decides a later np.fmax's calls and a reduction's order.</param>
+        /// <param name="buffer">Receives the buffer behind the result when the result is a view of one this call made, or null;
+        /// the caller releases it after the result.</param>
+        /// <returns>The result, the caller's to release unless it is <paramref name="out"/>.</returns>
+        /// <exception cref="IncorrectShapeException">The operands do not broadcast.</exception>
+        /// <exception cref="TypeError">out= cannot hold the result's dtype.</exception>
+        /// <exception cref="ArgumentException">where= is not a bool array.</exception>
+        private NDArray RunStatement(NDExprStatement statement, NDArray[] all, NDArray @out, NDArray where, bool keepsLayout,
+            out NDArray buffer)
+        {
+            buffer = null;
+            var operands = statement.Operands;
+            var args = new NDArray[operands.Length];
+            // Per operand, up to two arrays this call made: the operand itself, and the buffer it is a view of.
+            var made = new NDArray[2 * operands.Length];
+            NDArray result = null;
+            try
+            {
+                for (int i = 0; i < operands.Length; i++)
+                    args[i] = StatementOperand(operands[i], all, out made[2 * i], out made[2 * i + 1]);
+                result = statement.Run(this, args, @out, where);
+
+                // The result of a value statement is its own operand, which the call therefore keeps.
+                int own = Array.IndexOf(made, result);
+                if (own >= 0)
+                {
+                    buffer = made[own + 1];
+                    made[own] = made[own + 1] = null;
+                }
+                else if (!keepsLayout && !ReferenceEquals(result, @out))
+                    result = AsNumPyUfuncResultLayout(result, args[0], args[1]);
+                return result;
+            }
+            catch
+            {
+                // Nothing escapes on failure; an out= stays the caller's.
+                if (result is not null && !ReferenceEquals(result, @out))
+                    result.Dispose();
+                buffer?.Dispose();
+                buffer = null;
+                throw;
+            }
+            finally
+            {
+                // A view before the buffer it views.
+                foreach (var a in made)
+                    a?.Dispose();
+            }
+        }
+
+        /// <summary>
+        /// A statement's result in the layout NumPy's ufunc allocates for that call (<see cref="Shape.NpyIterOutputShape"/>:
+        /// its operands' memory order, C on ties), copied there when the engine laid it out otherwise (a permuted operand),
+        /// so the next statement or the remainder reads the very temporary NumPy's unfused sequence holds.
+        /// </summary>
+        /// <param name="result">The statement's result (fresh, owned by the caller); disposed when it is replaced.</param>
+        /// <param name="left">The first operand.</param>
+        /// <param name="right">The second operand.</param>
+        /// <returns><paramref name="result"/> itself, or a copy in NumPy's layout.</returns>
+        private NDArray AsNumPyUfuncResultLayout(NDArray result, NDArray left, NDArray right)
+        {
+            if (result.ndim < 2)
+                return result;   // 0-d and 1-D layouts are fixed by the shape
+            var want = Shape.NpyIterOutputShape((long[])result.Shape.dimensions.Clone(), new[] { left.Shape, right.Shape });
+            var have = result.Shape.strides;
+            bool same = true;
+            for (int k = 0; k < have.Length && same; k++)
+                same = result.Shape.dimensions[k] == 1 || have[k] == want.strides[k];
+            if (same)
+                return result;
+
+            var relaid = NewArray(result.typecode, want, false);
+            try
+            {
+                // The array object's assignment (np.copyto's body below its argument parsing): same dtype, so no cast.
+                UnmanagedStorage.Copyto(relaid, result, NPY_CASTING.NPY_SAME_KIND_CASTING, null);
+            }
+            catch
+            {
+                relaid.Dispose();
+                throw;
+            }
+            result.Dispose();
+            return relaid;
+        }
+
+        /// <summary>
+        /// Whether a root statement's result already has the layout the fused evaluation allocates for a fresh result with the
+        /// default order: F when every non-scalar input is strictly F-contiguous (the 'K' heuristic,
+        /// <see cref="AreAllInputsStrictFContig"/>), C otherwise. When it does, the statement's array is returned as the
+        /// result; when not, the remainder copies it into that layout.
+        /// </summary>
+        /// <param name="result">The root statement's result.</param>
+        /// <param name="iteratorOperands">The program's streamed inputs (its 0-d parameters excluded).</param>
+        /// <returns>True when the result is laid out as the fused evaluation would lay it out.</returns>
+        private static bool HasEvaluateLayout(NDArray result, NDArray[] iteratorOperands)
+        {
+            bool wantF = AreAllInputsStrictFContig(iteratorOperands, result.Shape);
+            return wantF ? result.Shape.IsFContiguous : result.Shape.IsContiguous;
+        }
+    }
+}

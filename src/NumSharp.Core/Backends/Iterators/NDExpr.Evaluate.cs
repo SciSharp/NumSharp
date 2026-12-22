@@ -23,7 +23,8 @@ using NumSharp.Backends.Kernels;
 //
 // Binding is a pure rewrite: nodes are immutable, so BindArrays returns the
 // same instance when no array leaf lives below a node, or a rebuilt node
-// otherwise. The bound tree is what typing + emission consume.
+// otherwise. A node that several others read is rebuilt once, for all of them
+// (NDExpr.Nodes.cs). The bound tree is what typing + emission consume.
 // =============================================================================
 
 namespace NumSharp.Backends.Iteration
@@ -108,7 +109,7 @@ namespace NumSharp.Backends.Iteration
         /// float64 variance. A NaN anywhere PROPAGATES; <c>ddof ≥ N</c> divides by a clamped
         /// zero → <c>+inf</c> (or NaN when the numerator is zero), and an empty input yields NaN.
         /// It needs the mean before the deviations, so a computed child is evaluated into an array first.
-        /// The degrees-of-freedom offset is carried on the node (<see cref="ReduceNode.Ddof"/>) and is
+        /// The degrees-of-freedom offset is carried in the node's arguments (<see cref="NDExprReduceArguments.Ddof"/>) and is
         /// part of the program identity.
         /// </summary>
         Var,
@@ -127,38 +128,45 @@ namespace NumSharp.Backends.Iteration
     [NDBorrowed] // the operands an expression is bound over are the caller's arrays
     internal sealed class NDExprBindContext
     {
+        /// <summary>The distinct arrays met so far, in first-visit order: array <c>i</c> becomes <c>Input(i)</c>.</summary>
         public readonly List<NDArray> Operands = new();
 
         /// <summary>
-        /// A rewrite hook for a pass over an already-bound tree (null in ordinary binding): called by every
-        /// <see cref="BinaryNode"/> with the original node and its rewritten children, AFTER the children (so nested
-        /// nodes are rewritten first, in evaluation order); a non-null return replaces the node. The float fmax / fmin
-        /// staging (NDExpr.FMaxStages.cs) lowers those nodes into stage-result leaves through it.
+        /// A rewrite hook for a pass over an already-bound tree (null in ordinary binding): called for every node but the
+        /// leaves with the original node and the one rebuilt over its rewritten operands (so nested nodes are rewritten first,
+        /// in evaluation order); a non-null return takes the node's place for everything that reads it. The staging
+        /// (NDExpr.Statements.cs) turns nodes into stage-result leaves through it.
         /// </summary>
-        public Func<BinaryNode, NDExpr, NDExpr, NDExpr> BinaryRewrite;
+        /// <remarks>Called once per node, not once per reader: a stage added here runs once however often its result is
+        /// read.</remarks>
+        public Func<NDExpr, NDExpr, NDExpr> NodeRewrite;
 
         /// <summary>
         /// A rewrite hook for positional leaves (null in ordinary binding): called by every <see cref="InputNode"/>; a
-        /// non-null return replaces the leaf. The fmax / fmin staging renumbers a child subtree's inputs through it, so
+        /// non-null return replaces the leaf. The staging renumbers a child subtree's inputs through it, so
         /// the child is evaluated over exactly the operands it reads.
         /// </summary>
         public Func<InputNode, NDExpr> InputRewrite;
 
-        /// <summary>
-        /// Set by a node that only a text plan runs (a numpy.strings function, <see cref="StringsNode"/>, or a cast to a text
-        /// dtype, <see cref="CastNode"/>) when it is bound: the program build then lowers the tree into stages even when no
-        /// input is text, so the stage gives NumPy's answer per call (<c>StrLen</c> over an int array raises NumPy's no-loop
-        /// error, <c>Cast(age, "U5")</c> formats the numbers) instead of a kernel build failing on a node that has no IL.
-        /// </summary>
-        public bool HoldsStageOnlyNode;
+        /// <summary>What this pass made of each node it has entered: the node itself, or the one that takes its place for
+        /// everything that reads it.</summary>
+        internal readonly NDExprNodeMap<NDExpr> Rebuilt = new();
+
+        /// <summary>The literals the pass has given a reader; created with the first one.</summary>
+        private HashSet<ConstNode> _literals;
 
         /// <summary>
-        /// Set by every <see cref="CallNode"/> the pass visits: the tree runs the caller's own code for each element. A
-        /// route that would evaluate such a tree twice must evaluate it once into an array instead, as NumPy's statement
-        /// does — a random source would give the two passes different values, and a slow function would run twice.
+        /// The node a literal's reader gets: the literal for the first of them, a copy for every other one, so that each reader
+        /// types a literal of its own.
         /// </summary>
-        public bool HoldsCall;
+        /// <param name="literal">The literal.</param>
+        /// <returns>The literal, or a copy of it.</returns>
+        internal ConstNode ForReader(ConstNode literal)
+            => (_literals ??= new HashSet<ConstNode>(ReferenceEqualityComparer.Instance)).Add(literal) ? literal : literal.Copy();
 
+        /// <summary>The operand number of an array, adding it the first time it is met.</summary>
+        /// <param name="array">The array, compared by reference: two views of one buffer are two operands.</param>
+        /// <returns>Its position in <see cref="Operands"/>.</returns>
         public int IndexOf(NDArray array)
         {
             for (int i = 0; i < Operands.Count; i++)
@@ -184,6 +192,10 @@ namespace NumSharp.Backends.Iteration
         /// Embed an NDArray directly as an expression leaf. np.evaluate binds
         /// every distinct array (by reference) to one iterator operand.
         /// </summary>
+        /// <param name="array">The array; captured without a check that it is still alive (the implicit conversion makes
+        /// one).</param>
+        /// <returns>A leaf over it.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="array"/> is null.</exception>
         public static NDExpr Arr(NDArray array) => new ArrayNode(array);
 
         /// <summary>
@@ -364,16 +376,26 @@ namespace NumSharp.Backends.Iteration
         /// arrays into <paramref name="ctx"/>. Returns the same instance when
         /// the subtree contains no array leaf.
         /// </summary>
-        internal abstract NDExpr BindArrays(NDExprBindContext ctx);
+        /// <param name="ctx">The binding pass: its operand list, its rewrite hooks, and the shared nodes met so far.</param>
+        /// <returns>The bound node. A node that several others read is bound once and the same instance answers all of them, so
+        /// that the bound tree shares what the caller's tree shared.</returns>
+        internal NDExpr BindArrays(NDExprBindContext ctx)
+        {
+            if (IsLeaf)
+                return BindNode(ctx);
+            if (ctx.Rebuilt.TryGet(this, out var done))
+                return done;
+            var bound = BindNode(ctx);
+            if (ctx.NodeRewrite is not null)
+                bound = ctx.NodeRewrite(this, bound) ?? bound;
+            ctx.Rebuilt.Set(this, bound);
+            return bound;
+        }
 
-        /// <summary>True if any node in the subtree is a <see cref="ReduceNode"/>.</summary>
-        internal abstract bool ContainsReduce { get; }
-
-        /// <summary>
-        /// The first embedded <see cref="NDArray"/> leaf in evaluation order, or null for a tree
-        /// built over positional inputs / constants. np.evaluate dispatches on its engine.
-        /// </summary>
-        internal virtual NDArray FirstArray() => null;
+        /// <summary>One node's part of <see cref="BindArrays"/>.</summary>
+        /// <param name="ctx">The binding pass.</param>
+        /// <returns>This node over its bound operands: itself when none of them changed.</returns>
+        internal abstract NDExpr BindNode(NDExprBindContext ctx);
     }
 
     public sealed partial class InputNode
@@ -385,92 +407,72 @@ namespace NumSharp.Backends.Iteration
         /// </summary>
         /// <param name="ctx">The binding pass.</param>
         /// <returns>This leaf, or the rewrite's replacement.</returns>
-        internal override NDExpr BindArrays(NDExprBindContext ctx) => ctx.InputRewrite?.Invoke(this) ?? this;
-        internal override bool ContainsReduce => false;
+        internal override NDExpr BindNode(NDExprBindContext ctx) => ctx.InputRewrite?.Invoke(this) ?? this;
     }
 
     public sealed partial class ConstNode
     {
-        internal override NDExpr BindArrays(NDExprBindContext ctx) => this;
-        internal override bool ContainsReduce => false;
+        /// <summary>A literal is bound already; its second reader in the tree gets a copy
+        /// (<see cref="NDExprBindContext.ForReader"/>).</summary>
+        /// <param name="ctx">The binding pass.</param>
+        /// <returns>This literal or a copy of it.</returns>
+        internal override NDExpr BindNode(NDExprBindContext ctx) => ctx.ForReader(this);
     }
 
     public sealed partial class BinaryNode
     {
-        /// <summary>
-        /// Binds both children, then rebuilds this node over them (this node itself when neither changed). A pass over a
-        /// bound tree may replace the whole node through <see cref="NDExprBindContext.BinaryRewrite"/>, which sees the
-        /// children already rewritten — the fmax / fmin staging turns a float fmax / fmin into a stage-result leaf there.
-        /// </summary>
-        /// <param name="ctx">The binding pass.</param>
-        /// <returns>The bound node: this node, a rebuilt one, or the rewrite's replacement.</returns>
-        internal override NDExpr BindArrays(NDExprBindContext ctx)
+        /// <inheritdoc/>
+        internal override NDExpr BindNode(NDExprBindContext ctx)
         {
             var l = _left.BindArrays(ctx);
             var r = _right.BindArrays(ctx);
-            // A staging pass may replace this node once its children are rewritten (null in ordinary binding).
-            if (ctx.BinaryRewrite?.Invoke(this, l, r) is { } replaced)
-                return replaced;
             return ReferenceEquals(l, _left) && ReferenceEquals(r, _right)
                 ? this
                 : new BinaryNode(_op, l, r);
         }
-
-        internal override bool ContainsReduce => _left.ContainsReduce || _right.ContainsReduce;
-        internal override NDArray FirstArray() => _left.FirstArray() ?? _right.FirstArray();
     }
 
     public sealed partial class UnaryNode
     {
-        internal override NDExpr BindArrays(NDExprBindContext ctx)
+        /// <inheritdoc/>
+        internal override NDExpr BindNode(NDExprBindContext ctx)
         {
             var c = _child.BindArrays(ctx);
             return ReferenceEquals(c, _child) ? this : new UnaryNode(_op, c);
         }
-
-        internal override bool ContainsReduce => _child.ContainsReduce;
-        internal override NDArray FirstArray() => _child.FirstArray();
     }
 
     public sealed partial class CastNode
     {
         /// <summary>
         ///     Binds the child, rebuilding this node over it (this node itself when it did not change); the rebuilt node keeps
-        ///     a text target's descriptor. A cast TO text has no kernel — only the text plan runs it, as NumPy's
-        ///     <c>astype</c> stage — so binding one marks the tree as holding a stage-only node, which sends a tree over numbers
-        ///     alone (<c>Cast(age, "U5")</c>) to the text plan too.
+        ///     a text target's descriptor.
         /// </summary>
         /// <param name="ctx">The binding pass.</param>
         /// <returns>This node, or a copy over the bound child.</returns>
-        internal override NDExpr BindArrays(NDExprBindContext ctx)
+        internal override NDExpr BindNode(NDExprBindContext ctx)
         {
-            if (_textTarget is not null)
-                ctx.HoldsStageOnlyNode = true;
             var c = _child.BindArrays(ctx);
             if (ReferenceEquals(c, _child))
                 return this;
             return _textTarget is not null ? new CastNode(c, _textTarget) : new CastNode(c, _target);
         }
-
-        internal override bool ContainsReduce => _child.ContainsReduce;
-        internal override NDArray FirstArray() => _child.FirstArray();
     }
 
     public sealed partial class RoundNode
     {
-        internal override NDExpr BindArrays(NDExprBindContext ctx)
+        /// <inheritdoc/>
+        internal override NDExpr BindNode(NDExprBindContext ctx)
         {
             var c = _child.BindArrays(ctx);
             return ReferenceEquals(c, _child) ? this : new RoundNode(c, _decimals);
         }
-
-        internal override bool ContainsReduce => _child.ContainsReduce;
-        internal override NDArray FirstArray() => _child.FirstArray();
     }
 
     public sealed partial class ComparisonNode
     {
-        internal override NDExpr BindArrays(NDExprBindContext ctx)
+        /// <inheritdoc/>
+        internal override NDExpr BindNode(NDExprBindContext ctx)
         {
             var l = _left.BindArrays(ctx);
             var r = _right.BindArrays(ctx);
@@ -480,9 +482,6 @@ namespace NumSharp.Backends.Iteration
                 ? this
                 : new ComparisonNode(_op, l, r, _truthTest);
         }
-
-        internal override bool ContainsReduce => _left.ContainsReduce || _right.ContainsReduce;
-        internal override NDArray FirstArray() => _left.FirstArray() ?? _right.FirstArray();
     }
 
     public sealed partial class MinMaxNode
@@ -493,7 +492,7 @@ namespace NumSharp.Backends.Iteration
         /// </summary>
         /// <param name="ctx">The binding context that deduplicates array operands.</param>
         /// <returns>This node, or a copy over the bound children.</returns>
-        internal override NDExpr BindArrays(NDExprBindContext ctx)
+        internal override NDExpr BindNode(NDExprBindContext ctx)
         {
             var l = _left.BindArrays(ctx);
             var r = _right.BindArrays(ctx);
@@ -501,14 +500,12 @@ namespace NumSharp.Backends.Iteration
                 ? this
                 : new MinMaxNode(_isMin, l, r, _clipSelection);
         }
-
-        internal override bool ContainsReduce => _left.ContainsReduce || _right.ContainsReduce;
-        internal override NDArray FirstArray() => _left.FirstArray() ?? _right.FirstArray();
     }
 
     public sealed partial class WhereNode
     {
-        internal override NDExpr BindArrays(NDExprBindContext ctx)
+        /// <inheritdoc/>
+        internal override NDExpr BindNode(NDExprBindContext ctx)
         {
             var c = _cond.BindArrays(ctx);
             var a = _a.BindArrays(ctx);
@@ -517,14 +514,12 @@ namespace NumSharp.Backends.Iteration
                 ? this
                 : new WhereNode(c, a, b);
         }
-
-        internal override bool ContainsReduce => _cond.ContainsReduce || _a.ContainsReduce || _b.ContainsReduce;
-        internal override NDArray FirstArray() => _cond.FirstArray() ?? _a.FirstArray() ?? _b.FirstArray();
     }
 
     public sealed partial class LogicalNode
     {
-        internal override NDExpr BindArrays(NDExprBindContext ctx)
+        /// <inheritdoc/>
+        internal override NDExpr BindNode(NDExprBindContext ctx)
         {
             var l = _left.BindArrays(ctx);
             var r = _right.BindArrays(ctx);
@@ -532,29 +527,29 @@ namespace NumSharp.Backends.Iteration
                 ? this
                 : new LogicalNode(_op, l, r);
         }
-
-        internal override bool ContainsReduce => _left.ContainsReduce || _right.ContainsReduce;
-        internal override NDArray FirstArray() => _left.FirstArray() ?? _right.FirstArray();
     }
 
     public sealed partial class CallNode
     {
-        /// <summary>Clone with new args — reuses the registered slot/method, no re-registration.</summary>
+        /// <summary>The same call over other arguments: it reuses the registered slot and method, so rebuilding a tree registers
+        ///     nothing.</summary>
+        /// <param name="source">The node to copy.</param>
+        /// <param name="args">One argument per parameter; read into an array of the node's own.</param>
         private CallNode(CallNode source, NDExpr[] args)
         {
             _kind = source._kind;
             _method = source._method;
             _delegateType = source._delegateType;
             _slotId = source._slotId;
-            _args = args;
+            _args = ReadsAll(args);
             _paramCodes = source._paramCodes;
             _returnCode = source._returnCode;
             _signatureId = source._signatureId;
         }
 
-        internal override NDExpr BindArrays(NDExprBindContext ctx)
+        /// <inheritdoc/>
+        internal override NDExpr BindNode(NDExprBindContext ctx)
         {
-            ctx.HoldsCall = true;
             NDExpr[]? rebound = null;
             for (int i = 0; i < _args.Length; i++)
             {
@@ -571,28 +566,6 @@ namespace NumSharp.Backends.Iteration
 
             return rebound is null ? this : new CallNode(this, rebound);
         }
-
-        internal override bool ContainsReduce
-        {
-            get
-            {
-                foreach (var a in _args)
-                    if (a.ContainsReduce)
-                        return true;
-                return false;
-            }
-        }
-
-        internal override NDArray FirstArray()
-        {
-            foreach (var a in _args)
-            {
-                var arr = a.FirstArray();
-                if (arr is not null)
-                    return arr;
-            }
-            return null;
-        }
     }
 
     // =========================================================================
@@ -605,34 +578,45 @@ namespace NumSharp.Backends.Iteration
     {
         private readonly NDArray _array;
 
-        public ArrayNode(NDArray array)
+        /// <summary>A leaf over <paramref name="array"/>, read when the expression is evaluated.</summary>
+        /// <param name="array">The caller's array; neither copied nor owned.</param>
+        /// <exception cref="ArgumentNullException"><paramref name="array"/> is null.</exception>
+        public ArrayNode(NDArray array) : base(NDExprContent.Array)
             => _array = array ?? throw new ArgumentNullException(nameof(array));
 
+        /// <summary>The caller's array.</summary>
         internal NDArray Array => _array;
 
-        public override bool SupportsSimd => true;
+        /// <inheritdoc/>
+        internal override bool HasSimd => true;
 
+        /// <inheritdoc/>
+        /// <exception cref="InvalidOperationException">Always: a kernel reads its operands from the iterator, so binding
+        /// replaces every array by its operand number first.</exception>
         public override void EmitScalar(ILGenerator il, NDExprCompileContext ctx)
             => throw new InvalidOperationException(
                 "ArrayNode must be bound before compilation — evaluate the tree via np.evaluate, " +
                 "or rewrite array leaves to NDExpr.Input(i) and pass the arrays to the iterator.");
 
+        /// <inheritdoc/>
+        /// <exception cref="InvalidOperationException">Always (see <see cref="EmitScalar"/>).</exception>
         public override void EmitVector(ILGenerator il, NDExprCompileContext ctx)
             => throw new InvalidOperationException(
                 "ArrayNode must be bound before compilation — evaluate the tree via np.evaluate.");
 
-        public override void AppendSignature(StringBuilder sb)
+        /// <inheritdoc/>
+        internal override void WriteNode(StringBuilder sb, NDExprSignature nodes)
             => sb.Append("Arr[unbound]");
 
-        internal override NDExprTypeInfo InferType(
+        /// <inheritdoc/>
+        /// <exception cref="InvalidOperationException">Always: an array has a dtype once binding made it an input.</exception>
+        internal override NDExprTypeInfo InferNode(
             NPTypeCode[] inputTypes, Dictionary<NDExpr, NPTypeCode> nodeTypes)
             => throw new InvalidOperationException(
                 "ArrayNode must be bound before typing — evaluate the tree via np.evaluate.");
 
-        internal override NDExpr BindArrays(NDExprBindContext ctx)
+        /// <inheritdoc/>
+        internal override NDExpr BindNode(NDExprBindContext ctx)
             => new InputNode(ctx.IndexOf(_array));
-
-        internal override bool ContainsReduce => false;
-        internal override NDArray FirstArray() => _array;
     }
 }

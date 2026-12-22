@@ -107,13 +107,20 @@ namespace NumSharp.Backends.Iteration
         internal readonly NDExprTextPlan TextPlan;
 
         /// <summary>
-        /// The staged float32 / float64 fmax / fmin nodes of a numeric program (NDExpr.FMaxStages.cs): each runs per call as
-        /// NumPy's own np.fmax / np.fmin over its children, and the remainder over the stage results is resolved per call
-        /// through the positional program cache; null when the tree has no such node. Like a text program, a staged program
-        /// carries no kernel, reduction or average of its own, so every route that reads those fields must first send it
-        /// to its plan.
+        /// The parts of a numeric program that run as NumPy statements of their own (NDExpr.Statements.cs): a float32 / float64
+        /// fmax / fmin, and a delegate's value that several statements read. Each runs per call over whole arrays, and the
+        /// remainder over their results is resolved per call through the positional program cache; null when the tree has no
+        /// such part. Like a text program, one with such a plan carries no kernel, reduction or average of its own, so every
+        /// route that reads those fields must first send it to its plan.
         /// </summary>
-        internal readonly NDExprFMaxPlan FMaxPlan;
+        internal readonly NDExprStatementPlan StatementPlan;
+
+        /// <summary>
+        /// Which places of the tree this program was built from read a node that an earlier place had read
+        /// (<see cref="NDExprOperandScratch.Revisits"/>); empty for an ordinary tree. <see cref="Bound"/> reads its nodes in the
+        /// same places. Set by the program cache, which alone compares it, before it publishes the program.
+        /// </summary>
+        internal int[] Revisits = Array.Empty<int>();
 
         private NDExprProgram _childElementwise;
         private NDExprStatementOperand _reduceOperand;
@@ -130,7 +137,7 @@ namespace NumSharp.Backends.Iteration
         private NDExprProgram(NDExpr bound, NPTypeCode[] inputTypes, bool[] isParam, bool forcedScalar,
             NDInnerLoopFunc kernel, NPTypeCode resultType, ReduceNode reduce,
             WeightedAverageNode average = null, NDExprDirectOp directOp = default, NDExprTextPlan textPlan = null,
-            NDExprFMaxPlan fmaxPlan = null)
+            NDExprStatementPlan statementPlan = null)
         {
             Bound = bound;
             InputTypes = inputTypes;
@@ -143,7 +150,7 @@ namespace NumSharp.Backends.Iteration
             Average = average;
             DirectOp = directOp;
             TextPlan = textPlan;
-            FMaxPlan = fmaxPlan;
+            StatementPlan = statementPlan;
         }
 
         /// <summary>
@@ -153,7 +160,7 @@ namespace NumSharp.Backends.Iteration
         /// <see cref="Average"/> alone, which a text or staged program leaves null.
         /// </summary>
         internal bool IsReduction => Reduce is not null || Average is not null || TextPlan is { IsReduction: true }
-                                   || FMaxPlan is { IsReduction: true };
+                                   || StatementPlan is { IsReduction: true };
 
         private static int CountTrue(bool[] mask)
         {
@@ -487,9 +494,9 @@ namespace NumSharp.Backends.Iteration
             // Text inputs: the nodes that compute on text become per-call stages (NDExpr.Text.cs), and the numeric
             // remainder over their results is resolved per call through the positional program cache — so this program
             // holds only the plan, typed with the remainder's NumPy result dtype (String for a text result). A numpy.strings
-            // node or a cast to text takes the plan even over numbers (bind.HoldsStageOnlyNode): neither has a kernel, and
-            // the stage gives NumPy's own answer per call.
-            if (Array.IndexOf(inputTypes, NPTypeCode.String) >= 0 || bind.HoldsStageOnlyNode)
+            // node or a cast to text takes the plan even over numbers: neither has a kernel, and the stage gives NumPy's own
+            // answer per call (StrLen over an int array is NumPy's no-loop error, Cast(age, "U5") formats the numbers).
+            if (Array.IndexOf(inputTypes, NPTypeCode.String) >= 0 || bound.Holds(NDExprContent.TextFunction))
             {
                 var plan = NDExprTextPlan.Lower(bound, inputTypes);
                 var textResult = plan.ResolveResultType();
@@ -497,16 +504,16 @@ namespace NumSharp.Backends.Iteration
                     textPlan: plan);
             }
 
-            // float32 / float64 fmax / fmin: each node becomes a per-call stage running NumPy's own np.fmax / np.fmin over
-            // its children (their answers depend on NumPy's inner-loop calls, which a fused kernel does not have;
-            // NDExpr.FMaxStages.cs), and the remainder over the stage results resolves per call like the text plan's.
-            // Typed with the remainder's NumPy result dtype, which is the tree's (a stage result has its node's dtype).
-            var fmaxPlan = NDExprFMaxPlan.TryLower(bound, inputTypes);
-            if (fmaxPlan is not null)
+            // The nodes that run as NumPy statements of their own, a float fmax / fmin (its answer depends on NumPy's
+            // inner-loop calls, which a fused kernel does not have) and a delegate's value that several statements read
+            // (NDExpr.Statements.cs); the remainder over their results resolves per call like the text plan's. Typed with
+            // the remainder's NumPy result dtype, which is the tree's (a statement's result has its node's dtype).
+            var statementPlan = NDExprStatementPlan.TryLower(bound, inputTypes);
+            if (statementPlan is not null)
             {
-                var stagedResult = fmaxPlan.Remainder.ResolveNumPyTypes(fmaxPlan.RemainderTypes, out _);
-                return new NDExprProgram(bound, inputTypes, isParam, forcedScalar, null, stagedResult, reduce: null,
-                    fmaxPlan: fmaxPlan);
+                var planResult = statementPlan.Remainder.ResolveNumPyTypes(statementPlan.RemainderTypes, out _);
+                return new NDExprProgram(bound, inputTypes, isParam, forcedScalar, null, planResult, reduce: null,
+                    statementPlan: statementPlan);
             }
 
             if (bound is ReduceNode reduce)
@@ -654,10 +661,14 @@ namespace NumSharp.Backends.Iteration
             if (s_entries.TryGetValue(hash, out var program)
                 && program.ForcedScalar == forceScalar
                 && program.SignatureEquals(types, mask)
-                && root.StructureEquals(program.Bound, operands))
+                && operands.Revisits.SequenceEqual(program.Revisits))
             {
-                Interlocked.Increment(ref s_hits);
-                return program;
+                operands.BeginComparing();
+                if (root.StructureEquals(program.Bound, operands))
+                {
+                    Interlocked.Increment(ref s_hits);
+                    return program;
+                }
             }
 
             Interlocked.Increment(ref s_misses);
@@ -667,8 +678,11 @@ namespace NumSharp.Backends.Iteration
         /// <summary>Publish a freshly built program under its hash (replacing a colliding entry; clearing first when full).</summary>
         /// <param name="hash">The structural hash the program was built for.</param>
         /// <param name="program">The program.</param>
-        internal static void Add(ulong hash, NDExprProgram program)
+        /// <param name="operands">The scratch of the hash walk over the tree the program was built from.</param>
+        internal static void Add(ulong hash, NDExprProgram program, NDExprOperandScratch operands)
         {
+            if (operands.Revisits.Length != 0)
+                program.Revisits = operands.Revisits.ToArray();
             if (s_entries.Count >= Capacity)
                 s_entries.Clear();
             s_entries[hash] = program;
@@ -775,6 +789,7 @@ namespace NumSharp.Backends.Iteration
             try
             {
                 var h = NDExprStructureHasher.Create();
+                scratch.BeginHashing(this);
                 HashStructure(ref h, scratch);
 
                 bool embedded = positional is null;
@@ -783,7 +798,7 @@ namespace NumSharp.Backends.Iteration
                 // Both directions of the mix: embedded arrays beside an operand list, and positional leaves without
                 // one. The embedded form numbers its arrays 0, 1, ... and an Input(i) leaf already carries a number,
                 // so Input(0) + Arr(a) silently computed a + a.
-                if (embedded ? scratch.SawPositionalLeaf : scratch.Count != 0)
+                if (embedded ? Holds(NDExprContent.Input) : scratch.Count != 0)
                     throw new ArgumentException(MixedBindingMessage, "expr");
 
                 int n = embedded ? scratch.Count : positional.Length;
@@ -811,7 +826,7 @@ namespace NumSharp.Backends.Iteration
                 if (program is null)
                 {
                     program = NDExprProgram.Build(this, embedded ? null : types.ToArray(), mask.IsEmpty ? null : mask.ToArray());
-                    NDExprProgramCache.Add(hash, program);
+                    NDExprProgramCache.Add(hash, program, scratch);
                 }
 
                 if (embedded)
@@ -910,6 +925,7 @@ namespace NumSharp.Backends.Iteration
             try
             {
                 var h = NDExprStructureHasher.Create();
+                scratch.BeginHashing(this);
                 HashStructure(ref h, scratch);
                 if (scratch.Count != 0)
                     throw new ArgumentException(MixedBindingMessage, "expr");
@@ -919,7 +935,7 @@ namespace NumSharp.Backends.Iteration
                 if (program is null)
                 {
                     program = NDExprProgram.Build(this, types);
-                    NDExprProgramCache.Add(hash, program);
+                    NDExprProgramCache.Add(hash, program, scratch);
                 }
             }
             finally

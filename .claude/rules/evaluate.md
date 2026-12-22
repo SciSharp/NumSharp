@@ -23,13 +23,43 @@ NDArray d = np.evaluate((NDExpr.Arr(a) - b) / (NDExpr.Arr(a) + b)); // a, b dedu
 NDArray s = np.evaluate(NDExpr.Sum((NDExpr)a * b), @out: x);        // one-pass sum(a*b), no temp
 ```
 
-Sources: `Backends/Iterators/NDExpr.cs` (nodes and emission), `NDExpr.Typing.cs` (the per-node result_type pass),
+Sources: `Backends/Iterators/NDExpr.cs` (nodes and emission), `NDExpr.Nodes.cs` (what a node is to every pass),
+`NDExpr.SharedNodes.cs` (a node several others read), `NDExpr.Typing.cs` (the per-node result_type pass),
 `NDExpr.Evaluate.cs` (array leaves, binding, operators, `NDExprReduceKind`), `NDExpr.Reductions.cs` (the reductions:
-factories, arguments, `ReduceNode`, `WeightedAverageNode`), `NDExpr.StatementOperand.cs`,
-`NDExpr.{Program,Structure,Params}.cs` (programs, the structural cache, parameters), and the host `Backends/Default/Math/DefaultEngine.Evaluate*.cs` (`.cs` the entry, the
-elementwise pass and the weighted average; `.Reduce.cs` the reductions' two routes; `.Statements.cs` a statement's operand;
-`.Stream.cs`, `.Stream.Product.cs`, `.ArgStream.cs`, `.MinMax.cs`, `.MinMaxAxis.cs` the streams; `.Trivial.cs`; `.Text.cs`;
-`.FMaxStages.cs`). Semantics are pinned in `NDEvaluateTests.cs`.
+factories, arguments, `ReduceNode`, `WeightedAverageNode`), `NDExpr.Statements.cs` and `NDExpr.StatementOperand.cs` (the
+parts that run as NumPy statements), `NDExpr.{Program,Structure,Params}.cs` (programs, the structural cache, parameters),
+and the host `Backends/Default/Math/DefaultEngine.Evaluate*.cs` (`.cs` the entry, the elementwise pass and the weighted
+average; `.Reduce.cs` the reductions' two routes; `.StatementPlan.cs` the statements before the kernel; `.Statements.cs` a
+statement's operand; `.Stream.cs`, `.Stream.Product.cs`, `.ArgStream.cs`, `.MinMax.cs`, `.MinMaxAxis.cs` the streams;
+`.Trivial.cs`; `.Text.cs`). Semantics are pinned in `NDEvaluateTests.cs`.
+
+## Nodes: one value, however many read it
+
+- An expression is a graph. `var t = a * b; t + t * c` holds one multiply node with two readers, and it is computed once per
+  element, as in the statements. EVERY pass enters a node once: it keeps an `NDExprNodeMap` of what it made of each node and
+  gives the next reader the same. A pass that follows each reader's edge takes time (and emits code) per PATH: 25 nodes ended
+  the process before 2026-12-22. So the walks are the base class's (`HashStructure`, `StructureEquals`, `BindArrays`,
+  `InferType`, `LowerText`, `AppendSignature`) and a node class overrides its own part only (`HashNode`, `NodeEquals`,
+  `BindNode`, `InferNode`, `LowerNode`, `WriteNode`), reaching its operands through the walk. `CanEmitVectorV2` / `HasSimd`
+  answer for the node alone; the planner asks every node.
+- In a kernel, a body emits its operands through the context (`ctx.EmitScalar(il, _left)`, never `_left.EmitScalar(il, ctx)`):
+  that is where a shared node becomes one local (`NDExprSharedLocals`). The scalar `Where` branches per element, so a node
+  also read outside a branch is computed BEFORE the where (`EmitBeforeBranches`, placed by `NDExprSharedNodes`: the innermost
+  block that holds all readers); one read in a single branch stays lazy.
+- Nodes are immutable, and none says it is shared: that is a fact about one tree. What a node carries is a process-wide unique
+  serial number (`Serial`; consecutive within a thread, 0 for a leaf) and what its tree holds (`Holds(NDExprContent...)`: an
+  array, a positional leaf, a reduction, a delegate, a text function), collected by the constructors, which take every operand
+  through `Reads`.
+- A literal is never shared: binding gives its second reader a copy (`NDExprBindContext.ForReader`), because each reader's
+  array gives it its dtype.
+- Sharing is part of a program's identity, since `v - v` over one delegate node calls it once and `f(x) - f(x)` twice: both
+  hash walks name a met node by the position of its first visit, and a cached program must agree on those places
+  (`NDExprProgram.Revisits`) before the trees are compared.
+- A delegate must run once per element even when several STATEMENTS read its value (two fmax operands, a reduction and its
+  `where:`, an average's values and weights, text stages): `NDExprSharedNodes.CallsReadByStatements` finds those nodes, and
+  each becomes a value evaluated into an array first. A pure node read by several statements is computed again.
+- Gates: `NDEvaluateSharedNodeTests` (random graphs against their statements, a counting delegate read from every place, every
+  factory of the library by reflection), corpus block C14, `OpenBugs.NDExpr.SharedNodes.cs` (kernel size, walks, stages).
 
 ## Typing
 
@@ -67,15 +97,14 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
   a read-only 0-d stand-in for NumPy's scalar is copied writeable), `Average` through `TensorEngine.Average`. Only a
   delegate (`NDExpr.Call`) refuses text, with `StringComputationNotSupportedException`: its parameters are numbers.
 - A tree holding a node only a stage runs takes the text plan even with no text input
-  (`NDExprBindContext.HoldsStageOnlyNode`): a `StringsNode` (`StrLen(int array)` raises NumPy's no-loop error per call) and
+  (`NDExprContent.TextFunction`): a `StringsNode` (`StrLen(int array)` raises NumPy's no-loop error per call) and
   a `Cast` to a text descriptor (`Cast(age, "U5")`).
 - `NDExpr.Cast(x, DType)` is the one Cast overload (an NPTypeCode, a Type or a dtype string converts to DType): a text
   target is a whole descriptor kept on the `CastNode` (`TextTarget`, part of the node identity), and
   `NPTypeCode.String` alone is refused by the conversion (no class, no width).
 - `NanSum` / `NanProd` mark their `ReduceNode` (`IsNanFamily`, part of the identity): over text they are np.sum / np.prod
   of the operand (NumPy's `_replace_nan` leaves a string array as it is), not their numeric `Where(IsNaN(x), fill, x)`
-  rewrite, which a user's own `Sum(Where(IsNaN(x), 0, x))` still runs statement by statement; over numbers the
-  operand is lowered once and shared by the test and the selection.
+  rewrite, which a user's own `Sum(Where(IsNaN(x), 0, x))` still runs statement by statement.
 - Lowering (`NDExpr.Text.cs`, at `NDExprProgram.Build` when the signature has `String` or the tree a stage-only node):
   every node lowers its children (`LowerText`, BindArrays' child order) and a stage leaves its result in its place — a
   remainder input for a numeric result, a TEXT value for a text one (`NDExprLowered.TextStage`), which later stages read
@@ -166,7 +195,7 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
   and every other shape (a scalar, a row that would broadcast, no axis) is NumPy's `TypeError` / `ValueError`. So each
   sub-tree is a STATEMENT OPERAND (`NDExprStatementOperand`, `NDExprProgram.AvgValues` / `AvgWeights`: a leaf, a literal,
   or the sub-tree over exactly the inputs it reads; `DefaultEngine.StatementOperand` evaluates it into NumPy's
-  temporary), as a staged `FMax`'s children are. Two sub-trees of one shape whose operands stream give the two sums
+  temporary), as a float `FMax`'s operands are. Two sub-trees of one shape whose operands stream give the two sums
   without a temporary (`TryStreamWeightedAverage` over `AvgNumeratorProgram` / `AvgDenominatorProgram`); every other
   call runs the engine's `np.average` (`DefaultEngine.Average`) over the two operands, float16 and decimal included.
   Weights that need a cast are summed by np.sum (NumPy's buffered fills), and weights that hold a delegate
@@ -194,7 +223,7 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
   four or five copies of the tree into one method, and past 1,024 JIT locals (7 arrays or 14 nodes on .NET 10) every
   vector is spilled; the kernel is called once per innermost row (no 2-D block form); a node is computed once per element
   of the RESULT, a function of a broadcast row or a 0-d operand included; and a node without a vector body scalarizes the
-  tree, so a function the engine has a kernel for is better staged, as float `FMax` is, than emitted.
+  tree, so a function the engine has a kernel for is better run as a statement, as float `FMax` is, than emitted.
 - Repeated NDArray references deduplicate to one iterator operand; `out=` follows the ufunc rules; `ExecuteExpression`
   (Tier 3C) throws without EXTERNAL_LOOP (a per-element walk would be about 40× slower); `np.evaluate` configures the
   iterator itself.
@@ -218,18 +247,18 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
   shared C/F order, no cast / `dtype=` / `where=`, and a provided `out` overlapping an input only exactly → the fused
   kernel runs once, the same call NDIter makes after coalescing (byte-identical). Everything else declines (never
   throws) to the NDIter pass. Hooks `NDExpr.DisableTrivialLoop` / `TrivialLoopRuns`; gate `NDEvaluateTrivialLoopTests`.
-- float32 / float64 `FMax` / `FMin` nodes are STAGED, not fused (`NDExpr.FMaxStages.cs`, `NDExprProgram.FMaxPlan`,
-  `DefaultEngine.Evaluate.FMaxStages.cs`). NumPy's answer to a ±0 tie or a NaN pair depends on the element's place in its
+- float32 / float64 `FMax` / `FMin` nodes are STATEMENTS, not fused (`NDExpr.Statements.cs`, `NDExprProgram.StatementPlan`,
+  `DefaultEngine.Evaluate.StatementPlan.cs`; a delegate's value several statements read is one too). NumPy's answer to a ±0 tie or a NaN pair depends on the element's place in its
   inner-loop calls (`comparison.md`), which no fused kernel has. So each such node runs per call as NumPy's own
   `np.fmax` / `np.fmin` over its children. A leaf is passed as it is, a literal as a Python scalar, and a computed subtree
   is evaluated over exactly the inputs it reads into the fresh array NumPy's ufunc would allocate (its K-order layout).
-  The node's NEP 50 dtype rides as `dtype=`, so a 0-d array stays strong. Nested nodes are staged inner first. A stage
-  result read further on is relaid out to NumPy's ufunc output layout (`Shape.NpyIterOutputShape`): its layout decides a
-  later stage's calls and a reduction's order. The remainder (the tree over the inputs it reads and the stage results)
-  is an ordinary cached program. When the expression IS one fmax / fmin, its stage takes `out=` / `where=` itself
+  The node's NEP 50 dtype rides as `dtype=`, so a 0-d array stays strong. Nested nodes run inner first. A result
+  read further on is relaid out to NumPy's ufunc output layout (`Shape.NpyIterOutputShape`): its layout decides a
+  later statement's calls and a reduction's order. The remainder (the tree over the inputs it reads and the results)
+  is an ordinary cached program. When the expression IS one fmax / fmin, its call takes `out=` / `where=` itself
   (NumPy's masked or out= call has its own positions), unless `dtype=`, an explicit `order=` or a non-default `casting=`
   shapes the result; a plain root result with the layout the fused path would allocate is returned as it is.
-  Constant-only fmax nodes and a stage over a literal expression stay fused. Gate:
+  Constant-only fmax nodes and one over a literal expression stay fused. Gate:
   `Math/np.fmax.NumPyPositions.Test.cs` (`Evaluate_FollowsTheUnfusedCalls`).
 
 ## Programs, parameters and the cache
@@ -253,11 +282,11 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
   weights trees are two programs over the same inputs): its prologue builds no vector for it, since the vector plan
   vets only the dtypes the tree reads.
 - One binding style per tree: embedded arrays beside an operand list, and `Input(i)` leaves without one, both raise
-  `ArgumentException` (the embedded form numbers its arrays from 0, so `Input(0)` would read the first; the structural
-  walk records a positional leaf, `NDExprOperandScratch.SawPositionalLeaf`).
+  `ArgumentException` (the embedded form numbers its arrays from 0, so `Input(0)` would read the first; the root knows
+  whether it holds a positional leaf, `NDExprContent.Input`).
 - Prefer a 0-d array over a literal for any scalar that varies at run time: a literal is baked into the IL and compiles
   one kernel per value (a JIT each and a kernel-cache entry each; the structural cache clears at 4096).
-- A literal's kernel is keyed by the literal's BITS (`ConstNode.AppendSignature`): the kernel bakes the literal into its
+- A literal's kernel is keyed by the literal's BITS (`ConstNode.WriteNode`): the kernel bakes the literal into its
   IL, so the text key must tell apart every two literals the IL tells apart. .NET's text does not: every NaN prints
   alike, the .NET 10 runtime prints 2^-25 and the double below it alike, and an unqualified `ToString` prints
   `Complex(1.5, 2)` and `Complex(1, 5.2)` both as `1,5,2` under a comma decimal separator; a collision runs another

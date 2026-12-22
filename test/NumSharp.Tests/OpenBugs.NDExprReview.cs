@@ -143,31 +143,33 @@ namespace NumSharp.Tests
         }
 
         // ============================================================================
-        //  BUG: a literal node used at two places of one tree gets ONE dtype, the last place's.
+        //  FIXED 2026-12-22 (regression pin): a literal node used at two places of one tree got ONE dtype, the last
+        //  place's.
         //
         //  A weak literal adopts the dtype of the operand it meets, so one ConstNode instance used twice can need two
         //  dtypes. The typing pass records dtypes in a dictionary keyed by NODE REFERENCE
-        //  (ConstNode.AdoptWeakType: `nodeTypes[this] = adopted`), so the second adoption overwrites the first and
-        //  both uses emit the literal at that dtype; the first use then converts it to its own dtype.
+        //  (ConstNode.AdoptWeakType: `nodeTypes[this] = adopted`), so the second adoption overwrote the first and
+        //  both uses emitted the literal at that dtype; the first use then converted it to its own dtype.
         //    - NDExpr.MaxMagnitude(a, b) = Where(|a| >= |b|, a, b) uses b twice: |b| types the literal int64 (np.abs of a
         //      Python int), the Where branch types it float64. Emitted as float64, 9223372036854775806 is 2**63, which
-        //      does not fit the int64 |b| reads it back as, so the condition is true and the answer is `a`.
+        //      does not fit the int64 |b| read it back as, so the condition was true and the answer was `a`.
         //      NDExpr.Coalesce(literal, x) and NDExpr.IsClose(a, literal, ..) share the shape.
-        //    - A user's own `var k = NDExpr.Const(0.7); a64 * k + a32 * k` computes the float64 product with
+        //    - A user's own `var k = NDExpr.Const(0.7); a64 * k + a32 * k` computed the float64 product with
         //      float32(0.7), wrong from the 8th digit.
-        //  The program and kernel caches key on structure, not on node sharing, so whichever spelling of a structure
-        //  compiles first decides the kernel for both: after the shared spelling ran, the spelling with two fresh
-        //  literals is wrong too, and the other way round both are right.
+        //  The program and kernel caches keyed on structure, not on node sharing, so whichever spelling of a structure
+        //  compiled first decided the kernel for both. Binding gives each reader of a literal a literal of its own now
+        //  (NDExprBindContext.ForReader), so a bound tree never types one twice. More cases, an operand list and the
+        //  iterator's CompileNumPy among them: NDEvaluateSharedNodeTests.SharedLiteral_IsTypedByEachReader.
         // ============================================================================
 
         /// <summary>
-        ///     One literal node in two dtype contexts is typed per use, as NumPy types each statement:
-        ///     <c>np.where(np.abs(d) &gt;= np.abs(9223372036854775806), d, 9223372036854775806)</c> is the literal twice, and
-        ///     <c>d * 0.7 + f * 0.7</c> multiplies the float64 array by float64 0.7 (NumPy 2.5.4).
+        ///     Regression pin (fixed 2026-12-22): one literal node in two dtype contexts is typed per use, as NumPy types each
+        ///     statement: <c>np.where(np.abs(d) &gt;= np.abs(9223372036854775806), d, 9223372036854775806)</c> is the literal
+        ///     twice, and <c>d * 0.7 + f * 0.7</c> multiplies the float64 array by float64 0.7 (NumPy 2.5.4).
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while a shared literal keeps the dtype
-        ///     of its last use.</exception>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-review-2026-11-21-shared-literal-typed-once")]
+        /// <exception cref="Exception">The assertion framework's failure exception when a shared literal takes the dtype
+        ///     of its last use again.</exception>
+        [TestMethod]
         public void OneLiteralNodeInTwoDtypeContexts_IsTypedPerUse()
         {
             using var d = np.array(new double[] { 3, 4 });
