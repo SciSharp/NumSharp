@@ -643,6 +643,40 @@ namespace NumSharp.Utilities
             return Vector128.Create<float>(rv);
         }}
 
+        // The destination is disjoint. Test all magnitude bits together:
+        // a NaN or infinity also exceeds the positive finite bound. Unusual
+        // vectors still use the full NumPy lane masks and libm fallback.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        internal static unsafe void SinCosDense(float* src, float* dst, long n, bool cosine)
+        {
+            float limit = cosine ? MaxCodyCos : MaxCodySin;
+            int bias = cosine ? 1 : 0;
+            long i = 0;
+            if (Avx512F.IsSupported)
+            {
+                var bound = Vector512.Create(BitConverter.SingleToInt32Bits(limit));
+                for (; i <= n - 16; i += 16)
+                {
+                    var x = Vector512.Load(src + i);
+                    var y = Vector512.GreaterThanAny(Vector512.Abs(x).AsInt32(), bound)
+                        ? SinCosV(x, bias, limit) : SinCosReduced(x, bias);
+                    y.Store(dst + i);
+                }
+            }
+            else
+            {
+                var bound = Vector256.Create(BitConverter.SingleToInt32Bits(limit));
+                for (; i <= n - 8; i += 8)
+                {
+                    var x = Vector256.Load(src + i);
+                    var y = Vector256.GreaterThanAny(Vector256.Abs(x).AsInt32(), bound)
+                        ? SinCosV(x, bias, limit) : SinCosReduced(x, bias);
+                    y.Store(dst + i);
+                }
+            }
+            for (; i < n; i++) dst[i] = cosine ? Cos(src[i]) : Sin(src[i]);
+        }
+
         /// <summary>NumPy 2.4.2's float32 sine, 8 lanes at a time. See <see cref="Sin(float)"/>.</summary>
         [MethodImpl(MethodImplOptions.AggressiveOptimization | MethodImplOptions.AggressiveInlining)]
         public static Vector256<float> Sin(Vector256<float> x) => SinCosV(x, 0, MaxCodySin);
@@ -651,20 +685,16 @@ namespace NumSharp.Utilities
         [MethodImpl(MethodImplOptions.AggressiveOptimization | MethodImplOptions.AggressiveInlining)]
         public static Vector256<float> Cos(Vector256<float> x) => SinCosV(x, 1, MaxCodyCos);
 
-        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        private static Vector256<float> SinCosV(Vector256<float> xIn, int quadrantBias, float maxCody)
-        {{
+        // With |x| below the Cody-Waite limit, the biased float has
+        // unit spacing on both sides of the magic constant. Its low
+        // mantissa bits are the quadrant modulo four, even for x < 0.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector256<float> SinCosReduced(Vector256<float> x, int quadrantBias)
+        {
             var zero = Vector256<float>.Zero;
-
-            // NumPy blanks NaN lanes BEFORE the range test, so a NaN lane counts as "in range"
-            // (its result is overwritten with NaN at the end) and never reaches the libm fallback.
-            var nnan = Vector256.Equals(xIn, xIn);
-            var x0 = Vector256.ConditionalSelect(nnan, xIn, zero);
-            var inRange = Vector256.LessThanOrEqual(Vector256.Abs(x0), Vector256.Create(maxCody));
-            var x = Vector256.ConditionalSelect(inRange & nnan, x0, zero);
-
             var magic = Vector256.Create(RintCvtMagic);
-            var quadrant = MulAdd(x, Vector256.Create(TwoOverPi), magic) - magic;
+            var encoded = MulAdd(x, Vector256.Create(TwoOverPi), magic);
+            var quadrant = encoded - magic;
 
             var r = MulAdd(quadrant, Vector256.Create(CodyWaitePio2High), x);
             r = MulAdd(quadrant, Vector256.Create(CodyWaitePio2Med), r);
@@ -682,11 +712,33 @@ namespace NumSharp.Utilities
             sin = MulAdd(sin, r2, zero);
             sin = MulAdd(sin, r, r);
 
-            var iq = Vector256.ConvertToInt32(quadrant) + Vector256.Create(quadrantBias);
-            var sineMask = Vector256.Equals(iq & Vector256.Create(1), Vector256<int>.Zero).AsSingle();
-            var res = Vector256.ConditionalSelect(sineMask, sin, cos);
-            var negMask = Vector256.Equals(iq & Vector256.Create(2), Vector256.Create(2)).AsSingle();
-            res = Vector256.ConditionalSelect(negMask, zero - res, res);
+            var iq = encoded.AsInt32() + Vector256.Create(quadrantBias);
+            if (!Avx.IsSupported)
+            {
+                var c = Vector256.Equals(iq & Vector256.Create(1), Vector256.Create(1));
+                var y = Vector256.ConditionalSelect(c.AsSingle(), cos, sin);
+                var minus = Vector256.Equals(iq & Vector256.Create(2), Vector256.Create(2));
+                return Vector256.ConditionalSelect(minus.AsSingle(), zero - y, y);
+            }
+            var odd = Vector256.ShiftLeft(iq, 31).AsSingle();
+            var neg = Vector256.ShiftLeft(iq, 30).AsSingle();
+            var res = Avx.BlendVariable(sin, cos, odd);
+            return Avx.BlendVariable(res, zero - res, neg);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static Vector256<float> SinCosV(Vector256<float> xIn, int quadrantBias, float maxCody)
+        {{
+            var zero = Vector256<float>.Zero;
+
+            // NumPy blanks NaN lanes BEFORE the range test, so a NaN lane counts as "in range"
+            // (its result is overwritten with NaN at the end) and never reaches the libm fallback.
+            var nnan = Vector256.Equals(xIn, xIn);
+            var x0 = Vector256.ConditionalSelect(nnan, xIn, zero);
+            var inRange = Vector256.LessThanOrEqual(Vector256.Abs(x0), Vector256.Create(maxCody));
+            var x = Vector256.ConditionalSelect(inRange & nnan, x0, zero);
+
+            var res = SinCosReduced(x, quadrantBias);
             res = Vector256.ConditionalSelect(nnan, res, Vector256.Create(CanonicalNaN));
 
             // Lanes past NumPy's Cody-Waite limit take the platform libm, exactly as NumPy's own
@@ -717,20 +769,16 @@ namespace NumSharp.Utilities
         [MethodImpl(MethodImplOptions.AggressiveOptimization | MethodImplOptions.AggressiveInlining)]
         public static Vector512<float> Cos(Vector512<float> x) => SinCosV(x, 1, MaxCodyCos);
 
-        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        private static Vector512<float> SinCosV(Vector512<float> xIn, int quadrantBias, float maxCody)
-        {{
+        // With |x| below the Cody-Waite limit, the biased float has
+        // unit spacing on both sides of the magic constant. Its low
+        // mantissa bits are the quadrant modulo four, even for x < 0.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector512<float> SinCosReduced(Vector512<float> x, int quadrantBias)
+        {
             var zero = Vector512<float>.Zero;
-
-            // NumPy blanks NaN lanes BEFORE the range test, so a NaN lane counts as "in range"
-            // (its result is overwritten with NaN at the end) and never reaches the libm fallback.
-            var nnan = Vector512.Equals(xIn, xIn);
-            var x0 = Vector512.ConditionalSelect(nnan, xIn, zero);
-            var inRange = Vector512.LessThanOrEqual(Vector512.Abs(x0), Vector512.Create(maxCody));
-            var x = Vector512.ConditionalSelect(inRange & nnan, x0, zero);
-
             var magic = Vector512.Create(RintCvtMagic);
-            var quadrant = MulAdd(x, Vector512.Create(TwoOverPi), magic) - magic;
+            var encoded = MulAdd(x, Vector512.Create(TwoOverPi), magic);
+            var quadrant = encoded - magic;
 
             var r = MulAdd(quadrant, Vector512.Create(CodyWaitePio2High), x);
             r = MulAdd(quadrant, Vector512.Create(CodyWaitePio2Med), r);
@@ -748,11 +796,26 @@ namespace NumSharp.Utilities
             sin = MulAdd(sin, r2, zero);
             sin = MulAdd(sin, r, r);
 
-            var iq = Vector512.ConvertToInt32(quadrant) + Vector512.Create(quadrantBias);
-            var sineMask = Vector512.Equals(iq & Vector512.Create(1), Vector512<int>.Zero).AsSingle();
-            var res = Vector512.ConditionalSelect(sineMask, sin, cos);
-            var negMask = Vector512.Equals(iq & Vector512.Create(2), Vector512.Create(2)).AsSingle();
-            res = Vector512.ConditionalSelect(negMask, zero - res, res);
+            var iq = encoded.AsInt32() + Vector512.Create(quadrantBias);
+            var odd = Vector512.LessThan(Vector512.ShiftLeft(iq, 31), Vector512<int>.Zero);
+            var neg = Vector512.LessThan(Vector512.ShiftLeft(iq, 30), Vector512<int>.Zero);
+            var res = Vector512.ConditionalSelect(odd.AsSingle(), cos, sin);
+            return Vector512.ConditionalSelect(neg.AsSingle(), zero - res, res);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static Vector512<float> SinCosV(Vector512<float> xIn, int quadrantBias, float maxCody)
+        {{
+            var zero = Vector512<float>.Zero;
+
+            // NumPy blanks NaN lanes BEFORE the range test, so a NaN lane counts as "in range"
+            // (its result is overwritten with NaN at the end) and never reaches the libm fallback.
+            var nnan = Vector512.Equals(xIn, xIn);
+            var x0 = Vector512.ConditionalSelect(nnan, xIn, zero);
+            var inRange = Vector512.LessThanOrEqual(Vector512.Abs(x0), Vector512.Create(maxCody));
+            var x = Vector512.ConditionalSelect(inRange & nnan, x0, zero);
+
+            var res = SinCosReduced(x, quadrantBias);
             res = Vector512.ConditionalSelect(nnan, res, Vector512.Create(CanonicalNaN));
 
             // Lanes past NumPy's Cody-Waite limit take the platform libm, exactly as NumPy's own

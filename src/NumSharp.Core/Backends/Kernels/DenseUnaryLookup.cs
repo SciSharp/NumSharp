@@ -220,6 +220,13 @@ namespace NumSharp.Backends.Kernels
                 }
                 return true;
             }
+            if (input == NPTypeCode.Single && input == output && SingleAngles.Supports(_op))
+            {
+                if (n >= 4096 && n <= int.MaxValue && _op != UnaryOp.Cos &&
+                    Runs((uint*)src, (uint*)dst, (int)n, kernel))
+                    return true;
+                return SingleAngles.TryApply((float*)src, (float*)dst, n, _op);
+            }
             if (input == output && Exponentials.Supported(_op, input))
             {
                 if (n <= int.MaxValue && (n >= 4096 || _op == UnaryOp.Expm1) &&
@@ -470,10 +477,13 @@ namespace NumSharp.Backends.Kernels
             kernel(src, dst, &stride, &n, 1, n);
         }
 
+        private bool AngleOrInverse => _op is UnaryOp.Sin or UnaryOp.Cos or UnaryOp.Tan or
+            UnaryOp.ASin or UnaryOp.ACos or UnaryOp.ATan or UnaryOp.Asinh or UnaryOp.Acosh or UnaryOp.Atanh;
+
         internal bool CanUseWide(long n) => _op != UnaryOp.Sign && n >= 512 &&
             (n >= 4096 || _wide.IsValueCreated ||
              (Avx2.IsSupported && (_op is UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Tanh ||
-                                   _op == UnaryOp.Cbrt || Logarithms.IsLog(_op) || Exponentials.IsExp(_op))));
+                                   AngleOrInverse || _op == UnaryOp.Cbrt || Logarithms.IsLog(_op) || Exponentials.IsExp(_op))));
 
         // Use the same tables for noncontiguous, unmasked 1-D and 2-D inputs.
         // The caller owns a fresh C-order destination. A miss discards the
@@ -616,7 +626,7 @@ namespace NumSharp.Backends.Kernels
                 fixed (double* values = _wide.Value)
                 {
                     long i = 0;
-                    if (Avx2.IsSupported && (_op == UnaryOp.Cbrt || Logarithms.IsLog(_op)))
+                    if (Avx2.IsSupported && (AngleOrInverse || _op == UnaryOp.Cbrt || Logarithms.IsLog(_op)))
                     {
                         // Shift only signed inputs. Biasing unsigned indices
                         // could wrap their largest values into the table.
@@ -670,7 +680,7 @@ namespace NumSharp.Backends.Kernels
                     // Reading a large array in full before filling the result
                     // costs more than streaming the lookup and stores together.
                     if (Avx2.IsSupported && (_op is UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Tanh ||
-                        Exponentials.IsExp(_op)) && n <= 262144 &&
+                        AngleOrInverse || Exponentials.IsExp(_op)) && n <= 262144 &&
                         src[0] == src[1] && src[0] == src[15])
                     {
                         int end = new ReadOnlySpan<T>(src, (int)n).IndexOfAnyExcept(src[0]);

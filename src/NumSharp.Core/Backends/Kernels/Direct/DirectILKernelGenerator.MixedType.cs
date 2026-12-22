@@ -156,6 +156,8 @@ namespace NumSharp.Backends.Kernels
         {
             if (key.Op == BinaryOp.ATan2 && key.IsSameType && key.ResultType == NPTypeCode.Double && DoubleAtan2.Supported)
                 return DoubleAtan2.Apply;
+            if (key.Op == BinaryOp.ATan2 && key.IsSameType && key.ResultType == NPTypeCode.Single && SingleAngles.SupportsAtan2)
+                return SingleAngles.ApplyAtan2;
 
             // MixedTypeKernel signature:
             // void(void* lhs, void* rhs, void* result, long* lhsStrides, long* rhsStrides, long* shape, int ndim, long totalSize)
@@ -246,6 +248,8 @@ namespace NumSharp.Backends.Kernels
         {
             if (op == BinaryOp.ATan2 && type == NPTypeCode.Double)
                 return DoubleAtan2.Supported;
+            if (op == BinaryOp.ATan2 && type == NPTypeCode.Single)
+                return SingleAngles.SupportsAtan2;
             // The four ops TryGetHalfArithKernel serves (asked by op, not by calling it: it builds a new closure).
             if (type == NPTypeCode.Half)
                 return System.Runtime.Intrinsics.X86.Avx2.IsSupported
