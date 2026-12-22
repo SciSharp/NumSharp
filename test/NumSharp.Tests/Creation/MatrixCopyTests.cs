@@ -1,0 +1,98 @@
+using System;
+using System.Linq;
+using System.Numerics;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+
+namespace NumSharp.Tests.Creation;
+
+[TestClass]
+public class MatrixCopyTests
+{
+    [TestMethod]
+    public void OppositeOrderAndPairedViewsEndAtTheLastElement()
+    {
+        Check(x => (x & 2) != 0);
+        Check(x => unchecked((sbyte)x));
+        Check(x => unchecked((byte)x));
+        Check(x => unchecked((short)x));
+        Check(x => unchecked((ushort)x));
+        Check(x => (char)x);
+        Check(x => -x);
+        Check(x => (uint)x);
+        Check(x => -(long)x);
+        Check(x => (ulong)x);
+        Check(x => (Half)(x / 8.0));
+        Check(x => x / 8f);
+        Check(x => x / 8d);
+        Check(x => x / 8m);
+        Check(x => new Complex(-x, x + 1));
+    }
+
+    private static void Check<T>(Func<int, T> convert) where T : unmanaged
+    {
+        const int rows = 35, cols = 67;
+        T[] data = Enumerable.Range(0, rows * (cols * 2) + 1).Select(convert).ToArray();
+        using var root = np.array((T[])data.Clone());
+        using var offset = root["1:"];
+        using var matrix = offset.reshape(rows, 2 * cols);
+        using var odds = matrix[":,1::2"];
+        using var back = matrix["::-1,::-2"];
+        using var reverse = matrix[":,::-1"];
+        using var column = odds[":,:1"];
+        using var repeat = np.broadcast_to(column, new Shape(rows, cols));
+        using var row = odds[":1,:"];
+        using var tiled = np.broadcast_to(row, new Shape(rows, cols));
+        using var f = reverse.copy('F');
+        using var c = f.copy('C');
+        Assert.IsTrue(f.Shape.IsFContiguous);
+        Assert.IsTrue(c.Shape.IsContiguous);
+        T[] rev = new T[rows * 2 * cols];
+        for (int i = 0; i < rev.Length; i++) rev[i] = data[(i / (cols * 2) + 1) * (cols * 2) - i % (cols * 2)];
+        CollectionAssert.AreEqual(rev, c.ToArray<T>());
+
+        using var d = np.dstack(odds, back);
+        using var horizontal = np.column_stack(tiled, repeat);
+        using var joined = np.stack(new[] { back, repeat }, axis: 1);
+        T[] pairs = new T[rev.Length], grid = new T[rev.Length], columns = new T[rev.Length];
+        for (int i = 0; i < rows; i++)
+        for (int j = 0; j < cols; j++)
+        {
+            int n = i * cols + j;
+            pairs[2 * n] = data[2 * n + 2];
+            pairs[2 * n + 1] = data[rev.Length - 2 * n];
+            grid[2 * i * cols + j] = data[2 * j + 2];
+            grid[2 * i * cols + cols + j] = data[2 * i * cols + 2];
+            columns[2 * i * cols + j] = pairs[2 * n + 1];
+            columns[2 * i * cols + cols + j] = data[2 * i * cols + 2];
+        }
+        CollectionAssert.AreEqual(pairs, d.ToArray<T>());
+        CollectionAssert.AreEqual(grid, horizontal.ToArray<T>());
+        CollectionAssert.AreEqual(columns, joined.ToArray<T>());
+        CollectionAssert.AreEqual(data, root.ToArray<T>());
+    }
+
+    [TestMethod]
+    public void CopiedMeshHasIndependentWritableCoordinates()
+    {
+        using var source = np.array(Enumerable.Range(0, 258).ToArray());
+        using var odd = source["1::2"];
+        using var rev = source["::-2"];
+        source.setflags(write: false);
+        var (x, y) = np.meshgrid(odd, rev);
+        using (x)
+        using (y)
+        {
+            var a = x.ToArray<int>();
+            var b = y.ToArray<int>();
+            for (int i = 0; i < 129 * 129; i++)
+            {
+                Assert.AreEqual(i % 129 * 2 + 1, a[i]);
+                Assert.AreEqual(257 - i / 129 * 2, b[i]);
+            }
+            Assert.IsTrue(x.Shape.IsWriteable && y.Shape.IsWriteable);
+            x[0, 0] = 917;
+            Assert.AreEqual(1, source.GetAtIndex<int>(1));
+            Assert.AreEqual(257, y.GetAtIndex<int>(0));
+        }
+    }
+}

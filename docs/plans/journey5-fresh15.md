@@ -59,3 +59,26 @@ The .NET 10 processes loaded the same Release engine on both hosts (SHA-256 `db6
 Of 4,163 rows, 773 fell below the floor and 167 exceeded the ceiling. Preserve the other exclusions in the screen. These include 110 metadata differences, 94 unchecked results, 34 different inputs across hosts, 33 type errors, 19 different operands within a host and nine value differences. Full value or order comparisons replayed the 95 Windows and 265 worker2 cases where aggregate agreement alone was inconclusive.
 
 Worker2's first pass used a 60-second quiet check and a continuous host monitor. It discarded 1,277 of 27,137 paired rounds and repeated 161 cases with too few clean samples. The final 10M float64 argsort repeated in alternating blocks of five windows to reduce frequency changes, retaining 13 of 20 rounds. Windows used separate CPU sets for discovery and prototype work. Discard every interval that overlapped prototype builds or experiments and rerun the 245 affected cases with too few remaining rounds. Replacements must have the same input and output hashes. All timed rows qualified on sample count.
+
+## First measured changes
+
+These are paired runs against the starting engine in fresh processes on each runtime. Each entry shows NPY/NS before → after, followed by the NumSharp speedup in parentheses. The earlier discovery scores use their own measured NumPy times. Do not divide a discovery score by a replay score. Group weights stay fixed within each comparison.
+
+| Group | Windows 8 | Windows 10 | Worker2 8 | Worker2 10 |
+| --- | --- | --- | --- | --- |
+| Inverse hyperbolic | 2.092 → 2.181 (1.04×) | 2.162 → 2.245 (1.04×) | 0.446 → 0.688 (1.54×) | 0.465 → 0.745 (1.60×) |
+| Inverse trig | 2.225 → 2.623 (1.18×) | 2.436 → 2.837 (1.16×) | 0.401 → 0.687 (1.71×) | 0.423 → 0.755 (1.78×) |
+| Circular trig | 2.115 → 2.978 (1.41×) | 2.222 → 3.127 (1.41×) | 0.919 → 1.367 (1.49×) | 0.939 → 1.547 (1.65×) |
+| Unique | 1.734 → 5.398 (3.11×) | 1.773 → 6.157 (3.47×) | 1.155 → 3.388 (2.93×) | 1.160 → 4.152 (3.58×) |
+| Sort, excluding 10M argsort | 1.595 → 2.400 (1.51×) | 1.588 → 2.423 (1.53×) | 0.906 → 1.352 (1.49×) | 1.004 → 1.523 (1.52×) |
+| Set algebra | 2.843 → 5.982 (2.10×) | 2.875 → 6.185 (2.15×) | 1.943 → 3.940 (2.03×) | 1.968 → 4.511 (2.29×) |
+
+The [first math pass](journey5-fresh15-angles.csv) covers 120 calls per machine and runtime. Its ranked subset contains 87 distinct calls accounting for 112 spellings. The 25 duplicate inverse hyperbolic aliases use the same operations and inputs. The float32 paths and integer lookups account for these gains. Float64 inverse functions remain open in this pass. The trial ran in both directions. The first call at 1K integers may use a different route after the 10M run has initialized the lookup. Both orders appear separately in the CSV. The digest of the result and the output metadata matched the original engine before timing. Of 4,500 guarded cases per machine and runtime, real native comparisons passed and no tested output changed. Decimal comparisons use a float64 proxy and some complex results still differ from NumPy.
+
+The [first sorting and set pass](journey5-fresh15-order.csv) covers 86 calls per machine and runtime. It measures the functional entry points once per input, including both components of unique counts in the timed call. The 10M tier uses 1M physical elements for allocation-heavy operations. The four actual 10M argsorts are separate. The data streams match the screening inputs. Signed zeros, stable ties and NaN handling have separate tests. Late outliers, descending integer ranges and repeated double prefixes exposed extra work on fallback. The next revision samples both ends and skips equal runs.
+
+### Remaining validation
+
+The layout campaign includes 18,408 cases on each machine and runtime. The corrected full-width fixture requires the second array to own its storage on both sides. It exposed an existing signed-byte `isin` bug with 594 false positives in 3,093 values. Both NumPy 2.4.2 and 2.5.4 and a direct membership check agreed. Keep this intentional correction separate from performance results. Other differences to audit include complex64 output for narrow inputs to `sort_complex`, signed-zero order, complex function accuracy and Decimal proxy comparisons.
+
+Float64 `arccosh` required scalar treatment around 2.0. After that adjustment, six prototype kernels each matched the original Linux scalar function on 137,625,600 inputs per runtime including random encodings and neighborhoods of the cutovers. Public dispatch, long-run timings and the full gate are independent checks.

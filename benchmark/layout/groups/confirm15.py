@@ -44,16 +44,20 @@ def time_rounds(fn, sides, reverse, rounds, ms):
 
 def run(args):
     pin(args.cpus)
-    pinned_check = args.partitions and args.check_only and np.__version__ == "2.4.2"
+    pinned_check = (args.partitions or args.real_math or args.fresh15) and args.check_only and np.__version__ == "2.4.2"
     if np.__version__ != "2.5.4" and not pinned_check:
         raise RuntimeError("Use the study's NumPy 2.5.4 environment")
     np.seterr(all="ignore")
     prepare_case, compare_result = prepare, None
     population = cases(survey=True)
     focused = (args.asin or args.exponential or args.logarithms or args.hyperbolic or args.radix
-               or args.atan2 or args.implementation or args.priorities or args.products or args.partitions)
+               or args.atan2 or args.implementation or args.priorities or args.products or args.partitions or args.real_math or args.fresh15)
     if focused:
-        if args.partitions:
+        if args.fresh15:
+            from fresh15 import campaign, fixture, compare as compare_result
+        elif args.real_math:
+            from real_math import campaign, fixture
+        elif args.partitions:
             from partitioning import campaign, fixture, compare as compare_result
         elif args.products:
             from products import campaign, fixture
@@ -102,7 +106,7 @@ def run(args):
             for name, send in workers.items():
                 results[name] = {}
                 tag, calls[name] = validate(case, paths[name], send, results[name], prepare_case,
-                                            audit_output=args.priorities or args.products or args.partitions,
+                                            audit_output=args.priorities or args.products or args.partitions or args.real_math or args.fresh15,
                                             compare_result=compare_result)
                 results[name]["check"] = tag
             record.update(results["cs"])
@@ -150,6 +154,8 @@ if __name__ == "__main__":
     suites.add_argument("--asin", action="store_true", help="Run the float64 arcsin campaign")
     suites.add_argument("--atan2", action="store_true", help="Run the dense arctan2 campaign")
     suites.add_argument("--radix", action="store_true", help="Run the Fourier prime-radix campaign")
+    suites.add_argument("--fresh15", action="store_true", help="Exercise each priority across dtypes and layout flags")
+    suites.add_argument("--real-math", action="store_true", help="Run unary math and arctan2 on both hosts")
     suites.add_argument("--partitions", action="store_true", help="Run the partition and argpartition cases")
     suites.add_argument("--products", action="store_true", help="Run the tensor product and broadcast cases")
     suites.add_argument("--priorities", action="store_true", help="Run the Fourier, powers and roots workloads")

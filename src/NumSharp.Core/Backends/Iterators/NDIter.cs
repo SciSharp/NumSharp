@@ -5017,7 +5017,7 @@ namespace NumSharp.Backends.Iteration
             dst.TensorEngine = engine;
             try
             {
-                if (!src.Shape.IsBroadcasted || !TryCopyBroadcastRuns(dst, src))
+                if (!MatrixCopy.TryFresh(dst, src) && (!src.Shape.IsBroadcasted || !TryCopyBroadcastRuns(dst, src)))
                     Copy(dst, src);
             }
             catch
