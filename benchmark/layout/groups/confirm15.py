@@ -50,9 +50,11 @@ def run(args):
     prepare_case = prepare
     population = cases(survey=True)
     focused = (args.asin or args.exponential or args.logarithms or args.hyperbolic or args.radix
-               or args.atan2 or args.implementation or args.priorities)
+               or args.atan2 or args.implementation or args.priorities or args.products)
     if focused:
-        if args.priorities:
+        if args.products:
+            from products import campaign, fixture
+        elif args.priorities:
             from priorities import campaign, fixture
         elif args.asin:
             from asin import campaign, fixture
@@ -97,7 +99,7 @@ def run(args):
             for name, send in workers.items():
                 results[name] = {}
                 tag, calls[name] = validate(case, paths[name], send, results[name], prepare_case,
-                                            audit_output=args.priorities)
+                                            audit_output=args.priorities or args.products)
                 results[name]["check"] = tag
             record.update(results["cs"])
             timed = {}
@@ -138,6 +140,7 @@ if __name__ == "__main__":
     suites.add_argument("--asin", action="store_true", help="Run the float64 arcsin campaign")
     suites.add_argument("--atan2", action="store_true", help="Run the dense arctan2 campaign")
     suites.add_argument("--radix", action="store_true", help="Run the Fourier prime-radix campaign")
+    suites.add_argument("--products", action="store_true", help="Run the tensor product and broadcast cases")
     suites.add_argument("--priorities", action="store_true", help="Run the Fourier, powers and roots workloads")
     suites.add_argument("--exponential", action="store_true", help="Run the exponential group and edge cases")
     suites.add_argument("--logarithms", action="store_true", help="Run the logarithm group and edge cases")

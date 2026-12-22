@@ -57,7 +57,8 @@ def compare(op, a, expect, actual, k):
         return "nonfinite"
     finite = np.isfinite(x)
     x, y = x[finite], y[finite]
-    if op in FFT + PRODUCTS + ["sum", "prod", "einsum", "vecmat", "vecdot", "vdot", "mean", "var", "std", "nanmean"]:
+    if op in FFT + PRODUCTS + ["linalg.matmul", "linalg.matrix_power", "linalg.multi_dot",
+                               "linalg.tensordot", "einsum-vector", "tensordot-vector"] + ["sum", "prod", "einsum", "vecmat", "vecdot", "vdot", "mean", "var", "std", "nanmean"]:
         # Allow accumulated rounding and cancellation only for the multi-term operations.
         eps = np.finfo(x.dtype).eps
         tol = (4 if x.itemsize == 2 else 128) * eps * max(1., float(np.max(abs(x), initial=0)))

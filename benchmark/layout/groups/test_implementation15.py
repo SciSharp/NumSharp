@@ -13,6 +13,25 @@ class ImplementationTests(unittest.TestCase):
     def setUpClass(cls):
         cls.rows = list(campaign())
 
+    def test_product_replay(self):
+        from cases import CODES, LAYOUTS
+        from products import campaign as products, fixture as inputs
+
+        rows = list(products())
+        self.assertEqual(len(rows), 1674)
+        self.assertEqual(len(set(rows)), len(rows))
+        self.assertEqual(sum(c[0].startswith("official") for c in rows), 96)
+        for op in ("matmul", "add", "multiply"):
+            self.assertEqual({c[2:4] for c in rows if c[1] == op and c[0] in ("product", "broadcast")},
+                             {(d, l) for d in CODES for l in LAYOUTS} - {("decimal", "unaligned")})
+        with tempfile.TemporaryDirectory() as folder:
+            for i, expected in ((0, "2d8ebb9ff0b012b2"), (16, "2a265fe4bfa8e9cc"), (48, "c1f9c0ea011073e4"),
+                                (64, "4ca8b022d0bd5a03"), (71, "6165d3786759560f"), (79, "aec5c1006d64f428")):
+                request, a, b, _ = inputs(rows[i], Path(folder))
+                self.assertEqual(request["Op"], rows[i][1])
+                self.assertEqual(hashlib.sha256(a.tobytes()).hexdigest()[:16], expected)
+                self.assertEqual(request["Right"], b.shape)
+
     def test_priority_replay(self):
         from cases import CODES, LAYOUTS
         from priorities import campaign as priorities, fixture as inputs
