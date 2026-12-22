@@ -98,6 +98,72 @@ foreach ($trial in 'original','sweep') {
 }
 ```
 
+## Worker2 priority gaps
+
+[Report](../../../docs/plans/worker2-priority-gaps.md) · [Direct comparisons](../../../docs/plans/worker2-priority-gaps-paired.csv) · [All fifteen groups](../../../docs/plans/worker2-priority-gaps-screen.csv)
+
+Run `python -B summarize_priority_gaps.py` here to reconstruct the weighted
+screen and the paired scores. It verifies the membership of each group
+against the original survey, including the dtype and tier of every spelling.
+`python -B -m unittest test_implementation15.ImplementationTests.test_priority_replay`
+checks case IDs, layout coverage and seeded input hashes.
+
+Use the [two Release probe directories](#hyperbolic-group-replay) with the
+same GroupProbe assembly in both. Select the .NET runtime by the build in
+each directory. Generate separate outputs for each host, runtime and order.
+The original FFT tiers use matrix sides 31, 316 and 1000. The inverse cases
+use spectra produced by NumPy. The seed dtype in the ranking can differ
+from the actual input dtype of an inverse transform.
+
+```powershell
+$plan = '../../../docs/plans/worker2-priority-gaps'
+$paired = Import-Csv "$plan-paired.csv" | Where-Object { $_.host -eq 'local' -and $_.runtime -eq '10' }
+$paired.id -join ' ' | Set-Content -Encoding ascii ranked.txt
+$probes = @('--priorities','--dll','after/GroupProbe.dll','--previous','before/GroupProbe.dll')
+try {
+    $env:NUMSHARP_DEBUG_GUARD_PAGES = '1'
+    (0..5593) -join ' ' | Set-Content -Encoding ascii all.txt
+    python -B confirm15.py check.jsonl @probes --cpus 2 4 --ids all.txt --check-only
+} finally {
+    $env:NUMSHARP_DEBUG_GUARD_PAGES = $null
+}
+python -B confirm15.py forward.jsonl @probes --cpus 2 4 --ids ranked.txt --rounds 9 --ms 10
+python -B confirm15.py reverse.jsonl @probes --cpus 6 8 --ids ranked.txt --rounds 9 --ms 10 --reverse
+```
+
+The archived guard run separates the 45 largest official fixtures from the
+5,549 smaller cases. To reproduce that selection, take the IDs from the
+[checks](../../../docs/plans/worker2-priority-gaps-checks.csv) for one host
+and runtime. The paired run checks every ranked case again before timing.
+For the [layout measurements](../../../docs/plans/worker2-priority-gaps-sweep.csv),
+take the corresponding IDs and use seven rounds at 4 ms. Worker2 also
+requires a quiet start and full monitoring of all participating processes.
+Discard an entire round if any participant is flagged.
+
+### Tensor products and broadcast arithmetic
+
+The [follow-up report](../../../docs/plans/worker2-priority-products.md)
+uses `74f968d6` and `bf91a203` as the two engine builds. Use the same
+commands as above with `--products` in place of `--priorities` and use
+`worker2-priority-products` as the plan stem. Take the ID list for
+each run from its [paired](../../../docs/plans/worker2-priority-products-paired.csv),
+[check](../../../docs/plans/worker2-priority-products-checks.csv) or
+[sweep](../../../docs/plans/worker2-priority-products-sweep.csv) file,
+filtering by host and runtime before selecting IDs. Products and earlier
+priorities use independent ID spaces. `python -B -m unittest test_implementation15`
+also checks the corresponding products, broadcast shapes and input hashes.
+
+### Cube-root controls
+
+For the [final cube-root comparison](../../../docs/plans/worker2-priority-roots.md),
+use `--priorities` and the `worker2-priority-roots` plan stem. Use
+`bf91a203` for the baseline and `c848608f` for the candidate. The
+[checks](../../../docs/plans/worker2-priority-roots-checks.csv) include
+the largest cube-root fixtures. The other priority cases are unchanged.
+Keep the separate [ranked timings](../../../docs/plans/worker2-priority-roots-official.csv)
+and [layout timings](../../../docs/plans/worker2-priority-roots-sweep.csv)
+out of the earlier paired denominator.
+
 ## Exponential group replay
 
 [Results](../../../docs/plans/exponential-journey5.md) · [Cases](../../../docs/plans/exponential-journey5-cases.csv)
