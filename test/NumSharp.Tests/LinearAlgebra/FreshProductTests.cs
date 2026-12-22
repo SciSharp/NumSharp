@@ -127,6 +127,92 @@ public class FreshProductTests
     }
 
     [TestMethod]
+    public void VecdotBroadcastsMultipleOuterAxesAndReadsAReversedCore()
+    {
+        // np.vecdot(arange(30).reshape(2,1,3,5)[...,::-1], arange(20).reshape(4,1,5))
+        int[] expected = [10, 60, 110, 60, 235, 410, 110, 410, 710, 160, 585, 1010,
+            160, 210, 260, 585, 760, 935, 1010, 1310, 1610, 1435, 1860, 2285];
+        Check<sbyte>();
+        Check<byte>();
+        Check<short>();
+        Check<ushort>();
+        Check<int>();
+        Check<uint>();
+        Check<long>();
+        Check<ulong>();
+        Check<Half>();
+
+        void Check<T>() where T : unmanaged, INumberBase<T>
+        {
+            using var x = np.array(Enumerable.Range(0, 30).Select(T.CreateTruncating).ToArray());
+            using var y = np.array(Enumerable.Range(0, 20).Select(T.CreateTruncating).ToArray());
+            using var a = x.reshape(2, 1, 3, 5);
+            using var b = y.reshape(4, 1, 5);
+            using var rev = a["...,::-1"];
+            using var result = np.vecdot(rev, b);
+            CollectionAssert.AreEqual(new long[] { 2, 4, 3 }, result.shape);
+            CollectionAssert.AreEqual(expected.Select(T.CreateTruncating).ToArray(), result.ToArray<T>());
+        }
+    }
+
+    [TestMethod]
+    public void BooleanContractionsFindLateMatchesAndHandlePartialVectors()
+    {
+        var x = new bool[3 * 257];
+        x[2 * 257 - 1] = true;
+        for (int k = 0; k < 257; k += 8) x[2 * 257 + k] = true;
+        using var owner = np.array(x);
+        using var matrix = owner.reshape(3, 257);
+        using var a = matrix[":,::2"];
+        a.setflags(write: false);
+        foreach (int width in new[] { 15, 16, 17, 23, 31, 32, 33, 47, 64, 65 })
+        {
+            // NumPy gives an empty intersection, the final row of b,
+            // then every column. Both views end on the final input byte.
+            var data = Enumerable.Range(0, 129 * width).Select(i => i % 7 == 1).ToArray();
+            using var right = np.array(data);
+            using var b = right.reshape(129, width);
+            using var product = np.matmul(a, b);
+            var expected = new bool[3 * width];
+            Array.Copy(data, 128 * width, expected, width, width);
+            Array.Fill(expected, true, 2 * width, width);
+            CollectionAssert.AreEqual(expected, product.ToArray<bool>());
+        }
+        using var expanded = a.reshape(3, 1, 129);
+        using var weights = np.array(Enumerable.Range(0, 2 * 129).Select(i => i == 128 || i == 130).ToArray());
+        using var rows = weights.reshape(2, 129);
+        using var dot = np.vecdot(expanded, rows);
+        CollectionAssert.AreEqual(new[] { false, false, true, false, true, false }, dot.ToArray<bool>());
+    }
+
+    [TestMethod]
+    public void HalfCrossRoundsEachProductBeforeSubtracting()
+    {
+        // NumPy 2.5.4. Narrowing just the final differences gives
+        // 52021, 17192 and 16985 in place of 52022, 17194 and 16986.
+        ushort[] x = [49674, 49086, 47624, 17282, 49511, 16823, 49508, 48431, 15792];
+        ushort[] y = [15221, 17223, 47532, 17161, 17108, 16102, 50096, 16578, 17001];
+        ushort[] z = [17438, 49584, 51351, 52022, 17194, 19860, 51081, 16986, 51634];
+        foreach (int rows in new[] { 8, 9, 10, 17, 129 })
+        {
+            var a = Enumerable.Range(0, rows * 3).Select(i => BitConverter.UInt16BitsToHalf(x[i % 9])).ToArray();
+            var b = Enumerable.Range(0, rows * 3).Select(i => BitConverter.UInt16BitsToHalf(y[i % 9])).ToArray();
+            using var left = np.array(a);
+            using var storage = np.array(Enumerable.Reverse(b).ToArray());
+            using var reverse = storage["::-1"];
+            using var right = np.array(b);
+            using var matrix = left.reshape(rows, 3);
+            using var dense = right.reshape(rows, 3);
+            using var strided = reverse.reshape(rows, 3);
+            using var product = np.cross(matrix, dense);
+            using var viewProduct = np.cross(matrix, strided);
+            var expected = Enumerable.Range(0, rows * 3).Select(i => z[i % 9]).ToArray();
+            CollectionAssert.AreEqual(expected, product.ToArray<Half>().Select(BitConverter.HalfToUInt16Bits).ToArray());
+            CollectionAssert.AreEqual(expected, viewProduct.ToArray<Half>().Select(BitConverter.HalfToUInt16Bits).ToArray());
+        }
+    }
+
+    [TestMethod]
     public void MatrixVectorReadsOffsetsAndFinalPartialRows()
     {
         foreach (int k in new[] { 1, 7, 8, 15, 16, 17, 31, 32, 33, 65, 257 })

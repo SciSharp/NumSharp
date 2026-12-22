@@ -74,10 +74,40 @@ internal static unsafe class CrossProduct
         return offset;
     }
 
+    // At least three rows remain, so the dense eight-lane load and
+    // the store two lanes into the next output row both fit.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector256<float> LoadHalfPair(ushort* p, long row, long col)
+    {
+        var bits = row == 3 && col == 1 ? Vector128.Load(p) :
+            Vector128.Create(p[0], p[col], p[2 * col], p[row], p[row + col], p[row + 2 * col], (ushort)0, (ushort)0);
+        return DirectILKernelGenerator.HalfWiden8V(bits);
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static bool Rows<T>(T* x, T* y, T* dst, long rx, long ry, long sx, long sy, long n)
         where T : unmanaged, INumberBase<T>
     {
+        if (typeof(T) == typeof(Half) && Avx2.IsSupported)
+        {
+            // Two triples per vector. Round each product back to Half
+            // before subtracting, exactly as the component ufuncs do.
+            var left = Vector256.Create(1, 2, 0, 4, 5, 3, 1, 2);
+            var right = Vector256.Create(2, 0, 1, 5, 3, 4, 2, 0);
+            for (; n >= 3; n -= 2, x += 2 * rx, y += 2 * ry, dst += 6)
+            {
+                var a = LoadHalfPair((ushort*)x, rx, sx);
+                var b = LoadHalfPair((ushort*)y, ry, sy);
+                var p = Avx2.PermuteVar8x32(a, left) * Avx2.PermuteVar8x32(b, right);
+                var q = Avx2.PermuteVar8x32(a, right) * Avx2.PermuteVar8x32(b, left);
+                var u = DirectILKernelGenerator.HalfWiden8V(DirectILKernelGenerator.HalfNarrow8V(p));
+                var v = DirectILKernelGenerator.HalfWiden8V(DirectILKernelGenerator.HalfNarrow8V(q));
+                var r = DirectILKernelGenerator.HalfNarrow8V(u - v);
+                var exponent = Vector128.Create((ushort)0x7c00);
+                if (Vector128.EqualsAny(r & exponent, exponent)) return false;
+                r.Store((ushort*)dst);
+            }
+        }
         if (sx == 1 && sy == 1 && rx == 3 && ry == 3)
         {
             // A pair of vectors fits in six lanes. The last two lanes

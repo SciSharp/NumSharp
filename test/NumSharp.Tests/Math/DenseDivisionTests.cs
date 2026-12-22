@@ -58,6 +58,39 @@ public class DenseDivisionTests
     }
 
     [TestMethod]
+    public void MultiplyKeepsBothCrossTermsAndWrapsAt64Bits()
+    {
+        Check<long>();
+        Check<ulong>();
+
+        static void Check<T>() where T : unmanaged, IBinaryInteger<T>
+        {
+            // Include all products of the boundaries around the low
+            // word and sign bit, plus a final incomplete vector.
+            ulong[] bits = [0, 1, uint.MaxValue, 1UL << 32, (1UL << 32) + 1,
+                long.MaxValue, 1UL << 63, ulong.MaxValue];
+            var a = Enumerable.Range(0, 259).Select(i => T.CreateTruncating(bits[i / 8 % 8])).ToArray();
+            var b = Enumerable.Range(0, a.Length).Select(i => T.CreateTruncating(bits[i % 8])).ToArray();
+            using var owner = np.array(new[] { T.Zero }.Concat(a).ToArray());
+            using var x = owner["1:"];
+            x.setflags(write: false);
+            using var y = np.array(b);
+            var factor = T.CreateTruncating(0x80000001ffffffffUL);
+            using var scalar = NDArray.Scalar(factor);
+            using var pair = np.multiply(x, y);
+            using var square = np.multiply(y, y);
+            using var left = np.multiply(scalar, y);
+            using var right = np.multiply(x, scalar);
+            CollectionAssert.AreEqual(a.Zip(b, Product).ToArray(), pair.ToArray<T>());
+            CollectionAssert.AreEqual(b.Select(v => Product(v, v)).ToArray(), square.ToArray<T>());
+            CollectionAssert.AreEqual(b.Select(v => Product(factor, v)).ToArray(), left.ToArray<T>());
+            CollectionAssert.AreEqual(a.Select(v => Product(v, factor)).ToArray(), right.ToArray<T>());
+
+            static T Product(T x, T y) => T.CreateTruncating(BigInteger.CreateChecked(x) * BigInteger.CreateChecked(y));
+        }
+    }
+
+    [TestMethod]
     public void IntegerDivisionUsesFloorAndWrapsTheOverflowPair()
     {
         Check<sbyte>();

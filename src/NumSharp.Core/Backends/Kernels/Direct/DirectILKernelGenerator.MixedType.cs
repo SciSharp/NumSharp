@@ -113,6 +113,12 @@ namespace NumSharp.Backends.Kernels
         /// </summary>
         private static MixedTypeKernel GenerateMixedTypeKernel(MixedTypeKernelKey key)
         {
+#if NET8_0
+            if (key.Op == BinaryOp.Multiply && key.IsSameType && key.ResultType is NPTypeCode.Int64 or NPTypeCode.UInt64 &&
+                key.Path is ExecutionPath.SimdFull or ExecutionPath.SimdScalarLeft or ExecutionPath.SimdScalarRight &&
+                System.Runtime.Intrinsics.X86.Avx2.IsSupported && !System.Runtime.Intrinsics.X86.Avx512DQ.VL.IsSupported)
+                return Int64Multiply.Kernel(key.Path);
+#endif
             if (key.Op == BinaryOp.Multiply && key.IsSameType && key.ResultType is NPTypeCode.Byte or NPTypeCode.SByte &&
                 key.Path is ExecutionPath.SimdFull or ExecutionPath.SimdScalarLeft or ExecutionPath.SimdScalarRight &&
                 System.Runtime.Intrinsics.X86.Avx2.IsSupported)

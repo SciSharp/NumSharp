@@ -235,6 +235,37 @@ namespace NumSharp.Backends
                     c[i] = DotBoolValues(a + i * aStride0, b, aStride1, bStride0, K);
                 return;
             }
+            // A true left element contributes an entire row of the
+            // right matrix. Stop a block once all its columns are true,
+            // just as BOOL_matmul_inner_noblas stops each scalar dot.
+            if (bStride1 == 1 && N >= 16 && K >= 8 && Vector128.IsHardwareAccelerated &&
+                DirectILKernelGenerator.Enabled)
+            {
+                for (long i = 0; i < M; i++)
+                {
+                    bool* row = a + i * aStride0;
+                    long first = 0;
+                    while (first < K && !row[first * aStride1]) first++;
+                    for (long j = 0; j < N; j += 16)
+                    {
+                        // The last vector may overlap its predecessor.
+                        // Both read only the original rows and agree on
+                        // the overlap. Neither runs beyond column N.
+                        long col = Math.Min(j, N - 16);
+                        var bits = Vector128<byte>.Zero;
+                        for (long k = first; k < K; k++)
+                        {
+                            if (!row[k * aStride1]) continue;
+                            bits |= Vector128.Load((byte*)b + k * bStride0 + col);
+                            if (!Vector128.EqualsAny(bits, Vector128<byte>.Zero)) break;
+                        }
+                        // A nonzero input byte need not be canonical.
+                        var zero = Vector128.Equals(bits, Vector128<byte>.Zero);
+                        (Vector128.Create((byte)1) & ~zero).Store((byte*)c + i * N + col);
+                    }
+                }
+                return;
+            }
             new UnmanagedSpan<bool>(c, M * N).Clear();
             MatMulStridedBool(a, aStride0, aStride1, b, bStride0, bStride1, c, M, N, K);
         }

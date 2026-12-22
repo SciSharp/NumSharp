@@ -9,6 +9,57 @@ namespace NumSharp.Tests.Fuzz;
 public class FreshPriorityOracleTests
 {
     [TestMethod]
+    public void UInt64ProductsOnBothSidesOfTheWordBoundary()
+    {
+        // NumPy 2.5.4, a = np.resize(z, (5, 259)). The reversed
+        // and repeated operands both exercise a non-vector tail.
+        ulong[] bits = [0, 1, uint.MaxValue, 1UL << 32, (1UL << 32) + 1,
+            long.MaxValue, 1UL << 63, ulong.MaxValue];
+        using var input = np.array(Enumerable.Range(0, 5 * 259).Select(i => bits[i % 8]).ToArray());
+        using var factor = NDArray.Scalar(0x80000001ffffffffUL);
+        using var product = np.multiply(input, factor);
+        ulong[] scaled = [0, 9223372045444710399, 9223372023969873921, 18446744069414584320,
+            9223372041149743103, 18446744065119617025, 9223372036854775808, 9223372028264841217];
+        CollectionAssert.AreEqual(Enumerable.Range(0, 5 * 259).Select(i => scaled[i % 8]).ToArray(),
+            product.ToArray<ulong>());
+        using var a = input.reshape(5, 259);
+        using var reverse = a[":,::-1"];
+        using var column = a[":,:1"];
+        using var repeated = np.broadcast_to(column, new Shape(5, 259));
+        using var backward = np.vecdot(reverse, a);
+        using var broadcast = np.vecdot(repeated, a);
+        CollectionAssert.AreEqual(new ulong[] { 18446743798831644737, 18446744073709551585,
+            18446744073709551521, 97, 18446743798831644737 }, backward.ToArray<ulong>());
+        CollectionAssert.AreEqual(new ulong[] { 0, 18446743936270598144, 9223372036854775808,
+            420906794976, 279172874208 }, broadcast.ToArray<ulong>());
+    }
+
+    [TestMethod]
+    public void ReversedBooleanBatchesWithPartialMatches()
+    {
+        using var first = np.array(Enumerable.Range(0, 2 * 5 * 129).Select(i => i % 13 == 0).ToArray());
+        using var second = np.array(Enumerable.Range(0, 129 * 17).Select(i => i % 19 == 0).ToArray());
+        using var x = first.reshape(2, 5, 129);
+        using var a = x["...,::-1"];
+        using var b = second.reshape(129, 17);
+        using var product = np.matmul(a, b);
+        // np.packbits(a @ b, axis=-1).ravel() on NumPy 2.5.4
+        byte[] packed = [181, 106, 0, 213, 169, 0, 86, 165, 0, 90, 149, 128, 106, 86, 128,
+            169, 90, 128, 165, 106, 128, 149, 171, 0, 86, 173, 0, 90, 181, 0];
+        var values = product.ToArray<bool>();
+        Assert.AreEqual(170, values.Length);
+        for (int i = 0; i < values.Length; i++)
+        {
+            int col = i % 17;
+            Assert.AreEqual((packed[3 * (i / 17) + col / 8] & (128 >> (col % 8))) != 0, values[i]);
+        }
+        using var vector = np.array(Enumerable.Range(0, 129).Select(i => i % 17 == 0).ToArray());
+        using var dot = np.vecdot(a, vector);
+        CollectionAssert.AreEqual(new[] { true, false, false, true, true, false, false, true, true, true },
+            dot.ToArray<bool>());
+    }
+
+    [TestMethod]
     public void FreshVectorStridesAndScalarOwnership()
     {
         // np.empty((0, 3), dtype=np.int64), NumPy 2.4.2 and 2.5.4.
