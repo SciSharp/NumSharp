@@ -897,6 +897,25 @@ namespace NumSharp
         [NDScoped]
         public static NDMatrix operator >>(NDMatrix left, object right) => Elementwise((NDArray)left >> right, left);
 
+        /// <summary>Elementwise left shift by an expression: an expression, whose value is a matrix.</summary>
+        /// <param name="left">The values, captured by reference: they are read when the expression is evaluated.</param>
+        /// <param name="right">The shift counts.</param>
+        /// <returns>The node.</returns>
+        /// <exception cref="ArgumentNullException">An operand is null.</exception>
+        /// <exception cref="ObjectDisposedException">The matrix was disposed.</exception>
+        /// <remarks>Beside (matrix, object) the base class' (array, expression) would not be looked at.</remarks>
+        public static Backends.Iteration.NDExpr operator <<(NDMatrix left, Backends.Iteration.NDExpr right)
+            => Backends.Iteration.NDExpr.LeftShift(left, right);
+
+        /// <summary>Elementwise right shift by an expression: an expression, whose value is a matrix.</summary>
+        /// <param name="left">The values, captured by reference: they are read when the expression is evaluated.</param>
+        /// <param name="right">The shift counts.</param>
+        /// <returns>The node.</returns>
+        /// <exception cref="ArgumentNullException">An operand is null.</exception>
+        /// <exception cref="ObjectDisposedException">The matrix was disposed.</exception>
+        public static Backends.Iteration.NDExpr operator >>(NDMatrix left, Backends.Iteration.NDExpr right)
+            => Backends.Iteration.NDExpr.RightShift(left, right);
+
         #endregion
 
         #region Comparisons (elementwise, bool matrix)

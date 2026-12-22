@@ -63,36 +63,53 @@ namespace NumSharp.Backends.Iteration
     {
         /// <summary>A strong node's dtype, or the NEP50 DEFAULT dtype a weak literal takes when no array adopts it.</summary>
         public readonly NPTypeCode Code;
+
+        /// <summary>The kind of a weak literal, else <see cref="NDExprWeak.None"/>.</summary>
         public readonly NDExprWeak Weak;
 
-        private NDExprTypeInfo(NPTypeCode code, NDExprWeak weak)
+        /// <summary>The dtype of the C# type a weak literal was written with; <see cref="Code"/> for a strong node.</summary>
+        public readonly NPTypeCode Own;
+
+        /// <summary>A typing result.</summary>
+        /// <param name="code">The dtype, or a weak literal's default.</param>
+        /// <param name="weak">The kind of a weak literal, or none.</param>
+        /// <param name="own">The dtype of a literal's C# type.</param>
+        private NDExprTypeInfo(NPTypeCode code, NDExprWeak weak, NPTypeCode own)
         {
             Code = code;
             Weak = weak;
+            Own = own;
         }
 
+        /// <summary>Whether this is a literal that adopts another operand's dtype.</summary>
         public bool IsWeak => Weak != NDExprWeak.None;
 
         /// <summary>NEP50 default when a weak scalar meets no array: bool→bool, int→int64 (uint64 past long.MaxValue), float→float64, complex→complex128.</summary>
         public NPTypeCode DefaultCode => Code;
 
-        public static NDExprTypeInfo Strong(NPTypeCode code) => new(code, NDExprWeak.None);
-        public static readonly NDExprTypeInfo WeakBool = new(NPTypeCode.Boolean, NDExprWeak.Bool);
-        public static readonly NDExprTypeInfo WeakInt = new(NPTypeCode.Int64, NDExprWeak.Int);
-        public static readonly NDExprTypeInfo WeakUInt64 = new(NPTypeCode.UInt64, NDExprWeak.Int);
-        public static readonly NDExprTypeInfo WeakFloat = new(NPTypeCode.Double, NDExprWeak.Float);
-        public static readonly NDExprTypeInfo WeakComplex = new(NPTypeCode.Complex, NDExprWeak.Complex);
+        /// <summary>A node with a dtype of its own.</summary>
+        /// <param name="code">The dtype.</param>
+        /// <returns>The typing result.</returns>
+        public static NDExprTypeInfo Strong(NPTypeCode code) => new(code, NDExprWeak.None, code);
+
+        /// <summary>A weak literal.</summary>
+        /// <param name="kind">Its kind.</param>
+        /// <param name="own">The dtype of its C# type.</param>
+        /// <param name="pastInt64">Whether it is an integer that only uint64 holds, which is what decides the dtype it has alone.</param>
+        /// <returns>The typing result.</returns>
+        internal static NDExprTypeInfo Literal(NDExprWeak kind, NPTypeCode own, bool pastInt64 = false)
+            => new(pastInt64 ? NPTypeCode.UInt64 : NDExprTypeRules.DefaultOf(kind), kind, own);
 
         /// <summary>The weak scalar a C# number stands for as an operand: Python's int, float or complex.</summary>
         /// <param name="clr">The number's own dtype: an integer one, float32, float64 or complex128
         /// (<see cref="NDArray.WasPythonLiteral"/> marks no other).</param>
         /// <returns>Its typing result.</returns>
-        internal static NDExprTypeInfo OfLiteral(NPTypeCode clr) => clr switch
+        internal static NDExprTypeInfo OfLiteral(NPTypeCode clr) => Literal(clr switch
         {
-            NPTypeCode.Single or NPTypeCode.Double => WeakFloat,
-            NPTypeCode.Complex => WeakComplex,
-            _ => WeakInt,
-        };
+            NPTypeCode.Single or NPTypeCode.Double => NDExprWeak.Float,
+            NPTypeCode.Complex => NDExprWeak.Complex,
+            _ => NDExprWeak.Int,
+        }, clr);
     }
 
     /// <summary>
@@ -331,6 +348,45 @@ namespace NumSharp.Backends.Iteration
                     // f4+1j lands on Complex where NumPy narrows to complex64 (width-only divergence).
                     return NPTypeCode.Complex;
             }
+        }
+
+        /// <summary>
+        /// The dtype a two-operand ufunc promotes its operands to. It is <see cref="PromoteMixed(in NDExprTypeInfo, in NDExprTypeInfo)"/>,
+        /// np.result_type, but for a literal beside an operand of a lower kind, which has no dtype for it to adopt: there the
+        /// ufuncs keep the width of its C# type, <c>bool * (short)2</c> int16 and <c>int8 * 2f</c> float32, where np.where, np.clip
+        /// and np.select go to Python's int64 and float64.
+        /// </summary>
+        /// <param name="l">The first operand.</param>
+        /// <param name="r">The second operand.</param>
+        /// <returns>The common dtype.</returns>
+        /// <remarks>Read from the table the ufuncs read (<see cref="np._FindCommonArrayScalarType(NPTypeCode, NPTypeCode)"/>), so an
+        /// expression and its statements cannot come apart. NumPy has no such literals: <c>int</c> and <c>double</c>, its int and
+        /// float, are typed alike by both rules.</remarks>
+        internal static NPTypeCode PromoteUfunc(in NDExprTypeInfo l, in NDExprTypeInfo r)
+        {
+            if (l.IsWeak == r.IsWeak)
+                return PromoteMixed(l, r);
+            var weak = l.IsWeak ? l : r;
+            var strong = l.IsWeak ? r.Code : l.Code;
+            return np._FindCommonArrayScalarType(strong, weak.Own);
+        }
+
+        /// <summary>
+        /// The one range check of a literal that the loop's dtype does not show. NumPy meets a bool array and a Python int in the
+        /// int64 loop, in a comparison too, so an int past it is refused, although the loop here is the uint64 one of a C#
+        /// <c>ulong</c>.
+        /// </summary>
+        /// <param name="l">The first operand of a two-operand ufunc.</param>
+        /// <param name="r">The second operand.</param>
+        /// <param name="loop">The ufunc's loop; a float loop rounds any int.</param>
+        /// <exception cref="OverflowError">The int does not fit (<c>Python int too large to convert to C long</c>), as beside an
+        /// array (<see cref="DefaultEngine.CheckWeakPyIntOperand"/>).</exception>
+        internal static void CheckIntBesideBool(in NDExprTypeInfo l, in NDExprTypeInfo r, NPTypeCode loop)
+        {
+            if (IsIntegerKind(loop) && (IsPastInt64(l) && r is { IsWeak: false, Code: NPTypeCode.Boolean } || IsPastInt64(r) && l is { IsWeak: false, Code: NPTypeCode.Boolean }))
+                CheckPyIntPacksIntoLoop(ulong.MaxValue, NPTypeCode.Boolean);
+
+            static bool IsPastInt64(in NDExprTypeInfo literal) => literal is { Weak: NDExprWeak.Int, Code: NPTypeCode.UInt64 };
         }
 
         /// <summary>
@@ -820,11 +876,11 @@ namespace NumSharp.Backends.Iteration
         {
             switch (_kind)
             {
-                case NDExprLiteralKind.Bool: return NDExprTypeInfo.WeakBool;
-                case NDExprLiteralKind.Int: return NDExprTypeInfo.WeakInt;
-                case NDExprLiteralKind.UInt64: return NDExprTypeInfo.WeakUInt64;
-                case NDExprLiteralKind.Float: return NDExprTypeInfo.WeakFloat;
-                case NDExprLiteralKind.Complex: return NDExprTypeInfo.WeakComplex;
+                case NDExprLiteralKind.Bool: return NDExprTypeInfo.Literal(NDExprWeak.Bool, _own);
+                case NDExprLiteralKind.Int: return NDExprTypeInfo.Literal(NDExprWeak.Int, _own);
+                case NDExprLiteralKind.UInt64: return NDExprTypeInfo.Literal(NDExprWeak.Int, _own, pastInt64: true);
+                case NDExprLiteralKind.Float: return NDExprTypeInfo.Literal(NDExprWeak.Float, _own);
+                case NDExprLiteralKind.Complex: return NDExprTypeInfo.Literal(NDExprWeak.Complex, _own);
                 default:
                     // Half / decimal / char: a NumPy-scalar-like STRONG literal — records itself like
                     // any strong node and takes part in promotion as a 0-d array of its dtype.
@@ -869,7 +925,7 @@ namespace NumSharp.Backends.Iteration
         {
             var lt = _left.InferType(inputTypes, nodeTypes);
             var rt = _right.InferType(inputTypes, nodeTypes);
-            var common = NDExprTypeRules.PromoteMixed(lt, rt);
+            var common = NDExprTypeRules.PromoteUfunc(lt, rt);
             bool intish = common == NPTypeCode.Boolean || NDExprTypeRules.IsIntegerKind(common);
 
             NPTypeCode result = _op switch
@@ -928,6 +984,7 @@ namespace NumSharp.Backends.Iteration
                 _ => common,
             };
 
+            NDExprTypeRules.CheckIntBesideBool(lt, rt, result);
             ResolveChild(_left, lt, result, nodeTypes);
             ResolveChild(_right, rt, result, nodeTypes);
             nodeTypes[this] = result;
@@ -1250,9 +1307,11 @@ namespace NumSharp.Backends.Iteration
 
             // NumPy 2.x compares an OUT-OF-RANGE Python int exactly instead of raising the
             // OverflowError arithmetic gives (probed: uint64 > -1 is True, int8 > 300 is False,
-            // int8 + 300 raises; 2**64 - 1 > -1 is True, two literals at int64). Adopt the literal
+            // int8 + 300 raises; 2**64 - 1 > -1 is True, two literals at int64). Only beside an integer
+            // array: a bool one compares in the int64 loop, which an int past it does not fit. Adopt the literal
             // at Decimal — exact for every integer dtype and every Python int a C# literal can
             // spell — so ComparisonType promotes the whole compare to Decimal.
+            NDExprTypeRules.CheckIntBesideBool(lt, rt, NPTypeCode.Int64);
             if (lt.IsWeak && _left is ConstNode l && l.IsOutOfRangeIntegerFor(common)
                 || rt.IsWeak && _right is ConstNode r && r.IsOutOfRangeIntegerFor(common))
                 common = NPTypeCode.Decimal;
@@ -1272,8 +1331,9 @@ namespace NumSharp.Backends.Iteration
         {
             var lt = _left.InferType(inputTypes, nodeTypes);
             var rt = _right.InferType(inputTypes, nodeTypes);
-            var common = NDExprTypeRules.PromoteMixed(lt, rt);
+            var common = NDExprTypeRules.PromoteUfunc(lt, rt);
 
+            NDExprTypeRules.CheckIntBesideBool(lt, rt, common);
             ResolveChild(_left, lt, common, nodeTypes);
             ResolveChild(_right, rt, common, nodeTypes);
             nodeTypes[this] = common;

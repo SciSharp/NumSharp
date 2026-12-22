@@ -1357,6 +1357,8 @@ namespace NumSharp.Backends.Iteration
                 throw NoLongerApplies();
             if (@out is not null)
                 NumSharpException.ThrowIfNotWriteable(@out.Shape, "output array");
+            if (NDExprOverSubclass.Applies(_root, null))
+                return NDExprOverSubclass.Evaluate(_root, null, @out);
             return Run(inputs.Length == 0 ? TensorEngine.Default : inputs[0].TensorEngine, inputs, @out);
         }
 
@@ -1428,6 +1430,8 @@ namespace NumSharp.Backends.Iteration
 
             if (@out is not null)
                 NumSharpException.ThrowIfNotWriteable(@out.Shape, "output array");
+            if (NDExprOverSubclass.Applies(_root, operands))
+                return NDExprOverSubclass.Evaluate(_root, operands, @out);
             var inputs = operands;
             if (_sources is not null)
             {

@@ -323,25 +323,31 @@ namespace NumSharp
         /// <summary>An output in the dtype <c>otypes</c> asks for.</summary>
         /// <param name="result">The output in the delegate's dtype; released when another array takes its place.</param>
         /// <param name="k">The output's position.</param>
-        /// <returns>The output, cast when its dtype is another one.</returns>
+        /// <returns>The output, cast when its dtype is another one; a matrix stays one, as in NumPy's
+        ///     <c>asanyarray(result, dtype)</c>.</returns>
+        [NDScoped]
         private NDArray InOutputDtype(NDArray result, int k)
         {
             if (_otypes is null || Equals(result.dtype, _otypes[k]))
                 return result;
             using (result)
-                return result.astype(_otypes[k]);
+                return NDSubclass.ArrayWrap(result.astype(_otypes[k]), null, result, null, null);
         }
 
-        /// <summary>The values of a flat array as an array laid out like another.</summary>
-        /// <param name="model">A dense array of any axis order, as an evaluation makes them.</param>
+        /// <summary>The values of a flat array as an array laid out like another, and of its class.</summary>
+        /// <param name="model">A dense array of any axis order, as an evaluation makes them: a matrix when an argument is
+        ///     one.</param>
         /// <param name="values">As many values, in the order of <paramref name="model"/>'s memory.</param>
         /// <returns>A new array of <paramref name="model"/>'s shape and strides.</returns>
+        /// <remarks>NumPy's ufunc gives every output the class of its arguments. The values are laid out over a plain view, because
+        ///     library code never hands a matrix to a function of np, and the class is put on at the end.</remarks>
+        [NDScoped]
         private static unsafe NDArray InMemoryOrderOf(NDArray model, NDArray values)
         {
-            var result = np.empty_like(model, values.dtype);
+            var result = np.empty_like(NDSubclass.PlainView(model), values.dtype);
             long bytes = values.size * values.dtypesize;
             Buffer.MemoryCopy(values.Address, result.Address, bytes, bytes);
-            return result;
+            return NDSubclass.ArrayWrap(result, null, model, null, null);
         }
 
         /// <summary>Where one component of what the delegate returns is put aside.</summary>

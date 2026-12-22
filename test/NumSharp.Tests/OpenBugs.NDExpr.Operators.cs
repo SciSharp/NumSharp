@@ -10,70 +10,54 @@ namespace NumSharp.Tests
     public partial class OpenBugsNDExprTests
     {
         // ============================================================================
-        //  FINDING 3: what a natural spelling means depends on C# overload resolution, and it goes wrong three ways.
-        //
-        //  Every operator between an NDExpr and 23 other operand types was compiled in both orders under C# 12 and C# 14
-        //  (658 forms, the same result), and every form that compiles was run beside the plain NDArray spelling:
-        //    A. Compiles, silently wrong:
-        //       - `exprA == exprB` is reference equality (== is not overloaded, on purpose: `expr == null`), and its bool
-        //         converts to a literal, so Where(exprA == exprB, x, y) is y everywhere. `!=` is the constant true.
-        //       - Var(x, 1) and Std(x, 0) bound to a (x, int ddof = 0) overload: the FLAT variance with ddof 1. FIXED
-        //         2026-12-22: every reduction factory has its function's signature, the axis second.
-        //       - A C# number beside a bool array has another dtype than in the plain spelling: `mask * 2f` is float32 and
-        //         `(NDExpr)mask * 2f` float64 (short, ushort, uint, ulong and byte differ the same way), and `expr + 'a'` binds to the
-        //         int operator, a weak 97, where NDExpr.Const('a') is documented as a strong char.
-        //    B. Does not compile (188 of the 658 forms):
-        //       - < > <= >= between an expression and any NDArray, in both orders (CS9342: NDArray's (object, NDArray)
-        //         operators compete), although NDExpr.cs says "arr < expr" binds. The arithmetic operators have exact
-        //         (NDExpr, NDArray) overloads for this reason; the comparisons never got them.
-        //       - Every operator beside an NDMatrix, which declares its own (object, NDMatrix) set.
-        //       - + - * / beside a byte or sbyte (Half converts from both, so (NDExpr, Half) ties with (NDExpr, int)), and
-        //         the comparisons beside a byte, ushort or char (no single best implicit conversion, CS0457).
-        //    C. Compiles and fails with a text that names nothing: `expr == array` ("Unable to resolve asanyarray for type
-        //       ArrayNode"), `expr + maskedArray` ("Specified method is not supported.").
+        //  FINDING 3, FIXED 2026-12-22: what a natural spelling meant depended on C# overload resolution, and it went wrong three
+        //  ways. Every operator between an NDExpr and 23 other operand types was compiled in both orders under C# 12 and C# 14
+        //  (658 forms), and every form that compiles was run beside the plain NDArray spelling:
+        //    A. Compiled, silently wrong:
+        //       - `exprA == exprB` was reference equality, and its bool converted to a literal, so Where(exprA == exprB, x, y) was
+        //         y everywhere; `!=` was the constant true. Both compare elements now, as NDArray's do. `expr is null` asks for
+        //         null; `if (expr == null)` does not compile any more.
+        //       - Var(x, 1) and Std(x, 0) bound to a (x, int ddof = 0) overload: the FLAT variance with ddof 1. Every reduction
+        //         factory has its function's signature, the axis second.
+        //       - A C# number beside a bool array had another dtype than in the plain spelling: `mask * 2f` was float32 and
+        //         `(NDExpr)mask * 2f` float64, `expr + 'a'` a weak 97 where NDExpr.Const('a') is a strong char. A literal keeps the
+        //         C# type it was written with, and a ufunc's node asks the ufuncs' own table (NDExprTypeRules.PromoteUfunc).
+        //    B. Did not compile (188 of the 658 forms): < > <= >= between an expression and an array, every operator beside a
+        //       matrix, + - * / beside a byte or sbyte, the comparisons beside a byte, ushort or char, and << >> at all. There is
+        //       an exact overload for each now (NDExpr.Operators.cs). What is left does not compile on purpose or by C#'s rules:
+        //       `*` beside a matrix (NumPy's is the matrix product), a chararray's own operators, `2 << expr`.
+        //    C. Compiled and failed with a text that named nothing: `expr == array` ("Unable to resolve asanyarray for type
+        //       ArrayNode"), `expr + maskedArray` ("Specified method is not supported."). The first is a node; the second is
+        //       np.evaluate(expr) + maskedArray, since an expression converts by its value wherever an array is expected.
+        //  Of 784 forms with today's operand types the 720 that compile agree with the plain spelling in value, dtype, class and
+        //  refusal over five dtypes.
         //
         //  A trap that is not pinned, because NumPy's names side with it: Max(x, 0) is np.max(x, 0), the reduction, while
         //  Max(x, 0.0) is np.maximum(x, 0.0); Min(x, 3) then raises an AxisError. Maximum / Minimum are the safe spelling.
         //
-        //  The compile-time failures are pinned through `dynamic`: the runtime binder repeats the compiler's overload
-        //  resolution and raises RuntimeBinderException where it reports CS9342 / CS0457.
+        //  What compiles is asked through `dynamic`: the runtime binder repeats the compiler's overload resolution and raises
+        //  RuntimeBinderException where it reports CS9342 / CS0457. The wider coverage is NDExprOperatorTests and
+        //  NDEvaluateMatrixTests.
         // ============================================================================
 
         /// <summary>
-        ///     Comparing two expressions with <c>==</c> or <c>!=</c> must never be a constant: <c>np.where(a == b, a, 0)</c> is
-        ///     [1, 0, 3] for [1, 2, 3] and [1, 0, 3]. Today <c>exprA == exprB</c> is C#'s reference equality, false, which
-        ///     converts to a literal: the call returns [0, 0, 0], and <c>!=</c> returns <c>a</c> itself.
+        ///     Regression pin (fixed 2026-12-22): <c>==</c> and <c>!=</c> compare the elements of two expressions:
+        ///     <c>np.where(a == b, a, 0)</c> is [1, 0, 3] for [1, 2, 3] and [1, 0, 3]. They compared the two objects, and the bool
+        ///     converted to a literal: the call returned [0, 0, 0], and with <c>!=</c> <c>a</c> itself.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while the comparison is the constant of a
-        ///     reference comparison.</exception>
-        /// <remarks>A refusal (an exception that names <c>NDExpr.Equal</c>, or an operator that no longer compiles) is an
-        ///     equally good fix: only the silent constant is a bug, so a throwing call passes.</remarks>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-weakspots-2026-12-22-equality-is-constant")]
+        /// <exception cref="Exception">The assertion framework's failure exception when the comparison is a constant.</exception>
+        [TestMethod]
         public void EqualityOfTwoExpressions_IsNotAConstant()
         {
             using var a = np.array(new double[] { 1, 2, 3 });
             using var b = np.array(new double[] { 1, 0, 3 });
             NDExpr x = a, y = b;
-
-            double[] ValuesOrRefused(Func<NDExpr> tree, double[] numPy)
-            {
-                try
-                {
-                    using var r = np.evaluate(tree());
-                    return r.ToArray<double>();
-                }
-                catch (Exception)
-                {
-                    return numPy;
-                }
-            }
-
             using (new AssertionScope())
             {
-                ValuesOrRefused(() => NDExpr.Where(x == y, x, 0), new double[] { 1, 0, 3 })
-                    .Should().Equal(new double[] { 1, 0, 3 }, "np.where(a == b, a, 0)");
-                ValuesOrRefused(() => NDExpr.Where(x != y, x, 0), new double[] { 0, 2, 0 })
-                    .Should().Equal(new double[] { 0, 2, 0 }, "np.where(a != b, a, 0)");
+                using var equal = np.evaluate(NDExpr.Where(x == y, x, 0));
+                equal.ToArray<double>().Should().Equal(new double[] { 1, 0, 3 }, "np.where(a == b, a, 0)");
+                using var differ = np.evaluate(NDExpr.Where(x != y, x, 0));
+                differ.ToArray<double>().Should().Equal(new double[] { 0, 2, 0 }, "np.where(a != b, a, 0)");
             }
         }
 
@@ -99,14 +83,14 @@ namespace NumSharp.Tests
         }
 
         /// <summary>
-        ///     The four ordering operators take an array on either side of an expression, typed or not, as the arithmetic
-        ///     operators do: <c>expr &lt; b</c> is <c>np.less(a, b)</c>. Today the C# compiler reports CS9342 (ambiguous) for
-        ///     all of them, so <c>(NDExpr)a &gt; b</c> cannot be written.
+        ///     Regression pin (fixed 2026-12-22): the four ordering operators take an array on either side of an expression, typed
+        ///     or not, as the arithmetic operators do: <c>expr &lt; b</c> is <c>np.less(a, b)</c>. The C# compiler reported CS9342
+        ///     (ambiguous) for all of them, so <c>(NDExpr)a &gt; b</c> could not be written.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while the operators are
-        ///     ambiguous.</exception>
-        /// <remarks><c>expr + b</c> through the same binder is the control: it binds to the exact overload.</remarks>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-weakspots-2026-12-22-ordering-operators-with-array")]
+        /// <exception cref="Exception">The assertion framework's failure exception when an operator is ambiguous
+        ///     again.</exception>
+        /// <remarks><c>expr + b</c> through the same binder is the control.</remarks>
+        [TestMethod]
         public void OrderingOperators_TakeAnArrayOperand()
         {
             using var a = np.array(new double[] { 1, 2, 3 });
@@ -134,15 +118,14 @@ namespace NumSharp.Tests
         }
 
         /// <summary>
-        ///     An expression meets an <see cref="NDMatrix"/> in every operator, as it meets any array. Today none of the
-        ///     twelve compiles (CS9342): the matrix declares its own <c>(object, NDMatrix)</c> operators.
+        ///     Regression pin (fixed 2026-12-22): an expression meets an <see cref="NDMatrix"/> in the operators, as it meets any
+        ///     array. None of the twelve compiled (CS9342), because the matrix declares its own <c>(object, NDMatrix)</c> ones.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while the operators are
-        ///     ambiguous.</exception>
-        /// <remarks>Only operators whose elementwise answer is also the matrix one are asserted (<c>+</c>, <c>-</c>,
-        ///     <c>/</c>, <c>&lt;</c>): what <c>expr * matrix</c> should mean, elementwise as in every NDExpr or the matrix
-        ///     product, is the owner's to decide.</remarks>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-weakspots-2026-12-22-operators-with-matrix")]
+        /// <exception cref="Exception">The assertion framework's failure exception when an operator is ambiguous
+        ///     again.</exception>
+        /// <remarks><c>expr * matrix</c> still does not compile, on purpose: NumPy's is the matrix product, and <c>*</c> is
+        ///     np.multiply everywhere else in an expression (<c>NDExprOperatorTests</c>).</remarks>
+        [TestMethod]
         public void Operators_TakeAMatrixOperand()
         {
             using var a = np.array(new double[,] { { 1, 2 }, { 3, 4 } });
@@ -158,13 +141,12 @@ namespace NumSharp.Tests
         }
 
         /// <summary>
-        ///     Every C# integer type is a scalar operand of every operator. Today <c>expr + (byte)2</c> is ambiguous (byte
-        ///     converts to <see cref="Half"/> and to int), and <c>expr &lt; (byte)2</c>, <c>(ushort)2</c> and <c>'a'</c> have
-        ///     no single best conversion, while <c>short</c>, <c>int</c>, <c>uint</c> and <c>long</c> work.
+        ///     Regression pin (fixed 2026-12-22): every C# integer type is a scalar operand of every operator. <c>expr +
+        ///     (byte)2</c> was ambiguous (byte converts to <see cref="Half"/> and to int), and <c>expr &lt; (byte)2</c>,
+        ///     <c>(ushort)2</c> and <c>'a'</c> had no single best conversion.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while one of them does not
-        ///     bind.</exception>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-weakspots-2026-12-22-small-integer-operands")]
+        /// <exception cref="Exception">The assertion framework's failure exception when one of them does not bind.</exception>
+        [TestMethod]
         public void Operators_TakeEveryCSharpInteger()
         {
             using var a = np.array(new double[] { 1, 2, 3 });
@@ -182,16 +164,15 @@ namespace NumSharp.Tests
         }
 
         /// <summary>
-        ///     One C# scalar means one dtype in both spellings: <c>np.evaluate((NDExpr)a * s)</c> has the dtype of
-        ///     <c>a * s</c>. Today a bool array beside a <c>short</c>, <c>ushort</c>, <c>uint</c>, <c>ulong</c> or
-        ///     <c>float</c> gives the scalar's own dtype in the plain spelling and int64 / float64 in the fused one, and a
-        ///     <c>char</c> is a strong char in one and a weak 97 in the other.
+        ///     Regression pin (fixed 2026-12-22): one C# scalar means one dtype in both spellings: <c>np.evaluate((NDExpr)a *
+        ///     s)</c> has the dtype of <c>a * s</c>. A bool array beside a <c>short</c>, <c>ushort</c>, <c>uint</c>, <c>ulong</c>
+        ///     or <c>float</c> gave the scalar's own dtype in the plain spelling and int64 / float64 in the fused one, and a
+        ///     <c>char</c> was a strong char in one and a weak 97 in the other.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while the two spellings
-        ///     disagree.</exception>
-        /// <remarks>NumPy has no such literals, so it cannot arbitrate: the pin holds the two to one answer, whichever the
-        ///     owner picks. <c>int</c>, <c>long</c> and <c>double</c> agree today and are the control.</remarks>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-weakspots-2026-12-22-scalar-dtype-two-spellings")]
+        /// <exception cref="Exception">The assertion framework's failure exception when the two spellings disagree.</exception>
+        /// <remarks>NumPy has no such literals, so it cannot arbitrate: the expression follows the arrays' ufuncs. <c>int</c>,
+        ///     <c>long</c> and <c>double</c>, NumPy's int and float, always agreed.</remarks>
+        [TestMethod]
         public void CSharpScalar_HasOneDtypeInBothSpellings()
         {
             using var mask = np.array(new[] { true, false, true });
@@ -221,58 +202,41 @@ namespace NumSharp.Tests
         }
 
         /// <summary>
-        ///     <c>expr == array</c> compares elementwise or says what to write instead. It compiles (NDArray's
-        ///     <c>(object, NDArray)</c> operator takes the expression for an object) and raises
-        ///     "Unable to resolve asanyarray for type ArrayNode", which names an internal node class and no remedy.
+        ///     Regression pin (fixed 2026-12-22): <c>expr == array</c> compares elements. It bound to NDArray's <c>(object,
+        ///     NDArray)</c> operator, which raised "Unable to resolve asanyarray for type ArrayNode". A masked array's operators
+        ///     take an object too, and raised "Specified method is not supported.": they compute the expression now, and
+        ///     <c>expr + ma</c> is the masked <c>np.evaluate(expr) + ma</c>.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while the call neither computes nor names
-        ///     <c>NDExpr.Equal</c>.</exception>
-        /// <remarks>The masked-array operators have the same accident: <c>expr + ma</c> compiles through
-        ///     <c>NDMaskedArray</c>'s object overload and raises "Specified method is not supported.".</remarks>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-weakspots-2026-12-22-accidental-object-operators")]
-        public void OperatorsThatBindByAccident_ComputeOrNameTheRemedy()
+        /// <exception cref="Exception">The assertion framework's failure exception when one of them refuses, or computes
+        ///     something else.</exception>
+        [TestMethod]
+        public void OperatorsThatBindByAccident_Compute()
         {
             using var a = np.array(new double[] { 1, 2, 3 });
             using var b = np.array(new double[] { 1, 0, 3 });
             using var maskValues = np.array(new[] { false, true, false });
-            var masked = np.ma.array(b, mask: maskValues);
-            dynamic x = (NDExpr)a, array = b, ma = masked;
-
+            var ma = np.ma.array(b, mask: maskValues);
+            NDExpr x = a;
             using (new AssertionScope())
             {
-                foreach (var (text, bind, remedy) in new (string, Func<object>, string)[]
-                         {
-                             ("expr == array", () => x == array, "Equal"),
-                             ("array != expr", () => array != x, "NotEqual"),
-                             ("expr + maskedArray", () => x + ma, "masked"),
-                         })
-                {
-                    Exception refused = null;
-                    try
-                    {
-                        bind();
-                    }
-                    catch (Exception e)
-                    {
-                        refused = e;
-                    }
-                    if (refused is not null)
-                        refused.Message.ToLowerInvariant().Should().Contain(remedy.ToLowerInvariant(),
-                            "the refusal of {0} should name the remedy; it is {1}", text, refused.GetType().Name);
-                }
+                using var equal = np.evaluate(x == b);
+                equal.ToArray<bool>().Should().Equal(true, false, true);
+                using var differ = np.evaluate(b != x);
+                differ.ToArray<bool>().Should().Equal(false, true, false);
+                (x * 2 + ma).ToString().Should().Be((np.multiply(a, 2) + ma).ToString(), "np.multiply(a, 2) + ma");
+                (ma - x * 2).ToString().Should().Be((ma - np.multiply(a, 2)).ToString(), "ma - np.multiply(a, 2)");
             }
         }
 
         /// <summary>
-        ///     np.evaluate over a matrix leaf returns what the unfused statements return: a matrix, 1 x N after an axis
-        ///     reduction. Today it returns a base <see cref="NDArray"/>, where NumPy's and NumSharp's own np.multiply,
-        ///     np.sqrt and np.sum follow the operand's class.
+        ///     Regression pin (fixed 2026-12-22): np.evaluate over a matrix leaf returns what the unfused statements return: a
+        ///     matrix, 1 x N after an axis reduction. It returned a base <see cref="NDArray"/>, where NumPy's and NumSharp's own
+        ///     np.multiply, np.sqrt and np.sum follow the operand's class.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while the result loses its
-        ///     class.</exception>
+        /// <exception cref="Exception">The assertion framework's failure exception when the result loses its class.</exception>
         /// <remarks>NumPy 2.5.4: <c>type(np.multiply(m, 2))</c> is <c>matrix</c>, and <c>np.sum(np.multiply(m, 2),
-        ///     axis=0)</c> is a (1, 2) matrix. The eager calls are asserted beside it: they are right today.</remarks>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-weakspots-2026-12-22-matrix-leaf-result-class")]
+        ///     axis=0)</c> is a (1, 2) matrix. The wider coverage is <c>NDEvaluateMatrixTests</c>.</remarks>
+        [TestMethod]
         public void MatrixLeaf_GivesAMatrix()
         {
             using var values = np.array(new double[,] { { 1, 2 }, { 3, 4 } });

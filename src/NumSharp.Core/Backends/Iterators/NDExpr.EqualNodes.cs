@@ -88,6 +88,9 @@ namespace NumSharp.Backends.Iteration
                 {
                     text.Clear();
                     node.WriteNode(text, signature);
+                    // a == b and Equal(a, b) have one kernel, and two answers for text beside numbers.
+                    if (node is ComparisonNode { IsOperator: true })
+                        text.Append("op");
                     if (!known.TryAdd(text.ToString(), number))
                     {
                         number = known[text.ToString()];

@@ -404,6 +404,43 @@ namespace NumSharp.Tests.APIs
                 .Should().Throw<ValueError>().WithMessage("cannot call `vectorize` on size 0 inputs*");
         }
 
+        /// <summary>
+        ///     Over a matrix every output is a matrix, of one output or several, whichever argument is one, and with <c>otypes</c>:
+        ///     NumPy's vectorize wraps a ufunc, whose outputs have the class of its arguments. The values are those over the plain
+        ///     array, in its memory order.
+        /// </summary>
+        /// <remarks>Expected classes and dtypes from NumPy 2.5.4: <c>np.vectorize(f)(np.matrix([[1., 2.], [3., 4.]]))</c>. The results
+        ///     were plain arrays while np.evaluate dropped the class.</remarks>
+        [NDScoped]
+        [TestMethod]
+        public void Elementwise_OverAMatrix_EveryOutputIsAMatrix()
+        {
+            NDArray a = np.array(new[,] { { 1.0, 2.0 }, { 3.0, 4.0 } }), m = np.asmatrix(a);
+            var one = np.vectorize((double v) => v * 2);
+            var cast = np.vectorize((double v) => v * 2, new DType[] { np.float32 });
+            var two = np.vectorize((Func<double, (double, long)>)(v => (v * 2, (long)v)));
+            var twoCast = np.vectorize((Func<double, (double, long)>)(v => (v * 2, (long)v)), new DType[] { np.float32, np.int32 });
+            var mixed = np.vectorize((Func<double, double, (double, long)>)((v, w) => (v * 2, (long)w)));
+
+            foreach (var (what, results, plain) in new (string, NDArray[], NDArray[])[]
+                     {
+                         ("one output", new[] { one(m) }, new[] { one(a) }),
+                         ("one output, otypes", new[] { cast(m) }, new[] { cast(a) }),
+                         ("two outputs", two.CallMany(m), two.CallMany(a)),
+                         ("two outputs, otypes", twoCast.CallMany(m), twoCast.CallMany(a)),
+                         ("a matrix among the arguments", mixed.CallMany(np.arange(2.0), m), mixed.CallMany(np.arange(2.0), a)),
+                         ("a transposed matrix", two.CallMany(np.asmatrix(a.T)), two.CallMany(a.T)),
+                     })
+                for (int k = 0; k < results.Length; k++)
+                {
+                    results[k].Should().BeOfType<NDMatrix>($"output {k} of {what}");
+                    results[k].dtype.Should().Be(plain[k].dtype, what);
+                    results[k].tobytes().Should().Equal(plain[k].tobytes(), $"the values of output {k} of {what}");
+                    results[k].flags.f_contiguous.Should().Be(plain[k].flags.f_contiguous, what);
+                    plain[k].Should().NotBeOfType<NDMatrix>(what);
+                }
+        }
+
         /// <summary>A null delegate is rejected.</summary>
         [TestMethod]
         public void Error_NullDelegate()

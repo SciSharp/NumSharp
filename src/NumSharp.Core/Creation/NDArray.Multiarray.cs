@@ -1224,7 +1224,8 @@ namespace NumSharp
         ///     NumPy's <c>_array_fromobject_generic</c> with <c>subok</c> for any C# value, the body of
         ///     <see cref="np.asanyarray(in object, DType, char?, string, bool?)"/> (through the copy modes) once the device
         ///     and the class boundaries were checked: the order first (NumPy parses it with the arguments), then Python's <c>None</c>, an array
-        ///     (<see cref="np.asarray(NDArray, DType, char?, bool?, NDArray, string)"/>), text arrays and sequences (the text
+        ///     (<see cref="np.asarray(NDArray, DType, char?, bool?, NDArray, string)"/>), an expression, which is evaluated
+        ///     (<see cref="np.evaluate"/>), text arrays and sequences (the text
         ///     array builder), Python lists - object arrays and grids, tuples and any other enumerable of objects - through
         ///     the coercion of a sequence (<see cref="UnmanagedStorage.FromSequence(object, DType)"/>: a C# int is a Python
         ///     int, int64; with a dtype every item is stored by its setitem), typed C# arrays, a str, typed sequences,
@@ -1264,6 +1265,11 @@ namespace NumSharp
                     return AsAnyArrayOfSubclass(nd, dtype, order);
                 case NDArray nd:
                     return np.asarray(nd, dtype, order);
+                case Backends.Iteration.NDExpr expression:
+                    // An expression converts by its value, as an object with an __array__ method does: whatever takes an array
+                    // or a number as an object (np.add((object)x, ...), a masked array's operator) computes it first.
+                    ret = np.evaluate(expression);
+                    break;
                 case Array textArr when Backends.UnmanagedStorage.IsTextInput(textArr, dtype):
                     // Text (string[], an object[] holding str/bytes, or any array under a string dtype): NumPy's
                     // np.asanyarray of a list of str — a fixed-width string array.

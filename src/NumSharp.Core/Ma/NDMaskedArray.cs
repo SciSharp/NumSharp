@@ -5317,6 +5317,9 @@ namespace NumSharp
                 // not modelled (NDMaskedArray's constructor), so the module computes with plain-array semantics
                 // throughout. The view is the calling function's temporary (its scope reclaims it).
                 case NDArray nd: return NDSubclass.PlainView(nd);
+                // An expression is computed and joins the masked arithmetic as its value: expr + ma is np.evaluate(expr) + ma.
+                // An expression has no masks, so nothing could stay fused with what follows.
+                case Backends.Iteration.NDExpr expression: return NDSubclass.PlainView(np.evaluate(expression));
                 case Array arr: return np.array(arr); // C# array-like (double[], int[,], …)
                 // A boxed C# scalar (int/double/bool/…): np.array(a) of the Python scalar, a writeable 0-d ARRAY.
                 default: return NDArray.WritableScalar(a);

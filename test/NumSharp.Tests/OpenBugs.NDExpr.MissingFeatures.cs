@@ -211,13 +211,13 @@ namespace NumSharp.Tests
         }
 
         /// <summary>
-        ///     <c>x &lt;&lt; 2</c> and <c>x &gt;&gt; 1</c> build shift nodes, as in NumPy. Today neither operator exists, on an
-        ///     expression or on an array (only on <see cref="NDMatrix"/>), so <c>NDExpr.LeftShift</c> has to be spelled.
+        ///     Regression pin (fixed 2026-12-22): <c>x &lt;&lt; 2</c> and <c>x &gt;&gt; 1</c> build shift nodes, as in NumPy.
+        ///     Expressions had neither operator, so <c>NDExpr.LeftShift</c> had to be spelled.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while the operators are missing.</exception>
+        /// <exception cref="Exception">The assertion framework's failure exception when the operators are missing.</exception>
         /// <remarks>C# 11 lifted the rule that a shift's right operand is an <c>int</c>, so both operands can be
         ///     expressions. NumPy 2.5.4: <c>np.array([1, 2, 12]) &lt;&lt; 2</c> is [4, 8, 48].</remarks>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-weakspots-2026-12-22-shift-operators")]
+        [TestMethod]
         public void ShiftOperators_BuildShiftNodes()
         {
             using var a = np.array(new[] { 1, 2, 12 });

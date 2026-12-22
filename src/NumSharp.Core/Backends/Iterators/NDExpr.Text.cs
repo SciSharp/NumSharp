@@ -567,14 +567,16 @@ namespace NumSharp.Backends.Iteration
         /// <param name="ufunc">NumPy's ufunc name of the comparison (<c>"equal"</c> … <c>"greater_equal"</c>).</param>
         /// <param name="left">The first operand.</param>
         /// <param name="right">The second operand.</param>
-        internal NDExprComparisonStage(string ufunc, NDExprStageOperand left, NDExprStageOperand right)
+        /// <param name="isOperator">Whether it is written <c>==</c> or <c>!=</c>.</param>
+        internal NDExprComparisonStage(string ufunc, NDExprStageOperand left, NDExprStageOperand right, bool isOperator = false)
             : base(ufunc, NPTypeCode.Boolean, left, right)
-        {
-        }
+            => _isOperator = isOperator;
+
+        private readonly bool _isOperator;
 
         /// <inheritdoc/>
         /// <exception cref="TypeError">NumPy has no loop for the operand pair (S with U, text with a number: its
-        ///     <c>UFuncTypeError</c> text naming the operand classes).</exception>
+        ///     <c>UFuncTypeError</c> text naming the operand classes). An operator answers with a constant there.</exception>
         /// <exception cref="IncorrectShapeException">The operands do not broadcast (NumPy's ufunc text).</exception>
         /// <exception cref="ValueError">A StringDType ordering meets an NA of a <c>None</c>-like descriptor, or two
         ///     StringDType operands carry incompatible NA objects (NumPy's texts).</exception>
@@ -582,8 +584,10 @@ namespace NumSharp.Backends.Iteration
         ///     node with a text operand).</exception>
         internal override NDArray Execute(DefaultEngine engine, NDArray[] args)
             // The guard answers every pair with a text operand: the comparison of two strings (S/S, U/U, T/T, T/U, U/T, any
-            // widths and NA objects), or NumPy's refusal; it returns null only when neither operand is text.
-            => NDStringUfuncs.BinaryGuard(Name, args[0], args[1])
+            // widths and NA objects), or NumPy's refusal; it returns null only when neither operand is text. An operator has
+            // array_richcompare's constant where the ufunc refuses, null where it compares.
+            => (_isOperator ? NDStringUfuncs.FailedComparison(args[0], args[1], Name == "not_equal") : null)
+               ?? NDStringUfuncs.BinaryGuard(Name, args[0], args[1])
                ?? throw new InvalidOperationException(
                    $"np.evaluate's '{Name}' stage has no text operand ({args[0].dtype}, {args[1].dtype}): a lowering bug.");
     }
@@ -917,9 +921,18 @@ namespace NumSharp.Backends.Iteration
         internal NDArray ToOperandArray() => _kind switch
         {
             NDExprLiteralKind.Bool => NDArray.MarkAsCSharpLiteral(NDArray.Scalar(_i != 0)),
-            NDExprLiteralKind.Int => NDArray.MarkAsCSharpLiteral(NDArray.Scalar(_i)),
+            NDExprLiteralKind.Int => NDArray.MarkAsCSharpLiteral(_own switch
+            {
+                NPTypeCode.SByte => NDArray.Scalar((sbyte)_i),
+                NPTypeCode.Byte => NDArray.Scalar((byte)_i),
+                NPTypeCode.Int16 => NDArray.Scalar((short)_i),
+                NPTypeCode.UInt16 => NDArray.Scalar((ushort)_i),
+                NPTypeCode.UInt32 => NDArray.Scalar((uint)_i),
+                NPTypeCode.UInt64 => NDArray.Scalar((ulong)_i),
+                _ => NDArray.Scalar(_i),
+            }),
             NDExprLiteralKind.UInt64 => NDArray.MarkAsCSharpLiteral(NDArray.Scalar(_u)),
-            NDExprLiteralKind.Float => NDArray.MarkAsCSharpLiteral(NDArray.Scalar(_f)),
+            NDExprLiteralKind.Float => NDArray.MarkAsCSharpLiteral(_own == NPTypeCode.Single ? NDArray.Scalar((float)_f) : NDArray.Scalar(_f)),
             NDExprLiteralKind.Complex => NDArray.MarkAsCSharpLiteral(NDArray.Scalar(_c)),
             NDExprLiteralKind.Half => NDArray.MarkAsCSharpLiteral(NDArray.Scalar((Half)_f)),
             NDExprLiteralKind.Decimal => NDArray.MarkAsCSharpLiteral(NDArray.Scalar(_m)),
@@ -1031,11 +1044,11 @@ namespace NumSharp.Backends.Iteration
             if (!l.IsText && !r.IsText)
                 return NDExprLowered.Numeric(ReferenceEquals(l.Node, _left) && ReferenceEquals(r.Node, _right)
                     ? this
-                    : new ComparisonNode(_op, l.Node, r.Node, _truthTest));
-            if (_truthTest)
+                    : new ComparisonNode(_op, l.Node, r.Node, _form));
+            if (IsTruthTest)
                 throw new InvalidOperationException(
                     "np.evaluate's truth test over text was not lowered by its reduction: a program-build bug.");
-            var stage = new NDExprComparisonStage(UfuncName(_op), ctx.Operand(l, _left), ctx.Operand(r, _right));
+            var stage = new NDExprComparisonStage(UfuncName(_op), ctx.Operand(l, _left), ctx.Operand(r, _right), IsOperator);
             return ctx.AddStage(stage);
         }
 

@@ -58,6 +58,9 @@ namespace NumSharp.Backends.Iteration
         internal override int OperandCount => 2 * _choices.Length + 1;
 
         /// <inheritdoc/>
+        internal override bool KeepsSubclass => false;
+
+        /// <inheritdoc/>
         /// <remarks>The conditions, the choices and the default: the order NumPy evaluates the arguments in.</remarks>
         internal override NDExpr OperandAt(int index)
         {

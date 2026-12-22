@@ -549,7 +549,7 @@ namespace NumSharp.Backends.Iteration
         /// <inheritdoc/>
         internal override void HashNode(ref NDExprStructureHasher h, NDExprOperandScratch operands)
         {
-            h.Add(NDExprNodeTag.Const, (long)_kind);
+            h.Add(NDExprNodeTag.Const, (long)_kind | (long)_own << 8);
             // The value by BITS: a literal is baked into the kernel's IL, so 2 and 2.0 (different kinds),
             // 0.0 and -0.0, or two NaN payloads are different programs. The kernel key writes the same bits
             // (ConstNode.AppendSignature), so a program can never be handed another literal's kernel.
@@ -577,7 +577,7 @@ namespace NumSharp.Backends.Iteration
         /// <inheritdoc/>
         internal override bool NodeEquals(NDExpr bound, NDExprOperandScratch operands)
         {
-            if (bound is not ConstNode o || o._kind != _kind)
+            if (bound is not ConstNode o || o._kind != _kind || o._own != _own)
                 return false;
             return _kind switch
             {
@@ -690,27 +690,27 @@ namespace NumSharp.Backends.Iteration
     public sealed partial class ComparisonNode
     {
         /// <summary>
-        /// Folds this node into the structural hash: the comparison and the truth-test flag (the factories' <c>x != 0</c>
-        /// lowers differently from a user's own over text, so the two must not share a cached program), then both children.
+        /// Folds this node into the structural hash: the comparison and its form (a function, an operator and a truth test lower
+        /// differently over text, so they must not share a cached program), then both children.
         /// </summary>
         /// <param name="h">The running structural hash.</param>
         /// <param name="operands">The operand scratch the leaves record their slots in.</param>
         internal override void HashNode(ref NDExprStructureHasher h, NDExprOperandScratch operands)
         {
-            h.Add(NDExprNodeTag.Comparison, (long)_op | (_truthTest ? 1L << 8 : 0L));
+            h.Add(NDExprNodeTag.Comparison, (long)_op | (long)_form << 8);
             _left.HashStructure(ref h, operands);
             _right.HashStructure(ref h, operands);
         }
 
         /// <summary>
-        /// Whether <paramref name="bound"/> (a cached bound tree) has this node's structure: a comparison of the same op and
-        /// truth-test flag over structurally equal children. A hash hit is only trusted after this check.
+        /// Whether <paramref name="bound"/> (a cached bound tree) has this node's structure: a comparison of the same op and form
+        /// over structurally equal children. A hash hit is only trusted after this check.
         /// </summary>
         /// <param name="bound">The cached bound tree's node at this position.</param>
         /// <param name="operands">The operand scratch the leaves compare their slots through.</param>
         /// <returns>True when the structures match node for node.</returns>
         internal override bool NodeEquals(NDExpr bound, NDExprOperandScratch operands)
-            => bound is ComparisonNode o && o._op == _op && o._truthTest == _truthTest
+            => bound is ComparisonNode o && o._op == _op && o._form == _form
                && _left.StructureEquals(o._left, operands)
                && _right.StructureEquals(o._right, operands);
     }

@@ -1025,7 +1025,7 @@ iter.ExecuteExpression(expr,
 | Factory | Semantics | NumPy |
 |---------|-----------|-------|
 | `NDExpr.Input(i)` | Reference operand `i` (0-based input index). Auto-converts to output dtype on load. | - |
-| `NDExpr.Const(value)` | Literal - `int / long / float / double` overloads. Emitted at the output dtype. | - |
+| `NDExpr.Const(value)` | Literal of any C# number type. Emitted at the output dtype. | - |
 
 **Binary arithmetic.**
 
@@ -1153,13 +1153,21 @@ An expression tree reads like ordinary C#:
 var linear = (NDExpr.Input(0) + NDExpr.Input(1)) * NDExpr.Input(2) + NDExpr.Const(1.0f);
 
 // ReLU via comparison × input
-var relu = NDExpr.Greater(NDExpr.Input(0), NDExpr.Const(0.0f)) * NDExpr.Input(0);
+var relu = (NDExpr.Input(0) > 0f) * NDExpr.Input(0);
 
 // Clamp with no named method call
 var clamped = NDExpr.Min(NDExpr.Max(NDExpr.Input(0), NDExpr.Const(0f)), NDExpr.Const(1f));
+
+// Over arrays: one cast at the head is enough, and the other operand can be anything an array's operator takes.
+NDArray kept = np.evaluate(NDExpr.Where(((NDExpr)a > b) & (names != "n/a"), a, 0));
 ```
 
-Overloads: `+ - * /` (arithmetic), `%` (NumPy mod), `& | ^` (bitwise), unary `-` (negate), `~` (bitwise not), `!` (logical not). No overloads for `<`, `>`, `==`, `!=` (those need to return `bool` in C#, which would collide with `object.Equals` and similar) - use the factory methods (`Less`, `Greater`, `Equal`, `NotEqual`, `LessEqual`, `GreaterEqual`) for comparisons.
+Every operator builds the node of its NumPy function: `+ - * / %`, `& | ^`, `<< >>`, the comparisons `< > <= >= == !=`, and the unary `- + ~ !`. The other operand is an expression, an array, a matrix, a string or any C# number, on either side.
+
+- `==` and `!=` compare elements, as an array's do. Ask `expr is null` for null; `if (expr == null)` does not compile. For text beside numbers the operators answer that every element differs, where `NDExpr.Equal` raises NumPy's `TypeError`.
+- A C# number has the dtype it has beside an array: `int`, `long`, `double` and `Complex` are Python's numbers and adopt the array's dtype (`uint8 + 2` is `uint8`), and where the array is of a lower kind the narrower types keep their width (`uint8 * 0.5f` is `float32`, `uint8 * 0.5` `float64`). `Half`, `char` and `decimal` promote like an array of their dtype.
+- `expr * matrix` does not compile: NumPy's `*` is the matrix product there, and `*` is `np.multiply` everywhere else in an expression. Write `NDExpr.Multiply(expr, m)`.
+- `2 << expr` does not compile either, because C# wants the left operand of a shift to be the declaring type: `(NDExpr)2 << expr`.
 
 ##### Call - invoke supported .NET numeric methods
 
@@ -1605,6 +1613,8 @@ NDArray mixed = np.evaluate((NDExpr)ai * 2 + c);
 NDArray output = np.empty_like(c);
 np.evaluate((NDExpr)a * b + c, @out: output);
 ```
+
+The result has the class NumPy's functions would give it: a `np.matrix` among the operands makes it a matrix, a reduction along an axis keeps the matrix's two dimensions, and `np.where` and `np.select` make a plain array. An expression is also an array-like: `np.asanyarray(expr)` computes it, and `expr + maskedArray` is masked arithmetic with its value.
 
 Elementwise fusion supports broadcasting, strided operands, overlap-safe `out=`, and buffered write-back when `out` needs a cast. A root `Sum`, `Prod`, `Min`, `Max`, or `Mean` fuses element evaluation with the reduction; reductions nested inside a larger elementwise expression are intentionally rejected and require two calls.
 

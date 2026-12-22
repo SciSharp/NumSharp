@@ -213,9 +213,8 @@ mapped memory ends. Two tools make it fail:
   delegate compiled from an expression tree; `np.real` / `np.imag` of a literal turned strong; and
   `FixedReview_EdgeCases_AreNumPys` holds those fixes' corners.
   `OpenBugs.NDExpr.*.cs` (one partial class, `OpenBugsNDExprTests`) holds the 2026-12-22 review of the same
-  engine, one file per finding; each header tells how the neighbourhood was searched and what the fix is. Wrong answers
-  and crashes: `Operators` (`exprA == exprB` is the constant false, 188 of 658 operator
-  forms do not compile). Cost: `ShortRows` (one kernel call per row: a channel-last image
+  engine, one file per finding; each header tells how the neighbourhood was searched and what the fix is. The wrong answers
+  and crashes are fixed. Cost: `ShortRows` (one kernel call per row: a channel-last image
   is 6 times slower fused), `EngineKernels` and `ScalarTrees` (a function, a dtype edge or a cast without a vector body
   makes the whole tree scalar), `Literals` (a kernel per number, in `np.trapezoid` and `np.unwrap` too), `Reductions`
   (a reduction of a broadcast, strided or mixed-order operand writes a temporary), `Masks` (`where=` per run), `Threads` (an
@@ -235,7 +234,8 @@ mapped memory ends. Two tools make it fail:
   that rounded to float64; `NDEvaluateRefusalTests`), `RepeatedWork` (a part written twice, a function of a number or of a
   broadcast row was computed for every element of the result, a delegate too; `NDEvaluateRepeatedWorkTests`), `Delegates` (a
   lambda cost ten static calls and was never collected, a multicast delegate lost its handlers, `np.vectorize` ran a function
-  once per output; `NDExprCalleeTests`, `np.vectorize.Test.cs`). A garbage collection on the measuring thread writes deeper than the call, so a stack pin with
+  once per output; `NDExprCalleeTests`, `np.vectorize.Test.cs`), `Operators` (`exprA == exprB` was the constant false, 188 of
+  658 operator forms did not compile, a matrix gave a plain array; `NDExprOperatorTests`, `NDEvaluateMatrixTests`). A garbage collection on the measuring thread writes deeper than the call, so a stack pin with
   a tight bound takes the smallest of a few measurements.
 - The LIFETIME OpenBugs (lost GC anchors) live in the Oracle project, because the bug exists only in optimized code and
   needs the lifetime child process (`oracle.md`): none is open; a new open gap gets a `Lifetime_LT<nn>_*` test beside the

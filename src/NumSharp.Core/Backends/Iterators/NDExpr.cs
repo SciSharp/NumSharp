@@ -283,21 +283,61 @@ namespace NumSharp.Backends.Iteration
         public static NDExpr Input(int index) => new InputNode(index);
 
         /// <summary>
-        /// A literal. NEP50 kind follows the CLR type (see <see cref="NDExprLiteralKind"/>): the
-        /// numeric primitives, <c>bool</c> and <c>Complex</c> are WEAK Python literals that adopt the
-        /// dtype of the array they meet (<c>i4 + 2 → i4</c>, <c>f2 + 2.5 → f2</c>, <c>u8 + 2^64-1 → u8</c>);
-        /// <c>Half</c>, <c>decimal</c> and <c>char</c> are STRONG and promote like a 0-d array of their dtype.
+        /// A literal, typed by the C# type it is written with, as the ufuncs type a number beside an array. The integers,
+        /// <c>float</c>, <c>double</c>, <c>bool</c> and <c>Complex</c> are WEAK, NumPy's Python numbers: they adopt the dtype of the
+        /// array they meet (<c>int32 + 2</c> is int32, <c>float16 + 2.5</c> float16, <c>uint8 + 18446744073709551615</c> an
+        /// OverflowError). <c>Half</c>, <c>decimal</c> and <c>char</c> are STRONG and promote like a 0-d array of their dtype.
         /// </summary>
+        /// <param name="value">The number.</param>
+        /// <returns>The leaf.</returns>
+        /// <remarks>
+        /// Beside an array of a lower kind there is no dtype to adopt, and the literal brings its own: <c>bool + 2</c> is int64 and
+        /// <c>int8 * 2.0</c> float64, as in NumPy, and the narrower C# types keep their width, <c>bool + (short)2</c> int16 and
+        /// <c>int8 * 2f</c> float32. The value is compiled into the kernel, so a number that changes from call to call belongs in a
+        /// 0-d array.
+        /// </remarks>
         public static NDExpr Const(double value) => new ConstNode(value);
+
+        /// <inheritdoc cref="Const(double)"/>
         public static NDExpr Const(float value) => new ConstNode(value);
+
+        /// <inheritdoc cref="Const(double)"/>
         public static NDExpr Const(long value) => new ConstNode(value);
-        public static NDExpr Const(int value) => new ConstNode(value);
-        public static NDExpr Const(uint value) => new ConstNode(value);
+
+        /// <inheritdoc cref="Const(double)"/>
         public static NDExpr Const(ulong value) => new ConstNode(value);
+
+        /// <inheritdoc cref="Const(double)"/>
+        public static NDExpr Const(int value) => new ConstNode(value);
+
+        /// <inheritdoc cref="Const(double)"/>
+        public static NDExpr Const(uint value) => new ConstNode(value);
+
+        /// <inheritdoc cref="Const(double)"/>
+        public static NDExpr Const(short value) => new ConstNode(value);
+
+        /// <inheritdoc cref="Const(double)"/>
+        public static NDExpr Const(ushort value) => new ConstNode(value);
+
+        /// <inheritdoc cref="Const(double)"/>
+        public static NDExpr Const(sbyte value) => new ConstNode(value);
+
+        /// <inheritdoc cref="Const(double)"/>
+        public static NDExpr Const(byte value) => new ConstNode(value);
+
+        /// <inheritdoc cref="Const(double)"/>
         public static NDExpr Const(bool value) => new ConstNode(value);
+
+        /// <inheritdoc cref="Const(double)"/>
         public static NDExpr Const(System.Numerics.Complex value) => new ConstNode(value);
+
+        /// <inheritdoc cref="Const(double)"/>
         public static NDExpr Const(Half value) => new ConstNode(value);
+
+        /// <inheritdoc cref="Const(double)"/>
         public static NDExpr Const(decimal value) => new ConstNode(value);
+
+        /// <inheritdoc cref="Const(double)"/>
         public static NDExpr Const(char value) => new ConstNode(value);
 
         // ===================================================================
@@ -948,36 +988,6 @@ namespace NumSharp.Backends.Iteration
             => new CallNode(func, new[] { a1, a2, a3 });
         public static NDExpr Call<T1, T2, T3, T4, TR>(Func<T1, T2, T3, T4, TR> func, NDExpr a1, NDExpr a2, NDExpr a3, NDExpr a4)
             => new CallNode(func, new[] { a1, a2, a3, a4 });
-
-        // ===================================================================
-        // Operator overloads (syntactic sugar)
-        // ===================================================================
-
-        public static NDExpr operator +(NDExpr a, NDExpr b) => Add(a, b);
-        public static NDExpr operator -(NDExpr a, NDExpr b) => Subtract(a, b);
-        public static NDExpr operator *(NDExpr a, NDExpr b) => Multiply(a, b);
-        public static NDExpr operator /(NDExpr a, NDExpr b) => Divide(a, b);
-        public static NDExpr operator %(NDExpr a, NDExpr b) => Mod(a, b);
-        public static NDExpr operator &(NDExpr a, NDExpr b) => BitwiseAnd(a, b);
-        public static NDExpr operator |(NDExpr a, NDExpr b) => BitwiseOr(a, b);
-        public static NDExpr operator ^(NDExpr a, NDExpr b) => BitwiseXor(a, b);
-        public static NDExpr operator -(NDExpr a) => Negate(a);
-        public static NDExpr operator ~(NDExpr a) => BitwiseNot(a);
-        public static NDExpr operator !(NDExpr a) => LogicalNot(a);
-
-        // Comparison operators (Phase 4.4). These build a Boolean-typed ComparisonNode and RETURN an
-        // NDExpr (not a bool) — the numexpr / expression-builder convention, so `a < b` composes into a
-        // larger tree. C# requires `<`/`>` and `<=`/`>=` in pairs. `==`/`!=` are deliberately NOT
-        // overloaded (they would hijack `expr == null` reference checks); use Equal/NotEqual instead.
-        // An NDArray or scalar operand converts implicitly to NDExpr, so `expr < 0.5` and `arr < expr`
-        // both bind here.
-        public static NDExpr operator <(NDExpr a, NDExpr b) => Less(a, b);
-        public static NDExpr operator >(NDExpr a, NDExpr b) => Greater(a, b);
-        public static NDExpr operator <=(NDExpr a, NDExpr b) => LessEqual(a, b);
-        public static NDExpr operator >=(NDExpr a, NDExpr b) => GreaterEqual(a, b);
-
-        /// <summary>Unary plus (np's <c>+a</c>): the identity copy <see cref="Positive"/> — dtype-preserving, no bool loop.</summary>
-        public static NDExpr operator +(NDExpr a) => Positive(a);
     }
 
     // =========================================================================
@@ -1351,30 +1361,85 @@ namespace NumSharp.Backends.Iteration
     public sealed partial class ConstNode : NDExpr
     {
         private readonly NDExprLiteralKind _kind;
+        private readonly NPTypeCode _own;              // the dtype of the C# type it was written with
         private readonly long _i;                      // Bool (0/1) / Int / Char (code unit)
         private readonly ulong _u;                     // UInt64
         private readonly double _f;                    // Float / Half (exact as double)
         private readonly System.Numerics.Complex _c;   // Complex
         private readonly decimal _m;                   // Decimal
 
-        public ConstNode(double v) : base(NDExprContent.Nothing) { _kind = NDExprLiteralKind.Float; _f = v; }
-        public ConstNode(float v) : base(NDExprContent.Nothing) { _kind = NDExprLiteralKind.Float; _f = v; }
-        public ConstNode(long v) : base(NDExprContent.Nothing) { _kind = NDExprLiteralKind.Int; _i = v; _f = v; }
-        public ConstNode(int v) : base(NDExprContent.Nothing) { _kind = NDExprLiteralKind.Int; _i = v; _f = v; }
-        public ConstNode(uint v) : base(NDExprContent.Nothing) { _kind = NDExprLiteralKind.Int; _i = v; _f = v; }
-        public ConstNode(ulong v) : base(NDExprContent.Nothing)
+        /// <summary>A literal of one C# type (<see cref="NDExpr.Const(double)"/> says what the types mean).</summary>
+        /// <param name="v">The value.</param>
+        public ConstNode(double v) : this(NDExprLiteralKind.Float, NPTypeCode.Double) { _f = v; }
+
+        /// <inheritdoc cref="ConstNode(double)"/>
+        public ConstNode(float v) : this(NDExprLiteralKind.Float, NPTypeCode.Single) { _f = v; }
+
+        /// <inheritdoc cref="ConstNode(double)"/>
+        public ConstNode(long v) : this(v, NPTypeCode.Int64) { }
+
+        /// <inheritdoc cref="ConstNode(double)"/>
+        /// <remarks>C#'s int is Python's int, whose own dtype is int64.</remarks>
+        public ConstNode(int v) : this(v, NPTypeCode.Int64) { }
+
+        /// <inheritdoc cref="ConstNode(double)"/>
+        public ConstNode(uint v) : this(v, NPTypeCode.UInt32) { }
+
+        /// <inheritdoc cref="ConstNode(double)"/>
+        public ConstNode(short v) : this(v, NPTypeCode.Int16) { }
+
+        /// <inheritdoc cref="ConstNode(double)"/>
+        public ConstNode(ushort v) : this(v, NPTypeCode.UInt16) { }
+
+        /// <inheritdoc cref="ConstNode(double)"/>
+        public ConstNode(sbyte v) : this(v, NPTypeCode.SByte) { }
+
+        /// <inheritdoc cref="ConstNode(double)"/>
+        public ConstNode(byte v) : this(v, NPTypeCode.Byte) { }
+
+        /// <inheritdoc cref="ConstNode(double)"/>
+        public ConstNode(ulong v) : this(v <= long.MaxValue ? NDExprLiteralKind.Int : NDExprLiteralKind.UInt64, NPTypeCode.UInt64)
         {
             // A Python int is one kind; only its VALUE decides whether int64 can hold it.
-            if (v <= long.MaxValue) { _kind = NDExprLiteralKind.Int; _i = (long)v; _f = v; }
-            else { _kind = NDExprLiteralKind.UInt64; _u = v; _f = v; }
+            if (_kind == NDExprLiteralKind.Int) _i = (long)v;
+            else _u = v;
+            _f = v;
         }
-        public ConstNode(bool v) : base(NDExprContent.Nothing) { _kind = NDExprLiteralKind.Bool; _i = v ? 1 : 0; _f = _i; }
-        public ConstNode(System.Numerics.Complex v) : base(NDExprContent.Nothing) { _kind = NDExprLiteralKind.Complex; _c = v; _f = v.Real; }
-        public ConstNode(Half v) : base(NDExprContent.Nothing) { _kind = NDExprLiteralKind.Half; _f = (double)v; }
-        public ConstNode(decimal v) : base(NDExprContent.Nothing) { _kind = NDExprLiteralKind.Decimal; _m = v; _f = (double)v; }
-        public ConstNode(char v) : base(NDExprContent.Nothing) { _kind = NDExprLiteralKind.Char; _i = v; _f = v; }
+
+        /// <inheritdoc cref="ConstNode(double)"/>
+        public ConstNode(bool v) : this(NDExprLiteralKind.Bool, NPTypeCode.Boolean) { _i = v ? 1 : 0; _f = _i; }
+
+        /// <inheritdoc cref="ConstNode(double)"/>
+        public ConstNode(System.Numerics.Complex v) : this(NDExprLiteralKind.Complex, NPTypeCode.Complex) { _c = v; _f = v.Real; }
+
+        /// <inheritdoc cref="ConstNode(double)"/>
+        public ConstNode(Half v) : this(NDExprLiteralKind.Half, NPTypeCode.Half) { _f = (double)v; }
+
+        /// <inheritdoc cref="ConstNode(double)"/>
+        public ConstNode(decimal v) : this(NDExprLiteralKind.Decimal, NPTypeCode.Decimal) { _m = v; _f = (double)v; }
+
+        /// <inheritdoc cref="ConstNode(double)"/>
+        public ConstNode(char v) : this(NDExprLiteralKind.Char, NPTypeCode.Char) { _i = v; _f = v; }
+
+        /// <summary>An integer literal written with a certain C# type.</summary>
+        /// <param name="v">The value.</param>
+        /// <param name="own">The type's dtype.</param>
+        private ConstNode(long v, NPTypeCode own) : this(NDExprLiteralKind.Int, own) { _i = v; _f = v; }
+
+        /// <summary>What the constructors share; each then sets the value.</summary>
+        /// <param name="kind">How the literal is typed.</param>
+        /// <param name="own">The dtype of its C# type.</param>
+        private ConstNode(NDExprLiteralKind kind, NPTypeCode own) : base(NDExprContent.Nothing)
+        {
+            _kind = kind;
+            _own = own;
+        }
 
         internal NDExprLiteralKind Kind => _kind;
+
+        /// <summary>The dtype of the C# type the literal was written with: what a weak one is beside an array of a lower kind, where
+        /// it has no dtype to adopt (<see cref="NDExprTypeRules.PromoteUfunc"/>).</summary>
+        internal NPTypeCode Own => _own;
 
         /// <summary>True for a Python-int literal that fits <c>long</c> (the negative-exponent check reads <see cref="IntegerValue"/>).</summary>
         internal bool IsIntegerLiteral => _kind == NDExprLiteralKind.Int;
@@ -1406,9 +1471,8 @@ namespace NumSharp.Backends.Iteration
         ///     its dtype and is computed by a node.</exception>
         internal ConstNode RealPart() => _kind switch
         {
-            NDExprLiteralKind.Int or NDExprLiteralKind.Bool => new ConstNode(_i),
-            NDExprLiteralKind.UInt64 => new ConstNode(_u),
-            NDExprLiteralKind.Float => new ConstNode(_f),
+            NDExprLiteralKind.Bool => new ConstNode(_i),
+            NDExprLiteralKind.Int or NDExprLiteralKind.UInt64 or NDExprLiteralKind.Float => Copy(),
             NDExprLiteralKind.Complex => new ConstNode(_c.Real),
             _ => throw new InvalidOperationException($"a {_kind} literal is strong: its real part is a node."),
         };
@@ -1617,8 +1681,9 @@ namespace NumSharp.Backends.Iteration
         }
 
         /// <summary>
-        ///     Appends the literal's part of the kernel key: its kind and its exact value, so two literals that differ in
-        ///     either compile to distinct kernels (2 and 2.0 type differently; 2m and 2 emit differently at a Decimal target).
+        ///     Appends the literal's part of the kernel key: its kind, the C# type it was written with and its exact value, so two
+        ///     literals that differ in any of them compile to distinct kernels (2, 2.0 and (short)2 type differently; 2m and 2 emit
+        ///     differently at a Decimal target).
         /// </summary>
         /// <param name="sb">The key being built.</param>
         /// <param name="nodes">Unused: a literal reads nothing.</param>
@@ -1634,7 +1699,10 @@ namespace NumSharp.Backends.Iteration
         /// </remarks>
         internal override void WriteNode(StringBuilder sb, NDExprSignature nodes)
         {
-            sb.Append("Const").Append((int)_kind).Append('[');
+            sb.Append("Const").Append((int)_kind);
+            if (_own is not (NPTypeCode.Int64 or NPTypeCode.Double))
+                sb.Append('t').Append((int)_own);
+            sb.Append('[');
             switch (_kind)
             {
                 case NDExprLiteralKind.UInt64: sb.Append(_u); break;
@@ -2602,37 +2670,55 @@ namespace NumSharp.Backends.Iteration
     // the Comparison kernel pipeline, which is beyond this tier.
     // =========================================================================
 
+    /// <summary>
+    /// What a comparison is written as. Over numbers the three are one comparison, with one kernel; NumPy keeps them apart where
+    /// an operand is text.
+    /// </summary>
+    internal enum NDExprComparisonForm : byte
+    {
+        /// <summary>The ufunc (<c>np.equal</c>): a pair it has no loop for, text beside numbers, is its TypeError.</summary>
+        Function,
+
+        /// <summary>The operator <c>==</c> or <c>!=</c>: such a pair is unequal everywhere, as <c>array_richcompare</c>
+        /// answers.</summary>
+        Operator,
+
+        /// <summary>The reduction factories' truth test (<see cref="ComparisonNode.TruthTest"/>): <c>x != 0</c> as <c>Any</c>,
+        /// <c>All</c> and <c>CountNonzero</c> spell it. <c>np.count_nonzero(text)</c> reads the truth value.</summary>
+        TruthTest,
+    }
+
     public sealed partial class ComparisonNode : NDExpr
     {
         private readonly ComparisonOp _op;
         private readonly NDExpr _left;
         private readonly NDExpr _right;
 
-        /// <summary>
-        /// True for the reduction factories' truth test (<see cref="TruthTest"/>): <c>x != 0</c> as <c>Any</c> / <c>All</c> /
-        /// <c>CountNonzero</c> spell it. Numerically it IS that comparison (same kernel, same result); the flag only keeps
-        /// apart what NumPy keeps apart over text, where <c>np.count_nonzero(text)</c> reads the truth value while
-        /// <c>np.not_equal(text, 0)</c> has no loop. Part of the node's identity (signature, structural hash, equality).
-        /// </summary>
-        private readonly bool _truthTest;
+        /// <summary>How it is written; part of the node's identity (structural hash and equality), not of its kernel's.</summary>
+        private readonly NDExprComparisonForm _form;
 
-        public ComparisonNode(ComparisonOp op, NDExpr left, NDExpr right)
-            : this(op, left, right, truthTest: false)
-        {
-        }
-
-        /// <summary>Creates a comparison node, optionally flagged as the factories' truth test.</summary>
+        /// <summary>A comparison as NumPy's function makes it.</summary>
         /// <param name="op">The comparison.</param>
         /// <param name="left">The first operand.</param>
         /// <param name="right">The second operand.</param>
-        /// <param name="truthTest">True for <see cref="TruthTest"/>'s <c>x != 0</c> (see <see cref="IsTruthTest"/>).</param>
         /// <exception cref="ArgumentNullException"><paramref name="left"/> or <paramref name="right"/> is null.</exception>
-        internal ComparisonNode(ComparisonOp op, NDExpr left, NDExpr right, bool truthTest)
+        public ComparisonNode(ComparisonOp op, NDExpr left, NDExpr right)
+            : this(op, left, right, NDExprComparisonForm.Function)
+        {
+        }
+
+        /// <summary>A comparison in one of its forms.</summary>
+        /// <param name="op">The comparison.</param>
+        /// <param name="left">The first operand.</param>
+        /// <param name="right">The second operand.</param>
+        /// <param name="form">The form; <see cref="NDExprComparisonForm.Operator"/> is for <c>==</c> and <c>!=</c> only.</param>
+        /// <exception cref="ArgumentNullException"><paramref name="left"/> or <paramref name="right"/> is null.</exception>
+        internal ComparisonNode(ComparisonOp op, NDExpr left, NDExpr right, NDExprComparisonForm form)
         {
             _op = op;
             _left = Reads(left, nameof(left));
             _right = Reads(right, nameof(right));
-            _truthTest = truthTest;
+            _form = form;
         }
 
         /// <summary>
@@ -2642,10 +2728,13 @@ namespace NumSharp.Backends.Iteration
         /// </summary>
         /// <param name="x">The tested expression.</param>
         /// <returns>The flagged <c>x != 0</c> node.</returns>
-        internal static ComparisonNode TruthTest(NDExpr x) => new(ComparisonOp.NotEqual, x, Const(0), truthTest: true);
+        internal static ComparisonNode TruthTest(NDExpr x) => new(ComparisonOp.NotEqual, x, Const(0), NDExprComparisonForm.TruthTest);
 
         /// <summary>Whether this node is the factories' truth test (see <see cref="TruthTest"/>).</summary>
-        internal bool IsTruthTest => _truthTest;
+        internal bool IsTruthTest => _form == NDExprComparisonForm.TruthTest;
+
+        /// <summary>Whether this node is an operator <c>==</c> or <c>!=</c> (<see cref="NDExprComparisonForm.Operator"/>).</summary>
+        internal bool IsOperator => _form == NDExprComparisonForm.Operator;
 
         /// <summary>
         /// The tested operand <c>x</c> when this node is the reduction factories' nonzero test <c>x != 0</c> — a
@@ -2774,8 +2863,8 @@ namespace NumSharp.Backends.Iteration
         /// <inheritdoc/>
         internal override void WriteNode(StringBuilder sb, NDExprSignature nodes)
         {
-            // The truth-test flag is left out on purpose: this text keys the KERNEL, and the flagged and plain x != 0 emit
-            // the same IL, so they share one kernel. The program identity (NDExpr.Structure.cs) does carry the flag.
+            // The form is left out on purpose: this text keys the KERNEL, and a function, an operator and a truth test emit the
+            // same IL, so they share one kernel. The program identity (NDExpr.Structure.cs) does carry it.
             sb.Append("Cmp").Append(_op).Append('(');
             nodes.Write(_left);
             sb.Append(',');

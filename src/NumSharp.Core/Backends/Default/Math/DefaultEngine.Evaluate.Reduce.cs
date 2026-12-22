@@ -191,7 +191,7 @@ namespace NumSharp.Backends
         /// </summary>
         /// <param name="result">The fresh result (it owns its data).</param>
         /// <returns><paramref name="result"/> itself, its write protection lifted when it was a 0-d scalar.</returns>
-        private static NDArray AsOwnWriteableResult(NDArray result)
+        internal static NDArray AsOwnWriteableResult(NDArray result)
         {
             if (!result.Shape.IsWriteable && result.Shape.OwnsData)
                 result.Storage.SetShapeUnsafe(result.Shape.WithFlags(flagsToSet: ArrayFlags.WRITEABLE));

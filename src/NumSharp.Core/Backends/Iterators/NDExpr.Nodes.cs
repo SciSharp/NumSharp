@@ -33,7 +33,7 @@ using System.Threading;
 namespace NumSharp.Backends.Iteration
 {
     /// <summary>What an expression holds anywhere below or at a node, known from the moment the node is built.</summary>
-    /// <remarks>Seven bits at most: a node keeps them beside its serial number (<see cref="NDExpr.Serial"/>).</remarks>
+    /// <remarks>Eight bits at most: a node keeps them beside its serial number (<see cref="NDExpr.Serial"/>).</remarks>
     [Flags]
     internal enum NDExprContent : byte
     {
@@ -68,6 +68,9 @@ namespace NumSharp.Backends.Iteration
         /// <summary>A delegate that is called through an object, itself or the one it is bound to: the evaluation has to bring it
         ///     (NDExpr.Callees.cs).</summary>
         Callee = 1 << 6,
+
+        /// <summary>An embedded matrix or chararray: the result may have its class (NDExpr.Subclass.cs).</summary>
+        Subclass = 1 << 7,
     }
 
     /// <summary>
@@ -186,10 +189,10 @@ namespace NumSharp.Backends.Iteration
 
     public abstract partial class NDExpr
     {
-        // One word per node: the serial number above eight bits of facts, NDExprContent and the leaf mark.
-        private const int SerialShift = 8;
-        private const ulong ContentMask = 0x7F;
-        private const ulong LeafMark = 0x80;
+        // One word per node: the serial number above nine bits of facts, NDExprContent and the leaf mark.
+        private const int SerialShift = 9;
+        private const ulong ContentMask = 0xFF;
+        private const ulong LeafMark = 0x100;
 
         /// <summary>The number of blocks of serial numbers handed to threads so far.</summary>
         private static long s_serialBlocks;
@@ -202,7 +205,7 @@ namespace NumSharp.Backends.Iteration
         /// <summary>Numbers a node that computes something.</summary>
         private protected NDExpr()
         {
-            // Threads take their numbers from blocks of 2^24 (the word's middle 24 bits), so that building trees on many threads
+            // Threads take their numbers from blocks of 2^23 (the word's middle 23 bits), so that building trees on many threads
             // never meets on one counter. A thread without a block, or at the end of one, gets the next.
             ulong word = t_lastSerial + (1UL << SerialShift);
             if (word <= uint.MaxValue || (uint)word == 0)
@@ -251,6 +254,13 @@ namespace NumSharp.Backends.Iteration
         /// <param name="program">The program the node belongs to, for its dtypes.</param>
         /// <returns>The exception, or null for the ufuncs' text over <paramref name="operands"/>: nearly every node.</returns>
         internal virtual IncorrectShapeException Misfit(Shape[] operands, NDExprProgram program) => null;
+
+        /// <summary>
+        ///     Whether the result of NumPy's function for this node has the class of an operand that is a matrix or a chararray.
+        ///     Ufuncs, <c>np.clip</c>, <c>np.vectorize</c> and <c>astype</c> keep it; <c>np.where</c> and <c>np.select</c> make a
+        ///     plain array.
+        /// </summary>
+        internal virtual bool KeepsSubclass => true;
 
         /// <summary>
         ///     Takes <paramref name="operand"/> as an operand of the node being built, collecting what it holds. Every
@@ -366,6 +376,10 @@ namespace NumSharp.Backends.Iteration
     public sealed partial class RoundNode
     {
         /// <inheritdoc/>
+        /// <remarks><c>ndarray.round</c> is the <c>rint</c> ufunc without decimals; with them it computes a plain array.</remarks>
+        internal override bool KeepsSubclass => _decimals == 0;
+
+        /// <inheritdoc/>
         internal override int OperandCount => 1;
 
         /// <inheritdoc/>
@@ -409,6 +423,9 @@ namespace NumSharp.Backends.Iteration
         ///     operands the scalar kernel computes for the chosen elements only).</remarks>
         internal override NDExpr OperandAt(int index)
             => index switch { 0 => _cond, 1 => _a, 2 => _b, _ => base.OperandAt(index) };
+
+        /// <inheritdoc/>
+        internal override bool KeepsSubclass => false;
     }
 
     public sealed partial class CallNode

@@ -2273,8 +2273,9 @@ namespace NumSharp.Tests.Backends.Iterators
         }
 
         /// <summary>The comparison operators <c>&lt; &gt; &lt;= &gt;=</c> build a Boolean ComparisonNode and
-        /// RETURN an NDExpr (composable), and unary <c>+</c> is np.positive (identity). <c>==</c>/<c>!=</c>
-        /// are deliberately NOT overloaded, so <c>expr == null</c> stays a reference check.</summary>
+        /// RETURN an NDExpr (composable), and unary <c>+</c> is np.positive (identity). <c>==</c> and <c>!=</c> are
+        /// comparisons too, as on arrays: they were left out until 2026-12-22 so that <c>expr == null</c> was a reference
+        /// check, which made <c>exprA == exprB</c> a silent constant.</summary>
         [TestMethod]
         public void P43_ComparisonOperators_And_UnaryPlus()
         {
@@ -2299,10 +2300,11 @@ namespace NumSharp.Tests.Backends.Iterators
             Assert.AreEqual(NPTypeCode.Int32, pos.typecode);
             CollectionAssert.AreEqual(new[] { -3, 0, 7 }, new[] { pos.GetInt32(0), pos.GetInt32(1), pos.GetInt32(2) });
 
-            // == / != are NOT overloaded → reference-null checks (a comparison uses Equal/NotEqual).
+            // == and != build comparisons as well; a null check is a pattern.
             NDExpr e = (NDExpr)f;
-            Assert.IsFalse(e == null);
-            Assert.IsTrue(e != null);
+            CollectionAssert.AreEqual(new[] { false, true, false }, np.evaluate(e == (NDExpr)g).ToArray<bool>());
+            CollectionAssert.AreEqual(new[] { true, false, true }, np.evaluate(e != (NDExpr)g).ToArray<bool>());
+            Assert.IsFalse(e is null);
         }
 
         // =====================================================================

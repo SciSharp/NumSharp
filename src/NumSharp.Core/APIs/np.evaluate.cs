@@ -74,7 +74,8 @@ namespace NumSharp
         /// <returns>
         ///     The evaluated array at the tree's NumPy result_type (or <paramref name="dtype"/> if given) —
         ///     dtypes otherwise match the equivalent unfused NumPy expression node-for-node (NEP50,
-        ///     including weak python-scalar literals). Root reductions
+        ///     including weak python-scalar literals), and so does the class: a <see cref="NDMatrix"/> operand makes
+        ///     the result a matrix wherever NumPy's functions pass it on. Root reductions
         ///     (<see cref="NDExpr.Sum(NDExpr, NDAxis?, DType, bool, NDExpr, NDExpr)"/> and its siblings) return what
         ///     their np.* function returns; over every axis a 0-d array of the caller's own, writeable.
         /// </returns>
@@ -107,7 +108,7 @@ namespace NumSharp
         /// </remarks>
         public static NDArray evaluate(NDExpr expr, NDArray[] operands = null, NDArray @out = null, NDArray where = null,
             DType dtype = null, string casting = null, char order = 'K')
-            => ResolveEngine(expr, operands).Evaluate(expr, operands, @out, where, dtype, casting, order);
+            => NDExprOverSubclass.Evaluate(expr, operands, @out, where, dtype, casting, order);
 
         /// <summary>
         ///     np.dot(a, b) dispatches on <c>a.TensorEngine</c>; np.evaluate follows the same rule
@@ -119,7 +120,7 @@ namespace NumSharp
         /// <param name="expr">The tree, or null (the engine member refuses it).</param>
         /// <param name="operands">The positional operands, or null when the tree's own leaves hold the arrays.</param>
         /// <returns>The engine of the first operand (or the tree's first array leaf), else <see cref="TensorEngine.Default"/>.</returns>
-        private static TensorEngine ResolveEngine(NDExpr expr, NDArray[] operands)
+        internal static TensorEngine ResolveEngine(NDExpr expr, NDArray[] operands)
         {
             NDArray first = operands is { Length: > 0 } ? operands[0] : expr?.FirstArray();
             return first is null ? TensorEngine.Default : first.TensorEngine;

@@ -17,7 +17,8 @@ using NumSharp.Backends.Kernels;
 //     NDArray instance appearing twice becomes ONE iterator operand
 //     ((a-b)/(a+b) iterates 3 streams, not 5).
 //   • implicit conversions NDArray→NDExpr and numeric→Const, so a single
-//     cast at the head of an expression lights up the whole operator set.
+//     cast at the head of an expression lights up the whole operator set
+//     (NDExpr.Operators.cs).
 //   • the reductions' kinds (NDExprReduceKind); their factories and nodes are
 //     in NDExpr.Reductions.cs.
 //
@@ -253,265 +254,56 @@ namespace NumSharp.Backends.Iteration
                 NDArray.ThrowIfDisposedForCast(array);
             return new ArrayNode(array);
         }
+
+        /// <summary>A C# number is a literal of the expression (<see cref="Const(double)"/> says what that means for the dtypes),
+        /// wherever an operand is expected.</summary>
+        /// <param name="value">The number.</param>
+        /// <returns>The literal.</returns>
+        /// <remarks>One conversion per number type: C# refuses a conversion it has to choose, and a byte fits the ones from int and
+        /// from uint equally well.</remarks>
         public static implicit operator NDExpr(double value) => Const(value);
+
+        /// <inheritdoc cref="implicit operator NDExpr(double)"/>
         public static implicit operator NDExpr(float value) => Const(value);
-        public static implicit operator NDExpr(int value) => Const(value);
+
+        /// <inheritdoc cref="implicit operator NDExpr(double)"/>
         public static implicit operator NDExpr(long value) => Const(value);
-        public static implicit operator NDExpr(uint value) => Const(value);
+
+        /// <inheritdoc cref="implicit operator NDExpr(double)"/>
         public static implicit operator NDExpr(ulong value) => Const(value);
+
+        /// <inheritdoc cref="implicit operator NDExpr(double)"/>
+        public static implicit operator NDExpr(int value) => Const(value);
+
+        /// <inheritdoc cref="implicit operator NDExpr(double)"/>
+        public static implicit operator NDExpr(uint value) => Const(value);
+
+        /// <inheritdoc cref="implicit operator NDExpr(double)"/>
+        public static implicit operator NDExpr(short value) => Const(value);
+
+        /// <inheritdoc cref="implicit operator NDExpr(double)"/>
+        public static implicit operator NDExpr(ushort value) => Const(value);
+
+        /// <inheritdoc cref="implicit operator NDExpr(double)"/>
+        public static implicit operator NDExpr(sbyte value) => Const(value);
+
+        /// <inheritdoc cref="implicit operator NDExpr(double)"/>
+        public static implicit operator NDExpr(byte value) => Const(value);
+
+        /// <inheritdoc cref="implicit operator NDExpr(double)"/>
+        public static implicit operator NDExpr(char value) => Const(value);
+
+        /// <inheritdoc cref="implicit operator NDExpr(double)"/>
         public static implicit operator NDExpr(bool value) => Const(value);
-        public static implicit operator NDExpr(System.Numerics.Complex value) => Const(value);
+
+        /// <inheritdoc cref="implicit operator NDExpr(double)"/>
         public static implicit operator NDExpr(Half value) => Const(value);
+
+        /// <inheritdoc cref="implicit operator NDExpr(double)"/>
         public static implicit operator NDExpr(decimal value) => Const(value);
 
-        // Mixed NDExpr/NDArray operators. Exact-match overloads are required:
-        // through implicit conversions alone, `expr * ndarray` is ambiguous
-        // between NDExpr.op_*(NDExpr, NDExpr) and NDArray's own
-        // object-accepting operator overloads. Each captures its array through the
-        // conversion it saves the caller, the check for a disposed one included.
-
-        /// <summary><c>np.add</c> of an expression and an array, fused with what they are part of.</summary>
-        /// <param name="a">The expression.</param>
-        /// <param name="b">The array, captured by reference: its elements are read when the expression is evaluated.</param>
-        /// <returns>The node.</returns>
-        /// <exception cref="ArgumentNullException">An operand is null.</exception>
-        /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
-        public static NDExpr operator +(NDExpr a, NDArray b) => Add(a, (NDExpr)b);
-
-        /// <summary><c>np.add</c> of an array and an expression, fused with what they are part of.</summary>
-        /// <param name="a">The array, captured by reference: its elements are read when the expression is evaluated.</param>
-        /// <param name="b">The expression.</param>
-        /// <returns>The node.</returns>
-        /// <exception cref="ArgumentNullException">An operand is null.</exception>
-        /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
-        public static NDExpr operator +(NDArray a, NDExpr b) => Add((NDExpr)a, b);
-
-        /// <summary><c>np.subtract</c> of an expression and an array, fused with what they are part of.</summary>
-        /// <param name="a">The expression.</param>
-        /// <param name="b">The array, captured by reference: its elements are read when the expression is evaluated.</param>
-        /// <returns>The node.</returns>
-        /// <exception cref="ArgumentNullException">An operand is null.</exception>
-        /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
-        public static NDExpr operator -(NDExpr a, NDArray b) => Subtract(a, (NDExpr)b);
-
-        /// <summary><c>np.subtract</c> of an array and an expression, fused with what they are part of.</summary>
-        /// <param name="a">The array, captured by reference: its elements are read when the expression is evaluated.</param>
-        /// <param name="b">The expression.</param>
-        /// <returns>The node.</returns>
-        /// <exception cref="ArgumentNullException">An operand is null.</exception>
-        /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
-        public static NDExpr operator -(NDArray a, NDExpr b) => Subtract((NDExpr)a, b);
-
-        /// <summary><c>np.multiply</c> of an expression and an array, fused with what they are part of.</summary>
-        /// <param name="a">The expression.</param>
-        /// <param name="b">The array, captured by reference: its elements are read when the expression is evaluated.</param>
-        /// <returns>The node.</returns>
-        /// <exception cref="ArgumentNullException">An operand is null.</exception>
-        /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
-        public static NDExpr operator *(NDExpr a, NDArray b) => Multiply(a, (NDExpr)b);
-
-        /// <summary><c>np.multiply</c> of an array and an expression, fused with what they are part of.</summary>
-        /// <param name="a">The array, captured by reference: its elements are read when the expression is evaluated.</param>
-        /// <param name="b">The expression.</param>
-        /// <returns>The node.</returns>
-        /// <exception cref="ArgumentNullException">An operand is null.</exception>
-        /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
-        public static NDExpr operator *(NDArray a, NDExpr b) => Multiply((NDExpr)a, b);
-
-        /// <summary><c>np.true_divide</c> of an expression and an array, fused with what they are part of.</summary>
-        /// <param name="a">The expression.</param>
-        /// <param name="b">The array, captured by reference: its elements are read when the expression is evaluated.</param>
-        /// <returns>The node.</returns>
-        /// <exception cref="ArgumentNullException">An operand is null.</exception>
-        /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
-        public static NDExpr operator /(NDExpr a, NDArray b) => Divide(a, (NDExpr)b);
-
-        /// <summary><c>np.true_divide</c> of an array and an expression, fused with what they are part of.</summary>
-        /// <param name="a">The array, captured by reference: its elements are read when the expression is evaluated.</param>
-        /// <param name="b">The expression.</param>
-        /// <returns>The node.</returns>
-        /// <exception cref="ArgumentNullException">An operand is null.</exception>
-        /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
-        public static NDExpr operator /(NDArray a, NDExpr b) => Divide((NDExpr)a, b);
-
-        /// <summary><c>np.remainder</c> of an expression and an array, fused with what they are part of.</summary>
-        /// <param name="a">The expression.</param>
-        /// <param name="b">The array, captured by reference: its elements are read when the expression is evaluated.</param>
-        /// <returns>The node.</returns>
-        /// <exception cref="ArgumentNullException">An operand is null.</exception>
-        /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
-        public static NDExpr operator %(NDExpr a, NDArray b) => Mod(a, (NDExpr)b);
-
-        /// <summary><c>np.remainder</c> of an array and an expression, fused with what they are part of.</summary>
-        /// <param name="a">The array, captured by reference: its elements are read when the expression is evaluated.</param>
-        /// <param name="b">The expression.</param>
-        /// <returns>The node.</returns>
-        /// <exception cref="ArgumentNullException">An operand is null.</exception>
-        /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
-        public static NDExpr operator %(NDArray a, NDExpr b) => Mod((NDExpr)a, b);
-
-        /// <summary><c>np.bitwise_and</c> of an expression and an array, fused with what they are part of.</summary>
-        /// <param name="a">The expression.</param>
-        /// <param name="b">The array, captured by reference: its elements are read when the expression is evaluated.</param>
-        /// <returns>The node.</returns>
-        /// <exception cref="ArgumentNullException">An operand is null.</exception>
-        /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
-        public static NDExpr operator &(NDExpr a, NDArray b) => BitwiseAnd(a, (NDExpr)b);
-
-        /// <summary><c>np.bitwise_and</c> of an array and an expression, fused with what they are part of.</summary>
-        /// <param name="a">The array, captured by reference: its elements are read when the expression is evaluated.</param>
-        /// <param name="b">The expression.</param>
-        /// <returns>The node.</returns>
-        /// <exception cref="ArgumentNullException">An operand is null.</exception>
-        /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
-        public static NDExpr operator &(NDArray a, NDExpr b) => BitwiseAnd((NDExpr)a, b);
-
-        /// <summary><c>np.bitwise_or</c> of an expression and an array, fused with what they are part of.</summary>
-        /// <param name="a">The expression.</param>
-        /// <param name="b">The array, captured by reference: its elements are read when the expression is evaluated.</param>
-        /// <returns>The node.</returns>
-        /// <exception cref="ArgumentNullException">An operand is null.</exception>
-        /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
-        public static NDExpr operator |(NDExpr a, NDArray b) => BitwiseOr(a, (NDExpr)b);
-
-        /// <summary><c>np.bitwise_or</c> of an array and an expression, fused with what they are part of.</summary>
-        /// <param name="a">The array, captured by reference: its elements are read when the expression is evaluated.</param>
-        /// <param name="b">The expression.</param>
-        /// <returns>The node.</returns>
-        /// <exception cref="ArgumentNullException">An operand is null.</exception>
-        /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
-        public static NDExpr operator |(NDArray a, NDExpr b) => BitwiseOr((NDExpr)a, b);
-
-        /// <summary><c>np.bitwise_xor</c> of an expression and an array, fused with what they are part of.</summary>
-        /// <param name="a">The expression.</param>
-        /// <param name="b">The array, captured by reference: its elements are read when the expression is evaluated.</param>
-        /// <returns>The node.</returns>
-        /// <exception cref="ArgumentNullException">An operand is null.</exception>
-        /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
-        public static NDExpr operator ^(NDExpr a, NDArray b) => BitwiseXor(a, (NDExpr)b);
-
-        /// <summary><c>np.bitwise_xor</c> of an array and an expression, fused with what they are part of.</summary>
-        /// <param name="a">The array, captured by reference: its elements are read when the expression is evaluated.</param>
-        /// <param name="b">The expression.</param>
-        /// <returns>The node.</returns>
-        /// <exception cref="ArgumentNullException">An operand is null.</exception>
-        /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
-        public static NDExpr operator ^(NDArray a, NDExpr b) => BitwiseXor((NDExpr)a, b);
-
-
-        // Scalar operators. Also required as exact matches: without them a
-        // literal binds to the (NDExpr, NDArray) overload through NDArray's
-        // implicit numeric conversions (NDArray is the better conversion
-        // target because NDArray→NDExpr exists), silently turning a WEAK
-        // NEP50 literal into a strong scalar array — f4+2.5 would promote to
-        // f8 instead of staying f4.
-        public static NDExpr operator +(NDExpr a, double b) => Add(a, Const(b));
-        public static NDExpr operator +(double a, NDExpr b) => Add(Const(a), b);
-        public static NDExpr operator +(NDExpr a, long b) => Add(a, Const(b));
-        public static NDExpr operator +(long a, NDExpr b) => Add(Const(a), b);
-        public static NDExpr operator +(NDExpr a, int b) => Add(a, Const(b));
-        public static NDExpr operator +(int a, NDExpr b) => Add(Const(a), b);
-        public static NDExpr operator -(NDExpr a, double b) => Subtract(a, Const(b));
-        public static NDExpr operator -(double a, NDExpr b) => Subtract(Const(a), b);
-        public static NDExpr operator -(NDExpr a, long b) => Subtract(a, Const(b));
-        public static NDExpr operator -(long a, NDExpr b) => Subtract(Const(a), b);
-        public static NDExpr operator -(NDExpr a, int b) => Subtract(a, Const(b));
-        public static NDExpr operator -(int a, NDExpr b) => Subtract(Const(a), b);
-        public static NDExpr operator *(NDExpr a, double b) => Multiply(a, Const(b));
-        public static NDExpr operator *(double a, NDExpr b) => Multiply(Const(a), b);
-        public static NDExpr operator *(NDExpr a, long b) => Multiply(a, Const(b));
-        public static NDExpr operator *(long a, NDExpr b) => Multiply(Const(a), b);
-        public static NDExpr operator *(NDExpr a, int b) => Multiply(a, Const(b));
-        public static NDExpr operator *(int a, NDExpr b) => Multiply(Const(a), b);
-        public static NDExpr operator /(NDExpr a, double b) => Divide(a, Const(b));
-        public static NDExpr operator /(double a, NDExpr b) => Divide(Const(a), b);
-        public static NDExpr operator /(NDExpr a, long b) => Divide(a, Const(b));
-        public static NDExpr operator /(long a, NDExpr b) => Divide(Const(a), b);
-        public static NDExpr operator /(NDExpr a, int b) => Divide(a, Const(b));
-        public static NDExpr operator /(int a, NDExpr b) => Divide(Const(a), b);
-        public static NDExpr operator %(NDExpr a, double b) => Mod(a, Const(b));
-        public static NDExpr operator %(double a, NDExpr b) => Mod(Const(a), b);
-        public static NDExpr operator %(NDExpr a, long b) => Mod(a, Const(b));
-        public static NDExpr operator %(long a, NDExpr b) => Mod(Const(a), b);
-        public static NDExpr operator %(NDExpr a, int b) => Mod(a, Const(b));
-        public static NDExpr operator %(int a, NDExpr b) => Mod(Const(a), b);
-        public static NDExpr operator &(NDExpr a, long b) => BitwiseAnd(a, Const(b));
-        public static NDExpr operator &(long a, NDExpr b) => BitwiseAnd(Const(a), b);
-        public static NDExpr operator &(NDExpr a, int b) => BitwiseAnd(a, Const(b));
-        public static NDExpr operator &(int a, NDExpr b) => BitwiseAnd(Const(a), b);
-        public static NDExpr operator |(NDExpr a, long b) => BitwiseOr(a, Const(b));
-        public static NDExpr operator |(long a, NDExpr b) => BitwiseOr(Const(a), b);
-        public static NDExpr operator |(NDExpr a, int b) => BitwiseOr(a, Const(b));
-        public static NDExpr operator |(int a, NDExpr b) => BitwiseOr(Const(a), b);
-        public static NDExpr operator ^(NDExpr a, long b) => BitwiseXor(a, Const(b));
-        public static NDExpr operator ^(long a, NDExpr b) => BitwiseXor(Const(a), b);
-        public static NDExpr operator ^(NDExpr a, int b) => BitwiseXor(a, Const(b));
-        public static NDExpr operator ^(int a, NDExpr b) => BitwiseXor(Const(a), b);
-
-        // ulong: without an exact match a ulong literal has no implicit path to int/long and
-        // would bind through double — turning `u8 + 18446744073709551615UL` into a float64
-        // expression where NumPy keeps uint64 (and wraps). Complex: keeps the literal WEAK
-        // (a Complex→NDArray conversion would make it a strong 0-d array and cost an operand).
-        public static NDExpr operator +(NDExpr a, ulong b) => Add(a, Const(b));
-        public static NDExpr operator +(ulong a, NDExpr b) => Add(Const(a), b);
-        public static NDExpr operator -(NDExpr a, ulong b) => Subtract(a, Const(b));
-        public static NDExpr operator -(ulong a, NDExpr b) => Subtract(Const(a), b);
-        public static NDExpr operator *(NDExpr a, ulong b) => Multiply(a, Const(b));
-        public static NDExpr operator *(ulong a, NDExpr b) => Multiply(Const(a), b);
-        public static NDExpr operator /(NDExpr a, ulong b) => Divide(a, Const(b));
-        public static NDExpr operator /(ulong a, NDExpr b) => Divide(Const(a), b);
-        public static NDExpr operator %(NDExpr a, ulong b) => Mod(a, Const(b));
-        public static NDExpr operator %(ulong a, NDExpr b) => Mod(Const(a), b);
-        public static NDExpr operator &(NDExpr a, ulong b) => BitwiseAnd(a, Const(b));
-        public static NDExpr operator &(ulong a, NDExpr b) => BitwiseAnd(Const(a), b);
-        public static NDExpr operator |(NDExpr a, ulong b) => BitwiseOr(a, Const(b));
-        public static NDExpr operator |(ulong a, NDExpr b) => BitwiseOr(Const(a), b);
-        public static NDExpr operator ^(NDExpr a, ulong b) => BitwiseXor(a, Const(b));
-        public static NDExpr operator ^(ulong a, NDExpr b) => BitwiseXor(Const(a), b);
-        public static NDExpr operator +(NDExpr a, System.Numerics.Complex b) => Add(a, Const(b));
-        public static NDExpr operator +(System.Numerics.Complex a, NDExpr b) => Add(Const(a), b);
-        public static NDExpr operator -(NDExpr a, System.Numerics.Complex b) => Subtract(a, Const(b));
-        public static NDExpr operator -(System.Numerics.Complex a, NDExpr b) => Subtract(Const(a), b);
-        public static NDExpr operator *(NDExpr a, System.Numerics.Complex b) => Multiply(a, Const(b));
-        public static NDExpr operator *(System.Numerics.Complex a, NDExpr b) => Multiply(Const(a), b);
-        public static NDExpr operator /(NDExpr a, System.Numerics.Complex b) => Divide(a, Const(b));
-        public static NDExpr operator /(System.Numerics.Complex a, NDExpr b) => Divide(Const(a), b);
-
-        // Half / decimal: System.Numerics.Complex declares implicit conversions from BOTH (as from
-        // every primitive), and Complex converts implicitly to NDExpr, so without an exact match the
-        // Complex overloads above would capture `expr + (Half)2` and `expr + 0.1m` and type them
-        // complex. The exact overloads keep them the STRONG float16 / decimal scalars they are.
-        public static NDExpr operator +(NDExpr a, Half b) => Add(a, Const(b));
-        public static NDExpr operator +(Half a, NDExpr b) => Add(Const(a), b);
-        public static NDExpr operator -(NDExpr a, Half b) => Subtract(a, Const(b));
-        public static NDExpr operator -(Half a, NDExpr b) => Subtract(Const(a), b);
-        public static NDExpr operator *(NDExpr a, Half b) => Multiply(a, Const(b));
-        public static NDExpr operator *(Half a, NDExpr b) => Multiply(Const(a), b);
-        public static NDExpr operator /(NDExpr a, Half b) => Divide(a, Const(b));
-        public static NDExpr operator /(Half a, NDExpr b) => Divide(Const(a), b);
-        public static NDExpr operator +(NDExpr a, decimal b) => Add(a, Const(b));
-        public static NDExpr operator +(decimal a, NDExpr b) => Add(Const(a), b);
-        public static NDExpr operator -(NDExpr a, decimal b) => Subtract(a, Const(b));
-        public static NDExpr operator -(decimal a, NDExpr b) => Subtract(Const(a), b);
-        public static NDExpr operator *(NDExpr a, decimal b) => Multiply(a, Const(b));
-        public static NDExpr operator *(decimal a, NDExpr b) => Multiply(Const(a), b);
-        public static NDExpr operator /(NDExpr a, decimal b) => Divide(a, Const(b));
-        public static NDExpr operator /(decimal a, NDExpr b) => Divide(Const(a), b);
-        public static NDExpr operator %(NDExpr a, decimal b) => Mod(a, Const(b));
-        public static NDExpr operator %(decimal a, NDExpr b) => Mod(Const(a), b);
-
-        // bool: a WEAK Python bool (adopts any dtype); without the exact match it would bind through
-        // NDArray's bool conversion as a strong 0-d operand — same dtype, one more iterator stream.
-        public static NDExpr operator +(NDExpr a, bool b) => Add(a, Const(b));
-        public static NDExpr operator +(bool a, NDExpr b) => Add(Const(a), b);
-        public static NDExpr operator *(NDExpr a, bool b) => Multiply(a, Const(b));
-        public static NDExpr operator *(bool a, NDExpr b) => Multiply(Const(a), b);
-        public static NDExpr operator &(NDExpr a, bool b) => BitwiseAnd(a, Const(b));
-        public static NDExpr operator &(bool a, NDExpr b) => BitwiseAnd(Const(a), b);
-        public static NDExpr operator |(NDExpr a, bool b) => BitwiseOr(a, Const(b));
-        public static NDExpr operator |(bool a, NDExpr b) => BitwiseOr(Const(a), b);
-        public static NDExpr operator ^(NDExpr a, bool b) => BitwiseXor(a, Const(b));
-        public static NDExpr operator ^(bool a, NDExpr b) => BitwiseXor(Const(a), b);
+        /// <inheritdoc cref="implicit operator NDExpr(double)"/>
+        public static implicit operator NDExpr(System.Numerics.Complex value) => Const(value);
 
         // ===================================================================
         // Binding
@@ -624,11 +416,11 @@ namespace NumSharp.Backends.Iteration
         {
             var l = _left.BindArrays(ctx);
             var r = _right.BindArrays(ctx);
-            // The rebuilt node keeps the truth-test flag (dropping it would let a factory's Any / All / CountNonzero of
-            // text lower as a plain comparison).
+            // The rebuilt node keeps the form (dropping it would let a factory's Any / All / CountNonzero of text lower as a
+            // plain comparison).
             return ReferenceEquals(l, _left) && ReferenceEquals(r, _right)
                 ? this
-                : new ComparisonNode(_op, l, r, _truthTest);
+                : new ComparisonNode(_op, l, r, _form);
         }
     }
 
@@ -711,7 +503,7 @@ namespace NumSharp.Backends.Iteration
         /// <summary>A leaf over <paramref name="array"/>, read when the expression is evaluated.</summary>
         /// <param name="array">The caller's array; neither copied nor owned.</param>
         /// <exception cref="ArgumentNullException"><paramref name="array"/> is null.</exception>
-        public ArrayNode(NDArray array) : base(NDExprContent.Array)
+        public ArrayNode(NDArray array) : base(NDSubclass.IsOperand(array) ? NDExprContent.Array | NDExprContent.Subclass : NDExprContent.Array)
             => _array = array ?? throw new ArgumentNullException(nameof(array));
 
         /// <summary>The caller's array.</summary>
