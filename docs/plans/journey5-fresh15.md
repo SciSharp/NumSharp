@@ -7,7 +7,7 @@
 | Inventory | Complete | Freeze the same 4,163 deterministic DefaultEngine calls, compare the operation, dtype, tier, input dimensions and group for each key. |
 | Discovery on Windows and worker2 | Complete | Fresh Release .NET 10 and NumPy 2.5.4 measurements, matched inputs and result checks, monitoring on worker2. |
 | Freeze the new priorities | Complete | Use the first 15 multi-member groups from [rank15](../../benchmark/layout/groups/rank15.py), retaining excluded calls with reasons. |
-| Exercise layouts | Running | Keep dtype, layout, flag and edge results separately from the ranked workload. |
+| Exercise layouts | Correctness checks complete for the first build, performance replay running | Keep dtype, layout, flag and edge results separately from the ranked workload. |
 | Fix and remeasure | Running | Reproduce losses, check NumPy source and outputs, profile the actual hot paths, prototype and verify against a frozen baseline. |
 | Verify and integrate | Pending | Require the matching NumPy contract, independent oracle and guard checks and measured gains in both timing orders. Integrate proven changes into local `journey5`. |
 
@@ -94,3 +94,22 @@ The [oracle verdicts](journey5-fresh15-oracle.csv) include all 307 test names in
 Use the repository's [version pin](../../numpy-version.txt) for the full gate. It specifies 2.5.4 and the Windows BLAS library hash begins with `ed4f167a5330`. The first local run against 2.4.2 had a random API soak failure, four LAPACK-related unit failures per framework and skipped BLAS tiers. Regenerating the random comparisons with 2.5.4 and using its matching library cleared those failures. Retain independent 2.4.2 checks for the requested compatibility target.
 
 Raw kernel checks on worker2 compared both runtimes with the matching scalar routines. All 4,294,967,296 float16 input pairs passed for `arctan2`, including NaN payloads. All 2,130,706,432 positive normal float32 encodings passed for `log10`. For each sign of float32 inputs with magnitude below 88, 1,118,830,592 encodings passed for `exp` and for `expm1`. The latter also passed without AVX-512. Before the midpoint check the vector and scalar paths differed for the single input `32.564632f` on Linux. The fixed kernel matches the Linux scalar and NumPy 2.5.4 for that input. Another 67,108,864 mixed float64 inputs passed for `expm1` on each runtime.
+
+## Second measurement pass
+
+The copy and layout tests exercised 1,477 cases per host and runtime. Both implementations rejected five unsupported combinations. These speedups use the geometric mean of the valid calls in each row. On worker2, 70 .NET 8 cases needed additional timing windows after host monitoring flagged activity.
+
+| Operation | Cases | Windows 8 | Windows 10 | Worker2 8 | Worker2 10 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| indices | 70 | 2.80× | 2.70× | 2.76× | 2.69× |
+| meshgrid | 238 | 1.26× | 1.27× | 1.22× | 1.25× |
+| dstack | 194 | 10.14× | 9.91× | 11.47× | 11.48× |
+| column_stack | 194 | 1.50× | 1.55× | 1.52× | 1.56× |
+| c_ | 194 | 1.46× | 1.51× | 1.48× | 1.51× |
+| stack on last axis | 194 | 1.46× | 1.49× | 1.45× | 1.48× |
+| concatenate on last axis | 194 | 1.53× | 1.56× | 1.53× | 1.56× |
+| asfortranarray | 194 | 1.89× | 1.96× | 1.90× | 1.90× |
+
+Arithmetic and unary operations now reuse the bounded slot for fresh dense outputs that they fill completely. The masked, aliasing and partially written cases retain their allocation rules. The 31 large arithmetic pilot cases on worker2 improved from 0.688× to 1.361× NumPy on .NET 8 and from 0.677× to 1.331× on .NET 10. The full replay has 200 large arithmetic calls. Keep both scalar conversion and large allocation effects separate from the layout results.
+
+The matrix-vector case now uses the validated input strides directly. Integer vector contractions reduce the products in their loop width, with the same modular low bits for unsigned and signed values. A prototype shortcut in `vdot` skipped a reshape for all one-dimensional contiguous inputs. A reversed singleton has the contiguous flag and a negative stride. The full suite caught a change in Complex128 NaN priority on both runtimes even though the differential matrix and all 307 oracle tests passed. Checking the actual unit strides fixed that case. The 572 focused tests including the NaN priority cases passed, followed by the full Windows unit runs with 24,711 and 24,717 passes on .NET 8 and .NET 10 respectively and nine skips each.

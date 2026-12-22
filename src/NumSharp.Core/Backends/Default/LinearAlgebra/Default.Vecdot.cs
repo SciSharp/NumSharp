@@ -17,6 +17,22 @@ namespace NumSharp.Backends
     /// </summary>
     public partial class DefaultEngine
     {
+        // The integer vecdot loop computes one dot per broadcast row.
+        // Signed and unsigned operands have the same modular low bits.
+        private static unsafe void IntegerVectorRows<T>(NDArray a, NDArray b, NDArray result)
+            where T : unmanaged, IBinaryInteger<T>
+        {
+            var x = (T*)a.Address + a.Shape.offset;
+            var y = (T*)b.Address + b.Shape.offset;
+            var output = (T*)result.Address;
+            long sx = a.ndim == 1 || a.Shape.dimensions[0] == 1 ? 0 : a.Shape.strides[0];
+            long sy = b.ndim == 1 || b.Shape.dimensions[0] == 1 ? 0 : b.Shape.strides[0];
+            for (long row = 0; row < result.size; row++, x += sx, y += sy)
+                output[row] = DotValues(x, y, a.Shape.strides[^1], b.Shape.strides[^1], a.Shape.dimensions[^1]);
+            GC.KeepAlive(a);
+            GC.KeepAlive(b);
+        }
+
         /// <inheritdoc/>
         /// <remarks>
         ///     <para>float32, float64 and complex128 loops run NumPy's <c>FLOAT_vecdot</c> / <c>DOUBLE_vecdot</c> /
@@ -42,6 +58,30 @@ namespace NumSharp.Backends
             // numeric dtypes (no decimal, char or text, whose answers the composition owns) take part.
             if (!IsVecdotOperand(x1.typecode) || !IsVecdotOperand(x2.typecode) || x1.ndim == 0 || x2.ndim == 0)
                 return base.Vecdot(x1, x2);
+            if (x1.typecode == x2.typecode && x1.ndim is 1 or 2 && x2.ndim is 1 or 2 &&
+                x1.typecode is (NPTypeCode.Byte or NPTypeCode.SByte or NPTypeCode.Int16 or NPTypeCode.UInt16 or
+                    NPTypeCode.Int32 or NPTypeCode.UInt32 or NPTypeCode.Int64 or NPTypeCode.UInt64) &&
+                x1.Shape.dimensions[^1] == x2.Shape.dimensions[^1] && x1.Shape.dimensions[^1] > 0 &&
+                Blas is null)
+            {
+                long na = x1.ndim == 1 ? 1 : x1.Shape.dimensions[0];
+                long nb = x2.ndim == 1 ? 1 : x2.Shape.dimensions[0];
+                if (na == nb || na == 1 || nb == 1)
+                {
+                    if (x1.ndim == 1 && x2.ndim == 1) return DotFunction1D(x1, x2);
+                    var result1D = NewArray(x1.typecode, Shape.Vector(na == 1 ? nb : na), false);
+                    switch (x1.dtypesize)
+                    {
+                        case 1: IntegerVectorRows<byte>(x1, x2, result1D); break;
+                        case 2: IntegerVectorRows<ushort>(x1, x2, result1D); break;
+                        case 4: IntegerVectorRows<uint>(x1, x2, result1D); break;
+                        case 8: IntegerVectorRows<ulong>(x1, x2, result1D); break;
+                        default: throw new NotSupportedException();
+                    }
+                    return result1D;
+                }
+            }
+
             var loop = x1.typecode == x2.typecode
                 ? x1.typecode
                 : DTypePromotion.PromoteTypes(x1.dtype, x2.dtype).GetTypeCode();

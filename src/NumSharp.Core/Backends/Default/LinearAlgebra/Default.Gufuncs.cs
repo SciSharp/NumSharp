@@ -128,6 +128,14 @@ namespace NumSharp.Backends
             GufuncGuard.ValidateCasting("vecdot", x1, x2, loop, @out, casting);
             // NumPy's gufunc checks, over x1, x2 and out=: keepdims support (this signature allows it), the ranks,
             // axes= / axis=, the core sizes.
+            // A single contracted pair uses NumPy's dotfunc directly.
+            // Keep conjugation on the first operand for complex inputs.
+            if (@out is null && axes is null && axis is null && !keepdims && dtype is null &&
+                x1.ndim == 1 && x2.ndim == 1 && x1.size == x2.size && x1.size > 1 &&
+                x1.typecode == x2.typecode && x1.typecode == loop.GetTypeCode() &&
+                IsVecdotOperand(x1.typecode) && Blas is null && GetType() == typeof(DefaultEngine))
+                return VdotFunction1D(x1, x2).PyArray_Return();
+
             var layout = GufuncGuard.CheckCoreDimensions(GufuncSignature.Vecdot, new[] { x1, x2, @out }, axes, axis,
                 keepdims, keepdims);
 
@@ -246,6 +254,26 @@ namespace NumSharp.Backends
             GufuncGuard.ValidateCasting("matvec", x1, x2, loop, @out, casting);
             // NumPy's gufunc checks, over x1, x2 and out=: keepdims and axis support (this signature has two distinct
             // core dimensions, so both are refused), the ranks, axes=, the core sizes.
+            // NumPy's (m,k),(k)->(m) core needs no loop axes,
+            // permutation or temporary column vector. For two matching
+            // native types, pass the original strides to the same GEMV
+            // or dtype-specific loop that matmul uses for one column.
+            if (@out is null && axes is null && axis is null && !keepdims && dtype is null &&
+                x1.ndim == 2 && x2.ndim == 1 && x1.Shape.dimensions[1] == x2.size &&
+                x1.Shape.dimensions[0] > 0 && x2.size > 0 && x1.typecode == x2.typecode &&
+                x1.typecode == loop.GetTypeCode() && Blas is null && GetType() == typeof(DefaultEngine) &&
+                (x1.typecode is not (NPTypeCode.Single or NPTypeCode.Double) || x2.Shape.strides[0] == 1))
+            {
+                long m = x1.Shape.dimensions[0], k = x2.size;
+                var vector = NewArray(x1.typecode, Shape.Vector(m), false);
+                if (!TryMatMulSimd(x1, x2, vector, m, k, 1))
+                    MatMulStridedSameDispatch(x1, x2, vector, x1.Shape.strides[0], x1.Shape.strides[1],
+                        x2.Shape.strides[0], 1, m, 1, k);
+                GC.KeepAlive(x1);
+                GC.KeepAlive(x2);
+                return vector;
+            }
+
             var layout = GufuncGuard.CheckCoreDimensions(GufuncSignature.Matvec, new[] { x1, x2, @out }, axes, axis,
                 keepdims, keepdims);
 

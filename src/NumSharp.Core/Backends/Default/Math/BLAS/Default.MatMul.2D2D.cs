@@ -101,7 +101,7 @@ namespace NumSharp.Backends
             long aStride0 = lShape.strides[0];
             long aStride1 = lShape.strides[1];
             long bStride0 = rShape.strides[0];
-            long bStride1 = rShape.strides[1];
+            long bStride1 = right.ndim == 1 ? 1 : rShape.strides[1];
 
             // gemv: matrix @ column-vector (N == 1) with the contraction axis contiguous in
             // both operands (A's rows and x). The general GEMM degenerates here — a length-1

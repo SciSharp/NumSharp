@@ -42,6 +42,71 @@ public class FreshProductTests
     }
 
     [TestMethod]
+    public void IntegerVectorProductsUseTheLoopWidthOnReversedAndBroadcastRows()
+    {
+        // np.vecdot(arange(1,1296).reshape(5,259)[::-1,1:], arange(258)[::-1])
+        // and the same call with the vector in forward order.
+        long[] backwards = [37241870, 28655243, 20068616, 11481989, 2895362];
+        long[] forwards = [40104079, 31517452, 22930825, 14344198, 5757571];
+        Check<sbyte>();
+        Check<byte>();
+        Check<short>();
+        Check<ushort>();
+        Check<int>();
+        Check<uint>();
+        Check<long>();
+        Check<ulong>();
+
+        void Check<T>() where T : unmanaged, IBinaryInteger<T>
+        {
+            using var storage = np.array(Enumerable.Range(1, 1295).Select(T.CreateTruncating).ToArray());
+            using var matrix = storage.reshape(5, 259);
+            using var a = matrix["::-1,1:"];
+            using var v = np.array(Enumerable.Range(0, 258).Select(T.CreateTruncating).ToArray());
+            using var reverse = v["::-1"];
+            using var broadcast = np.broadcast_to(v, new Shape(5, 258));
+            a.setflags(write: false);
+            using var direct = np.vecdot(a, broadcast);
+            using var negative = np.vecdot(a, reverse);
+            using var gemv = np.matvec(a, reverse);
+            CollectionAssert.AreEqual(forwards.Select(T.CreateTruncating).ToArray(), direct.ToArray<T>());
+            CollectionAssert.AreEqual(backwards.Select(T.CreateTruncating).ToArray(), negative.ToArray<T>());
+            CollectionAssert.AreEqual(negative.ToArray<T>(), gemv.ToArray<T>());
+        }
+    }
+
+    [TestMethod]
+    public void MatrixVectorReadsOffsetsAndFinalPartialRows()
+    {
+        foreach (int k in new[] { 1, 7, 8, 15, 16, 17, 31, 32, 33, 65, 257 })
+        {
+            var data = Enumerable.Range(0, 7 * k + 1).Select(i => (i % 19 - 9) / 8d).ToArray();
+            var weights = Enumerable.Range(0, k + 1).Select(i => (i % 13 - 6) / 16d).ToArray();
+            using var storage = np.array(data);
+            using var offset = storage["1:"];
+            using var matrix = offset.reshape(7, k);
+            using var rows = matrix["::-1"];
+            using var vector = np.array(weights);
+            using var v = vector["1:"];
+            using var fRows = rows.astype(np.float32);
+            using var fVector = v.astype(np.float32);
+            using var product = np.matvec(rows, v);
+            using var single = np.matvec(fRows, fVector);
+            var expected = new double[7];
+            for (int i = 0; i < 7; i++)
+            for (int j = 0; j < k; j++)
+                expected[i] += data[1 + (6 - i) * k + j] * weights[1 + j];
+            CollectionAssert.AreEqual(expected, product.ToArray<double>());
+            CollectionAssert.AreEqual(expected.Select(x => (float)x).ToArray(), single.ToArray<float>());
+        }
+
+        using var x = np.array(new[] { new Complex(2, 3), new Complex(4, 5) });
+        using var y = np.array(new[] { new Complex(6, 7), new Complex(8, 9) });
+        using var dot = np.vecdot(x, y);
+        Assert.AreEqual(new Complex(110, -8), dot.ToArray<Complex>()[0]);
+    }
+
+    [TestMethod]
     public void CrossReadsThreeStridedComponentsAndBroadcastRows()
     {
         foreach (int n in new[] { 7, 8, 9, 10, 33, 516 })

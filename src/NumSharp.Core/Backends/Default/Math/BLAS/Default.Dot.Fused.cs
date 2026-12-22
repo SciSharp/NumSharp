@@ -3,6 +3,8 @@ using System.Globalization;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 using NumSharp.Backends.Kernels;
 using NumSharp.Backends.Unmanaged.Pooling;
 using NumSharp.Utilities;
@@ -743,9 +745,61 @@ namespace NumSharp.Backends
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe T IntegerDot<T>(T* a, T* b, long n) where T : unmanaged, INumberBase<T>
+        {
+            long i = 0;
+            T sum = T.Zero;
+            if (Avx512F.IsSupported && (sizeof(T) == 4 || sizeof(T) == 8))
+            {
+                int w = Vector512<T>.Count;
+                var first = Vector512<T>.Zero;
+                var second = first;
+                for (; i <= n - 2 * w; i += 2 * w)
+                {
+                    first += Vector512.Load(a + i) * Vector512.Load(b + i);
+                    second += Vector512.Load(a + i + w) * Vector512.Load(b + i + w);
+                }
+                if (i <= n - w)
+                {
+                    first += Vector512.Load(a + i) * Vector512.Load(b + i);
+                    i += w;
+                }
+                sum = Vector512.Sum(first + second);
+            }
+            else
+            {
+                int w = Vector256<T>.Count;
+                var first = Vector256<T>.Zero;
+                var second = first;
+                for (; i <= n - 2 * w; i += 2 * w)
+                {
+                    first += Vector256.Load(a + i) * Vector256.Load(b + i);
+                    second += Vector256.Load(a + i + w) * Vector256.Load(b + i + w);
+                }
+                if (i <= n - w)
+                {
+                    first += Vector256.Load(a + i) * Vector256.Load(b + i);
+                    i += w;
+                }
+                sum = Vector256.Sum(first + second);
+            }
+            for (; i < n; i++) sum += a[i] * b[i];
+            return sum;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe T DotValues<T>(T* a, T* b, long sa, long sb, long n)
             where T : unmanaged, INumberBase<T>
         {
+            // Integer products wrap in the loop dtype. A lane-wise sum
+            // followed by a horizontal reduction has identical low bits.
+            // Keep the ordered complex and decimal accumulation intact.
+            if (Vector256.IsHardwareAccelerated && Vector256<T>.IsSupported &&
+                (sizeof(T) == 2 || sizeof(T) == 4 || sizeof(T) == 8 && Avx512DQ.IsSupported) &&
+                typeof(T) != typeof(double) && typeof(T) != typeof(float) && n >= 2 * Vector256<T>.Count &&
+                sa == 1 && sb == 1 && DirectILKernelGenerator.Enabled)
+                return IntegerDot(a, b, n);
+
             T acc = T.Zero;
             if (sa == 1 && sb == 1)
                 for (long i = 0; i < n; i++) acc += a[i] * b[i];

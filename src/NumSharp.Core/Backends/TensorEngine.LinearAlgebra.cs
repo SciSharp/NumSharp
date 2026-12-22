@@ -102,6 +102,14 @@ namespace NumSharp
             // copy (probed 2.4.2: np.vdot(a[::-1], b) is the own loop's sum for float32, float64 and complex128). Where no
             // view exists both make the same C-ordered copy, and ravel's is the cheaper one. An engine may copy a view
             // it reads slower in place (VdotReadsFirstInPlace): decided here, before the view is built.
+            // A length-one reversed view also has the contiguous flag.
+            // The reshape normalizes its stride, which selects the complex
+            // dot loop and determines NaN priority. Skip the reshapes
+            // only when the two vectors already have unit stride.
+            if (a.ndim == 1 && b.ndim == 1 && a.size == b.size &&
+                a.Shape.strides[0] == 1 && b.Shape.strides[0] == 1)
+                return VdotFunction1D(a, b).PyArray_Return();
+
             bool view = a.Shape.IsContiguous;
             long flatStride = 1;
             if (!view && a.Shape.TryNocopyReshape(new[] {a.size}, false, out var flatStrides))
