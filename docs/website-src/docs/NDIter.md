@@ -919,7 +919,7 @@ The Custom Operations extension lets the bridge **IL-generate a stride-aware rec
                  NDIterRef.ForEach → do { kernel(...); } while (iternext)
 ```
 
-All three tiers produce the same delegate shape (`NDInnerLoopFunc`) and funnel through `ForEach`. The factory emits a runtime contig check at the top of the kernel: if every operand's byte stride equals its element size, take the SIMD path; otherwise fall into the scalar-strided loop. Cache keys are user-supplied strings; Tier 3C derives a structural signature automatically if you don't provide one.
+All three tiers produce the same delegate shape (`NDInnerLoopFunc`) and funnel through `ForEach`. The factory emits a runtime contig check at the top of the kernel: if every operand's byte stride equals its element size, take the SIMD path; otherwise fall into the scalar-strided loop. Tier 3C has loops of its own: one per memory pattern (contiguous, some inputs broadcast or reversed, gathered, strided), each compiled when a call first needs it, and several kernels run block by block for a large expression, so an expression may have any size. Cache keys are user-supplied strings; Tier 3C derives a structural signature automatically if you don't provide one.
 
 | Method on `NDIterRef` | Tier | What you supply |
 |------------------------|------|------------------|
@@ -1307,7 +1307,7 @@ iter.ExecuteExpression(NDExpr.Sqrt(NDExpr.Input(0)),
 
 What the emitted IL does per element: load `int32`, `Conv_R8` (promote to double), call `Math.Sqrt(double)`, store `double`. The conversion is emitted at the `Input` node, not at the `Sqrt` node - all subsequent operations see the output-dtype value.
 
-**SIMD gate.** The vector path is enabled only when **every** input dtype equals the output dtype (so a single `Vector<T>` instantiation covers the whole tree) **and every node in the tree has a SIMD emit**. If any node lacks a SIMD path, the whole compilation falls back to scalar - correctness preserved, but no 4× unroll. For mixed-dtype work you're in the scalar-strided fallback regardless.
+**SIMD gate.** The vector path is enabled only when **every** input dtype equals the output dtype (so a single `Vector<T>` instantiation covers the whole tree) **and every node in the tree has a SIMD emit**. If any node lacks a SIMD path, the whole compilation falls back to scalar - the same values, one element at a time. For mixed-dtype work you're in the scalar loop regardless.
 
 ##### SIMD coverage rules
 
@@ -1318,7 +1318,7 @@ A node's `SupportsSimd` determines whether Tier 3C emits the vector body:
 
 **Predicate / LogicalNot result handling.** Predicates (`IsNaN`/`IsFinite`/`IsInf`) and `LogicalNot` emit an I4 0/1 on the stack, not a value of the output dtype. `UnaryNode` detects these ops and inserts a trailing `EmitConvertTo(Int32, outType)` so the factory's final `Stind` matches. `LogicalNot` in particular routes through `EmitComparisonOperation(Equal, outType)` with an output-dtype zero literal: the `Ldc_I4_0 + Ceq` sequence is correct only for I4-width values (bool/byte/int16/int32), so the typed-zero comparison is what makes the result correct for Int64, Single, Double, and Decimal too.
 
-A tree's `SupportsSimd` is true only if **every** node in it does. One unsupported node demotes the whole tree to scalar-only - which is usually still autovectorized by the JIT after tier-1 promotion, just without the 4× unroll.
+A tree's `SupportsSimd` is true only if **every** node in it does. One unsupported node demotes the whole tree to scalar-only: the kernel then computes one element at a time.
 
 ##### Caching and auto-keys
 
@@ -1808,7 +1808,7 @@ bool found = iter.ExecuteReducing<AnyNonZero, bool>(default, false);
 
 ### 6. Fused hypot via Tier 3C expression
 
-The same hypot operation written as an expression tree - no IL, no hand-written stride branch. The factory emits a 4×-unrolled V256 kernel on the contiguous path and a scalar-strided fallback on non-contiguous input.
+The same hypot operation written as an expression tree - no IL, no hand-written stride branch. The compiler emits a V256 loop for contiguous operands, and one for each other memory pattern a call brings (broadcast, reversed, strided).
 
 ```csharp
 using var iter = NDIterRef.MultiNew(3, new[] { a, b, result },
@@ -1996,7 +1996,7 @@ iter.ExecuteExpression(poly,
     new[] { NPTypeCode.Double }, NPTypeCode.Double);
 ```
 
-Four `Multiply`s, four `Add`s - all SIMD-capable. Whole tree emits the 4×-unrolled V256 path. For a degree-N polynomial this stays in registers end-to-end, with no intermediate array allocations. Compare with the naïve `1*x*x*x*x + 2*x*x*x + 3*x*x + 4*x + 5` - ten multiplications, same IL size after constant folding by the JIT, but less readable.
+Four `Multiply`s, four `Add`s - all SIMD-capable. The whole tree runs in V256 lanes. A polynomial of any degree stays in registers, with no intermediate array allocations: past some twenty operations the tree is compiled as several kernels that run one after the other over short blocks, and the values passing between them stay in the L1 cache. Compare with the naïve `1*x*x*x*x + 2*x*x*x + 3*x*x + 4*x + 5` - ten multiplications, same IL size after constant folding by the JIT, but less readable.
 
 ### 17. Piecewise: absolute value of sine (abs(sin(x)))
 
@@ -2008,7 +2008,7 @@ iter.ExecuteExpression(expr,
     new[] { NPTypeCode.Double }, NPTypeCode.Double);
 ```
 
-`Sin` is scalar-only, so the whole tree runs scalar (no 4× unroll). But both ops fuse into one pass - a single `Math.Sin` call + `Math.Abs` per element. The alternative - two Layer 3 calls on three arrays - would allocate a `sin(x)` temporary.
+`Sin` of a `double` is scalar-only, so the whole tree runs scalar. But both ops fuse into one pass - a single `Math.Sin` call + `Math.Abs` per element. The alternative - two Layer 3 calls on three arrays - would allocate a `sin(x)` temporary.
 
 ### 18. User-defined activation via `NDExpr.Call`
 
@@ -2085,7 +2085,7 @@ The chunk bridge is tuned for the JIT in two ways:
 
 2. **`AggressiveInlining + AggressiveOptimization`.** Both attributes sit on the fast path so the JIT doesn't punt on inlining due to method size and immediately promotes to tier-1 once discovered hot.
 
-Tier 3B/C instead use an emitted runtime stride check: dense byte strides enter the optional SIMD/unroll body; any mismatch enters the scalar-strided body. Whole-array helpers have different code shapes and caches, so do not infer their behavior from the struct-generic driver.
+Tier 3B instead uses an emitted runtime stride check: dense byte strides enter the optional SIMD/unroll body; any mismatch enters the scalar-strided body. Tier 3C chooses among one method per memory pattern before the loop starts. Whole-array helpers have different code shapes and caches, so do not infer their behavior from the struct-generic driver.
 
 ### When Does Each Layer Pay Off?
 

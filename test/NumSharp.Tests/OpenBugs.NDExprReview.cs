@@ -42,8 +42,8 @@ namespace NumSharp.Tests
     public class OpenBugsNDExprReviewTests : TestClass
     {
         // ============================================================================
-        //  BUG: the vectorized fused kernel's stack frame grows with the tree (about quadratically with the operand
-        //  count), and a tree of some 85 array operands or 600 nodes ends the PROCESS with a stack overflow.
+        //  FIXED 2026-12-22 (regression pin): the vectorized fused kernel's stack frame grew with the tree (about quadratically
+        //  with the operand count), and a tree of some 85 array operands or 600 nodes ended the PROCESS with a stack overflow.
         //
         //  Measured 2026-11-21 (net10.0, x64, DOTNET_JitDisasm of NDInnerLoop_Fused_*): a sum of 10 / 20 / 40 / 80
         //  distinct float64 arrays compiles to 27 KB / 81 KB / 355 KB / 1.1 MB of machine code with a frame of
@@ -56,18 +56,24 @@ namespace NumSharp.Tests
         //  NumPy has no limit of the kind below its 64-operand NPY_MAXARGS per ufunc call, which a chain of binary
         //  ufuncs never meets.
         //
+        //  The square came from the loop for repeating operands: it chose per operand, with a branch, between the vector it had
+        //  loaded and the one it had repeated, while the operands loaded so far waited on the evaluation stack, and the JIT
+        //  spills the whole stack where branches meet. Which operands repeat is part of a loop's identity now, an operand is
+        //  loaded where the tree reads it, and a large tree is several kernels (DirectILKernelGenerator.FusedLoop.cs,
+        //  NDExpr.Blocks.cs). NDEvaluateLargeTreeTests evaluates 300 arrays and 60,000 levels.
+        //
         //  A stack overflow cannot be asserted in-process, so the test measures the stack the kernel WRITES on a thread
-        //  whose stack is large enough to survive it, and holds the frame to a tenth of a megabyte.
+        //  whose stack is large enough to survive it: 4.5 KB for either tree, where a plain np.add writes 5.
         // ============================================================================
 
         /// <summary>
-        ///     Evaluating a sum of 64 arrays, or a chain of 300 additions, must not need hundreds of kilobytes of stack:
-        ///     today the first writes 813 KB and the second 370 KB below the caller (a plain <c>np.add</c> writes 9 KB), and
-        ///     about a third more operands or twice the nodes overflow the default stack and end the process.
+        ///     Regression pin (fixed 2026-12-22): evaluating a sum of 64 arrays, or a chain of 300 additions, does not need
+        ///     hundreds of kilobytes of stack. The first wrote 813 KB and the second 370 KB below the caller, and about a third
+        ///     more operands or twice the nodes overflowed the default stack and ended the process.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while the vectorized kernel's frame
-        ///     grows with the tree.</exception>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-review-2026-11-21-kernel-stack-frame")]
+        /// <exception cref="Exception">The assertion framework's failure exception when a kernel's frame grows with the tree
+        ///     again.</exception>
+        [TestMethod]
         public void FusedKernel_StackFrame_DoesNotGrowWithTheTree()
         {
             var arrays = Enumerable.Range(0, 64).Select(i => np.array(new double[] { i, i + 1 })).ToArray();
@@ -84,10 +90,10 @@ namespace NumSharp.Tests
 
                 using (new AssertionScope())
                 {
-                    StackBytesWrittenBy(() => np.evaluate(sum).Dispose()).Should().BeLessThan(128 * 1024,
-                        "a fused sum of 64 float64 arrays must fit a small frame; 90 operands overflow the 1.5 MB default stack");
-                    StackBytesWrittenBy(() => np.evaluate(chain).Dispose()).Should().BeLessThan(128 * 1024,
-                        "a fused chain of 300 additions must fit a small frame; 600 overflow the 1.5 MB default stack");
+                    StackBytesWrittenBy(() => np.evaluate(sum).Dispose()).Should().BeLessThan(16 * 1024,
+                        "a fused sum of 64 float64 arrays must fit a small frame; 90 operands overflowed the 1.5 MB default stack");
+                    StackBytesWrittenBy(() => np.evaluate(chain).Dispose()).Should().BeLessThan(16 * 1024,
+                        "a fused chain of 300 additions must fit a small frame; 600 overflowed the 1.5 MB default stack");
                 }
             }
             finally

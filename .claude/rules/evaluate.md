@@ -24,14 +24,16 @@ NDArray s = np.evaluate(NDExpr.Sum((NDExpr)a * b), @out: x);        // one-pass 
 ```
 
 Sources: `Backends/Iterators/NDExpr.cs` (nodes and emission), `NDExpr.Nodes.cs` (what a node is to every pass),
-`NDExpr.SharedNodes.cs` (a node several others read), `NDExpr.Typing.cs` (the per-node result_type pass),
+`NDExpr.SharedNodes.cs` (a node several others read), `NDExpr.Blocks.cs` (a large tree as several kernels),
+`NDExpr.DeepTrees.cs` (stack for the passes), `NDExpr.Typing.cs` (the per-node result_type pass),
 `NDExpr.Evaluate.cs` (array leaves, binding, operators, `NDExprReduceKind`), `NDExpr.Reductions.cs` (the reductions:
 factories, arguments, `ReduceNode`, `WeightedAverageNode`), `NDExpr.Statements.cs` and `NDExpr.StatementOperand.cs` (the
 parts that run as NumPy statements), `NDExpr.{Program,Structure,Params}.cs` (programs, the structural cache, parameters),
 and the host `Backends/Default/Math/DefaultEngine.Evaluate*.cs` (`.cs` the entry, the elementwise pass and the weighted
 average; `.Reduce.cs` the reductions' two routes; `.StatementPlan.cs` the statements before the kernel; `.Statements.cs` a
 statement's operand; `.Stream.cs`, `.Stream.Product.cs`, `.ArgStream.cs`, `.MinMax.cs`, `.MinMaxAxis.cs` the streams;
-`.Trivial.cs`; `.Text.cs`). Semantics are pinned in `NDEvaluateTests.cs`.
+`.Trivial.cs`; `.Text.cs`). The kernels' loops: `Backends/Kernels/Direct/DirectILKernelGenerator.FusedLoop.cs`. Semantics are
+pinned in `NDEvaluateTests.cs`.
 
 ## Nodes: one value, however many read it
 
@@ -60,6 +62,40 @@ statement's operand; `.Stream.cs`, `.Stream.Product.cs`, `.ArgStream.cs`, `.MinM
   each becomes a value evaluated into an array first. A pure node read by several statements is computed again.
 - Gates: `NDEvaluateSharedNodeTests` (random graphs against their statements, a counting delegate read from every place, every
   factory of the library by reflection), corpus block C14, `OpenBugs.NDExpr.SharedNodes.cs` (kernel size, walks, stages).
+
+## Kernels: a loop per memory pattern, parts for a large tree
+
+- A fused kernel is a `FusedLoop`: ONE METHOD PER MEMORY PATTERN (every operand contiguous; which inputs repeat an element and
+  which run backwards; an AVX2 gather into a run or into steps; any steps). The contiguous one is emitted with the kernel, the
+  others when a call first has that pattern. Never put two loops into one method, and never a branch per operand into a loop:
+  RyuJIT keeps 1,024 variables of a method in registers (a NaN-pinned `+` or `*` takes 8 or 9 of them on .NET 10, per copy of
+  the tree), and at a branch merge it spills everything on the evaluation stack. Five loops in one method made a sum of 7 arrays
+  7 times slower per element than one of 6 and ended the process at 90. A new state of an input is a bit set beside
+  `MixedRuns.Repeating` / `.Backwards`.
+- A body asks for an input where the tree reads it (`ctx.EmitInput`): one read at a single place is loaded there and waits in no
+  register.
+- A tree of more than some twenty operations (`NDExpr.VectorWork`; 80 nodes when it computes element by element) is divided
+  (`NDExprParts`) into kernels of 16 that run one after the other over blocks whose temporaries stay in the L1 cache
+  (`NDExprBlockLoop`, an `NDInnerLoopFunc` like any other, so no driver knows). It is faster besides: a chain of 128 operations
+  waits for its own latency, eight `Exp` in a row cost four times one. A node class whose vector body is more than a few
+  instructions overrides `VectorWork`, and one that raises for some values overrides `MayRaise`: in an element-by-element kernel
+  such a node, or one that calls a delegate, stays with the `Where` whose branch it is in, because in a part of its own it
+  would run for every element.
+- Every pass over a tree calls `NDExprStack.Descend()` before it calls itself, and whoever starts one catches
+  `InsufficientExecutionStackException` and starts over with `NDExprStack.OnLargeStack`: a tree may be hundreds of thousands of
+  levels deep, and a stack overflow ends the process.
+- RyuJIT does algebra on numbers and forgets NaN. It folds a negation into its neighbour (`-x + c` → `c - x`, `-x / c` →
+  `x / -c`), an exclusive or with `-0.0` included, so the NaN never passes the negation that flips its sign; and it drops
+  `x * 1`, `x / 1`, `x - 0` and `x + -0.0`, so a signaling NaN stays signaling. A fused body negates through
+  `EmitFusedNegate` and loads such a literal through `EmitHiddenLiteral`. Which of two NaNs an addition or a product keeps
+  costs two instructions to pin and is pinned only where both operands can be one (`BinaryNode.NaNOrder`). Not modelled: a NaN
+  LITERAL or a repeated NaN beside NaN elements, where NumPy's choice depends on the element's position (`kernels.md`), and
+  the payload of complex products and quotients with two NaNs.
+- The raw kernels of the custom-op API (`NDExpr.Compile(types, type, key)`, `CompileNumPy`) go through the same loops and the
+  same division.
+- Gates: `NDEvaluateLargeTreeTests` (random trees of 300 nodes, every length around vectors and blocks, all 256 patterns of
+  four inputs, 300 arrays, 60,000 levels, NaN bits, delegates and exceptions in branches, the number of kernels and of methods
+  compiled), `OpenBugs.NDExpr.KernelSize.cs` (the stack a kernel writes), corpus block C15.
 
 ## Typing
 
@@ -219,11 +255,10 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
 ## Execution
 
 - Known limits, each pinned with its cause and a direction for the fix in `test/NumSharp.Tests/OpenBugs.NDExpr*.cs` (the
-  list: `tests.md`). The ones that decide how a new node or kernel should be written: the shell emits five loops with
-  four or five copies of the tree into one method, and past 1,024 JIT locals (7 arrays or 14 nodes on .NET 10) every
-  vector is spilled; the kernel is called once per innermost row (no 2-D block form); a node is computed once per element
-  of the RESULT, a function of a broadcast row or a 0-d operand included; and a node without a vector body scalarizes the
-  tree, so a function the engine has a kernel for is better run as a statement, as float `FMax` is, than emitted.
+  list: `tests.md`). The ones that decide how a new node or kernel should be written: the kernel is called once per innermost
+  row (no 2-D block form); a node is computed once per element of the RESULT, a function of a broadcast row or a 0-d operand
+  included; and a node without a vector body scalarizes the tree, so a function the engine has a kernel for is better run as
+  a statement, as float `FMax` is, than emitted.
 - Repeated NDArray references deduplicate to one iterator operand; `out=` follows the ufunc rules; `ExecuteExpression`
   (Tier 3C) throws without EXTERNAL_LOOP (a per-element walk would be about 40× slower); `np.evaluate` configures the
   iterator itself.

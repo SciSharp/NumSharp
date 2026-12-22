@@ -104,6 +104,7 @@ namespace NumSharp.Backends.Iteration
         {
             if (IsLeaf)
                 return LowerNode(ctx);
+            NDExprStack.Descend();
             if (ctx.Lowered.TryGet(this, out var done))
                 return done;
             var lowered = ctx.ComputedOnce(this, LowerNode(ctx));

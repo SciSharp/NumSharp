@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 
 // =============================================================================
@@ -86,7 +87,17 @@ namespace NumSharp.Backends.Iteration
                     return NDExpr.Input(k);
                 },
             };
-            var renumbered = tree.BindArrays(renumber);
+            NDExpr renumbered;
+            try
+            {
+                renumbered = tree.BindArrays(renumber);
+            }
+            catch (InsufficientExecutionStackException)
+            {
+                // The pass that ran out of stack goes on with what it had rebuilt; the inputs keep their numbers.
+                renumbered = NDExprStack.OnLargeStack(() => tree.BindArrays(renumber));
+            }
+
             return new NDExprStatementOperand(-1, null, renumbered, map.ToArray());
         }
 

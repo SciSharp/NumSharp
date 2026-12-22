@@ -463,6 +463,28 @@ namespace NumSharp.Backends.Iteration
         /// <exception cref="NotSupportedException">A reduction sits below the root, or nests another.</exception>
         internal static NDExprProgram Build(NDExpr root, NPTypeCode[] positionalTypes, bool[] isParam = null)
         {
+            try
+            {
+                return BuildHere(root, positionalTypes, isParam);
+            }
+            catch (InsufficientExecutionStackException)
+            {
+                return NDExprStack.OnLargeStack(() => BuildHere(root, positionalTypes, isParam));
+            }
+        }
+
+        /// <summary><see cref="Build"/> on the calling thread.</summary>
+        /// <param name="root">The tree to compile.</param>
+        /// <param name="positionalTypes">The positional dtype signature, or null for the embedded form.</param>
+        /// <param name="isParam">Per input, whether it is hoisted as a parameter; null for none.</param>
+        /// <returns>A fresh program.</returns>
+        /// <exception cref="ArgumentException">The binding styles are mixed, there is no array, or the mask does not
+        /// fit.</exception>
+        /// <exception cref="NotSupportedException">A reduction sits below the root, or nests another.</exception>
+        /// <exception cref="InsufficientExecutionStackException">The tree is too deep for this thread
+        /// (<see cref="NDExprStack"/>).</exception>
+        private static NDExprProgram BuildHere(NDExpr root, NPTypeCode[] positionalTypes, bool[] isParam)
+        {
             var bind = new NDExprBindContext();
             var bound = root.BindArrays(bind);
 
@@ -768,7 +790,27 @@ namespace NumSharp.Backends.Iteration
                 }
             }
 
-            return ResolveSlow(positional, forceScalar, out inputs);
+            try
+            {
+                return ResolveSlow(positional, forceScalar, out inputs);
+            }
+            catch (InsufficientExecutionStackException)
+            {
+                return ResolveDeep(positional, forceScalar, out inputs);
+            }
+        }
+
+        /// <summary><see cref="ResolveSlow"/> with a large stack, apart so that its closure costs no other call.</summary>
+        /// <param name="positional">The positional operands, or null for the embedded-array form.</param>
+        /// <param name="forceScalar">Whether the <see cref="ForceScalar"/> test hook is on.</param>
+        /// <param name="inputs">Receives the input list the program evaluates against.</param>
+        /// <returns>The program serving this root for these inputs.</returns>
+        private NDExprProgram ResolveDeep(NDArray[] positional, bool forceScalar, out NDArray[] inputs)
+        {
+            NDArray[] found = null;
+            var program = NDExprStack.OnLargeStack(() => ResolveSlow(positional, forceScalar, out found));
+            inputs = found;
+            return program;
         }
 
         /// <summary>
@@ -783,6 +825,8 @@ namespace NumSharp.Backends.Iteration
         /// <exception cref="ArgumentException">The embedded form references no arrays, or the tree mixes binding
         ///     styles: embedded arrays with an operand list, or <see cref="Input"/> leaves without one.</exception>
         /// <exception cref="NotSupportedException">A reduction sits below the root, or nests another.</exception>
+        /// <exception cref="InsufficientExecutionStackException">The tree is too deep for this thread
+        /// (<see cref="NDExprStack"/>).</exception>
         private NDExprProgram ResolveSlow(NDArray[] positional, bool forceScalar, out NDArray[] inputs)
         {
             var scratch = Scratch;
@@ -920,8 +964,31 @@ namespace NumSharp.Backends.Iteration
 
             var types = (NPTypeCode[])inputTypes.Clone();
             bool forceScalar = ForceScalar;
-            var scratch = Scratch;
             NDExprProgram program;
+            try
+            {
+                program = ProgramFor(types, forceScalar);
+            }
+            catch (InsufficientExecutionStackException)
+            {
+                program = NDExprStack.OnLargeStack(() => ProgramFor(types, forceScalar));
+            }
+
+            _resolved = new NDExprResolution(program, null);
+            return new CompiledExpression(this, program, null);
+        }
+
+        /// <summary>The program of a positional tree for one dtype signature, from the global cache or built now.</summary>
+        /// <param name="types">The dtype of each positional operand.</param>
+        /// <param name="forceScalar">Whether the <see cref="ForceScalar"/> test hook is on.</param>
+        /// <returns>The program.</returns>
+        /// <exception cref="ArgumentException">The tree embeds arrays.</exception>
+        /// <exception cref="NotSupportedException">A reduction sits below the root, or nests another.</exception>
+        /// <exception cref="InsufficientExecutionStackException">The tree is too deep for this thread
+        /// (<see cref="NDExprStack"/>).</exception>
+        private NDExprProgram ProgramFor(NPTypeCode[] types, bool forceScalar)
+        {
+            var scratch = Scratch;
             try
             {
                 var h = NDExprStructureHasher.Create();
@@ -931,20 +998,19 @@ namespace NumSharp.Backends.Iteration
                     throw new ArgumentException(MixedBindingMessage, "expr");
                 ulong hash = FinishHash(ref h, types, default, forceScalar);
 
-                program = NDExprProgramCache.TryFind(hash, this, scratch, types, default, forceScalar);
+                var program = NDExprProgramCache.TryFind(hash, this, scratch, types, default, forceScalar);
                 if (program is null)
                 {
                     program = NDExprProgram.Build(this, types);
                     NDExprProgramCache.Add(hash, program, scratch);
                 }
+
+                return program;
             }
             finally
             {
                 scratch.Reset();
             }
-
-            _resolved = new NDExprResolution(program, null);
-            return new CompiledExpression(this, program, null);
         }
     }
 

@@ -19,8 +19,8 @@ using NumSharp.Backends.Iteration;
 // shape/ndim/totalSize parameters), these kernels own only the innermost loop
 // of NDIter. The iterator drives the outer loop via ForEach / ExecuteGeneric.
 //
-// THREE ENTRY POINTS
-// ------------------
+// TWO ENTRY POINTS
+// ----------------
 // 1. CompileRawInnerLoop(body, key)
 //      Caller emits the entire IL body. Full control. Used by Tier 3A of the
 //      NDIter custom-op API.
@@ -30,7 +30,7 @@ using NumSharp.Backends.Iteration;
 //      them in the standard 4× unrolled SIMD + remainder + scalar-tail shell,
 //      plus a strided fallback for non-contiguous inner loops. Used by Tier 3B.
 //
-// 3. Indirectly via NDExpr.Compile — the expression DSL compiles to Tier 3B.
+// The expression DSL (NDExpr, Tier 3C) has loops of its own: DirectILKernelGenerator.FusedLoop.cs.
 //
 // STRIDE CONTRACT
 // ---------------

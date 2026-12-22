@@ -17743,6 +17743,55 @@ def gen_evaluate():
                     emit(parts + body, [(base, view), (b, b)], "shared_nodes",
                          params={"reduce": dict({"kind": kind, "axis": ax, "keepdims": ax == 2}, **extra)}, cid_tag=f"c14/{dt}/{kind}/{lname}")
 
+    # ---- C15. trees too large for one kernel (fix of 2026-12-22) ---------------------------------------------------
+    # More than some twenty operations run as several kernels over blocks of 1,024 or 2,048 elements, the values between them
+    # in buffers. Trees of 24 to 105 operations: long chains, values that far parts read, masks between the parts, a function
+    # per part, and chains without a vector body; then their reductions, and arrays longer than a block.
+    def grown(start, steps, turn):
+        e = start
+        for i in range(steps):
+            e = turn(e, i)
+        return e
+
+    def named(start, steps, turn, last):
+        return "|".join([f"t0={start}"] + [f"t{i + 1}={turn(f't{i}', i)}" for i in range(steps)] + [last(f"t{steps}")])
+
+    templates_c15 = {
+        "polynomial": grown("in0", 12, lambda e, i: f"add(mul({e},in1),lf:{0.1 + 0.05 * i:.2f})"),
+        "halves": grown("in0", 20, lambda e, i: f"add(mul({e},lf:0.5),in{i % 2})"),
+        "wraps": grown("in0", 15, lambda e, i: f"add(mul({e},in{i % 2}),in{1 - i % 2})"),
+        "clamps": grown("in0", 12, lambda e, i: f"max(min(add({e},in1),li:{40 + i}),in0)"),
+        "choices": grown("in0", 10, lambda e, i: f"where(gt({e},in1),in0,add({e},li:{i % 3 + 1}))"),
+        "masks": grown("gt(in0,in1)", 14, lambda e, i: f"lor(land({e},gt(in0,li:{i % 5})),lt(in1,li:{i % 7}))"),
+        "functions": grown("in0", 4, lambda e, i: f"tanh(add(exp(neg(abs({e}))),in1))"),
+        "recurrence": named("add(in0,in1)", 12, lambda t, i: f"div(mul({t},li:2),add(li:1,square({t})))", lambda t: f"sub({t},t0)"),
+        "far": "t=add(mul(in0,lf:0.25),in1)|s=" + grown("t", 14, lambda e, i: f"add(mul({e},lf:0.5),in0)")
+               + "|u=" + grown("add(s,t)", 14, lambda e, i: f"sub(mul({e},lf:0.5),in1)") + "|add(mul(u,s),t)",
+        "elementwise": grown("in0", 35, lambda e, i: f"add(mul(atan2({e},in0),lf:0.5),in1)"),
+    }
+    for ti, (what, expr) in enumerate(templates_c15.items()):
+        for pi, (sa, sb) in enumerate(pair_dts_c14):
+            if ok_for(expr, sa, sb) is False:
+                continue
+            if what == "wraps" and not all(d in _EV_INTBOOL for d in (sa, sb)):
+                continue                            # floats overflow to inf and nan within a few turns
+            for step in (0, 4):
+                ln, fn = c14_layouts[(ti + pi + step) % len(c14_layouts)]
+                ba, va, bb, vb = fn(np.dtype(sa), np.dtype(sb))
+                emit(expr, [(ba, va), (bb, vb)], ln, cid_tag=f"c15/{sa},{sb}/{what}")
+    for di, dt in enumerate(("float64", "float32", "int64", "uint8")):
+        a, b = _c12_values((3, 17), dt, 25000 + di), _c12_values((17,), dt, 25100 + di)
+        for lname, base, view in _c12_views(a):
+            view = base if view is None else view
+            for kind in ("sum", "mean", "max", "argmax", "var", "count_nonzero", "any"):
+                for ax in (None, 0, 1):
+                    emit(templates_c15["clamps" if dt == "uint8" else "halves"], [(base, view), (b, b)], "large_trees",
+                         params={"reduce": {"kind": kind, "axis": ax, "keepdims": ax == 1}}, cid_tag=f"c15/{dt}/{kind}/{lname}")
+    for di, (dt, count) in enumerate((("float64", 1100), ("float32", 2100), ("uint8", 2110), ("bool", 2101))):
+        a, b = _c12_values((count,), dt, 25200 + di), _c12_values((count,), dt, 25300 + di)
+        for what in ("masks", "choices") if dt == "bool" else ("choices", "clamps", "far"):
+            emit(templates_c15[what], [(a, a), (b, b)], "large_trees", cid_tag=f"c15/{dt}[{count}]/{what}")
+
     if skipped:
         print(f"  (skipped {skipped} evaluate cells: NumPy raised a non-verbatim error, or complex64 width)")
     return cases

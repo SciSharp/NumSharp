@@ -486,6 +486,16 @@ namespace NumSharp.Backends.Kernels
         }
 
         /// <summary>
+        /// NumPy's float16 absolute: the sign bit cleared (<c>h &amp; 0x7fff</c>), whatever the value. <see cref="Half.Abs"/>
+        /// is that on .NET 10 and a round trip through float on .NET 8, which makes a signaling NaN quiet.
+        /// </summary>
+        /// <param name="value">The value.</param>
+        /// <returns>Its bits without the sign.</returns>
+        [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
+        internal static Half AbsHalf(Half value)
+            => BitConverter.UInt16BitsToHalf((ushort)(BitConverter.HalfToUInt16Bits(value) & 0x7FFF));
+
+        /// <summary>
         /// Emit a Half unary math op computed in <b>float32</b> — NumPy's exact npy_half model
         /// <c>(half) op_f((float)h)</c> (<c>loops_half.dispatch.c.src</c>: widen with
         /// <c>npy_half_to_float</c>, run the CRT float function, round back with

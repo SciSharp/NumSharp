@@ -311,8 +311,9 @@ of a 4×-unrolled SIMD loop in one method would exhaust the JIT's inline budget.
   broadcast instead of gathered (`np.clip(x[::2], lo, hi)`, `np.add(x[::2], 5.0, out=o)`); the caller's vector body is
   unchanged, so the add/multiply NaN operand order holds.
 - Users: np.clip's iterator route, the binary ufuncs' gather route (two inputs), and a caller's own 3- or 4-input kernel
-  through `NDIterRef.ExecuteElementWise` / `ExecuteElementWiseTernary` / `ExecuteExpression`. Not `np.evaluate`, whose
-  fused kernels come from their own generator (`CompileFusedInnerLoop` / `EmitFusedSimdLoop`).
+  through `NDIterRef.ExecuteElementWise` / `ExecuteElementWiseTernary`. Not an expression (`np.evaluate`,
+  `ExecuteExpression`), whose kernels have loops of their own, one method per pattern
+  (`DirectILKernelGenerator.FusedLoop.cs`, `evaluate.md`).
 - Gates: `Backends/Kernels/BroadcastPatternStageTests.cs` (every pattern × 1-D / 2-D / `where=` / gather against the
   materialized all-C route) and the `clip_ufunc` tier.
 - Diagnosing a slow stage: `DOTNET_JitDisasm="<method name>*"` + `DOTNET_JitStdOutFile`, then count `call`

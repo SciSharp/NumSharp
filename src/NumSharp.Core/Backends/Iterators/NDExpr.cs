@@ -11,7 +11,8 @@ using NumSharp.Backends.Kernels;
 //
 // A small algebraic AST over NDIter operands. Compiles to an
 // NDInnerLoopFunc by emitting (scalarBody, vectorBody) pairs that
-// DirectILKernelGenerator.CompileInnerLoop wraps in the standard 4× unroll shell.
+// DirectILKernelGenerator.FusedLoop puts into one loop per memory pattern; a large
+// tree becomes several such kernels that run block by block (NDExpr.Blocks.cs).
 //
 // TYPE DISCIPLINE — TWO MODES
 // ---------------------------
@@ -32,8 +33,8 @@ using NumSharp.Backends.Kernels;
 // ----
 // The vector path is enabled iff every input type equals the output type
 // (in NumPy mode: the whole tree resolves homogeneous) AND every node's op
-// supports SIMD. Otherwise the compiled kernel carries a scalar-only body;
-// the factory's strided fallback handles all cases.
+// supports SIMD (NDExpr.Vector.cs has the plans for trees of several dtypes).
+// Otherwise the compiled kernel carries a scalar-only body.
 //
 // =============================================================================
 
@@ -113,21 +114,72 @@ namespace NumSharp.Backends.Iteration
         // ----- Compilation -----
 
         /// <summary>
-        /// Compile the tree to an <see cref="NDInnerLoopFunc"/>.
+        /// Compile the tree to an inner loop that computes every node at ONE dtype, the output's: the raw contract of the
+        /// custom-op API. np.evaluate's kernels type every node as NumPy does (<see cref="CompileNumPy(NPTypeCode[], out NPTypeCode, string)"/>).
         /// </summary>
+        /// <param name="inputTypes">The dtype behind each <see cref="Input"/> leaf; each is converted as it is loaded.</param>
+        /// <param name="outputType">The dtype of the output and of every node.</param>
+        /// <param name="cacheKey">The kernel's cache key, or null to derive one from the tree. Two trees must not share a key: the
+        /// second gets the first one's kernel.</param>
+        /// <returns>The compiled (cached) inner loop over the inputs and then the output.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="inputTypes"/> is null.</exception>
+        /// <exception cref="ArgumentException"><paramref name="inputTypes"/> is empty.</exception>
+        /// <exception cref="InvalidOperationException">The tree reads an input past the list.</exception>
         public NDInnerLoopFunc Compile(
             NPTypeCode[] inputTypes, NPTypeCode outputType, string? cacheKey)
         {
             if (inputTypes is null) throw new ArgumentNullException(nameof(inputTypes));
+            try
+            {
+                return CompileAt(inputTypes, outputType, cacheKey, divide: true);
+            }
+            catch (InsufficientExecutionStackException)
+            {
+                return NDExprStack.OnLargeStack(() => CompileAt(inputTypes, outputType, cacheKey, divide: true));
+            }
+        }
 
+        /// <summary><see cref="Compile(NPTypeCode[], NPTypeCode, string)"/> of the whole tree or of a part of it.</summary>
+        /// <param name="inputTypes">The dtype behind each <see cref="Input"/> leaf.</param>
+        /// <param name="outputType">The dtype of the output and of every node.</param>
+        /// <param name="cacheKey">The kernel's cache key, or null to derive one.</param>
+        /// <param name="divide">Whether a tree too large for one kernel becomes several (<see cref="NDExprParts"/>); false for
+        /// the parts themselves.</param>
+        /// <returns>The compiled (cached) inner loop.</returns>
+        /// <exception cref="ArgumentException"><paramref name="inputTypes"/> is empty.</exception>
+        /// <exception cref="InvalidOperationException">The tree reads an input past the list.</exception>
+        /// <exception cref="InsufficientExecutionStackException">The tree is too deep for this thread
+        /// (<see cref="NDExprStack"/>).</exception>
+        private NDInnerLoopFunc CompileAt(NPTypeCode[] inputTypes, NPTypeCode outputType, string? cacheKey, bool divide)
+        {
             string key = cacheKey ?? DeriveCacheKey(inputTypes, outputType);
-            int nIn = inputTypes.Length;
 
             // Type-aware: a tree only vectorizes when every operand and the output share a type
             // (AllEqual), so SupportsSimdAt is evaluated at that single shared type. This catches
             // ops that vectorize only at certain element types/runtimes (e.g. rounding ops, which
-            // have no Vector{N} method for integers or on pre-.NET-9 runtimes).
-            bool wantSimd = AllEqual(inputTypes, outputType) && SupportsSimdAt(outputType);
+            // have no Vector{N} method for integers or on pre-.NET-9 runtimes). float16 has vector
+            // bodies for arithmetic only, which SupportsSimdAt does not know.
+            bool wantSimd = AllEqual(inputTypes, outputType) && outputType != NPTypeCode.Half && SupportsSimdAt(outputType);
+
+            var types = new Dictionary<NDExpr, NPTypeCode>(ReferenceEqualityComparer.Instance);
+            int work = 0;
+            (this as InputNode)?.ThrowIfPast(inputTypes.Length);
+            foreach (var node in NDExprSharedNodes.OperandsFirst(this, out _))
+            {
+                types[node] = outputType;
+                for (int i = 0; i < node.OperandCount; i++)
+                {
+                    var operand = node.OperandAt(i);
+                    (operand as InputNode)?.ThrowIfPast(inputTypes.Length);
+                    types[operand] = outputType;
+                }
+
+                work += wantSimd ? node.VectorWork(types) : 1;
+            }
+
+            if (divide && NDExprParts.TryCompile(this, inputTypes, null, types, wantSimd, work,
+                    (part, partTypes, _) => part.CompileAt(partTypes, outputType, null, divide: false)) is { } loop)
+                return DirectILKernelGenerator.CachedInnerLoop(key, loop);
 
             // The nodes that several others read, each kept in a local once computed (NDExpr.SharedNodes.cs); null for the
             // usual tree, which has none. The two bodies hold different types, so each has its own locals.
@@ -135,47 +187,33 @@ namespace NumSharp.Backends.Iteration
             var scalarShared = NDExprSharedLocals.For(shared);
             var vectorShared = wantSimd ? NDExprSharedLocals.For(shared) : null;
 
-            Action<ILGenerator> scalarBody = il =>
+            DirectILKernelGenerator.FusedBody scalarBody = (il, operand) =>
             {
-                // Shell delivers N inputs on stack: stack[bottom]=in0, stack[top]=inN-1.
-                // Stash each into a local (reverse order since we pop top first).
-                var scalarLocals = new LocalBuilder[nIn];
-                for (int i = nIn - 1; i >= 0; i--)
-                {
-                    scalarLocals[i] = il.DeclareLocal(DirectILKernelGenerator.GetClrType(inputTypes[i]));
-                    il.Emit(OpCodes.Stloc, scalarLocals[i]);
-                }
                 scalarShared?.BeginBody(il);
-                var ctx = new NDExprCompileContext(inputTypes, outputType, scalarLocals, vectorMode: false) { Shared = scalarShared };
-                ctx.EmitScalar(il, this);
-                // Stack now: [result : outputType]  — factory stores it.
+                new NDExprCompileContext(inputTypes, outputType, Array.Empty<LocalBuilder>(), vectorMode: false)
+                    { Shared = scalarShared, Operand = operand }.EmitScalar(il, this);
+            };
+            // A bool operand rides the byte lanes (Vector{N}<bool> is not a type), as in a NumPy-typed tree of bools.
+            DirectILKernelGenerator.FusedBody vectorBody = (il, operand) =>
+            {
+                vectorShared?.BeginBody(il);
+                new NDExprCompileContext(inputTypes, outputType, Array.Empty<LocalBuilder>(), vectorMode: true)
+                    { Shared = vectorShared, Operand = operand }.EmitVector(il, this);
             };
 
-            Action<ILGenerator>? vectorBody = null;
-            if (wantSimd)
+            var operandTypes = new NPTypeCode[inputTypes.Length + 1];
+            Array.Copy(inputTypes, operandTypes, inputTypes.Length);
+            operandTypes[inputTypes.Length] = outputType;
+            return DirectILKernelGenerator.CompileFusedInnerLoop(new DirectILKernelGenerator.FusedLoopSource
             {
-                vectorBody = il =>
-                {
-                    var vectorLocals = new LocalBuilder[nIn];
-                    // Vector locals take the SIMD LANE type: a bool operand rides the byte lanes
-                    // (Vector{N}<bool> is not a type — declaring it made the loads type-confused).
-                    var vecType = DirectILKernelGenerator.GetVectorType(DirectILKernelGenerator.GetSimdLaneType(inputTypes[0]));
-                    for (int i = nIn - 1; i >= 0; i--)
-                    {
-                        vectorLocals[i] = il.DeclareLocal(vecType);
-                        il.Emit(OpCodes.Stloc, vectorLocals[i]);
-                    }
-                    vectorShared?.BeginBody(il);
-                    var ctx = new NDExprCompileContext(inputTypes, outputType, vectorLocals, vectorMode: true) { Shared = vectorShared };
-                    ctx.EmitVector(il, this);
-                };
-            }
-
-            var operandTypes = new NPTypeCode[nIn + 1];
-            Array.Copy(inputTypes, operandTypes, nIn);
-            operandTypes[nIn] = outputType;
-
-            return DirectILKernelGenerator.CompileInnerLoop(operandTypes, scalarBody, vectorBody, key);
+                OperandTypes = operandTypes,
+                ReadOnce = NDExprParamPlan.Create(inputTypes, null).ReadOnce(this, types.Keys),
+                Lane = outputType,
+                ScalarBody = scalarBody,
+                VectorBody = wantSimd ? vectorBody : null,
+                Operations = work,
+                Key = key,
+            });
         }
 
         private protected string DeriveCacheKey(NPTypeCode[] inputTypes, NPTypeCode outputType)
@@ -1065,6 +1103,13 @@ namespace NumSharp.Backends.Iteration
         }
 
         /// <summary>
+        /// Emits the value of iterator operand <c>k</c> where a loop loads its operands on demand
+        /// (<see cref="DirectILKernelGenerator.FusedBody"/>). Null when they wait in <see cref="InputLocals"/>, the legacy
+        /// contract.
+        /// </summary>
+        internal Action<int>? Operand { get; init; }
+
+        /// <summary>
         /// The locals of the nodes that several others read, or null when the tree has none. Set together with
         /// <see cref="NDExprSharedLocals.BeginBody"/>: a context serves one copy of a body.
         /// </summary>
@@ -1076,8 +1121,11 @@ namespace NumSharp.Backends.Iteration
         /// </summary>
         /// <param name="il">The kernel's IL stream; one value of the node's dtype is left on its stack.</param>
         /// <param name="node">The node to emit.</param>
+        /// <exception cref="InsufficientExecutionStackException">The tree is too deep for this thread
+        /// (<see cref="NDExprStack"/>).</exception>
         internal void EmitScalar(ILGenerator il, NDExpr node)
         {
+            NDExprStack.Descend();
             if (Shared is null || !Shared.Nodes.TryGetSlot(node, out int slot))
             {
                 node.EmitScalar(il, this);
@@ -1093,8 +1141,11 @@ namespace NumSharp.Backends.Iteration
         /// order of emission always runs before the others.</summary>
         /// <param name="il">The kernel's IL stream; the node's vector is left on its stack.</param>
         /// <param name="node">The node to emit.</param>
+        /// <exception cref="InsufficientExecutionStackException">The tree is too deep for this thread
+        /// (<see cref="NDExprStack"/>).</exception>
         internal void EmitVector(ILGenerator il, NDExpr node)
         {
+            NDExprStack.Descend();
             if (Shared is null || !Shared.Nodes.TryGetSlot(node, out int slot))
             {
                 node.EmitVector(il, this);
@@ -1149,14 +1200,22 @@ namespace NumSharp.Backends.Iteration
             return DirectILKernelGenerator.GetVectorType(DirectILKernelGenerator.GetSimdLaneType(element));
         }
 
-        /// <summary>The local holding input <paramref name="index"/>'s current value (operand local or parameter local).</summary>
+        /// <summary>Emits the current value of input <paramref name="index"/>: a parameter's local, or its iterator operand.</summary>
+        /// <param name="il">The kernel's IL stream; the value, or its vector, is left on its stack.</param>
         /// <param name="index">The input index (the <see cref="InputNode"/> index).</param>
-        /// <returns>The local to <c>Ldloc</c>.</returns>
-        internal LocalBuilder LocalOfInput(int index)
+        internal void EmitInput(ILGenerator il, int index)
         {
             if (InputParams is not null && InputParams[index] >= 0)
-                return ParamLocals![InputParams[index]];
-            return InputLocals[InputSlots is null ? index : InputSlots[index]];
+            {
+                il.Emit(OpCodes.Ldloc, ParamLocals![InputParams[index]]);
+                return;
+            }
+
+            int operand = InputSlots is null ? index : InputSlots[index];
+            if (Operand is null)
+                il.Emit(OpCodes.Ldloc, InputLocals[operand]);
+            else
+                Operand(operand);
         }
 
         /// <summary>
@@ -1197,15 +1256,25 @@ namespace NumSharp.Backends.Iteration
         /// <inheritdoc/>
         internal override bool HasSimd => true;
 
+        /// <summary>Refuses a leaf that stands for an operand the compile was not given.</summary>
+        /// <param name="inputs">The number of operands it was given.</param>
+        /// <exception cref="InvalidOperationException">The leaf's position is past them.</exception>
+        internal void ThrowIfPast(int inputs)
+        {
+            if (_index >= inputs)
+                throw new InvalidOperationException(
+                    string.Create(CultureInfo.InvariantCulture, $"Input({_index}) out of range; compile provided {inputs} inputs."));
+        }
+
+        /// <inheritdoc/>
+        /// <exception cref="InvalidOperationException">The leaf stands for an operand past the list.</exception>
         public override void EmitScalar(ILGenerator il, NDExprCompileContext ctx)
         {
-            if (_index >= ctx.InputTypes.Length)
-                throw new InvalidOperationException(
-                    string.Create(CultureInfo.InvariantCulture, $"Input({_index}) out of range; compile provided {ctx.InputTypes.Length} inputs."));
+            ThrowIfPast(ctx.InputTypes.Length);
 
-            // An iterator operand's per-element local, or a parameter's once-loaded local (a 0-d
+            // An iterator operand's element, or a parameter's once-loaded local (a 0-d
             // array np.evaluate hoisted into the aux block) — the node cannot tell the two apart.
-            il.Emit(OpCodes.Ldloc, ctx.LocalOfInput(_index));
+            ctx.EmitInput(il, _index);
             // Leave this node's resolved dtype on the stack. Legacy mode
             // resolves every node to OutputType (auto-promote at load);
             // NumPy mode resolves to the operand's native dtype, so parents
@@ -1214,19 +1283,19 @@ namespace NumSharp.Backends.Iteration
             DirectILKernelGenerator.EmitConvertTo(il, inType, ctx.TypeOf(this));
         }
 
+        /// <inheritdoc/>
+        /// <exception cref="InvalidOperationException">The leaf stands for an operand past the list.</exception>
         public override void EmitVector(ILGenerator il, NDExprCompileContext ctx)
         {
-            if (_index >= ctx.InputTypes.Length)
-                throw new InvalidOperationException(
-                    string.Create(CultureInfo.InvariantCulture, $"Input({_index}) out of range; compile provided {ctx.InputTypes.Length} inputs."));
+            ThrowIfPast(ctx.InputTypes.Length);
 
-            // The local already holds this input's vector in the representation the plan chose:
-            // the shared Vector<lane(W)> (uniform v2 — a bool operand's local is its lane mask), or
+            // The loop delivers this input's vector in the representation the plan chose:
+            // the shared Vector<lane(W)> (uniform v2 — a bool operand is its lane mask), or
             // the input's OWN-dtype, possibly partial, vector in mixed-width mode. Any conversion
             // to the CONSUMING node's dtype happens at that parent's edge (EmitVectorChildAs), never
             // here — a leaf read twice by nodes of different dtypes widens per edge. A parameter's
             // local likewise holds its prologue-built broadcast vector.
-            il.Emit(OpCodes.Ldloc, ctx.LocalOfInput(_index));
+            ctx.EmitInput(il, _index);
         }
 
         /// <inheritdoc/>
@@ -1292,6 +1361,11 @@ namespace NumSharp.Backends.Iteration
         internal bool IsIntegerLiteral => _kind == NDExprLiteralKind.Int;
         internal long IntegerValue => _i;
         internal double FloatValue => _f;
+
+        /// <summary>Whether the literal is a NaN, or a complex number with a NaN part.</summary>
+        internal bool HoldsNaN => _kind == NDExprLiteralKind.Complex
+            ? double.IsNaN(_c.Real) || double.IsNaN(_c.Imaginary)
+            : double.IsNaN(_f);
 
         /// <summary>Strong literals (Half / decimal / char) participate in promotion as a 0-d array of that dtype.</summary>
         internal bool IsStrong => _kind == NDExprLiteralKind.Half || _kind == NDExprLiteralKind.Decimal || _kind == NDExprLiteralKind.Char;
@@ -1423,6 +1497,26 @@ namespace NumSharp.Backends.Iteration
                 throw new InvalidOperationException($"EmitLoadComplex64 needs a complex literal, not a {_kind} one.");
             il.Emit(OpCodes.Ldc_R8, (double)(float)_c.Real);
             il.Emit(OpCodes.Ldc_R8, (double)(float)_c.Imaginary);
+            il.Emit(OpCodes.Newobj, typeof(System.Numerics.Complex).GetConstructor(new[] { typeof(double), typeof(double) })
+                ?? throw new MissingMethodException(typeof(System.Numerics.Complex).FullName, ".ctor(double,double)"));
+        }
+
+        /// <summary>
+        /// Pushes the literal as a complex number whose parts, where they are 1, 0 or -0, the JIT does not know the value of
+        /// (<see cref="DirectILKernelGenerator.EmitHiddenLiteral"/>): an operand of complex arithmetic.
+        /// </summary>
+        /// <param name="il">The IL stream.</param>
+        internal void EmitLoadComplexHidden(ILGenerator il)
+        {
+            var z = AsComplex();
+            foreach (double part in new[] { z.Real, z.Imaginary })
+            {
+                if (part is 0 or 1)
+                    DirectILKernelGenerator.EmitHiddenLiteral(il, NPTypeCode.Double, part);
+                else
+                    il.Emit(OpCodes.Ldc_R8, part);
+            }
+
             il.Emit(OpCodes.Newobj, typeof(System.Numerics.Complex).GetConstructor(new[] { typeof(double), typeof(double) })
                 ?? throw new MissingMethodException(typeof(System.Numerics.Complex).FullName, ".ctor(double,double)"));
         }
@@ -1566,10 +1660,13 @@ namespace NumSharp.Backends.Iteration
         public override void EmitScalar(ILGenerator il, NDExprCompileContext ctx)
         {
             var my = ctx.TypeOf(this);
-            ctx.EmitScalar(il, _left);
-            DirectILKernelGenerator.EmitConvertTo(il, ctx.TypeOf(_left), my);
-            ctx.EmitScalar(il, _right);
-            DirectILKernelGenerator.EmitConvertTo(il, ctx.TypeOf(_right), my);
+            foreach (var operand in new[] { _left, _right })
+            {
+                if (TryEmitIdentity(il, operand, my))
+                    continue;
+                ctx.EmitScalar(il, operand);
+                DirectILKernelGenerator.EmitConvertTo(il, ctx.TypeOf(operand), my);
+            }
 
             // NumPy's bool loops: add(bool,bool) is logical OR, multiply is
             // logical AND. The generic Add opcode would store byte 2 for
@@ -1592,10 +1689,64 @@ namespace NumSharp.Backends.Iteration
             if (_op == BinaryOp.Power && NDExprTypeRules.IsSignedInteger(my))
                 EmitNegativeExponentGuard(il, my);
 
-            // The unfused NumPy chain runs this node as an elementwise ufunc: float add/multiply keep the SECOND
-            // operand's NaN when both are NaN (NaNOperandOrder.NumPyUfunc), whatever order RyuJIT gives the instruction.
-            DirectILKernelGenerator.EmitScalarOperation(il, _op, my, NaNOperandOrder.NumPyUfunc);
+            DirectILKernelGenerator.EmitScalarOperation(il, _op, my, NaNOrder(ctx));
             EmitNormalizeNarrowInt(il, my);
+        }
+
+        /// <summary>
+        /// Which NaN this node has to keep. The unfused NumPy chain runs it as an elementwise ufunc: float add and multiply keep
+        /// the SECOND operand's when both are NaN, whatever order RyuJIT gives the instruction, and pinning that costs a
+        /// comparison and a mask per vector. Nothing has to be pinned when at most one NaN can come in.
+        /// </summary>
+        /// <param name="ctx">The compile context holding the per-node dtypes.</param>
+        /// <returns><see cref="NaNOperandOrder.Unpinned"/> for an operand that is never NaN (a literal but NaN itself, an integer,
+        /// a bool), or one node read twice; NumPy's order otherwise.</returns>
+        private NaNOperandOrder NaNOrder(NDExprCompileContext ctx)
+        {
+            return ReferenceEquals(_left, _right) || NeverNaN(_left) || NeverNaN(_right)
+                ? NaNOperandOrder.Unpinned
+                : NaNOperandOrder.NumPyUfunc;
+
+            bool NeverNaN(NDExpr operand)
+                => operand is ConstNode literal
+                    ? !literal.HoldsNaN
+                    : ctx.NodeTypes is not null && (ctx.TypeOf(operand) == NPTypeCode.Boolean || NDExprTypeRules.IsIntegerKind(ctx.TypeOf(operand)));
+        }
+
+        /// <summary>
+        /// Emits an operand that leaves every number as it is, the literal of <c>x * 1</c>, <c>x / 1</c>, <c>x - 0</c> and
+        /// <c>x + -0.0</c>, so that the JIT cannot drop the operation: NumPy's instruction runs, and makes a signaling NaN quiet.
+        /// </summary>
+        /// <param name="il">The kernel's IL stream; the value at <paramref name="my"/> is left on its stack.</param>
+        /// <param name="operand">One of this node's operands.</param>
+        /// <param name="my">This node's dtype.</param>
+        /// <returns>False, with nothing emitted, for every other operand.</returns>
+        private bool TryEmitIdentity(ILGenerator il, NDExpr operand, NPTypeCode my)
+        {
+            if (operand is not ConstNode literal)
+                return false;
+            if (my == NPTypeCode.Complex)
+            {
+                // A real literal's imaginary part is 0, so z - 1 holds im - 0.
+                literal.EmitLoadComplexHidden(il);
+                return true;
+            }
+
+            if (!NDExprVec.IsFloatLane(my) || literal.Kind == NDExprLiteralKind.Complex)
+                return false;
+            double value = literal.FloatValue;
+            bool zero = value == 0, negative = double.IsNegative(value), right = ReferenceEquals(operand, _right);
+            if (!(_op switch
+                {
+                    BinaryOp.Multiply => value == 1,
+                    BinaryOp.Divide => value == 1 && right,
+                    BinaryOp.Subtract => zero && !negative && right,
+                    BinaryOp.Add => zero && negative,
+                    _ => false,
+                }))
+                return false;
+            DirectILKernelGenerator.EmitHiddenLiteral(il, my, value);
+            return true;
         }
 
         internal const string NegativeIntegerPowerMessage = "Integers to negative integer powers are not allowed.";
@@ -1667,10 +1818,16 @@ namespace NumSharp.Backends.Iteration
             // one verbatim. Mixed-width mode: children arrive at their OWN dtype and the edge
             // widens exactly; the op runs at THIS node's dtype in its own container — a half-lane
             // node at Vector128, which is what keeps e.g. an int32 multiply wrapping at int32.
-            EmitVectorChildAs(il, ctx, _left, my);
-            EmitVectorChildAs(il, ctx, _right, my);
+            foreach (var operand in new[] { _left, _right })
+            {
+                if (TryEmitIdentity(il, operand, my))
+                    DirectILKernelGenerator.EmitVectorCreateAt(il, my, ctx.ContainerBits(my));
+                else
+                    EmitVectorChildAs(il, ctx, operand, my);
+            }
+
             // Same NaN operand order as EmitScalar, so the vector body stays bit-for-bit the scalar body.
-            DirectILKernelGenerator.EmitVectorOperationAt(il, _op, my, ctx.ContainerBits(my), NaNOperandOrder.NumPyUfunc);
+            DirectILKernelGenerator.EmitVectorOperationAt(il, _op, my, ctx.ContainerBits(my), NaNOrder(ctx));
         }
 
         /// <inheritdoc/>
@@ -1927,6 +2084,12 @@ namespace NumSharp.Backends.Iteration
                 return;
             }
 
+            if (_op == UnaryOp.Negate && NDExprVec.IsFloatLane(my))
+            {
+                DirectILKernelGenerator.EmitFusedNegate(il, my, bits: 0);
+                return;
+            }
+
             DirectILKernelGenerator.EmitUnaryScalarOperation(il, _op, my);
             // negate / invert / square / abs(int8 min) leave an unwrapped int32 for narrow ints — see BinaryNode.
             EmitNormalizeNarrowInt(il, my);
@@ -1948,7 +2111,10 @@ namespace NumSharp.Backends.Iteration
             EmitVectorChildAs(il, ctx, _child, my);
             if (IsRoundingOp(_op) && IsIntegerKind(my))
                 return;                                   // floor/ceil/round/trunc are the identity on integers
-            DirectILKernelGenerator.EmitUnaryVectorOperation(il, _op, my);
+            if (_op == UnaryOp.Negate && NDExprVec.IsFloatLane(my))
+                DirectILKernelGenerator.EmitFusedNegate(il, my, DirectILKernelGenerator.VectorBits);
+            else
+                DirectILKernelGenerator.EmitUnaryVectorOperation(il, _op, my);
         }
 
         /// <summary>The Boolean-typed unary nodes: predicates, logical not, and the bool identities.</summary>

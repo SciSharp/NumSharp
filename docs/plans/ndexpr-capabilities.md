@@ -58,12 +58,14 @@ Read this before designing any item below; each design is expressed in these ter
 
 - **Kernel contract** (`NDInnerLoopFunc`): `(void** dataptrs, long* strides, long count, void* aux)`
   over ONE inner chunk; NDIter drives the outer loop (`EXTERNAL_LOOP`). The fused shell
-  (`DirectILKernelGenerator.InnerLoop.Fused.cs::CompileFusedInnerLoop(operandTypes, lane,
-  scalarBody, vectorBody, cacheKey, prologue)`) wraps a tree's `(scalarBody, vectorBody)` pair in:
-  the operand-pointer/stride prologue, an optional user `prologue` (parameters), then the runtime
-  dispatch — all-contiguous 4×-unrolled SIMD → contiguous-or-broadcast SIMD (hoisted stride-0
-  vectors, selected per load by a branch) → AVX2 gather for strided 32/64-bit lanes → scalar
-  contiguous → scalar strided. `operandTypes` is `[inputs..., output]` — exactly ONE output.
+  (`DirectILKernelGenerator.FusedLoop`, made from a `FusedLoopSource`: operand dtypes, lane, scalar body,
+  vector body, prologue, key) has one DynamicMethod per memory pattern since 2026-12-22 — all
+  contiguous; runs of which some inputs repeat an element or go backwards; AVX2 gather for strided
+  32/64-bit lanes into a run or into steps; steps — each compiled when a call first has the pattern
+  and each holding the operand-pointer/stride prologue, the optional user `prologue` (parameters) and
+  one loop. A body asks for an operand where it reads it. `OperandTypes` is `[inputs..., output]` —
+  exactly ONE output. A tree of more than some twenty operations is several such kernels behind one
+  delegate (`NDExpr.Blocks.cs`).
 - **Aux block**: 16-byte slots. Elementwise kernels: parameters at slot 0..; reduce kernels: slot 0 is
   the flat accumulator, parameters from slot 1 (`NDExprParamPlan.ReduceParamOffset`). The host packs
   it per call with `stackalloc` (`DefaultEngine.Evaluate.cs`).
@@ -133,7 +135,8 @@ var (q, r) = np.evaluate(NDExpr.DivmodRoots((NDExpr)a, b));   // == np.divmod(a,
 - Every root is the unfused NumPy chain over the ORIGINAL inputs: per element, all operand values
   are loaded before any root's store, so `np.evaluate(new[]{ a + 1, a * 2 }, outs: new[]{ a, b })`
   gives `b == old_a * 2`, exactly what two separate ufunc calls with `out=` would give when reading
-  `a` first. This falls out of the shell: operand values land in locals before the bodies run.
+  `a` first. A body loads an operand where the tree reads it, so with several roots every load must come
+  before the first store: a root whose output is another root's input needs its operands loaded ahead.
 - The iteration shape is the broadcast of the UNION of the roots' inputs; each root has its own
   `result_type`; each `out` follows the ufunc `out=` rules independently (same_kind cast, never
   stretched, may alias an input — `COPY_IF_OVERLAP` covers cross-element overlap as today).
@@ -146,9 +149,9 @@ var (q, r) = np.evaluate(NDExpr.DivmodRoots((NDExpr)a, b));   // == np.divmod(a,
 
 - **Shell**: `CompileFusedInnerLoop` gains `outputCount` (`operandTypes = [inputs..., outs...]`). The
   scalar body leaves K values on the stack (root order); `EmitScalarElement` stores them in reverse.
-  The vector body leaves K vectors; `EmitFusedStore` runs per output (bool packing per output; the
-  4-block packed-mask store stays a K == 1 optimization). The runtime dispatch checks every output's
-  stride for contiguity. Gather path: K stores.
+  The vector body leaves K vectors; `EmitFusedStore` runs per output (bool packing per output). The
+  choice of the pattern (`FusedLoop.MethodFor`) checks every output's stride for contiguity. Gather
+  path: K stores. A divided tree (`NDExprParts`) needs K final steps.
 - **Reference-CSE** (the minimum needed for the AdamW shape): the compile context memoizes emitted
   subtrees BY REFERENCE (`Dictionary<NDExpr, LocalBuilder>` per body), so a subtree the user shares
   between roots (`mNew` above) is computed once and read from a local. Structural CSE across
@@ -619,6 +622,13 @@ unbounded, and a `DynamicMethod` held by a live delegate is never collected. The
 ---
 
 ## 12. C11 — Broadcast-pattern-specialized SIMD loops and running pointers
+
+> **Landed 2026-12-22, in a general form**: every pattern is a method of its own, whichever inputs repeat
+> and however many (`DirectILKernelGenerator.FusedLoop`), compiled on demand, so the number of copies is
+> bounded by the shapes a program meets and not by the inputs. The branch per load cost far more than the
+> 8–10 % below on larger trees: the JIT spilled every operand loaded so far at each one. Inputs that run
+> backwards are part of the pattern too (int16 6 times faster), and the strided loop advances running
+> pointers. The design below is the plan as it was.
 
 ### Why (measured)
 

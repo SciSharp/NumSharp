@@ -951,8 +951,8 @@ namespace NumSharp.Backends.Kernels
                 ?? throw new MissingMethodException(typeof(Half).FullName, "Ceiling");
             public static readonly MethodInfo HalfTruncate = typeof(Half).GetMethod("Truncate", BindingFlags.Public | BindingFlags.Static, new[] { typeof(Half) })
                 ?? throw new MissingMethodException(typeof(Half).FullName, "Truncate");
-            public static readonly MethodInfo HalfAbs = typeof(Half).GetMethod("Abs", BindingFlags.Public | BindingFlags.Static, new[] { typeof(Half) })
-                ?? throw new MissingMethodException(typeof(Half).FullName, "Abs");
+            public static readonly MethodInfo HalfAbs = typeof(DirectILKernelGenerator).GetMethod(nameof(DirectILKernelGenerator.AbsHalf), BindingFlags.NonPublic | BindingFlags.Static, new[] { typeof(Half) })
+                ?? throw new MissingMethodException(typeof(DirectILKernelGenerator).FullName, "AbsHalf");
             // Sinh/Cosh/Tanh/ASin/ACos/ATan/Asinh/Acosh/Atanh/Tan/Cbrt/Log2/Log10/Exp2/Reciprocal/
             // Square on Half now take the float32 fast path (EmitUnaryHalfViaFloat: `(Half)Xf((float)h)`,
             // the F16C round-trip that mirrors NumPy's npy_half loop) rather than a BCL Half.* call or

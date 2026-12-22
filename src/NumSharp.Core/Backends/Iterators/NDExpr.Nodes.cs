@@ -287,6 +287,8 @@ namespace NumSharp.Backends.Iteration
         /// <summary>Whether every node of this expression passes a test, each node asked once.</summary>
         /// <param name="test">The test; it must not depend on the order of the nodes.</param>
         /// <returns>False at the first node that fails.</returns>
+        /// <exception cref="InsufficientExecutionStackException">The tree is too deep for this thread
+        /// (<see cref="NDExprStack"/>).</exception>
         internal bool EveryNode(Func<NDExpr, bool> test)
         {
             var met = new NDExprNodeMap<bool>();
@@ -294,6 +296,7 @@ namespace NumSharp.Backends.Iteration
 
             bool Visit(NDExpr node)
             {
+                NDExprStack.Descend();
                 if (!node.IsLeaf && !met.TryAdd(node, true, out _))
                     return true;   // tested when its first reader was visited
                 if (!test(node))

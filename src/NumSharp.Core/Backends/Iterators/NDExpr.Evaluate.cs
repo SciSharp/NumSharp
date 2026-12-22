@@ -148,6 +148,12 @@ namespace NumSharp.Backends.Iteration
         /// </summary>
         public Func<InputNode, NDExpr> InputRewrite;
 
+        /// <summary>
+        /// Asked before a node is entered (null in ordinary binding): a non-null answer takes its place, and what it reads is
+        /// not visited for its sake. The division of a large tree (NDExpr.Blocks.cs) puts the value another part computes there.
+        /// </summary>
+        public Func<NDExpr, NDExpr> NodeInstead;
+
         /// <summary>What this pass made of each node it has entered: the node itself, or the one that takes its place for
         /// everything that reads it.</summary>
         internal readonly NDExprNodeMap<NDExpr> Rebuilt = new();
@@ -379,13 +385,16 @@ namespace NumSharp.Backends.Iteration
         /// <param name="ctx">The binding pass: its operand list, its rewrite hooks, and the shared nodes met so far.</param>
         /// <returns>The bound node. A node that several others read is bound once and the same instance answers all of them, so
         /// that the bound tree shares what the caller's tree shared.</returns>
+        /// <exception cref="InsufficientExecutionStackException">The tree is too deep for this thread
+        /// (<see cref="NDExprStack"/>).</exception>
         internal NDExpr BindArrays(NDExprBindContext ctx)
         {
             if (IsLeaf)
                 return BindNode(ctx);
+            NDExprStack.Descend();
             if (ctx.Rebuilt.TryGet(this, out var done))
                 return done;
-            var bound = BindNode(ctx);
+            var bound = ctx.NodeInstead?.Invoke(this) ?? BindNode(ctx);
             if (ctx.NodeRewrite is not null)
                 bound = ctx.NodeRewrite(this, bound) ?? bound;
             ctx.Rebuilt.Set(this, bound);

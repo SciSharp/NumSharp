@@ -56,7 +56,7 @@ namespace NumSharp.Tests.Backends.Iterators
         /// <param name="anyNaN">Whether NaNs with other bits count as equal: two routes that compute the same values may keep
         ///     another operand's NaN, which NumPy itself leaves open for some calls.</param>
         /// <returns>The line.</returns>
-        private static unsafe string Text(NDArray r, bool anyNaN = false)
+        internal static unsafe string Text(NDArray r, bool anyNaN = false)
         {
             using var c = r.copy('C');
             var b = new byte[c.size * c.dtypesize];
@@ -94,7 +94,7 @@ namespace NumSharp.Tests.Backends.Iterators
         /// <param name="c">The third operand.</param>
         /// <returns>The np.* result.</returns>
         /// <exception cref="ArgumentOutOfRangeException">An operation the generator does not draw.</exception>
-        private static NDArray Statement(string op, NDArray a, NDArray b, NDArray c) => op switch
+        internal static NDArray Statement(string op, NDArray a, NDArray b, NDArray c) => op switch
         {
             "add" => np.add(a, b), "sub" => np.subtract(a, b), "mul" => np.multiply(a, b), "div" => np.divide(a, b),
             "max" => np.maximum(a, b), "min" => np.minimum(a, b), "less" => np.less(a, b), "ge" => np.greater_equal(a, b),
@@ -111,7 +111,7 @@ namespace NumSharp.Tests.Backends.Iterators
         /// <param name="c">The third operand.</param>
         /// <returns>The node.</returns>
         /// <exception cref="ArgumentOutOfRangeException">An operation the generator does not draw.</exception>
-        private static NDExpr Node(string op, NDExpr a, NDExpr b, NDExpr c) => op switch
+        internal static NDExpr Node(string op, NDExpr a, NDExpr b, NDExpr c) => op switch
         {
             "add" => a + b, "sub" => a - b, "mul" => a * b, "div" => a / b,
             "max" => NDExpr.Maximum(a, b), "min" => NDExpr.Minimum(a, b), "less" => a < b, "ge" => a >= b,

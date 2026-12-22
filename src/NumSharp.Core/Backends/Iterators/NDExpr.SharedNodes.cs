@@ -192,8 +192,12 @@ namespace NumSharp.Backends.Iteration
         /// </summary>
         /// <param name="root">The expression's root.</param>
         /// <param name="anyShared">Receives whether some node was met more than once.</param>
+        /// <param name="turn">The order in which one node's operands are visited; null for the order they are written
+        ///     in.</param>
         /// <returns>The nodes; the root is last.</returns>
-        private static List<NDExpr> OperandsFirst(NDExpr root, out bool anyShared)
+        /// <exception cref="InsufficientExecutionStackException">The tree is too deep for this thread
+        /// (<see cref="NDExprStack"/>).</exception>
+        internal static List<NDExpr> OperandsFirst(NDExpr root, out bool anyShared, Comparison<NDExpr> turn = null)
         {
             var order = new List<NDExpr>();
             var met = new NDExprNodeMap<bool>();
@@ -206,14 +210,26 @@ namespace NumSharp.Backends.Iteration
             {
                 if (node.IsLeaf)
                     return;
+                NDExprStack.Descend();
                 if (!met.TryAdd(node, true, out _))
                 {
                     again = true;
                     return;
                 }
 
-                for (int i = 0; i < node.OperandCount; i++)
-                    Visit(node.OperandAt(i));
+                if (turn is null)
+                    for (int i = 0; i < node.OperandCount; i++)
+                        Visit(node.OperandAt(i));
+                else
+                {
+                    var operands = new NDExpr[node.OperandCount];
+                    for (int i = 0; i < operands.Length; i++)
+                        operands[i] = node.OperandAt(i);
+                    Array.Sort(operands, turn);
+                    foreach (var operand in operands)
+                        Visit(operand);
+                }
+
                 order.Add(node);
             }
         }

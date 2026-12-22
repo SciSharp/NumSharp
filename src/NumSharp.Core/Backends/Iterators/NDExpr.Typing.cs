@@ -485,11 +485,16 @@ namespace NumSharp.Backends.Iteration
         /// <remarks>A node that several others read is typed for the first of them: an operation's dtype comes from what it reads,
         /// never from who reads it. Only a literal's depends on its reader, and in a bound tree each literal has one
         /// (<see cref="NDExprBindContext.ForReader"/>).</remarks>
+        /// <exception cref="InsufficientExecutionStackException">The tree is too deep for this thread
+        /// (<see cref="NDExprStack"/>).</exception>
         internal NDExprTypeInfo InferType(
             NPTypeCode[] inputTypes, Dictionary<NDExpr, NPTypeCode> nodeTypes)
-            => !IsLeaf && nodeTypes.TryGetValue(this, out var known)
-                ? NDExprTypeInfo.Strong(known)
-                : InferNode(inputTypes, nodeTypes);
+        {
+            if (!IsLeaf && nodeTypes.TryGetValue(this, out var known))
+                return NDExprTypeInfo.Strong(known);
+            NDExprStack.Descend();
+            return InferNode(inputTypes, nodeTypes);
+        }
 
         /// <summary>One node's part of <see cref="InferType"/>: types the operands, applies the ufunc's rule and records the
         /// result.</summary>
@@ -526,8 +531,32 @@ namespace NumSharp.Backends.Iteration
         /// Run the NumPy typing pass and return the tree's resolved result
         /// dtype plus the per-node dtype table (consumed by typed emission).
         /// </summary>
+        /// <param name="inputTypes">Every input's dtype.</param>
+        /// <param name="nodeTypes">Receives every node's dtype.</param>
+        /// <returns>The root's dtype; a tree of literals alone takes NEP50's defaults.</returns>
         internal NPTypeCode ResolveNumPyTypes(
             NPTypeCode[] inputTypes, out Dictionary<NDExpr, NPTypeCode> nodeTypes)
+        {
+            try
+            {
+                return ResolveTypes(inputTypes, out nodeTypes);
+            }
+            catch (InsufficientExecutionStackException)
+            {
+                Dictionary<NDExpr, NPTypeCode> types = null!;
+                var resolved = NDExprStack.OnLargeStack(() => ResolveTypes(inputTypes, out types));
+                nodeTypes = types;
+                return resolved;
+            }
+        }
+
+        /// <summary>The typing pass of <see cref="ResolveNumPyTypes"/>.</summary>
+        /// <param name="inputTypes">Every input's dtype.</param>
+        /// <param name="nodeTypes">Receives every node's dtype.</param>
+        /// <returns>The root's dtype.</returns>
+        /// <exception cref="InsufficientExecutionStackException">The tree is too deep for this thread
+        /// (<see cref="NDExprStack"/>).</exception>
+        private NPTypeCode ResolveTypes(NPTypeCode[] inputTypes, out Dictionary<NDExpr, NPTypeCode> nodeTypes)
         {
             nodeTypes = new Dictionary<NDExpr, NPTypeCode>(ReferenceEqualityComparer.Instance);
             var rootInfo = InferType(inputTypes, nodeTypes);
@@ -561,10 +590,25 @@ namespace NumSharp.Backends.Iteration
             NPTypeCode[] inputTypes, out NPTypeCode resolvedType, string? cacheKey = null)
         {
             if (inputTypes is null) throw new ArgumentNullException(nameof(inputTypes));
-            // Binding a positional tree changes nothing but its literals: one that two nodes read becomes two, each typed by its
-            // own reader. A tree with arrays is left as it is, for the typing pass to refuse.
-            var tree = Holds(NDExprContent.Array) ? this : BindArrays(new NDExprBindContext());
-            return tree.CompileNumPy(inputTypes, null, out resolvedType, cacheKey);
+            try
+            {
+                return BindAndCompile(out resolvedType);
+            }
+            catch (InsufficientExecutionStackException)
+            {
+                NPTypeCode type = default;
+                var kernel = NDExprStack.OnLargeStack(() => BindAndCompile(out type));
+                resolvedType = type;
+                return kernel;
+            }
+
+            NDInnerLoopFunc BindAndCompile(out NPTypeCode type)
+            {
+                // Binding a positional tree changes nothing but its literals: one that two nodes read becomes two, each typed
+                // by its own reader. A tree with arrays is left as it is, for the typing pass to refuse.
+                var tree = Holds(NDExprContent.Array) ? this : BindArrays(new NDExprBindContext());
+                return tree.CompileNumPy(inputTypes, null, out type, cacheKey);
+            }
         }
 
         /// <summary>
@@ -579,10 +623,14 @@ namespace NumSharp.Backends.Iteration
         /// <param name="isParam">Per input, whether it is a hoisted parameter; null for none.</param>
         /// <param name="resolvedType">Receives the tree's NumPy result dtype.</param>
         /// <param name="cacheKey">An explicit kernel cache key, or null to derive one from the tree.</param>
+        /// <param name="divide">Whether a tree too large for one kernel becomes several (<see cref="NDExprParts"/>); false for
+        /// the parts themselves.</param>
         /// <returns>The compiled (cached) fused inner loop over the iterator operands.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="inputTypes"/> is null.</exception>
+        /// <exception cref="InsufficientExecutionStackException">The tree is too deep for this thread
+        /// (<see cref="NDExprStack"/>).</exception>
         internal NDInnerLoopFunc CompileNumPy(
-            NPTypeCode[] inputTypes, bool[]? isParam, out NPTypeCode resolvedType, string? cacheKey = null)
+            NPTypeCode[] inputTypes, bool[]? isParam, out NPTypeCode resolvedType, string? cacheKey = null, bool divide = true)
         {
             if (inputTypes is null) throw new ArgumentNullException(nameof(inputTypes));
 
@@ -608,6 +656,19 @@ namespace NumSharp.Backends.Iteration
             // isParam lets the plan tell a hoisted bool parameter (portable constant mask) from a
             // streamed bool operand (host-dependent x86 byte→lane expansion).
             bool wantSimd = !forceScalar && NDExprVectorPlan.TryPlan(this, inputTypes, nodeTypes, out lane, out mixedWidth, out sameWidth, isParam);
+
+            // Distinct cache namespace from legacy Compile — same signature, different emission
+            // contract. A forced-scalar kernel is its own entry, and so is each parameter mask.
+            // (The mixed-width and same-width choices need no key component: each is a pure function
+            // of the tree structure + input dtypes — both already in the key — and the host.)
+            string key = (cacheKey ?? DeriveCacheKey(inputTypes, resolved)) + (forceScalar ? "|np|s" : "|np") + plan.KeySuffix;
+
+            int work = 0;
+            foreach (var node in nodeTypes.Keys)
+                work += node.IsLeaf ? 0 : wantSimd ? node.VectorWork(nodeTypes) : 1;
+            if (divide && NDExprParts.TryCompile(this, inputTypes, isParam, nodeTypes, wantSimd, work,
+                    static (part, types, isParam) => part.CompileNumPy(types, isParam, out _, divide: false)) is { } loop)
+                return DirectILKernelGenerator.CachedInnerLoop(key, loop);
 
             // The nodes that several others read, each kept in a local once computed (NDExpr.SharedNodes.cs); null for the
             // usual tree, which has none. The two bodies hold different types, so each has its own locals.
@@ -637,54 +698,25 @@ namespace NumSharp.Backends.Iteration
                 ? null
                 : il => plan.EmitPrologue(il, paramScalar!, paramVector, laneType, auxByteOffset: 0, mixedPrologue, sameWidthPrologue, paramRead);
 
-            Action<ILGenerator> scalarBody = il =>
+            // The loop loads an iterator operand when a body asks for it: an element's value, or its vector (in uniform mode the
+            // lane's vector, a bool operand a mask of it; in mixed-width mode each operand's own container; in same-width mode
+            // its own dtype at full width).
+            DirectILKernelGenerator.FusedBody scalarBody = (il, operand) =>
             {
-                // The shell delivers the ITERATOR operands on the stack (bottom = operand 0).
-                var scalarLocals = new LocalBuilder[nOps];
-                for (int i = nOps - 1; i >= 0; i--)
-                {
-                    scalarLocals[i] = il.DeclareLocal(DirectILKernelGenerator.GetClrType(plan.OperandTypes[i]));
-                    il.Emit(OpCodes.Stloc, scalarLocals[i]);
-                }
                 scalarShared?.BeginBody(il);
-                var ctx = new NDExprCompileContext(inputTypes, resolved, scalarLocals, vectorMode: false, nodeTypes,
-                    NPTypeCode.Empty, plan.Slots, plan.ParamIndex, paramScalar) { Shared = scalarShared };
+                var ctx = new NDExprCompileContext(inputTypes, resolved, Array.Empty<LocalBuilder>(), vectorMode: false, nodeTypes,
+                    NPTypeCode.Empty, plan.Slots, plan.ParamIndex, paramScalar) { Shared = scalarShared, Operand = operand };
                 ctx.EmitScalar(il, this);
             };
 
-            Action<ILGenerator>? vectorBody = null;
+            DirectILKernelGenerator.FusedBody? vectorBody = null;
             if (wantSimd)
             {
-                vectorBody = il =>
+                vectorBody = (il, operand) =>
                 {
-                    // The fused shell hands every operand over on the stack: uniform mode as ONE CLR
-                    // vector type — Vector<lane(W)> (a bool operand arrives as a lane MASK of W;
-                    // byte mode uses the byte lanes) — mixed-width mode at each operand's OWN
-                    // dtype's container (Vector128 for a half-lane operand), same-width mode at each
-                    // non-bool operand's own dtype at full width (a bool one is still a W mask), so
-                    // the locals must be typed per operand or the Stloc would be a stack-type mismatch.
-                    var vectorLocals = new LocalBuilder[nOps];
-                    var laneVecType = DirectILKernelGenerator.GetVectorType(DirectILKernelGenerator.GetSimdLaneType(laneType));
-                    int laneSize = DirectILKernelGenerator.GetTypeSize(laneType);
-                    for (int i = nOps - 1; i >= 0; i--)
-                    {
-                        var localType = laneVecType;
-                        // A same-width operand is the lane's size, so the formula below gives the full
-                        // width; a bool operand of a same-width kernel keeps the W-mask local.
-                        if ((mixedWidth || (sameWidth && plan.OperandTypes[i] != NPTypeCode.Boolean))
-                            && plan.OperandTypes[i] != laneType)
-                        {
-                            var opType = plan.OperandTypes[i];
-                            int bits = DirectILKernelGenerator.VectorBits * DirectILKernelGenerator.GetTypeSize(opType) / laneSize;
-                            localType = VectorMethodCache.V(bits, DirectILKernelGenerator.GetClrType(opType));
-                        }
-
-                        vectorLocals[i] = il.DeclareLocal(localType);
-                        il.Emit(OpCodes.Stloc, vectorLocals[i]);
-                    }
                     vectorShared?.BeginBody(il);
-                    var ctx = new NDExprCompileContext(inputTypes, resolved, vectorLocals, vectorMode: true, nodeTypes,
-                        laneType, plan.Slots, plan.ParamIndex, paramVector, mixedWidth) { Shared = vectorShared };
+                    var ctx = new NDExprCompileContext(inputTypes, resolved, Array.Empty<LocalBuilder>(), vectorMode: true, nodeTypes,
+                        laneType, plan.Slots, plan.ParamIndex, paramVector, mixedWidth) { Shared = vectorShared, Operand = operand };
                     ctx.EmitVector(il, this);
                 };
             }
@@ -693,12 +725,19 @@ namespace NumSharp.Backends.Iteration
             Array.Copy(plan.OperandTypes, operandTypes, nOps);
             operandTypes[nOps] = resolved;
 
-            // Distinct cache namespace from legacy Compile — same signature, different emission
-            // contract. A forced-scalar kernel is its own entry, and so is each parameter mask.
-            // (The mixed-width and same-width choices need no key component: each is a pure function
-            // of the tree structure + input dtypes — both already in the key — and the host.)
-            string key = (cacheKey ?? DeriveCacheKey(inputTypes, resolved)) + (forceScalar ? "|np|s" : "|np") + plan.KeySuffix;
-            return DirectILKernelGenerator.CompileFusedInnerLoop(operandTypes, wantSimd ? lane : resolved, scalarBody, vectorBody, key, prologue, mixedWidth, sameWidth);
+            return DirectILKernelGenerator.CompileFusedInnerLoop(new DirectILKernelGenerator.FusedLoopSource
+            {
+                OperandTypes = operandTypes,
+                ReadOnce = plan.ReadOnce(this, nodeTypes.Keys),
+                Lane = wantSimd ? lane : resolved,
+                ScalarBody = scalarBody,
+                VectorBody = vectorBody,
+                Prologue = prologue,
+                MixedWidth = mixedWidth,
+                SameWidth = sameWidth,
+                Operations = work,
+                Key = key,
+            });
         }
     }
 

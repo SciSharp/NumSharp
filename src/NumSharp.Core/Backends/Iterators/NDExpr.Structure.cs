@@ -106,6 +106,10 @@ namespace NumSharp.Backends.Iteration
     [NDBorrowed] // transient references to the caller's arrays; cleared by Reset before the call returns
     internal sealed class NDExprOperandScratch
     {
+        /// <summary>The walks ask for stack at every 64th visit: 64 levels take a tenth of what the check keeps in reserve, and
+        /// the trees that calls build are smaller than that.</summary>
+        private const int StackCheckMask = 63;
+
         private NDArray[] _items = new NDArray[8];
         private int _count;
 
@@ -137,11 +141,15 @@ namespace NumSharp.Backends.Iteration
         /// <param name="node">The node being visited.</param>
         /// <param name="first">Receives the position at which the node was entered: this visit's, or an earlier one's.</param>
         /// <returns>False for a node met before: the walk hashes <paramref name="first"/> in its place.</returns>
+        /// <exception cref="InsufficientExecutionStackException">The tree is too deep for this thread
+        /// (<see cref="NDExprStack"/>).</exception>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal bool Enters(NDExpr node, out int first)
         {
             int here = _visits++;
             first = here;
+            if ((here & StackCheckMask) == StackCheckMask)
+                NDExprStack.Descend();
             if (node.IsLeaf)
                 return true;
             // Serial numbers are unique, so a node's distance from the root names it. A bit costs a tenth of a map's entry,
@@ -197,10 +205,15 @@ namespace NumSharp.Backends.Iteration
 
         /// <summary>Counts one visit of the comparing walk and says whether the node there was compared at an earlier one.</summary>
         /// <returns>True at a revisit: both trees read there the node they read at the same earlier place.</returns>
+        /// <exception cref="InsufficientExecutionStackException">The tree is too deep for this thread
+        /// (<see cref="NDExprStack"/>).</exception>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal bool WasCompared()
         {
-            if (_visits++ != _nextRevisitAt)
+            int here = _visits++;
+            if ((here & StackCheckMask) == StackCheckMask)
+                NDExprStack.Descend();
+            if (here != _nextRevisitAt)
                 return false;
             _nextRevisit += 2;
             _nextRevisitAt = _nextRevisit == _revisitsLength ? -1 : _revisits[_nextRevisit];
@@ -312,8 +325,11 @@ namespace NumSharp.Backends.Iteration
         /// <param name="node">The node.</param>
         /// <remarks>The position counts the nodes written so far, leaves and namings included, so the text needs no mark where a
         /// node is written first.</remarks>
+        /// <exception cref="InsufficientExecutionStackException">The tree is too deep for this thread
+        /// (<see cref="NDExprStack"/>).</exception>
         internal void Write(NDExpr node)
         {
+            NDExprStack.Descend();
             int here = _position++;
             if (node.IsLeaf || _written.TryAdd(node, here, out int first))
                 node.WriteNode(_text, this);

@@ -645,6 +645,33 @@ namespace NumSharp.Backends.Iteration
         internal virtual bool CanEmitVectorMixed(IReadOnlyDictionary<NDExpr, NPTypeCode> types) => false;
 
         /// <summary>
+        /// What this node's own vector body costs, counted in additions. The sum over a tree decides how many vectors its loop
+        /// computes per turn and whether it is divided over several kernels (<see cref="NDExprParts"/>), so only the order of
+        /// magnitude matters: a function of thirty instructions must not count like an addition.
+        /// </summary>
+        /// <param name="types">The typing pass's node→dtype table.</param>
+        /// <returns>0 for a leaf, 1 for one instruction or a few.</returns>
+        internal virtual int VectorWork(IReadOnlyDictionary<NDExpr, NPTypeCode> types) => IsLeaf ? 0 : 1;
+
+        /// <summary>
+        /// Whether computing this node, given its operands, raises for some of their values. A scalar kernel computes the branch
+        /// of a where that an element takes and no other, so such a node must not be computed for the elements that take the
+        /// other one (<see cref="NDExprParts"/>). A delegate may raise too; <see cref="NDExprContent.Call"/> marks those.
+        /// </summary>
+        /// <param name="types">The typing pass's node→dtype table.</param>
+        /// <returns>True for a node that computes with or converts to decimal: System.Decimal has no infinity and no NaN, so an
+        /// overflow, a division by zero and the conversion of either are exceptions.</returns>
+        internal virtual bool MayRaise(IReadOnlyDictionary<NDExpr, NPTypeCode> types)
+        {
+            if (types[this] == NPTypeCode.Decimal)
+                return true;
+            for (int k = 0; k < OperandCount; k++)
+                if (types[OperandAt(k)] == NPTypeCode.Decimal)
+                    return true;
+            return false;
+        }
+
+        /// <summary>
         /// Emit <paramref name="child"/>'s vector converted to <paramref name="target"/> (lane or
         /// Boolean): a mask meeting a numeric slot becomes exact 1/0 lanes, a value meeting a Boolean
         /// slot becomes its truthiness mask. Byte mode carries bool bytes only — no conversion. In
@@ -753,6 +780,15 @@ namespace NumSharp.Backends.Iteration
             return IsSimdOp(_op);
         }
 
+        // NumPy's "Integers to negative integer powers are not allowed."
+        /// <inheritdoc/>
+        internal override bool MayRaise(IReadOnlyDictionary<NDExpr, NPTypeCode> types)
+            => _op == BinaryOp.Power && NDExprTypeRules.IsIntegerKind(types[this]) || base.MayRaise(types);
+
+        // A float16 operation widens two vectors to four, computes twice and narrows.
+        /// <inheritdoc/>
+        internal override int VectorWork(IReadOnlyDictionary<NDExpr, NPTypeCode> types) => types[this] == NPTypeCode.Half ? 3 : 1;
+
         /// <summary>
         /// Mixed-width (P5.2): the arithmetic four and the bitwise three at this node's OWN dtype
         /// (a half-lane node runs at <c>Vector128</c> so e.g. the int32 multiply of <c>i4*2+f8</c>
@@ -803,6 +839,11 @@ namespace NumSharp.Backends.Iteration
                 return true;
             return IsSimdUnaryAt(_op, my);
         }
+
+        // The float32 kernels ported from NumPy: a range reduction and a polynomial.
+        /// <inheritdoc/>
+        internal override int VectorWork(IReadOnlyDictionary<NDExpr, NPTypeCode> types)
+            => _op is UnaryOp.Exp or UnaryOp.Log or UnaryOp.Sin or UnaryOp.Cos or UnaryOp.Tanh ? NDExprParts.WorkOfAFunction : 1;
     }
 
     public sealed partial class CastNode
@@ -850,6 +891,11 @@ namespace NumSharp.Backends.Iteration
         internal override bool CanEmitVectorV2(NPTypeCode lane, IReadOnlyDictionary<NDExpr, NPTypeCode> types)
             => lane != NPTypeCode.Half   // no f16 min/max vector body (Phase 5 = f16 arithmetic only)
                && NDExprVec.IsVectorEdge(types[_left], types[this]) && NDExprVec.IsVectorEdge(types[_right], types[this]);
+
+        // A float one looks for NaN on both sides and blends: several dependent instructions.
+        /// <inheritdoc/>
+        internal override int VectorWork(IReadOnlyDictionary<NDExpr, NPTypeCode> types)
+            => types[this] is NPTypeCode.Single or NPTypeCode.Double ? 2 : 1;
     }
 
     public sealed partial class WhereNode

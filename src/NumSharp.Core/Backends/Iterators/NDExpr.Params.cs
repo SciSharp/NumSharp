@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Reflection.Emit;
 using System.Text;
@@ -123,6 +124,30 @@ namespace NumSharp.Backends.Iteration
             for (int i = 0; i < n; i++)
                 sb.Append(isParam[i] ? '1' : '0');
             return new NDExprParamPlan(slots, paramIndex, operandTypes, paramTypes, sb.ToString());
+        }
+
+        /// <summary>Which iterator operands a tree reads at one place only: the loop loads those where they are read and keeps
+        /// the others in locals (<see cref="DirectILKernelGenerator.FusedLoopSource.ReadOnce"/>).</summary>
+        /// <param name="root">The tree.</param>
+        /// <param name="nodes">Every node of it, once.</param>
+        /// <returns>One flag per operand; true also for an operand the tree does not read, which then is never loaded.</returns>
+        internal bool[] ReadOnce(NDExpr root, IEnumerable<NDExpr> nodes)
+        {
+            var places = new int[OperandCount];
+            Count(root);
+            foreach (var node in nodes)
+                for (int k = 0; k < node.OperandCount; k++)
+                    Count(node.OperandAt(k));
+            return Array.ConvertAll(places, n => n <= 1);
+
+            void Count(NDExpr read)
+            {
+                if (read is not InputNode leaf)
+                    return;
+                int slot = Slots is null ? leaf.Index : Slots[leaf.Index];
+                if (slot >= 0)
+                    places[slot]++;
+            }
         }
 
         /// <summary>
