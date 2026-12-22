@@ -46,8 +46,11 @@ internal static unsafe class SingleLogarithm
         // NumPy's own float32 log polynomial differs from the scalar
         // library used inside log1p. Keep its NaN and subnormal handling.
         long i = 0;
-        for (; i <= n - 16; i += 16)
-            NDFloatMath.Log(Vector512.Load(src + i)).Store(dst + i);
+        if (Avx512F.IsSupported)
+            for (; i <= n - 16; i += 16)
+                NDFloatMath.LogPositive(Vector512.Load(src + i)).Store(dst + i);
+        for (; i <= n - 8; i += 8)
+            NDFloatMath.LogPositive(Vector256.Load(src + i)).Store(dst + i);
         for (; i < n; i++) dst[i] = NDFloatMath.Log(src[i]);
     }
 

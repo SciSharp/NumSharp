@@ -7,6 +7,30 @@ namespace NumSharp.Tests.Math;
 [TestClass]
 public class DoubleInverseTests
 {
+    [TestMethod]
+    public void TangentOctantsPolesAndAmbiguousReciprocals()
+    {
+        double[] cuts = [-0d, 0d, double.Epsilon, -double.Epsilon, 8d, -8d, 4.776298558612493,
+            System.Math.PI / 2, -System.Math.PI, System.Math.PI / 4, System.Math.PI / 8,
+            1.57079623, double.MaxValue, double.PositiveInfinity, double.NegativeInfinity,
+            BitConverter.Int64BitsToDouble(0x7ff8000000001234L)];
+        var rng = new System.Random(519);
+        foreach (int n in new[] { 511, 512, 519, 1025, 65539 })
+        {
+            var data = Enumerable.Range(0, n).Select(i => 16 * rng.NextDouble() - 8).ToArray();
+            for (int i = 43; i < n; i += 17)
+            {
+                double x = cuts[(i / 17) % cuts.Length];
+                data[i] = i % 3 == 0 ? System.Math.BitIncrement(x) : i % 3 == 1 ? System.Math.BitDecrement(x) : x;
+            }
+            using var owner = np.array(new[] { 1d }.Concat(data).ToArray());
+            using var view = owner["1:"];
+            Check(np.tan(view), data, System.Math.Tan);
+            using var reversed = view["::-1"];
+            Check(np.tan(reversed), Enumerable.Reverse(data).ToArray(), System.Math.Tan);
+        }
+    }
+
     private static void Check(NDArray result, double[] values, Func<double, double> scalar)
     {
         using (result)

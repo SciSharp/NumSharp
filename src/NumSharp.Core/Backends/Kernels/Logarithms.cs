@@ -28,7 +28,7 @@ internal static unsafe class Logarithms
         if (!Avx2.IsSupported || !Fma.IsSupported) return false;
         if (type == NPTypeCode.Single)
         {
-            if (op == UnaryOp.Log) return Avx512F.IsSupported;
+            if (op == UnaryOp.Log) return true;
             return op switch
             {
                 UnaryOp.Log2 => Host.Binary,

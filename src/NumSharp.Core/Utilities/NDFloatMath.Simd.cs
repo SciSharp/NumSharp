@@ -34,6 +34,65 @@ namespace NumSharp.Utilities
     /// </summary>
     public static partial class NDFloatMath
     {
+        // NumPy adjusts the exponent at the first binary32 value
+        // strictly above 1/sqrt(2). Subtract that bit pattern before
+        // extracting the exponent to fold the comparison and both
+        // conditional adjustments into one integer subtraction.
+        // Keep the original reduction for vectors with a special lane.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector256<float> LogPolynomial(Vector256<float> m, Vector256<float> exponent)
+        {
+            var num = MulAdd(Vector256.Create(LogP5), m, Vector256.Create(LogP4));
+            num = MulAdd(num, m, Vector256.Create(LogP3));
+            num = MulAdd(num, m, Vector256.Create(LogP2));
+            num = MulAdd(num, m, Vector256.Create(LogP1));
+            num = MulAdd(num, m, Vector256.Create(LogP0));
+            var den = MulAdd(Vector256.Create(LogQ5), m, Vector256.Create(LogQ4));
+            den = MulAdd(den, m, Vector256.Create(LogQ3));
+            den = MulAdd(den, m, Vector256.Create(LogQ2));
+            den = MulAdd(den, m, Vector256.Create(LogQ1));
+            den = MulAdd(den, m, Vector256.Create(LogQ0));
+
+            return MulAdd(exponent, Vector256.Create(LogE2), num / den);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Vector256<float> LogPositive(Vector256<float> x)
+        {
+            if (Vector256.GreaterThanAny(x.AsUInt32() - Vector256.Create(0x00800000u), Vector256.Create(0x7effffffu)))
+                return Log(x);
+            var e = (x.AsInt32() - Vector256.Create(BitConverter.SingleToInt32Bits(Sqrt1_2) + 1)) >> 23;
+            var m = (x.AsInt32() - (e << 23)).AsSingle() - Vector256.Create(1f);
+            return LogPolynomial(m, Vector256.ConvertToSingle(e));
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector512<float> LogPolynomial(Vector512<float> m, Vector512<float> exponent)
+        {
+            var num = MulAdd(Vector512.Create(LogP5), m, Vector512.Create(LogP4));
+            num = MulAdd(num, m, Vector512.Create(LogP3));
+            num = MulAdd(num, m, Vector512.Create(LogP2));
+            num = MulAdd(num, m, Vector512.Create(LogP1));
+            num = MulAdd(num, m, Vector512.Create(LogP0));
+            var den = MulAdd(Vector512.Create(LogQ5), m, Vector512.Create(LogQ4));
+            den = MulAdd(den, m, Vector512.Create(LogQ3));
+            den = MulAdd(den, m, Vector512.Create(LogQ2));
+            den = MulAdd(den, m, Vector512.Create(LogQ1));
+            den = MulAdd(den, m, Vector512.Create(LogQ0));
+
+            return MulAdd(exponent, Vector512.Create(LogE2), num / den);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Vector512<float> LogPositive(Vector512<float> x)
+        {
+            if (Vector512.GreaterThanAny(x.AsUInt32() - Vector512.Create(0x00800000u), Vector512.Create(0x7effffffu)))
+                return Log(x);
+            var e = (x.AsInt32() - Vector512.Create(BitConverter.SingleToInt32Bits(Sqrt1_2) + 1)) >> 23;
+            var m = (x.AsInt32() - (e << 23)).AsSingle() - Vector512.Create(1f);
+            return LogPolynomial(m, Vector512.ConvertToSingle(e));
+        }
+
         /// <summary>
         /// Whether <c>Exp(Vector{<paramref name="vectorBits"/>}&lt;float&gt;)</c> lowers to hardware
         /// FMA on this machine. NumPy gates its own vector exp the same way (its kernel is compiled
@@ -516,18 +575,7 @@ namespace NumSharp.Utilities
             exponent = Vector256.ConditionalSelect(sqrt2Mask, exponent - ones, exponent);
             m = m - ones;
 
-            var num = MulAdd(Vector256.Create(LogP5), m, Vector256.Create(LogP4));
-            num = MulAdd(num, m, Vector256.Create(LogP3));
-            num = MulAdd(num, m, Vector256.Create(LogP2));
-            num = MulAdd(num, m, Vector256.Create(LogP1));
-            num = MulAdd(num, m, Vector256.Create(LogP0));
-            var den = MulAdd(Vector256.Create(LogQ5), m, Vector256.Create(LogQ4));
-            den = MulAdd(den, m, Vector256.Create(LogQ3));
-            den = MulAdd(den, m, Vector256.Create(LogQ2));
-            den = MulAdd(den, m, Vector256.Create(LogQ1));
-            den = MulAdd(den, m, Vector256.Create(LogQ0));
-
-            var poly = MulAdd(exponent, Vector256.Create(LogE2), num / den);
+            var poly = LogPolynomial(m, exponent);
 
             poly = Vector256.ConditionalSelect(nanMask, Vector256.Create(CanonicalNaN), poly);
             poly = Vector256.ConditionalSelect(negMask, Vector256.Create(NegativeNaN), poly);
@@ -580,18 +628,7 @@ namespace NumSharp.Utilities
             exponent = Vector512.ConditionalSelect(sqrt2Mask, exponent - ones, exponent);
             m = m - ones;
 
-            var num = MulAdd(Vector512.Create(LogP5), m, Vector512.Create(LogP4));
-            num = MulAdd(num, m, Vector512.Create(LogP3));
-            num = MulAdd(num, m, Vector512.Create(LogP2));
-            num = MulAdd(num, m, Vector512.Create(LogP1));
-            num = MulAdd(num, m, Vector512.Create(LogP0));
-            var den = MulAdd(Vector512.Create(LogQ5), m, Vector512.Create(LogQ4));
-            den = MulAdd(den, m, Vector512.Create(LogQ3));
-            den = MulAdd(den, m, Vector512.Create(LogQ2));
-            den = MulAdd(den, m, Vector512.Create(LogQ1));
-            den = MulAdd(den, m, Vector512.Create(LogQ0));
-
-            var poly = MulAdd(exponent, Vector512.Create(LogE2), num / den);
+            var poly = LogPolynomial(m, exponent);
 
             poly = Vector512.ConditionalSelect(nanMask, Vector512.Create(CanonicalNaN), poly);
             poly = Vector512.ConditionalSelect(negMask, Vector512.Create(NegativeNaN), poly);

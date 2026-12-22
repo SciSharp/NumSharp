@@ -14,6 +14,35 @@ public class SingleAnglesTests
             Assert.Fail($"Lane {index} expected {expected:R}, got {actual:R}");
     }
 
+    [TestMethod]
+    public void InverseHyperbolicTilesKeepTheirIntermediateRoundings()
+    {
+        float[] cuts = [0f, -0f, float.Epsilon, -float.Epsilon, 0.029646989f, 0.113729626f, 0.13883333f,
+            0.46152827f, -0.76807785f, MathF.BitDecrement(1f), 1f, MathF.BitIncrement(1f), 16f,
+            MathF.BitIncrement(16f), -16f, float.NegativeInfinity, BitConverter.Int32BitsToSingle(0x7fc01234)];
+        foreach (int n in new[] { 63, 64, 65, 511, 512, 513, 1031 })
+        {
+            var data = Enumerable.Range(0, n).Select(i => (i % 17 - 8) / 9f).ToArray();
+            for (int j = 0; j < n; j += 61) data[j] = cuts[j / 61];
+            using var owner = np.array(new[] { 3f }.Concat(data).ToArray());
+            using var x = owner["1:"];
+            using var a = np.arcsinh(x);
+            using var b = np.arctanh(x);
+            var domain = data.Select(v => 1f + MathF.Abs(v) * 8f).ToArray();
+            using var cosh = np.array(domain);
+            using var c = np.arccosh(cosh);
+            var sinhValues = a.ToArray<float>();
+            var tanhValues = b.ToArray<float>();
+            var coshValues = c.ToArray<float>();
+            for (int i = 0; i < n; i++)
+            {
+                Equal(MathF.Asinh(data[i]), sinhValues[i], i);
+                Equal(MathF.Atanh(data[i]), tanhValues[i], i);
+                Equal(MathF.Acosh(domain[i]), coshValues[i], i);
+            }
+        }
+    }
+
     private static void Check(NDArray view, float[] input)
     {
         void Run(NDArray result, Func<float, float> scalar)

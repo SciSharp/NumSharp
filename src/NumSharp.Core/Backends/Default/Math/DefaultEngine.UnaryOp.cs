@@ -359,8 +359,8 @@ namespace NumSharp.Backends
             }
 
             if (inputType == NPTypeCode.Double && outputType == inputType && result.size >= 512 &&
-                SupportsWideInverse(op) &&
-                ApplyWideInverse(op, (double*)nd.Address + s.offset, (double*)result.Address, result.size))
+                SupportsWideAngles(op) &&
+                ApplyWideAngles(op, (double*)nd.Address + s.offset, (double*)result.Address, result.size))
             {
                 GC.KeepAlive(nd);
                 return result;
@@ -790,7 +790,7 @@ namespace NumSharp.Backends
             // on each run after gathering any non-unit input stride.
             if ((op is UnaryOp.ASin or UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Tanh or UnaryOp.Cbrt ||
                  (inputType == NPTypeCode.Single && SingleAngles.Supports(op)) ||
-                 (inputType == NPTypeCode.Double && SupportsWideInverse(op)) ||
+                 (inputType == NPTypeCode.Double && SupportsWideAngles(op)) ||
                  Logarithms.IsLog(op) || Exponentials.IsExp(op)) &&
                 inputType == outputType && inputType is NPTypeCode.Double or NPTypeCode.Single &&
                 DirectILKernelGenerator.Enabled && System.Runtime.Intrinsics.X86.Avx2.IsSupported &&
@@ -798,7 +798,7 @@ namespace NumSharp.Backends
                 resultShape.IsContiguous && nd.ndim is 1 or 2 && nd.size >= 512 && nd.Shape.dimensions[^1] >= 64)
             {
                 bool enabled = (inputType == NPTypeCode.Single && SingleAngles.Supports(op)) ||
-                    (inputType == NPTypeCode.Double && (SupportsWideInverse(op) || op == UnaryOp.ASin && DoubleAsin.Supported)) ||
+                    (inputType == NPTypeCode.Double && (SupportsWideAngles(op) || op == UnaryOp.ASin && DoubleAsin.Supported)) ||
                     DenseUnaryLookup.CanVectorizeHyperbolic(op, inputType) ||
                       Logarithms.Supported(op, inputType) || Exponentials.Supported(op, inputType) ||
                       (op == UnaryOp.Cbrt && CubeRoots.Supported(inputType));
@@ -982,8 +982,8 @@ namespace NumSharp.Backends
             {
                 if (typeof(T) == typeof(float) && SingleAngles.Supports(operation))
                     return SingleAngles.TryApply((float*)src, (float*)dst, length, operation);
-                if (typeof(T) == typeof(double) && SupportsWideInverse(operation))
-                    return ApplyWideInverse(operation, (double*)src, (double*)dst, length);
+                if (typeof(T) == typeof(double) && SupportsWideAngles(operation))
+                    return ApplyWideAngles(operation, (double*)src, (double*)dst, length);
                 if (operation == UnaryOp.Cbrt)
                 {
                     CubeRoots.Run(src, dst, length);
@@ -1003,15 +1003,17 @@ namespace NumSharp.Backends
             }
         }
 
-        private static bool SupportsWideInverse(UnaryOp op) => op switch
+        private static bool SupportsWideAngles(UnaryOp op) => op switch
         {
+            UnaryOp.Tan => DoubleTangent.Supported,
             UnaryOp.ACos => DoubleAsin.SupportsAcos,
             UnaryOp.ATan => DoubleAtan2.SupportsWide,
             _ => DoubleInverseHyperbolic.Supports(op)
         };
 
-        private static unsafe bool ApplyWideInverse(UnaryOp op, double* src, double* dst, long n) => op switch
+        private static unsafe bool ApplyWideAngles(UnaryOp op, double* src, double* dst, long n) => op switch
         {
+            UnaryOp.Tan => DoubleTangent.TryApply(src, dst, n),
             UnaryOp.ACos => DoubleAsin.TryAcos(src, dst, n),
             UnaryOp.ATan => DoubleAtan2.TryAtan(src, dst, n),
             _ => DoubleInverseHyperbolic.TryApply(src, dst, n, op)

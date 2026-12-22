@@ -10,6 +10,30 @@ namespace NumSharp.Tests.Math;
 public class FreshMathTests
 {
     [TestMethod]
+    public void NaturalLogReducesBothSidesOfEveryNormalExponentBoundary()
+    {
+        var data = new float[254 * 9 + 7];
+        int i = 0;
+        for (int exponent = 1; exponent <= 254; exponent++)
+        {
+            foreach (int fraction in new[] { 0, 1, 0x3504f1, 0x3504f2, 0x3504f3, 0x3504f4, 0x3504f5, 0x7ffffe, 0x7fffff })
+                data[i++] = BitConverter.Int32BitsToSingle((exponent << 23) | fraction);
+        }
+        foreach (float value in new[] { -0f, 0f, -1f, float.Epsilon, float.PositiveInfinity, float.NegativeInfinity, float.NaN })
+            data[i++] = value;
+        var interleaved = new float[2 * data.Length];
+        for (i = 0; i < data.Length; i++) interleaved[2 * i + 1] = data[i];
+        using var parent = np.array(interleaved);
+        using var view = parent["1::2"];
+        using var dense = view.copy();
+        using var a = np.log(view);
+        using var b = np.log(dense);
+        var expected = data.Select(x => BitConverter.SingleToInt32Bits(NDFloatMath.Log(x))).ToArray();
+        CollectionAssert.AreEqual(expected, a.ToArray<float>().Select(BitConverter.SingleToInt32Bits).ToArray());
+        CollectionAssert.AreEqual(expected, b.ToArray<float>().Select(BitConverter.SingleToInt32Bits).ToArray());
+    }
+
+    [TestMethod]
     public void Expm1MixedIntervalsHaveTheSameRoundingAtEveryPosition()
     {
         float[] cuts = [-0f, 0f, float.Epsilon, -float.Epsilon, -0.6931472f, 0.4054651f, 0.3465736f,

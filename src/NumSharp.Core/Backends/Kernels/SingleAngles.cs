@@ -15,7 +15,7 @@ namespace NumSharp.Backends.Kernels;
 /// loop may revisit an input when narrowing is ambiguous. Use only
 /// with disjoint outputs and the corresponding scalar math library.
 /// </summary>
-internal static unsafe class SingleAngles
+internal static unsafe partial class SingleAngles
 {
     private enum Angle { Tan, Atan, Asin, Acos, Asinh, Acosh, Atanh, Atan2 }
     private interface IOp { static abstract Angle Mode { get; } }
@@ -29,7 +29,7 @@ internal static unsafe class SingleAngles
     private readonly struct Atan2 : IOp { public static Angle Mode => Angle.Atan2; }
 
     // The ordinary results keep 24 of 53 significand bits. On Linux
-    // the midpoint guard covers 128 binary64 ulps. UCRT can lie farther
+    // the wide inverse angle guard covers 2048 binary64 ulps. UCRT can lie farther
     // from round-to-nearest. Its guard is 1/128 of a binary32 ulp.
     // Keep the two tangent kernels inside the tested interval [-8,8].
     private const long Halfway = 1L << 28;
@@ -41,7 +41,8 @@ internal static unsafe class SingleAngles
         {
             UnaryOp.Sin or UnaryOp.Cos => true,
             UnaryOp.Tan or UnaryOp.ATan => Host.Tangents,
-            UnaryOp.ASin or UnaryOp.ACos or UnaryOp.Asinh or UnaryOp.Acosh or UnaryOp.Atanh => Wide,
+            UnaryOp.ASin or UnaryOp.ACos => Wide,
+            UnaryOp.Asinh or UnaryOp.Acosh or UnaryOp.Atanh => Wide || WindowsInverse.Supported,
             _ => false
         };
     }
@@ -111,9 +112,9 @@ internal static unsafe class SingleAngles
         {
             case UnaryOp.ASin: Run<Asin>(src, null, dst, n); break;
             case UnaryOp.ACos: Run<Acos>(src, null, dst, n); break;
-            case UnaryOp.Asinh: Run<Asinh>(src, null, dst, n); break;
-            case UnaryOp.Acosh: Run<Acosh>(src, null, dst, n); break;
-            case UnaryOp.Atanh: Run<Atanh>(src, null, dst, n); break;
+            case UnaryOp.Asinh: InverseHyperbolic<Asinh>(src, dst, n); break;
+            case UnaryOp.Acosh: InverseHyperbolic<Acosh>(src, dst, n); break;
+            case UnaryOp.Atanh: InverseHyperbolic<Atanh>(src, dst, n); break;
             case UnaryOp.Tan:
                 if (Avx512F.IsSupported) Tangent8(src, dst, n);
                 else Tangent4<Tan>(src, dst, n);
@@ -317,21 +318,19 @@ internal static unsafe class SingleAngles
     {
         // Both asin and acos use the same small argument.
         // asin(x) = pi/2 - 2 asin(sqrt((1-x)/2)) for x >= 1/2.
-        // Interpolate asin(sqrt(t))/sqrt(t) at 14 Chebyshev nodes
+        // Interpolate asin(sqrt(t))/sqrt(t) at 10 Chebyshev nodes
         // in [0,1/4]. For acos near 1, keep the small result directly.
         V a = Vector512.Abs(x);
         V z = F(a, D(-0.5), D(0.5));
         V t = Vector512.Min(a * a, z);
         V s = Sqrt(z);
         V t2 = t * t, t4 = t2 * t2;
-        V p0 = F(t, D(0.03257934796692842), D(-0.02093065831518245));
-        V p1 = F(t, D(0.02166805886905636), D(0.0037180577483250537));
-        V p2 = F(t, D(0.010778675120995992), D(0.011398850408440755));
-        V p3 = F(t, D(0.01398088299217101), D(0.017351600625343435));
-        V p4 = F(t, D(0.022372216106072148), D(0.030381942642327187));
-        V p5 = F(t, D(0.04464285717686322), D(0.07499999999966611));
-        V p6 = F(t, D(0.16666666666666796), D(1));
-        V p = F(t4 * t4, F(t2, F(t2, p0, p1), p2), F(t4, F(t2, p3, p4), F(t2, p5, p6)));
+        V p0 = F(t, D(0.03194399638410843), D(-0.0028563505336838967));
+        V p1 = F(t, D(0.018638508213446328), D(0.016472738109361944));
+        V p2 = F(t, D(0.022472629272259407), D(0.030375046838709736));
+        V p3 = F(t, D(0.044643126897073435), D(0.07499999467531561));
+        V p4 = F(t, D(0.16666666670723188), D(0.9999999999999493));
+        V p = F(t4, F(t4, p0, F(t2, p1, p2)), F(t2, p3, p4));
         V small = Vector512.LessThan(a, D(0.5));
         if (cosine)
         {
@@ -357,13 +356,12 @@ internal static unsafe class SingleAngles
         V r = num / den;
         V offset = Vector512.AndNot(Vector512.ConditionalSelect(large, D(Math.PI / 2), D(Math.PI / 4)), small);
         V t = r * r, t2 = t * t, t4 = t2 * t2;
-        V c1 = F(t, D(-0.017805397205419446), D(0.03796525745386593));
-        V c2 = F(t, D(-0.05035102456601552), D(0.05846878297330872));
-        V c3 = F(t, D(-0.06662951813629191), D(0.07692045330902225));
-        V c4 = F(t, D(-0.09090896809064027), D(0.11111110744919658));
-        V c5 = F(t, D(-0.14285714279250245), D(0.19999999999940893));
-        V c6 = F(t, D(-0.3333333333333312), D(1));
-        var poly = F(t4, F(t4, F(t2, c1, c2), F(t2, c3, c4)), F(t2, c5, c6));
+        // atan(sqrt(t))/sqrt(t) at nine Chebyshev nodes on [0, 3-2 sqrt(2)].
+        V c0 = F(t, D(0.030662440370424447), D(-0.05874505621307831));
+        V c1 = F(t, D(0.07563703551915192), D(-0.09078392072943424));
+        V c2 = F(t, D(0.11110385046148014), D(-0.14285690423839287));
+        V c3 = F(t, D(0.19999999604891977), D(-0.33333333330803444));
+        var poly = F(t, F(t4, F(t2, c0, c1), F(t2, c2, c3)), D(0.9999999999999732));
         var v = F(r, poly, offset);
         if (binary) v = Vector512.ConditionalSelect(Vector512.LessThan(x, V.Zero), D(Math.PI) - v, v);
         return v | (y & D(-0.0));
@@ -374,17 +372,16 @@ internal static unsafe class SingleAngles
     {
         // Write u = 2^e z with z in [sqrt(1/2),sqrt(2)).
         // log(z) = 2 atanh((z-1)/(z+1)). The series argument has
-        // magnitude at most 0.172. Keep terms through power 15.
+        // magnitude at most 0.172. Use six Chebyshev nodes in t².
         var k = (u.AsInt64() - Vector512.Create(0x3fe6a09e667f3bcdL)) & Vector512.Create(-1L << 52);
         V z = (u.AsInt64() - k).AsDouble();
         V e = Avx512DQ.ConvertToVector512Double(Vector512.ShiftRightArithmetic(k, 52));
         V t = (z - D(1)) / (z + D(1));
-        V t2 = t * t, t4 = t2 * t2, t8 = t4 * t4;
-        var a = F(t2, D(2d / 15), D(2d / 13));
-        var b = F(t2, D(2d / 11), D(2d / 9));
-        var c = F(t2, D(2d / 7), D(2d / 5));
-        var d = F(t2, D(2d / 3), D(2));
-        var p = F(t8, F(t4, a, b), F(t4, c, d));
+        V t2 = t * t, t4 = t2 * t2;
+        var a = F(t2, D(0.19608095639753054), D(0.2217424991007749));
+        var b = F(t2, D(0.28572166145875727), D(0.3999999489183238));
+        var c = F(t2, D(0.6666666667957926), D(1.9999999999999472));
+        var p = F(t4, F(t4, a, b), c);
         return F(e, D(0.6931471805599453), p * t);
     }
 
@@ -414,7 +411,7 @@ internal static unsafe class SingleAngles
         bool angle = op == Angle.Atan2;
         bool inverse = op is Angle.Asin or Angle.Acos;
         bool atan = angle || op == Angle.Atan;
-        long guard = inverse || atan ? 128L : 1L << 16;
+        long guard = inverse || atan ? 2048L : 1L << 16;
         long i = 0;
         for (; i <= n - 8; i += 8)
         {

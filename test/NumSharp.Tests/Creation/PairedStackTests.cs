@@ -56,6 +56,37 @@ public class PairedStackTests
     }
 
     [TestMethod]
+    public void UnequalSlabsRespectInputAndOutputOffsetsAndPreserveTheDescriptor()
+    {
+        using var left = np.array(Enumerable.Range(0, 10).ToArray());
+        using var right = np.array(Enumerable.Range(0, 16).ToArray());
+        using var s = left["1:"];
+        using var t = right["1:"];
+        using var a = s.reshape(3, 3);
+        using var b = t.reshape(3, 5);
+        using var storage = np.array(Enumerable.Repeat(-1, 26).ToArray());
+        using var slice = storage["1:-1"];
+        using var target = slice.reshape(3, 8);
+        var actual = np.concatenate(new[] { a, b }, axis: -1, @out: target);
+        Assert.AreSame(target, actual);
+        CollectionAssert.AreEqual(new[] { -1, 1, 2, 3, 1, 2, 3, 4, 5, 4, 5, 6, 6, 7, 8, 9, 10,
+            7, 8, 9, 11, 12, 13, 14, 15, -1 }, storage.ToArray<int>());
+
+        using var empty = a[":,:0"];
+        using var onlyA = np.concatenate(new[] { empty, a }, axis: 1);
+        using var onlyB = np.concatenate(new[] { b, empty }, axis: 1);
+        CollectionAssert.AreEqual(a.ToArray<int>(), onlyA.ToArray<int>());
+        CollectionAssert.AreEqual(b.ToArray<int>(), onlyB.ToArray<int>());
+        foreach (var dtype in new[] { np.intc, np.longlong, np.longdouble })
+        {
+            using var x = a.astype(dtype);
+            using var y = b.astype(dtype);
+            using var result = np.concatenate(new[] { x, y }, axis: 1);
+            Assert.AreSame(dtype, result.dtype);
+        }
+    }
+
+    [TestMethod]
     public void IndexGridMatchesRowsAndColumns()
     {
         foreach (int width in new[] { 0, 1, 31, 32, 33, 511, 512, 513 })

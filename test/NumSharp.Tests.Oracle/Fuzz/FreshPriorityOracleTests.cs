@@ -9,12 +9,50 @@ namespace NumSharp.Tests.Fuzz;
 public class FreshPriorityOracleTests
 {
     [TestMethod]
+    public void Float32NaturalLogAtTheReductionBoundary()
+    {
+        // np.log(np.resize(bits.view(np.float32), 1025)).view(np.uint32)
+        // NumPy 2.4.2 and 2.5.4 gave the same result at every position.
+        uint[] bits = [0x00800000, 0x3f3504f3, 0x3f3504f4, 0x3fb504f3,
+            0x3fb504f4, 0x3f800000, 0x40000000, 0x7f7fffff];
+        uint[] expected = [3266227280, 3199300120, 3199300117, 1051816472,
+            1051816475, 0, 1060205080, 1118925336];
+        using var x = np.array(Enumerable.Range(0, 1025).Select(i =>
+            BitConverter.UInt32BitsToSingle(bits[i % 8])).ToArray());
+        using var result = np.log(x);
+        var values = result.ToArray<float>();
+        Assert.AreEqual(1025, values.Length);
+        for (int i = 0; i < values.Length; i++)
+            Assert.AreEqual(expected[i % 8], BitConverter.SingleToUInt32Bits(values[i]));
+    }
+
+    [TestMethod]
+    public void ReversedVectorContractionsKeepInt16Wraparound()
+    {
+        // NumPy 2.4.2 and 2.5.4, vecdot(a, v) and matvec(a, v).
+        using var x = np.array(Enumerable.Range(1, 1295).Select(i => (short)i).ToArray());
+        using var y = np.array(Enumerable.Range(0, 258).Select(i => (short)i).ToArray());
+        using var matrix = x.reshape(5, 259);
+        using var a = matrix["::-1,1:"];
+        using var v = y["::-1"];
+        using var row = np.vecdot(a, v);
+        using var product = np.matvec(a, v);
+        short[] expected = [17422, 16011, 14600, 13189, 11778];
+        CollectionAssert.AreEqual(expected, row.ToArray<short>());
+        CollectionAssert.AreEqual(expected, product.ToArray<short>());
+    }
+
+    [TestMethod]
     public void InverseReductionsAroundTheLogarithmSwitch()
     {
         // NumPy 2.4.2 on np.resize(points, 1025). Allow the scalar
         // library's last-bit difference on a different host.
         using var unit = Input([-0d, 0d, -.5, .5, .9999999, -.75, .87, -.9545]);
         using var wide = Input([1d, 1.0000000000000002, 1.12, 2d, 2.000001907259054, 2.000001907348633, 3.5, 4.125]);
+        using var angles = Input([.5, 4.776298558612493, -1.57079623, System.Math.PI / 2,
+            -System.Math.PI / 8, 7.9, -0d, 2.799]);
+        Check(np.tan(angles), [0.5463024898437905, -15.62579786567421, -10331123.17991592,
+            1.633123935319537e+16, -0.41421356237309503, -21.71511268125451, -0d, -0.3566566340998556]);
         Check(np.arccos(unit), [1.5707963267948966, 1.5707963267948966, 2.0943951023931957, 1.0471975511965979,
             0.00044721359910904126, 2.4188584057763776, 0.5155940062460905, 2.8387749182842867]);
         Check(np.arctan(unit), [-0d, 0d, -0.4636476090008061, 0.4636476090008061, 0.7853981133974458,

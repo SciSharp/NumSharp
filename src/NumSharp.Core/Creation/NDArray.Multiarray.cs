@@ -135,6 +135,7 @@ namespace NumSharp
             // Shape validation: all inputs must have same ndim and match on
             // non-axis dimensions. Accumulate axis size for the result.
             long axisSize = 0;
+            bool allC = true;
             var firstShape = (long[])first.Shape.dimensions.Clone();
             for (int k = 0; k < workArrays.Length; k++)
             {
@@ -154,6 +155,7 @@ namespace NumSharp
                             $"but along dimension {j}, the array at index 0 has size {firstShape[j]} and the array at index {k} has size {srcShape[j]}"));
                 }
 
+                allC &= src.Shape.IsContiguous;
                 axisSize += srcShape[effectiveAxis];
             }
 
@@ -184,7 +186,14 @@ namespace NumSharp
             {
                 // np.result_type's computation: an operand may be a subclass object (np.bmat's blocks, np.r_'s matrix
                 // entries), which the public function would take its subclass path for.
-                resultDescr = np.ResultTypeOf(workArrays);
+                // Two identical numeric descriptors already identify
+                // the common DType. Keep the class (including a
+                // lane-sharing C type) instead of round-tripping a code.
+                var descriptor = first.dtype;
+                resultDescr = workArrays.Length == 2 && ReferenceEquals(descriptor, workArrays[1].dtype) &&
+                              !descriptor.Meta._parametric
+                    ? descriptor.Meta.default_descr()
+                    : np.ResultTypeOf(workArrays);
                 resultType = resultDescr.GetTypeCode();
             }
 
@@ -230,10 +239,20 @@ namespace NumSharp
                 // probed NumPy 2.4.2. The general copy path below writes through dst slice
                 // views, so any perm layout fills correctly; the memcpy/cast fast paths gate
                 // on contiguity and simply decline the exotic ones.
-                var inputShapes = new Shape[workArrays.Length];
-                for (int k = 0; k < workArrays.Length; k++)
-                    inputShapes[k] = workArrays[k].Shape;
-                var retShape = Shape.ConcatOutputShape(firstShape, inputShapes);
+                Shape retShape;
+                if (allC || ndim == 1)
+                {
+                    // Already in the identity permutation. firstShape
+                    // is the private dimensions array created above.
+                    retShape = new Shape(firstShape, copy: false);
+                }
+                else
+                {
+                    var inputShapes = new Shape[workArrays.Length];
+                    for (int k = 0; k < workArrays.Length; k++)
+                        inputShapes[k] = workArrays[k].Shape;
+                    retShape = Shape.ConcatOutputShape(firstShape, inputShapes);
+                }
                 // fillZeros: false — every byte is overwritten below.
                 dst = new NDArray(resultType, retShape, fillZeros: false);
                 // The fresh output takes the result's lane-sharing C-type class, if it is one (a no-op otherwise).
@@ -384,6 +403,28 @@ namespace NumSharp
             byte* dstBase = dst.Storage.Address;
             // Account for sliced/aliased output via Shape.offset (offset is in elements for unmanaged storage).
             long dstOffsetBytes = dst.Shape.Offset * elemSize;
+
+            // The common two-input case needs only the two source
+            // pointers and slab widths. Preserve the row-major copy
+            // order for explicit outputs, including overlapping views.
+            if (sources.Length == 2)
+            {
+                var a = sources[0];
+                var b = sources[1];
+                long left = a.Shape.dimensions[axis] * innerStride * elemSize;
+                long right = dstRowBytes - left;
+                byte* pa = a.Storage.Address + a.Shape.offset * elemSize;
+                byte* pb = b.Storage.Address + b.Shape.offset * elemSize;
+                byte* dstRow = dstBase + dstOffsetBytes;
+                for (long row = 0; row < outerCount; row++, dstRow += dstRowBytes, pa += left, pb += right)
+                {
+                    if (left != 0) Buffer.MemoryCopy(pa, dstRow, left, left);
+                    if (right != 0) Buffer.MemoryCopy(pb, dstRow + left, right, right);
+                }
+                GC.KeepAlive(sources);
+                GC.KeepAlive(dst);
+                return true;
+            }
 
             // Pre-compute each source's per-outer slab size in bytes.
             // For axis=0, outerCount==1 so this is the entire source.
