@@ -3,6 +3,7 @@ paths:
   - "src/NumSharp.Core/Backends/Iterators/NDExpr*.cs"
   - "src/NumSharp.Core/Backends/Default/Math/DefaultEngine.Evaluate*.cs"
   - "test/NumSharp.Tests/**/NDEvaluate*.cs"
+  - "test/NumSharp.Tests/OpenBugs.NDExpr*.cs"
   - "benchmark/fusion/**"
 ---
 
@@ -206,6 +207,12 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
 
 ## Execution
 
+- Known limits, each pinned with its cause and a direction for the fix in `test/NumSharp.Tests/OpenBugs.NDExpr*.cs` (the
+  list: `tests.md`). The ones that decide how a new node or kernel should be written: the shell emits five loops with
+  four or five copies of the tree into one method, and past 1,024 JIT locals (7 arrays or 14 nodes on .NET 10) every
+  vector is spilled; the kernel is called once per innermost row (no 2-D block form); a node is computed once per element
+  of the RESULT, a function of a broadcast row or a 0-d operand included; and a node without a vector body scalarizes the
+  tree, so a function the engine has a kernel for is better staged, as float `FMax` is, than emitted.
 - Repeated NDArray references deduplicate to one iterator operand; `out=` follows the ufunc rules; `ExecuteExpression`
   (Tier 3C) throws without EXTERNAL_LOOP (a per-element walk would be about 40× slower); `np.evaluate` configures the
   iterator itself.

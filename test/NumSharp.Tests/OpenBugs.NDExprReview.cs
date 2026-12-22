@@ -1018,7 +1018,7 @@ namespace NumSharp.Tests
         /// <param name="r">NumSharp's result.</param>
         /// <param name="numpyHex">NumPy's <c>tobytes().hex()</c> of the same result.</param>
         /// <param name="what">The NumPy call, for the failure message.</param>
-        private static void BitsShouldBe(NDArray r, string numpyHex, string what)
+        internal static void BitsShouldBe(NDArray r, string numpyHex, string what)
             => Convert.ToHexString(r.tobytes()).ToLowerInvariant().Should().Be(numpyHex, "{0} must be NumPy's bits", what);
 
         /// <summary>
@@ -1035,7 +1035,7 @@ namespace NumSharp.Tests
         ///     byte that changed (<see cref="StackSentinel"/>). A frame's untouched padding is not counted, so the number is
         ///     a lower bound of the frame, which is the direction the assertions need.
         /// </remarks>
-        private static long StackBytesWrittenBy(Action call)
+        internal static long StackBytesWrittenBy(Action call)
         {
             const int Region = 16 << 20;
             long written = -1;
