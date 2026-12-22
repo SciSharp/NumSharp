@@ -47,6 +47,29 @@ namespace NumSharp.Tests
         }
 
         /// <summary>
+        ///     Checks that a call raises an exception class with a text, as two assertions of the open scope, so one wrong row
+        ///     of a table does not hide the rows after it (a failed <c>Throw(...).WithMessage(...)</c> chain ends the scope).
+        /// </summary>
+        /// <typeparam name="T">The expected class; a derived one passes, as it would in a catch clause.</typeparam>
+        /// <param name="call">The call that must refuse.</param>
+        /// <param name="text">The whole expected message.</param>
+        /// <param name="what">The call, spelled for the failure message.</param>
+        private static void ShouldRaise<T>(Action call, string text, string what) where T : Exception
+        {
+            Exception raised = null;
+            try
+            {
+                call();
+            }
+            catch (Exception e)
+            {
+                raised = e;
+            }
+            raised.Should().BeAssignableTo<T>("{0} is refused so", what);
+            raised?.Message.Should().Be(text, "{0} says so", what);
+        }
+
+        /// <summary>
         ///     A delegate that returns how many times it has been called: 1, 2, 3, ... Its result depends on the CALL, not on
         ///     the element, as a random draw's, a file cursor's or a cache's does, so a kernel that calls it more than once
         ///     per element gives values no statement sequence gives.
