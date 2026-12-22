@@ -149,6 +149,12 @@ namespace NumSharp.Backends.Iteration
         public Func<InputNode, NDExpr> InputRewrite;
 
         /// <summary>
+        /// The numbers of the leaves of a positional tree whose inputs are not simply its operand list, by the walk that
+        /// collected them (null in ordinary binding): positional leaves and C# strings then become inputs of that numbering.
+        /// </summary>
+        public NDExprOperandScratch Numbering;
+
+        /// <summary>
         /// Asked before a node is entered (null in ordinary binding): a non-null answer takes its place, and what it reads is
         /// not visited for its sake. The division of a large tree (NDExpr.Blocks.cs) puts the value another part computes there.
         /// </summary>
@@ -172,9 +178,12 @@ namespace NumSharp.Backends.Iteration
 
         /// <summary>The operand number of an array, adding it the first time it is met.</summary>
         /// <param name="array">The array, compared by reference: two views of one buffer are two operands.</param>
-        /// <returns>Its position in <see cref="Operands"/>.</returns>
+        /// <returns>Its position in <see cref="Operands"/>, or its number in <see cref="Numbering"/>, where every leaf has one
+        /// already.</returns>
         public int IndexOf(NDArray array)
         {
+            if (Numbering is not null)
+                return Numbering.IndexOf(array);
             for (int i = 0; i < Operands.Count; i++)
             {
                 if (ReferenceEquals(Operands[i], array))
@@ -523,13 +532,19 @@ namespace NumSharp.Backends.Iteration
     public sealed partial class InputNode
     {
         /// <summary>
-        /// A positional leaf is already bound, so binding keeps it — unless a pass over a bound tree supplied
+        /// A positional leaf is already bound, so binding keeps it — unless its input has another number
+        /// (<see cref="NDExprBindContext.Numbering"/>) or a pass over a bound tree supplied
         /// <see cref="NDExprBindContext.InputRewrite"/>, which may renumber it (the fmax / fmin staging evaluates a child
         /// subtree over just the operands it reads).
         /// </summary>
         /// <param name="ctx">The binding pass.</param>
-        /// <returns>This leaf, or the rewrite's replacement.</returns>
-        internal override NDExpr BindNode(NDExprBindContext ctx) => ctx.InputRewrite?.Invoke(this) ?? this;
+        /// <returns>This leaf, or the one of its input's number, or the rewrite's replacement.</returns>
+        internal override NDExpr BindNode(NDExprBindContext ctx)
+        {
+            if (ctx.Numbering?.IndexOf(_index) is { } number && number != _index)
+                return new InputNode(number);
+            return ctx.InputRewrite?.Invoke(this) ?? this;
+        }
     }
 
     public sealed partial class ConstNode

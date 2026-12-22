@@ -197,12 +197,12 @@ mapped memory ends. Two tools make it fail:
   returned, stored, or scoped", the claim a91f2e73 took out of the message.
   `OpenBugs.NDExprReview.cs` holds the 2026-11-21 review of `NDExpr` / `np.evaluate` (64,000 random trees against NumPy
   2.5.4 through every internal route, and a read of the binding, typing and host code), each asserted with NumPy's
-  printed answers. Still open: an operand of a positional list the tree does not read
-  joins the broadcast of an elementwise tree, and a C# string
-  literal cannot stand in a positional tree. Regression pins since their fixes (2026-11-21, and
+  printed answers. None is open. Regression pins since their fixes (2026-11-21, and
   2026-12-22 for the kernel's stack frame (it grew with the square of the operands: 90 arrays or a 600-node chain ended the
   process; the pin measures the stack a kernel writes on a 64 MB thread), a reduction's `out=` rule, the integer axis mean,
-  a literal node used twice, which was typed once, and `NDExpr.Clip`, two steps where np.clip is one three-operand ufunc): a
+  a literal node used twice, which was typed once, `NDExpr.Clip`, two steps where np.clip is one three-operand ufunc, an
+  operand of a positional list that no leaf names, which joined the broadcast, and a C# string in a positional tree, which
+  was refused): a
   0-d operand bound before an array of another dtype with a cast result (`dtype=` / `out=`) gave garbage (the iterator
   was told the parameter's dtype); two instantiations of a generic method passed to `NDExpr.Call` shared a kernel;
   `Input(i)` beside embedded arrays without an operand list read the i-th embedded array; an operand one of

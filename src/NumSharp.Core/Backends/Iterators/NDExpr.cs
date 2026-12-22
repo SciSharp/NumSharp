@@ -262,7 +262,16 @@ namespace NumSharp.Backends.Iteration
         // Leaf factories
         // ===================================================================
 
-        /// <summary>Reference the i-th operand of the iterator (0-based input index).</summary>
+        /// <summary>
+        /// The operand at a position of the list an evaluation is given, for an expression that is written once and evaluated over
+        /// other arrays each time: <c>np.evaluate(expr, operands)</c>, a <see cref="Compile(NPTypeCode[])"/>d handle, an iterator.
+        /// </summary>
+        /// <param name="index">The 0-based position.</param>
+        /// <returns>The leaf. Naming one position twice reads one operand.</returns>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="index"/> is negative. A position past the list is
+        /// refused when the list is there (<see cref="InvalidOperationException"/>).</exception>
+        /// <remarks>An expression has leaves of one kind: positions or arrays (<see cref="Arr"/>), with C# strings among
+        /// either.</remarks>
         public static NDExpr Input(int index) => new InputNode(index);
 
         /// <summary>
@@ -1253,11 +1262,17 @@ namespace NumSharp.Backends.Iteration
         /// <summary>Refuses a leaf that stands for an operand the compile was not given.</summary>
         /// <param name="inputs">The number of operands it was given.</param>
         /// <exception cref="InvalidOperationException">The leaf's position is past them.</exception>
-        internal void ThrowIfPast(int inputs)
+        internal void ThrowIfPast(int inputs) => ThrowIfPast(_index, inputs);
+
+        /// <summary><see cref="ThrowIfPast(int)"/> for a leaf known by its position.</summary>
+        /// <param name="position">The position the leaf names.</param>
+        /// <param name="inputs">The number of operands.</param>
+        /// <exception cref="InvalidOperationException">The position is past them.</exception>
+        internal static void ThrowIfPast(int position, int inputs)
         {
-            if (_index >= inputs)
+            if (position >= inputs)
                 throw new InvalidOperationException(
-                    string.Create(CultureInfo.InvariantCulture, $"Input({_index}) out of range; compile provided {inputs} inputs."));
+                    string.Create(CultureInfo.InvariantCulture, $"Input({position}) out of range; compile provided {inputs} inputs."));
         }
 
         /// <inheritdoc/>

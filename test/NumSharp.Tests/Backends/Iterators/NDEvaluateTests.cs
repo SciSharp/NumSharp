@@ -268,8 +268,9 @@ namespace NumSharp.Tests.Backends.Iterators
             var r = np.evaluate(NDExpr.Input(0) * NDExpr.Input(1), new[] { a, b });
             Assert.AreEqual(40.0, r.GetDouble(1));
 
-            // constant-only tree → no arrays to iterate
-            Assert.ThrowsException<ArgumentException>(() => np.evaluate(NDExpr.Const(2) + NDExpr.Const(3)));
+            // constant-only tree → NumPy's np.add(2, 3), a 0-d int64
+            var five = np.evaluate(NDExpr.Const(2) + NDExpr.Const(3));
+            Assert.AreEqual((0, NPTypeCode.Int64, 5L), (five.ndim, five.typecode, five.GetInt64()));
 
             // mixing embedded leaves with a positional list
             Assert.ThrowsException<ArgumentException>(

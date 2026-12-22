@@ -385,9 +385,18 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
   to the next array of its size. The mixed operators (`x + array`) capture through the checked conversion; `NDExpr.Arr` does
   not check, and the evaluation does. A handle evaluates with np.evaluate's own defaults (`NDEvaluateOptions.OfHandle`), never
   with `default`, which is for internal evaluations. Gates: `NDEvaluateLifetimeTests`, `OpenBugs.NDExpr.Lifetime.cs`.
+- Every leaf is an input numbered at its FIRST VISIT, whether it embeds an array, names a position of the operand list or is
+  a C# string (`NDExprOperandScratch`; `NDExprBindContext.Numbering` binds a positional tree so). So `Input(2) * Input(0)` is
+  the program of `a * b`, an operand that no leaf names is no input (no shape, no dtype), and a string stands in a positional
+  tree. `GetProgram(operands, out inputs)` returns the input list; evaluate over THAT list, never over `operands`: they are
+  the same array only when the leaves name the operands in order (`NDExprInputSources` picks otherwise). Sub-programs over a
+  program's whole input list (`NDExprProgram.Build(tree, InputTypes, IsParam)`) keep its numbers.
+- An expression of literals alone is NumPy's 0-d result (`np.add(2, 3)`): it is compiled for one bool that it does not read and
+  evaluated over an empty input list (`NDExprProgram.ReadsNothing`, `EvaluateLiterals`).
 - One binding style per tree: embedded arrays beside an operand list, and `Input(i)` leaves without one, both raise
-  `ArgumentException` (the embedded form numbers its arrays from 0, so `Input(0)` would read the first; the root knows
-  whether it holds a positional leaf, `NDExprContent.Input`).
+  `ArgumentException`; the root knows whether it holds a positional leaf (`NDExprContent.Input`).
+- Gates: `NDEvaluateInputTests`; the oracle replays the evaluate corpus and the string oracle's `evaltext` section a second
+  time over positional operands in reverse order behind an unread one (`OpRegistry.EvaluatesPositionally`).
 - Prefer a 0-d array over a literal for any scalar that varies at run time: a literal is baked into the IL and compiles
   one kernel per value (a JIT each and a kernel-cache entry each; the structural cache clears at 4096).
 - A literal's kernel is keyed by the literal's BITS (`ConstNode.WriteNode`): the kernel bakes the literal into its

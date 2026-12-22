@@ -15,8 +15,10 @@ using System.Text;
 //
 // This file gives every node two allocation-free walks:
 //   • HashStructure — folds the node's identity into a 64-bit hash while collecting the distinct
-//     array leaves in first-visit order (the SAME order BindArrays assigns InputNode indices, so an
-//     ArrayNode hashes as the input index it will bind to);
+//     leaves in first-visit order (the SAME order BindArrays assigns InputNode indices, so an
+//     ArrayNode hashes as the input index it will bind to). A positional leaf is numbered like an
+//     embedded array, not by its position: `Input(2) * Input(0)` reads two inputs, the operands
+//     at 2 and 0, so one program serves it and `a * b`, and an operand no leaf names is no input;
 //   • StructureEquals — verifies a hash hit against the cached program's BOUND tree node by node.
 //     A hash match alone must never select a program: a false match would run the wrong kernel
 //     (different op, different literal, different operand dedup) and return silently wrong data.
@@ -99,8 +101,9 @@ namespace NumSharp.Backends.Iteration
     }
 
     /// <summary>
-    /// The distinct array leaves of a tree in first-visit order — the operand list a bound program
-    /// evaluates against — collected during the structural walk with no per-call allocation: one
+    /// The distinct leaves of a tree in first-visit order — the input list a bound program
+    /// evaluates against: an embedded array, or a position in the caller's operand list — collected
+    /// during the structural walk with no per-call allocation: one
     /// instance is kept per thread and reset after every use, so it never retains a caller's array
     /// past the call that collected it. Not safe to share across threads; not re-entrant within a
     /// walk (the walk invokes no user code, so it cannot be).
@@ -112,7 +115,9 @@ namespace NumSharp.Backends.Iteration
         /// the trees that calls build are smaller than that.</summary>
         private const int StackCheckMask = 63;
 
+        // Leaf by leaf: the array it embeds and -1, or null and the position it names.
         private NDArray[] _items = new NDArray[8];
+        private int[] _positions = new int[8];
         private int _count;
 
         // The hash walk's nodes, each with the position it was entered at, and its REVISITS: the positions where it met one of
@@ -130,7 +135,7 @@ namespace NumSharp.Backends.Iteration
         private ulong _recent;
         private ulong _rootSerial;
 
-        /// <summary>Number of distinct arrays collected so far.</summary>
+        /// <summary>Number of distinct leaves collected so far.</summary>
         public int Count => _count;
 
         /// <summary>Starts the hash walk over a tree.</summary>
@@ -222,8 +227,51 @@ namespace NumSharp.Backends.Iteration
             return true;
         }
 
-        /// <summary>The i-th distinct array (bound operand <c>Input(i)</c>).</summary>
+        /// <summary>The array the i-th distinct leaf embeds (bound operand <c>Input(i)</c>); null for a positional leaf.</summary>
         public NDArray this[int i] => _items[i];
+
+        /// <summary>Whether the leaves are exactly the operands of a list, each at its own position: the list then is the input
+        /// list and nothing has to be picked from it.</summary>
+        /// <param name="operands">The length of the list.</param>
+        /// <returns>True when leaf <c>i</c> names position <c>i</c> and no operand is left over.</returns>
+        internal bool AreTheOperands(int operands)
+        {
+            if (_count != operands)
+                return false;
+            for (int i = 0; i < _count; i++)
+                if (_positions[i] != i)
+                    return false;
+            return true;
+        }
+
+        /// <summary>Whether a leaf embeds an array that is not a C# string.</summary>
+        /// <returns>True when there is one: such a tree takes no operand list.</returns>
+        internal bool HoldsArray()
+        {
+            for (int i = 0; i < _count; i++)
+                if (_items[i] is { WasPythonStr: false })
+                    return true;
+            return false;
+        }
+
+        /// <summary>The dtype of the i-th leaf's input.</summary>
+        /// <param name="i">The leaf's number.</param>
+        /// <param name="operands">The dtypes of the operand list.</param>
+        /// <returns>The embedded array's dtype, or the one at the position the leaf names.</returns>
+        /// <exception cref="InvalidOperationException">The leaf names a position past the list.</exception>
+        internal NPTypeCode TypeOf(int i, NPTypeCode[] operands)
+        {
+            if (_items[i] is { } own)
+                return own.typecode;
+            InputNode.ThrowIfPast(_positions[i], operands.Length);
+            return operands[_positions[i]];
+        }
+
+        /// <summary>Where a positional tree's inputs come from, for the calls to come.</summary>
+        /// <param name="operands">The length of the operand list.</param>
+        /// <returns>Null when the operand list is the input list.</returns>
+        internal NDExprInputSources ToSources(int operands)
+            => AreTheOperands(operands) ? null : new NDExprInputSources(_positions.AsSpan(0, _count).ToArray(), ToArray());
 
         /// <summary>
         /// The operand index of <paramref name="array"/>, adding it when unseen — BindArrays'
@@ -239,12 +287,49 @@ namespace NumSharp.Backends.Iteration
             for (int i = 0; i < n; i++)
                 if (ReferenceEquals(items[i], array))
                     return i;
+            return Append(array, -1);
+        }
 
-            if (n == items.Length)
+        /// <summary>The number of a positional leaf, adding it when its position is new.</summary>
+        /// <param name="position">The position in the operand list the leaf names.</param>
+        /// <returns>The leaf's 0-based number.</returns>
+        internal int IndexOrAdd(int position)
+        {
+            int known = IndexOf(position);
+            return known >= 0 ? known : Append(null, position);
+        }
+
+        /// <summary>Adds a leaf.</summary>
+        /// <param name="array">The array it embeds, or null.</param>
+        /// <param name="position">The position it names, or -1.</param>
+        /// <returns>Its number.</returns>
+        private int Append(NDArray array, int position)
+        {
+            int n = _count;
+            if (n == _items.Length)
+            {
                 Array.Resize(ref _items, n * 2);
+                Array.Resize(ref _positions, n * 2);
+            }
+
             _items[n] = array;
+            _positions[n] = position;
             _count = n + 1;
             return n;
+        }
+
+        /// <summary>The number of a positional leaf that was collected already.</summary>
+        /// <param name="position">The position it names.</param>
+        /// <returns>The leaf's number, or -1.</returns>
+        internal int IndexOf(int position)
+        {
+            // Nearly every tree names position i with its i-th leaf.
+            if (position < _count && _positions[position] == position)
+                return position;
+            for (int i = 0; i < _count; i++)
+                if (_positions[i] == position)
+                    return i;
+            return -1;
         }
 
         /// <summary>
@@ -276,8 +361,9 @@ namespace NumSharp.Backends.Iteration
             return true;
         }
 
-        /// <summary>The collected operands as a fresh exact-size array (the list handed to the engine).</summary>
-        /// <returns>A new array; the scratch keeps no reference to it.</returns>
+        /// <summary>The embedded arrays by leaf as a fresh exact-size array: of a tree without positional leaves, the list handed
+        /// to the engine.</summary>
+        /// <returns>A new array, null where a leaf is positional; the scratch keeps no reference to it.</returns>
         public NDArray[] ToArray()
         {
             var result = new NDArray[_count];
@@ -390,15 +476,15 @@ namespace NumSharp.Backends.Iteration
 
     public sealed partial class InputNode
     {
-        // An ArrayNode hashes as the Input of its dedup index, so the hash alone cannot tell Input(0) from the first embedded
+        // Both kinds of leaf hash as the number of their first visit, so the hash cannot tell Input(0) from the first embedded
         // array: the binding check asks the tree what it holds (NDExprContent.Input).
         /// <inheritdoc/>
         internal override void HashNode(ref NDExprStructureHasher h, NDExprOperandScratch operands)
-            => h.Add(NDExprNodeTag.Input, _index);
+            => h.Add(NDExprNodeTag.Input, operands.IndexOrAdd(_index));
 
         /// <inheritdoc/>
         internal override bool NodeEquals(NDExpr bound, NDExprOperandScratch operands)
-            => bound is InputNode o && o._index == _index;
+            => bound is InputNode o && operands.IndexOf(_index) == o._index;
     }
 
     public sealed partial class ArrayNode

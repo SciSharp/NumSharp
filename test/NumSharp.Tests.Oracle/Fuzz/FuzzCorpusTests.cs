@@ -203,6 +203,26 @@ namespace NumSharp.Tests.Fuzz
         [TestCategory("FuzzMatrix")]
         public void Evaluate() => RunHostLibmCorpus("evaluate.jsonl");
 
+        /// <summary>
+        ///     The evaluate tier again with every tree written over positional operands: the case's operands from the last to the
+        ///     first, behind one that no leaf names. The answers, their layouts and the texts of the refusals are the same
+        ///     cells, because a leaf only says where its array comes from.
+        /// </summary>
+        [TestMethod]
+        [TestCategory("FuzzMatrix")]
+        public void EvaluateOverPositionalOperands()
+        {
+            OpRegistry.EvaluatesPositionally.Value = true;
+            try
+            {
+                RunHostLibmCorpus("evaluate.jsonl");
+            }
+            finally
+            {
+                OpRegistry.EvaluatesPositionally.Value = false;
+            }
+        }
+
         [TestMethod]
         [TestCategory("FuzzMatrix")]
         public void Where() => RunCorpus("where.jsonl");

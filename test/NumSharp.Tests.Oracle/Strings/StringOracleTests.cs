@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using NumSharp.Backends;
+using NumSharp.Tests.Fuzz;
 
 namespace NumSharp.Tests.Strings
 {
@@ -152,6 +153,25 @@ namespace NumSharp.Tests.Strings
         ///     NumPy's answer is the tree's unfused statements; every case is strict.
         /// </summary>
         [TestMethod] public void EvaluateOverText() => Run("evaltext");
+
+        /// <summary>
+        ///     Section evaltext again with every tree written over positional operands (<see cref="OpRegistry"/>'s switch): text
+        ///     operands from a list, in another order and beside one that no leaf names, and C# strings in a tree that has no
+        ///     array of its own.
+        /// </summary>
+        [TestMethod]
+        public void EvaluateOverText_Positional()
+        {
+            OpRegistry.EvaluatesPositionally.Value = true;
+            try
+            {
+                Run("evaltext");
+            }
+            finally
+            {
+                OpRegistry.EvaluatesPositionally.Value = false;
+            }
+        }
 
         /// <summary>
         ///     Section strarith (strings phase 2, P2.3): <c>np.add</c> over two strings of one class across every layout kind,

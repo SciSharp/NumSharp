@@ -130,8 +130,8 @@ namespace NumSharp.Backends
                     return handedOut = results[rootStage];
 
                 var remainderInputs = plan.RemainderInputs(inputs, results);
-                var remainder = plan.Remainder.GetProgram(remainderInputs);
-                return EvaluateCore(remainder, remainderInputs, @out, options);
+                var remainder = plan.Remainder.GetProgram(remainderInputs, out var read);
+                return EvaluateCore(remainder, read, @out, options);
             }
             finally
             {
@@ -425,19 +425,16 @@ namespace NumSharp.Backends
 
             if (operand.Inputs.Length == 0)
             {
-                // A constant-only sub-tree reads no array, and a program needs one to bind: it is evaluated over a 0-d dummy it
-                // never reads (a 0-d result), and marked as a Python scalar when NumPy would see one.
-                using var dummy = NDArray.Scalar(false);
-                var one = new[] { dummy };
-                var constant = EvaluateCore(operand.Tree.GetProgram(one), one, null);
+                // A constant-only sub-tree reads no array: its 0-d value is marked as a Python scalar when NumPy would see one.
+                var constant = EvaluateCore(operand.Tree.GetProgram(Array.Empty<NDArray>(), out var none), none, null);
                 owned1 = operand.WeakConstant ? NDArray.MarkAsCSharpLiteral(constant) : constant;
                 return owned1;
             }
 
-            var ops = new NDArray[operand.Inputs.Length];
-            for (int i = 0; i < ops.Length; i++)
-                ops[i] = plan.RemainderInput(operand.Inputs[i], inputs, results);
-            var childProgram = operand.Tree.GetProgram(ops);
+            var given = new NDArray[operand.Inputs.Length];
+            for (int i = 0; i < given.Length; i++)
+                given[i] = plan.RemainderInput(operand.Inputs[i], inputs, results);
+            var childProgram = operand.Tree.GetProgram(given, out var ops);
             if (childProgram.IsReduction)   // np.var's mean= as a reduction of its own
                 return owned1 = EvaluateCore(childProgram, ops, null);
 #pragma warning disable NDW012 // not a leak: IteratorOperands hands back the call's own operands (a subset of ops), which the caller holds

@@ -72,8 +72,8 @@ namespace NumSharp.Backends
                 var remainderOps = new NDArray[plan.RemainderInputs.Length];
                 for (int i = 0; i < remainderOps.Length; i++)
                     remainderOps[i] = all[plan.RemainderInputs[i]];
-                var remainder = plan.Remainder.GetProgram(remainderOps);
-                return returned = EvaluateCore(remainder, remainderOps, @out, options);
+                var remainder = plan.Remainder.GetProgram(remainderOps, out var remainderInputs);
+                return returned = EvaluateCore(remainder, remainderInputs, @out, options);
             }
             finally
             {

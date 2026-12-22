@@ -47,20 +47,12 @@ namespace NumSharp.Backends
             if (operand.Literal is not null)
                 return owned1 = operand.Literal.ToOperandArray();
 
-            if (operand.Inputs.Length == 0)
-            {
-                // A computed sub-tree of literals reads no array, and a program needs one to bind: it is evaluated over a
-                // 0-d operand it never reads, which gives the 0-d array NumPy makes of the Python number.
-                using var unread = NDArray.Scalar(false);
-                var one = new[] { unread };
-                return owned1 = EvaluateCore(operand.Tree.GetProgram(one), one, null);
-            }
-
-            var ops = new NDArray[operand.Inputs.Length];
-            for (int i = 0; i < ops.Length; i++)
-                ops[i] = inputs[operand.Inputs[i]];
-            var program = operand.Tree.GetProgram(ops);
-            if (program.IsReduction)
+            // (none for a computed sub-tree of literals, whose value is the 0-d array NumPy makes of the Python number)
+            var given = new NDArray[operand.Inputs.Length];
+            for (int i = 0; i < given.Length; i++)
+                given[i] = inputs[operand.Inputs[i]];
+            var program = operand.Tree.GetProgram(given, out var ops);
+            if (program.IsReduction || ops.Length == 0)
                 return owned1 = EvaluateCore(program, ops, null);
             var view = MaterializeChildNumPyLayout(program, ops, program.IteratorOperands(ops), out var buffer);
             owned1 = view;

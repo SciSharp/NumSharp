@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Linq;
 using System.Numerics;
 using System.Text.Json;
+using System.Threading;
 using NumSharp;
 using NumSharp.Backends.Iteration;
 
@@ -34,12 +35,52 @@ namespace NumSharp.Tests.Fuzz
     /// </summary>
     public static partial class OpRegistry
     {
+        /// <summary>
+        ///     Whether the replay writes its trees over positional operands (<c>NDExpr.Input(i)</c> and an operand list) instead
+        ///     of embedding the arrays. A tier runs twice for it: one tree has one answer, however its leaves name the operands.
+        /// </summary>
+        /// <remarks>Flows with the test that sets it, so a tier replaying at the same time keeps the embedded form.</remarks>
+        internal static readonly AsyncLocal<bool> EvaluatesPositionally = new();
+
+        /// <summary>What stands first in every positional operand list and is read by no tree: shapes that go with hardly any
+        ///     other, a dtype that would win every promotion, and text, which has rules of its own.</summary>
+        private static readonly NDArray[] UnreadOperands =
+        {
+            np.ones(new Shape(7, 5, 3), np.complex128), np.array(new[] { "a", "bc", "d", "e", "f", "g", "h", "i", "j", "k", "l" }), NDArray.Scalar(7m),
+        };
+
+        /// <summary>The operand list of a case's call: null when the tree embeds its arrays.</summary>
+        /// <param name="ops">The case's operands.</param>
+        /// <param name="nInputs">How many of them the tree may read.</param>
+        /// <returns>An operand that no leaf names, then the case's from the last to the first
+        ///     (<see cref="EvaluateLeaf"/>).</returns>
+        private static NDArray[] EvaluateOperandList(NDArray[] ops, int nInputs)
+        {
+            if (!EvaluatesPositionally.Value)
+                return null;
+            var list = new NDArray[nInputs + 1];
+            list[0] = UnreadOperands[(nInputs == 0 ? 0 : ops[0].size) % UnreadOperands.Length];
+            for (int k = 0; k < nInputs; k++)
+                list[nInputs - k] = ops[k];
+            return list;
+        }
+
+        /// <summary>The leaf of operand <paramref name="k"/> of a case.</summary>
+        /// <param name="ops">The case's operands.</param>
+        /// <param name="k">Its number in the corpus.</param>
+        /// <param name="nInputs">How many of them the tree may read.</param>
+        /// <returns>The array itself, or its position in <see cref="EvaluateOperandList"/>.</returns>
+        private static NDExpr EvaluateLeaf(NDArray[] ops, int k, int nInputs)
+            => EvaluatesPositionally.Value ? NDExpr.Input(nInputs - k) : NDExpr.Arr(ops[k]);
+
         internal static NDArray EvaluateFromCorpus(IReadOnlyDictionary<string, JsonElement> p, NDArray[] ops)
         {
             bool hasOut = p.TryGetValue("out", out var o) && o.ValueKind == JsonValueKind.True;
-            var expr = BuildEvaluateTree(p, ops, hasOut ? ops.Length - 1 : ops.Length);
+            int nInputs = hasOut ? ops.Length - 1 : ops.Length;
+            var expr = BuildEvaluateTree(p, ops, nInputs);
+            var operands = EvaluateOperandList(ops, nInputs);
             if (hasOut)
-                return np.evaluate(expr, @out: ops[ops.Length - 1]);
+                return np.evaluate(expr, operands, @out: ops[ops.Length - 1]);
 
             // Phase 4.5 keywords: dtype= (implicit root cast) and order= (fresh-result layout), mutually
             // exclusive with out= so they only ride the non-out path. casting= governs out= only, so it
@@ -49,7 +90,7 @@ namespace NumSharp.Tests.Fuzz
                 dtype = EvaluateDtype(dt.GetString());   // a number's NPTypeCode, or a text descriptor (phase E3)
             char order = p.TryGetValue("order", out var ord) && ord.ValueKind == JsonValueKind.String
                 ? ord.GetString()[0] : 'K';
-            return np.evaluate(expr, dtype: dtype, order: order);
+            return np.evaluate(expr, operands, dtype: dtype, order: order);
         }
 
         internal static NDArray[] EvaluateOutFromCorpus(IReadOnlyDictionary<string, JsonElement> p, NDArray[] ops)
@@ -57,7 +98,7 @@ namespace NumSharp.Tests.Fuzz
             // params["strides"] = true (block C18): the result and its strides in elements, 0 along an axis of one element.
             if (p.TryGetValue("strides", out var strides) && strides.ValueKind == JsonValueKind.True)
             {
-                var laid = np.evaluate(BuildEvaluateTree(p, ops, ops.Length));
+                var laid = np.evaluate(BuildEvaluateTree(p, ops, ops.Length), EvaluateOperandList(ops, ops.Length));
                 var steps = new long[laid.ndim];
                 for (int i = 0; i < steps.Length; i++)
                     steps[i] = laid.shape[i] == 1 ? 0 : laid.Shape.strides[i];
@@ -70,9 +111,10 @@ namespace NumSharp.Tests.Fuzz
             int outIdx = hasWhere ? ops.Length - 2 : ops.Length - 1;
             var target = ops[outIdx];
             var expr = BuildEvaluateTree(p, ops, outIdx);   // inputs are [0, outIdx)
+            var operands = EvaluateOperandList(ops, outIdx);
             var returned = hasWhere
-                ? np.evaluate(expr, @out: target, where: ops[ops.Length - 1])
-                : np.evaluate(expr, @out: target);
+                ? np.evaluate(expr, operands, @out: target, where: ops[ops.Length - 1])
+                : np.evaluate(expr, operands, @out: target);
             return new[] { returned, BaseBuffer(target) };
         }
 
@@ -233,7 +275,7 @@ namespace NumSharp.Tests.Fuzz
                 if (tok.StartsWith("in", StringComparison.Ordinal) && int.TryParse(tok.AsSpan(2), out int k))
                 {
                     if (k >= _nInputs) throw new FormatException($"in{k} out of range ({_nInputs} inputs)");
-                    return NDExpr.Arr(_ops[k]);
+                    return EvaluateLeaf(_ops, k, _nInputs);
                 }
 
                 if (_named.TryGetValue(tok, out var part) && (_pos == _tokens.Count || _tokens[_pos] != "("))

@@ -32,8 +32,9 @@ namespace NumSharp
         /// </param>
         /// <param name="operands">
         ///     The operands of a tree built over positional <see cref="NDExpr.Input"/> leaves, by position, or null (the
-        ///     default) for a tree whose leaves embed their arrays. Text operands follow the same rule as embedded text
-        ///     leaves (see <paramref name="expr"/>).
+        ///     default) for a tree whose leaves embed their arrays. An operand that no leaf names takes no part: neither its
+        ///     shape nor its dtype matters. Text operands follow the same rule as embedded text leaves (see
+        ///     <paramref name="expr"/>), and a C# <c>string</c> can stand in such a tree.
         /// </param>
         /// <param name="out">
         ///     Optional pre-allocated result (ufunc out= rules: joins the
@@ -86,6 +87,8 @@ namespace NumSharp
         ///     according to the rule 'safe'"); <paramref name="operands"/> is empty; or the tree mixes binding styles
         ///     (embedded arrays with <paramref name="operands"/>, or <see cref="NDExpr.Input"/> leaves without
         ///     them).</exception>
+        /// <exception cref="System.InvalidOperationException">An <see cref="NDExpr.Input"/> leaf names a position past
+        ///     <paramref name="operands"/>.</exception>
         /// <exception cref="ValueError">A read-only <paramref name="out"/>; <paramref name="casting"/> is not a legal rule, or <paramref name="order"/> is not one of 'C'/'F'/'A'/'K';
         ///     a reduction's <paramref name="out"/> of another shape than its result (NumPy's reduction texts); a
         ///     <c>Min</c> / <c>Max</c> over an empty axis or array (<c>zero-size array to reduction operation maximum
@@ -110,8 +113,8 @@ namespace NumSharp
         ///     np.dot(a, b) dispatches on <c>a.TensorEngine</c>; np.evaluate follows the same rule
         ///     with the first array the tree references (ARCHITECTURE.md P2), so an array bound to
         ///     an alternative engine is evaluated by that engine. A constant-only tree names no
-        ///     array, so no operand decides and <see cref="TensorEngine.Default"/> evaluates it (its
-        ///     validation rejects it).
+        ///     array, so no operand decides and <see cref="TensorEngine.Default"/> evaluates it (to
+        ///     the 0-d array NumPy makes of the number).
         /// </summary>
         /// <param name="expr">The tree, or null (the engine member refuses it).</param>
         /// <param name="operands">The positional operands, or null when the tree's own leaves hold the arrays.</param>

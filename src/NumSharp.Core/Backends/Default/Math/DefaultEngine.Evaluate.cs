@@ -197,7 +197,7 @@ namespace NumSharp.Backends
         /// when the array it was taken from is disposed. An array that is disposed by another thread during the evaluation is not
         /// caught.
         /// </remarks>
-        private static void ThrowIfDisposed(NDArray[] operands, NDArray @out, NDArray where)
+        internal static void ThrowIfDisposed(NDArray[] operands, NDArray @out, NDArray where)
         {
             for (int i = 0; i < operands.Length; i++)
                 if (operands[i].IsDisposed)
@@ -222,7 +222,9 @@ namespace NumSharp.Backends
         /// <returns>The evaluated array, or <paramref name="out"/> holding it.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="expr"/> is null, or an operand is.</exception>
         /// <exception cref="ArgumentException"><paramref name="operands"/> is empty.</exception>
+        /// <exception cref="InvalidOperationException">A leaf names a position past the operands.</exception>
         /// <exception cref="ObjectDisposedException">An array of the call was disposed.</exception>
+        /// <remarks>An operand no leaf names takes no part: neither its shape nor its dtype matters.</remarks>
         private unsafe NDArray EvaluateOperands(NDExpr expr, NDArray[] operands, NDArray @out, in NDEvaluateOptions options)
         {
             if (expr is null) throw new ArgumentNullException(nameof(expr));
@@ -233,8 +235,11 @@ namespace NumSharp.Backends
                 if (op is null)
                     throw new ArgumentNullException(nameof(operands), "no operand may be null.");
 
-            var program = expr.GetProgram(operands);
-            return EvaluateForCaller(program, operands, @out, options);
+            var program = expr.GetProgram(operands, out var inputs);
+            // The refusal of a disposed operand counts them as the caller does.
+            if (!ReferenceEquals(inputs, operands))
+                ThrowIfDisposed(operands, null, null);
+            return EvaluateForCaller(program, inputs, @out, options);
         }
 
         /// <summary>
@@ -243,7 +248,8 @@ namespace NumSharp.Backends
         /// the handle has already matched to the compiled dtype signature).
         /// </summary>
         /// <param name="program">The compiled program.</param>
-        /// <param name="operands">The arrays bound to the program's inputs, in the program's order.</param>
+        /// <param name="operands">The arrays bound to the program's inputs, in the program's order; empty for an expression of
+        ///     literals.</param>
         /// <param name="out">NumPy's <c>out=</c>, or <c>null</c> for a fresh result.</param>
         /// <param name="options">The resolved <c>dtype=</c> / <c>casting=</c> / <c>order=</c> keywords; <c>default</c> for none.</param>
         /// <returns><paramref name="out"/> when given, else a fresh array bound to this engine.</returns>
@@ -330,8 +336,25 @@ namespace NumSharp.Backends
             return dims;
         }
 
+        /// <summary>
+        /// Evaluates an expression of literals: over a 0-d bool that it does not read, because a program streams at least one
+        /// operand. The result is the 0-d array NumPy makes of the Python number.
+        /// </summary>
+        /// <param name="program">The program.</param>
+        /// <param name="out">The caller's result array, or null.</param>
+        /// <param name="options">The resolved keywords.</param>
+        /// <returns>The evaluated array, or <paramref name="out"/> holding it.</returns>
+        private NDArray EvaluateLiterals(NDExprProgram program, NDArray @out, in NDEvaluateOptions options)
+        {
+            using var unread = NDArray.Scalar(false);
+            return EvaluateCore(program, new[] { unread }, @out, options);
+        }
+
         private unsafe NDArray EvaluateCore(NDExprProgram program, NDArray[] inputs, NDArray @out, in NDEvaluateOptions options = default)
         {
+            if (inputs.Length == 0)
+                return EvaluateLiterals(program, @out, options);
+
             // A program over text runs its stages first and then the numeric remainder's own program through this method
             // again (DefaultEngine.Evaluate.Text.cs); it has no kernel, reduction or average of its own to dispatch on.
             if (program.TextPlan is not null)

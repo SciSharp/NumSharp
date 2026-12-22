@@ -254,11 +254,12 @@ namespace NumSharp.Tests
         }
 
         // ============================================================================
-        //  BUG: an operand the tree (or one sub-program) does not read still takes part in it.
+        //  FIXED (regression pins): an operand the tree (or one sub-program) did not read still took part in it.
         //
-        //  (1) OPEN. Every array of a positional operand list joins the iterator, read or not: an unread operand
-        //      stretches the result's shape, and a reduction then counts the stretched elements
-        //      (np.evaluate(Sum(Input(0)), [a, a2]) with a of shape (3,) and a2 of shape (2, 3) is 12, not np.sum(a) = 6).
+        //  (1) FIXED 2026-12-22. Every array of a positional operand list joined the iterator, read or not: an unread operand
+        //      stretched the result's shape, and a reduction then counted the stretched elements
+        //      (np.evaluate(Sum(Input(0)), [a, a2]) with a of shape (3,) and a2 of shape (2, 3) was 12, not np.sum(a) = 6).
+        //      Only the operands that leaves name are inputs of the program now.
         //  (2) FIXED 2026-11-21. A 0-d operand is hoisted as a kernel parameter whether the tree reads it or not, and the
         //      vector prologue broadcast it at "its own dtype's container": VectorBits * sizeof(param) / sizeof(lane)
         //      (NDExprParamPlan.EmitPrologue). The mixed-width plan only admits NODE dtypes of half the lane, so an
@@ -290,13 +291,13 @@ namespace NumSharp.Tests
         }
 
         /// <summary>
-        ///     A positional operand the tree does not read changes neither the result's shape nor a reduction's value, and
-        ///     does not make the kernel build fail: the unfused statement over the operands the tree names. Open for (1);
-        ///     its last assertion, the unread 0-d operand, passes since (2) was fixed.
+        ///     Regression pin (fixed 2026-12-22): a positional operand the tree does not read changes neither the result's shape
+        ///     nor a reduction's value, and does not make the kernel build fail: the unfused statement over the operands the tree
+        ///     names. Every listed operand joined the iterator. The wider coverage is <c>NDEvaluateInputTests</c>.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while every listed operand joins the
-        ///     iterator.</exception>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-review-2026-11-21-unread-operand")]
+        /// <exception cref="Exception">The assertion framework's failure exception when an unread operand takes part
+        ///     again.</exception>
+        [TestMethod]
         public void PositionalOperandTheTreeDoesNotRead_DoesNotTakePart()
         {
             using var a = np.array(new double[] { 1, 2, 3 });
@@ -786,22 +787,22 @@ namespace NumSharp.Tests
         }
 
         // ============================================================================
-        //  BUG: a C# string cannot be written into a positional tree.
+        //  FIXED 2026-12-22 (regression pin): a C# string could not be written into a positional tree.
         //
         //  The implicit string conversion builds an embedded ARRAY leaf (NDArray.PythonStrLiteral: the text is an input
-        //  of the evaluation, so one program serves every value). Beside NDExpr.Input leaves that is "mixed binding", so
-        //  `NDExpr.Equal(NDExpr.Input(0), "paris")` with an operand list raises "expression mixes embedded array leaves
-        //  with a positional operand list": the form np.evaluate's own documentation gives for text has no positional
-        //  spelling, and neither has a pinned Compile(types) handle.
+        //  of the evaluation, so one program serves every value). Beside NDExpr.Input leaves that was "mixed binding", so
+        //  `NDExpr.Equal(NDExpr.Input(0), "paris")` with an operand list raised "expression mixes embedded array leaves
+        //  with a positional operand list": the form np.evaluate's own documentation gives for text had no positional
+        //  spelling, and neither had a pinned Compile(types) handle. Both kinds of leaf are inputs of one numbering now.
         // ============================================================================
 
         /// <summary>
-        ///     A positional tree compares its operand with a C# string as an embedded tree does:
-        ///     <c>np.equal(names, "paris")</c> is [True, False].
+        ///     Regression pin (fixed 2026-12-22): a positional tree compares its operand with a C# string as an embedded tree
+        ///     does: <c>np.equal(names, "paris")</c> is [True, False].
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while the string literal counts as an
-        ///     embedded array.</exception>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-review-2026-11-21-string-literal-in-positional-tree")]
+        /// <exception cref="Exception">The assertion framework's failure exception when the string literal counts as an
+        ///     embedded array again.</exception>
+        [TestMethod]
         public void PositionalTree_ComparesWithAStringLiteral()
         {
             using var names = np.array(new[] { "paris", "rome" });
