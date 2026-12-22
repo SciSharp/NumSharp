@@ -109,9 +109,9 @@ namespace NumSharp.Backends
             long n = a.size;
             if (n == 0)
             {
-                var emptyV = new NDArray(new ArraySlice<T>(new UnmanagedMemoryBlock<T>(0)), Shape.Vector(0)) { TensorEngine = this };
+                var emptyV = NewArray(a.typecode, Shape.Vector(0), false);
                 var emptyC = wantCounts
-                    ? new NDArray(new ArraySlice<long>(new UnmanagedMemoryBlock<long>(0)), Shape.Vector(0)) { TensorEngine = this }
+                    ? NewArray(NPTypeCode.Int64, Shape.Vector(0), false)
                     : null;
                 return (emptyV, emptyC);
             }
@@ -464,8 +464,8 @@ namespace NumSharp.Backends
             long n = a.size;
             if (n == 0)
             {
-                var ev = new NDArray(new ArraySlice<Complex>(new UnmanagedMemoryBlock<Complex>(0)), Shape.Vector(0)) { TensorEngine = this };
-                var ec = wantCounts ? new NDArray(new ArraySlice<long>(new UnmanagedMemoryBlock<long>(0)), Shape.Vector(0)) { TensorEngine = this } : null;
+                var ev = NewArray(NPTypeCode.Complex, Shape.Vector(0), false);
+                var ec = wantCounts ? NewArray(NPTypeCode.Int64, Shape.Vector(0), false) : null;
                 return (ev, ec);
             }
             if (n > (1L << 28))

@@ -40,7 +40,7 @@ namespace NumSharp.Backends
             // np.broadcast_shapes(...)'s last statement; its first two (no shapes -> (), a negative dimension -> ValueError)
             // cannot fire for two arrays' shapes.
             Shape leading = Shape.BroadcastShape(LeadingShape(a), LeadingShape(b));
-            NormalizeCrossAxis(axisc, leading.NDim + 1, "axisc");
+            int componentAxis = NormalizeCrossAxis(axisc, leading.NDim + 1, "axisc");
 
             // recast both operands to the promoted dtype, exactly as NumPy does, so every
             // intermediate product/difference runs in that dtype (integer inputs stay integer, etc.).
@@ -53,12 +53,17 @@ namespace NumSharp.Backends
                 throw Backends.Strings.NDStringUfuncs.NoLoop("multiply", promoted, promoted);
             }
             NPTypeCode dtype = DTypePromotion.PromoteTypes(a.typecode, b.typecode);
-            if (leading.NDim == 1 && leading.size >= 8 && dtype != NPTypeCode.Boolean &&
+            if (leading.size >= 8 && dtype != NPTypeCode.Boolean &&
                 a.typecode == dtype && b.typecode == dtype && Kernels.DirectILKernelGenerator.Enabled)
             {
-                var result = NDArray.ForOverwrite(dtype, new Shape(leading.size, 3), this);
+                // np.cross starts with empty((*broadcast_shape, 3)),
+                // independently of the stride order of either input.
+                var dims = new long[leading.NDim + 1];
+                leading.dimensions.CopyTo(dims, 0);
+                dims[^1] = 3;
+                var result = NDArray.ForOverwrite(dtype, new Shape(dims, copy: false), this);
                 if (Kernels.CrossProduct.TryBatch(a, b, result))
-                    return MoveAxis(result, new[] { -1 }, new[] { NormalizeCrossAxis(axisc, 2, "axisc") });
+                    return MoveAxis(result, new[] { -1 }, new[] { componentAxis });
                 result.Dispose();
             }
 
@@ -106,6 +111,9 @@ namespace NumSharp.Backends
                 NDArray.expand_dims(cp1, -1),
                 NDArray.expand_dims(cp2, -1)
             }, -1, null, null, "same_kind");
+            // Concatenate uses KEEPORDER. NumPy writes into a fresh C
+            // array before moving the component axis, even for F inputs.
+            if (!stacked.Shape.IsContiguous) stacked = stacked.copy('C');
             return stacked.TensorEngine.MoveAxis(stacked, new[] { -1 }, new[] { normC });
         }
 

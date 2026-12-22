@@ -233,9 +233,7 @@ namespace NumSharp.Backends.Kernels
                     (input == NPTypeCode.Single ? Runs((uint*)src, (uint*)dst, (int)n, kernel)
                                                : Runs((ulong*)src, (ulong*)dst, (int)n, kernel)))
                     return true;
-                // The ordinary contiguous float32 exp and exp2 loops already
-                // use AVX2. Override only when a wider register is available.
-                if (input == NPTypeCode.Single && _op != UnaryOp.Expm1 && !Avx512F.IsSupported)
+                if (input == NPTypeCode.Single && _op != UnaryOp.Expm1 && !Avx512F.IsSupported && n < 64)
                     return false;
                 return input == NPTypeCode.Single
                     ? Exponentials.Worthwhile((float*)src, n, 1, _op) &&

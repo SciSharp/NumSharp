@@ -174,18 +174,7 @@ namespace NumSharp.Utilities
             var magic = Vector256.Create(RintCvtMagic);
             var quadrant = MulAdd(x, Vector256.Create(Log2E), magic) - magic;
 
-            var y = MulAdd(quadrant, Vector256.Create(CodyWaiteLogE2High), x);
-            y = MulAdd(quadrant, Vector256.Create(CodyWaiteLogE2Low), y);
-            y = MulAdd(quadrant, zero, y);
-
-            var num = MulAdd(Vector256.Create(ExpP5), y, Vector256.Create(ExpP4));
-            num = MulAdd(num, y, Vector256.Create(ExpP3));
-            num = MulAdd(num, y, Vector256.Create(ExpP2));
-            num = MulAdd(num, y, Vector256.Create(ExpP1));
-            num = MulAdd(num, y, Vector256.Create(ExpP0));
-            var den = MulAdd(Vector256.Create(ExpQ2), y, Vector256.Create(ExpQ1));
-            den = MulAdd(den, y, Vector256.Create(ExpQ0));
-            var poly = num / den;
+            var poly = ExpReduced256(x, quadrant);
 
             var minQuad = Vector256.Create(-125f);
             var denormMask = Vector256.LessThanOrEqual(quadrant, minQuad);
@@ -208,6 +197,46 @@ namespace NumSharp.Utilities
             poly = Vector256.ConditionalSelect(nanMask, Vector256.Create(CanonicalNaN), poly);
             poly = Vector256.ConditionalSelect(xmaxMask, Vector256.Create(float.PositiveInfinity), poly);
             return Vector256.ConditionalSelect(xminMask, zero, poly);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector256<float> ExpReduced256(Vector256<float> x, Vector256<float> quadrant)
+        {
+            var y = MulAdd(quadrant, Vector256.Create(CodyWaiteLogE2High), x);
+            y = MulAdd(quadrant, Vector256.Create(CodyWaiteLogE2Low), y);
+            y = MulAdd(quadrant, Vector256<float>.Zero, y);
+
+            var num = MulAdd(Vector256.Create(ExpP5), y, Vector256.Create(ExpP4));
+            num = MulAdd(num, y, Vector256.Create(ExpP3));
+            num = MulAdd(num, y, Vector256.Create(ExpP2));
+            num = MulAdd(num, y, Vector256.Create(ExpP1));
+            num = MulAdd(num, y, Vector256.Create(ExpP0));
+            var den = MulAdd(Vector256.Create(ExpQ2), y, Vector256.Create(ExpQ1));
+            den = MulAdd(den, y, Vector256.Create(ExpQ0));
+            return num / den;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Vector256<float> ExpWide(Vector256<float> x)
+        {
+            if (!Vector256.LessThanAll(Vector256.Abs(x), Vector256.Create(86f))) return Exp(x);
+            var magic = Vector256.Create(RintCvtMagic);
+            var biased = MulAdd(x, Vector256.Create(Log2E), magic);
+            var f = ExpReduced256(x, biased - magic);
+            return (f.AsInt32() + (biased.AsInt32() << 23)).AsSingle();
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Vector256<float> Exp2Wide(Vector256<float> x)
+        {
+            if (!Vector256.LessThanAll(Vector256.Abs(x), Vector256.Create(124f))) return Exp2(x);
+            // The nearest integer is zero or within a factor of two
+            // of x. Its subtraction is exact before widening.
+            var magic = Vector256.Create(RintCvtMagic);
+            var biased = x + magic;
+            var r = x - (biased - magic);
+            var f = Vector256.Narrow(Exp2Poly(Vector256.WidenLower(r)), Exp2Poly(Vector256.WidenUpper(r)));
+            return (f.AsInt32() + (biased.AsInt32() << 23)).AsSingle();
         }
 
         // Finite inputs of moderate size need none of the pole,

@@ -383,14 +383,14 @@ namespace NumSharp.Backends
         {
             int outCount = 1 + (return_index ? 1 : 0) + (return_inverse ? 1 : 0) + (return_counts ? 1 : 0);
             var results = new NDArray[outCount];
-            results[0] = new NDArray(new ArraySlice<T>(new UnmanagedMemoryBlock<T>(0)), Shape.Vector(0)) { TensorEngine = this };
+            results[0] = NewArray(NumSharp.Utilities.InfoOf<T>.NPTypeCode, Shape.Vector(0), false);
             int pos = 1;
             if (return_index)
-                results[pos++] = new NDArray(new ArraySlice<long>(new UnmanagedMemoryBlock<long>(0)), Shape.Vector(0)) { TensorEngine = this };
+                results[pos++] = NewArray(NPTypeCode.Int64, Shape.Vector(0), false);
             if (return_inverse)
-                results[pos++] = new NDArray(new ArraySlice<long>(new UnmanagedMemoryBlock<long>(0)), Shape.Vector(0)) { TensorEngine = this };
+                results[pos++] = NewArray(NPTypeCode.Int64, Shape.Vector(0), false);
             if (return_counts)
-                results[pos++] = new NDArray(new ArraySlice<long>(new UnmanagedMemoryBlock<long>(0)), Shape.Vector(0)) { TensorEngine = this };
+                results[pos++] = NewArray(NPTypeCode.Int64, Shape.Vector(0), false);
             return results;
         }
 

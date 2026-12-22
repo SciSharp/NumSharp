@@ -42,6 +42,57 @@ public class FreshProductTests
     }
 
     [TestMethod]
+    public void CrossBroadcastsTheLeadingAxesIntoAFreshCOrderBuffer()
+    {
+        using var a = np.array(Enumerable.Range(0, 666).ToArray());
+        using var shaped = a.reshape(3, 2, 37, 3);
+        using var transposed = shaped.T;
+        using var copy = transposed.copy('C');
+        using var original = copy.T;
+        using var x = original[":,:,::-1,:"];
+        using var owner = np.array(new[] { 2, 0, -1, -3, 0, 1 });
+        using var b = owner.reshape(2, 1, 3);
+        using var result = np.cross(x, b);
+        using var moved = np.cross(x, b, axisc: 0);
+        CollectionAssert.AreEqual(new long[] { 888, 444, 12, 4 }, result.strides);
+        CollectionAssert.AreEqual(new long[] { 4, 888, 444, 12 }, moved.strides);
+        Assert.IsTrue(result.flags.c_contiguous && !result.flags.owndata && result.flags.writeable);
+        var values = result.ToArray<int>();
+        var planes = moved.ToArray<int>();
+        for (int i = 0; i < 222; i++)
+        {
+            int first = i / 37 * 111 + (36 - i % 37) * 3;
+            int u = i / 37 % 2 == 0 ? 2 : -3;
+            int v = u == 2 ? -1 : 1;
+            int[] expected = [v * (first + 1), u * (first + 2) - first * v, -u * (first + 1)];
+            for (int j = 0; j < 3; j++)
+            {
+                Assert.AreEqual(expected[j], values[3 * i + j]);
+                Assert.AreEqual(expected[j], planes[j * 222 + i]);
+            }
+        }
+    }
+
+    [TestMethod]
+    public void ScalarEinsumOwnsAReadOnlyValueAndKeepsExplicitOutputWritable()
+    {
+        using var x = np.array(Enumerable.Range(0, 8).Select(i => (long)i).ToArray());
+        using var dot = np.einsum("i,i->", x, x);
+        Assert.IsTrue(dot.flags.owndata && !dot.flags.writeable);
+        Assert.AreEqual(140L, dot.ToArray<long>()[0]);
+
+        using var dst = np.empty(Shape.Scalar, np.int64);
+        var output = np.einsum("i,i->", new[] { x, x }, @out: dst);
+        Assert.AreSame(dst, output);
+        Assert.IsTrue(dst.flags.writeable);
+        Assert.AreEqual(140L, dst.ToArray<long>()[0]);
+        using var value = np.einsum("->", dst);
+        Assert.IsTrue(value.flags.owndata && !value.flags.writeable);
+        dst.SetAtIndex(13L, 0);
+        Assert.AreEqual(140L, value.ToArray<long>()[0]);
+    }
+
+    [TestMethod]
     public void IntegerVectorProductsUseTheLoopWidthOnReversedAndBroadcastRows()
     {
         // np.vecdot(arange(1,1296).reshape(5,259)[::-1,1:], arange(258)[::-1])

@@ -9,6 +9,34 @@ namespace NumSharp.Tests.Fuzz;
 public class FreshPriorityOracleTests
 {
     [TestMethod]
+    public void FreshVectorStridesAndScalarOwnership()
+    {
+        // np.empty((0, 3), dtype=np.int64), NumPy 2.4.2 and 2.5.4.
+        using var a = np.empty(new Shape(0, 3), np.int64);
+        using var flat = a.flatten();
+        using var unique = np.unique_values(a);
+        Assert.AreEqual(0L, flat.strides[0]);
+        Assert.AreEqual(0L, unique.strides[0]);
+
+        using var v = np.arange(8L);
+        using var result = np.einsum("i,i->", v, v);
+        Assert.AreEqual(140L, (long)result);
+        Assert.IsTrue(result.ndim == 0 && result.flags.owndata && !result.flags.writeable);
+
+        // np.cross(x.T.copy().T, [2,0,-1]) for 222 int32 vectors.
+        using var data = np.array(Enumerable.Range(0, 666).ToArray());
+        using var x = data.reshape(3, 2, 37, 3);
+        using var transposed = x.T;
+        using var copy = transposed.copy('C');
+        using var view = copy.T;
+        using var vector = np.array(new[] { 2, 0, -1 });
+        using var product = np.cross(view, vector);
+        CollectionAssert.AreEqual(new long[] { 888, 444, 12, 4 }, product.strides);
+        Assert.IsTrue(product.flags.c_contiguous && product.flags.writeable && !product.flags.owndata);
+        CollectionAssert.AreEqual(new[] { -1, 4, -2, -4, 13, -8 }, product.ToArray<int>().Take(6).ToArray());
+    }
+
+    [TestMethod]
     public void DivmodRoundoffAndTheDivisorSignOfZero()
     {
         // NumPy 2.5.4 floor_divide and remainder on np.resize(..., 1025).

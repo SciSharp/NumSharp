@@ -141,7 +141,7 @@ internal static unsafe class Exponentials
         for (; i <= n - 8; i += 8)
         {
             var x = Vector256.Load(src + i);
-            (binary ? NDFloatMath.Exp2(x) : NDFloatMath.Exp(x)).Store(dst + i);
+            (binary ? NDFloatMath.Exp2Wide(x) : NDFloatMath.ExpWide(x)).Store(dst + i);
         }
         for (; i < n; i++) dst[i] = binary ? NDFloatMath.Exp2(src[i]) : NDFloatMath.Exp(src[i]);
     }

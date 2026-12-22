@@ -87,6 +87,28 @@ public class PairedStackTests
     }
 
     [TestMethod]
+    public void NewEmptyVectorsHaveZeroByteStrides()
+    {
+        foreach (var type in new[] { np.bool_, np.int8, np.uint16, np.int64, np.float16,
+                                     np.float32, np.float64, np.complex128 })
+        {
+            using var data = np.empty(new Shape(0, 3), type);
+            foreach (char order in "CFAK")
+            {
+                using var vector = data.flatten(order);
+                Assert.AreEqual(0L, vector.strides[0]);
+            }
+            using var distinct = np.unique_values(data);
+            var pair = np.unique_counts(data);
+            using var values = pair.values;
+            using var counts = pair.counts;
+            Assert.AreEqual(0L, distinct.strides[0]);
+            Assert.AreEqual(0L, values.strides[0]);
+            Assert.AreEqual(0L, counts.strides[0]);
+        }
+    }
+
+    [TestMethod]
     public void IndexGridMatchesRowsAndColumns()
     {
         foreach (int width in new[] { 0, 1, 31, 32, 33, 511, 512, 513 })

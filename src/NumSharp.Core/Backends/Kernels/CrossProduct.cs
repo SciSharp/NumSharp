@@ -40,11 +40,44 @@ internal static unsafe class CrossProduct
         var x = (T*)a.Address + a.Shape.offset;
         var y = (T*)b.Address + b.Shape.offset;
         var dst = (T*)result.Address;
-        long rx = a.ndim == 1 || a.Shape.dimensions[0] == 1 ? 0 : a.Shape.strides[0];
-        long ry = b.ndim == 1 || b.Shape.dimensions[0] == 1 ? 0 : b.Shape.strides[0];
+        long rx = a.ndim == 1 || a.Shape.dimensions[^2] == 1 ? 0 : a.Shape.strides[^2];
+        long ry = b.ndim == 1 || b.Shape.dimensions[^2] == 1 ? 0 : b.Shape.strides[^2];
         long sx = a.Shape.strides[^1], sy = b.Shape.strides[^1];
-        long n = result.Shape.dimensions[0];
+        long n = result.Shape.dimensions[^2];
+        if (result.ndim == 2)
+            return Rows(x, y, dst, rx, ry, sx, sy, n);
+        if (a.Shape.IsContiguous && b.Shape.IsContiguous && a.size == result.size && b.size == result.size)
+            return Rows(x, y, dst, 3, 3, 1, 1, result.size / 3);
 
+        // The last two axes form one run. Each preceding axis is
+        // right-aligned for broadcast, including missing dimensions.
+        long batches = result.size / 3 / n;
+        for (long i = 0; i < batches; i++, dst += n * 3)
+        {
+            var left = x + BatchOffset(a.Shape, result.Shape, i);
+            var right = y + BatchOffset(b.Shape, result.Shape, i);
+            if (!Rows(left, right, dst, rx, ry, sx, sy, n)) return false;
+        }
+        return true;
+    }
+
+    private static long BatchOffset(in Shape source, in Shape output, long batch)
+    {
+        long offset = 0;
+        for (int d = source.NDim - 3; d >= 0; d--)
+        {
+            long width = output.dimensions[d + output.NDim - source.NDim];
+            if (source.dimensions[d] > 1)
+                offset += batch % width * source.strides[d];
+            batch /= width;
+        }
+        return offset;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static bool Rows<T>(T* x, T* y, T* dst, long rx, long ry, long sx, long sy, long n)
+        where T : unmanaged, INumberBase<T>
+    {
         if (sx == 1 && sy == 1 && rx == 3 && ry == 3)
         {
             // A pair of vectors fits in six lanes. The last two lanes

@@ -10,6 +10,32 @@ namespace NumSharp.Tests.Math;
 public class FreshMathTests
 {
     [TestMethod]
+    public void SingleExponentialsRetainHalfwayReductionAndTheExceptionalLanes()
+    {
+        float[] cuts = [-150, -126, -124, -86, -0f, 0f, 86, 124, 128,
+            float.Epsilon, -float.Epsilon, float.PositiveInfinity, float.NegativeInfinity, float.NaN];
+        var values = Enumerable.Range(0, 4099).Select(i => i % 251 - 125.5f).ToArray();
+        for (int i = 0; i < values.Length; i++)
+        {
+            if (i % 33 == 0) values[i] = cuts[(i / 33) % cuts.Length];
+            if (i % 3 == 1) values[i] = MathF.BitIncrement(values[i]);
+            if (i % 3 == 2) values[i] = MathF.BitDecrement(values[i]);
+        }
+        using var x = np.array(values);
+        using var y = np.exp(x);
+        using var z = np.exp2(x);
+        var e = y.ToArray<float>();
+        var two = z.ToArray<float>();
+        for (int i = 0; i < values.Length; i++)
+        {
+            Assert.AreEqual(BitConverter.SingleToUInt32Bits(NDFloatMath.Exp(values[i])),
+                BitConverter.SingleToUInt32Bits(e[i]));
+            Assert.AreEqual(BitConverter.SingleToUInt32Bits(NDFloatMath.Exp2(values[i])),
+                BitConverter.SingleToUInt32Bits(two[i]));
+        }
+    }
+
+    [TestMethod]
     public void NaturalLogReducesBothSidesOfEveryNormalExponentBoundary()
     {
         var data = new float[254 * 9 + 7];
