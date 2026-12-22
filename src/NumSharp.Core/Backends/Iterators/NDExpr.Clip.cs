@@ -351,20 +351,19 @@ namespace NumSharp.Backends.Iteration
         internal static NPTypeCode PromoteMixed(IReadOnlyList<NDExprTypeInfo> operands)
         {
             var strong = new List<NPTypeCode>(operands.Count);
-            NDExprTypeInfo? scalar = null;
+            var scalar = NDExprTypeInfo.Strong(NPTypeCode.Empty);   // the highest kind of scalar; still strong: none
             foreach (var operand in operands)
             {
                 if (!operand.IsWeak)
                     strong.Add(operand.Code);
-                // Two ints of which one needs uint64: the pair does.
-                else if (scalar is not { } best || operand.Weak > best.Weak || operand.Weak == best.Weak && operand.Code == NPTypeCode.UInt64)
+                else if (operand.Weak > scalar.Weak)
                     scalar = operand;
             }
 
             if (strong.Count == 0)
-                return scalar!.Value.DefaultCode;
+                return DefaultOf(scalar.Weak);
             var arrays = NDExprTypeInfo.Strong(PromoteStrongSequence(strong));
-            return scalar is { } weak ? PromoteMixed(arrays, weak) : arrays.Code;
+            return scalar.IsWeak ? PromoteMixed(arrays, scalar) : arrays.Code;
         }
     }
 }

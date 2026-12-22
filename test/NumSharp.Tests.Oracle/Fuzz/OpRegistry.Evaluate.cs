@@ -350,6 +350,12 @@ namespace NumSharp.Tests.Fuzz
                     case "where": return NDExpr.Where(a[0], a[1], a[2]);
                     // np.clip(x, lo, hi), a bound left out as no:0 (over text: the string oracle's evaltext refusals)
                     case "clip": return NDExpr.Clip(a[0], a[1], a[2]);
+                    // np.select: the conditions, as many choices, and the default (no:0 leaves it out)
+                    case "select":
+                    {
+                        int n = a.Count / 2;
+                        return NDExpr.Select(a.GetRange(0, n).ToArray(), a.GetRange(n, n).ToArray(), a[2 * n]);
+                    }
                     // unary
                     case "neg": return NDExpr.Negate(a[0]);
                     case "abs": return NDExpr.Abs(a[0]);

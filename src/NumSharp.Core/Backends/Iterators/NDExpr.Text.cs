@@ -1109,7 +1109,7 @@ namespace NumSharp.Backends.Iteration
             var cond = c.IsText ? ctx.Truth(c, NDExprTruthRule.Cast) : c.Node;
             return NDExprLowered.Numeric(ReferenceEquals(cond, _cond) && ReferenceEquals(a.Node, _a) && ReferenceEquals(b.Node, _b)
                 ? this
-                : new WhereNode(cond, a.Node, b.Node));
+                : new WhereNode(cond, a.Node, b.Node, _dtype));
         }
     }
 

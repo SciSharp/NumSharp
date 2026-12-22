@@ -1850,7 +1850,6 @@ namespace NumSharp
             // both fixes the dtype and joins the choice broadcast shape.
             var mats = new NDArray[n + 1];
             bool anyStrong = false;
-            bool anyBeyondInt64 = false;
             bool anyString = false; // a fixed-width string choice or default: the dtype is resolved by DESCRIPTOR below
             int weakRank = 0; // 0 none, 1 int, 2 float, 3 complex (ordered by NEP50 dominance)
             NPTypeCode strong = NPTypeCode.Empty;
@@ -1886,7 +1885,6 @@ namespace NumSharp
                         mat = SelectPythonScalarArray(lit.Storage.GetAtIndex(0));
                         weakRank = Math.Max(weakRank, lit.typecode == NPTypeCode.Complex ? 3
                             : lit.typecode is NPTypeCode.Single or NPTypeCode.Double or NPTypeCode.Half ? 2 : 1);
-                        if (lit.typecode == NPTypeCode.UInt64 && lit.GetAtIndex<ulong>(0) > long.MaxValue) anyBeyondInt64 = true;
                         break;
 
                     case NDArray a:
@@ -1910,7 +1908,6 @@ namespace NumSharp
                     case sbyte or byte or short or ushort or int or uint or long or ulong:
                         mat = SelectPythonScalarArray(item);
                         weakRank = Math.Max(weakRank, 1);
-                        if (item is ulong u && u > long.MaxValue) anyBeyondInt64 = true;
                         break;
 
                     case float or double:
@@ -1950,7 +1947,7 @@ namespace NumSharp
             // dtype — select(…, default=0) over string choices raises, as in NumPy.
             DType stringDescr = anyString ? ResolveSelectStringDescr(choicelist, @default, mats, n) : null;
 
-            NPTypeCode dtype = anyString ? NPTypeCode.String : ResolveSelectDtype(anyStrong, strong, weakRank, anyBeyondInt64);
+            NPTypeCode dtype = anyString ? NPTypeCode.String : ResolveSelectDtype(anyStrong, strong, weakRank);
 
             // The conditions and the choices are broadcast in two SEPARATE groups (NumPy makes two
             // independent broadcast_arrays calls). We only need each GROUP'S shape here — to size the
@@ -2180,17 +2177,21 @@ namespace NumSharp
         ///     (select treats python bool as a strong asarray) and the weak-int range check (select
         ///     wraps an out-of-range default via <see cref="copyto"/> rather than raising).
         /// </summary>
-        private static NPTypeCode ResolveSelectDtype(bool anyStrong, NPTypeCode strong, int weakRank, bool anyBeyondInt64)
+        /// <param name="anyStrong">Whether some choice or the default is not a Python number.</param>
+        /// <param name="strong">The common dtype of those.</param>
+        /// <param name="weakRank">The highest kind of Python number: 0 none, 1 int, 2 float, 3 complex.</param>
+        /// <returns>The result dtype.</returns>
+        private static NPTypeCode ResolveSelectDtype(bool anyStrong, NPTypeCode strong, int weakRank)
         {
             if (!anyStrong)
             {
-                // All weak literals — the NEP50 defaults. A weak int past int64 lifts the default to
-                // uint64 (NumPy: result_type(2**63) and result_type(2**64-1) are both uint64).
+                // All weak literals — the NEP50 defaults, whatever their values: a choice and the default are two operands,
+                // and result_type(5, 2**64-1) is int64, into which np.copyto wraps the larger one.
                 return weakRank switch
                 {
                     3 => NPTypeCode.Complex,
                     2 => NPTypeCode.Double,
-                    _ => anyBeyondInt64 ? NPTypeCode.UInt64 : NPTypeCode.Int64,
+                    _ => NPTypeCode.Int64,
                 };
             }
 

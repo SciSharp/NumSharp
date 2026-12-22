@@ -441,15 +441,20 @@ namespace NumSharp.Tests.Creation
             np.r_["0,-2147483648", new long[] { 1, 2 }].ndim.Should().Be(1);
         }
 
+        /// <summary>
+        ///     A lone integer literal past int64 is a uint64 array. Beside a second literal it is an int like any other, whose
+        ///     dtype is int64, and does not fit it: an OverflowError in NumPy (until 2026-12-22 the pair was uint64 here).
+        /// </summary>
         [TestMethod]
-        public void R_AllLiteralIntegerBeyondInt64_ResolvesToUInt64()
+        public void R_LoneIntegerBeyondInt64_IsUInt64()
         {
-            // np.r_[2**63] and np.r_[2**64-1] are both uint64 — the weak-integer default lifts
-            // from int64 when a literal does not fit it.
+            // np.r_[2**63] and np.r_[2**64-1] are both uint64: alone, the literal has the dtype of its own array.
             np.r_[ulong.MaxValue].Should().BeOfType(NPTypeCode.UInt64).And.BeShaped(1);
             np.r_[9223372036854775808UL].typecode.Should().Be(NPTypeCode.UInt64);
-            np.r_[1L, ulong.MaxValue].typecode.Should().Be(NPTypeCode.UInt64);
-            // …but only when it has to: long.MaxValue still fits int64.
+            // np.r_[1, 2**64-1], np.r_[2**63, 1] -> OverflowError (NumPy 2.5.4)
+            foreach (var pair in new Action[] { () => _ = np.r_[1L, ulong.MaxValue], () => _ = np.r_[9223372036854775808UL, 1L] })
+                pair.Should().Throw<OverflowError>().WithMessage("Python int too large to convert to C long");
+            // …but only past it: long.MaxValue still fits int64.
             np.r_[long.MaxValue].typecode.Should().Be(NPTypeCode.Int64);
             np.r_[long.MinValue].typecode.Should().Be(NPTypeCode.Int64);
             // A strong operand still decides, and the literal is then range-checked against it.

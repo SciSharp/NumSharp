@@ -586,7 +586,12 @@ namespace NumSharp.Backends.Iteration
             // inner-loop calls, which a fused kernel does not have) and a delegate's value that NumPy computes once
             // (NDExpr.Statements.cs); the remainder over their results resolves per call like the text plan's. A statement's
             // result has its node's dtype, so the remainder's result has the tree's.
-            var resolved = bound.ResolveNumPyTypes(inputTypes, out var nodeTypes);
+            // Which operands are 0-d words np.select's refusal of a literal. Without parameters (an expression over 0-d arrays
+            // alone has none, for a kernel streams something) the embedded arrays say it.
+            var zeroD = isParam ?? (positionalTypes is null && bound.Holds(NDExprContent.Select)
+                ? bind.Operands.ConvertAll(a => a.ndim == 0).ToArray()
+                : null);
+            var resolved = bound.ResolveNumPyTypes(inputTypes, out var nodeTypes, zeroD);
             var statementPlan = NDExprStatementPlan.TryLower(bound, inputTypes, isParam, nodeTypes);
             if (statementPlan is not null)
                 return new NDExprProgram(bound, inputTypes, isParam, forcedScalar, null, resolved, reduce: null,

@@ -25,7 +25,7 @@ NDArray s = np.evaluate(NDExpr.Sum((NDExpr)a * b), @out: x);        // one-pass 
 
 Sources: `Backends/Iterators/NDExpr.cs` (nodes and emission), `NDExpr.Nodes.cs` (what a node is to every pass),
 `NDExpr.SharedNodes.cs` (a node several others read), `NDExpr.Steps.cs` (power and clip over an operand that stands still),
-`NDExpr.Clip.cs` (np.clip's node), `NDExpr.Blocks.cs` (a large tree as several kernels),
+`NDExpr.Clip.cs` and `NDExpr.Select.cs` (np.clip's and np.select's node), `NDExpr.Blocks.cs` (a large tree as several kernels),
 `NDExpr.DeepTrees.cs` (stack for the passes), `NDExpr.Typing.cs` (the per-node result_type pass),
 `NDExpr.Evaluate.cs` (array leaves, binding, operators, `NDExprReduceKind`), `NDExpr.Reductions.cs` (the reductions:
 factories, arguments, `ReduceNode`, `WeightedAverageNode`), `NDExpr.Statements.cs` and `NDExpr.StatementOperand.cs` (the
@@ -124,6 +124,24 @@ pinned in `NDEvaluateTests.cs`.
   (`NDExprStatementPlan.AddStillCalls`). A value per element needs an array argument.
 - Gates: `NDEvaluateStepTests` (every kind of exponent and bound against np.power and np.clip, the decision against the port,
   random expressions, the order of computed operands past half the buffer), corpus block C16, `OpenBugs.NDExpr.ScalarOperands.cs`.
+
+## `np.select`
+
+- `NDExpr.Select` is one n-ary node (`SelectNode`), not a chain of `Where`s: one dtype over the choices and the default
+  (`PromoteMixed(operands)`), conditions that must be bool (`TypeError` with the position; looked at after the arguments and
+  the dtype, as np.select does), and literals that are CAST to the dtype (`ConstNode.CastTo`: 300 beside int8 is 44, an int past
+  2^53 reaches a float32 with one rounding) where an operand of a ufunc or np.where is packed and may not fit. An int literal
+  as a choice beside an unsigned dtype is np.copyto's `same_kind` refusal (`SelectNode.RefuseCasts`, run by
+  `ResolveNumPyTypes`); as the default it wraps. `NDExpr.Switch` is the chain of np.where's.
+- It stays one node through binding, the statements and the text lowering, so nothing evaluates half a select under another
+  dtype. Every compile starts by replacing it with `Where`s that are told the dtype (`SelectNode.Expand`, `WhereNode`'s
+  `dtype`), which are vectorized and divided like any where; a pass inside a compile never sees a `SelectNode`.
+- Text among the operands makes it one `NDExprSelectStage`, np.select's own call.
+- Python ints among themselves are int64 whatever their size (`NDExprTypeRules.DefaultOf`): `np.result_type(5, 2**64 - 1)` is
+  int64, np.select wraps, a ufunc and np.where raise `OverflowError`, a comparison compares exactly.
+- `Cast`, `Where` and `Select` convert with `EmitAssignmentConversion`, the arrays' own cast. It differs from an operand's
+  conversion (`EmitConvertTo`) beside decimal only: `Converts` wraps and gives 0 where the C# operators raise.
+- Gates: `NDEvaluateSelectTests`, corpus block C17.
 
 ## Typing
 

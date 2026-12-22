@@ -60,6 +60,10 @@ namespace NumSharp.Backends.Iteration
         /// <summary>A node only a text plan runs (a numpy.strings function, a cast to a text dtype): the program needs one even
         ///     when no input is text, since such a node has no kernel.</summary>
         TextFunction = 1 << 4,
+
+        /// <summary>An np.select (<see cref="SelectNode"/>): a compile expands it first, and its literals are looked at once the
+        ///     dtypes are known.</summary>
+        Select = 1 << 5,
     }
 
     /// <summary>

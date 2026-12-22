@@ -25,11 +25,11 @@ using System.Globalization;
 //     nodes have (blend, hardware min/max, lane arithmetic) is used unchanged;
 //     nothing here forces the scalar path that a Call node would.
 //
-// DELIBERATELY ABSENT — reserved for Phase 4 as first-class (vectorizable) ufunc
-// nodes, NOT composed here so this file never collides with them when P4 lands:
-// fmax/fmin, copysign, nextafter, logaddexp, the shifts, and the np.select /
-// np.clip nodes (docs/plans/ndexpr-evaluate.md §0.1, "P4 coverage"). The multi-way
-// selector below is therefore named Switch, and one-sided clamps ride Min/Max.
+// NOT HERE, because they are NumPy's own functions and not compositions: fmax/fmin,
+// copysign, nextafter, logaddexp and the shifts are ufunc nodes (NDExpr.cs), and so
+// are np.select and np.clip (NDExpr.Select.cs, NDExpr.Clip.cs). Switch and Clamp
+// below look like the last two and are plain np.where / np.maximum / np.minimum
+// chains: their dtype is promoted two operands at a time.
 //
 // NEP50 note that bites here: `bool + bool` is logical OR, not a count. Anything
 // that COUNTS (Bucketize) must sum integer Where(cond, 1, 0) values, never bools.
@@ -94,9 +94,10 @@ namespace NumSharp.Backends.Iteration
 
         /// <summary>
         /// Multi-way switch: the value of the FIRST case whose condition is true, else
-        /// <paramref name="default"/> (np.select semantics). Folds to nested <see cref="Where"/> nodes
-        /// with case 0 outermost, so earlier cases win ties. Named Switch, not Select, because Phase 4
-        /// reserves an <c>NDExpr.Select</c> for the condlist/choicelist form.
+        /// <paramref name="default"/>. Folds to nested <see cref="Where"/> nodes with case 0 outermost, so it
+        /// is <c>np.where(c0, v0, np.where(c1, v1, default))</c>: a condition may be a number, a literal has to
+        /// fit the dtype, and that is promoted two values at a time. <see cref="Select"/> is np.select, which
+        /// differs in all three.
         /// </summary>
         /// <param name="default">Fallback when no case matches.</param>
         /// <param name="cases">Ordered (condition, value) pairs; the first true condition wins.</param>

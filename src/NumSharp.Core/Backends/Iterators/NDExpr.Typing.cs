@@ -300,20 +300,17 @@ namespace NumSharp.Backends.Iteration
         /// (ints/bool → float64, f2 stays f2). Two weak operands resolve to the
         /// NEP50 defaults (a ufunc call materializes them — np.add(2,3) → i64).
         /// </summary>
+        /// <param name="l">The first operand.</param>
+        /// <param name="r">The second operand.</param>
+        /// <returns>The common dtype.</returns>
         internal static NPTypeCode PromoteMixed(in NDExprTypeInfo l, in NDExprTypeInfo r)
         {
             if (!l.IsWeak && !r.IsWeak)
                 return PromoteStrong(l.Code, r.Code);
 
+            // Two Python literals: the higher NEP50 category wins at its default dtype.
             if (l.IsWeak && r.IsWeak)
-            {
-                // Two Python literals: the higher NEP50 category wins at its default dtype; an
-                // int pair lifts to uint64 when either needs it (np.add(2**64-1, 1) is uint64).
-                var top = l.Weak >= r.Weak ? l : r;
-                if (top.Weak == NDExprWeak.Int && (l.Code == NPTypeCode.UInt64 || r.Code == NPTypeCode.UInt64))
-                    return NPTypeCode.UInt64;
-                return top.Code;
-            }
+                return DefaultOf(l.Weak >= r.Weak ? l.Weak : r.Weak);
 
             var weak = l.IsWeak ? l : r;
             var strong = l.IsWeak ? r.Code : l.Code;
@@ -335,6 +332,21 @@ namespace NumSharp.Backends.Iteration
                     return NPTypeCode.Complex;
             }
         }
+
+        /// <summary>
+        /// The dtype of a call whose operands are all Python scalars: the default of the highest kind among them.
+        /// </summary>
+        /// <param name="kind">That kind.</param>
+        /// <returns>bool, int64, float64 or complex128. It is int64 for ints of any size: uint64 is what a value past int64 is
+        /// ALONE (<c>np.sqrt(2**64 - 1)</c> reads a uint64), but <c>np.result_type(5, 2**64 - 1)</c> is int64, and a ufunc then
+        /// cannot pack the value: <c>np.add(5, 2**64 - 1)</c> is an OverflowError.</returns>
+        internal static NPTypeCode DefaultOf(NDExprWeak kind) => kind switch
+        {
+            NDExprWeak.Bool => NPTypeCode.Boolean,
+            NDExprWeak.Int => NPTypeCode.Int64,
+            NDExprWeak.Float => NPTypeCode.Double,
+            _ => NPTypeCode.Complex,
+        };
 
         /// <summary>
         /// The dtype two operands are COMPARED at. NumPy's comparison ufuncs promote like every
@@ -529,18 +541,22 @@ namespace NumSharp.Backends.Iteration
         /// </summary>
         /// <param name="inputTypes">Every input's dtype.</param>
         /// <param name="nodeTypes">Receives every node's dtype.</param>
+        /// <param name="isZeroD">Per input, whether it is a 0-d array, for the wording of a refusal alone; null when that is not
+        /// known.</param>
         /// <returns>The root's dtype; a tree of literals alone takes NEP50's defaults.</returns>
+        /// <exception cref="InvalidCastException">An np.select has a literal that does not cast to its dtype
+        /// (<see cref="SelectNode.RefuseCasts"/>).</exception>
         internal NPTypeCode ResolveNumPyTypes(
-            NPTypeCode[] inputTypes, out Dictionary<NDExpr, NPTypeCode> nodeTypes)
+            NPTypeCode[] inputTypes, out Dictionary<NDExpr, NPTypeCode> nodeTypes, bool[] isZeroD = null)
         {
             try
             {
-                return ResolveTypes(inputTypes, out nodeTypes);
+                return ResolveTypes(inputTypes, isZeroD, out nodeTypes);
             }
             catch (InsufficientExecutionStackException)
             {
                 Dictionary<NDExpr, NPTypeCode> types = null!;
-                var resolved = NDExprStack.OnLargeStack(() => ResolveTypes(inputTypes, out types));
+                var resolved = NDExprStack.OnLargeStack(() => ResolveTypes(inputTypes, isZeroD, out types));
                 nodeTypes = types;
                 return resolved;
             }
@@ -548,14 +564,18 @@ namespace NumSharp.Backends.Iteration
 
         /// <summary>The typing pass of <see cref="ResolveNumPyTypes"/>.</summary>
         /// <param name="inputTypes">Every input's dtype.</param>
+        /// <param name="isZeroD">Per input, whether it is a 0-d array; null when that is not known.</param>
         /// <param name="nodeTypes">Receives every node's dtype.</param>
         /// <returns>The root's dtype.</returns>
+        /// <exception cref="InvalidCastException">An np.select has a literal that does not cast to its dtype.</exception>
         /// <exception cref="InsufficientExecutionStackException">The tree is too deep for this thread
         /// (<see cref="NDExprStack"/>).</exception>
-        private NPTypeCode ResolveTypes(NPTypeCode[] inputTypes, out Dictionary<NDExpr, NPTypeCode> nodeTypes)
+        private NPTypeCode ResolveTypes(NPTypeCode[] inputTypes, bool[] isZeroD, out Dictionary<NDExpr, NPTypeCode> nodeTypes)
         {
             nodeTypes = new Dictionary<NDExpr, NPTypeCode>(ReferenceEqualityComparer.Instance);
             var rootInfo = InferType(inputTypes, nodeTypes);
+            if (Holds(NDExprContent.Select))
+                SelectNode.RefuseCasts(this, nodeTypes, isZeroD);
             if (rootInfo.IsWeak)
             {
                 // Constant-only tree: NEP50 defaults (np.evaluate rejects
@@ -630,8 +650,11 @@ namespace NumSharp.Backends.Iteration
         {
             if (inputTypes is null) throw new ArgumentNullException(nameof(inputTypes));
 
-            var resolved = ResolveNumPyTypes(inputTypes, out var nodeTypes);
+            var resolved = ResolveNumPyTypes(inputTypes, out var nodeTypes, isParam);
             resolvedType = resolved;
+            if (Holds(NDExprContent.Select))
+                return SelectNode.Expand(this, nodeTypes).CompileNumPy(inputTypes, isParam, out _, cacheKey, divide);
+
             var plan = NDExprParamPlan.Create(inputTypes, isParam);
             int nOps = plan.OperandCount;
 
@@ -1182,15 +1205,12 @@ namespace NumSharp.Backends.Iteration
 
             // NumPy 2.x compares an OUT-OF-RANGE Python int exactly instead of raising the
             // OverflowError arithmetic gives (probed: uint64 > -1 is True, int8 > 300 is False,
-            // int8 + 300 raises). Adopt the literal at Decimal — exact for every integer dtype
-            // and every Python int a C# literal can spell — so ComparisonType promotes the
-            // whole compare to Decimal.
-            if (lt.IsWeak ^ rt.IsWeak)
-            {
-                var lit = lt.IsWeak ? _left : _right;
-                if (lit is ConstNode cn && cn.IsOutOfRangeIntegerFor(common))
-                    common = NPTypeCode.Decimal;
-            }
+            // int8 + 300 raises; 2**64 - 1 > -1 is True, two literals at int64). Adopt the literal
+            // at Decimal — exact for every integer dtype and every Python int a C# literal can
+            // spell — so ComparisonType promotes the whole compare to Decimal.
+            if (lt.IsWeak && _left is ConstNode l && l.IsOutOfRangeIntegerFor(common)
+                || rt.IsWeak && _right is ConstNode r && r.IsOutOfRangeIntegerFor(common))
+                common = NPTypeCode.Decimal;
 
             ResolveChild(_left, lt, common, nodeTypes);
             ResolveChild(_right, rt, common, nodeTypes);
@@ -1227,7 +1247,7 @@ namespace NumSharp.Backends.Iteration
 
             var at = _a.InferType(inputTypes, nodeTypes);
             var bt = _b.InferType(inputTypes, nodeTypes);
-            var common = NDExprTypeRules.PromoteMixed(at, bt);
+            var common = _dtype == NPTypeCode.Empty ? NDExprTypeRules.PromoteMixed(at, bt) : _dtype;
 
             ResolveChild(_a, at, common, nodeTypes);
             ResolveChild(_b, bt, common, nodeTypes);

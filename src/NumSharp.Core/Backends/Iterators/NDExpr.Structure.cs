@@ -95,6 +95,7 @@ namespace NumSharp.Backends.Iteration
         Strings = 14,   // a numpy.strings function (NDExpr.Strings.cs), always run as a text stage
         MetBefore = 15, // a node the walk has entered already: the field is the position of that visit
         Clip = 16,
+        Select = 17,
     }
 
     /// <summary>
@@ -605,7 +606,7 @@ namespace NumSharp.Backends.Iteration
         /// <inheritdoc/>
         internal override void HashNode(ref NDExprStructureHasher h, NDExprOperandScratch operands)
         {
-            h.Add(NDExprNodeTag.Where, 0);
+            h.Add(NDExprNodeTag.Where, (long)_dtype);
             _cond.HashStructure(ref h, operands);
             _a.HashStructure(ref h, operands);
             _b.HashStructure(ref h, operands);
@@ -613,7 +614,7 @@ namespace NumSharp.Backends.Iteration
 
         /// <inheritdoc/>
         internal override bool NodeEquals(NDExpr bound, NDExprOperandScratch operands)
-            => bound is WhereNode o
+            => bound is WhereNode o && o._dtype == _dtype
                && _cond.StructureEquals(o._cond, operands)
                && _a.StructureEquals(o._a, operands)
                && _b.StructureEquals(o._b, operands);

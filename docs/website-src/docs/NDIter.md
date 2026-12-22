@@ -1058,6 +1058,7 @@ iter.ExecuteExpression(expr,
 | `Max(a,b)` | Delegates to `Math.Max` - NaN-propagating per IEEE 754. | `np.maximum` (**not** `np.fmax`) |
 | `Clamp(x,lo,hi)` | `Min(Max(x,lo),hi)` - sugar, shares the compiled kernel structure with the underlying pair. | `np.minimum(np.maximum(x, lo), hi)` |
 | `Clip(x,lo,hi)` | `np.clip` itself: either bound may be left out, an integer literal past the limits of an integer `x` is ignored, and float bounds that are literals or 0-d arrays keep a value equal to them (`-0.0` between `0.0` and `1.0` stays `-0.0`). | `np.clip` |
+| `Select(conditions,choices,default)` | `np.select` itself: the first choice whose condition holds, else the default (`0` when left out). One dtype is promoted over all the choices and the default, literals are cast to it (`300` beside `int8` is `44`), and the conditions must be boolean. | `np.select` |
 | `Where(cond,a,b)` | Branchy ternary select: if `cond != 0` return `a` else `b`. `cond` is evaluated in the output dtype, so floats, integers, and decimals all work uniformly. | `np.where` (with eager eval of both branches) |
 
 > `Where`'s branches are **both emitted** into the kernel but only the taken one runs per element - the `brfalse` branches past the untaken side. If one side is much more expensive (e.g. `Exp`), the cost is only paid on elements where it's selected, making `Where` a real optimization over `cond * a + (1-cond) * b` for expensive alternatives.

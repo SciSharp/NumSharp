@@ -218,7 +218,7 @@ mapped memory ends. Two tools make it fail:
   and crashes: `Operators` (`exprA == exprB` is the constant false, 188 of 658 operator
   forms do not compile), `Lifetime` (a hoisted tree or handle reads, and `out=`
   writes, a disposed array's memory; `ReplaceData` with another dtype keeps the old kernel), `ErrorParity`
-  (`Select`'s conditions, literals and dtype; four complex nodes), `RepeatedWork` (a delegate
+  (four complex nodes raise the IL emitter's exception, a char rounds to float64), `RepeatedWork` (a delegate
   over a broadcast row runs per element of the result), `Delegates` (closures never collected, a multicast
   delegate's handlers, `np.vectorize` with two outputs). Cost: `ShortRows` (one kernel call per row: a channel-last image
   is 6 times slower fused), `EngineKernels` and `ScalarTrees` (a function, a dtype edge or a cast without a vector body
@@ -234,7 +234,7 @@ mapped memory ends. Two tools make it fail:
   recurrence ended the process and a factory that reads its argument twice called a delegate twice;
   `NDEvaluateSharedNodeTests`), `KernelSize` (a formula of 7 arrays or 14 nodes ran out of the JIT's 1,024 tracked variables;
   `NDEvaluateLargeTreeTests`), `ScalarOperands` (`Power` and `Clip` ran NumPy's array loop where NumPy runs its scalar-operand
-  one; `NDEvaluateStepTests`), a delegate over a 0-d array. A garbage collection on the measuring thread writes deeper than the call, so a stack pin with
+  one; `NDEvaluateStepTests`), a delegate over a 0-d array, `NDExpr.Select` as np.select (`NDEvaluateSelectTests`). A garbage collection on the measuring thread writes deeper than the call, so a stack pin with
   a tight bound takes the smallest of a few measurements.
 - The LIFETIME OpenBugs (lost GC anchors) live in the Oracle project, because the bug exists only in optimized code and
   needs the lifetime child process (`oracle.md`): none is open; a new open gap gets a `Lifetime_LT<nn>_*` test beside the

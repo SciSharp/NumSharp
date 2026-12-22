@@ -117,7 +117,8 @@ namespace NumSharp.Backends
                 result = statement.Run(this, args, @out, where);
 
                 // The result of a value statement is its own operand, which the call therefore keeps.
-                int own = Array.IndexOf(made, result);
+                // By reference: Array.IndexOf would ask NDArray.Equals, which compares the elements of the two arrays.
+                int own = Array.FindIndex(made, a => ReferenceEquals(a, result));
                 if (own >= 0)
                 {
                     buffer = made[own + 1];

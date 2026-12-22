@@ -17,7 +17,8 @@ namespace NumSharp.Tests
         //      where=. np.average, np.select and np.power are right in NumSharp; their nodes are not:
         //        * Average(x, w, axis) BROADCASTS the weights. NumPy aligns one-dimensional weights with the axis, so for a
         //          square x and axis 0 the node weights the wrong axis without an error: [4, 5, 6.33] for [5.29, 6.29, 7.86].
-        //        * Select nonzero-tests a condition np.select refuses, and refuses a default np.select wraps.
+        //        * Select nonzero-tested a condition np.select refuses, and refused a default np.select wraps (fixed 2026-12-22:
+        //          it is np.select, one node, NDExpr.Select.cs).
         //        * Power(uint8, -1) named integer powers where NumPy names the literal that does not fit (fixed 2026-12-22).
         //    - 22,485 calls of every factory over 15 dtypes: no other exception that is not NumPy's.
         //  Two differences are NumSharp-wide, not the node's: a shape mismatch is an IncorrectShapeException (no ValueError)
@@ -123,14 +124,15 @@ namespace NumSharp.Tests
         }
 
         /// <summary>
-        ///     <c>NDExpr.Select</c> has np.select's one dtype over all its choices and the default. Today a chain of two-operand
-        ///     promotions gives (float16, int16, uint16) float64 where NumPy's is float32.
+        ///     Regression pin (fixed 2026-12-22): <c>NDExpr.Select</c> has np.select's one dtype over all its choices and the
+        ///     default. It was a chain of np.where's, whose two-operand promotions give (float16, int16, uint16) float64 where
+        ///     NumPy's is float32.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while the dtype is promoted two at a
+        /// <exception cref="Exception">The assertion framework's failure exception when the dtype is promoted two at a
         ///     time.</exception>
-        /// <remarks>NumPy 2.5.4: <c>np.result_type(*choicelist, default)</c>. The clip half of this 2026-11-21 pin is fixed
-        ///     (<see cref="OpenBugsNDExprReviewTests.Clip_IsOneThreeInputUfunc"/>).</remarks>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-review-2026-11-21-clip-three-input-typing")]
+        /// <remarks>NumPy 2.5.4: <c>np.result_type(*choicelist, default)</c>. The clip half of this 2026-11-21 pin is
+        ///     <see cref="OpenBugsNDExprReviewTests.Clip_IsOneThreeInputUfunc"/>. More in <c>NDEvaluateSelectTests</c>.</remarks>
+        [TestMethod]
         public void Select_HasOneDtypeOverAllItsChoices()
         {
             using var first = np.array(new[] { true, false, false });
@@ -143,15 +145,15 @@ namespace NumSharp.Tests
         }
 
         /// <summary>
-        ///     <c>NDExpr.Select</c> refuses a condition that is not boolean with np.select's <c>TypeError</c>. Today it
-        ///     nonzero-tests the numbers (and the truth of text), so the common slip of passing the values instead of the
-        ///     comparison (<c>Select({ x }, ...)</c> for <c>Select({ x &gt; 0 }, ...)</c>) computes something.
+        ///     Regression pin (fixed 2026-12-22): <c>NDExpr.Select</c> refuses a condition that is not boolean with np.select's
+        ///     <c>TypeError</c>. It took the truth of numbers (and of text), so the common slip of passing the values instead
+        ///     of the comparison (<c>Select({ x }, ...)</c> for <c>Select({ x &gt; 0 }, ...)</c>) computed something.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while a non-boolean condition is
+        /// <exception cref="Exception">The assertion framework's failure exception when a non-boolean condition is
         ///     accepted.</exception>
         /// <remarks>NumPy 2.5.4: <c>invalid entry 0 in condlist: should be boolean ndarray</c>. <c>NDExpr.Where</c>'s
         ///     condition is another matter: np.where does nonzero-test it.</remarks>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-weakspots-2026-12-22-select-condition-dtype")]
+        [TestMethod]
         public void Select_RefusesAConditionThatIsNotBoolean()
         {
             using var x = np.array(new double[] { 1, 0, 3 });
@@ -166,16 +168,16 @@ namespace NumSharp.Tests
         }
 
         /// <summary>
-        ///     A Python-int choice or default beside a small integer array takes that array's dtype and WRAPS, as np.select
-        ///     casts it: <c>np.select([flags], [uint8], 300)</c> is [1, 44, 3]. Today the node raises
+        ///     Regression pin (fixed 2026-12-22): a Python-int choice or default beside a small integer array takes that array's
+        ///     dtype and WRAPS, as np.select casts it: <c>np.select([flags], [uint8], 300)</c> is [1, 44, 3]. The node raised
         ///     <see cref="OverflowError"/>, np.where's answer.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while the node refuses the
+        /// <exception cref="Exception">The assertion framework's failure exception when the node refuses the
         ///     literal.</exception>
         /// <remarks>np.select computes <c>result_type(*choices, default)</c> with the literal weak, then fills the result
         ///     through an unsafe cast; np.where goes through the scalar conversion that checks the range. NumSharp's np.select
         ///     follows NumPy and is the control.</remarks>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-weakspots-2026-12-22-select-literal-wraps")]
+        [TestMethod]
         public void Select_LiteralOutsideTheDtype_Wraps()
         {
             using var flags = np.array(new[] { true, false, true });

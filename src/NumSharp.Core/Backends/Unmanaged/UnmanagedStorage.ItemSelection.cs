@@ -1675,7 +1675,7 @@ namespace NumSharp.Backends
                 }
             }
 
-            NPTypeCode dtype = anyString ? NPTypeCode.String : ResolveChooseDtype(anyStrong, strong, weakRank, anyBeyondInt64);
+            NPTypeCode dtype = anyString ? NPTypeCode.String : ResolveChooseDtype(anyStrong, strong, weakRank, n == 1 && anyBeyondInt64);
             int elemBytes = anyString ? (int)stringDescr.itemsize : InfoOf.GetSize(dtype);
 
             // ── 2) cast each choice to the common dtype (copy only when needed) ───────────
@@ -1867,16 +1867,22 @@ namespace NumSharp.Backends
         ///     NumPy's <c>result_type(*choices)</c> folded with NEP50 weak-scalar rules — the same
         ///     resolution <see cref="np.select"/> uses for its choices (minus the default slot).
         /// </summary>
-        private static NPTypeCode ResolveChooseDtype(bool anyStrong, NPTypeCode strong, int weakRank, bool anyBeyondInt64)
+        /// <param name="anyStrong">Whether some choice is not a Python number.</param>
+        /// <param name="strong">The common dtype of those.</param>
+        /// <param name="weakRank">The highest kind of Python number: 0 none, 1 int, 2 float, 3 complex.</param>
+        /// <param name="loneBeyondInt64">Whether the only choice is a Python int past int64, which NumPy reads as uint64. Beside
+        ///     another choice it is an int like any other: <c>np.choose([0, 1], [5, 2**64 - 1])</c> is int64, [5, -1].</param>
+        /// <returns>The result dtype.</returns>
+        private static NPTypeCode ResolveChooseDtype(bool anyStrong, NPTypeCode strong, int weakRank, bool loneBeyondInt64)
         {
             if (!anyStrong)
             {
-                // All weak literals — the NEP50 defaults; a weak int past int64 lifts to uint64.
+                // All weak literals — the NEP50 defaults.
                 return weakRank switch
                 {
                     3 => NPTypeCode.Complex,
                     2 => NPTypeCode.Double,
-                    _ => anyBeyondInt64 ? NPTypeCode.UInt64 : NPTypeCode.Int64,
+                    _ => loneBeyondInt64 ? NPTypeCode.UInt64 : NPTypeCode.Int64,
                 };
             }
 

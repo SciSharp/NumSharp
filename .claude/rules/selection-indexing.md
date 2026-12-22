@@ -456,7 +456,9 @@ page of every conversion (casts, NumPy's methods, rewrapping, `nd.Unsafe`) is
   and every `NDArray` are strong (NumPy's `type(x) in (int,float,complex) else asarray(x)`), so a weak-int default that
   overflows the resolved dtype WRAPS (`int8` choice + `1000` default → -24); the result dtype is
   `result_type(*choices, default)`, one order-independent reduction (`NDExprTypeRules.PromoteStrongSequence`, never a
-  left fold: `[int16, uint16, float16]` is float32 in every order; parity QA-51). The copies receive what NumPy's
+  left fold: `[int16, uint16, float16]` is float32 in every order; parity QA-51). Python ints alone are int64 whatever
+  their size: `np.select([c], [5], 2**64 - 1)` is [5, -1], and `np.choose` and `np.r_` follow (`np.r_[5, 2**64 - 1]`
+  cannot pack: `OverflowError`); only a LONE int past int64 is uint64. The copies receive what NumPy's
   `np.broadcast_arrays` makes of a weak literal (`np.asarray` of the Python scalar: int64 / float64 / complex128, of the
   choice group's shape), so a C# `byte` beside a uint8 array is refused as NumPy's Python int is (`Cannot cast array data
   from dtype('int64') to dtype('uint8') according to the rule 'same_kind'`). Conditions and choices broadcast in two

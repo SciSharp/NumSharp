@@ -2205,8 +2205,8 @@ namespace NumSharp.Tests.Backends.Iterators
         }
 
         /// <summary>np.select: the FIRST true condition wins; positions where no condition is true take
-        /// the default (weak-int 0 when omitted). Lowered to a reverse Where chain, so the result dtype
-        /// is result_type(*choices, default). Empty / length-mismatch raise NumPy's verbatim text.</summary>
+        /// the default (weak-int 0 when omitted). The result dtype is result_type(*choices, default).
+        /// Empty / length-mismatch raise NumPy's error and verbatim text. NDEvaluateSelectTests has the rest.</summary>
         [TestMethod]
         public void P43_Select_FirstTrueWins_Default_And_Errors()
         {
@@ -2232,11 +2232,11 @@ namespace NumSharp.Tests.Backends.Iterators
 
             // Errors — factory-time, NumPy's verbatim order (length mismatch before emptiness).
             StringAssert.Contains(
-                Assert.ThrowsException<ArgumentException>(() => NDExpr.Select(
+                Assert.ThrowsException<ValueError>(() => NDExpr.Select(
                     new NDExpr[] { NDExpr.Arr(c0) }, new NDExpr[] { NDExpr.Arr(i1), NDExpr.Arr(i2) })).Message,
                 "list of cases must be same length as list of conditions");
             StringAssert.Contains(
-                Assert.ThrowsException<ArgumentException>(() => NDExpr.Select(
+                Assert.ThrowsException<ValueError>(() => NDExpr.Select(
                     Array.Empty<NDExpr>(), Array.Empty<NDExpr>())).Message,
                 "select with an empty condition list is not possible");
         }

@@ -612,8 +612,8 @@ namespace NumSharp.Tests
         //  resolves one loop over result_type(x, lo, hi) and casts all three operands to it first. The two differ when:
         //    - the promotion is not associative: (int16, uint16, float16) is float32 in NumPy and float64 pairwise
         //      (int16 with uint16 is int32, int32 with float16 is float64). np.clip itself promoted pairwise too. NDExpr.Select,
-        //      a chain of Where nodes, has the same typing against np.select's result_type(*choices, default):
-        //      OpenBugsNDExprTests.Select_HasOneDtypeOverAllItsChoices;
+        //      a chain of Where nodes, had the same typing against np.select's result_type(*choices, default), fixed the same
+        //      day (OpenBugsNDExprTests.Select_HasOneDtypeOverAllItsChoices);
         //    - a weak literal bound meets x before it meets the wider bound: Clip(float32, 0.1, float64) clips to
         //      float32(0.1) = 0.10000000149011612 where NumPy clips to 0.1;
         //    - x and lo are float16 and hi is wider: the first half runs NumPy's HALF tie rule (a tie keeps x) where

@@ -131,12 +131,15 @@ namespace NumSharp.Backends.Iteration
             if (inputTypes is null) throw new ArgumentNullException(nameof(inputTypes));
             try
             {
-                return CompileAt(inputTypes, outputType, cacheKey, divide: true);
+                return ExpandAndCompile();
             }
             catch (InsufficientExecutionStackException)
             {
-                return NDExprStack.OnLargeStack(() => CompileAt(inputTypes, outputType, cacheKey, divide: true));
+                return NDExprStack.OnLargeStack(ExpandAndCompile);
             }
+
+            NDInnerLoopFunc ExpandAndCompile()
+                => (Holds(NDExprContent.Select) ? SelectNode.Expand(this, null) : this).CompileAt(inputTypes, outputType, cacheKey, divide: true);
         }
 
         /// <summary><see cref="Compile(NPTypeCode[], NPTypeCode, string)"/> of the whole tree or of a part of it.</summary>
@@ -311,7 +314,7 @@ namespace NumSharp.Backends.Iteration
         // LogicalAnd/Or/Xor are a DEDICATED node (LogicalNode), not the 4.2
         // mechanical BinaryOp route: their result is always Boolean via a
         // NONZERO-TEST of each operand at its OWN dtype (`(a != 0) op (b != 0)`),
-        // which no engine BinaryOp expresses. Select is a chain of WhereNodes;
+        // which no engine BinaryOp expresses. Select is a node of its own (NDExpr.Select.cs);
         // Clip has a node of its own (NDExpr.Clip.cs).
         // ===================================================================
 
@@ -348,40 +351,38 @@ namespace NumSharp.Backends.Iteration
         public static NDExpr LogicalXor(NDExpr a, NDExpr b) => new LogicalNode(LogicalOp.Xor, a, b);
 
         /// <summary>
-        /// Piecewise selection (np.select): each output element is drawn from the choice whose condition
-        /// is true, the FIRST matching condition winning; positions where every condition is false take
-        /// <paramref name="default"/>. Lowered to a reverse <see cref="Where"/> chain
-        /// (<c>where(c0, v0, where(c1, v1, … where(cN, vN, default)))</c>), so the result dtype is
-        /// <c>result_type(*choices, default)</c> (the nested where nodes compose the same promotion) and
-        /// the conditions are nonzero-tested at their own dtype exactly like <see cref="Where"/>'s
-        /// condition — in practice each is a Boolean comparison, matching np.select's bool condlist.
+        /// Takes each element from the first choice whose condition holds there: <c>np.select(condlist, choicelist, default)</c>,
+        /// with its dtype and its treatment of literals. <see cref="Switch"/> is the chain of <see cref="Where"/>s, which differs
+        /// in both and accepts numbers as conditions.
         /// </summary>
-        /// <param name="condlist">The conditions, outermost (highest priority) first.</param>
-        /// <param name="choicelist">The choices, aligned with <paramref name="condlist"/>.</param>
-        /// <param name="default">The fill where no condition is true; <c>null</c> ≙ NumPy's default weak-int <c>0</c>.</param>
-        /// <returns>An expression node selecting per element from the first true condition's choice.</returns>
-        /// <exception cref="ArgumentNullException"><paramref name="condlist"/> or <paramref name="choicelist"/> (or an element) is null.</exception>
-        /// <exception cref="ArgumentException">The lists differ in length (NumPy "list of cases must be same length as list of conditions"), or <paramref name="condlist"/> is empty (NumPy "select with an empty condition list is not possible").</exception>
+        /// <param name="condlist">The conditions, bool each; where several hold, the first one counts.</param>
+        /// <param name="choicelist">As many choices.</param>
+        /// <param name="default">The value where no condition holds; null is np.select's own default, the literal 0.</param>
+        /// <returns>An expression node with the choices' and the default's common dtype, promoted over all of them together.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="condlist"/>, <paramref name="choicelist"/> or an element of one
+        /// is null.</exception>
+        /// <exception cref="ValueError">The lists differ in length (<c>list of cases must be same length as list of
+        /// conditions</c>), or are empty (<c>select with an empty condition list is not possible</c>).</exception>
+        /// <remarks>
+        /// <para>A literal is cast to that dtype and never refused for its size: <c>Select({ c }, { int8 }, 300)</c> has 44 where
+        /// <c>c</c> is false, and <see cref="Where"/> an <see cref="OverflowError"/>. An integer literal in
+        /// <paramref name="choicelist"/> beside unsigned integers is an <see cref="InvalidCastException"/> when the expression is
+        /// evaluated, however small it is; as the default it is not.</para>
+        /// <para>A condition that is not bool is a <see cref="TypeError"/> when the expression is evaluated.</para>
+        /// <para>np.select evaluates every choice for every element. Here only the chosen one is computed, which shows when a
+        /// choice calls a delegate or would raise.</para>
+        /// </remarks>
         public static NDExpr Select(NDExpr[] condlist, NDExpr[] choicelist, NDExpr @default = null)
         {
             if (condlist is null) throw new ArgumentNullException(nameof(condlist));
             if (choicelist is null) throw new ArgumentNullException(nameof(choicelist));
-            // NumPy validation ORDER + verbatim text: length mismatch before emptiness.
+            // np.select's order: a difference in length is reported before emptiness.
             if (condlist.Length != choicelist.Length)
-                throw new ArgumentException("list of cases must be same length as list of conditions");
+                throw new ValueError("list of cases must be same length as list of conditions");
             if (condlist.Length == 0)
-                throw new ArgumentException("select with an empty condition list is not possible");
-
-            // First-true-wins ⇒ fold from the LAST pair inward so condlist[0] is the OUTERMOST where.
-            NDExpr result = @default ?? Const(0);
-            for (int i = condlist.Length - 1; i >= 0; i--)
-            {
-                var cond = condlist[i] ?? throw new ArgumentNullException(nameof(condlist));
-                var choice = choicelist[i] ?? throw new ArgumentNullException(nameof(choicelist));
-                result = new WhereNode(cond, choice, result);
-            }
-
-            return result;
+                throw new ValueError("select with an empty condition list is not possible");
+            // Copies: the lists stay the caller's, who may fill them again for the next expression.
+            return new SelectNode((NDExpr[])condlist.Clone(), (NDExpr[])choicelist.Clone(), @default ?? Const(0));
         }
 
         /// <summary>
@@ -1534,15 +1535,25 @@ namespace NumSharp.Backends.Iteration
                     il.Emit(AsDouble() != 0.0 || (_kind == NDExprLiteralKind.Complex && _c != System.Numerics.Complex.Zero)
                         ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0);
                     return;
+                // The IL stack holds sub-64-bit integers as int32 bit patterns — a uint32 above
+                // int.MaxValue is its two's-complement image, exactly what Ldc_I4 wants. A narrower one has to be
+                // in its dtype's range: what reads it from the stack (a comparison) takes all 32 bits. NumPy's typing
+                // lets no other literal through; Compile's single dtype does.
                 case NPTypeCode.Byte:
+                    il.Emit(OpCodes.Ldc_I4, (int)unchecked((byte)AsInt64()));
+                    return;
                 case NPTypeCode.SByte:
+                    il.Emit(OpCodes.Ldc_I4, (int)unchecked((sbyte)AsInt64()));
+                    return;
                 case NPTypeCode.Int16:
+                    il.Emit(OpCodes.Ldc_I4, (int)unchecked((short)AsInt64()));
+                    return;
                 case NPTypeCode.UInt16:
+                case NPTypeCode.Char:
+                    il.Emit(OpCodes.Ldc_I4, (int)unchecked((ushort)AsInt64()));
+                    return;
                 case NPTypeCode.Int32:
                 case NPTypeCode.UInt32:
-                case NPTypeCode.Char:
-                    // The IL stack holds sub-64-bit integers as int32 bit patterns — a uint32 above
-                    // int.MaxValue is its two's-complement image, exactly what Ldc_I4 wants.
                     il.Emit(OpCodes.Ldc_I4, unchecked((int)AsInt64()));
                     return;
                 case NPTypeCode.Half:
@@ -2328,14 +2339,14 @@ namespace NumSharp.Backends.Iteration
             {
                 ctx.EmitScalar(il, _child);
                 il.EmitCall(OpCodes.Call, s_complexRealForCast, null);        // Complex -> double (real part)
-                DirectILKernelGenerator.EmitConvertTo(il, NPTypeCode.Double, _target);
+                DirectILKernelGenerator.EmitAssignmentConversion(il, NPTypeCode.Double, _target);
                 return;
             }
 
             // Everything else — real→real, int→int, float→int (NumPy-faithful Converts.*), any→complex,
-            // real↔half, decimal — is what EmitConvertTo handles bit-exactly at node edges.
+            // real↔half — is what EmitConvertTo handles bit-exactly at node edges; decimal is the arrays' own cast.
             ctx.EmitScalar(il, _child);
-            DirectILKernelGenerator.EmitConvertTo(il, childType, _target);
+            DirectILKernelGenerator.EmitAssignmentConversion(il, childType, _target);
         }
 
         // Never invoked: CanEmitVectorV2 returns false, so no tree containing a CastNode takes the
@@ -2861,12 +2872,31 @@ namespace NumSharp.Backends.Iteration
         private readonly NDExpr _cond;
         private readonly NDExpr _a;
         private readonly NDExpr _b;
+        private readonly NPTypeCode _dtype;   // Empty: promoted over the two branches
 
-        public WhereNode(NDExpr cond, NDExpr a, NDExpr b)
+        /// <summary><c>np.where(cond, a, b)</c>, whose dtype is promoted over the two branches.</summary>
+        /// <param name="cond">The condition; a number is true when it is not 0.</param>
+        /// <param name="a">The values where it holds.</param>
+        /// <param name="b">The values elsewhere.</param>
+        /// <exception cref="ArgumentNullException">An operand is null.</exception>
+        public WhereNode(NDExpr cond, NDExpr a, NDExpr b) : this(cond, a, b, NPTypeCode.Empty)
+        {
+        }
+
+        /// <summary>A choice between two values whose dtype is given: a case of an np.select, which promotes over all of its
+        /// cases (<see cref="SelectNode.Expand"/>).</summary>
+        /// <param name="cond">The condition.</param>
+        /// <param name="a">The values where it holds.</param>
+        /// <param name="b">The values elsewhere.</param>
+        /// <param name="dtype">The dtype both are converted to; it must hold a literal among them exactly.
+        /// <see cref="NPTypeCode.Empty"/> to promote it over the two.</param>
+        /// <exception cref="ArgumentNullException">An operand is null.</exception>
+        internal WhereNode(NDExpr cond, NDExpr a, NDExpr b, NPTypeCode dtype)
         {
             _cond = Reads(cond, nameof(cond));
             _a = Reads(a, nameof(a));
             _b = Reads(b, nameof(b));
+            _dtype = dtype;
         }
 
         /// <inheritdoc/>
@@ -2899,12 +2929,12 @@ namespace NumSharp.Backends.Iteration
             il.Emit(OpCodes.Brfalse, lblElse);
 
             ctx.EmitScalar(il, _a);
-            DirectILKernelGenerator.EmitConvertTo(il, ctx.TypeOf(_a), my);
+            DirectILKernelGenerator.EmitAssignmentConversion(il, ctx.TypeOf(_a), my);
             il.Emit(OpCodes.Br, lblEnd);
 
             il.MarkLabel(lblElse);
             ctx.EmitScalar(il, _b);
-            DirectILKernelGenerator.EmitConvertTo(il, ctx.TypeOf(_b), my);
+            DirectILKernelGenerator.EmitAssignmentConversion(il, ctx.TypeOf(_b), my);
 
             il.MarkLabel(lblEnd);
         }
@@ -2996,7 +3026,10 @@ namespace NumSharp.Backends.Iteration
         /// <inheritdoc/>
         internal override void WriteNode(StringBuilder sb, NDExprSignature nodes)
         {
-            sb.Append("Where(");
+            sb.Append("Where");
+            if (_dtype != NPTypeCode.Empty)
+                sb.Append(_dtype);
+            sb.Append('(');
             nodes.Write(_cond);
             sb.Append(',');
             nodes.Write(_a);

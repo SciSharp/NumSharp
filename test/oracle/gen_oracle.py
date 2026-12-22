@@ -16164,6 +16164,8 @@ _EV_COMBINATOR = {
     "lerp": lambda a, b, t: a + (b - a) * t,
     # np.clip itself, a node of its own (block C16); either bound may be no:0
     "clip": lambda x, lo, hi: np.clip(x, lo, hi),
+    # np.select itself (block C17): the conditions, as many choices, the default (no:0 leaves it to np.select, which says 0)
+    "select": lambda *a: np.select(list(a[:len(a) // 2]), list(a[len(a) // 2:-1]), *([] if a[-1] is None else [a[-1]])),
 }
 
 _EV_TOKEN = re.compile(r"\s*([A-Za-z_][A-Za-z0-9_]*(?::[^,()]+)?|[(),])")
@@ -17886,6 +17888,62 @@ def gen_evaluate():
             x, lo, hi = _c16(c16_clipped, (4, 6), dx, si), _c16([0.0, -0.0], ls, dl), _c16([0.0, 1.0, 2.0], hs, dh)
             for lname, base, view in list(_c12_views(x))[di % 2::2]:
                 emit("clip(in0,in1,in2)", [(base, base if view is None else view), (lo, lo), (hi, hi)], f"still/{lname}", cid_tag=f"c16/{dx},{dl},{dh}/clip({ls},{hs})")
+
+    # ---- C17. np.select (fix of 2026-12-22) ------------------------------------------------------------------------
+    # One dtype over all the choices and the default, which a chain of np.where does not always have (NEP 50's promotion is not
+    # associative). A literal is cast to it, where np.where's has to fit: the default whatever it is, a choice only under
+    # 'same_kind', which refuses an int beside unsigned integers. A condition has to be bool.
+    verbatim += ("should be boolean ndarray", "according to the rule 'same_kind'")
+    c17_literals = ["no:0", "li:300", "li:-1", "li:9007199254740993", "li:1152921573326323713", "lu:18446744073709551615",
+                    "lf:0.1", "lf:nan", "lc:0;1", "lb:1"]
+    two = "gt(in0,li:0),lt(in1,li:2)"
+    templates_c17 = [f"select({two},in0,in1,{d})" for d in c17_literals] \
+        + [f"select({two},in0,{v},in1)" for v in c17_literals[1:]] \
+        + [f"select({two},{v},{w},{d})" for v, w, d in (("li:5", "lu:18446744073709551615", "no:0"), ("li:1", "li:-1", "li:300"), ("lb:1", "lb:0", "lb:1"),
+                                                      ("lb:1", "li:7", "no:0"), ("li:2", "lf:0.5", "no:0"), ("lf:1.5", "li:3", "lc:1;2"))] \
+        + [f"select({two},in0,in1,in0)", f"add(mul(select({two},in0,in1,li:7),in0),li:1)", "select(gt(in0,in1),select(lt(in0,li:3),in1,li:300),in0)",
+           "select(gt(in0,in1),in0,select(lt(in0,li:3),in1,li:300))", f"s=select({two},in0,mul(in1,li:2),li:-1)|add(mul(s,s),s)",
+           "where(in0,select(gt(in1,li:0),in1,li:300),in0)", "select(in0,in1,no:0)", "select(gt(in0,li:0),in1,in0,in1,no:0)"]
+    for ei, expr in enumerate(templates_c17):
+        for pi, (sa, sb) in enumerate(pair_dts_c14 + [("uint8", "uint8"), ("uint16", "uint16"), ("uint32", "uint64"), ("int16", "int16")]):
+            ln, fn = c14_layouts[(ei + pi) % len(c14_layouts)]
+            ba, va, bb, vb = fn(np.dtype(sa), np.dtype(sb))
+            emit(expr, [(ba, va), (bb, vb)], ln, cid_tag=f"c17/{sa},{sb}/{expr}")
+    # the dtype: every ordered triple two promotions of two get wrong, and some of the others
+    first, second = np.array([[1, 0, 0], [0, 1, 0]], bool), np.array([1, 1, 0], bool)
+    for ti, (d0, d1, d2) in enumerate((a, b, c) for a in c16_dtypes for b in c16_dtypes for c in c16_dtypes):
+        if np.result_type(np.dtype(d0), np.result_type(np.dtype(d1), np.dtype(d2))) == np.result_type(np.dtype(d0), np.dtype(d1), np.dtype(d2)) and ti % 13:
+            continue
+        v0, v1, v2 = (_c16([-1.0, 2.0, 99.0, 7.0, 0.5], shape, d, ti % 5) for shape, d in (((2, 3), d0), ((2, 1), d1), ((3,), d2)))
+        emit("select(in0,in1,in2,in3,in4)", [(o, o) for o in (first, second, v0, v1, v2)], "select/dtypes", cid_tag=f"c17/{d0},{d1},{d2}")
+    # what stands still: 0-d conditions, choices and defaults, alone (np.select then has a scalar to refuse) and beside arrays
+    yes, no_ = np.array(True), np.array(False)
+    for di, dt in enumerate(("uint8", "int8", "uint32", "float32", "float64", "bool")):
+        k, v = np.array(3, dt), _c16([-1.0, 2.0, 99.0, 7.0], (4,), dt)
+        flags = np.array([True, False, False, True])
+        for expr, ops in (("select(in0,li:5,in1)", (yes, k)), ("select(in0,in1,li:300)", (no_, k)), ("select(in0,li:5,in1)", (flags, k)),
+                          ("select(in0,in1,li:300)", (flags, k)), ("select(in0,in2,in1,in3,li:-1)", (yes, flags, v, k)), ("select(in0,in2,in1,in3,li:-1)", (no_, flags, v, k)),
+                          ("select(in0,li:1,li:2)", (flags,)), ("select(lb:0,lb:1,in0,li:300)", (v,))):
+            emit(expr.replace("in0,in2,in1,in3", "in0,in1,in2,in3"), [(o, o) for o in ops], "select/still", cid_tag=f"c17/{dt}/{expr}")
+    # as an operand of the statements an evaluation runs on their own, and of a reduction
+    for di, dt in enumerate(("float64", "float32", "int64", "uint8")):
+        a, b = _c12_values((3, 17), dt, 26000 + di), _c12_values((17,), dt, 26100 + di)
+        chosen = "select(gt(in0,li:2),lt(in1,li:4),in1,mul(in0,li:2),li:300)"
+        for lname, base, view in _c12_views(a):
+            view = base if view is None else view
+            for expr in (f"fmax({chosen},in1)", f"pow(in0,select(gt(in1,li:2),li:2,li:1))", f"clip(in0,{chosen},no:0)", f"clip(in0,no:0,select(gt(in0,in1),in1,in0))"):
+                emit(expr, [(base, view), (b, b)], "select/operand", cid_tag=f"c17/{dt}/{lname}")
+            if lname == "f":
+                continue                            # np.select's result is C-ordered whatever it reads: the order of a sum over it
+            for kind in ("sum", "mean", "max", "argmin", "var"):
+                for ax in (None, 0, 1):
+                    emit(chosen, [(base, view), (b, b)], "select/reduction", params={"reduce": {"kind": kind, "axis": ax, "keepdims": False}}, cid_tag=f"c17/{dt}/{kind}/{lname}")
+    # forty cases, several kernels over blocks, at one dtype
+    for di, (dt, count) in enumerate((("float64", 1100), ("float32", 2100), ("int16", 2110))):
+        which, a = np.resize(np.arange(47), count).astype("int32"), _c12_values((count,), dt, 26200 + di)
+        for last in ("li:300", "lf:0.5"):
+            cases_ = [f"eq(in0,li:{k})" for k in range(40)] + [f"add(in1,li:{k})" if k % 3 else f"cast_{('uint16', 'float16')[k % 2]}(in0)" for k in range(40)]
+            emit(f"select({','.join(cases_)},{last})", [(which, which), (a, a)], "select/large", cid_tag=f"c17/{dt}[{count}]")
 
     if skipped:
         print(f"  (skipped {skipped} evaluate cells: NumPy raised a non-verbatim error, or complex64 width)")

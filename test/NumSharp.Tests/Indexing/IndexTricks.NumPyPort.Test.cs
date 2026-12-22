@@ -101,6 +101,14 @@ namespace NumSharp.Tests.Indexing
 
             // np.r_[np.array([1], np.uint64), 2**64 - 1] -> [1, 18446744073709551615]
             np.r_[np.array(new ulong[] { 1 }), ulong.MaxValue].ToArray<ulong>().Should().Equal(1UL, ulong.MaxValue);
+            // Ints alone are int64 (np.result_type(5, 2**64 - 1)), which cannot pack the larger one: np.r_[5, 2**64 - 1],
+            // np.r_[2**64 - 1, 2**64 - 1], np.r_[True, 2**64 - 1] -> the text of a C long (a uint64 array before). Alone,
+            // np.r_[2**64 - 1] is a uint64.
+            foreach (var pair in new Action[] { () => _ = np.r_[5, ulong.MaxValue], () => _ = np.r_[ulong.MaxValue, ulong.MaxValue], () => _ = np.r_[true, ulong.MaxValue] })
+                pair.Should().ThrowExactly<OverflowError>().WithMessage("Python int too large to convert to C long");
+            np.r_[ulong.MaxValue].ToArray<ulong>().Should().Equal(ulong.MaxValue);
+            // np.r_[2**64 - 1, 1.5] -> [1.8446744073709552e+19, 1.5]
+            np.r_[ulong.MaxValue, 1.5].ToArray<double>().Should().Equal(18446744073709551615.0, 1.5);
             // np.r_[np.array([1], np.int8), 100] -> int8 [1, 100]; np.r_[np.array([True]), 2] -> int64 [1, 2]
             var small = np.r_[np.array(new sbyte[] { 1 }), 100];
             small.dtype.Should().Be(np.int8);

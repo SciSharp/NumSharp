@@ -942,12 +942,13 @@ namespace NumSharp
 
             if (!anyStrong)
             {
-                // All literals — NEP50 defaults. An integer literal past int64 lifts the default
-                // to uint64 (NumPy: result_type(2**63) and result_type(2**64-1) are both uint64).
+                // All literals — NEP50 defaults. An integer literal past int64 is uint64 alone and an int like any other
+                // beside a second entry (NumPy: result_type(2**64-1) is uint64, result_type(5, 2**64-1) int64, and then
+                // np.r_[5, 2**64-1] cannot pack it: OverflowError).
                 return weak switch
                 {
                     ConcatWeakKind.Bool => NPTypeCode.Boolean,
-                    ConcatWeakKind.Int => anyBeyondInt64 ? NPTypeCode.UInt64 : NPTypeCode.Int64,
+                    ConcatWeakKind.Int => anyBeyondInt64 && objs.Count == 1 ? NPTypeCode.UInt64 : NPTypeCode.Int64,
                     ConcatWeakKind.Float => NPTypeCode.Double,
                     _ => NPTypeCode.Complex
                 };

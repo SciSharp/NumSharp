@@ -509,7 +509,7 @@ namespace NumSharp.Backends.Iteration
             var b = _b.BindArrays(ctx);
             return ReferenceEquals(c, _cond) && ReferenceEquals(a, _a) && ReferenceEquals(b, _b)
                 ? this
-                : new WhereNode(c, a, b);
+                : new WhereNode(c, a, b, _dtype);
         }
     }
 
@@ -590,10 +590,13 @@ namespace NumSharp.Backends.Iteration
         /// <inheritdoc/>
         /// <exception cref="InvalidOperationException">Always: a kernel reads its operands from the iterator, so binding
         /// replaces every array by its operand number first.</exception>
-        public override void EmitScalar(ILGenerator il, NDExprCompileContext ctx)
-            => throw new InvalidOperationException(
-                "ArrayNode must be bound before compilation — evaluate the tree via np.evaluate, " +
-                "or rewrite array leaves to NDExpr.Input(i) and pass the arrays to the iterator.");
+        public override void EmitScalar(ILGenerator il, NDExprCompileContext ctx) => throw NotBound();
+
+        /// <summary>The refusal of a compile that meets an embedded array.</summary>
+        /// <returns>The exception, for the caller to throw.</returns>
+        internal static InvalidOperationException NotBound()
+            => new("ArrayNode must be bound before compilation — evaluate the tree via np.evaluate, " +
+                   "or rewrite array leaves to NDExpr.Input(i) and pass the arrays to the iterator.");
 
         /// <inheritdoc/>
         /// <exception cref="InvalidOperationException">Always (see <see cref="EmitScalar"/>).</exception>

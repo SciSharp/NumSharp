@@ -341,8 +341,9 @@ namespace NumSharp.Tests.DTypes
         ///     Python int by value: <c>np.result_type(2**63)</c> and <c>np.result_type(2**64 - 1)</c> are uint64, a smaller int
         ///     int64, a float float64, a complex complex128. Among other operands the literal is weak and its value never
         ///     matters (<c>np.result_type(np.uint8, 2**63)</c> is uint8; two big ints meet in the abstract class, int64).
-        ///     All probed against 2.4.2. C# literals bind <c>np.result_type</c>'s NDArray overloads, so the object form is
-        ///     spelled with an explicit <c>object[]</c> here.
+        ///     All probed against 2.4.2. C# literals bind <c>np.result_type</c>'s NDArray overloads
+        ///     (<see cref="ResultType_ReadsACSharpNumberAsAPythonNumber"/>), so the object form is spelled with an explicit
+        ///     <c>object[]</c> here.
         /// </summary>
         [TestMethod]
         public void ResultType_LoneLiteral_IsDiscoveredByValue()
@@ -357,6 +358,30 @@ namespace NumSharp.Tests.DTypes
             np.result_type(new object[] { new Complex(0, 1) }).Should().BeSameAs(DType.Complex);
             np.result_type(new object[] { DType.Byte, 9223372036854775808UL }).Should().BeSameAs(DType.Byte);
             np.result_type(new object[] { 9223372036854775808UL, 9223372036854775808UL }).Should().BeSameAs(DType.Int64);
+        }
+
+        /// <summary>
+        ///     A C# number beside an array is a Python number in every spelling: C# converts it to a 0-d array for the overloads
+        ///     that take arrays, and it still adopts the other operand's dtype. <c>np.result_type(np.array([1], np.int8), 300)</c>
+        ///     is int8 (it was int32). An explicit 0-d array is an array.
+        /// </summary>
+        [TestMethod]
+        public void ResultType_ReadsACSharpNumberAsAPythonNumber()
+        {
+            NDArray i8 = np.array(new sbyte[] { 1 }), f4 = np.array(new[] { 1f }), flag = np.array(new[] { true });
+            foreach (var (what, actual, expected) in new[]
+                     {
+                         ("(int8, 300)", np.result_type(i8, 300), DType.SByte), ("(300, int8)", np.result_type(300, i8), DType.SByte),
+                         ("(int8, 1.5)", np.result_type(i8, 1.5), DType.Double), ("(float32, 1.5)", np.result_type(f4, 1.5), DType.Single),
+                         ("(bool, 5)", np.result_type(flag, 5), DType.Int64), ("(float32, 1j)", np.result_type(f4, new Complex(0, 1)), DType.Complex),
+                         ("(int8, 5, float32)", np.result_type(i8, 5, f4), DType.Single), ("(int8, 5, 1.5)", np.result_type(i8, 5, 1.5), DType.Double),
+                         ("(5)", np.result_type(5), DType.Int64), ("(5, 6)", np.result_type(5, 6), DType.Int64),
+                         ("(2**64 - 1)", np.result_type(ulong.MaxValue), DType.UInt64), ("(5, 2**64 - 1)", np.result_type(5, ulong.MaxValue), DType.Int64),
+                         ("(5, 1.5)", np.result_type(5, 1.5), DType.Double), ("(5, None)", np.result_type(5, (NDArray)null), DType.Double),
+                         ("(int8, np.array(300))", np.result_type(i8, np.array(300)), DType.Int32), ("(int8, True)", np.result_type(i8, true), DType.SByte),
+                         ("(int8, float16(1))", np.result_type(i8, (Half)1), DType.Half),
+                     })
+                actual.Should().BeSameAs(expected, "np.result_type{0}", what);
         }
 
         /// <summary>

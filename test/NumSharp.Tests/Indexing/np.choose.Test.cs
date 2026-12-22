@@ -406,6 +406,35 @@ public class ChooseTests
         act.Should().Throw<ValueError>().WithMessage("0-length sequence.");
     }
 
+    /// <summary>
+    ///     Python ints among themselves are int64 whatever their size: <c>np.choose([0, 1], [5, 2**64 - 1])</c> is
+    ///     array([5, -1]). Only a lone choice past int64 is uint64, the dtype of its own array (it was uint64 beside
+    ///     others too).
+    /// </summary>
+    [TestMethod]
+    public void Choose_PythonIntsPastInt64()
+    {
+        var index = np.array(new[] { 0, 1 });
+        foreach (var (choices, expected) in new[]
+                 {
+                     (new object[] { 5, ulong.MaxValue }, new long[] { 5, -1 }),
+                     (new object[] { ulong.MaxValue, 1UL << 63 }, new[] { -1, long.MinValue }),
+                     (new object[] { true, ulong.MaxValue }, new long[] { 1, -1 }),
+                 })
+        {
+            var r = np.choose(index, choices);
+            r.GetTypeCode.Should().Be(NPTypeCode.Int64);
+            r.ToArray<long>().Should().Equal(expected);
+        }
+
+        // np.choose([0, 0], [2**64 - 1]): array([18446744073709551615, 18446744073709551615], dtype=uint64)
+        var lone = np.choose(np.array(new[] { 0, 0 }), new object[] { ulong.MaxValue });
+        lone.GetTypeCode.Should().Be(NPTypeCode.UInt64);
+        lone.ToArray<ulong>().Should().Equal(ulong.MaxValue, ulong.MaxValue);
+        // np.choose([0, 1], [2**64 - 1, 1.5]): array([1.84467441e+19, 1.50000000e+00])
+        np.choose(index, new object[] { ulong.MaxValue, 1.5 }).ToArray<double>().Should().Equal(18446744073709551615.0, 1.5);
+    }
+
     [TestMethod]
     public void Choose_FloatIndex_Throws()
     {

@@ -1336,7 +1336,9 @@ mechanical route.
   NumPy 2.4.2, no ULP excuse** (an integer/mask combination, no host-libm) — verified vector==scalar.
   Oracle: `land`/`lor`/`lxor` in `_EV_BINARY` + a new block A3 (the three ops over all pair layouts ×
   dtypes, plus two composites); `NDExprNodeTag.Logical = 13`.
-- **`Select(condlist, choicelist, default=null)`** — a pure LOWERING to a reverse `Where` chain
+- **`Select(condlist, choicelist, default=null)`** — a node of its own since 2026-12-22 (`NDExpr.Select.cs`): one dtype over
+  the choices and the default, literals cast to it, bool conditions, np.select's refusals; its kernel is still the chain. It
+  landed as a pure LOWERING to a reverse `Where` chain
   (`where(c0, v0, where(c1, v1, … where(cN, vN, default)))`, so condlist[0] is outermost and the FIRST
   true condition wins). `default` null ≙ NumPy's weak-int `0`. Result dtype = `result_type(*choices,
   default)` (the nested where nodes compose the same promotion), and the conditions are nonzero-tested

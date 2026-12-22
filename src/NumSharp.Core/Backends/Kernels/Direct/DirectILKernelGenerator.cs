@@ -1329,6 +1329,34 @@ namespace NumSharp.Backends.Kernels
             });
 
         /// <summary>
+        /// Emits the conversion an ASSIGNMENT makes: astype, np.copyto, the branches of np.where. It is
+        /// <see cref="EmitConvertTo"/> except beside decimal.
+        /// </summary>
+        /// <param name="il">The IL stream; the value on its stack is replaced by the converted one.</param>
+        /// <param name="from">The value's dtype.</param>
+        /// <param name="to">The dtype wanted.</param>
+        /// <exception cref="InvalidOperationException">The conversion table has no such pair (a kernel defect).</exception>
+        /// <remarks>
+        /// An operand of arithmetic becomes a decimal by the C# operators: a float32 is rounded to 7 digits, and a value the
+        /// other side cannot hold is an OverflowException in the middle of the loop. The arrays are cast by the
+        /// <see cref="Converts"/> table, which wraps an integer, makes 0 of what a decimal cannot hold and takes a float32 for
+        /// the double it is: <c>float32(0.1)</c> is 0.100000001490116.
+        /// </remarks>
+        internal static void EmitAssignmentConversion(ILGenerator il, NPTypeCode from, NPTypeCode to)
+        {
+            // A bool is normalized to 0 or 1 first, which EmitConvertTo does.
+            if (from == to || from != NPTypeCode.Decimal && to != NPTypeCode.Decimal || from == NPTypeCode.Boolean)
+            {
+                EmitConvertTo(il, from, to);
+                return;
+            }
+
+            string name = "To" + to;
+            il.EmitCall(OpCodes.Call, typeof(Converts).GetMethod(name, BindingFlags.Public | BindingFlags.Static, null, new[] { GetClrType(from) }, null)
+                ?? throw new InvalidOperationException($"Converts.{name}({GetClrType(from).Name}) not found."), null);
+        }
+
+        /// <summary>
         /// Emit decimal-specific conversions.
         /// </summary>
         private static void EmitDecimalConversion(ILGenerator il, NPTypeCode from, NPTypeCode to)
