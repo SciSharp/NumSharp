@@ -171,6 +171,7 @@ namespace NumSharp.Backends
         /// <param name="options">The resolved keywords.</param>
         /// <returns>The evaluated array, or <paramref name="out"/> holding it.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="expr"/> is null.</exception>
+        /// <exception cref="ObjectDisposedException">An array of the call was disposed.</exception>
         [NDScoped] // engine boundary: any leaf wrappers BindArrays mints are reclaimed; the fused result (or @out) is yielded
         private unsafe NDArray EvaluateTree(NDExpr expr, NDArray @out, in NDEvaluateOptions options)
         {
@@ -179,7 +180,36 @@ namespace NumSharp.Backends
             // The root's slot, else the global structural cache, else a build — and the distinct arrays the
             // tree references in binding order (the operand list the program was compiled against).
             var program = expr.GetProgram(null, out var operands);
+            ThrowIfDisposed(operands, @out, options.Where);
             return EvaluateCore(program, operands, @out, options);
+        }
+
+        /// <summary>
+        /// Refuses an evaluation that would touch a disposed array. A tree or a handle that is kept for a hot loop outlives the
+        /// moment its arrays were captured, and a disposed array's buffer goes to the next one of its size: the evaluation would
+        /// compute with another array's values, and write into it.
+        /// </summary>
+        /// <param name="operands">The arrays the expression reads.</param>
+        /// <param name="out">The caller's result array, or null.</param>
+        /// <param name="where">The caller's mask, or null.</param>
+        /// <exception cref="ObjectDisposedException">One of them was disposed; the text says which.</exception>
+        /// <remarks>
+        /// Once per evaluation, a volatile read per array. A view holds a reference of its own on the memory, so it stays usable
+        /// when the array it was taken from is disposed. An array that is disposed by another thread during the evaluation is not
+        /// caught.
+        /// </remarks>
+        private static void ThrowIfDisposed(NDArray[] operands, NDArray @out, NDArray where)
+        {
+            for (int i = 0; i < operands.Length; i++)
+                if (operands[i].IsDisposed)
+                    throw Disposed(string.Create(CultureInfo.InvariantCulture, $"operand {i} (counted from 0, each array once)"));
+            if (@out is { IsDisposed: true })
+                throw Disposed("out=");
+            if (where is { IsDisposed: true })
+                throw Disposed("where=");
+
+            static ObjectDisposedException Disposed(string what)
+                => new(nameof(NDArray), $"Cannot evaluate over a disposed NDArray: {what} was disposed, and its buffer may already belong to another array.");
         }
 
         /// <summary>
@@ -193,6 +223,7 @@ namespace NumSharp.Backends
         /// <returns>The evaluated array, or <paramref name="out"/> holding it.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="expr"/> is null, or an operand is.</exception>
         /// <exception cref="ArgumentException"><paramref name="operands"/> is empty.</exception>
+        /// <exception cref="ObjectDisposedException">An array of the call was disposed.</exception>
         private unsafe NDArray EvaluateOperands(NDExpr expr, NDArray[] operands, NDArray @out, in NDEvaluateOptions options)
         {
             if (expr is null) throw new ArgumentNullException(nameof(expr));
@@ -204,6 +235,7 @@ namespace NumSharp.Backends
                     throw new ArgumentNullException(nameof(operands), "no operand may be null.");
 
             var program = expr.GetProgram(operands);
+            ThrowIfDisposed(operands, @out, options.Where);
             return EvaluateCore(program, operands, @out, options);
         }
 
@@ -221,10 +253,14 @@ namespace NumSharp.Backends
         /// <exception cref="ValueError"><paramref name="out"/> or a keyword is refused by NumPy's rules for the program's
         ///     ufuncs.</exception>
         /// <exception cref="NotSupportedException">A node the fused path does not evaluate for these dtypes.</exception>
+        /// <exception cref="ObjectDisposedException">An array of the call was disposed.</exception>
         /// <remarks>An engine derived from this one overrides it to observe or reroute compiled evaluations and calls
         ///     <c>base</c> to run them.</remarks>
         public override NDArray Evaluate(NDExprProgram program, NDArray[] operands, NDArray @out, in NDEvaluateOptions options = default)
-            => EvaluateCore(program, operands, @out, options);
+        {
+            ThrowIfDisposed(operands, @out, options.Where);
+            return EvaluateCore(program, operands, @out, options);
+        }
 
         /// <summary>True when every operand has exactly the same dimensions (no broadcasting to resolve).</summary>
         private static bool AllSameDims(NDArray[] ops)

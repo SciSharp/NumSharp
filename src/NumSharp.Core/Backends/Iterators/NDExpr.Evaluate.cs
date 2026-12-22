@@ -198,8 +198,8 @@ namespace NumSharp.Backends.Iteration
         /// Embed an NDArray directly as an expression leaf. np.evaluate binds
         /// every distinct array (by reference) to one iterator operand.
         /// </summary>
-        /// <param name="array">The array; captured without a check that it is still alive (the implicit conversion makes
-        /// one).</param>
+        /// <param name="array">The array; captured without a check that it is still alive, which the evaluation
+        /// makes.</param>
         /// <returns>A leaf over it.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="array"/> is null.</exception>
         public static NDExpr Arr(NDArray array) => new ArrayNode(array);
@@ -216,9 +216,8 @@ namespace NumSharp.Backends.Iteration
         ///     buffer the pool may already have handed to another array (the owner's decision of 2026-12-18: every alias
         ///     conversion refuses a disposed array).</exception>
         /// <remarks>
-        ///     Footgun: the check runs at capture only. An array disposed AFTER the expression was built is not caught here,
-        ///     and <see cref="Arr"/> - a method, not a conversion - captures without the check, as every NumSharp entry point
-        ///     does.
+        ///     An array disposed AFTER the expression was built, or captured by <see cref="Arr"/> - a method, not a
+        ///     conversion - is refused when the expression is evaluated.
         /// </remarks>
         public static implicit operator NDExpr(NDArray array)
         {
@@ -241,23 +240,137 @@ namespace NumSharp.Backends.Iteration
         // Mixed NDExpr/NDArray operators. Exact-match overloads are required:
         // through implicit conversions alone, `expr * ndarray` is ambiguous
         // between NDExpr.op_*(NDExpr, NDExpr) and NDArray's own
-        // object-accepting operator overloads.
-        public static NDExpr operator +(NDExpr a, NDArray b) => Add(a, Arr(b));
-        public static NDExpr operator +(NDArray a, NDExpr b) => Add(Arr(a), b);
-        public static NDExpr operator -(NDExpr a, NDArray b) => Subtract(a, Arr(b));
-        public static NDExpr operator -(NDArray a, NDExpr b) => Subtract(Arr(a), b);
-        public static NDExpr operator *(NDExpr a, NDArray b) => Multiply(a, Arr(b));
-        public static NDExpr operator *(NDArray a, NDExpr b) => Multiply(Arr(a), b);
-        public static NDExpr operator /(NDExpr a, NDArray b) => Divide(a, Arr(b));
-        public static NDExpr operator /(NDArray a, NDExpr b) => Divide(Arr(a), b);
-        public static NDExpr operator %(NDExpr a, NDArray b) => Mod(a, Arr(b));
-        public static NDExpr operator %(NDArray a, NDExpr b) => Mod(Arr(a), b);
-        public static NDExpr operator &(NDExpr a, NDArray b) => BitwiseAnd(a, Arr(b));
-        public static NDExpr operator &(NDArray a, NDExpr b) => BitwiseAnd(Arr(a), b);
-        public static NDExpr operator |(NDExpr a, NDArray b) => BitwiseOr(a, Arr(b));
-        public static NDExpr operator |(NDArray a, NDExpr b) => BitwiseOr(Arr(a), b);
-        public static NDExpr operator ^(NDExpr a, NDArray b) => BitwiseXor(a, Arr(b));
-        public static NDExpr operator ^(NDArray a, NDExpr b) => BitwiseXor(Arr(a), b);
+        // object-accepting operator overloads. Each captures its array through the
+        // conversion it saves the caller, the check for a disposed one included.
+
+        /// <summary><c>np.add</c> of an expression and an array, fused with what they are part of.</summary>
+        /// <param name="a">The expression.</param>
+        /// <param name="b">The array, captured by reference: its elements are read when the expression is evaluated.</param>
+        /// <returns>The node.</returns>
+        /// <exception cref="ArgumentNullException">An operand is null.</exception>
+        /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
+        public static NDExpr operator +(NDExpr a, NDArray b) => Add(a, (NDExpr)b);
+
+        /// <summary><c>np.add</c> of an array and an expression, fused with what they are part of.</summary>
+        /// <param name="a">The array, captured by reference: its elements are read when the expression is evaluated.</param>
+        /// <param name="b">The expression.</param>
+        /// <returns>The node.</returns>
+        /// <exception cref="ArgumentNullException">An operand is null.</exception>
+        /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
+        public static NDExpr operator +(NDArray a, NDExpr b) => Add((NDExpr)a, b);
+
+        /// <summary><c>np.subtract</c> of an expression and an array, fused with what they are part of.</summary>
+        /// <param name="a">The expression.</param>
+        /// <param name="b">The array, captured by reference: its elements are read when the expression is evaluated.</param>
+        /// <returns>The node.</returns>
+        /// <exception cref="ArgumentNullException">An operand is null.</exception>
+        /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
+        public static NDExpr operator -(NDExpr a, NDArray b) => Subtract(a, (NDExpr)b);
+
+        /// <summary><c>np.subtract</c> of an array and an expression, fused with what they are part of.</summary>
+        /// <param name="a">The array, captured by reference: its elements are read when the expression is evaluated.</param>
+        /// <param name="b">The expression.</param>
+        /// <returns>The node.</returns>
+        /// <exception cref="ArgumentNullException">An operand is null.</exception>
+        /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
+        public static NDExpr operator -(NDArray a, NDExpr b) => Subtract((NDExpr)a, b);
+
+        /// <summary><c>np.multiply</c> of an expression and an array, fused with what they are part of.</summary>
+        /// <param name="a">The expression.</param>
+        /// <param name="b">The array, captured by reference: its elements are read when the expression is evaluated.</param>
+        /// <returns>The node.</returns>
+        /// <exception cref="ArgumentNullException">An operand is null.</exception>
+        /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
+        public static NDExpr operator *(NDExpr a, NDArray b) => Multiply(a, (NDExpr)b);
+
+        /// <summary><c>np.multiply</c> of an array and an expression, fused with what they are part of.</summary>
+        /// <param name="a">The array, captured by reference: its elements are read when the expression is evaluated.</param>
+        /// <param name="b">The expression.</param>
+        /// <returns>The node.</returns>
+        /// <exception cref="ArgumentNullException">An operand is null.</exception>
+        /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
+        public static NDExpr operator *(NDArray a, NDExpr b) => Multiply((NDExpr)a, b);
+
+        /// <summary><c>np.true_divide</c> of an expression and an array, fused with what they are part of.</summary>
+        /// <param name="a">The expression.</param>
+        /// <param name="b">The array, captured by reference: its elements are read when the expression is evaluated.</param>
+        /// <returns>The node.</returns>
+        /// <exception cref="ArgumentNullException">An operand is null.</exception>
+        /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
+        public static NDExpr operator /(NDExpr a, NDArray b) => Divide(a, (NDExpr)b);
+
+        /// <summary><c>np.true_divide</c> of an array and an expression, fused with what they are part of.</summary>
+        /// <param name="a">The array, captured by reference: its elements are read when the expression is evaluated.</param>
+        /// <param name="b">The expression.</param>
+        /// <returns>The node.</returns>
+        /// <exception cref="ArgumentNullException">An operand is null.</exception>
+        /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
+        public static NDExpr operator /(NDArray a, NDExpr b) => Divide((NDExpr)a, b);
+
+        /// <summary><c>np.remainder</c> of an expression and an array, fused with what they are part of.</summary>
+        /// <param name="a">The expression.</param>
+        /// <param name="b">The array, captured by reference: its elements are read when the expression is evaluated.</param>
+        /// <returns>The node.</returns>
+        /// <exception cref="ArgumentNullException">An operand is null.</exception>
+        /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
+        public static NDExpr operator %(NDExpr a, NDArray b) => Mod(a, (NDExpr)b);
+
+        /// <summary><c>np.remainder</c> of an array and an expression, fused with what they are part of.</summary>
+        /// <param name="a">The array, captured by reference: its elements are read when the expression is evaluated.</param>
+        /// <param name="b">The expression.</param>
+        /// <returns>The node.</returns>
+        /// <exception cref="ArgumentNullException">An operand is null.</exception>
+        /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
+        public static NDExpr operator %(NDArray a, NDExpr b) => Mod((NDExpr)a, b);
+
+        /// <summary><c>np.bitwise_and</c> of an expression and an array, fused with what they are part of.</summary>
+        /// <param name="a">The expression.</param>
+        /// <param name="b">The array, captured by reference: its elements are read when the expression is evaluated.</param>
+        /// <returns>The node.</returns>
+        /// <exception cref="ArgumentNullException">An operand is null.</exception>
+        /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
+        public static NDExpr operator &(NDExpr a, NDArray b) => BitwiseAnd(a, (NDExpr)b);
+
+        /// <summary><c>np.bitwise_and</c> of an array and an expression, fused with what they are part of.</summary>
+        /// <param name="a">The array, captured by reference: its elements are read when the expression is evaluated.</param>
+        /// <param name="b">The expression.</param>
+        /// <returns>The node.</returns>
+        /// <exception cref="ArgumentNullException">An operand is null.</exception>
+        /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
+        public static NDExpr operator &(NDArray a, NDExpr b) => BitwiseAnd((NDExpr)a, b);
+
+        /// <summary><c>np.bitwise_or</c> of an expression and an array, fused with what they are part of.</summary>
+        /// <param name="a">The expression.</param>
+        /// <param name="b">The array, captured by reference: its elements are read when the expression is evaluated.</param>
+        /// <returns>The node.</returns>
+        /// <exception cref="ArgumentNullException">An operand is null.</exception>
+        /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
+        public static NDExpr operator |(NDExpr a, NDArray b) => BitwiseOr(a, (NDExpr)b);
+
+        /// <summary><c>np.bitwise_or</c> of an array and an expression, fused with what they are part of.</summary>
+        /// <param name="a">The array, captured by reference: its elements are read when the expression is evaluated.</param>
+        /// <param name="b">The expression.</param>
+        /// <returns>The node.</returns>
+        /// <exception cref="ArgumentNullException">An operand is null.</exception>
+        /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
+        public static NDExpr operator |(NDArray a, NDExpr b) => BitwiseOr((NDExpr)a, b);
+
+        /// <summary><c>np.bitwise_xor</c> of an expression and an array, fused with what they are part of.</summary>
+        /// <param name="a">The expression.</param>
+        /// <param name="b">The array, captured by reference: its elements are read when the expression is evaluated.</param>
+        /// <returns>The node.</returns>
+        /// <exception cref="ArgumentNullException">An operand is null.</exception>
+        /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
+        public static NDExpr operator ^(NDExpr a, NDArray b) => BitwiseXor(a, (NDExpr)b);
+
+        /// <summary><c>np.bitwise_xor</c> of an array and an expression, fused with what they are part of.</summary>
+        /// <param name="a">The array, captured by reference: its elements are read when the expression is evaluated.</param>
+        /// <param name="b">The expression.</param>
+        /// <returns>The node.</returns>
+        /// <exception cref="ArgumentNullException">An operand is null.</exception>
+        /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
+        public static NDExpr operator ^(NDArray a, NDExpr b) => BitwiseXor((NDExpr)a, b);
+
 
         // Scalar operators. Also required as exact matches: without them a
         // literal binds to the (NDExpr, NDArray) overload through NDArray's

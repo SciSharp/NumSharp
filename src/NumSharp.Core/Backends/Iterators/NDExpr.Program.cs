@@ -865,7 +865,8 @@ namespace NumSharp.Backends.Iteration
             {
                 if (positional is null)
                 {
-                    if (r.Inputs is not null && r.Program.ParamsStillValid(r.Inputs))
+                    // An array can change under its tree: ReplaceData gives it another dtype, resizing a 0-d one another rank.
+                    if (r.Inputs is not null && r.Program.Matches(r.Inputs))
                     {
                         inputs = r.Inputs;
                         return r.Program;
@@ -1151,7 +1152,10 @@ namespace NumSharp.Backends.Iteration
         /// </summary>
         /// <param name="out">An optional pre-allocated, writeable result.</param>
         /// <returns>The evaluated array (<paramref name="out"/> itself when given).</returns>
-        /// <exception cref="InvalidOperationException">The handle is positional — pass its operands; or a hoisted 0-d array was resized in place.</exception>
+        /// <exception cref="InvalidOperationException">The handle is positional — pass its operands; or an array it was compiled
+        ///     over has another dtype now, or a 0-d one another rank.</exception>
+        /// <exception cref="ObjectDisposedException">An array it was compiled over, or <paramref name="out"/>, was
+        ///     disposed.</exception>
         public NDArray Evaluate(NDArray @out = null)
         {
             if (IsPositional)
@@ -1159,13 +1163,24 @@ namespace NumSharp.Backends.Iteration
                     string.Create(CultureInfo.InvariantCulture, $"this expression was compiled for {OperandCount} positional operand(s) — pass them: Evaluate(operands, out)."));
 
             var inputs = _inputs;
-            if (!_program.ParamsStillValid(inputs))
-                throw new InvalidOperationException(
-                    "a 0-d array this handle was compiled to read as a scalar parameter is no longer 0-d " +
-                    "(resized in place) — compile the expression again.");
+            if (!_program.Matches(inputs))
+                throw NoLongerApplies();
             if (@out is not null)
                 NumSharpException.ThrowIfNotWriteable(@out.Shape, "output array");
-            return inputs[0].TensorEngine.Evaluate(_program, inputs, @out);
+            return inputs[0].TensorEngine.Evaluate(_program, inputs, @out, NDEvaluateOptions.OfHandle);
+        }
+
+        /// <summary>The refusal of a handle whose arrays changed under it.</summary>
+        /// <returns>The exception, for the caller to throw.</returns>
+        private InvalidOperationException NoLongerApplies()
+        {
+            if (!_program.ParamsStillValid(_inputs))
+                return new InvalidOperationException(
+                    "a 0-d array this handle was compiled to read as a scalar parameter is no longer 0-d " +
+                    "(resized in place) — compile the expression again.");
+            return new InvalidOperationException(
+                $"this handle was compiled for operand dtypes {NDExprProgram.SignatureText(_program.InputTypes)}, but its arrays are " +
+                $"{NDExprProgram.SignatureText(Array.ConvertAll(_inputs, a => a.typecode))} now (replaced in place) — compile the expression again.");
         }
 
         /// <summary>
@@ -1180,6 +1195,7 @@ namespace NumSharp.Backends.Iteration
         /// <exception cref="ArgumentNullException"><paramref name="operands"/> or one of its entries is null.</exception>
         /// <exception cref="InvalidOperationException">The handle is an embedded-array handle — evaluate it with <see cref="Evaluate(NDArray)"/>.</exception>
         /// <exception cref="TypeError">The operands' dtype signature differs from the compiled one.</exception>
+        /// <exception cref="ObjectDisposedException">An operand or <paramref name="out"/> was disposed.</exception>
         public NDArray Evaluate(NDArray[] operands, NDArray @out = null)
         {
             if (operands is null) throw new ArgumentNullException(nameof(operands));
@@ -1202,7 +1218,7 @@ namespace NumSharp.Backends.Iteration
 
             if (@out is not null)
                 NumSharpException.ThrowIfNotWriteable(@out.Shape, "output array");
-            return operands[0].TensorEngine.Evaluate(_program, operands, @out);
+            return operands[0].TensorEngine.Evaluate(_program, operands, @out, NDEvaluateOptions.OfHandle);
         }
     }
 }

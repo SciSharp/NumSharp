@@ -63,6 +63,10 @@ namespace NumSharp.Backends.Iteration
         /// <summary>The requested fresh-result memory order ('C'/'F'/'A'/'K'), or <c>'\0'</c> to mean <c>'K'</c> (today's layout heuristic). Read through <see cref="Order"/>.</summary>
         private readonly char _order;
 
+        /// <summary>The keywords of a <see cref="CompiledExpression"/>'s evaluation: np.evaluate's own defaults, whose result lies in
+        ///     memory as NumPy's would. <c>default</c> is for internal evaluations and differs in that.</summary>
+        internal static readonly NDEvaluateOptions OfHandle = new(null, null, 'K');
+
         /// <summary>
         ///     Build a resolved keyword bundle. All arguments are already validated by the API — an
         ///     unset value is expressed as <c>null</c> / <c>'\0'</c> so <c>default</c> stays the no-override

@@ -373,11 +373,17 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
   many M compiles no new kernel). Typing is unchanged (a 0-d array is strong: `int32 * 0-d int64 → int64`, where a C#
   literal is weak). The value is read before the pass (a parameter aliasing `out` keeps its original value, as NumPy's
   COPY_IF_OVERLAP gives it). When every input is 0-d nothing is hoisted (a 0-d result, the iterator path). The mask is
-  part of the program identity and re-validated per call (`ndarray.resize` of a 0-d array re-resolves; a `Compile()`d
-  handle refuses with a clear message); a dtype-pinned positional `Compile(types)` handle knows no shapes and streams
+  part of the program identity and re-validated per call, as the dtypes are (`NDExprProgram.Matches`: `ndarray.resize` of a
+  0-d array and `ReplaceData` with another dtype re-resolve a tree; a `Compile()`d handle refuses with a clear message); a
+  dtype-pinned positional `Compile(types)` handle knows no shapes and streams
   everything. A program over a call's whole input list can hold a parameter it does not read (an `Average`'s values and
   weights trees are two programs over the same inputs): its prologue builds no vector for it, since the vector plan
   vets only the dtypes the tree reads.
+- A kept tree or handle outlives the check its arrays had at capture, so every evaluation looks at its operands, `out=` and
+  `where=` once (`DefaultEngine.ThrowIfDisposed`, `ObjectDisposedException` naming the one): a disposed array's buffer belongs
+  to the next array of its size. The mixed operators (`x + array`) capture through the checked conversion; `NDExpr.Arr` does
+  not check, and the evaluation does. A handle evaluates with np.evaluate's own defaults (`NDEvaluateOptions.OfHandle`), never
+  with `default`, which is for internal evaluations. Gates: `NDEvaluateLifetimeTests`, `OpenBugs.NDExpr.Lifetime.cs`.
 - One binding style per tree: embedded arrays beside an operand list, and `Input(i)` leaves without one, both raise
   `ArgumentException` (the embedded form numbers its arrays from 0, so `Input(0)` would read the first; the root knows
   whether it holds a positional leaf, `NDExprContent.Input`).
