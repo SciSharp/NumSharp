@@ -49,7 +49,7 @@ namespace NumSharp.Backends.Kernels
             var first = Vector256.Create(0f, 1, 2, 3, 4, 5, 6, 7);
             var second = first + Vector256.Create(8f);
             long i = 0;
-            if (Avx512F.IsSupported)
+            if (Avx512F.IsSupported && n <= 1L << 20)
             {
                 var lo = Vector512.Create(first, second);
                 var hi = lo + Vector512.Create(16f);
@@ -81,7 +81,15 @@ namespace NumSharp.Backends.Kernels
         internal static void Real<T>(T* dst, long n) where T : unmanaged, IFloatingPointIeee754<T>
         {
             T start = dst[0], delta = dst[1] - start;
-            if (typeof(T) == typeof(float) && Avx2.IsSupported && n >= 64 && n <= 1L << 24 &&
+            // The .NET 10 general loop keeps up once the range spills
+            // beyond 4 MiB. On .NET 8 the two sequences still win, using
+            // 256-bit stores for the larger buffers.
+#if NET10_0_OR_GREATER
+            const long unitLimit = 1L << 20;
+#else
+            const long unitLimit = 1L << 24;
+#endif
+            if (typeof(T) == typeof(float) && Avx2.IsSupported && n >= 64 && n <= unitLimit &&
                 start == T.Zero && !T.IsNegative(start) && delta == T.One)
             {
                 UnitRange((float*)dst, n);

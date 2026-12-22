@@ -119,7 +119,12 @@ namespace NumSharp.Backends.Kernels
                 return;
             }
 
-            if (M == 1 && bStride0 == 1 && N >= 4 && K >= 4 && Fma.IsSupported)
+            if (M == 1 && N >= 4 && bStride1 is -1 or 0 or 2 && Avx2.IsSupported && Fma.IsSupported)
+            {
+                if (TryStridedGevm(A, aStride1, B, bStride0, bStride1, C, N, K)) return;
+                new UnmanagedSpan<double>(C, N).Clear();
+            }
+            else if (M == 1 && bStride0 == 1 && N >= 4 && K >= 4 && Fma.IsSupported)
             {
                 if (TryColumnGevm(A, aStride1, B, bStride1, C, N, K))
                     return;

@@ -10,6 +10,86 @@ namespace NumSharp.Tests.LinearAlgebra;
 public class FreshProductTests
 {
     [TestMethod]
+    public void BatchedProductsAdvanceBothInputsIndependentlyInAllDtypes()
+    {
+        // NumPy matmul on a[::-1,...,::-1] and b[...,::-1].
+        using var left = np.array(Enumerable.Range(0, 30).Select(i => i % 7).ToArray());
+        using var right = np.array(Enumerable.Range(0, 45).Select(i => i % 7).ToArray());
+        using var reference = np.array(new[]
+        {
+            41, 33, 39, 17, 47, 42, 28, 40, 66,
+            56, 41, 33, 29, 17, 47, 44, 28, 40,
+            43, 56, 41, 27, 29, 17, 60, 44, 28,
+            29, 19, 23, 33, 54, 40, 51, 54, 71,
+            39, 29, 19, 47, 33, 54, 69, 51, 54,
+            28, 39, 29, 54, 47, 33, 45, 69, 51
+        });
+        foreach (var type in new[]
+        {
+            NPTypeCode.Boolean, NPTypeCode.Byte, NPTypeCode.SByte, NPTypeCode.Int16, NPTypeCode.UInt16,
+            NPTypeCode.Int32, NPTypeCode.UInt32, NPTypeCode.Int64, NPTypeCode.UInt64, NPTypeCode.Char,
+            NPTypeCode.Half, NPTypeCode.Single, NPTypeCode.Double, NPTypeCode.Complex, NPTypeCode.Decimal
+        })
+        {
+            using var x = left.astype(type);
+            using var y = right.astype(type);
+            using var a = x.reshape(2, 1, 3, 5);
+            using var b = y.reshape(1, 3, 5, 3);
+            using var first = a["::-1,...,::-1"];
+            using var second = b["...,::-1"];
+            first.setflags(write: false);
+            using var product = np.matmul(first, second);
+            using var values = reference.astype(type);
+            using var expected = values.reshape(2, 3, 3, 3);
+            Assert.AreEqual(type, product.typecode);
+            Assert.IsTrue(product.flags.owndata && product.flags.c_contiguous && product.flags.writeable);
+            Assert.IsTrue(np.array_equal(expected, product), type.ToString());
+        }
+    }
+
+    [TestMethod]
+    public void VecmatStridedColumnsEndAtTheAllocationBoundary()
+    {
+        foreach (int n in new[] { 129, 132, 135, 136, 137, 260, 521 })
+        foreach (int step in new[] { 0, -1, 2 })
+        {
+            const int k = 17;
+            int pitch = step == 2 ? 2 * n - 1 : step == 0 ? 1 : n;
+            var v = Enumerable.Range(0, k).Select(i => (i - 5) / 13d).ToArray();
+            var data = Enumerable.Range(0, k * pitch).Select(i => (i % 79 - 21) / 37d).ToArray();
+            using var x = np.array(v);
+            using var y = np.array(data);
+            using var xf = x.astype(np.float32);
+            using var yf = y.astype(np.float32);
+            using var a = y.reshape(k, pitch);
+            using var af = yf.reshape(k, pitch);
+            NDArray View(NDArray z) => step == 0 ? np.broadcast_to(z, new Shape(k, n))
+                : z[step < 0 ? ":,::-1" : ":,::2"];
+            using var m = View(a);
+            using var mf = View(af);
+            using var p = np.vecmat(x, m);
+            using var pf = np.vecmat(xf, mf);
+            var real = p.ToArray<double>();
+            var single = pf.ToArray<float>();
+            for (int j = 0; j < n; j++)
+            {
+                int column = step == -1 ? n - j - 1 : j * step;
+                double d = 0;
+                float f = 0;
+                for (int i = 0; i < k; i++)
+                {
+                    double t = data[i * pitch + column];
+                    d = Fma.IsSupported && j < n - n % 4 ? System.Math.FusedMultiplyAdd(v[i], t, d) : d + v[i] * t;
+                    f = Fma.IsSupported && j < n - n % 8 ? MathF.FusedMultiplyAdd((float)v[i], (float)t, f)
+                        : f + (float)v[i] * (float)t;
+                }
+                Assert.AreEqual(BitConverter.DoubleToInt64Bits(d), BitConverter.DoubleToInt64Bits(real[j]));
+                Assert.AreEqual(BitConverter.SingleToInt32Bits(f), BitConverter.SingleToInt32Bits(single[j]));
+            }
+        }
+    }
+
+    [TestMethod]
     public void SinglePanelsRespectReversedRowsAndUnfusedScalarColumns()
     {
         foreach (int n in new[] { 8, 9, 15, 16, 17, 23, 29, 31, 32, 33, 63, 96, 127, 128 })

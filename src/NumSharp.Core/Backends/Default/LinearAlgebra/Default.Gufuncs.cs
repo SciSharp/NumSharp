@@ -266,11 +266,8 @@ namespace NumSharp.Backends
             {
                 long m = x1.Shape.dimensions[0], k = x2.size;
                 var vector = NewArray(x1.typecode, Shape.Vector(m), false);
-                if (!TryMatMulSimd(x1, x2, vector, m, k, 1))
-                    MatMulStridedSameDispatch(x1, x2, vector, x1.Shape.strides[0], x1.Shape.strides[1],
-                        x2.Shape.strides[0], 1, m, 1, k);
-                GC.KeepAlive(x1);
-                GC.KeepAlive(x2);
+                MatMulStridedSameDispatch(x1, x2, vector, x1.Shape.strides[0], x1.Shape.strides[1],
+                    x2.Shape.strides[0], 1, m, 1, k);
                 return vector;
             }
 

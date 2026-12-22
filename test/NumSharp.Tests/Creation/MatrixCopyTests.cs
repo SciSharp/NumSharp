@@ -91,6 +91,13 @@ public class MatrixCopyTests
             Assert.AreEqual(n, data.Length);
             for (int i = 0; i < n; i++) Assert.AreEqual((float)i, data[i]);
         }
+        foreach (int n in new[] { (1 << 20) - 1, 1 << 20, (1 << 20) + 1, (1 << 20) + 33 })
+        {
+            using var range = np.arange(n, np.float32);
+            var data = range.ToArray<float>();
+            for (int i = 0; i < n; i++)
+                if (data[i] != i) Assert.Fail($"arange({n})[{i}] was {data[i]}");
+        }
         using var negative = np.arange(-0.0, 129.0, 1.0, np.float32);
         Assert.AreEqual(int.MinValue, BitConverter.SingleToInt32Bits(negative.ToArray<float>()[0]));
     }
