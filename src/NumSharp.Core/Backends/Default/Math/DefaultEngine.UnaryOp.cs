@@ -927,9 +927,12 @@ namespace NumSharp.Backends
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private NDArray NewUnaryResult(UnaryOp op, NPTypeCode outputType, Shape shape)
-            => outputType == NPTypeCode.Double && (Logarithms.IsLog(op) || Exponentials.IsExp(op) ||
-                   op is UnaryOp.Sqrt or UnaryOp.Cbrt or UnaryOp.Square or UnaryOp.Reciprocal)
-                ? NDArray.NewDoubleOverwriteBuffer(shape, this)
+            => shape.size >= Unmanaged.Pooling.SizeBucketedBufferPool.MaxPoolableBytes / 16 &&
+               (Logarithms.IsLog(op) || Exponentials.IsExp(op) || op is
+                   UnaryOp.Sqrt or UnaryOp.Cbrt or UnaryOp.Square or UnaryOp.Reciprocal or
+                   UnaryOp.Sin or UnaryOp.Cos or UnaryOp.Tan or UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Tanh or
+                   UnaryOp.ASin or UnaryOp.ACos or UnaryOp.ATan or UnaryOp.Asinh or UnaryOp.Acosh or UnaryOp.Atanh)
+                ? NDArray.NewNumericOverwriteBuffer(outputType, shape, this)
                 : NewArray(outputType, shape, false);
 
         [SkipLocalsInit]
