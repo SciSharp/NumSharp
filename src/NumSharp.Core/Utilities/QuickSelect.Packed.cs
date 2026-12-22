@@ -13,8 +13,22 @@ namespace NumSharp.Utilities
         // use this for the multi-kth path, which reproduces NumPy's tie order.
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static unsafe bool CanPack<T>(long n, long kth) where T : unmanaged
-            => Avx2.IsSupported && sizeof(T) <= 8 && n >= 512 && n <= int.MaxValue &&
-               kth >= 64 && kth < n - 64;
+        {
+            if (!Avx2.IsSupported || sizeof(T) > 8 || n < 512 || n > int.MaxValue ||
+                kth < 64 || kth >= n - 64) return false;
+
+            // The AVX2 index permutation needs two register halves. For
+            // short byte lines and outer ranks of wide integers the block
+            // scan costs less. Use the same cutoffs for both APIs.
+            if (!Avx512F.IsSupported)
+            {
+                if (sizeof(T) == 1 && typeof(T) != typeof(bool) && n < 768) return false;
+                if (typeof(T) == typeof(int) || typeof(T) == typeof(uint) ||
+                    typeof(T) == typeof(long) || typeof(T) == typeof(ulong))
+                    return Math.Min(kth, n - kth - 1) >= n / 8;
+            }
+            return true;
+        }
 
         // One set bit per key. Move matching lanes to the front, preserving
         // the other lanes at the back. Apply the same permutation to the

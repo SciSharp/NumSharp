@@ -39,6 +39,8 @@ public class PartitionPackedTests
         Check(sorted.Select(i => i % 4801).ToArray(), n / 3);
         Array.Reverse(sorted);
         Check(sorted, n / 3);
+        foreach (int k in new[] { 65, n / 8 - 1, n / 8, n - n / 8 - 1, n - n / 8 })
+            Check(Enumerable.Range(0, n).Select(i => (long)(i * 719 % 97)).ToArray(), k);
         var sparse = new int[n];
         sparse[1] = -1;
         sparse[^2] = 1;
@@ -55,6 +57,30 @@ public class PartitionPackedTests
         Check(data, 2051);
         data[^1] = decimal.MinValue;
         Check(data, 2051);
+    }
+
+    [TestMethod]
+    public void SingleRankNaNTailKeepsEncounterOrderInStridedIndexColumns()
+    {
+        const int n = 2051;
+        float[] input = new float[3 * n];
+        for (int i = 0; i < n; i++)
+        {
+            input[3 * i] = float.NaN;
+            input[3 * i + 1] = i % 2 == 0 ? float.NaN : i % 31;
+            input[3 * i + 2] = i == 0 ? 3 : float.NaN;
+        }
+        using var flat = np.array((float[])input.Clone());
+        using var matrix = flat.reshape(n, 3);
+        using var backwards = matrix["::-1,:"];
+        using var result = np.argpartition(backwards, 1025, axis: 0);
+        long[] ids = result.ToArray<long>();
+        for (int col = 0; col < 3; col++)
+        {
+            var expected = Enumerable.Range(0, n).Where(i => float.IsNaN(input[3 * (n - 1 - i) + col])).ToArray();
+            for (int i = 0; i < expected.Length; i++)
+                Assert.AreEqual((long)expected[i], ids[3 * (n - expected.Length + i) + col]);
+        }
     }
 
     [TestMethod]

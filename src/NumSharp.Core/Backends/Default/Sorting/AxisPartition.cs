@@ -810,30 +810,39 @@ namespace NumSharp.Backends.Sorting
             if (c->inStride != sizeof(T) && c->nKth == 1 &&
                 QuickSelect.TryEdgeArgPartition(p, n, c->kth[0], outLine, c->outStride))
                 return;
-            long* idx = Indices(outLine, c);
             bool nan = HasNaN(p, n);
-            if (c->nKth == 1)
+            if (c->nKth == 1 && nan)
             {
-                long m = n;
-                if (nan)
+                // Build both halves of the index column while compacting
+                // the values. Reverse just the NaN tail to restore encounter
+                // order. This avoids a second read of a possibly strided view.
+                long* idx = c->idx != null ? c->idx : (long*)outLine;
+                long m = 0, q = n;
+                for (long i = 0; i < n; i++)
                 {
-                    m = 0;
-                    for (long i = 0; i < n; i++)
-                        if (!T.IsNaN(p[i]))
-                        {
-                            p[m] = p[i];
-                            idx[m++] = i;
-                        }
-                    long q = m;
-                    for (long i = 0; i < n; i++)
-                        if (T.IsNaN(*(T*)(inLine + i * c->inStride))) idx[q++] = i;
+                    T value = p[i];
+                    if (T.IsNaN(value))
+                        idx[--q] = i;
+                    else
+                    {
+                        p[m] = value;
+                        idx[m++] = i;
+                    }
                 }
+                for (long lo = q, hi = n - 1; lo < hi; lo++, hi--)
+                    (idx[lo], idx[hi]) = (idx[hi], idx[lo]);
                 QuickSelect.SelectSingleKth(p, idx, m, c->kth[0]);
             }
-            else if (nan)
-                QuickSelect.PartitionAtManyNaN(p, idx, n, c->kth, c->nKth);
             else
-                QuickSelect.PartitionAtMany(p, idx, n, c->kth, c->nKth);
+            {
+                long* idx = Indices(outLine, c);
+                if (c->nKth == 1)
+                    QuickSelect.SelectSingleKth(p, idx, n, c->kth[0]);
+                else if (nan)
+                    QuickSelect.PartitionAtManyNaN(p, idx, n, c->kth, c->nKth);
+                else
+                    QuickSelect.PartitionAtMany(p, idx, n, c->kth, c->nKth);
+            }
             ScatterIndices(outLine, c);
         }
 
