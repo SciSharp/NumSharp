@@ -45,6 +45,49 @@ public class DenseAtan2Tests
     }
 
     [TestMethod]
+    public void BroadcastOuterAxesAndSteppedCoresKeepTheHostRounding()
+    {
+        // np.arctan2(y[::-1,...,::2], x) with (2,1,3,2*w-1)
+        // and (1,4,1,1) gives a fresh (2,4,3,w) array.
+        foreach (int width in new[] { 127, 128, 129, 255, 256, 257, 383, 384, 511, 512, 521 })
+        {
+            int pitch = 2 * width - 1;
+            double[] first = Enumerable.Range(0, 6 * pitch).Select(i => (i % 257 - 128) / 64d).ToArray();
+            first[^1] = -0.0;
+            first[2] = double.NaN;
+            first[4] = double.NegativeInfinity;
+            double[] second = [0, -0.0, -1.125, double.PositiveInfinity];
+            Check(x => x, System.Math.Atan2, BitConverter.DoubleToInt64Bits);
+            Check(x => (float)x, MathF.Atan2, x => BitConverter.SingleToInt32Bits(x));
+            Check(x => (Half)x, DirectILKernelGenerator.ATan2HalfNumPy, x => BitConverter.HalfToUInt16Bits(x));
+
+            void Check<T>(Func<double, T> convert, Func<T, T, T> angle, Func<T, long> bits) where T : unmanaged
+            {
+                T[] a = first.Select(convert).ToArray(), b = second.Select(convert).ToArray();
+                using var left = np.array(a);
+                using var right = np.array(b);
+                using var batch = left.reshape(2, 1, 3, pitch);
+                using var y = batch["::-1,...,::2"];
+                using var x = right.reshape(1, 4, 1, 1);
+                y.setflags(write: false);
+                using var result = np.arctan2(y, x);
+                CollectionAssert.AreEqual(new long[] { 2, 4, 3, width }, result.shape);
+                Assert.IsTrue(result.flags.c_contiguous && result.flags.owndata && result.flags.writeable);
+                var actual = result.ToArray<T>();
+                int index = 0;
+                for (int i = 0; i < 2; i++)
+                for (int j = 0; j < 4; j++)
+                for (int k = 0; k < 3; k++)
+                for (int m = 0; m < width; m++)
+                {
+                    var value = angle(a[((1 - i) * 3 + k) * pitch + 2 * m], b[j]);
+                    Assert.AreEqual(bits(value), bits(actual[index++]));
+                }
+            }
+        }
+    }
+
+    [TestMethod]
     public void ReductionBinsHalfStepsAndAdjacentRatiosInAllQuadrants()
     {
         var a = new double[513 * 3 * 8];

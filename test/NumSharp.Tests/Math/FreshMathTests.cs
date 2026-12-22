@@ -90,6 +90,29 @@ public class FreshMathTests
     }
 
     [TestMethod]
+    public void ShortExpm1RepairsInteriorExceptionsAndReadsTheLastLane()
+    {
+        double[] values = [0, -0d, double.Epsilon, -double.Epsilon, -0.6931471805599453,
+            0.4054651081081644, .125, -.125, 512, -512, double.PositiveInfinity,
+            double.NegativeInfinity, BitConverter.Int64BitsToDouble(0x7ff0000000000042L)];
+        foreach (int n in new[] { 511, 512, 519, 1000, 1025, 2047, 2048, 2049 })
+        {
+            var data = Enumerable.Range(0, n + 1).Select(i => 1d + (i % 103) * .0625).ToArray();
+            // The sample sees sparse inputs even when the middle
+            // vectors need every result recomputed.
+            values.CopyTo(data, 33);
+            data[^1] = -0d;
+            using var parent = np.array(data);
+            using var view = parent["1:"];
+            using var result = np.expm1(view);
+            var actual = result.ToArray<double>();
+            for (int i = 0; i < n; i++)
+                Assert.AreEqual(BitConverter.DoubleToInt64Bits(NDLog1pExpm1Math.Expm1(data[i + 1])),
+                    BitConverter.DoubleToInt64Bits(actual[i]));
+        }
+    }
+
+    [TestMethod]
     public void HalfAtan2PreservesTheIntermediateSingleRounding()
     {
         Half[] first = new Half[65539], second = new Half[first.Length];

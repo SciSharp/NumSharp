@@ -166,10 +166,57 @@ internal static unsafe class Exponentials
         {
             case UnaryOp.Exp: DoubleLoop<Natural>(src, dst, n); break;
             case UnaryOp.Exp2: DoubleLoop<Binary>(src, dst, n); break;
-            case UnaryOp.Expm1: DoubleLoop<MinusOne>(src, dst, n); break;
+            case UnaryOp.Expm1:
+#if NET8_0
+                if (Avx512F.IsSupported && n is >= 512 and <= 2048 && SparseBand(src, n))
+                {
+                    ShortExpm1(src, dst, n);
+                    break;
+                }
+#endif
+                DoubleLoop<MinusOne>(src, dst, n);
+                break;
             default: throw new ArgumentOutOfRangeException(nameof(op));
         }
     }
+
+#if NET8_0
+    // For short AVX-512 runs with few arguments near zero the .NET 8
+    // loop spends more on a second polynomial than on scalar repairs.
+    // Sampling only selects a loop. Both inspect every lane.
+    private static bool SparseBand(double* src, long n)
+    {
+        var limit = D8(-NDLog1pExpm1Math.Expm1BandLow);
+        var first = Vector512.LessThanOrEqual(Vector512.Abs(Vector512.Load(src)), limit);
+        var middle = Vector512.LessThanOrEqual(Vector512.Abs(Vector512.Load(src + n / 2)), limit);
+        var last = Vector512.LessThanOrEqual(Vector512.Abs(Vector512.Load(src + n - 8)), limit);
+        return BitOperations.PopCount(first.ExtractMostSignificantBits() |
+            (middle.ExtractMostSignificantBits() << 8) | (last.ExtractMostSignificantBits() << 16)) <= 3;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void ShortExpm1(double* src, double* dst, long n)
+    {
+        long i = 0;
+        for (; i <= n - 8; i += 8)
+        {
+            var x = Vector512.Load(src + i);
+            var useExp = Vector512.LessThan(Vector512.Abs(x), D8(512)) &
+                (Vector512.LessThan(x, D8(NDLog1pExpm1Math.Expm1BandLow)) |
+                 Vector512.GreaterThan(x, D8(NDLog1pExpm1Math.Expm1BandHigh)));
+            uint retry = (uint)(~useExp).ExtractMostSignificantBits();
+            if (retry == 255)
+            {
+                // A change of distribution can invalidate the sample.
+                Double8<MinusOne>(src + i, dst + i, n - i);
+                return;
+            }
+            (NDFloatMath.ExpReduced(x & useExp) - D8(1)).Store(dst + i);
+            if (retry != 0) Repair(src + i, dst + i, retry, UnaryOp.Expm1);
+        }
+        for (; i < n; i++) dst[i] = NDLog1pExpm1Math.Expm1(src[i]);
+    }
+#endif
 
     private static void DoubleLoop<T>(double* src, double* dst, long n) where T : struct
     {

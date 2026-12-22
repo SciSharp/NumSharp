@@ -117,6 +117,24 @@ namespace NumSharp.Backends
                 path = ClassifyATan2Path(yStrides, xStrides, shape, resultShape.NDim);
             }
 
+            // The dense kernels already implement the host-specific
+            // rounding and exceptional-lane repairs. Buffer only the
+            // strided inputs of long runs into this fresh C-order result.
+            if (path != ExecutionPath.SimdFull && yType == xType && yType == resultType &&
+                result.size >= 512 && result.Shape.IsContiguous && resultShape.dimensions[^1] >= 128 &&
+                DirectILKernelGenerator.Enabled)
+            {
+                switch (yType)
+                {
+                    case NPTypeCode.Double when DoubleAtan2.Supported:
+                        return Atan2Rows<double>(y, x, result, yShape, xShape, DoubleAtan2.Apply);
+                    case NPTypeCode.Single when SingleAngles.SupportsAtan2:
+                        return Atan2Rows<float>(y, x, result, yShape, xShape, SingleAngles.ApplyAtan2);
+                    case NPTypeCode.Half when SingleAngles.SupportsAtan2:
+                        return Atan2Rows<ushort>(y, x, result, yShape, xShape, SingleAngles.ApplyHalfAtan2);
+                }
+            }
+
             long prefix = 0;
             if (yType == xType && result.size >= 512 &&
                 yType is >= NPTypeCode.Boolean and <= NPTypeCode.UInt64 &&
@@ -404,6 +422,60 @@ namespace NumSharp.Backends
             // zero. Decompose the outer coordinates once per row, as in NumPy's BINARY_LOOP.
             // Both callers have already handled empty operands and allocate a dense result.
             return ExecutionPath.SimdChunk;
+        }
+
+        // The final axis is the inner loop. All outer axes already
+        // carry broadcast strides. Keep the scratch bounded to 4 KiB.
+        private static unsafe NDArray Atan2Rows<T>(NDArray y, NDArray x, NDArray result,
+            Shape ys, Shape xs, MixedTypeKernel kernel) where T : unmanaged
+        {
+            const int tile = 256;
+            T* by = stackalloc T[tile];
+            T* bx = stackalloc T[tile];
+            T* dst = (T*)result.Address;
+            T* firstY = (T*)y.Address + ys.offset;
+            T* firstX = (T*)x.Address + xs.offset;
+            long width = ys.dimensions[^1], rows = result.size / width;
+            long sy = ys.strides[^1], sx = xs.strides[^1];
+            for (long row = 0; row < rows; row++)
+            {
+                var py = firstY;
+                var px = firstX;
+                long index = row;
+                for (int d = ys.NDim - 2; d >= 0; d--)
+                {
+                    long pos = index % ys.dimensions[d];
+                    index /= ys.dimensions[d];
+                    py += pos * ys.strides[d];
+                    px += pos * xs.strides[d];
+                }
+                for (long left = width; left > 0;)
+                {
+                    // Keep at least 128 lanes in the final block so it
+                    // can still use the vector kernel.
+                    long take = left > tile && left < tile + 128 ? 128 : Math.Min(left, tile);
+                    var a = Gather(py, by, sy, take);
+                    var b = Gather(px, bx, sx, take);
+                    kernel(a, b, dst, null, null, null, 1, take);
+                    py += take * sy;
+                    px += take * sx;
+                    dst += take;
+                    left -= take;
+                }
+            }
+            GC.KeepAlive(y);
+            GC.KeepAlive(x);
+            return result;
+
+            static T* Gather(T* src, T* scratch, long stride, long count)
+            {
+                if (stride == 1) return src;
+                if (stride == 0)
+                    NumPyMinMaxReduce.FillRun(scratch, 1, *src, count);
+                else
+                    NumPyMinMaxReduce.CopyRun(scratch, 1, src, stride, count);
+                return scratch;
+            }
         }
 
         /// <summary>
