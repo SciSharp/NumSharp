@@ -9,11 +9,11 @@ namespace NumSharp.Utilities
     // NumPy hands a single kth of a 32- or 64-bit type to x86-simd-sort (`introselect_noarg`: `nkth == 1 &&
     // quickselect_dispatch(...)`) on AVX2 / AVX-512 hosts. Its arrangement is that library's: a window of up to its sorting
     // network's size (128-256 elements) comes back fully SORTED, longer lines are partitioned with vector compress-stores.
-    // No select reproduces it, and the unit tests pin NumPy's small sorted results (np.partition([3, 4, 2, 1], 3) is
-    // [1, 2, 3, 4]). So a single kth keeps the select NumSharp has always run for it, unchanged: NumPy's pivot stack and
+    // QuickSelect.Packed.cs likewise narrows long single-kth lines with vector permutations. Short lines, the
+    // remaining inner window and scalar hardware use the original block select with NumPy's pivot stack and
     // linear shortcuts, a window of up to 16 elements insertion-sorted (sorted, as x86-simd-sort leaves a short line),
     // the branchless block partition with a pdqsort-style drain, and a heap sort once its depth budget is spent. The
-    // edge selection (QuickSelect.EdgeSelect.cs) runs before it on long contiguous lines.
+    // edge selection (QuickSelect.EdgeSelect.cs) runs before either path on long contiguous lines.
     //
     // Several kth run NumPy's scalar introselect_ on every host, and there NumSharp runs its exact port
     // (QuickSelect.Introselect.cs), which this file is NOT: a kth list longer than one comes here only through
@@ -21,8 +21,7 @@ namespace NumSharp.Utilities
     internal static partial class QuickSelect
     {
         /// <summary>
-        ///     np.partition's value select of one line around a SINGLE kth: the select NumSharp has always run for one kth
-        ///     (see the block above), which leaves a short line sorted, as x86-simd-sort leaves NumPy's.
+        ///     np.partition's value select of one line around a SINGLE kth. This leaves a short line sorted, as x86-simd-sort leaves NumPy's.
         /// </summary>
         /// <typeparam name="T">The element type (a float line must be NaN-free: the line kernels compact NaNs first).</typeparam>
         /// <param name="buf">The line, partitioned in place.</param>
@@ -38,6 +37,11 @@ namespace NumSharp.Utilities
             if (n <= 1 || kth < 0 || kth >= n) return;
             long* pivots = stackalloc long[PivotStackMax];
             int npiv = 0;
+            if (CanPack<T>(n, kth))
+            {
+                buf += Narrow(buf, null, ref n, ref kth);
+                if (n <= 1) return;
+            }
             IntroSelectBlock(buf, n, kth, pivots, ref npiv);
         }
 
@@ -58,6 +62,13 @@ namespace NumSharp.Utilities
             if (n <= 1 || kth < 0 || kth >= n) return;
             long* pivots = stackalloc long[PivotStackMax];
             int npiv = 0;
+            if (CanPack<T>(n, kth))
+            {
+                int start = Narrow(buf, idx, ref n, ref kth);
+                if (n <= 1) return;
+                buf += start;
+                idx += start;
+            }
             IntroSelectBlock(buf, idx, n, kth, pivots, ref npiv);
         }
 

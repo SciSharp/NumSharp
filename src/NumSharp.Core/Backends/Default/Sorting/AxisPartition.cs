@@ -26,7 +26,7 @@ namespace NumSharp.Backends.Sorting
     /// (<see cref="QuickSelect"/>'s exact port): a float line holding NaN under NumPy's NaN-aware order (the NaNs take
     /// part in the swaps and end the line with their own bits), a complex line under CDOUBLE_LT, so ties and NaNs land
     /// where NumPy puts them. A single kth (x86-simd-sort's in NumPy for the 32- and 64-bit types, an arrangement no
-    /// select reproduces) keeps the select it always ran: the edge selection, the single-kth select
+    /// select reproduces) uses the edge selection, the packed and block single-kth select
     /// (<see cref="QuickSelect.SelectSingleKth{T}(T*, long, long)"/>), and for the floats the NaN compaction (original
     /// NaN bit patterns preserved in the tail, in encounter order — the same policy as <see cref="AxisSort"/>'s argsort
     /// NaN tail); complex keeps its CDOUBLE_LT comparator select, whose NaN ordering is NOT a compactable "any-NaN-part
@@ -56,9 +56,10 @@ namespace NumSharp.Backends.Sorting
                 ArgPartitionInto(first, indices, 0, kth);
                 return AxisSort.RepeatLine(a, axis, indices, indices: true);
             }
-            var src = a.Shape.IsContiguous ? a : a.copy('C');
+            // The line kernel already gathers by the source stride. A full
+            // contiguous temporary would copy each element a second time.
             var ret = new NDArray(NPTypeCode.Int64, new Shape(a.Shape.dimensions, copy: false), false);
-            ArgPartitionInto(src, ret, axis, kth);
+            ArgPartitionInto(a, ret, axis, kth);
             return ret;
         }
 
@@ -86,7 +87,7 @@ namespace NumSharp.Backends.Sorting
             }
             if (axis == null)
             {
-                var flat = a.ravel().copy('C');
+                var flat = a.flatten();
                 PartitionInPlaceCore(flat, 0, WidenKth(kth));
                 return flat;
             }
@@ -121,7 +122,7 @@ namespace NumSharp.Backends.Sorting
             }
             if (axis == null)
             {
-                var flat = a.ravel().copy('C');
+                var flat = a.flatten();
                 PartitionInPlaceCore(flat, 0, ExtractKthValues(kth));
                 return flat;
             }
@@ -225,7 +226,7 @@ namespace NumSharp.Backends.Sorting
             }
             if (axis == null)
             {
-                var flat = a.Shape.IsContiguous ? a.reshape(a.size) : a.ravel().copy('C');
+                using var flat = a.ravel();
                 var outFlat = new NDArray(NPTypeCode.Int64, Shape.Vector(a.size), false);
                 ArgPartitionInto(flat, outFlat, 0, WidenKth(kth));
                 return outFlat;
@@ -260,7 +261,7 @@ namespace NumSharp.Backends.Sorting
             }
             if (axis == null)
             {
-                var flat = a.Shape.IsContiguous ? a.reshape(a.size) : a.ravel().copy('C');
+                using var flat = a.ravel();
                 var outFlat = new NDArray(NPTypeCode.Int64, Shape.Vector(a.size), false);
                 ArgPartitionInto(flat, outFlat, 0, ExtractKthValues(kth));
                 return outFlat;
@@ -785,8 +786,11 @@ namespace NumSharp.Backends.Sorting
                 QuickSelect.TryEdgeArgPartition((T*)inLine, c->n, c->kth[0], outLine, c->outStride))
                 return;
 
-            long* idx = Indices(outLine, c);
             T* buf = Gather<T>(inLine, c);
+            if (c->inStride != sizeof(T) && c->nKth == 1 &&
+                QuickSelect.TryEdgeArgPartition(buf, c->n, c->kth[0], outLine, c->outStride))
+                return;
+            long* idx = Indices(outLine, c);
             if (c->nKth == 1)
                 QuickSelect.SelectSingleKth(buf, idx, c->n, c->kth[0]);
             else
@@ -803,6 +807,9 @@ namespace NumSharp.Backends.Sorting
                 return;
 
             T* p = Gather<T>(inLine, c);
+            if (c->inStride != sizeof(T) && c->nKth == 1 &&
+                QuickSelect.TryEdgeArgPartition(p, n, c->kth[0], outLine, c->outStride))
+                return;
             long* idx = Indices(outLine, c);
             bool nan = HasNaN(p, n);
             if (c->nKth == 1)
