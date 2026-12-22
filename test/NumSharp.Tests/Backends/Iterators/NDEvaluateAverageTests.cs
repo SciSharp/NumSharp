@@ -480,7 +480,8 @@ namespace NumSharp.Tests.Backends.Iterators
 
         /// <summary>
         ///     The answer does not depend on which route computed it: with the streamed sums switched off
-        ///     (<c>NDExpr.DisableStreamingReduce</c>) the engine's np.average gives the same dtype, shape, layout and bits.
+        ///     (<c>NDExpr.DisableStreamingReduce</c>) the engine's np.average gives the same dtype, shape, layout and bits, for
+        ///     operands in C order and in F order.
         /// </summary>
         [NDScoped]
         [TestMethod]
@@ -500,26 +501,30 @@ namespace NumSharp.Tests.Backends.Iterators
                 foreach (var dtype in new[] { NPTypeCode.Single, NPTypeCode.Double, NPTypeCode.Complex, NPTypeCode.Int32 })
                     foreach (var (rows, columns) in new[] { (1, 7), (5, 9), (3, 300), (300, 3), (40, 257) })
                     {
-                        NDArray v = Wide(rows, columns, dtype), w = Wide(rows, columns, dtype);
-                        foreach (var (what, make) in new (string, Func<NDExpr>)[]
-                                 {
-                                     ("flat", () => NDExpr.Average(v, NDExpr.Arr(w) + 1)),
-                                     ("axis 0", () => NDExpr.Average(NDExpr.Arr(v) * v, NDExpr.Arr(w) + 1, 0)),
-                                     ("axis 1, kept", () => NDExpr.Average(v, NDExpr.Arr(w) + 1, 1, keepdims: true)),
-                                 })
+                        NDArray c = Wide(rows, columns, dtype), d = Wide(rows, columns, dtype);
+                        foreach (char order in "CF")
                         {
-                            string streamed = Outcome(() => np.evaluate(make()));
-                            string plain;
-                            NDExpr.DisableStreamingReduce = true;
-                            try
+                            NDArray v = c.copy(order), w = d.copy(order);
+                            foreach (var (what, make) in new (string, Func<NDExpr>)[]
+                                     {
+                                         ("flat", () => NDExpr.Average(v, NDExpr.Arr(w) + 1)),
+                                         ("axis 0", () => NDExpr.Average(NDExpr.Arr(v) * v, NDExpr.Arr(w) + 1, 0)),
+                                         ("axis 1, kept", () => NDExpr.Average(v, NDExpr.Arr(w) + 1, 1, keepdims: true)),
+                                     })
                             {
-                                plain = Outcome(() => np.evaluate(make()));
+                                string streamed = Outcome(() => np.evaluate(make()));
+                                string plain;
+                                NDExpr.DisableStreamingReduce = true;
+                                try
+                                {
+                                    plain = Outcome(() => np.evaluate(make()));
+                                }
+                                finally
+                                {
+                                    NDExpr.DisableStreamingReduce = false;
+                                }
+                                streamed.Should().Be(plain, "{0} ({1},{2}) in {3} order, {4}", dtype, rows, columns, order, what);
                             }
-                            finally
-                            {
-                                NDExpr.DisableStreamingReduce = false;
-                            }
-                            streamed.Should().Be(plain, "{0} ({1},{2}), {3}", dtype, rows, columns, what);
                         }
                     }
             }

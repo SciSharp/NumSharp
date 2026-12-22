@@ -105,15 +105,15 @@ namespace NumSharp.Tests
     public class OpenBugsReductionTests : TestClass
     {
         // ======================================================================================================
-        //  GROUP 1 — identity starts NumSharp still misses: complex multiply.reduce of one element, median as
-        //  np.mean of the middle element(s), einsum's zero-filled output for bare products.
+        //  GROUP 1 — identity starts: complex multiply.reduce of one element and median as np.mean of the middle element(s)
+        //  (both fixed), einsum's zero-filled output for bare products (open).
         // ======================================================================================================
 
         /// <summary>
-        ///     The complex <c>np.prod</c> and <c>np.nanprod</c> of one element (0-d, one-element 1-D, or a
-        ///     length-1 axis) must be <c>(1+0j) * x</c>, NumPy's identity times the element, so <c>-0-0j</c> gives
-        ///     <c>(+0, -0)</c> and <c>2-0j</c> gives <c>(2, +0)</c>. NumSharp returns the element itself. The fused
-        ///     <c>np.evaluate(NDExpr.Prod(x))</c> and <c>NDExpr.NanProd</c> give <c>(+0, +0)</c> instead.
+        ///     Regression pin (fixed 2026-12-22): the complex <c>np.prod</c> and <c>np.nanprod</c> of one element (0-d,
+        ///     one-element 1-D, or a length-1 axis) are <c>(1+0j) * x</c>, NumPy's identity times the element, so
+        ///     <c>-0-0j</c> gives <c>(+0, -0)</c> and <c>2-0j</c> gives <c>(2, +0)</c>, and so do <c>NDExpr.Prod</c> and
+        ///     <c>NDExpr.NanProd</c>. NumSharp returned the element itself, and the fused forms <c>(+0, +0)</c>.
         /// </summary>
         /// <remarks>
         ///     <para>
@@ -123,15 +123,13 @@ namespace NumSharp.Tests
         ///     A longer product multiplies anyway and is already correct.
         ///     </para>
         ///     <para>
-        ///     Root cause: <c>Default.Reduction.Product.cs</c> sends a size-1 input to
-        ///     <c>HandleScalarReduction</c> and an extent-1 axis to <c>HandleTrivialAxisReduction</c>, both of which
-        ///     copy. <c>NanProd</c> sends a complex input to <c>ReduceProduct</c>, the same path. The fused
-        ///     reduction's fold multiplies the element by the identity and then combines it with its other
-        ///     identity accumulators, which turns the imaginary <c>-0.0</c> into <c>+0.0</c>
-        ///     (<c>-0.0 * 1 + 0 * 0</c>).
+        ///     The cause: <c>Default.Reduction.Product.cs</c> sent a size-1 input to <c>HandleScalarReduction</c> and an
+        ///     extent-1 axis to <c>HandleTrivialAxisReduction</c>, both of which copy. A complex loop runs NumPy's reduction
+        ///     iterator for every element count now, and the fused reductions are np.prod / np.nanprod. The cells are back
+        ///     in the oracle's <c>reduce_start</c> tier.
         ///     </para>
         /// </remarks>
-        [TestMethod, OpenBugs]
+        [TestMethod]
         public void Prod_OneComplexElement_IsTheIdentityTimesTheElement()
         {
             var fails = new List<string>();
@@ -143,6 +141,10 @@ namespace NumSharp.Tests
                   "complex128 (3,) " + plusMinus + " " + plusMinus + " " + plusMinus);
             Check(fails, "prod c128 [2-0j]", () => np.prod(np.array(new[] { new Complex(2.0, -0.0) })),
                   "complex128 () 4000000000000000 0000000000000000");
+            Check(fails, "prod c128 (3,1) axis1", () => np.prod(C128(3).reshape(3, 1), 1),
+                  "complex128 (3,) " + plusMinus + " " + plusMinus + " " + plusMinus);
+            Check(fails, "prod c128 (1,3) axis0 keepdims, F", () => np.prod(C128(3).reshape(1, 3).copy('F'), 0, keepdims: true),
+                  "complex128 (1,3) " + plusMinus + " " + plusMinus + " " + plusMinus);
             Check(fails, "nanprod c128 [-0-0j]", () => np.nanprod(C128(1)), "complex128 () " + plusMinus);
             Check(fails, "nanprod c128 (3,1) axis1", () => np.nanprod(C128(3).reshape(3, 1), 1),
                   "complex128 (3,) " + plusMinus + " " + plusMinus + " " + plusMinus);

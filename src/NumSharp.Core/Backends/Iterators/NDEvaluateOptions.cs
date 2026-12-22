@@ -108,6 +108,13 @@ namespace NumSharp.Backends.Iteration
         /// <summary>The effective out= cast rule — the request, or <see cref="NPY_CASTING.NPY_SAME_KIND_CASTING"/> when unset.</summary>
         internal NPY_CASTING Casting => _casting ?? NPY_CASTING.NPY_SAME_KIND_CASTING;
 
+        /// <summary>
+        ///     True when the caller gave <c>casting=</c>. A reduction needs the difference: unset, its <c>out=</c> follows the
+        ///     NumPy function's own rule (np.sum writes with an unsafe cast, np.argmax takes a safe one), where an elementwise
+        ///     result falls back to <c>same_kind</c>.
+        /// </summary>
+        internal bool HasExplicitCasting => _casting.HasValue;
+
         /// <summary>The effective fresh-result order char — the request, or <c>'K'</c> when unset.</summary>
         internal char Order => _order == '\0' ? 'K' : _order;
 

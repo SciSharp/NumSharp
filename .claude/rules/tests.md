@@ -201,10 +201,11 @@ mapped memory ends. Two tools make it fail:
   count (813 KB for a sum of 64 arrays; 90 operands or a 600-node chain overflow the default stack and end the process,
   so the pin measures the stack a kernel writes on a 64 MB thread); a literal node used twice is typed once
   (`MaxMagnitude(float64, 2**63 - 2)`, a shared `Const(0.7)`); an operand of a positional list the tree does not read
-  joins the broadcast; a reduction's `out=` follows the elementwise cast rule; `NDExpr.Clip` / `NDExpr.Select` are
+  joins the broadcast of an elementwise tree; `NDExpr.Clip` / `NDExpr.Select` are
   typed pairwise where NumPy's are one N-input statement, and `NDExpr.Clip` has no Python-int drop rule; a C# string
-  literal cannot stand in a positional tree; `Mean` along an axis of an integer block is not NumPy's pairwise sum; and
-  the K-order result layout through a broadcast operand's intermediate. Regression pins since the same day's fixes: a
+  literal cannot stand in a positional tree; and
+  the K-order result layout through a broadcast operand's intermediate. Regression pins since their fixes (2026-11-21, and
+  2026-12-22 for a reduction's `out=` rule and the integer axis mean): a
   0-d operand bound before an array of another dtype with a cast result (`dtype=` / `out=`) gave garbage (the iterator
   was told the parameter's dtype); two instantiations of a generic method passed to `NDExpr.Call` shared a kernel;
   `Input(i)` beside embedded arrays without an operand list read the i-th embedded array; an operand one of
@@ -227,12 +228,13 @@ mapped memory ends. Two tools make it fail:
   14 nodes on .NET 10, 11 arrays or some 40 nodes on .NET 8), `ShortRows` (one kernel call per row: a channel-last image
   is 6 times slower fused), `EngineKernels` and `ScalarTrees` (a function, a dtype edge or a cast without a vector body
   makes the whole tree scalar), `Literals` (a kernel per number, in `np.trapezoid` and `np.unwrap` too), `Reductions`
-  (layouts that are materialized, scalar folds, plain arrays, float16), `Masks` (`where=` per run), `Threads` (an array
-  is two finalizable objects). `MissingFeatures` compares the factories and their keywords with np.*'s by reflection.
+  (a reduction of a broadcast, strided or mixed-order operand writes a temporary), `Masks` (`where=` per run), `Threads` (an
+  array is two finalizable objects). `MissingFeatures` compares the factories and their keywords with np.*'s by reflection.
   A cost pin counts something exact where it can (stack bytes, kernels, buffers, delegate calls) and otherwise times two
   routes in one process (`ShouldCostAtMost`), alone. The two warnings the build does not give are `NDExprOpenBugsTests`
-  in `NumSharp.Tests.Build.Analyzer`. Regression pins since their fixes: `Average`'s weights along the axis and its shape
-  errors (the wider coverage: `NDEvaluateAverageTests`).
+  in `NumSharp.Tests.Build.Analyzer`. Regression pins since their fixes, a fixed cost held by an exact count (buffers,
+  streams) instead of a clock: `Average`'s weights along the axis and its shape errors (the wider coverage:
+  `NDEvaluateAverageTests`), the reductions as NumPy's functions (`NDEvaluateReductionTests`).
 - The LIFETIME OpenBugs (lost GC anchors) live in the Oracle project, because the bug exists only in optimized code and
   needs the lifetime child process (`oracle.md`): none is open; a new open gap gets a `Lifetime_LT<nn>_*` test beside the
   aggregate `Lifetime_KnownGaps` (and `LifetimeOracleTests.Scaled.cs`'s `LifetimeScaled_KnownGaps`).

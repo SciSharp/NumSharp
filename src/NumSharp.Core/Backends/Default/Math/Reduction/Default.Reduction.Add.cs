@@ -473,26 +473,26 @@ namespace NumSharp.Backends
         /// <summary>
         ///     <c>np.sum(arr, axis)</c> of a bool <paramref name="arr"/> in the int64 or float64 loop, as the count of its
         ///     nonzero elements (NumPy's bool → number cast is <c>x != 0</c>, so a count is the sum exactly, in any order).
-        ///     Served by np.evaluate's CountNonzero axis stream, which reads a C- or F-contiguous operand in place and
-        ///     returns the counts in that operand's order (C for C, F for F), NumPy's K-order reduction layout.
+        ///     Served by the CountNonzero axis stream (<see cref="TryStream"/>), which reads a C- or F-contiguous operand in
+        ///     place and returns the counts in that operand's order (C for C, F for F), NumPy's K-order reduction layout.
         /// </summary>
         /// <param name="arr">A bool operand with at least one element.</param>
         /// <param name="axis">The normalized reduced axis.</param>
         /// <param name="keepdims">Keep the reduced axis with length 1.</param>
         /// <param name="loopType">Int64 (np.sum's default bool loop) or Double (a <c>dtype=float64</c> request).</param>
         /// <returns>The sums, a read-only 0-d scalar when every axis is reduced without keepdims; null when the operand is
-        /// neither C- nor F-contiguous or dynamic code is unavailable (the caller's routes then run). A keepdims result
-        /// owns its data, as NumPy's reduction result does.</returns>
-        private static NDArray TryCountBoolAxisSum(NDArray arr, int axis, bool keepdims, NPTypeCode loopType)
+        /// neither C- nor F-contiguous, does not stream, or dynamic code is unavailable (the caller's routes then run). A
+        /// keepdims result owns its data, as NumPy's reduction result does.</returns>
+        private NDArray TryCountBoolAxisSum(NDArray arr, int axis, bool keepdims, NPTypeCode loopType)
         {
             var shape = arr.Shape;
             if (!DirectILKernelGenerator.Enabled || shape.size == 0 || !(shape.IsContiguous || shape.IsFContiguous))
                 return null;
 
-            // The counts are taken WITHOUT keepdims: np.evaluate's keepdims form is a reshaped view of its counts, where
-            // NumPy's np.sum(..., keepdims=True) owns its result (OWNDATA). The axis is re-inserted below on the fresh
-            // counts instead.
-            var counts = arr.TensorEngine.Evaluate(NDExpr.CountNonzero(NDExpr.Arr(arr), axis, false));
+            // The counts are taken WITHOUT keepdims: the axis is re-inserted below on the fresh counts, at NumPy's place.
+            var counts = TryStream(NDExpr.CountNonzero(NDExpr.Arr(arr), axis, false));
+            if (counts is null)
+                return null;
             if (loopType == NPTypeCode.Double)
             {
                 // Exact: a count is an integer below 2^53. astype keeps the counts' layout (order 'K').

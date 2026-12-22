@@ -1,5 +1,6 @@
 using System;
 using NumSharp.Backends.Iteration;
+using NumSharp.Backends.Unmanaged.Pooling;
 
 namespace NumSharp.Tests
 {
@@ -20,6 +21,11 @@ namespace NumSharp.Tests
     ///     routes timed in one process with their batches alternating
     ///     (<see cref="OpenBugsOptunaSharpConsumerTests.BestOfAlternatingBatches"/>), with a limit far from both today's
     ///     ratio and the fixed one. Those tests run alone (<c>[DoNotParallelize]</c>) and are calibrated in Release.
+    ///     </para>
+    ///     <para>
+    ///     A fixed finding keeps its test as a regression pin, without the <c>[OpenBugs]</c> attribute; its documentation
+    ///     starts with <c>Regression pin (fixed ...)</c>. CI runs those, so a fixed COST is held by an exact count (buffers
+    ///     taken, whether the stream ran), not by a clock: the measured ratio goes into the comment.
     ///     </para>
     /// </remarks>
     [TestClass]
@@ -86,6 +92,22 @@ namespace NumSharp.Tests
                 () => np.evaluate(tree).Dispose(), statements);
             (fused / unfused).Should().BeLessThan(limit,
                 "{0} took {1:F1} us fused and {2:F1} us as statements", formula, fused * 1000, unfused * 1000);
+        }
+
+        /// <summary>
+        ///     The buffers a warmed-up call takes from the pool (its results and its temporaries): an exact cost that no other
+        ///     load of the machine moves. Buffers below the pool's smallest size are not counted.
+        /// </summary>
+        /// <param name="call">The call; it must dispose everything it makes.</param>
+        /// <returns>The number of buffers.</returns>
+        /// <remarks>The counters are the process's, so a caller runs under <c>[DoNotParallelize]</c>.</remarks>
+        private static long BuffersTakenBy(Action call)
+        {
+            call();   // compile, and fill any first-use cache
+            call();
+            long before = SizeBucketedBufferPool.Hits + SizeBucketedBufferPool.Misses + SizeBucketedBufferPool.ZeroedAllocs;
+            call();
+            return SizeBucketedBufferPool.Hits + SizeBucketedBufferPool.Misses + SizeBucketedBufferPool.ZeroedAllocs - before;
         }
 
         /// <summary>

@@ -18,9 +18,9 @@ using NumSharp.Backends.Kernels;
 //     ((a-b)/(a+b) iterates 3 streams, not 5).
 //   • implicit conversions NDArray→NDExpr and numeric→Const, so a single
 //     cast at the head of an expression lights up the whole operator set.
-//   • ReduceNode — root-only fused reductions (sum/prod/min/max/mean of an
-//     arbitrary elementwise tree) compiled to a one-pass accumulating
-//     kernel: sum(a*b) reads a and b once and never materializes a*b.
+//   • ReduceNode — root-only reductions of an arbitrary elementwise tree:
+//     NumPy's function over the tree's values, streamed when the operands
+//     allow (sum(a*b) reads a and b once and never writes a*b).
 //
 // Binding is a pure rewrite: nodes are immutable, so BindArrays returns the
 // same instance when no array leaf lives below a node, or a rebuilt node
@@ -29,109 +29,94 @@ using NumSharp.Backends.Kernels;
 
 namespace NumSharp.Backends.Iteration
 {
-    /// <summary>Reduction kinds supported by <see cref="ReduceNode"/>.</summary>
+    /// <summary>
+    /// The NumPy functions a <see cref="ReduceNode"/> can stand for. Each kind is that function over the array NumPy's sequence
+    /// holds for the child — its bits, dtype, empty-input rule and errors — whichever route computes it (streamed, or the
+    /// engine's function itself: <c>DefaultEngine.Evaluate.Reduce.cs</c>).
+    /// </summary>
     /// <remarks>
     /// <see cref="Any"/> / <see cref="All"/> are their OWN kinds, not <see cref="Max"/> / <see cref="Min"/>
     /// over a boolean child: <c>logical_or</c> / <c>logical_and</c> carry the identities <c>False</c> /
     /// <c>True</c>, so a reduction over an EMPTY input is <c>False</c> / <c>True</c> — where
     /// <c>maximum.reduce</c> / <c>minimum.reduce</c> raise "zero-size array … which has no identity". They
-    /// also return <c>bool</c> where a bool <see cref="Sum"/> would widen to int64. The value fold is a
-    /// bitwise OR / AND on a bool accumulator, which is associative AND idempotent — so the 4-accumulator
-    /// unroll reorders it freely and stays bit-exact (unlike float <see cref="Sum"/> / <see cref="Prod"/>,
-    /// whose order matters — the M1/M2 divert).
+    /// also return <c>bool</c> where a bool <see cref="Sum"/> would widen to int64.
     /// </remarks>
     public enum NDExprReduceKind : byte
     {
+        /// <summary><c>np.sum</c>: bool / signed integers sum in int64 (unsigned in uint64) and wrap; 0 for an empty input.
+        /// Also the kind behind <see cref="NDExpr.CountNonzero(NDExpr)"/> and <see cref="NDExpr.NanSum(NDExpr)"/>.</summary>
         Sum,
+
+        /// <summary><c>np.prod</c>: <see cref="Sum"/>'s dtypes; 1 for an empty input.</summary>
         Prod,
+
+        /// <summary><c>np.min</c>: the child's dtype, a NaN propagates, an empty input raises.</summary>
         Min,
+
+        /// <summary><c>np.max</c>: the child's dtype, a NaN propagates, an empty input raises.</summary>
         Max,
+
+        /// <summary><c>np.mean</c>: float64 for integers and bool, the child's dtype otherwise; NaN for an empty input.</summary>
         Mean,
 
-        /// <summary><c>logical_or.reduce</c> of the nonzero-test of the child (identity <c>False</c>; bool result).</summary>
+        /// <summary><c>np.any</c>: a bool, <c>False</c> for an empty input.</summary>
         Any,
 
-        /// <summary><c>logical_and.reduce</c> of the nonzero-test of the child (identity <c>True</c>; bool result).</summary>
+        /// <summary><c>np.all</c>: a bool, <c>True</c> for an empty input.</summary>
         All,
 
         /// <summary>
         /// <c>np.ptp</c> — peak-to-peak (<c>max - min</c>) of the child. Result dtype is the child's
         /// (integer/unsigned overflow WRAPS exactly as NumPy's, since it is a plain subtract of two
-        /// same-dtype reductions), a NaN in the child propagates to the result, and there is NO empty
-        /// identity (a zero-size input raises, like <see cref="Max"/>/<see cref="Min"/>). Unlike the
-        /// fold-driven kinds above it is host-delegated: <see cref="np.ptp(NDArray,NDAxis?,NDArray,bool)"/>
-        /// runs over the materialized child — see the host divert in <c>DefaultEngine.EvaluateReduce</c>.
+        /// same-dtype reductions), a NaN in the child propagates to the result, and an empty input raises.
+        /// It reads its operand twice, so a computed child is evaluated into an array first.
         /// </summary>
         Ptp,
 
         /// <summary>
         /// <c>np.nanmin</c> — minimum ignoring NaN. Result dtype is the child's; a float/complex child
         /// has its NaNs skipped (an ALL-NaN input yields NaN, matching NumPy's all-NaN-slice contract),
-        /// while an integer/bool child carries no NaN and folds as a plain minimum. Host-delegated to
-        /// <see cref="np.nanmin(NDArray,int?,NDArray,bool,object,NDArray)"/> over the materialized child, which is why it is
-        /// TYPE-AWARE for free (the ±inf NaN-replacement sentinel that would promote an int child to
-        /// float64 lives inside the engine reduction, not in an NDExpr rewrite).
+        /// while an integer/bool child carries no NaN and is a plain minimum.
         /// </summary>
         NanMin,
 
         /// <summary>
         /// <c>np.nanmax</c> — maximum ignoring NaN (the <see cref="NanMin"/> twin, all-NaN → NaN).
-        /// Host-delegated to <see cref="np.nanmax(NDArray,int?,NDArray,bool,object,NDArray)"/> over the materialized child.
         /// </summary>
         NanMax,
 
         /// <summary>
-        /// <c>np.argmax</c> — the index of the maximum. Unlike every value reduction above, the result
-        /// dtype is <b>int64</b> (NumPy's <c>intp</c>), NOT the child dtype. It is host-delegated to
-        /// <see cref="np.argmax(NDArray,int,bool)"/> (flat: <see cref="np.argmax(NDArray)"/>) over the
-        /// materialized child. This is bit-exact for the same reason the M4-tail value kinds are —
-        /// but the property in play is subtler than order-independence: argmax's index DOES depend on
-        /// visiting order at a tie (the FIRST maximum wins, and a NaN is treated as the largest so the
-        /// FIRST NaN wins), yet the materialized child is a fresh C-CONTIGUOUS buffer holding exactly
-        /// NumPy's own C-order intermediate, and <c>np.argmax</c> walks it in that same C-order — so the
-        /// tie/NaN index is deterministic and identical to <c>np.argmax(child)</c>. There is NO empty
-        /// identity (a zero-size input raises, like <see cref="Max"/>). See <c>EvaluateDelegatingReduce</c>.
+        /// <c>np.argmax</c> — the index of the maximum: an int64 (NumPy's <c>intp</c>), NOT the child dtype. The FIRST
+        /// maximum in C order wins, and a NaN counts as the largest, so the FIRST NaN wins; an empty input raises.
         /// </summary>
         ArgMax,
 
         /// <summary>
-        /// <c>np.argmin</c> — the index of the minimum (the <see cref="ArgMax"/> twin: int64 result,
-        /// first-tie / first-NaN wins over the C-order materialized child). Host-delegated to
-        /// <see cref="np.argmin(NDArray,int,bool)"/> / <see cref="np.argmin(NDArray)"/>.
+        /// <c>np.argmin</c> — the index of the minimum (the <see cref="ArgMax"/> twin: int64, first tie / first NaN wins).
         /// </summary>
         ArgMin,
 
         /// <summary>
-        /// <c>np.nanmean</c> — the arithmetic mean with NaNs skipped (the <see cref="Mean"/> twin over
-        /// the finite elements). Result dtype follows <see cref="Mean"/> (float16→float16 via a float32
-        /// intermediate, float32→float32, float64→float64, complex128→complex128, int/bool→float64), an
-        /// ALL-NaN input yields NaN and an integer/bool child — carrying no NaN — is exactly <c>Mean</c>.
-        /// Unlike <see cref="Sum"/>/<see cref="Mean"/> it is NOT a fold kind and NOT a factory rewrite
-        /// (its per-element NaN skip changes the divisor per slab): the host materializes the child once
-        /// and computes <c>nansum(child) / count_of_non_NaN</c> with the SAME NumPy-exact pairwise sum the
-        /// M1/M2 diverts use — see <c>DefaultEngine.EvaluateStatReduce</c>. Bit-exact vs NumPy 2.4.2, so
-        /// it carries NO MisalignedRegistry excuse.
+        /// <c>np.nanmean</c> — the arithmetic mean with NaNs skipped. Result dtype follows <see cref="Mean"/>, an
+        /// ALL-NaN input yields NaN, and an integer/bool child — carrying no NaN — is exactly <c>Mean</c>.
+        /// It needs the count of the elements it kept, so a computed child is evaluated into an array first.
         /// </summary>
         NanMean,
 
         /// <summary>
-        /// <c>np.var</c> — the variance <c>Σ(x−mean)² / (N−ddof)</c> (population variance at the default
-        /// <c>ddof=0</c>). Result dtype: float16→float16 (computed in float32), float32→float32,
-        /// float64→float64, int/bool→float64, and — like NumPy — a complex128 child yields a <b>real</b>
-        /// float64 variance (the deviations are reduced as <c>|x−mean|²</c>). A NaN anywhere PROPAGATES
-        /// (var uses every element, unlike <see cref="NanMean"/>); <c>ddof ≥ N</c> divides by a clamped
-        /// zero → <c>+inf</c> (or NaN when the numerator is zero), and an empty input yields NaN. The host
-        /// materializes the child once, then runs NumPy's own two-pass <c>_var</c> op for op over the
-        /// exact pairwise sum (mean, then <c>Σ(x−mean)²</c>) — see <c>DefaultEngine.EvaluateStatReduce</c>.
+        /// <c>np.var</c> — the variance <c>Σ|x−mean|² / (N−ddof)</c> (population variance at the default
+        /// <c>ddof=0</c>). Result dtype follows <see cref="Mean"/>, except that a complex128 child yields a <b>real</b>
+        /// float64 variance. A NaN anywhere PROPAGATES; <c>ddof ≥ N</c> divides by a clamped
+        /// zero → <c>+inf</c> (or NaN when the numerator is zero), and an empty input yields NaN.
+        /// It needs the mean before the deviations, so a computed child is evaluated into an array first.
         /// The degrees-of-freedom offset is carried on the node (<see cref="ReduceNode.Ddof"/>) and is
-        /// part of the program identity. Bit-exact vs NumPy 2.4.2, NO excuse.
+        /// part of the program identity.
         /// </summary>
         Var,
 
         /// <summary>
         /// <c>np.std</c> — the standard deviation <c>sqrt(var)</c> (the <see cref="Var"/> twin, same
-        /// result dtypes / ddof / NaN-propagation / empty→NaN semantics), applied as a final elementwise
-        /// square root over the variance so it is bit-exact wherever <see cref="Var"/> is.
+        /// result dtypes / ddof / NaN-propagation / empty→NaN semantics).
         /// </summary>
         Std,
     }
@@ -555,14 +540,9 @@ namespace NumSharp.Backends.Iteration
 
         // --- mean / variance / std reductions (plan P2 M4c summation kinds) -----------------------
         //
-        // These are the summation-bound M4c kinds.  Unlike the M4-tail min/max (order-INDEPENDENT) they
-        // are two-pass and drift through the engine's own np.var/np.nanmean (whose flat sum is a
-        // multi-accumulator SIMD fold, not NumPy's pairwise), so they can NOT be delegated to those.
-        // Instead the host materializes the child once and reproduces NumPy's _var / nanmean op for op
-        // over the SAME NumPy-exact pairwise sum the M1/M2 diverts use — bit-exact by construction,
-        // needing no fold kernel (EmitFold is untouched) and carrying NO MisalignedRegistry excuse.
-        // (Weighted np.average is NOT here: it reduces over TWO operands — values and weights — which the
-        // single-child ReduceNode cannot carry; it awaits a two-operand reduce node.)
+        // These need the mean (or the count of non-NaN values) before their sum, so they read the reduced array twice: the
+        // host evaluates the expression once and calls np.var / np.std / np.nanmean, NumPy's statements over it.
+        // (The weighted np.average reduces over TWO expressions, its values and its weights: WeightedAverageNode below.)
 
         /// <summary>
         /// One-pass fused <c>np.nanmean</c>: the arithmetic mean with NaNs skipped. Result dtype follows
@@ -1026,22 +1006,16 @@ namespace NumSharp.Backends.Iteration
     }
 
     // =========================================================================
-    // Node: ReduceNode — root-only fused reduction over an elementwise tree.
+    // Node: ReduceNode — root-only reduction over an elementwise tree.
     //
-    // np.evaluate drives it as: iterate the INPUT operands only (no output
-    // operand), run a raw accumulating inner loop that evaluates the child
-    // tree per element and folds into a host-owned accumulator slot (aux).
+    // The node is np.<function>(t, axis, keepdims=...) over the array t NumPy's sequence holds for its child. The host
+    // (DefaultEngine.Evaluate.Reduce.cs) streams t through the function's own schedule when the operands allow, and
+    // otherwise runs the engine's function over it, so a reduction has NumPy's bits, dtype and layout on either route.
     //
     // dtype rules (NumPy 2.4.2, probed):
     //   sum/prod: bool/int→int64, uint→uint64, floats preserved
     //   min/max:  input dtype preserved
     //   mean:     bool/int→float64, floats preserved
-    //
-    // Accumulation detail: float sums/products/means accumulate in float64
-    // and cast back once at the end — tighter than NumPy's pairwise f32 loop,
-    // so f32 results can differ from np.sum in the last ulps (documented).
-    // Min/max accumulate at the exact result dtype (comparisons are exact)
-    // and propagate NaN like np.min/np.max.
     // =========================================================================
 
     public sealed partial class ReduceNode : NDExpr
@@ -1055,7 +1029,8 @@ namespace NumSharp.Backends.Iteration
         /// <summary>
         ///     Set by the <c>NanSum</c> / <c>NanProd</c> factories, whose child is their NaN replacement
         ///     <c>Where(IsNaN(x), fill, x)</c>: the node IS <c>np.nansum</c> / <c>np.nanprod</c> of <c>x</c>. Over numbers the
-        ///     replacement is exactly NumPy's, so nothing reads the flag; over TEXT NumPy's <c>_replace_nan</c> returns the
+        ///     replacement is exactly NumPy's, so the streamed kernels run it as it stands and the function is called on
+        ///     <c>x</c> (<see cref="StatementOperand"/>); over TEXT NumPy's <c>_replace_nan</c> returns the
         ///     array unchanged (a string dtype is not inexact) and the call is <c>np.sum</c> / <c>np.prod</c> of <c>x</c>, which
         ///     the text lowering reads the flag for — a user's own <c>Sum(Where(IsNaN(x), 0, x))</c> runs its statements
         ///     (<c>np.where</c> of a Python int beside StringDType raises). Part of the node identity.
@@ -1090,6 +1065,30 @@ namespace NumSharp.Backends.Iteration
 
         internal NDExprReduceKind Kind => _kind;
         internal NDExpr Child => _child;
+
+        /// <summary>
+        ///     Whether this is the <c>CountNonzero</c> factories' node, <c>Sum</c> of their truth test: NumPy's function is
+        ///     <c>np.count_nonzero(x)</c>, not <c>np.sum(x != 0)</c>. A user's own <c>Sum(NotEqual(x, 0))</c> is the latter.
+        /// </summary>
+        internal bool IsCountNonzero => _kind == NDExprReduceKind.Sum && _child is ComparisonNode { IsTruthTest: true };
+
+        /// <summary>
+        ///     The expression NumPy's function is called on. It is the child, except for the factories that spell their
+        ///     function as a rewrite for the streamed kernels: <c>Any</c> / <c>All</c> / <c>CountNonzero</c> (a truth test of
+        ///     <c>x</c>) and <c>NanSum</c> / <c>NanProd</c> (a replacement of <c>x</c>'s NaNs) are <c>np.any(x)</c>,
+        ///     <c>np.nansum(x)</c>, ... — the function reads <c>x</c> itself, so a plain array needs no temporary at all.
+        /// </summary>
+        internal NDExpr StatementOperand
+        {
+            get
+            {
+                if (_child is ComparisonNode { IsTruthTest: true } test
+                    && _kind is NDExprReduceKind.Any or NDExprReduceKind.All or NDExprReduceKind.Sum)
+                    return test.NonzeroTestOperand;
+                return TryGetNanReplacement(out var x, out _) ? x : _child;
+            }
+        }
+
         internal int? Axis => _axis;
         internal bool Keepdims => _keepdims;
 
@@ -1185,7 +1184,7 @@ namespace NumSharp.Backends.Iteration
                 case NDExprReduceKind.Max:
                     // dtype preserved; complex compares lexicographically on (real, imag) with the
                     // first NaN sticking — np.min([3-4j, 0, nan]) is (nan+0j) — and is delegated to the
-                    // engine's np.max / np.min (DefaultEngine.EvaluateDelegatingReduce), which picks that
+                    // engine's np.max / np.min (DefaultEngine.Evaluate.Reduce.cs), which picks that
                     // first NaN and the earlier of a tie in NumPy's visiting order (parity QA-21).
                     return child;
 
@@ -1237,553 +1236,6 @@ namespace NumSharp.Backends.Iteration
             }
         }
 
-        /// <summary>
-        /// Accumulator dtype: result dtype, except f16/f32 sums/products/means
-        /// widen to f64 (cast back at the end — see class doc).
-        /// </summary>
-        internal static NPTypeCode ResolveAccType(NDExprReduceKind kind, NPTypeCode result)
-        {
-            // Min/Max and the host-delegated M4-tail/M4c kinds (Ptp/NanMin/NanMax/ArgMax/ArgMin) never
-            // run a widening summation — Min/Max fold in place and the delegated kinds bypass the fold
-            // path entirely — so the accumulator dtype is simply the result dtype (no f16/f32 → f64
-            // widening; the index kinds' result is int64 regardless). The M4c summation kinds
-            // (NanMean/Var/Std) are host-computed in EvaluateStatReduce, which chooses its own compute
-            // dtype per input, so their fold accType is likewise unused — return the result dtype.
-            if (kind == NDExprReduceKind.Min || kind == NDExprReduceKind.Max
-                || kind == NDExprReduceKind.Ptp || kind == NDExprReduceKind.NanMin || kind == NDExprReduceKind.NanMax
-                || kind == NDExprReduceKind.ArgMax || kind == NDExprReduceKind.ArgMin
-                || kind == NDExprReduceKind.NanMean || kind == NDExprReduceKind.Var || kind == NDExprReduceKind.Std)
-                return result;
-            return result == NPTypeCode.Half || result == NPTypeCode.Single
-                ? NPTypeCode.Double
-                : result;
-        }
-
-        /// <summary>
-        /// Compile the one-pass accumulating inner loop. The kernel evaluates
-        /// the child tree per element (4-way unrolled with 4 accumulators for
-        /// ILP) and folds into <c>*(Tacc*)aux</c>; the host initializes aux
-        /// with the reduction identity and reads it back after iteration.
-        /// </summary>
-        internal NDInnerLoopFunc CompileReduceKernel(
-            NPTypeCode[] inputTypes,
-            out NPTypeCode accType, out NPTypeCode resultType,
-            string? cacheKey = null)
-            => CompileReduceKernel(inputTypes, null, out accType, out resultType, cacheKey);
-
-        /// <summary>
-        /// <see cref="CompileReduceKernel(NPTypeCode[], out NPTypeCode, out NPTypeCode, string)"/> with a
-        /// parameter mask (NDExpr.Params.cs): flagged inputs are loaded once from the aux block —
-        /// AFTER the accumulator slot, at <see cref="NDExprParamPlan.ReduceParamOffset"/> — and only
-        /// the unflagged inputs are iterator operands.
-        /// </summary>
-        /// <param name="inputTypes">Every input's dtype, parameters included, in input order.</param>
-        /// <param name="isParam">Per input, whether it is a hoisted parameter; null for none.</param>
-        /// <param name="accType">Receives the accumulator dtype the host seeds and reads back.</param>
-        /// <param name="resultType">Receives the reduction's NumPy result dtype.</param>
-        /// <param name="cacheKey">An explicit kernel cache key, or null to derive one from the tree.</param>
-        /// <returns>The compiled (cached) accumulating inner loop.</returns>
-        internal NDInnerLoopFunc CompileReduceKernel(
-            NPTypeCode[] inputTypes, bool[]? isParam,
-            out NPTypeCode accType, out NPTypeCode resultType,
-            string? cacheKey = null)
-        {
-            var resolved = ResolveNumPyTypes(inputTypes, out var nodeTypes);
-            resultType = resolved;
-            var acc = ResolveAccType(_kind, resolved);
-            accType = acc;
-            var exprType = nodeTypes[_child];
-            var plan = NDExprParamPlan.Create(inputTypes, isParam);
-            var opTypes = plan.OperandTypes;
-            int nIn = plan.OperandCount;                  // iterator operands only
-            var kind = _kind;
-            var child = _child;
-
-            string key = (cacheKey ?? DeriveCacheKey(inputTypes, resolved)) + "|npreduce" + plan.KeySuffix;
-
-            return DirectILKernelGenerator.CompileRawInnerLoop(il =>
-            {
-                // ---- locals -------------------------------------------------
-                var ptrLocals = new LocalBuilder[nIn];
-                var strideLocals = new LocalBuilder[nIn];
-                var inputLocals = new LocalBuilder[nIn];
-                for (int j = 0; j < nIn; j++)
-                {
-                    ptrLocals[j] = il.DeclareLocal(typeof(byte*));
-                    strideLocals[j] = il.DeclareLocal(typeof(long));
-                    inputLocals[j] = il.DeclareLocal(DirectILKernelGenerator.GetClrType(opTypes[j]));
-                }
-
-                var accClr = DirectILKernelGenerator.GetClrType(acc);
-                var accLocals = new LocalBuilder[4];
-                for (int l = 0; l < 4; l++)
-                    accLocals[l] = il.DeclareLocal(accClr);
-
-                var locI = il.DeclareLocal(typeof(long));
-                var locN4 = il.DeclareLocal(typeof(long));
-
-                // Parameters: loaded once, here, from aux + 16 (slot 0 is the accumulator).
-                LocalBuilder[]? paramLocals = null;
-                if (plan.ParamCount > 0)
-                {
-                    paramLocals = new LocalBuilder[plan.ParamCount];
-                    plan.EmitPrologue(il, paramLocals, null, NPTypeCode.Empty, NDExprParamPlan.ReduceParamOffset);
-                }
-
-                var ctx = new NDExprCompileContext(inputTypes, exprType, inputLocals, vectorMode: false, nodeTypes,
-                    NPTypeCode.Empty, plan.Slots, plan.ParamIndex, paramLocals);
-
-                // ---- prologue: unpack dataptrs / strides --------------------
-                for (int j = 0; j < nIn; j++)
-                {
-                    il.Emit(OpCodes.Ldarg_0);
-                    if (j > 0)
-                    {
-                        il.Emit(OpCodes.Ldc_I4, j * sizeof(long));
-                        il.Emit(OpCodes.Conv_I);
-                        il.Emit(OpCodes.Add);
-                    }
-
-                    il.Emit(OpCodes.Ldind_I);
-                    il.Emit(OpCodes.Stloc, ptrLocals[j]);
-
-                    il.Emit(OpCodes.Ldarg_1);
-                    if (j > 0)
-                    {
-                        il.Emit(OpCodes.Ldc_I4, j * sizeof(long));
-                        il.Emit(OpCodes.Conv_I);
-                        il.Emit(OpCodes.Add);
-                    }
-
-                    il.Emit(OpCodes.Ldind_I8);
-                    il.Emit(OpCodes.Stloc, strideLocals[j]);
-                }
-
-                // acc0 carries in from aux (running value across chunks);
-                // acc1..acc3 start at the per-chunk identity: 0 for sum,
-                // 1 for prod, and the CURRENT carry value for min/max
-                // (idempotent under min/max, so no double counting).
-                il.Emit(OpCodes.Ldarg_3);
-                DirectILKernelGenerator.EmitLoadIndirect(il, acc);
-                il.Emit(OpCodes.Stloc, accLocals[0]);
-                for (int l = 1; l < 4; l++)
-                {
-                    switch (kind)
-                    {
-                        case NDExprReduceKind.Sum:
-                        case NDExprReduceKind.Mean:
-                            WhereNode.EmitPushZeroPublic(il, acc);
-                            break;
-                        case NDExprReduceKind.Prod:
-                            il.Emit(OpCodes.Ldc_I4_1);
-                            DirectILKernelGenerator.EmitConvertTo(il, NPTypeCode.Int32, acc);
-                            break;
-                        case NDExprReduceKind.Any:
-                            il.Emit(OpCodes.Ldc_I4_0); // logical_or per-chunk identity: False
-                            break;
-                        case NDExprReduceKind.All:
-                            il.Emit(OpCodes.Ldc_I4_1); // logical_and per-chunk identity: True
-                            break;
-                        default: // Min / Max
-                            il.Emit(OpCodes.Ldloc, accLocals[0]);
-                            break;
-                    }
-
-                    il.Emit(OpCodes.Stloc, accLocals[l]);
-                }
-
-                // n4 = count & ~3
-                il.Emit(OpCodes.Ldarg_2);
-                il.Emit(OpCodes.Ldc_I8, ~3L);
-                il.Emit(OpCodes.And);
-                il.Emit(OpCodes.Stloc, locN4);
-
-                // i = 0
-                il.Emit(OpCodes.Ldc_I8, 0L);
-                il.Emit(OpCodes.Stloc, locI);
-
-                void EmitLane(int lane)
-                {
-                    // load inputs for this lane into the shared input locals
-                    for (int j = 0; j < nIn; j++)
-                    {
-                        il.Emit(OpCodes.Ldloc, ptrLocals[j]);
-                        if (lane > 0)
-                        {
-                            il.Emit(OpCodes.Ldloc, strideLocals[j]);
-                            il.Emit(OpCodes.Ldc_I4, lane);
-                            il.Emit(OpCodes.Conv_I8);
-                            il.Emit(OpCodes.Mul);
-                            il.Emit(OpCodes.Conv_I);
-                            il.Emit(OpCodes.Add);
-                        }
-
-                        DirectILKernelGenerator.EmitLoadIndirect(il, opTypes[j]);
-                        il.Emit(OpCodes.Stloc, inputLocals[j]);
-                    }
-
-                    // accLane = fold(accLane, (Tacc)expr)
-                    il.Emit(OpCodes.Ldloc, accLocals[lane]);
-                    child.EmitScalar(il, ctx);
-                    DirectILKernelGenerator.EmitConvertTo(il, exprType, acc);
-                    EmitFold(il, kind, acc);
-                    il.Emit(OpCodes.Stloc, accLocals[lane]);
-                }
-
-                void EmitAdvance(int elements)
-                {
-                    for (int j = 0; j < nIn; j++)
-                    {
-                        il.Emit(OpCodes.Ldloc, ptrLocals[j]);
-                        il.Emit(OpCodes.Ldloc, strideLocals[j]);
-                        if (elements != 1)
-                        {
-                            il.Emit(OpCodes.Ldc_I4, elements);
-                            il.Emit(OpCodes.Conv_I8);
-                            il.Emit(OpCodes.Mul);
-                        }
-
-                        il.Emit(OpCodes.Conv_I);
-                        il.Emit(OpCodes.Add);
-                        il.Emit(OpCodes.Stloc, ptrLocals[j]);
-                    }
-                }
-
-                // ---- unrolled loop ------------------------------------------
-                var lblLoop4 = il.DefineLabel();
-                var lblLoop4End = il.DefineLabel();
-                il.MarkLabel(lblLoop4);
-                il.Emit(OpCodes.Ldloc, locI);
-                il.Emit(OpCodes.Ldloc, locN4);
-                il.Emit(OpCodes.Bge, lblLoop4End);
-
-                for (int lane = 0; lane < 4; lane++)
-                    EmitLane(lane);
-                EmitAdvance(4);
-
-                il.Emit(OpCodes.Ldloc, locI);
-                il.Emit(OpCodes.Ldc_I8, 4L);
-                il.Emit(OpCodes.Add);
-                il.Emit(OpCodes.Stloc, locI);
-                il.Emit(OpCodes.Br, lblLoop4);
-                il.MarkLabel(lblLoop4End);
-
-                // ---- scalar tail --------------------------------------------
-                var lblTail = il.DefineLabel();
-                var lblTailEnd = il.DefineLabel();
-                il.MarkLabel(lblTail);
-                il.Emit(OpCodes.Ldloc, locI);
-                il.Emit(OpCodes.Ldarg_2);
-                il.Emit(OpCodes.Bge, lblTailEnd);
-
-                EmitLane(0);
-                EmitAdvance(1);
-
-                il.Emit(OpCodes.Ldloc, locI);
-                il.Emit(OpCodes.Ldc_I8, 1L);
-                il.Emit(OpCodes.Add);
-                il.Emit(OpCodes.Stloc, locI);
-                il.Emit(OpCodes.Br, lblTail);
-                il.MarkLabel(lblTailEnd);
-
-                // ---- write back: *aux = fold(acc0, acc1, acc2, acc3) --------
-                il.Emit(OpCodes.Ldarg_3);
-                il.Emit(OpCodes.Ldloc, accLocals[0]);
-                for (int l = 1; l < 4; l++)
-                {
-                    il.Emit(OpCodes.Ldloc, accLocals[l]);
-                    EmitFold(il, kind, acc);
-                }
-
-                DirectILKernelGenerator.EmitStoreIndirect(il, acc);
-                il.Emit(OpCodes.Ret);
-            }, key);
-        }
-
-        /// <summary>
-        /// Compile the AXIS-aware fused reduce kernel. Operands are [inputs…, output];
-        /// the output operand carries the running accumulator (the host pre-seeds it with
-        /// the reduction identity). Two runtime branches keyed on the output stride:
-        ///   • outStride == 0 → PINNED (reduce axis is the inner loop): fold the whole
-        ///     `count`-element stripe into the single output slot, 4-way unrolled (ILP) —
-        ///     the same shape as the flat <see cref="CompileReduceKernel"/> but writing the
-        ///     output operand instead of a host scalar.
-        ///   • outStride != 0 → SLAB (a kept axis is inner): each element folds into a
-        ///     DISTINCT output slot, `out[c] = fold(out[c], expr(in[c]))`. Revisited across
-        ///     outer iterations, so the pre-seed is what makes the accumulation correct.
-        /// The child elementwise tree is evaluated per element exactly as in the flat path,
-        /// so e.g. evaluate(Sum(a*b, axis:k)) never materializes a*b.
-        /// </summary>
-        internal NDInnerLoopFunc CompileAxisReduceKernel(
-            NPTypeCode[] inputTypes, out NPTypeCode accType, out NPTypeCode resultType,
-            string? cacheKey = null)
-            => CompileAxisReduceKernel(inputTypes, null, out accType, out resultType, cacheKey);
-
-        /// <summary>
-        /// <see cref="CompileAxisReduceKernel(NPTypeCode[], out NPTypeCode, out NPTypeCode, string)"/> with
-        /// a parameter mask (NDExpr.Params.cs): flagged inputs are loaded once from the aux block at
-        /// <see cref="NDExprParamPlan.ReduceParamOffset"/> (the same layout as the flat kernel, so the
-        /// host packs one buffer for both), and only the unflagged inputs are iterator operands.
-        /// </summary>
-        /// <param name="inputTypes">Every input's dtype, parameters included, in input order.</param>
-        /// <param name="isParam">Per input, whether it is a hoisted parameter; null for none.</param>
-        /// <param name="accType">Receives the accumulator dtype the host seeds the output with.</param>
-        /// <param name="resultType">Receives the reduction's NumPy result dtype.</param>
-        /// <param name="cacheKey">An explicit kernel cache key, or null to derive one from the tree.</param>
-        /// <returns>The compiled (cached) axis-aware accumulating inner loop.</returns>
-        internal NDInnerLoopFunc CompileAxisReduceKernel(
-            NPTypeCode[] inputTypes, bool[]? isParam,
-            out NPTypeCode accType, out NPTypeCode resultType,
-            string? cacheKey = null)
-        {
-            var resolved = ResolveNumPyTypes(inputTypes, out var nodeTypes);
-            resultType = resolved;
-            var acc = ResolveAccType(_kind, resolved);
-            accType = acc;
-            var exprType = nodeTypes[_child];
-            var plan = NDExprParamPlan.Create(inputTypes, isParam);
-            var opTypes = plan.OperandTypes;
-            int nIn = plan.OperandCount;                  // iterator operands only
-            var kind = _kind;
-            var child = _child;
-
-            string key = (cacheKey ?? DeriveCacheKey(inputTypes, resolved)) + "|npaxisreduce" + plan.KeySuffix;
-
-            return DirectILKernelGenerator.CompileRawInnerLoop(il =>
-            {
-                var accClr = DirectILKernelGenerator.GetClrType(acc);
-                var ptrLocals = new LocalBuilder[nIn];
-                var strideLocals = new LocalBuilder[nIn];
-                var inputLocals = new LocalBuilder[nIn];
-                for (int j = 0; j < nIn; j++)
-                {
-                    ptrLocals[j] = il.DeclareLocal(typeof(byte*));
-                    strideLocals[j] = il.DeclareLocal(typeof(long));
-                    inputLocals[j] = il.DeclareLocal(DirectILKernelGenerator.GetClrType(opTypes[j]));
-                }
-                var outPtr = il.DeclareLocal(typeof(byte*));
-                var outStride = il.DeclareLocal(typeof(long));
-                var locI = il.DeclareLocal(typeof(long));
-                var locN4 = il.DeclareLocal(typeof(long));
-                var accLocals = new LocalBuilder[4];
-                for (int l = 0; l < 4; l++) accLocals[l] = il.DeclareLocal(accClr);
-
-                // Parameters: loaded once, here, from aux + 16 (the flat kernel's accumulator slot is
-                // reserved in both layouts so the host packs one buffer).
-                LocalBuilder[]? paramLocals = null;
-                if (plan.ParamCount > 0)
-                {
-                    paramLocals = new LocalBuilder[plan.ParamCount];
-                    plan.EmitPrologue(il, paramLocals, null, NPTypeCode.Empty, NDExprParamPlan.ReduceParamOffset);
-                }
-
-                var ctx = new NDExprCompileContext(inputTypes, exprType, inputLocals, vectorMode: false, nodeTypes,
-                    NPTypeCode.Empty, plan.Slots, plan.ParamIndex, paramLocals);
-
-                // prologue: unpack input ptrs/strides (0..nIn-1) and the output ptr/stride (nIn).
-                for (int j = 0; j <= nIn; j++)
-                {
-                    il.Emit(OpCodes.Ldarg_0);
-                    if (j > 0) { il.Emit(OpCodes.Ldc_I4, j * sizeof(long)); il.Emit(OpCodes.Conv_I); il.Emit(OpCodes.Add); }
-                    il.Emit(OpCodes.Ldind_I);
-                    il.Emit(OpCodes.Stloc, j < nIn ? ptrLocals[j] : outPtr);
-
-                    il.Emit(OpCodes.Ldarg_1);
-                    if (j > 0) { il.Emit(OpCodes.Ldc_I4, j * sizeof(long)); il.Emit(OpCodes.Conv_I); il.Emit(OpCodes.Add); }
-                    il.Emit(OpCodes.Ldind_I8);
-                    il.Emit(OpCodes.Stloc, j < nIn ? strideLocals[j] : outStride);
-                }
-
-                void EmitLoadInputs(int lane)
-                {
-                    for (int j = 0; j < nIn; j++)
-                    {
-                        il.Emit(OpCodes.Ldloc, ptrLocals[j]);
-                        if (lane > 0)
-                        {
-                            il.Emit(OpCodes.Ldloc, strideLocals[j]);
-                            il.Emit(OpCodes.Ldc_I4, lane); il.Emit(OpCodes.Conv_I8); il.Emit(OpCodes.Mul);
-                            il.Emit(OpCodes.Conv_I); il.Emit(OpCodes.Add);
-                        }
-                        DirectILKernelGenerator.EmitLoadIndirect(il, opTypes[j]);
-                        il.Emit(OpCodes.Stloc, inputLocals[j]);
-                    }
-                }
-
-                void EmitAdvanceInputs(int elements)
-                {
-                    for (int j = 0; j < nIn; j++)
-                    {
-                        il.Emit(OpCodes.Ldloc, ptrLocals[j]);
-                        il.Emit(OpCodes.Ldloc, strideLocals[j]);
-                        if (elements != 1) { il.Emit(OpCodes.Ldc_I4, elements); il.Emit(OpCodes.Conv_I8); il.Emit(OpCodes.Mul); }
-                        il.Emit(OpCodes.Conv_I); il.Emit(OpCodes.Add);
-                        il.Emit(OpCodes.Stloc, ptrLocals[j]);
-                    }
-                }
-
-                var lblSlab = il.DefineLabel();
-                var lblEnd = il.DefineLabel();
-
-                // if (outStride != 0) goto SLAB
-                il.Emit(OpCodes.Ldloc, outStride);
-                il.Emit(OpCodes.Ldc_I8, 0L);
-                il.Emit(OpCodes.Bne_Un, lblSlab);
-
-                // ===================== PINNED =====================
-                // acc0 = *(Tacc*)outPtr (seeded identity); acc1..3 = per-chunk identity.
-                il.Emit(OpCodes.Ldloc, outPtr);
-                DirectILKernelGenerator.EmitLoadIndirect(il, acc);
-                il.Emit(OpCodes.Stloc, accLocals[0]);
-                for (int l = 1; l < 4; l++)
-                {
-                    switch (kind)
-                    {
-                        case NDExprReduceKind.Sum:
-                        case NDExprReduceKind.Mean:
-                            WhereNode.EmitPushZeroPublic(il, acc);
-                            break;
-                        case NDExprReduceKind.Prod:
-                            il.Emit(OpCodes.Ldc_I4_1);
-                            DirectILKernelGenerator.EmitConvertTo(il, NPTypeCode.Int32, acc);
-                            break;
-                        case NDExprReduceKind.Any:
-                            il.Emit(OpCodes.Ldc_I4_0); // logical_or per-chunk identity: False
-                            break;
-                        case NDExprReduceKind.All:
-                            il.Emit(OpCodes.Ldc_I4_1); // logical_and per-chunk identity: True
-                            break;
-                        default:
-                            il.Emit(OpCodes.Ldloc, accLocals[0]);
-                            break;
-                    }
-                    il.Emit(OpCodes.Stloc, accLocals[l]);
-                }
-
-                il.Emit(OpCodes.Ldarg_2); il.Emit(OpCodes.Ldc_I8, ~3L); il.Emit(OpCodes.And); il.Emit(OpCodes.Stloc, locN4);
-                il.Emit(OpCodes.Ldc_I8, 0L); il.Emit(OpCodes.Stloc, locI);
-
-                void EmitPinnedLane(int lane)
-                {
-                    EmitLoadInputs(lane);
-                    il.Emit(OpCodes.Ldloc, accLocals[lane]);
-                    child.EmitScalar(il, ctx);
-                    DirectILKernelGenerator.EmitConvertTo(il, exprType, acc);
-                    EmitFold(il, kind, acc);
-                    il.Emit(OpCodes.Stloc, accLocals[lane]);
-                }
-
-                var lblLoop4 = il.DefineLabel();
-                var lblLoop4End = il.DefineLabel();
-                il.MarkLabel(lblLoop4);
-                il.Emit(OpCodes.Ldloc, locI); il.Emit(OpCodes.Ldloc, locN4); il.Emit(OpCodes.Bge, lblLoop4End);
-                for (int lane = 0; lane < 4; lane++) EmitPinnedLane(lane);
-                EmitAdvanceInputs(4);
-                il.Emit(OpCodes.Ldloc, locI); il.Emit(OpCodes.Ldc_I8, 4L); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, locI);
-                il.Emit(OpCodes.Br, lblLoop4);
-                il.MarkLabel(lblLoop4End);
-
-                var lblTail = il.DefineLabel();
-                var lblTailEnd = il.DefineLabel();
-                il.MarkLabel(lblTail);
-                il.Emit(OpCodes.Ldloc, locI); il.Emit(OpCodes.Ldarg_2); il.Emit(OpCodes.Bge, lblTailEnd);
-                EmitPinnedLane(0);
-                EmitAdvanceInputs(1);
-                il.Emit(OpCodes.Ldloc, locI); il.Emit(OpCodes.Ldc_I8, 1L); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, locI);
-                il.Emit(OpCodes.Br, lblTail);
-                il.MarkLabel(lblTailEnd);
-
-                // *(Tacc*)outPtr = fold(acc0..3)
-                il.Emit(OpCodes.Ldloc, outPtr);
-                il.Emit(OpCodes.Ldloc, accLocals[0]);
-                for (int l = 1; l < 4; l++) { il.Emit(OpCodes.Ldloc, accLocals[l]); EmitFold(il, kind, acc); }
-                DirectILKernelGenerator.EmitStoreIndirect(il, acc);
-                il.Emit(OpCodes.Br, lblEnd);
-
-                // ===================== SLAB =====================
-                il.MarkLabel(lblSlab);
-                il.Emit(OpCodes.Ldc_I8, 0L); il.Emit(OpCodes.Stloc, locI);
-                var lblSlabLoop = il.DefineLabel();
-                il.MarkLabel(lblSlabLoop);
-                il.Emit(OpCodes.Ldloc, locI); il.Emit(OpCodes.Ldarg_2); il.Emit(OpCodes.Bge, lblEnd);
-                EmitLoadInputs(0);
-                // *(Tacc*)outPtr = fold( *(Tacc*)outPtr, (Tacc)expr )
-                il.Emit(OpCodes.Ldloc, outPtr);                                  // store addr
-                il.Emit(OpCodes.Ldloc, outPtr);
-                DirectILKernelGenerator.EmitLoadIndirect(il, acc);              // cur
-                child.EmitScalar(il, ctx);
-                DirectILKernelGenerator.EmitConvertTo(il, exprType, acc);       // val
-                EmitFold(il, kind, acc);                                         // fold(cur,val)
-                DirectILKernelGenerator.EmitStoreIndirect(il, acc);
-                EmitAdvanceInputs(1);
-                // outPtr += outStride
-                il.Emit(OpCodes.Ldloc, outPtr); il.Emit(OpCodes.Ldloc, outStride); il.Emit(OpCodes.Conv_I); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, outPtr);
-                il.Emit(OpCodes.Ldloc, locI); il.Emit(OpCodes.Ldc_I8, 1L); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, locI);
-                il.Emit(OpCodes.Br, lblSlabLoop);
-
-                il.MarkLabel(lblEnd);
-                il.Emit(OpCodes.Ret);
-            }, key);
-        }
-
-        /// <summary>
-        /// Fold [acc, value] → [acc'] at the accumulator dtype. Sum/Prod reuse
-        /// the binary scalar emitters (full 15-dtype coverage); min/max use
-        /// Math.Min/Max (NaN-propagating), with And/Or for bool and a
-        /// double-roundtrip for Half (no Math.Min(Half) overload — the
-        /// roundtrip is exact and keeps NaN propagation).
-        /// </summary>
-        private static void EmitFold(ILGenerator il, NDExprReduceKind kind, NPTypeCode acc)
-        {
-            switch (kind)
-            {
-                case NDExprReduceKind.Sum:
-                case NDExprReduceKind.Mean:
-                    if (acc == NPTypeCode.Boolean)
-                    {
-                        il.Emit(OpCodes.Or);
-                        return;
-                    }
-
-                    DirectILKernelGenerator.EmitScalarOperation(il, BinaryOp.Add, acc);
-                    return;
-
-                case NDExprReduceKind.Prod:
-                    if (acc == NPTypeCode.Boolean)
-                    {
-                        il.Emit(OpCodes.And);
-                        return;
-                    }
-
-                    DirectILKernelGenerator.EmitScalarOperation(il, BinaryOp.Multiply, acc);
-                    return;
-
-                // logical_or / logical_and over the bool accumulator: a bitwise OR / AND on 0/1 lanes.
-                // Associative AND idempotent, so the 4-accumulator unroll reorders it with no drift.
-                case NDExprReduceKind.Any:
-                    il.Emit(OpCodes.Or);
-                    return;
-                case NDExprReduceKind.All:
-                    il.Emit(OpCodes.And);
-                    return;
-            }
-
-            bool isMin = kind == NDExprReduceKind.Min;
-
-            if (acc == NPTypeCode.Boolean)
-            {
-                il.Emit(isMin ? OpCodes.And : OpCodes.Or);
-                return;
-            }
-
-            // [acc, val] → np.minimum/np.maximum(acc, val): the ufunc's own scalar clamp, the body
-            // np.minimum.reduce / np.maximum.reduce fold with — NaN-propagating with the FIRST NaN
-            // sticking (acc is the first operand); a float32 / float64 ±0 tie goes to the second operand
-            // (val), a float16 or complex128 tie to the first (acc: HALF_maximum's ge, CDOUBLE_maximum's
-            // CGE), the lexicographic (real, imag) order for complex, Half / char / decimal covered. One
-            // body for every dtype, shared with the elementwise kernels.
-            DirectILKernelGenerator.EmitScalarOperation(il, isMin ? BinaryOp.Minimum : BinaryOp.Maximum, acc);
-        }
     }
 
     // =========================================================================

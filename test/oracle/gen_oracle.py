@@ -8873,14 +8873,11 @@ def _rs_carved(op, layout, dt, params, shape):
     ax = params.get("axis")
     kd = bool(params.get("keepdims", False))
     ext = shape[ax] if ax is not None and nd > 0 else None    # the reduced axis' length
-    one_element_flat = ax is None and nd <= 1 and size == 1   # 0-d or (1,): NumSharp's size-1 shortcut
 
     # sum / mean / average / nansum / nanmean / trapezoid have no rule: the identity-seeded add reduction made every
     # cell of theirs exact (their pins moved to NumSharp.Tests/Math/np.sum.Identity.Test.cs).
-    if op == "prod":
-        # NumPy multiplies a lone complex element by the identity 1+0j (-0-0j becomes +0-0j); NumSharp copies it.
-        # Pinned by Prod_OneComplexElement_*.
-        return dt == "complex128" and (one_element_flat or ext == 1)
+    # prod / nanprod (and np.evaluate's) have no rule since 2026-12-22: a lone complex element is multiplied by the
+    # identity 1+0j like every other product (their pin, Prod_OneComplexElement_*, is a regression test now).
     # std / var have no rule since 2026-10-05: np.var / np.std are NumPy's _var / _std (plan
     # docs/plans/api-parameter-parity.md A2), so the one-element float32 / float16 dtype cell is exact (its pin moved
     # to NumSharp.Tests/Math/np.var.NumPyPort.Test.cs).
@@ -8889,9 +8886,6 @@ def _rs_carved(op, layout, dt, params, shape):
         # element (or the average of two) itself. Every cell of an all -0.0 operand differs. Pinned by
         # Median_OfNegativeZeros_*.
         return True
-    if op == "nanprod":
-        # A lone complex element (identity 1+0j, as prod). Pinned by Prod_OneComplexElement_*.
-        return dt == "complex128" and (one_element_flat or ext == 1)
     # nanstd / nanvar have no rule since 2026-10-05: they are NumPy's nanvar / nanstd (plan
     # docs/plans/api-parameter-parity.md A3), so the 1-D axis shape and the one-element keepdims cells are exact (their
     # pin moved to NumSharp.Tests/Math/np.nanvar.NumPyPort.Test.cs).
@@ -8913,12 +8907,6 @@ def _rs_carved(op, layout, dt, params, shape):
         # A bare elementwise product where NumPy adds every term to a zero-filled output. Pinned by
         # Einsum_ZeroFilledAccumulator_*.
         return (params["subscripts"], layout) in _RS_EINSUM_CARVED
-    if op == "evaluate":
-        k = params["reduce"]["kind"]
-        if k in ("prod", "nanprod"):
-            # A lone complex element (identity 1+0j). Pinned by Prod_OneComplexElement_*.
-            return dt == "complex128" and size == 1
-        return False
     return False
 
 
@@ -16264,6 +16252,9 @@ _EV_VERBATIM_ERRORS = (
     "Axis must be specified when shapes of a and weights differ.",
     "Shape of weights must be consistent with shape of a along specified axis.",
     "Weights sum to zero, can't be normalized",
+    # an empty reduction without an identity (block C12)
+    "zero-size array to reduction operation",
+    "attempt to get argmax of an empty sequence",
 )
 
 _EV_FLOAT_DTYPES = {"float16", "float32", "float64"}
@@ -17510,6 +17501,77 @@ def gen_evaluate():
         _c11("in0", e03, None, w3, None, ax, False, "empty/0x3,w3")
         _c11("in0", e03, None, e03.copy(), None, ax, False, "empty/0x3,same")
         _c11("in0", e30, None, w3, None, ax, False, "empty/3x0,w3")
+
+    # ---- C12. reductions as NumPy's STATEMENTS (fix of 2026-12-22) ------------------------------------------------
+    # np.evaluate(Var(tree, axis)) is np.var(t, axis) over the array t NumPy's sequence holds. What did not stream went
+    # through copies of the algorithms kept beside np.evaluate: the mean of integers along an axis, var / std along an axis
+    # of an F-ordered or transposed operand, and every float16 sum added in another order. Here the VALUES are
+    # order-sensitive (24 binades, or integers past 2**53), so another order shows in the last bits, over the layouts that
+    # do not stream (mixed orders, a step, reversed axes, a broadcast row) beside those that do, for a plain array ("in0")
+    # and for a computed one, every kind, axis and dtype.
+    def _c12_values(shape, dt, seed):
+        npdt = np.dtype(dt)
+        if npdt.kind in "iu" and npdt.itemsize == 8:
+            return _sum_sched_values(shape, dt, seed) * np.array(3 ** 20, dtype=npdt)      # past 2**53: the cast rounds too
+        return _sum_sched_values(shape, dt, seed)
+
+    def _c12_views(a):
+        yield "c", np.array(a, order="C"), None
+        fb = np.array(a.T, order="C")
+        yield "f", fb, fb.T
+        wide = np.zeros(a.shape[:-1] + (a.shape[-1] * 2,), a.dtype)
+        wide[..., ::2] = a
+        yield "step2", wide, wide[..., ::2]
+        rev = np.array(a[..., ::-1], order="C")
+        yield "reversed", rev, rev[..., ::-1]
+        if a.ndim > 2:
+            pb = np.array(np.transpose(a, (1, 2, 0)), order="C")
+            yield "perm", pb, np.transpose(pb, (2, 0, 1))
+
+    c12_kinds = ["sum", "prod", "mean", "var", "std", "nansum", "nanmean", "min", "max", "ptp", "argmax", "nanmax"]
+    for si, shape in enumerate(((4, 13), (2, 3, 11))):
+        for di, dt in enumerate(("float64", "float32", "float16", "complex128", "int64", "uint64", "int32", "bool")):
+            if len(shape) == 3 and dt not in ("float32", "float16", "int64"):
+                continue                            # the permuted layouts need one dtype per loop family
+            a = _c12_values(shape, dt, 21000 + 97 * si + di)
+            for lname, base, view in _c12_views(a):
+                if lname == "c" and len(shape) == 3 or dt in ("uint64", "int32", "bool") and lname not in ("c", "f"):
+                    continue
+                view = base if view is None else view
+                for kind in c12_kinds:
+                    if kind == "ptp" and dt in ("bool", "complex128") or kind in ("nansum", "nanmean", "nanmax") and dt in ("int32", "bool"):
+                        continue                    # no subtract loop / ordering, or the plain function again
+                    for ax in (None, *range(len(shape))):
+                        red = {"kind": kind, "axis": ax, "keepdims": ax == 1}
+                        if kind in ("var", "std"):
+                            red["ddof"] = 1 if ax == 0 else 0
+                        tag = f"c12/{dt}/{kind}[{ax}]/{'x'.join(map(str, shape))}/{lname}"
+                        emit("in0", [(base, view)], "reduction_statement", params={"reduce": red}, cid_tag=tag)
+                        if shape == (4, 13) and kind in ("sum", "mean", "var", "nanmean", "max") and dt != "bool":
+                            emit("mul(in0,li:1)", [(base, view)], "reduction_statement", params={"reduce": red}, cid_tag=tag + "/tree")
+    # operands that share no memory order: a C matrix beside an F one, a broadcast row and a broadcast column
+    for di, dt in enumerate(("float64", "float32", "float16", "complex128", "int64")):
+        a, b = _c12_values((4, 13), dt, 22000 + di), _c12_values((4, 13), dt, 22100 + di)
+        fb = np.array(b.T, order="C")
+        row, col = _c12_values((13,), dt, 22200 + di), _c12_values((4, 1), dt, 22300 + di)
+        for lname, second in (("c*f", (fb, fb.T)), ("c+row", (row, row)), ("c+col", (col, col))):
+            for kind in ("sum", "mean", "var", "nansum", "min", "argmax"):
+                for ax in (None, 0, 1):
+                    red = {"kind": kind, "axis": ax, "keepdims": False}
+                    if kind == "var":
+                        red["ddof"] = 0
+                    emit("mul(in0,in1)" if lname == "c*f" else "add(in0,in1)", [(a, a), second], "reduction_statement",
+                         params={"reduce": red}, cid_tag=f"c12/{dt}/{kind}[{ax}]/{lname}")
+    # an operand that only a 0-d array accompanies, and one reduced to nothing
+    z = np.array(3.5)
+    for kind in c12_kinds:
+        red = {"kind": kind, "axis": None, "keepdims": False}
+        if kind in ("var", "std"):
+            red["ddof"] = 0
+        emit("mul(in0,in1)", [(z, z), (z, z)], "reduction_statement", params={"reduce": red}, cid_tag=f"c12/0d/{kind}")
+        e = np.zeros((0, 3))
+        for ax in (None, 0, 1):
+            emit("mul(in0,lf:2.0)", [(e, e)], "reduction_statement", params={"reduce": dict(red, axis=ax)}, cid_tag=f"c12/empty/{kind}[{ax}]")
 
     if skipped:
         print(f"  (skipped {skipped} evaluate cells: NumPy raised a non-verbatim error, or complex64 width)")

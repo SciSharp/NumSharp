@@ -47,13 +47,6 @@ namespace NumSharp.Backends.Iteration
         /// </summary>
         internal const int SlotBytes = 16;
 
-        /// <summary>
-        /// Where the parameters start inside a REDUCTION kernel's aux block: slot 0 is the flat
-        /// reduction's accumulator (the host's 16-byte scratch), so parameters follow it. Elementwise
-        /// kernels have no accumulator and start at 0.
-        /// </summary>
-        internal const int ReduceParamOffset = SlotBytes;
-
         /// <summary><c>BitConverter.HalfToUInt16Bits</c> — reinterprets a f16 parameter's <see cref="Half"/>
         /// struct to its raw bits for the Vector256&lt;ushort&gt; lane a Half tree broadcasts (see <see cref="EmitPrologue"/>).</summary>
         private static readonly System.Reflection.MethodInfo s_halfToUInt16Bits =

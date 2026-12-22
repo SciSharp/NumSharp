@@ -102,14 +102,14 @@ makes is part of the answer:
 - float16 (`HALF_multiply`): the reduce form multiplies one call in float32 and narrows once (a partial past float32 stays
   inf; one past float16 only does not); the elementwise form narrows every product.
 - `np.prod` of a complex128 or float16 LOOP (the input's dtype or `dtype=`) runs `AddMulNumPy` (the keyword path's
-  `NumPyReduceIterator`, from the identity) without any keyword too, whenever more than one element meets an output: the
-  axis sort, coalescing, buffered casts (a `dtype=float16` cast loop narrows at every `np.getbufsize()` fill) and call
-  forms are NumPy's. np.nanprod of complex rides it. The size-1 shortcuts keep copying; the complex identity they skip
-  is pinned (`OpenBugsReductionTests.Prod_OneComplexElement_IsTheIdentityTimesTheElement`).
+  `NumPyReduceIterator`, from the identity) without any keyword too: the axis sort, coalescing, buffered casts (a
+  `dtype=float16` cast loop narrows at every `np.getbufsize()` fill) and call forms are NumPy's. np.nanprod of complex
+  rides it. One element per output is a product like any other for complex128 (`(1+0j) * x` is not `x` where a part is
+  -0.0); the other dtypes' size-1 shortcuts copy it, which is exact but for a signalling NaN's quiet bit (QB-18).
 - complex128 `np.cumprod` multiplies with `loop_scalar` on every route (the IL same-type helper, the flat fallback, the
   axis kernel), still from `1+0j` where NumPy copies element 0 (`OpenBugsReductionTests.CumProd_Complex_CopiesTheFirstElement`).
   float16 cumprod narrows every step: NumPy's accumulate never makes a reduce-form call.
-- np.evaluate's complex and float16 `Prod` keep the 4-accumulator fold (`evaluate.md`).
+- np.evaluate's `Prod` is np.prod: these kernels over the produced blocks, or np.prod itself (`evaluate.md`).
 - Gates: `Math/np.prod.ComplexAndHalfLoops.Test.cs` (NumPy-probed bits: every call form, a cast loop whose buffer fills
   change the last bit), the `reduce_kwargs` tier's prod cells.
 
@@ -486,9 +486,8 @@ index (`DONT_NEGATE_STRIDES`: a reversed run is visited from its high address do
   min, NaN → 0xFFFF or 0, so "take iff strictly greater" is the fold step for all four rules). AXIS picks ROW (a SIMD core
   per ±1-stride row, a branch-free masked fold for rows ≤ 16, the out-of-line branchy fold otherwise) or SLAB (the
   elementwise pair-select over 4096-lane blocks, a stepped inner run gathered first).
-- np.evaluate's flat `Max`/`Min` over a float16 child use the same walks (`TryExactFlatMinMaxHalf`: a leaf in place, a
-  computed child in NumPy's layout); the `dtype=float16` flat path casts first; the `(Half, Half)` axis kernel key is an
-  adapter onto the walk.
+- np.evaluate's `Max`/`Min` of a float16 operand are np.max / np.min themselves; the `dtype=float16` flat path casts first;
+  the `(Half, Half)` axis kernel key is an adapter onto the walk.
 - `np.ptp` (NumPy's `subtract(maximum.reduce, minimum.reduce)`) inherits the walks: its NaN is the same first NaN,
   quieted by HALF_subtract's float32 arithmetic.
 - Gates: `Math/HalfMinMaxLayoutTests.cs` (NumPy-probed bit literals), the raw-byte `half_minmax` tier, the float16

@@ -1,34 +1,27 @@
 using System;
 using AwesomeAssertions.Execution;
 using NumSharp.Backends.Iteration;
-using NumSharp.Backends.Unmanaged.Pooling;
 
 namespace NumSharp.Tests
 {
     public partial class OpenBugsNDExprTests
     {
         // ============================================================================
-        //  FINDING 13: fused reductions keep two promises for one layout and two dtypes only.
+        //  FINDING 13: fused reductions kept two promises for one layout and two dtypes only.
         //
-        //  "One pass, no temporary" (evaluate.md, the class docs) holds when every operand is dense in ONE memory order
-        //  (CanStreamChild). A row or column broadcast over a matrix, some columns of a wider array, a stride, a reversed
-        //  axis, a C array beside an F one: the child is materialized, a temporary of the operands' size, and the call gains
-        //  nothing over its statements (0.8 to 1.5 times their time, reversed axes the slowest).
+        //  STILL OPEN: "one pass, no temporary" (evaluate.md, the class docs) holds when every operand is dense in ONE memory
+        //  order (CanStreamChild). A row or column broadcast over a matrix, some columns of a wider array, a stride, a
+        //  reversed axis, a C array beside an F one: the child is written out, a temporary of the operands' size, and the call
+        //  gains nothing over its statements (0.8 to 1.5 times their time, reversed axes the slowest). The fix: feed the
+        //  stream from the 2-D block driver when the operands do not form one run.
         //
-        //  15 reductions over a computed child, flat / axis 0 / axis 1, 9 dtypes, 32,768 elements: fused time over statements':
-        //    - float64 / float32 are faster fused, except NanMean (2.1 to 3.6 times SLOWER), Var and Std (1.1 to 1.4) and
-        //      Prod along the last axis (2.1). Var / Std / NanMean run scalar loops written before np.var and np.nanmean
-        //      became statement-for-statement ports; the comment "These CANNOT delegate" describes the old functions.
-        //    - integers: Sum and Mean along an axis 1.4 to 6 times slower, Var 1.8 to 6, NanMean up to 14 (a scalar fold).
-        //    - bool: Mean 6 to 14 times (the fraction of a mask), Min / Max / NanSum up to 20.
-        //    - float16: Sum, Mean, NanSum, Prod 3 to 7 times, Min / Max along an axis 6.
-        //    - Ptp, ArgMax, NanMax, Any, All, CountNonzero hold their own.
-        //  A reduction of a PLAIN array is not handed to its function, as a single elementwise node is (NDExpr.DirectOp.cs):
-        //  np.evaluate(Sum(x)) takes 2.4 times np.sum(x), Var 2, Any 3, NanMean 3.5 to 12, float16 Max along an axis 50.
-        //  Var, Std, NanMean and the weighted Average refuse float16 and decimal, which np.* compute.
-        //
-        //  The fix: hand Var / Std / NanMean / integer and bool folds to the engine's functions over the streamed blocks, and
-        //  feed the stream from the 2-D block driver when the operands do not form one run.
+        //  FIXED 2026-12-22 (DefaultEngine.Evaluate.Reduce.cs): what does not stream is NumPy's function over the reduced
+        //  array, and a plain array is that function itself. Before, 15 reductions over a computed child (flat / axis 0 /
+        //  axis 1, 9 dtypes, 32,768 elements) ran scalar folds and copies of _var / nanmean kept beside np.evaluate: 174 of 405
+        //  cells were slower than their statements by more than a tenth, now about 25, all within a third. NanMean of floats
+        //  took 2.1 to 3.6 times as long, integer sums along an axis 1.4 to 6, the mean of a mask 6 to 14, float16 3 to 7;
+        //  np.evaluate(Sum(x)) of a plain array 2.4 times np.sum(x), float16 Max along an axis 50. Var, Std, NanMean and the
+        //  weighted Average refused float16 and decimal.
         // ============================================================================
 
         /// <summary>
@@ -54,14 +47,7 @@ namespace NumSharp.Tests
             using var everySecond = flat["::2"];
             using var transposed = m2.T;
 
-            long Takes(NDExpr tree)
-            {
-                np.evaluate(tree).Dispose();   // compile, and fill any first-use cache
-                np.evaluate(tree).Dispose();
-                long before = SizeBucketedBufferPool.Hits + SizeBucketedBufferPool.Misses + SizeBucketedBufferPool.ZeroedAllocs;
-                np.evaluate(tree).Dispose();
-                return SizeBucketedBufferPool.Hits + SizeBucketedBufferPool.Misses + SizeBucketedBufferPool.ZeroedAllocs - before;
-            }
+            long Takes(NDExpr tree) => BuffersTakenBy(() => np.evaluate(tree).Dispose());
 
             long dense = Takes(NDExpr.Sum((NDExpr)m * m2));
             using (new AssertionScope())
@@ -82,16 +68,16 @@ namespace NumSharp.Tests
         }
 
         /// <summary>
-        ///     Var, Std, NanMean and the weighted Average compute float16, at float16, as NumPy does. Today each raises
-        ///     <see cref="NotSupportedException"/> and sends the caller to the eager function, which has computed it since
-        ///     the port of NumPy's half loops.
+        ///     Regression pin (fixed 2026-12-22): Var, Std, NanMean and the weighted Average compute float16, at float16, as
+        ///     NumPy does, and decimal. Each raised <see cref="NotSupportedException"/> and sent the caller to the eager
+        ///     function, which had computed it since the port of NumPy's half loops.
         /// </summary>
         /// <exception cref="Exception">The assertion framework's failure exception while a reduction refuses
         ///     float16.</exception>
         /// <remarks>NumPy 2.5.4 for [1, 2, 4, 9]: var 9.5, std 3.08203125, average with weights [1, 2, 3, 4] 5.30078125;
-        ///     nanmean of [1, nan, 4] 2.5. Decimal, NumSharp's own dtype, is refused too; np.var of a decimal array is the
-        ///     reference there.</remarks>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-weakspots-2026-12-22-half-statistics-refused")]
+        ///     nanmean of [1, nan, 4] 2.5. Decimal is NumSharp's own dtype; np.var of a decimal array is the reference there.
+        ///     Every reduction, dtype, layout and axis: <c>NDEvaluateReductionTests</c>.</remarks>
+        [TestMethod]
         public void HalfStatistics_AreComputed()
         {
             using var h = np.array(new double[] { 1, 2, 4, 9 }).astype(np.float16);
@@ -125,15 +111,13 @@ namespace NumSharp.Tests
         }
 
         /// <summary>
-        ///     The NaN-aware mean of a float expression is not slower fused than as statements. Today it takes 1.3 to 3.5 times
-        ///     as long.
+        ///     Regression pin (fixed 2026-12-22): the NaN-aware mean of a float expression is np.nanmean over the expression's
+        ///     values, with the statements' own temporaries and no more. It ran a scalar copy of the function and took 1.3 to 3.5
+        ///     times as long as the statements; it now measures 0.9 to 1.0 of them.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while a fused statistic is the slower
-        ///     one.</exception>
-        /// <remarks><c>Mean</c> of the same product is the control: it is a third faster than its statements. The limit of
-        ///     1.1 asks only that fusing not cost.</remarks>
-        [TestMethod, DoNotParallelize, OpenBugs(IssueUrl = "ndexpr-weakspots-2026-12-22-float-statistics-cost")]
-        public void NaNAwareMeanOfAnExpression_IsNotSlowerFusedThanAsStatements()
+        /// <remarks><c>Mean</c> of the same product is the control: it streams, so it takes the result's buffer alone.</remarks>
+        [TestMethod, DoNotParallelize]
+        public void NaNAwareMeanOfAnExpression_TakesNoMoreBuffersThanItsStatements()
         {
             using var x8 = Spread(32768, 0.1, 0.9, NPTypeCode.Double, 1);
             using var y8 = Spread(32768, 0.1, 0.9, NPTypeCode.Double, 2);
@@ -147,25 +131,33 @@ namespace NumSharp.Tests
                              ("nanmean(x * y), float64", NDExpr.NanMean((NDExpr)x8 * y8), x8, y8, p => np.nanmean(p)),
                              ("nanmean(x * y), float32", NDExpr.NanMean((NDExpr)x4 * y4), x4, y4, p => np.nanmean(p)),
                          })
-                    ShouldCostAtMost(1.1, formula, tree, () =>
+                {
+                    int streamed = NDExpr.StreamingReductions;
+                    long fused = BuffersTakenBy(() => np.evaluate(tree).Dispose());
+                    long statements = BuffersTakenBy(() =>
                     {
                         using var product = np.multiply(x, y);
                         reduce(product).Dispose();
                     });
+                    fused.Should().BeLessThanOrEqualTo(statements, "{0}: a fused reduction never holds more than its statements", formula);
+                    if (formula.EndsWith("control"))
+                    {
+                        NDExpr.StreamingReductions.Should().BeGreaterThan(streamed, "the control streams");
+                        fused.Should().BeLessThan(statements, "and never writes the product");
+                    }
+                }
             }
         }
 
         /// <summary>
-        ///     <c>np.evaluate(NDExpr.Sum(x))</c> costs what <c>np.sum(x)</c> does: there is nothing to fuse in a plain array.
-        ///     Today it takes 2 to 50 times as long, depending on the reduction and the dtype.
+        ///     Regression pin (fixed 2026-12-22): <c>np.evaluate(NDExpr.Sum(x))</c> IS <c>np.sum(x)</c>, there is nothing to fuse
+        ///     in a plain array: the same buffers, the same inner streams. It ran the reduction's own fold and took 2 to 50 times
+        ///     as long, depending on the reduction and the dtype; it now measures 1.0 to 1.1 of the function.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while a reduction of a plain array costs
-        ///     more than 1.3 of the function's calls.</exception>
         /// <remarks>A formula is often built from parts, and a part can be a bare array (<c>Var(residuals)</c>). A single
-        ///     elementwise node over arrays has been handed to the engine's kernel since phase 6.3; the reductions never
-        ///     were.</remarks>
-        [TestMethod, DoNotParallelize, OpenBugs(IssueUrl = "ndexpr-weakspots-2026-12-22-plain-array-reduction")]
-        public void ReductionOfAPlainArray_CostsWhatItsFunctionCosts()
+        ///     elementwise node over arrays has been handed to the engine's kernel since phase 6.3.</remarks>
+        [TestMethod, DoNotParallelize]
+        public void ReductionOfAPlainArray_IsItsFunction()
         {
             using var x8 = Spread(32768, 0.1, 0.9, NPTypeCode.Double, 1);
             using var x4 = Spread(32768, 0.1, 0.9, NPTypeCode.Single, 1);
@@ -182,20 +174,29 @@ namespace NumSharp.Tests
                              ("nanmean(int32)", NDExpr.NanMean(i32), () => np.nanmean(i32)),
                              ("max(float16, axis=1)", NDExpr.Max(h, 1), () => np.max(h, 1)),
                          })
-                    ShouldCostAtMost(1.3, formula, tree, () => function().Dispose());
+                {
+                    // np.var and np.nanmean stream sums of their own, so what must agree is the count, not its being 0.
+                    (long Buffers, int Streams) Cost(Action call)
+                    {
+                        int streams = NDExpr.StreamingReductions;
+                        long buffers = BuffersTakenBy(call);
+                        return (buffers, NDExpr.StreamingReductions - streams);
+                    }
+
+                    Cost(() => np.evaluate(tree).Dispose()).Should().Be(Cost(() => function().Dispose()), "{0} is the function's call", formula);
+                }
             }
         }
 
         /// <summary>
-        ///     Reductions of integers, masks and float16 are not slower fused than as statements. Today the fraction of a
-        ///     mask, <c>Mean(x &gt; t)</c>, takes several times as long, and so do axis sums of integers and everything of
-        ///     float16: their folds are scalar loops where the engine's are vector ones.
+        ///     Regression pin (fixed 2026-12-22): reductions of integers, masks and float16 run the engine's vector loops, over
+        ///     the streamed elements or over the statements' own array. The mean of a mask, <c>Mean(x &gt; t)</c>, counts it and
+        ///     writes nothing out. They were scalar folds, several times slower than the statements (the mean of a mask 6 to 14
+        ///     times, axis sums of integers up to 6, float16 3 to 7); each row now measures 0.6 to 1.1 of its statements.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while a fused reduction is the slower
-        ///     one.</exception>
         /// <remarks>256 x 128 elements; each row names the reduction the statements run over the computed array.</remarks>
-        [TestMethod, DoNotParallelize, OpenBugs(IssueUrl = "ndexpr-weakspots-2026-12-22-scalar-folds")]
-        public void ReductionOfIntegersAndMasks_IsNotSlowerFusedThanAsStatements()
+        [TestMethod, DoNotParallelize]
+        public void ReductionOfIntegersAndMasks_TakesNoMoreBuffersThanItsStatements()
         {
             NDArray Matrix(NPTypeCode dtype, double high, int seed)
             {
@@ -212,11 +213,18 @@ namespace NumSharp.Tests
             using var k = Matrix(NPTypeCode.Half, 0.9, 2);
             using (new AssertionScope())
             {
-                ShouldCostAtMost(1.1, "mean(x > 0.5, axis=0)", NDExpr.Mean((NDExpr)x > 0.5, 0), () =>
+                foreach (int? axis in new int?[] { null, 0, 1 })
                 {
-                    using var mask = np.greater(x, 0.5);
-                    np.mean(mask, 0).Dispose();
-                });
+                    NDExpr fraction = axis is int a ? NDExpr.Mean((NDExpr)x > 0.5, a) : NDExpr.Mean((NDExpr)x > 0.5);
+                    int streamed = NDExpr.StreamingReductions;
+                    long fused = BuffersTakenBy(() => np.evaluate(fraction).Dispose());
+                    NDExpr.StreamingReductions.Should().Be(streamed + 3, "the mean of a mask along {0} is a count of its produced blocks", axis);
+                    fused.Should().BeLessThan(BuffersTakenBy(() =>
+                    {
+                        using var mask = np.greater(x, 0.5);
+                        np.mean(mask, NDAxis.FromNullable(axis)).Dispose();
+                    }), "the mask along {0} is never written", axis);
+                }
                 foreach (var (formula, tree, a, b, reduce) in new (string, NDExpr, NDArray, NDArray, Func<NDArray, NDArray>)[]
                          {
                              ("sum(int16 * int16, axis=0)", NDExpr.Sum((NDExpr)i16 * j16, 0), i16, j16, p => np.sum(p, 0)),
@@ -226,11 +234,11 @@ namespace NumSharp.Tests
                              ("sum(float16 * float16)", NDExpr.Sum((NDExpr)h * k), h, k, p => np.sum(p)),
                              ("max(float16 * float16, axis=1)", NDExpr.Max((NDExpr)h * k, 1), h, k, p => np.max(p, 1)),
                          })
-                    ShouldCostAtMost(1.1, formula, tree, () =>
+                    BuffersTakenBy(() => np.evaluate(tree).Dispose()).Should().BeLessThanOrEqualTo(BuffersTakenBy(() =>
                     {
                         using var product = np.multiply(a, b);
                         reduce(product).Dispose();
-                    });
+                    }), "{0}: a fused reduction never holds more than its statements", formula);
             }
         }
     }

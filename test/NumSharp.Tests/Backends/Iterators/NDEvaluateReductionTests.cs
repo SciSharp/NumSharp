@@ -1,0 +1,511 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Runtime.InteropServices;
+using AwesomeAssertions.Execution;
+using NumSharp.Backends.Iteration;
+
+namespace NumSharp.Tests.Backends.Iterators
+{
+    /// <summary>
+    ///     A reduction in np.evaluate is NumPy's function over the array NumPy's sequence holds for the reduced tree:
+    ///     <c>np.evaluate(NDExpr.Var(tree, axis))</c> is <c>np.var(t, axis)</c>, bits, dtype, layout, <c>out=</c> rule and
+    ///     errors. Until 2026-12-22 what did not stream ran copies of the algorithms kept beside np.evaluate, which missed the
+    ///     mean of integers along an axis, var / std along an axis of an F-ordered operand and every float16 sum, and refused
+    ///     var, std and nanmean of float16 and decimal.
+    /// </summary>
+    /// <remarks>The NumPy differential is block C12 of the <c>evaluate.jsonl</c> corpus (2,130 cells, order-sensitive values);
+    ///     these tests hold the rule over NumSharp's 15 dtypes and what the corpus grammar cannot express.</remarks>
+    [TestClass]
+    public class NDEvaluateReductionTests
+    {
+        /// <summary>One reduction in its two spellings: the fused node, and the NumPy function over an array.</summary>
+        /// <param name="Name">The function's name.</param>
+        /// <param name="Node">The node over an expression, an axis (null for every axis) and keepdims.</param>
+        /// <param name="Function">The function over an array, an axis, keepdims and an out array (null for none).</param>
+        private sealed record Reduction(string Name, Func<NDExpr, int?, bool, NDExpr> Node, Func<NDArray, int?, bool, NDArray, NDArray> Function);
+
+        /// <summary>Every reduction that has a node.</summary>
+        private static readonly Reduction[] Reductions =
+        {
+            new("sum", (e, a, k) => a is int x ? NDExpr.Sum(e, x, keepdims: k) : NDExpr.Sum(e, keepdims: k), (v, a, k, o) => np.sum(v, NDAxis.FromNullable(a), @out: o, keepdims: k)),
+            new("prod", (e, a, k) => a is int x ? NDExpr.Prod(e, x, keepdims: k) : NDExpr.Prod(e, keepdims: k), (v, a, k, o) => np.prod(v, NDAxis.FromNullable(a), @out: o, keepdims: k)),
+            new("mean", (e, a, k) => a is int x ? NDExpr.Mean(e, x, keepdims: k) : NDExpr.Mean(e, keepdims: k), (v, a, k, o) => np.mean(v, NDAxis.FromNullable(a), @out: o, keepdims: k)),
+            new("var", (e, a, k) => a is int x ? NDExpr.Var(e, x, keepdims: k) : NDExpr.Var(e, keepdims: k), (v, a, k, o) => np.var(v, NDAxis.FromNullable(a), @out: o, keepdims: k)),
+            new("std", (e, a, k) => a is int x ? NDExpr.Std(e, x, keepdims: k) : NDExpr.Std(e, keepdims: k), (v, a, k, o) => np.std(v, NDAxis.FromNullable(a), @out: o, keepdims: k)),
+            new("min", (e, a, k) => a is int x ? NDExpr.Min(e, x, keepdims: k) : NDExpr.Min(e, keepdims: k), (v, a, k, o) => np.min(v, NDAxis.FromNullable(a), @out: o, keepdims: k)),
+            new("max", (e, a, k) => a is int x ? NDExpr.Max(e, x, keepdims: k) : NDExpr.Max(e, keepdims: k), (v, a, k, o) => np.max(v, NDAxis.FromNullable(a), @out: o, keepdims: k)),
+            new("ptp", (e, a, k) => a is int x ? NDExpr.Ptp(e, x, keepdims: k) : NDExpr.Ptp(e, keepdims: k), (v, a, k, o) => np.ptp(v, NDAxis.FromNullable(a), @out: o, keepdims: k)),
+            new("nansum", (e, a, k) => a is int x ? NDExpr.NanSum(e, x, keepdims: k) : NDExpr.NanSum(e, keepdims: k), (v, a, k, o) => np.nansum(v, NDAxis.FromNullable(a), @out: o, keepdims: k)),
+            new("nanprod", (e, a, k) => a is int x ? NDExpr.NanProd(e, x, keepdims: k) : NDExpr.NanProd(e, keepdims: k), (v, a, k, o) => np.nanprod(v, NDAxis.FromNullable(a), @out: o, keepdims: k)),
+            new("nanmean", (e, a, k) => a is int x ? NDExpr.NanMean(e, x, keepdims: k) : NDExpr.NanMean(e, keepdims: k), (v, a, k, o) => np.nanmean(v, NDAxis.FromNullable(a), @out: o, keepdims: k)),
+            new("nanmin", (e, a, k) => a is int x ? NDExpr.NanMin(e, x, keepdims: k) : NDExpr.NanMin(e, keepdims: k), (v, a, k, o) => np.nanmin(v, NDAxis.FromNullable(a), @out: o, keepdims: k)),
+            new("nanmax", (e, a, k) => a is int x ? NDExpr.NanMax(e, x, keepdims: k) : NDExpr.NanMax(e, keepdims: k), (v, a, k, o) => np.nanmax(v, NDAxis.FromNullable(a), @out: o, keepdims: k)),
+            new("any", (e, a, k) => a is int x ? NDExpr.Any(e, x, keepdims: k) : NDExpr.Any(e, keepdims: k), (v, a, k, o) => np.any(v, NDAxis.FromNullable(a), @out: o, keepdims: k)),
+            new("all", (e, a, k) => a is int x ? NDExpr.All(e, x, keepdims: k) : NDExpr.All(e, keepdims: k), (v, a, k, o) => np.all(v, NDAxis.FromNullable(a), @out: o, keepdims: k)),
+            new("argmax", (e, a, k) => a is int x ? NDExpr.ArgMax(e, x, keepdims: k) : NDExpr.ArgMax(e, keepdims: k), (v, a, k, o) => np.argmax(v, a, @out: o, keepdims: k)),
+            new("argmin", (e, a, k) => a is int x ? NDExpr.ArgMin(e, x, keepdims: k) : NDExpr.ArgMin(e, keepdims: k), (v, a, k, o) => np.argmin(v, a, @out: o, keepdims: k)),
+            new("count_nonzero", (e, a, k) => a is int x ? NDExpr.CountNonzero(e, x, keepdims: k) : NDExpr.CountNonzero(e, keepdims: k), (v, a, k, o) => np.count_nonzero(v, NDAxis.FromNullable(a), keepdims: k)),
+        };
+
+        /// <summary>An array's elements in logical order as hexadecimal bytes: the comparison that sees a last bit, for every
+        ///     dtype.</summary>
+        /// <param name="a">The array, any layout.</param>
+        /// <returns>The text.</returns>
+        private static unsafe string Hex(NDArray a)
+        {
+            using var c = a.copy('C');
+            var b = new byte[c.size * c.dtypesize];
+            if (b.Length > 0)
+                Marshal.Copy((IntPtr)((byte*)c.Address + c.Shape.offset * c.dtypesize), b, 0, b.Length);
+            return Convert.ToHexString(b);
+        }
+
+        /// <summary>What a call gives, as one line: its result's dtype, shape, strides and bytes, or its exception's class and
+        ///     NumPy text.</summary>
+        /// <param name="call">The call; its result is released here.</param>
+        /// <returns>The line.</returns>
+        private static string Outcome(Func<NDArray> call)
+        {
+            try
+            {
+                using var r = call();
+                return $"{r.typecode} ({string.Join(",", r.shape)}) strides [{string.Join(",", r.strides)}] {Hex(r)}";
+            }
+            catch (Exception e) when (e is not AssertFailedException)
+            {
+                // An AxisError is an ArgumentOutOfRangeException too: .NET appends the parameter to NumPy's text.
+                int tail = e.Message.IndexOf(" (Parameter '", StringComparison.Ordinal);
+                return $"{e.GetType().Name}: {(tail < 0 ? e.Message : e.Message[..tail])}";
+            }
+        }
+
+        /// <summary>Values whose sum depends on the order of the additions (24 binades of both signs, or integers past 2^53),
+        ///     in any dtype.</summary>
+        /// <param name="shape">The shape.</param>
+        /// <param name="dtype">The dtype.</param>
+        /// <param name="seed">The seed.</param>
+        /// <returns>A fresh C-ordered array.</returns>
+        private static NDArray Values(int[] shape, NPTypeCode dtype, int seed)
+        {
+            var rng = new System.Random(seed);
+            var v = new double[shape.Aggregate(1, (x, y) => x * y)];
+            for (int i = 0; i < v.Length; i++)
+                v[i] = dtype switch
+                {
+                    NPTypeCode.Boolean => rng.Next(2),
+                    NPTypeCode.Byte or NPTypeCode.UInt16 or NPTypeCode.UInt32 or NPTypeCode.Char => rng.Next(0, 200),
+                    NPTypeCode.SByte or NPTypeCode.Int16 or NPTypeCode.Int32 => rng.Next(-100, 100),
+                    NPTypeCode.Int64 => (rng.NextDouble() - 0.5) * 9e18,
+                    NPTypeCode.UInt64 => rng.NextDouble() * 9e18,
+                    NPTypeCode.Half => (rng.NextDouble() - 0.4) * 60,
+                    NPTypeCode.Decimal => System.Math.Round((rng.NextDouble() - 0.4) * 60, 6),
+                    _ => System.Math.ScaleB(rng.NextDouble() - 0.4, rng.Next(-12, 12)),
+                };
+            return np.array(v).reshape(shape).astype(dtype);
+        }
+
+        /// <summary>The memory spellings of one array that a reduction walks differently.</summary>
+        /// <param name="a">The array.</param>
+        /// <returns>Each layout's name and an array equal to <paramref name="a"/> in it, left to the caller's scope.</returns>
+        private static IEnumerable<(string Name, NDArray View)> Layouts(NDArray a)
+        {
+            yield return ("C", a);
+            if (a.ndim > 1)
+                yield return ("F", a.copy('F'));
+            yield return ("every second column", np.repeat(a, 2, axis: a.ndim - 1)["..., ::2"]);
+            yield return ("reversed", a["..., ::-1"].copy()["..., ::-1"]);
+            if (a.ndim > 2)
+                yield return ("permuted", a.transpose(new[] { 1, 2, 0 }).copy('C').transpose(new[] { 2, 0, 1 }));
+        }
+
+        /// <summary>
+        ///     Every reduction × dtype × layout × axis × keepdims, over a plain array and over a computed tree: the dtype, shape,
+        ///     strides and bits of NumPy's function, or its refusal, and the dtype a compiled handle announces.
+        /// </summary>
+        [NDScoped]
+        [TestMethod]
+        public void EveryReduction_IsItsFunctionOverTheTreesValues()
+        {
+            var dtypes = new[]
+            {
+                NPTypeCode.Boolean, NPTypeCode.Byte, NPTypeCode.SByte, NPTypeCode.Int16, NPTypeCode.UInt16, NPTypeCode.Int32,
+                NPTypeCode.UInt32, NPTypeCode.Int64, NPTypeCode.UInt64, NPTypeCode.Char, NPTypeCode.Half, NPTypeCode.Single,
+                NPTypeCode.Double, NPTypeCode.Decimal, NPTypeCode.Complex,
+            };
+            int cells = 0;
+            using (new AssertionScope())
+                foreach (var dtype in dtypes)
+                    foreach (var shape in new[] { new[] { 21 }, new[] { 3, 11 }, new[] { 2, 3, 9 } })
+                        foreach (var (layout, x) in Layouts(Values(shape, dtype, 100 + (int)dtype)))
+                        {
+                            // The tree keeps the dtype: the values themselves for bool, one more operation for the others.
+                            NDExpr tree = dtype == NPTypeCode.Boolean ? NDExpr.LogicalNot(NDExpr.LogicalNot(x)) : NDExpr.Arr(x) + NDExpr.Arr(x) - x;
+                            NDArray evaluated = np.evaluate(tree);
+                            foreach (var r in Reductions)
+                                for (int axis = -1; axis < shape.Length; axis++)
+                                {
+                                    int? ax = axis < 0 ? null : axis;
+                                    bool keepdims = (cells & 1) == 1;
+                                    string where = $"{r.Name} of {dtype} ({string.Join(",", shape)}) {layout}, axis {ax?.ToString() ?? "None"}, keepdims {keepdims}";
+                                    cells++;
+                                    string plain = Outcome(() => np.evaluate(r.Node(x, ax, keepdims)));
+                                    plain.Should().Be(Outcome(() => r.Function(x, ax, keepdims, null)), where);
+                                    Outcome(() => np.evaluate(r.Node(tree, ax, keepdims))).Should().Be(
+                                        Outcome(() => r.Function(evaluated, ax, keepdims, null)), "{0}, computed", where);
+                                    if (!plain.Contains("Error") && !plain.Contains("Exception"))
+                                        r.Node(x, ax, keepdims).Compile().ResultType.ToString().Should().Be(plain.Split(' ')[0], "{0}: the announced dtype", where);
+                                }
+                        }
+            cells.Should().BeGreaterThan(4000, "the sweep must have run");
+        }
+
+        /// <summary>
+        ///     The mean of integers along an axis adds in NumPy's order. Under cancellation another order gives any other answer:
+        ///     the row [2**63 - 1, -(2**63 - 1), 1, …, 7] has the mean 28 / 9 in NumPy 2.5.4, and had 14 / 9 here.
+        /// </summary>
+        [NDScoped]
+        [TestMethod]
+        public void MeanOfIntegersAlongAnAxis_AddsInNumPysOrder()
+        {
+            var rows = np.array(new long[,]
+            {
+                { 9223372036854775807, -9223372036854775807, 1, 2, 3, 4, 5, 6, 7 },
+                { 4611686018427387905, 3, 2305843009213693953, 5, 1152921504606846979, 7, 11, 13, 9007199254740993 },
+            });
+            using (new AssertionScope())
+            {
+                np.evaluate(NDExpr.Mean(rows, 1)).ToArray<double>().Should().Equal(3.111111111111111, 8.977175257225189e+17);
+                np.evaluate(NDExpr.Mean(NDExpr.Arr(rows) * 1, 1)).ToArray<double>().Should().Equal(3.111111111111111, 8.977175257225189e+17);
+                np.evaluate(NDExpr.Mean(rows.T, 0)).ToArray<double>().Should().Equal(3.111111111111111, 8.977175257225189e+17);
+            }
+        }
+
+        /// <summary>
+        ///     Rows longer than a buffer fill: NumPy's bits for the mean and the variance of int64, as a plain array and as a
+        ///     computed one (values printed by NumPy 2.5.4).
+        /// </summary>
+        [NDScoped]
+        [TestMethod]
+        public void LongIntegerRows_GiveNumPysBits()
+        {
+            var whole = np.array(NDEvaluateReferenceData.Raw(60_000, 9)).astype(np.int64).reshape(3, 20_000);
+            string[] means = { "0x4363d664815e4c97", "0x434622c50861f598", "0x432285f97224edf0" };
+            string[] variances = { "0x47b553bd89ddfc17", "0x47b53af0c41cab8f", "0x47b56a851ac51f3f" };
+            string[] Bits(NDArray a) => a.ToArray<double>().Select(v => "0x" + BitConverter.DoubleToInt64Bits(v).ToString("x16")).ToArray();
+            using (new AssertionScope())
+            {
+                Bits(np.evaluate(NDExpr.Mean(whole, 1))).Should().Equal(means);
+                Bits(np.evaluate(NDExpr.Mean(NDExpr.Arr(whole) * 1, 1))).Should().Equal(means);
+                Bits(np.evaluate(NDExpr.Mean(NDExpr.Arr(whole.T) * 1, 0))).Should().Equal(means);
+                Bits(np.evaluate(NDExpr.Var(NDExpr.Arr(whole) * 1, 1, keepdims: false))).Should().Equal(variances);
+            }
+        }
+
+        /// <summary>
+        ///     Without <c>casting=</c> an <c>out=</c> follows the function's own rule, for every reduction and every dtype of
+        ///     out: np.sum picks its loop from it and stores unsafely, np.argmax takes a safe cast, a refusal is the function's.
+        ///     The array handed in is the one returned.
+        /// </summary>
+        /// <remarks><c>np.count_nonzero</c> has no <c>out=</c>: a count is written under <c>same_kind</c>.</remarks>
+        [NDScoped]
+        [TestMethod]
+        public void Out_FollowsTheFunctionsOwnRule()
+        {
+            var x = Values(new[] { 4, 9 }, NPTypeCode.Double, 3);
+            var singles = Values(new[] { 4, 9 }, NPTypeCode.Single, 4);
+            var whole = Values(new[] { 4, 9 }, NPTypeCode.Int32, 5);
+            using (new AssertionScope())
+                foreach (var operand in new[] { x, singles, whole })
+                    foreach (var r in Reductions.Where(r => r.Name != "count_nonzero"))
+                        foreach (var target in new[] { NPTypeCode.Double, NPTypeCode.Single, NPTypeCode.Int64, NPTypeCode.Int32, NPTypeCode.Boolean, NPTypeCode.Complex })
+                            foreach (int? axis in new int?[] { null, 0, 1 })
+                            {
+                                var shape = axis is int a ? new Shape(operand.shape[1 - a]) : new Shape();
+                                string Fused(NDExpr reduced) => Outcome(() =>
+                                {
+                                    var o = np.zeros(shape, target);
+                                    np.evaluate(reduced, @out: o).Should().BeSameAs(o);
+                                    return o;
+                                });
+                                string want = Outcome(() => r.Function(operand, axis, false, np.zeros(shape, target)));
+                                Fused(r.Node(operand, axis, false)).Should().Be(want, "{0} of {1} into {2}, axis {3}", r.Name, operand.typecode, target, axis);
+                                Fused(r.Node(NDExpr.Arr(operand) * 1, axis, false)).Should().Be(want, "{0} of computed {1} into {2}, axis {3}", r.Name, operand.typecode, target, axis);
+                            }
+        }
+
+        /// <summary>
+        ///     An explicit <c>casting=</c> is np.evaluate's own promise: the natural result, written into <c>out=</c> under that
+        ///     rule. A refused cast and a wrong shape are reported before anything is computed or written.
+        /// </summary>
+        [NDScoped]
+        [TestMethod]
+        public void ExplicitCasting_GovernsTheOut()
+        {
+            var x = np.array(new double[,] { { 1.5, 2.5 }, { 3.5, 4.75 } });
+            var whole = np.full(new Shape(2), -1);
+            var wide = np.zeros(new Shape(2));
+            var wrong = np.full(new Shape(3), -1.0);
+            using (new AssertionScope())
+            {
+                Action refused = () => np.evaluate(NDExpr.Sum(x, 0), @out: whole, casting: "same_kind");
+                refused.Should().Throw<UFuncOutputCastingError>("float64 does not go into int32 under same_kind");
+                whole.ToArray<int>().Should().Equal(-1, -1);
+                np.evaluate(NDExpr.Sum(x, 0), @out: whole, casting: "unsafe").ToArray<int>().Should().Equal(5, 7);
+                np.evaluate(NDExpr.ArgMax(x, 0), @out: wide, casting: "same_kind").ToArray<double>().Should().Equal(
+                    new double[] { 1, 1 }, "np.argmax itself refuses a float64 out; the caller's rule allows it");
+                Action shape = () => np.evaluate(NDExpr.Sum(NDExpr.Arr(x) * 2, 0), @out: wrong, casting: "unsafe");
+                shape.Should().Throw<Exception>();
+                wrong.ToArray<double>().Should().Equal(-1, -1, -1);
+                Action count = () => np.evaluate(NDExpr.CountNonzero(x, 0), @out: np.zeros(new Shape(2), np.@bool));
+                count.Should().Throw<UFuncOutputCastingError>("a count does not go into bool, and np.count_nonzero has no out= of its own");
+                np.evaluate(NDExpr.CountNonzero(x, 0), @out: wide).ToArray<double>().Should().Equal(2, 2);
+            }
+        }
+
+        /// <summary>
+        ///     Every flat reduction answers with a 0-d array of the caller's own: writeable, whichever route computed it (NumPy's
+        ///     functions answer with an immutable scalar; an evaluation answers with an array).
+        /// </summary>
+        [NDScoped]
+        [TestMethod]
+        public void FlatResults_AreWriteableArraysOfTheirOwn()
+        {
+            var x = np.arange(6).astype(np.float64).reshape(2, 3);
+            using (new AssertionScope())
+            {
+                foreach (var r in Reductions)
+                    foreach (var (what, node) in new[] { ("plain", r.Node(x, null, false)), ("computed", r.Node(NDExpr.Arr(x) * 2, null, false)), ("strided", r.Node(NDExpr.Arr(x.T["::2"]) * 2, null, false)) })
+                    {
+                        var result = np.evaluate(node);
+                        result.ndim.Should().Be(0);
+                        result.Shape.IsWriteable.Should().BeTrue("{0}, {1}", r.Name, what);
+                        result.Shape.OwnsData.Should().BeTrue("{0}, {1}", r.Name, what);
+                    }
+                np.evaluate(NDExpr.Average(x, x)).Shape.IsWriteable.Should().BeTrue("average, streamed");
+                np.evaluate(NDExpr.Average(x.T["::2"], x.T["::2"])).Shape.IsWriteable.Should().BeTrue("average, np.average itself");
+            }
+        }
+
+        /// <summary>
+        ///     An operand of a positional list that the reduced tree does not read changes nothing: not the element count, not the
+        ///     shape, not the axis.
+        /// </summary>
+        [NDScoped]
+        [TestMethod]
+        public void UnreadOperand_TakesNoPart()
+        {
+            var x = np.arange(6).astype(np.float64).reshape(2, 3);
+            var k = NDArray.Scalar(2.0);
+            var other = np.zeros(new Shape(4, 5));
+            var same = np.zeros(new Shape(2, 3));
+            using (new AssertionScope())
+            {
+                np.evaluate(NDExpr.Sum(NDExpr.Input(0) * 1, 0), new[] { x, other }).ToArray<double>().Should().Equal(3, 5, 7);
+                np.evaluate(NDExpr.Sum(NDExpr.Input(0) * 1), new[] { x, same }).ToArray<double>().Should().Equal(15);
+                np.evaluate(NDExpr.Sum(NDExpr.Input(0) * 3), new[] { k, same }).ToArray<double>().Should().Equal(
+                    new[] { 6.0 }, "the tree is 0-d: six streamed elements beside it are not its elements");
+                np.evaluate(NDExpr.Mean(NDExpr.Input(1)), new[] { other, x }).ToArray<double>().Should().Equal(2.5);
+                np.evaluate(NDExpr.Sum(NDExpr.Const(5)), new[] { same }).ToArray<long>().Should().Equal(new[] { 5L }, "np.sum(5)");
+            }
+        }
+
+        /// <summary>
+        ///     The caller's own function runs once per element under every reduction, those that read their operand twice (ptp) or
+        ///     need its mean first (var) included.
+        /// </summary>
+        [NDScoped]
+        [TestMethod]
+        public void DelegateInTheTree_IsCalledOncePerElement()
+        {
+            var x = np.arange(12).astype(np.float64).reshape(3, 4);
+            int calls = 0;
+            Func<double, double> counted = v => { calls++; return v; };
+            using (new AssertionScope())
+                foreach (var name in new[] { "sum", "prod", "mean", "var", "std", "min", "max", "ptp", "nanmean", "nanmax", "argmax" })
+                    foreach (int? axis in new int?[] { null, 0, 1 })
+                        foreach (var operand in new[] { x, x.copy('F'), x[":, ::-1"] })
+                        {
+                            var r = Reductions.Single(q => q.Name == name);
+                            calls = 0;
+                            np.evaluate(r.Node(NDExpr.Call(counted, NDExpr.Arr(operand)), axis, false));
+                            calls.Should().Be(12, "{0} along {1}", name, axis);
+                        }
+        }
+
+        /// <summary>
+        ///     A streamed reduction answers with the same NaN as its function, payload and sign: the data hold several NaNs, so
+        ///     which one survives shows the order and the operand rule of every addition, comparison and multiplication. The shapes
+        ///     walk each streamed form: a chain over blocks, short rows many to a block, long rows eight at a time with every
+        ///     remainder, slabs shorter and longer than a block.
+        /// </summary>
+        /// <remarks>The oracle reads every NaN as one value, so it cannot see this. A streamed product used to leave the choice
+        ///     to RyuJIT: 1,098 of 1,152 products over such data differed from np.prod (2026-12-22).</remarks>
+        [NDScoped]
+        [TestMethod]
+        public void StreamedReductions_KeepTheirFunctionsNaN()
+        {
+            var rng = new System.Random(7);
+            // One value in six is a quiet NaN with its own payload and sign; the others stay near 1, so no product overflows
+            // before it meets one.
+            double Value() => rng.Next(6) == 0
+                ? BitConverter.Int64BitsToDouble((rng.Next(2) == 0 ? 0x7FF8000000000000L : unchecked((long)0xFFF8000000000000UL)) | (long)rng.Next(1, 1000) << 30)
+                : 0.5 + rng.NextDouble();
+            NDArray Data(int[] shape, NPTypeCode dtype)
+            {
+                int n = shape.Aggregate(1, (a, b) => a * b);
+                if (dtype == NPTypeCode.Complex)
+                    return np.array(Enumerable.Range(0, n).Select(_ => new System.Numerics.Complex(Value(), Value())).ToArray()).reshape(shape);
+                // The payload bits sit above bit 29, so the conversion to float32 keeps them.
+                return np.array(Enumerable.Range(0, n).Select(_ => Value()).ToArray()).reshape(shape).astype(dtype);
+            }
+
+            string[] names = { "sum", "prod", "mean", "min", "max", "nanmin", "nanmax" };
+            int streamedCells = 0;
+            using (new AssertionScope())
+                foreach (var dtype in new[] { NPTypeCode.Double, NPTypeCode.Single, NPTypeCode.Complex })
+                    foreach (var shape in new[]
+                             {
+                                 new[] { 9 }, new[] { 300 }, new[] { 5000 }, new[] { 5, 9 }, new[] { 20, 70 }, new[] { 70, 20 },
+                                 new[] { 8, 200 }, new[] { 11, 200 }, new[] { 9, 1100 }, new[] { 3, 2500 }, new[] { 2500, 3 }, new[] { 4, 5, 300 },
+                             })
+                        for (int rep = 0; rep < 3; rep++)
+                        {
+                            var x = Data(shape, dtype);
+                            foreach (char order in "CF")
+                            {
+                                var v = x.copy(order);
+                                // Two negations: a computed operand whose elements keep their bits.
+                                NDExpr tree = NDExpr.Negate(NDExpr.Negate(v));
+                                var evaluated = np.evaluate(tree);
+                                foreach (var r in Reductions.Where(r => names.Contains(r.Name)))
+                                    for (int axis = -1; axis < shape.Length; axis++)
+                                    {
+                                        int? ax = axis < 0 ? null : axis;
+                                        int before = NDExpr.StreamingReductions;
+                                        string got = Hex(np.evaluate(r.Node(tree, ax, false)));
+                                        if (NDExpr.StreamingReductions != before)
+                                            streamedCells++;
+                                        got.Should().Be(Hex(r.Function(evaluated, ax, false, null)),
+                                            "{0} of {1} ({2}) in {3} order, axis {4}", r.Name, dtype, string.Join(",", shape), order, ax?.ToString() ?? "None");
+                                    }
+                            }
+                        }
+            streamedCells.Should().BeGreaterThan(1000, "the sweep is about the streamed forms");
+        }
+
+        /// <summary>
+        ///     The mean of a computed mask or integer array, on each way of adding: the count of a mask, the exact integer sum
+        ///     while no partial sum can pass 2**53, and NumPy's float64 additions one buffer fill at a time beyond that, whose
+        ///     fills follow <c>np.setbufsize</c>. <c>np.nanmean</c> of a dtype without a NaN is the same statement.
+        /// </summary>
+        [NDScoped]
+        [TestMethod]
+        public void MeansOfMasksAndIntegers_AreTheirFunctions_OnEveryWayOfAdding()
+        {
+            var raw = NDEvaluateReferenceData.Raw(60_000, 21);
+            var many = np.arange(4_300_000).astype(np.int32) * 499;   // 4.3 million int32: past 2**53 / 2**31 elements
+            var flags = np.array(raw.Select(v => (v >> 40) % 3 == 0).ToArray());
+            var dtypes = new[] { NPTypeCode.SByte, NPTypeCode.Byte, NPTypeCode.Int16, NPTypeCode.UInt16, NPTypeCode.Int32, NPTypeCode.UInt32, NPTypeCode.Int64, NPTypeCode.UInt64 };
+
+            // Each computed operand beside the array it stands for.
+            var operands = new List<(string Name, NDExpr Tree)> { ("mask", ~(~NDExpr.Arr(flags))), ("4.3 million int32", NDExpr.Arr(many) - 7) };
+            foreach (var dtype in dtypes)
+                operands.Add((dtype.ToString(), NDExpr.Arr(np.array(raw).astype(dtype)) * 1));
+            var kept = np.getbufsize();
+            using (new AssertionScope())
+                try
+                {
+                    foreach (int bufsize in new[] { (int)kept, 1024 })
+                    {
+                        np.setbufsize(bufsize);
+                        foreach (var (name, tree) in operands)
+                            foreach (string f in new[] { "mean", "nanmean" })
+                            {
+                                var r = Reductions.Single(q => q.Name == f);
+                                int before = NDExpr.StreamingReductions;
+                                string got = Outcome(() => np.evaluate(r.Node(tree, null, false)));
+                                NDExpr.StreamingReductions.Should().Be(before + 1, "{0} of {1} streams", f, name);
+                                got.Should().Be(Outcome(() => r.Function(np.evaluate(tree), null, false, null)), "{0} of {1}, buffer {2}", f, name, bufsize);
+                            }
+                    }
+                }
+                finally
+                {
+                    np.setbufsize((int)kept);
+                }
+
+            var grid = ~(~NDExpr.Arr(flags.reshape(300, 200)));
+            var columns = ~(~NDExpr.Arr(flags.reshape(300, 200).copy('F')));
+            using (new AssertionScope())
+                foreach (var tree in new[] { grid, columns })
+                    foreach (string f in new[] { "mean", "nanmean" })
+                        foreach (int axis in new[] { 0, 1 })
+                            foreach (bool keepdims in new[] { false, true })
+                            {
+                                var r = Reductions.Single(q => q.Name == f);
+                                Outcome(() => np.evaluate(r.Node(tree, axis, keepdims))).Should().Be(
+                                    Outcome(() => r.Function(np.evaluate(tree), axis, keepdims, null)), "{0} of a mask along {1}, keepdims {2}", f, axis, keepdims);
+                            }
+        }
+
+        /// <summary>
+        ///     Products of rows, at every length and row count around the streams' cuts: eight rows to a group, eight groups' rows
+        ///     to a block, rows longer than a block, and one row. Values of both signs near 1 whose last bits follow the order of
+        ///     the multiplications.
+        /// </summary>
+        [NDScoped]
+        [TestMethod]
+        public void ProductsOfRows_AreNpProds_AroundEveryCut()
+        {
+            var rng = new System.Random(3);
+            using (new AssertionScope())
+                foreach (var dtype in new[] { NPTypeCode.Double, NPTypeCode.Single })
+                {
+                    int block = 8192 / dtype.SizeOf();
+                    foreach (int k in new[] { 1, 2, 3, block / 8 - 1, block / 8, block / 8 + 1, block / 3, block - 1, block, block + 1, 2 * block + 5 })
+                        foreach (int rows in new[] { 1, 7, 8, 9, 17 })
+                        {
+                            var x = np.array(Enumerable.Range(0, rows * k).Select(_ => (rng.Next(2) * 2 - 1) * (0.93 + rng.NextDouble() * 0.14)).ToArray()).reshape(rows, k).astype(dtype);
+                            NDExpr tree = NDExpr.Negate(NDExpr.Negate(x));
+                            Outcome(() => np.evaluate(NDExpr.Prod(tree, 1))).Should().Be(Outcome(() => np.prod(x, 1)), "{0} rows of {1} {2}", rows, k, dtype);
+                            NDExpr turned = NDExpr.Negate(NDExpr.Negate(x.T.copy('F')));   // the same rows as an F array's columns
+                            Outcome(() => np.evaluate(NDExpr.Prod(turned, 0))).Should().Be(Outcome(() => np.prod(x.T.copy('F'), 0)), "{0} columns of {1} {2}", rows, k, dtype);
+                            Outcome(() => np.evaluate(NDExpr.Prod(tree))).Should().Be(Outcome(() => np.prod(x)), "all of ({0},{1}) {2}", rows, k, dtype);
+                            Outcome(() => np.evaluate(NDExpr.Prod(tree, 0))).Should().Be(Outcome(() => np.prod(x, 0)), "({0},{1}) {2} along 0", rows, k, dtype);
+                        }
+                }
+        }
+
+        /// <summary>
+        ///     The engine's functions that fold masks through the streamed kernels (np.any, np.all, np.count_nonzero, the sum of
+        ///     a bool array) answer for arrays large enough to take that route, in every order: np.evaluate hands a plain array to
+        ///     them, so they must not ask np.evaluate back.
+        /// </summary>
+        [NDScoped]
+        [TestMethod]
+        public void MaskFunctions_AndTheirFusedForms_AgreeAtStreamSizes()
+        {
+            var flat = np.arange(60_000);
+            var mask = (flat % 7 == 3).reshape(300, 200);
+            var sparse = (flat == 41_234).reshape(300, 200);
+            using (new AssertionScope())
+                foreach (var m in new[] { mask, sparse, mask.copy('F'), sparse.T, mask["::2"], np.zeros(new Shape(300, 200), np.@bool), np.ones(new Shape(300, 200), np.@bool) })
+                    foreach (int? axis in new int?[] { null, 0, 1 })
+                    {
+                        var numbers = m.astype(np.int64);
+                        long[] want = np.sum(numbers, NDAxis.FromNullable(axis)).ToArray<long>();
+                        long extent = axis is int a ? m.shape[a] : m.size;
+                        NDExpr Fold(Func<NDExpr, NDExpr> flatForm, Func<NDExpr, int, NDExpr> axisForm) => axis is int x ? axisForm(m, x) : flatForm(m);
+                        np.count_nonzero(m, NDAxis.FromNullable(axis)).ToArray<long>().Should().Equal(want);
+                        np.sum(m, NDAxis.FromNullable(axis)).ToArray<long>().Should().Equal(want);
+                        np.evaluate(Fold(e => NDExpr.CountNonzero(e), (e, x) => NDExpr.CountNonzero(e, x))).ToArray<long>().Should().Equal(want);
+                        np.evaluate(Fold(e => NDExpr.Sum(e), (e, x) => NDExpr.Sum(e, x))).ToArray<long>().Should().Equal(want);
+                        np.any(m, NDAxis.FromNullable(axis)).ToArray<bool>().Should().Equal(want.Select(c => c > 0));
+                        np.evaluate(Fold(e => NDExpr.Any(e), (e, x) => NDExpr.Any(e, x))).ToArray<bool>().Should().Equal(want.Select(c => c > 0));
+                        np.all(m, NDAxis.FromNullable(axis)).ToArray<bool>().Should().Equal(want.Select(c => c == extent));
+                        np.evaluate(Fold(e => NDExpr.All(e), (e, x) => NDExpr.All(e, x))).ToArray<bool>().Should().Equal(want.Select(c => c == extent));
+                    }
+        }
+    }
+}

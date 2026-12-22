@@ -8,27 +8,22 @@ using NumSharp.Backends.Iteration;
 // (plan docs/plans/ndexpr-evaluate.md, perf review lever "ArgMax/ArgMin")
 // =============================================================================
 //
-// The fused ArgMax / ArgMin used to MATERIALIZE the whole child (an N-element array written to memory) and hand
-// it to the engine argmax: two extra memory passes over the child, plus a temp allocation — on top of an engine
-// axis argmax that was itself a per-output scalar loop. The engine half of this lever
-// (Default.Reduction.ArgAxis.Fast.cs) made the engine fold fast; this half removes the temp:
-//
-//   * a BARE LEAF child (`ArgMax((NDExpr)a)`) is the operand itself, so the engine argmax runs on it directly —
-//     every layout, no copy;
-//   * a COMPUTED child over all-C-contiguous operands is produced block by block into L1 scratch through its own
-//     fused kernel (the M3 NDExprChildStream) and folded as it arrives:
-//       - flat, or the reduced axis innermost (ROWS): each row folds with the flat SIMD argmax kernel of its
-//         dtype; a row longer than the scratch folds chunk by chunk, the chunk winners combined in increasing
-//         order with the SAME strict "replace only when better" rule, stopping once the answer can no longer
-//         change (a NaN, an integer extreme, a Boolean deciding byte);
-//       - an outer axis (SLABS): the engine's lane fold (SeedSlabChunk / FoldSlabRows) fed with the produced rows.
+// np.argmax over a COMPUTED child without writing the child: over all-C-contiguous operands it is produced block by block
+// into L1 scratch through its own fused kernel (the M3 NDExprChildStream) and folded as it arrives:
+//   - flat, or the reduced axis innermost (ROWS): each row folds with the flat SIMD argmax kernel of its dtype; a row
+//     longer than the scratch folds chunk by chunk, the chunk winners combined in increasing order with the SAME strict
+//     "replace only when better" rule, stopping once the answer can no longer change (a NaN, an integer extreme, a Boolean
+//     deciding byte);
+//   - an outer axis (SLABS): the engine's lane fold (SeedSlabChunk / FoldSlabRows, Default.Reduction.ArgAxis.Fast.cs) fed
+//     with the produced rows.
+// A plain array is np.argmax itself, every layout, no copy (DefaultEngine.Evaluate.Reduce.cs).
 //
 // Exact by construction: an argmax is an index chosen by NumPy's first-occurrence rule, and every path applies that
 // rule to the child's elements in logical C order — the order NumPy's argmax visits the C-contiguous array its own
-// PyArray_ArgMax builds. Declines (null, nothing allocated) keep the materialize route, which stays correct: F /
-// strided / broadcast / mixed-order operands (the result is C-contiguous and NumPy's index order is logical C, so a
-// memory-order walk of anything but C would visit elements out of order), Half / Decimal / Complex children, empty
-// children, and an out-of-range axis (the materialize route raises NumPy's error).
+// PyArray_ArgMax builds. Declines (null, nothing allocated) run np.argmax over the evaluated child: F / strided / broadcast /
+// mixed-order operands (the result is C-contiguous and NumPy's index order is logical C, so a memory-order walk of anything
+// but C would visit elements out of order), Half / Decimal / Complex children, empty children, and an out-of-range axis
+// (np.argmax raises NumPy's error).
 // =============================================================================
 
 namespace NumSharp.Backends
@@ -36,59 +31,32 @@ namespace NumSharp.Backends
     public partial class DefaultEngine
     {
         /// <summary>
-        /// Computes <c>np.evaluate(NDExpr.ArgMax / ArgMin(child[, axis[, keepdims]]))</c> without materializing the child,
-        /// or returns <see langword="null"/> — having allocated nothing — so the caller materializes as before.
+        /// Computes <c>np.argmax</c> / <c>np.argmin</c> of a computed child without writing the child, or returns
+        /// <see langword="null"/> — having allocated nothing — so the caller evaluates it and runs the function.
         /// </summary>
         /// <param name="program">The reduction program (its <c>Reduce</c> is an ArgMax / ArgMin).</param>
         /// <param name="inputs">Every input of the call, in input order (iterator operands and hoisted parameters).</param>
-        /// <param name="childNdim">The child's rank when a result is returned (the caller's flat-keepdims and out checks use it); 0 otherwise.</param>
         /// <returns>
-        /// The same array the materialize route's engine call would return: for a flat reduction a fresh 0-d int64
-        /// (<see cref="NDArray.Scalar{T}(T)"/>, keepdims left to the caller's <c>KeepdimsFlat</c>); for an axis reduction a
-        /// fresh C-contiguous int64 array of the reduced shape, keepdims already applied and a 0-d result marked as a
-        /// reduction scalar (exactly what <c>np.argmax(child, axis, keepdims)</c> hands back). Null when declined.
+        /// A fresh writeable int64 array of the reduced shape (0-d for a flat reduction), C-contiguous, without the reduced
+        /// axis: the dispatch re-inserts it under keepdims. Null when declined.
         /// </returns>
         /// <exception cref="Exception">
         /// Whatever the child kernel raises mid-stream (a <c>Call</c> node's delegate, …) propagates unchanged after the
         /// partially written result is disposed; every decline is decided before the first element is produced, so an
         /// exception never means "fall back".
         /// </exception>
-        private unsafe NDArray TryStreamArgReduce(NDExprProgram program, NDArray[] inputs, out int childNdim)
+        [SkipLocalsInit]
+        private unsafe NDArray TryStreamArgReduce(NDExprProgram program, NDArray[] inputs)
         {
-            childNdim = 0;
             var reduce = program.Reduce;
             bool isMax = reduce.Kind == NDExprReduceKind.ArgMax;
             var child = program.ChildElementwiseProgram;
-            // Test hook: DisableStreamingReduce forces the materialize route, so a test can compare the two.
+            // Test hook: DisableStreamingReduce forces np.argmax's statement, so a test can compare the two.
             if (child is null || NDExpr.DisableStreamingReduce || !IsArgStreamType(child.ResultType))
                 return null;
             var ops = child.IteratorOperands(inputs);
             if (ops.Length == 0)
-                return null;   // every input a hoisted 0-d parameter: the materialize route's 0-d child handles it
-
-            // A bare LEAF child is the operand itself: the engine argmax (whose fast fold handles every layout) runs on
-            // it directly — the materialize route would first copy it element for element into a fresh C array and
-            // reduce THAT, the same values in the same logical order. The dtype check keeps any cast leaf off this path.
-            if (child.Bound is InputNode && ops.Length == 1 && ops[0].typecode == child.ResultType)
-            {
-                var leaf = ops[0];
-                int lnd = leaf.ndim;
-                if (leaf.size == 0)
-                    return null;   // the materialize route raises NumPy's empty-sequence error
-                if (reduce.Axis is int la)
-                {
-                    int lax = la < 0 ? la + lnd : la;
-                    if (lax < 0 || lax >= lnd)
-                        return null;   // the materialize route raises NumPy's AxisError
-                    childNdim = lnd;
-                    NDExpr.StreamingReductions++;
-                    return isMax ? ArgMax(leaf, lax, reduce.Keepdims) : ArgMin(leaf, lax, reduce.Keepdims);
-                }
-
-                childNdim = lnd;
-                NDExpr.StreamingReductions++;
-                return NewScalar(isMax ? (long)ArgMax(leaf) : (long)ArgMin(leaf));
-            }
+                return null;   // every input a hoisted 0-d parameter: a 0-d child, np.argmax's statement
 
             // A computed child streams over all-C-contiguous operands only: there, flat memory index k IS logical C
             // index k — the order NumPy's argmax visits — and the reduced axis splits memory as [outer, axis, inner].
@@ -99,16 +67,15 @@ namespace NumSharp.Backends
             int nd = dims.Length;
             long n = ops[0].size;
             if (n == 0)
-                return null;   // the materialize route raises NumPy's empty-sequence error
+                return null;   // np.argmax raises NumPy's empty-sequence error
 
             long outer, rowLen, inner;
             Shape resultShape;
-            int axis = -1;
             if (reduce.Axis is int a)
             {
-                axis = a < 0 ? a + nd : a;
+                int axis = a < 0 ? a + nd : a;
                 if (axis < 0 || axis >= nd)
-                    return null;   // the materialize route raises NumPy's AxisError
+                    return null;   // np.argmax raises NumPy's AxisError
                 outer = 1;
                 inner = 1;
                 for (int d = 0; d < axis; d++) outer *= dims[d];
@@ -148,16 +115,16 @@ namespace NumSharp.Backends
 
             // Two L1 blocks: the produce target, and (slabs only) the lanes' running best values — the fold compares a
             // produced row against the best, so they cannot share one buffer.
-            byte* scratch = stackalloc byte[EvaluateStreamScratchBytes];
+            byte* scratchBytes = stackalloc byte[EvaluateStreamScratchAllocation];
+            byte* scratch = OnCacheLine(scratchBytes);
             byte* best = stackalloc byte[AxisArgScratchBytes];
             stream.Scratch = scratch;
             stream.Block = EvaluateStreamScratchBytes / child.ResultType.SizeOf();
 
-            childNdim = nd;
             NDExpr.StreamingReductions++;
             if (reduce.Axis is null)
             {
-                // Flat: one row, one index — the materialize route wraps np.argmax's scalar the same way.
+                // Flat: one row, one index.
                 long index;
                 StreamArgDispatch(child.ResultType, isMax, ref stream, 1, rowLen, 1, &index, scratch, best);
                 return NewScalar(index);
@@ -176,16 +143,7 @@ namespace NumSharp.Backends
                 throw;
             }
 
-            if (reduce.Keepdims)
-            {
-                // np.argmax(child, axis, keepdims=True): the reduced axis kept as size 1.
-                var kd = (long[])dims.Clone();
-                kd[axis] = 1;
-                result.Storage.Reshape(new Shape(kd, copy: false));
-            }
-
-            // The engine marks a 0-d axis result (a 1-D child reduced over its only axis) as a reduction scalar.
-            return result.PyArray_Return();
+            return result;
         }
 
         /// <summary>Whether the argmax stream serves <paramref name="t"/>: the dtypes the fast fold's rules cover.</summary>

@@ -999,20 +999,23 @@ namespace NumSharp.Tests.Backends.Iterators
         }
 
         /// <summary>
-        /// float16 and decimal are rejected — a bit-exact float16 variance needs a float16 pairwise sum
-        /// kernel that dtype lacks (the "Half not diverted" gap M1/M2 share), and decimal has no NumPy
-        /// analog / pairwise kernel here. A directed <see cref="NotSupportedException"/> rather than a
-        /// silent divergence (use np.var / np.std / np.nanmean directly for those).
+        /// float16 and decimal statistics compute at their dtype, np.var / np.std / np.nanmean of the evaluated tree (they
+        /// raised <see cref="NotSupportedException"/> until 2026-12-22). Bits against NumPy: corpus block C12 and
+        /// <c>NDEvaluateReductionTests</c>.
         /// </summary>
         [TestMethod]
-        public void M4cSum_HalfAndDecimal_NotSupported()
+        public void M4cSum_HalfAndDecimal_ComputeAtTheirDtype()
         {
             var h = np.array(new double[] { 1, 2, 3 }).astype(np.float16);
-            Assert.ThrowsException<NotSupportedException>(() => np.evaluate(NDExpr.Var(h)));
-            Assert.ThrowsException<NotSupportedException>(() => np.evaluate(NDExpr.NanMean(h)));
+            var v = np.evaluate(NDExpr.Var(h));
+            Assert.AreEqual(NPTypeCode.Half, v.typecode);
+            Assert.AreEqual((Half)np.var(h), (Half)v);
+            Assert.AreEqual((Half)2, (Half)np.evaluate(NDExpr.NanMean(h)));
 
             var d = np.array(new double[] { 1, 2, 3 }).astype(np.@decimal);
-            Assert.ThrowsException<NotSupportedException>(() => np.evaluate(NDExpr.Std(d)));
+            var s = np.evaluate(NDExpr.Std(d));
+            Assert.AreEqual(NPTypeCode.Decimal, s.typecode);
+            Assert.AreEqual((decimal)np.std(d), (decimal)s);
         }
 
         // ===================================================================
@@ -1323,10 +1326,8 @@ namespace NumSharp.Tests.Backends.Iterators
 
         /// <summary>
         /// A flat reduce of a SIZE-1 1-D input is a 0-d scalar (keepdims=false) — surfaced by the live
-        /// NumPy differential: the delegating path's np.nanmin/np.nanmax return shape (1,) for a size-1
-        /// 1-D input (a pre-existing engine quirk), so evaluate must normalize the flat result to 0-d
-        /// (KeepdimsFlat), matching np.nanmin(np.array([5.]), keepdims=False).shape == (). keepdims=True
-        /// gives (1,).
+        /// NumPy differential when np.nanmin/np.nanmax returned shape (1,) for a size-1 1-D input: a flat
+        /// reduction is 0-d, np.nanmin(np.array([5.]), keepdims=False).shape == (). keepdims=True gives (1,).
         /// </summary>
         [TestMethod]
         public void M5_FlatDelegatingReduce_SizeOne_NormalizesTo0d()

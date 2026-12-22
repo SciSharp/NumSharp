@@ -4,17 +4,15 @@ using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 using NumSharp.Backends.Iteration;
 using NumSharp.Backends.Kernels;
+using NumSharp.Utilities;
 
 // =============================================================================
 // DefaultEngine.Evaluate.Stream.cs — streaming (no-temp) exact reductions for np.evaluate
 // (plan docs/plans/ndexpr-evaluate.md, Phase 2 M3)
 // =============================================================================
 //
-// M1/M2 made the fused float Sum / Mean / Prod reductions NumPy-exact by MATERIALIZING the whole
-// reduced child (an N-element array written to memory) and then reducing that buffer with NumPy's own
-// schedule — pairwise_sum for add.reduce, a sequential fold for multiply.reduce. Exact, but it turned
-// the fused reduction into three memory passes (write the child, read it back, plus the input reads):
-// `np.evaluate(Sum(a*b))` measured barely faster than the unfused `np.sum(a*b)` (1.06x at 4M).
+// np.sum(a * b) writes the N-element product, then reads it back into the sum: three memory passes. np.evaluate runs the
+// same two statements in one: the product is produced block by block into L1 scratch and folded there.
 //
 // The schedule NumPy runs depends only on the element COUNT, never on where the values live, so the
 // temp is unnecessary. pairwise_sum(n) splits n at `n2 = n/2 - (n/2)%8` down to leaves; this file
@@ -22,22 +20,23 @@ using NumSharp.Backends.Kernels;
 // (EvaluateStreamScratchBytes), evaluates the fused child kernel into a stack scratch block and folds
 // the block with the SAME cached pairwise fold every np.add.reduce kernel calls. Because the fold of a
 // sub-range is by definition the value the full-array fold computes for that sub-tree, the result is
-// bit-identical to materialize-then-reduce — by construction, not by tuning. The sequential product
+// bit-identical to reducing the written array — by construction, not by tuning. The sequential product
 // streams the same way (the fold order is just increasing index). The child values never leave L1:
 // one read of each input, no N-element write, no N-element read back, no temp allocation.
 //
-// Scope (everything else keeps the materialize path, which stays correct):
+// Scope (everything else is the engine's own function over the evaluated child, DefaultEngine.Evaluate.Reduce.cs):
 //   * the reduction's iterator operands are CONTIGUOUS in one shared memory order with identical dims
 //     (all C-contiguous, or — flat only — all F-contiguous), none broadcast. Then the flat memory index
-//     of every operand names the same logical element, and that memory order IS the order the
-//     materialized child would be reduced in (EvaluateCore allocates it C, or F exactly when every
-//     operand is strictly F-contiguous — AreAllInputsStrictFContig). Strided / broadcast / mixed-order
-//     inputs fall back.
-//   * flat Sum/Mean over float32 / float64 / complex128 and Prod over float32 / float64 (the M1 divert
-//     set), and the AXIS forms of the same set over all-C-contiguous inputs (the M2 divert set): the
-//     reduced axis innermost reduces each row with the whole-row pairwise tree (NumPy's PINNED loop),
-//     an outer axis accumulates slab after slab in increasing axis order (NumPy's SLAB loop) — both
-//     verified against NumPy 2.4.2 on long rows (20K / 100K) and many short rows (50K x 3).
+//     of every operand names the same logical element, and that memory order IS the order NumPy reduces
+//     its product in (its ufunc allocates the product in the operands' shared order). Strided / broadcast /
+//     mixed-order inputs decline.
+//   * flat Sum/Mean over float32 / float64 / complex128 and Prod over float32 / float64, and the AXIS
+//     forms of the same set: the reduced axis innermost reduces each row with the whole-row pairwise tree
+//     (NumPy's PINNED loop), an outer axis accumulates slab after slab in increasing axis order (NumPy's
+//     SLAB loop) — both verified against NumPy 2.4.2 on long rows (20K / 100K) and many short rows (50K x 3).
+//   * the flat Mean of an integer child (NumPy's float64 cast, one buffer fill at a time), and the bool folds (Any / All /
+//     a count, and the mean of a mask, which is one), exact in any order.
+// The products live in DefaultEngine.Evaluate.Stream.Product.cs.
 //
 // NOTHING here may use an x86-only intrinsic without an IsSupported gate: the elementwise
 // accumulation below is System.Numerics.Vector<T> (portable), and the folds are the existing kernels.
@@ -56,6 +55,23 @@ namespace NumSharp.Backends
         /// starts evicting the input streams).
         /// </summary>
         internal const int EvaluateStreamScratchBytes = 8192;
+
+        /// <summary>
+        /// The bytes a method stack-allocates for one scratch block: the block plus the slack <see cref="OnCacheLine"/>
+        /// needs. Such a method carries [SkipLocalsInit]: every element is produced before it is read, and zero-filling 8 KB
+        /// costs as much as producing a few hundred elements.
+        /// </summary>
+        private const int EvaluateStreamScratchAllocation = EvaluateStreamScratchBytes + 63;
+
+        /// <summary>
+        /// The first cache line inside a stack block. The stack is 16-byte aligned, and a scratch block that starts at 16 mod
+        /// 32 makes every second 32-byte store of the child's kernel, and every second load of the fold behind it, cross a
+        /// cache line (the reason the engine's own buffers start on one: <c>SizeBucketedBufferPool.BufferAlignment</c>).
+        /// </summary>
+        /// <param name="block">A stack block of <see cref="EvaluateStreamScratchAllocation"/> bytes.</param>
+        /// <returns>The first address in it that is a multiple of 64, with <see cref="EvaluateStreamScratchBytes"/> bytes
+        ///     behind it.</returns>
+        private static unsafe byte* OnCacheLine(byte* block) => (byte*)(((nuint)block + 63) & ~(nuint)63);
 
         /// <summary>
         /// Upper bound on the reduction's iterator operands for which the streaming path stack-allocates its
@@ -296,19 +312,18 @@ namespace NumSharp.Backends
         }
 
         /// <summary>
-        /// Streaming form of the flat (axis=None) exact reduction the M1 divert runs: writes into
-        /// <paramref name="accSlot"/> exactly what <see cref="PairwiseSumInto"/> / <see cref="SequentialProductInto"/>
-        /// would write over the MATERIALIZED child — <c>*slot = *slot + pairwise_sum(child)</c> for a sum (the
-        /// PINNED reduce contract, the slot pre-zeroed), <c>*slot = 1·x0·x1·…</c> for a product — without ever
-        /// allocating the child. Returns false (writing nothing) when the child is not streamable, so the caller
-        /// materializes as before.
+        /// The flat (axis=None) sum or product of a child, streamed: writes into <paramref name="accSlot"/> exactly what
+        /// <c>np.add.reduce</c> / <c>np.multiply.reduce</c> gives over the written child —
+        /// <c>*slot = *slot + pairwise_sum(child)</c> for a sum (the PINNED reduce contract, the slot pre-zeroed),
+        /// <c>*slot = 1·x0·x1·…</c> for a product — without ever allocating the child.
         /// </summary>
         /// <param name="child">The reduction's child elementwise program (its result dtype is the reduction dtype).</param>
         /// <param name="inputs">The call's inputs (iterator operands and hoisted parameters, in input order).</param>
         /// <param name="n">Total element count of the child (&gt; 0).</param>
         /// <param name="sequentialProd">True for np.multiply.reduce (float32/float64), false for np.add.reduce.</param>
         /// <param name="accSlot">The pre-zeroed 16-byte accumulator slot the caller reads back.</param>
-        /// <returns>True when the reduction was computed here; false when the caller must materialize.</returns>
+        /// <returns>True when the reduction was computed here; false, nothing written, when the child does not stream.</returns>
+        [SkipLocalsInit]
         private static unsafe bool TryStreamFlatReduce(NDExprProgram child, NDArray[] inputs, long n, bool sequentialProd, byte* accSlot)
         {
             var childType = child.ResultType;
@@ -341,7 +356,8 @@ namespace NumSharp.Backends
                 stream.Aux = paramBlock;
             }
 
-            byte* scratch = stackalloc byte[EvaluateStreamScratchBytes];
+            byte* scratchBytes = stackalloc byte[EvaluateStreamScratchAllocation];
+            byte* scratch = OnCacheLine(scratchBytes);
             stream.Scratch = scratch;
             stream.Block = EvaluateStreamScratchBytes / childType.SizeOf();
             NDExpr.StreamingReductions++;
@@ -350,7 +366,7 @@ namespace NumSharp.Backends
             {
                 case NPTypeCode.Double:
                     if (sequentialProd)
-                        *(double*)accSlot = StreamProductDouble(ref stream, 0, n, 1d);
+                        *(double*)accSlot = StreamProduct<double>(ref stream, 0, n);
                     else
                         // The PINNED reduce writes *out + fold; the slot is the runtime zero, so the -0.0 of an
                         // all-negative-zero child becomes +0.0 exactly as it does over the materialized buffer.
@@ -359,7 +375,7 @@ namespace NumSharp.Backends
 
                 case NPTypeCode.Single:
                     if (sequentialProd)
-                        *(float*)accSlot = StreamProductSingle(ref stream, 0, n, 1f);
+                        *(float*)accSlot = StreamProduct<float>(ref stream, 0, n);
                     else
                         *(float*)accSlot = *(float*)accSlot + StreamPairwiseSingle(ref stream, 0, n);
                     return true;
@@ -373,10 +389,10 @@ namespace NumSharp.Backends
         }
 
         /// <summary>
-        /// Streaming form of the M2 axis divert over an all-C-contiguous child: returns a FRESH C-contiguous
-        /// array of <paramref name="reducedShape"/> holding, element for element, what
-        /// <see cref="ExactAxisSum"/> / <see cref="SequentialAxisProd"/> return for the materialized child — or
-        /// null (having allocated nothing) when the child is not streamable, so the caller materializes.
+        /// The sum or product of a child along one axis, streamed: over all-C-contiguous operands a FRESH C-contiguous
+        /// array of <paramref name="reducedShape"/> holding, element for element, what <c>np.sum(child, axis)</c> /
+        /// <c>np.prod(child, axis)</c> give over the written child — or null (having allocated nothing) when the child does
+        /// not stream.
         /// <para>
         /// An ALL-F-contiguous operand set streams too (plan lever 4 follow-up): an F-contiguous array is the
         /// C-contiguous array of its reversed dims, so reducing axis <c>k</c> walks memory as the C reduction of
@@ -385,17 +401,17 @@ namespace NumSharp.Backends
         /// F-contiguous child its own <c>np.sum(a*b, axis)</c> materializes (whole-run pairwise when the reduced
         /// axis is the contiguous one, slab accumulation otherwise). The result is then F-contiguous
         /// (<paramref name="reducedShape"/>'s dims in F order — NumPy's K-order output), which every caller handles
-        /// as a dense block. No C-materializing path computed this: the materialize route copies to C (C order)
-        /// and the fold path folds, so this is the only NumPy-exact route for F inputs.
+        /// as a dense block.
         /// </para>
         /// <list type="bullet">
         ///   <item>1-D child (reduce-all): the flat semantics — <c>0 + pairwise(child)</c> / sequential product.</item>
-        ///   <item>size-1 reduced axis of a multi-D child (sum): the engine's trivial-axis reduction COPIES the
-        ///         values (no <c>0 + x</c>), so the child is produced straight into the result.</item>
+        ///   <item>size-1 reduced axis of a multi-D child (sum): the child is produced straight into the result, and the
+        ///         identity added to it (<c>0 + x</c>: a -0.0 becomes +0.0).</item>
         ///   <item>reduced axis innermost (<c>inner == 1</c>): each output is <c>0 + pairwise(row)</c> over its
         ///         whole contiguous row (NumPy's PINNED loop), many short rows per scratch block.</item>
         ///   <item>outer reduced axis (<c>inner &gt; 1</c>): each output starts at the identity and accumulates
         ///         slab after slab in increasing axis order (NumPy's SLAB loop), per-lane exact.</item>
+        ///   <item>a product, on any of these: <see cref="StreamAxisProducts{T}"/>.</item>
         /// </list>
         /// </summary>
         /// <param name="child">The reduction's child elementwise program.</param>
@@ -404,6 +420,7 @@ namespace NumSharp.Backends
         /// <param name="sequentialProd">True for np.multiply.reduce (float32/float64), false for np.add.reduce.</param>
         /// <param name="reducedShape">The output shape (input shape with <paramref name="axis"/> removed; scalar for a 1-D child).</param>
         /// <returns>The fresh reduced array (the caller owns it), or null when the caller must materialize.</returns>
+        [SkipLocalsInit]
         private unsafe NDArray TryStreamAxisReduce(NDExprProgram child, NDArray[] inputs, int axis, bool sequentialProd, Shape reducedShape)
         {
             var childType = child.ResultType;
@@ -447,7 +464,8 @@ namespace NumSharp.Backends
                 stream.Aux = paramBlock;
             }
 
-            byte* scratch = stackalloc byte[EvaluateStreamScratchBytes];
+            byte* scratchBytes = stackalloc byte[EvaluateStreamScratchAllocation];
+            byte* scratch = OnCacheLine(scratchBytes);
             stream.Scratch = scratch;
             stream.Block = EvaluateStreamScratchBytes / childType.SizeOf();
 
@@ -468,8 +486,7 @@ namespace NumSharp.Backends
                 for (int d = 0; d < axis; d++) inner *= dims[d];
             }
 
-            // A fresh result (offset 0): C-contiguous, the layout ExactAxisSum/SequentialAxisProd return for a
-            // C-contiguous child, or — for an F walk — F-contiguous, so its memory order (the C order of the
+            // A fresh result (offset 0): C-contiguous, or — for an F walk — F-contiguous, so its memory order (the C order of the
             // reversed reduced dims) is exactly the order the streams below write it in. Disposed on an exception
             // so a failing kernel does not strand its buffer.
             var result = fOrder && reducedShape.NDim > 1
@@ -480,15 +497,24 @@ namespace NumSharp.Backends
             {
                 byte* dst = (byte*)result.Address;
 
-                if (nd == 1)
+                // A product is its own sequence for every output, whatever the rank and the axis's length.
+                if (sequentialProd)
                 {
-                    // Reduce-all over the only axis: ExactAxisSum's 1-D branch is the flat pairwise
-                    // (0 + pairwise), SequentialAxisProd's is one sequential product — the flat streams.
-                    StreamFlatInto(ref stream, childType, axisSize, sequentialProd, dst);
+                    if (childType == NPTypeCode.Double)
+                        StreamAxisProducts(ref stream, outer, axisSize, inner, (double*)dst);
+                    else
+                        StreamAxisProducts(ref stream, outer, axisSize, inner, (float*)dst);
                     return result;
                 }
 
-                if (!sequentialProd && axisSize == 1)
+                if (nd == 1)
+                {
+                    // The only axis is every element: NumPy's flat reduction, 0 + pairwise.
+                    StreamRowInto(ref stream, childType, 0, axisSize, dst);
+                    return result;
+                }
+
+                if (axisSize == 1)
                 {
                     // A length-1 axis gives every output ONE element, and NumPy (like the engine's ReduceAdd →
                     // SumOverLengthOneAxis) still adds it to the identity: 0 + x, so a -0.0 slab sums to +0.0. Child
@@ -500,9 +526,9 @@ namespace NumSharp.Backends
                 }
 
                 if (inner == 1)
-                    StreamPinnedRows(ref stream, childType, outer, axisSize, sequentialProd, dst);
+                    StreamPinnedRows(ref stream, childType, outer, axisSize, dst);
                 else
-                    StreamSlabs(ref stream, childType, outer, axisSize, inner, sequentialProd, dst);
+                    StreamSlabs(ref stream, childType, outer, axisSize, inner, dst);
                 return result;
             }
             catch
@@ -543,16 +569,14 @@ namespace NumSharp.Backends
         /// <param name="num">Receives the numerator sums (0-d for a flat average, the reduced shape for an axis one), or null.</param>
         /// <param name="den">Receives the denominator sums, same shape as <paramref name="num"/>, or null.</param>
         /// <param name="nax">Receives the normalized reduction axis, or null for a flat average.</param>
-        /// <param name="childNdim">Receives the operands' rank — the flat keepdims result is <c>(1,)*childNdim</c>.</param>
         /// <returns>True when both sums were computed; false leaves every output unset for np.average's statement.</returns>
         /// <exception cref="AxisError">The average's axis is out of range for the operands' rank (the error np.average raises).</exception>
         private unsafe bool TryStreamWeightedAverage(NDExprProgram program, NDArray[] inputs, WeightedAverageNode avg, NPTypeCode rt,
-            out NDArray num, out NDArray den, out int? nax, out int childNdim)
+            out NDArray num, out NDArray den, out int? nax)
         {
             num = null;
             den = null;
             nax = null;
-            childNdim = 0;
 
             if (rt is not (NPTypeCode.Single or NPTypeCode.Double or NPTypeCode.Complex))
                 return false;
@@ -588,7 +612,6 @@ namespace NumSharp.Backends
                 *(ulong*)slot = 0; *(ulong*)(slot + 8) = 0;
                 if (!TryStreamFlatReduce(numProgram, inputs, n, sequentialProd: false, slot))
                     return false;
-                // The same 0-d result ExactSumArray builds from its accumulator slot.
                 num = ScalarFromSlot(slot, rt);
 
                 if (denProgram is null)
@@ -607,7 +630,6 @@ namespace NumSharp.Backends
                     den = ScalarFromSlot(slot, rt);
                 }
 
-                childNdim = nd;
                 return true;
             }
 
@@ -633,7 +655,6 @@ namespace NumSharp.Backends
             num = numArr;
             den = denArr;
             nax = ax;
-            childNdim = nd;
             return true;
         }
 
@@ -663,90 +684,147 @@ namespace NumSharp.Backends
         }
 
         /// <summary>
-        /// True for the child dtypes whose flat <c>Mean</c> NumPy computes as a float64 sum through a BUFFERED cast —
-        /// Boolean and the eight integer widths (<c>np.mean</c> of them is float64). Char has no NumPy analog and keeps
-        /// the fold; the float / complex children take the M1 pairwise divert instead.
+        /// True for the child dtypes whose flat <c>Mean</c> NumPy computes as a float64 sum through a BUFFERED cast and
+        /// <see cref="TryStreamIntegerMeanSum"/> streams: the eight integer widths. A mask's mean is a count
+        /// (<see cref="TryStreamBoolFold"/>); char has no NumPy analog and is np.mean's own statement; the float and complex
+        /// children take the pairwise stream.
         /// </summary>
         /// <param name="t">The reduction child's dtype.</param>
-        /// <returns>Whether <see cref="ExactIntegerMeanSumInto"/> serves <paramref name="t"/>.</returns>
+        /// <returns>Whether <see cref="TryStreamIntegerMeanSum"/> serves <paramref name="t"/>.</returns>
         private static bool IsIntegerMeanChild(NPTypeCode t)
-            => t is NPTypeCode.Boolean or NPTypeCode.SByte or NPTypeCode.Byte or NPTypeCode.Int16 or NPTypeCode.UInt16
+            => t is NPTypeCode.SByte or NPTypeCode.Byte or NPTypeCode.Int16 or NPTypeCode.UInt16
                 or NPTypeCode.Int32 or NPTypeCode.UInt32 or NPTypeCode.Int64 or NPTypeCode.UInt64;
 
         /// <summary>
-        /// Per-thread float64 chunk buffer for <see cref="ExactIntegerMeanSumInto"/> (np.getbufsize() elements — 64 KB
+        /// Per-thread float64 chunk buffer for <see cref="TryStreamIntegerMeanSum"/> (np.getbufsize() elements — 64 KB
         /// at the default, too large for the stack); grown on demand, never shrunk.
         /// </summary>
         [ThreadStatic] private static double[] _integerMeanChunk;
 
         /// <summary>
-        /// The float64 sum a flat <c>Mean</c> of an INTEGER / bool child divides, computed exactly as NumPy computes it:
-        /// <c>np.mean</c> runs <c>add.reduce(child, dtype=float64)</c>, whose BUFFERED iterator casts the child to float64
-        /// one buffer at a time, so the add loop sees consecutive chunks of <c>np.getbufsize()</c> elements (in the
-        /// iterator's memory order) and does <c>*out += pairwise_sum(chunk)</c> for each, from the +0.0 identity. The
-        /// chunking is observable — probed on NumPy 2.4.2, one pairwise sum over the whole child missed 11 of 60 large
-        /// uint64 means that the per-chunk form matched, and <c>np.setbufsize</c> changed 11 of 20 results — so the chunk
-        /// length follows <see cref="np.getbufsize"/>. The 4-accumulator fold the kind rode matched neither.
+        /// The float64 sum a flat <c>Mean</c> of an INTEGER child divides, with NumPy's bits: <c>np.mean</c> runs
+        /// <c>add.reduce(child, dtype=float64)</c>, whose BUFFERED iterator casts the child to float64 one buffer at a time, so
+        /// the add loop sees consecutive chunks of <c>np.getbufsize()</c> elements (in the iterator's memory order) and does
+        /// <c>*out += pairwise_sum(chunk)</c> for each, from the +0.0 identity. The chunking is observable — probed on NumPy
+        /// 2.4.2, one pairwise sum over the whole child missed 11 of 60 large uint64 means that the per-chunk form matched, and
+        /// <c>np.setbufsize</c> changed 11 of 20 results — so the chunk length follows <see cref="np.getbufsize"/>.
         /// </summary>
         /// <remarks>
-        /// Streams <see cref="NDExprProgram.ChildAsFloat64Program"/> chunk by chunk straight into the per-thread buffer
-        /// when its operands are one shared dense block (memory order, as NumPy's K-order iteration walks it); otherwise
-        /// materializes that program (a float64 temp, the layout <see cref="EvaluateCore"/> picks) and sums its chunks in
-        /// place. <paramref name="slot"/> must be pre-zeroed (+0.0): the chunk sums are ADDED into it.
+        /// <para>
+        /// The child is produced at its OWN dtype, by its vectorized kernel, a scratch block at a time, and summed one of two
+        /// ways:
+        /// </para>
+        /// <list type="bullet">
+        ///   <item>as integers, when no partial sum can leave the integers float64 holds exactly (<c>n * max |x| &lt;=
+        ///   2^53</c>, <see cref="IntegerMaxMagnitude"/>): every order of additions then gives NumPy's sum, so the engine's
+        ///   vectorized integer sum does it;</item>
+        ///   <item>otherwise (int64 / uint64 always, int32 past 4 million elements) as NumPy does: the block converted by the
+        ///   buffered iterator's own cast, and one pairwise sum a chunk.</item>
+        /// </list>
+        /// <para>
+        /// The cast used to be part of the child's kernel, which made that kernel scalar: a flat mean of an int16 product ran
+        /// at a third of the speed of np.mean over the written product (2026-12-22).
+        /// </para>
         /// </remarks>
-        /// <param name="program">The flat Mean program (its child is integer / bool typed).</param>
+        /// <param name="child">The reduction's child elementwise program (an integer result dtype).</param>
         /// <param name="inputs">Every input of the call, in input order.</param>
         /// <param name="n">The child's element count (&gt; 0).</param>
-        /// <param name="slot">The pre-zeroed float64 accumulator slot the sum is added into.</param>
-        private unsafe void ExactIntegerMeanSumInto(NDExprProgram program, NDArray[] inputs, long n, byte* slot)
+        /// <param name="slot">Receives the float64 sum; the caller pre-zeroes it (+0.0), and the chunks' sums are ADDED into
+        ///     it.</param>
+        /// <returns>False, with nothing computed, when the operands do not stream (np.mean's own statement then
+        ///     runs).</returns>
+        /// <exception cref="Exception">Whatever the child's kernel raises.</exception>
+        [SkipLocalsInit]
+        private static unsafe bool TryStreamIntegerMeanSum(NDExprProgram child, NDArray[] inputs, long n, byte* slot)
         {
-            var cast = program.ChildAsFloat64Program;
-            long chunk = NDIterBufferManager.CurrentBufferSize;
-            var ops = cast.IteratorOperands(inputs);
+            NPTypeCode childType = child.ResultType;
+            var ops = child.IteratorOperands(inputs);
+            if (!CanStreamChild(child, ops, allowF: true, allowPermuted: true))
+                return false;
 
-            if (CanStreamChild(cast, ops, allowF: true, allowPermuted: true))
+            var stream = new NDExprChildStream { Kernel = child.Kernel };
+            int nop = ops.Length;
+            byte** bases = stackalloc byte*[nop];
+            long* elemBytes = stackalloc long[nop];
+            void** ptrs = stackalloc void*[nop + 1];
+            long* strides = stackalloc long[nop + 1];
+            BindChildStream(ref stream, ops, childType, bases, elemBytes, ptrs, strides);
+
+            if (child.ParamCount > 0)
             {
-                var stream = new NDExprChildStream { Kernel = cast.Kernel };
-                int nop = ops.Length;
-                byte** bases = stackalloc byte*[nop];
-                long* elemBytes = stackalloc long[nop];
-                void** ptrs = stackalloc void*[nop + 1];
-                long* strides = stackalloc long[nop + 1];
-                BindChildStream(ref stream, ops, NPTypeCode.Double, bases, elemBytes, ptrs, strides);
-
-                if (cast.ParamCount > 0)
-                {
-                    // Elementwise aux layout (slot 0 onward); stackalloc lives until the method returns.
-                    byte* paramBlock = stackalloc byte[NDExprParamPlan.SlotBytes * cast.ParamCount];
-                    cast.PackParams(inputs, paramBlock);
-                    stream.Aux = paramBlock;
-                }
-
-                long want = Math.Min(chunk, n);
-                if (_integerMeanChunk is null || _integerMeanChunk.Length < want)
-                    _integerMeanChunk = new double[want];
-                NDExpr.StreamingReductions++;
-
-                fixed (double* buf = _integerMeanChunk)
-                {
-                    for (long start = 0; start < n; start += chunk)
-                    {
-                        long m = Math.Min(chunk, n - start);
-                        // One kernel call per chunk (Produce handles any count): the buffered cast's chunk of float64s.
-                        stream.Produce(start, m, (byte*)buf);
-                        PairwiseSumInto((byte*)buf, m, NPTypeCode.Double, slot);
-                    }
-                }
-
-                return;
+                // Elementwise aux layout (slot 0 onward); stackalloc lives until the method returns.
+                byte* paramBlock = stackalloc byte[NDExprParamPlan.SlotBytes * child.ParamCount];
+                child.PackParams(inputs, paramBlock);
+                stream.Aux = paramBlock;
             }
 
-            // Non-streamable operands: materialize the float64 child once and sum its chunks in place; `using` frees the
-            // temp as soon as the sum has read it.
-            using var materialized = EvaluateCore(cast, inputs, null);
-            byte* src = (byte*)materialized.Address + (long)materialized.Shape.offset * sizeof(double);
-            for (long start = 0; start < n; start += chunk)
-                PairwiseSumInto(src + start * sizeof(double), Math.Min(chunk, n - start), NPTypeCode.Double, slot);
+            byte* scratchBytes = stackalloc byte[EvaluateStreamScratchAllocation];
+            byte* scratch = OnCacheLine(scratchBytes);
+            stream.Scratch = scratch;
+            stream.Block = EvaluateStreamScratchBytes / childType.SizeOf();
+            NDExpr.StreamingReductions++;
+
+            double magnitude = IntegerMaxMagnitude(childType);
+            if (magnitude > 0 && n * magnitude <= 9007199254740992.0)   // 2^53, computed in double: no overflow
+            {
+                *(double*)slot += childType.IsUnsigned()
+                    ? StreamIntegerSum<ulong>(ref stream, childType, n)
+                    : StreamIntegerSum<long>(ref stream, childType, n);
+                return true;
+            }
+
+            long chunk = NDIterBufferManager.CurrentBufferSize;
+            long want = Math.Min(chunk, n);
+            if (_integerMeanChunk is null || _integerMeanChunk.Length < want)
+                _integerMeanChunk = new double[want];
+
+            fixed (double* buf = _integerMeanChunk)
+            {
+                for (long start = 0; start < n; start += chunk)
+                {
+                    long m = Math.Min(chunk, n - start);
+                    // The conversion goes block by block, so the child's values never leave L1.
+                    for (long k = 0; k < m; k += stream.Block)
+                    {
+                        long c = Math.Min(stream.Block, m - k);
+                        stream.Produce(start + k, c, scratch);
+                        NDIterBufferManager.CastContiguousRun(scratch, childType, (byte*)(buf + k), NPTypeCode.Double, c);
+                    }
+
+                    PairwiseSumInto((byte*)buf, m, NPTypeCode.Double, slot);
+                }
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// The exact sum of the child's integers, a scratch block at a time through the engine's vectorized integer sum.
+        /// </summary>
+        /// <typeparam name="T"><see cref="long"/> for a signed child, <see cref="ulong"/> for an unsigned one: the
+        ///     accumulators those sums have kernels for.</typeparam>
+        /// <param name="stream">The bound stream.</param>
+        /// <param name="childType">The child's integer dtype.</param>
+        /// <param name="n">The element count.</param>
+        /// <returns>The sum as float64, exact while its magnitude stays at or below 2^53 (the caller's bound).</returns>
+        /// <exception cref="NotSupportedException">No sum kernel for the dtype (dynamic code is disabled, where no child
+        ///     streams at all).</exception>
+        private static unsafe double StreamIntegerSum<T>(ref NDExprChildStream stream, NPTypeCode childType, long n)
+            where T : unmanaged, INumber<T>
+        {
+            var key = new ElementReductionKernelKey(childType, InfoOf<T>.NPTypeCode, ReductionOp.Sum, true);
+            var sum = DirectILKernelGenerator.TryGetTypedElementReductionKernel<T>(key)
+                ?? throw new NotSupportedException($"No integer sum kernel for {childType}.");
+            long stride = 1;
+            T total = T.Zero;
+            for (long start = 0; start < n; start += stream.Block)
+            {
+                long m = Math.Min(stream.Block, n - start);
+                stream.Produce(start, m, stream.Scratch);
+                total += sum(stream.Scratch, &stride, &m, 1, m);
+            }
+
+            return double.CreateTruncating(total);
         }
 
         /// <summary>
@@ -776,6 +854,7 @@ namespace NumSharp.Backends
         /// <param name="accType">The accumulator dtype the slot holds.</param>
         /// <param name="slot">The identity-seeded accumulator slot the result is folded into.</param>
         /// <returns>True when the reduction was computed here.</returns>
+        [SkipLocalsInit]
         private static unsafe bool TryStreamBoolFold(NDExprProgram program, NDArray[] inputs, long n,
             NDExprReduceKind kind, NPTypeCode accType, byte* slot)
         {
@@ -788,6 +867,9 @@ namespace NumSharp.Backends
             // The factories spell the child `x != 0`; for a bool x that IS x, and x's own kernel keeps its SIMD body
             // where the int64-typed `bool != 0` comparison runs scalar — so stream x directly when the pattern holds
             // (the same bools, element for element), else the child exactly as written.
+            // A float16 operand's test has no vector form, np.any / np.count_nonzero over the written float16s do.
+            if (program.TestsFloat16)
+                return false;
             var child = program.NonzeroBoolOperandProgram ?? program.ChildElementwiseProgram;
             if (child is null || child.ResultType != NPTypeCode.Boolean)
                 return false;
@@ -831,7 +913,8 @@ namespace NumSharp.Backends
                     stream.Aux = paramBlock;
                 }
 
-                byte* scratch = stackalloc byte[EvaluateStreamScratchBytes];
+                byte* scratchBytes = stackalloc byte[EvaluateStreamScratchAllocation];
+                byte* scratch = OnCacheLine(scratchBytes);
                 stream.Scratch = scratch;
                 stream.Block = EvaluateStreamScratchBytes; // one byte per bool element
 
@@ -883,6 +966,7 @@ namespace NumSharp.Backends
         /// <exception cref="Exception">Whatever the child kernel raises mid-stream — e.g. <see cref="OverflowException"/>
         /// from a Decimal child's arithmetic, or a <c>Call</c> node's delegate — propagates unchanged after the partially
         /// written result is disposed (the declines above are checked first, so no exception means "fall back").</exception>
+        [SkipLocalsInit]
         private unsafe NDArray TryStreamAxisBoolFold(NDExprProgram program, NDArray[] inputs, int axis,
             NDExprReduceKind kind, NPTypeCode accType, Shape reducedShape)
         {
@@ -894,6 +978,9 @@ namespace NumSharp.Backends
 
             // Stream the tested bool operand itself when the child is the factories' `x != 0` over a bool x (see
             // TryStreamBoolFold), else the child as written.
+            // A float16 operand is np.any's / np.count_nonzero's own statement, as in the flat fold.
+            if (program.TestsFloat16)
+                return null;
             var child = program.NonzeroBoolOperandProgram ?? program.ChildElementwiseProgram;
             if (child is null || child.ResultType != NPTypeCode.Boolean)
                 return null;
@@ -967,7 +1054,8 @@ namespace NumSharp.Backends
                 }
             }
 
-            byte* scratch = stackalloc byte[EvaluateStreamScratchBytes];
+            byte* scratchBytes = stackalloc byte[EvaluateStreamScratchAllocation];
+            byte* scratch = OnCacheLine(scratchBytes);
             stream.Scratch = scratch;
             stream.Block = EvaluateStreamScratchBytes;   // one byte per bool element
 
@@ -1302,8 +1390,7 @@ namespace NumSharp.Backends
         }
 
         /// <summary>
-        /// A fresh 0-d array of <paramref name="t"/> holding the accumulator slot's value — the exact construction
-        /// <c>ExactSumArray</c>'s flat branch performs, so a streamed flat sum is indistinguishable from it.
+        /// A fresh, writeable 0-d array of <paramref name="t"/> holding the accumulator slot's value.
         /// </summary>
         /// <param name="slot">The 16-byte accumulator slot (value at offset 0, dtype <paramref name="t"/>).</param>
         /// <param name="t">The accumulator / result dtype.</param>
@@ -1331,57 +1418,6 @@ namespace NumSharp.Backends
             {
                 long m = Math.Min(stream.Block, count - k);
                 stream.Produce(start + k, m, dst + k * elemSize);
-            }
-        }
-
-        /// <summary>
-        /// Write the flat reduction of the whole bound child (<paramref name="n"/> elements) into the result slot
-        /// <paramref name="dst"/>: <c>0 + pairwise(child)</c> for a sum (the PINNED reduce contract over a
-        /// zero-seeded slot), the sequential product for <paramref name="sequentialProd"/>.
-        /// </summary>
-        /// <param name="stream">The bound stream (sum fold bound when summing).</param>
-        /// <param name="childType">Double, Single or Complex (sum only).</param>
-        /// <param name="n">Element count (&gt; 0).</param>
-        /// <param name="sequentialProd">True for the product.</param>
-        /// <param name="dst">The destination element (child dtype).</param>
-        private static unsafe void StreamFlatInto(ref NDExprChildStream stream, NPTypeCode childType, long n, bool sequentialProd, byte* dst)
-        {
-            switch (childType)
-            {
-                case NPTypeCode.Double:
-                    if (sequentialProd)
-                    {
-                        *(double*)dst = StreamProductDouble(ref stream, 0, n, 1d);
-                    }
-                    else
-                    {
-                        // Seed the slot with a RUNTIME zero and add through memory, mirroring the PINNED kernel's
-                        // `*out = *out + fold` (a constant 0.0 + x is also left alone by the JIT, but the memory
-                        // form makes the -0.0 → +0.0 contract independent of that).
-                        *(double*)dst = 0d;
-                        *(double*)dst = *(double*)dst + StreamPairwiseDouble(ref stream, 0, n);
-                    }
-
-                    return;
-
-                case NPTypeCode.Single:
-                    if (sequentialProd)
-                    {
-                        *(float*)dst = StreamProductSingle(ref stream, 0, n, 1f);
-                    }
-                    else
-                    {
-                        *(float*)dst = 0f;
-                        *(float*)dst = *(float*)dst + StreamPairwiseSingle(ref stream, 0, n);
-                    }
-
-                    return;
-
-                default: // Complex sum
-                    Vector128.Store(Vector128<double>.Zero, (double*)dst);
-                    Vector128.Store(Vector128.Add(Vector128.Load((double*)dst), StreamPairwiseComplex(ref stream, 0, n)),
-                        (double*)dst);
-                    return;
             }
         }
 
@@ -1457,70 +1493,25 @@ namespace NumSharp.Backends
         }
 
         /// <summary>
-        /// Sequential float64 product of child elements <c>[start, start + count)</c> continuing from
-        /// <paramref name="acc"/> — np.multiply.reduce's increasing-index <c>acc *= x</c> chain, block by block.
-        /// </summary>
-        /// <param name="stream">The bound stream.</param>
-        /// <param name="start">First flat element index.</param>
-        /// <param name="count">Number of elements.</param>
-        /// <param name="acc">The running product entering the range (1 at the start of a reduction).</param>
-        /// <returns>The running product after the range.</returns>
-        private static unsafe double StreamProductDouble(ref NDExprChildStream stream, long start, long count, double acc)
-        {
-            double* x = (double*)stream.Scratch;
-            for (long k = 0; k < count; k += stream.Block)
-            {
-                long m = Math.Min(stream.Block, count - k);
-                stream.Produce(start + k, m, stream.Scratch);
-                for (long i = 0; i < m; i++)
-                    acc *= x[i];
-            }
-
-            return acc;
-        }
-
-        /// <summary>float32 twin of <see cref="StreamProductDouble"/> (float32 multiply chain).</summary>
-        /// <param name="stream">The bound stream.</param>
-        /// <param name="start">First flat element index.</param>
-        /// <param name="count">Number of elements.</param>
-        /// <param name="acc">The running product entering the range.</param>
-        /// <returns>The running product after the range.</returns>
-        private static unsafe float StreamProductSingle(ref NDExprChildStream stream, long start, long count, float acc)
-        {
-            float* x = (float*)stream.Scratch;
-            for (long k = 0; k < count; k += stream.Block)
-            {
-                long m = Math.Min(stream.Block, count - k);
-                stream.Produce(start + k, m, stream.Scratch);
-                for (long i = 0; i < m; i++)
-                    acc *= x[i];
-            }
-
-            return acc;
-        }
-
-        /// <summary>
         /// PINNED axis reduction (reduced axis innermost, <c>inner == 1</c>): <c>dst[o]</c> reduces the contiguous row
-        /// <c>[o·axisSize, (o+1)·axisSize)</c>. A sum writes <c>0 + pairwise(row)</c> — the engine seeds the output
-        /// with +0 and the PINNED kernel adds the whole-row fold; a product writes the row's sequential product.
-        /// Rows that fit the scratch are produced many at a time (one kernel call per block, not per row); longer
-        /// rows stream through the pairwise recursion one row at a time.
+        /// <c>[o·axisSize, (o+1)·axisSize)</c> into <c>0 + pairwise(row)</c> — the engine seeds the output with +0 and the
+        /// PINNED kernel adds the whole-row fold. Rows that fit the scratch are produced many at a time (one kernel call per
+        /// block, not per row); longer rows stream through the pairwise recursion one row at a time.
         /// </summary>
-        /// <param name="stream">The bound stream.</param>
-        /// <param name="childType">Double, Single or Complex (sum only for Complex).</param>
+        /// <param name="stream">The bound stream (the sum fold bound).</param>
+        /// <param name="childType">Double, Single or Complex.</param>
         /// <param name="outer">Number of rows (outputs).</param>
-        /// <param name="axisSize">Row length (≥ 2 — a size-1 sum axis is the copy branch).</param>
-        /// <param name="sequentialProd">True for the product.</param>
+        /// <param name="axisSize">Row length (≥ 2 — a size-1 axis is the copy branch).</param>
         /// <param name="dst">The C-contiguous result buffer (<paramref name="outer"/> elements).</param>
         private static unsafe void StreamPinnedRows(ref NDExprChildStream stream, NPTypeCode childType,
-            long outer, long axisSize, bool sequentialProd, byte* dst)
+            long outer, long axisSize, byte* dst)
         {
             if (axisSize > stream.Block)
             {
                 // Long rows: each row is its own streamed flat reduction.
                 int es = childType.SizeOf();
                 for (long o = 0; o < outer; o++)
-                    StreamRowInto(ref stream, childType, o * axisSize, axisSize, sequentialProd, dst + o * es);
+                    StreamRowInto(ref stream, childType, o * axisSize, axisSize, dst + o * es);
                 return;
             }
 
@@ -1537,17 +1528,8 @@ namespace NumSharp.Backends
                         double* d = (double*)dst + o0;
                         for (long r = 0; r < rows; r++, x += axisSize)
                         {
-                            if (sequentialProd)
-                            {
-                                double acc = 1d;
-                                for (long k = 0; k < axisSize; k++) acc *= x[k];
-                                d[r] = acc;
-                            }
-                            else
-                            {
-                                d[r] = 0d;
-                                d[r] = d[r] + RowFoldDouble(ref stream, x, axisSize);
-                            }
+                            d[r] = 0d;
+                            d[r] = d[r] + RowFoldDouble(ref stream, x, axisSize);
                         }
 
                         break;
@@ -1558,17 +1540,8 @@ namespace NumSharp.Backends
                         float* d = (float*)dst + o0;
                         for (long r = 0; r < rows; r++, x += axisSize)
                         {
-                            if (sequentialProd)
-                            {
-                                float acc = 1f;
-                                for (long k = 0; k < axisSize; k++) acc *= x[k];
-                                d[r] = acc;
-                            }
-                            else
-                            {
-                                d[r] = 0f;
-                                d[r] = d[r] + RowFoldSingle(ref stream, x, axisSize);
-                            }
+                            d[r] = 0f;
+                            d[r] = d[r] + RowFoldSingle(ref stream, x, axisSize);
                         }
 
                         break;
@@ -1590,45 +1563,31 @@ namespace NumSharp.Backends
         }
 
         /// <summary>
-        /// Reduce ONE long row (<paramref name="count"/> &gt; the scratch capacity) into <paramref name="dst"/>:
-        /// <c>0 + pairwise(row)</c> through the streamed recursion, or the streamed sequential product.
+        /// Sum ONE run of the child, of any length, into <paramref name="dst"/>: <c>0 + pairwise(run)</c> through the streamed
+        /// recursion. A row longer than the scratch, and the whole child when its only axis is reduced.
         /// </summary>
-        /// <param name="stream">The bound stream.</param>
-        /// <param name="childType">Double, Single or Complex (sum only for Complex).</param>
-        /// <param name="start">Flat index of the row's first element.</param>
-        /// <param name="count">Row length.</param>
-        /// <param name="sequentialProd">True for the product.</param>
+        /// <param name="stream">The bound stream (the sum fold bound).</param>
+        /// <param name="childType">Double, Single or Complex.</param>
+        /// <param name="start">Flat index of the run's first element.</param>
+        /// <param name="count">Run length (&gt; 0).</param>
         /// <param name="dst">The output element.</param>
+        /// <remarks>The slot is seeded with a RUNTIME zero and added to through memory, mirroring the PINNED kernel's
+        /// <c>*out = *out + fold</c>: the -0.0 → +0.0 contract then does not depend on the JIT leaving a constant
+        /// <c>0.0 + x</c> alone.</remarks>
         private static unsafe void StreamRowInto(ref NDExprChildStream stream, NPTypeCode childType,
-            long start, long count, bool sequentialProd, byte* dst)
+            long start, long count, byte* dst)
         {
             switch (childType)
             {
                 case NPTypeCode.Double:
-                    if (sequentialProd)
-                    {
-                        *(double*)dst = StreamProductDouble(ref stream, start, count, 1d);
-                    }
-                    else
-                    {
-                        *(double*)dst = 0d;
-                        *(double*)dst = *(double*)dst + StreamPairwiseDouble(ref stream, start, count);
-                    }
-
+                    *(double*)dst = 0d;
+                    *(double*)dst = *(double*)dst + StreamPairwiseDouble(ref stream, start, count);
                     return;
                 case NPTypeCode.Single:
-                    if (sequentialProd)
-                    {
-                        *(float*)dst = StreamProductSingle(ref stream, start, count, 1f);
-                    }
-                    else
-                    {
-                        *(float*)dst = 0f;
-                        *(float*)dst = *(float*)dst + StreamPairwiseSingle(ref stream, start, count);
-                    }
-
+                    *(float*)dst = 0f;
+                    *(float*)dst = *(float*)dst + StreamPairwiseSingle(ref stream, start, count);
                     return;
-                default:
+                default: // Complex
                     Vector128.Store(Vector128<double>.Zero, (double*)dst);
                     Vector128.Store(Vector128.Add(Vector128.Load((double*)dst), StreamPairwiseComplex(ref stream, start, count)),
                         (double*)dst);
@@ -1727,22 +1686,21 @@ namespace NumSharp.Backends
         }
 
         /// <summary>
-        /// SLAB axis reduction (outer reduced axis, <c>inner &gt; 1</c>): every output element starts at the
-        /// identity (+0 for a sum — what the engine seeds — or 1 for a product) and folds the child's slabs in
-        /// increasing axis index: <c>out[o, i] = ((id ∘ x[o,0,i]) ∘ x[o,1,i]) ∘ …</c>, NumPy's streaming SLAB loop.
+        /// SLAB axis sum (outer reduced axis, <c>inner &gt; 1</c>): every output element starts at +0 — what the engine
+        /// seeds, so an all-negative-zero column still yields +0 — and adds the child's slabs in increasing axis index:
+        /// <c>out[o, i] = ((0 + x[o,0,i]) + x[o,1,i]) + …</c>, NumPy's streaming SLAB loop.
         /// Each output element's operation sequence is independent of the others, so the loops are ordered for
         /// locality: a narrow slab set is produced many slabs per kernel call, a wide one block by block with the
         /// output block kept hot across the whole axis.
         /// </summary>
         /// <param name="stream">The bound stream.</param>
-        /// <param name="childType">Double, Single or Complex (sum only for Complex).</param>
+        /// <param name="childType">Double, Single or Complex.</param>
         /// <param name="outer">Product of the dimensions before the reduced axis.</param>
         /// <param name="axisSize">Reduced axis length.</param>
         /// <param name="inner">Product of the dimensions after the reduced axis (&gt; 1).</param>
-        /// <param name="sequentialProd">True for the product.</param>
         /// <param name="dst">The C-contiguous result buffer (<c>outer·inner</c> elements).</param>
         private static unsafe void StreamSlabs(ref NDExprChildStream stream, NPTypeCode childType,
-            long outer, long axisSize, long inner, bool sequentialProd, byte* dst)
+            long outer, long axisSize, long inner, byte* dst)
         {
             // Complex slabs accumulate as interleaved doubles: a component-wise add is exactly the complex add.
             int lanesPerElem = childType == NPTypeCode.Complex ? 2 : 1;
@@ -1754,13 +1712,13 @@ namespace NumSharp.Backends
                 for (long o = 0; o < outer; o++)
                 {
                     byte* d = dst + o * inner * es;
-                    FillIdentity(d, inner * lanesPerElem, childType, sequentialProd);
+                    new Span<byte>(d, checked((int)(inner * es))).Clear();   // +0 in every lane; inner fits the scratch
                     for (long j0 = 0; j0 < axisSize; j0 += slabsPer)
                     {
                         long jc = Math.Min(slabsPer, axisSize - j0);
                         stream.Produce((o * axisSize + j0) * inner, jc * inner, stream.Scratch);
                         for (long t = 0; t < jc; t++)
-                            Accumulate(d, stream.Scratch + t * inner * es, inner * lanesPerElem, childType, sequentialProd);
+                            Accumulate(d, stream.Scratch + t * inner * es, inner * lanesPerElem, childType);
                     }
                 }
 
@@ -1773,88 +1731,54 @@ namespace NumSharp.Backends
                 {
                     long m = Math.Min(stream.Block, inner - ib);
                     byte* d = dst + (o * inner + ib) * es;
-                    FillIdentity(d, m * lanesPerElem, childType, sequentialProd);
+                    new Span<byte>(d, checked((int)(m * es))).Clear();
                     for (long j = 0; j < axisSize; j++)
                     {
                         stream.Produce((o * axisSize + j) * inner + ib, m, stream.Scratch);
-                        Accumulate(d, stream.Scratch, m * lanesPerElem, childType, sequentialProd);
+                        Accumulate(d, stream.Scratch, m * lanesPerElem, childType);
                     }
                 }
             }
         }
 
         /// <summary>
-        /// Seed <paramref name="count"/> accumulator lanes with the reduction identity: +0 for a sum (the value
-        /// <c>SeedReduceIdentity</c> writes, so an all-negative-zero column still yields +0), 1 for a product.
-        /// </summary>
-        /// <param name="d">First lane.</param>
-        /// <param name="count">Number of lanes (complex elements count twice).</param>
-        /// <param name="childType">Double, Single or Complex (Complex lanes are doubles).</param>
-        /// <param name="product">True to seed 1, false to seed +0.</param>
-        private static unsafe void FillIdentity(byte* d, long count, NPTypeCode childType, bool product)
-        {
-            if (childType == NPTypeCode.Single)
-                new Span<float>(d, checked((int)count)).Fill(product ? 1f : 0f);
-            else
-                new Span<double>(d, checked((int)count)).Fill(product ? 1d : 0d);
-        }
-
-        /// <summary>
-        /// <c>d[k] = d[k] + x[k]</c> (or <c>*</c>) for <paramref name="count"/> lanes. Lanes are independent, so the
-        /// portable <see cref="Vector{T}"/> body is per-lane identical to the scalar statement (no reassociation).
+        /// <c>d[k] = d[k] + x[k]</c> for <paramref name="count"/> lanes. Lanes are independent, so the portable
+        /// <see cref="Vector{T}"/> body is per-lane identical to the scalar statement (no reassociation).
         /// </summary>
         /// <param name="d">Accumulator lanes (read-modify-write).</param>
         /// <param name="x">The slab's values.</param>
         /// <param name="count">Number of lanes.</param>
         /// <param name="childType">Double, Single or Complex (Complex lanes are doubles).</param>
-        /// <param name="product">True to multiply, false to add.</param>
-        private static unsafe void Accumulate(byte* d, byte* x, long count, NPTypeCode childType, bool product)
+        private static unsafe void Accumulate(byte* d, byte* x, long count, NPTypeCode childType)
         {
             if (childType == NPTypeCode.Single)
-                AccumulateLanes((float*)d, (float*)x, count, product);
+                AccumulateLanes((float*)d, (float*)x, count);
             else
-                AccumulateLanes((double*)d, (double*)x, count, product);
+                AccumulateLanes((double*)d, (double*)x, count);
         }
 
         /// <summary>
         /// Typed lane loop behind <see cref="Accumulate"/>: <see cref="Vector{T}"/> strides then a scalar tail. Each
-        /// lane performs exactly one IEEE add (or multiply) per slab — the same operation, in the same order, as
-        /// the engine's SLAB kernel.
+        /// lane performs exactly one IEEE add per slab — the same operation, in the same order, as the engine's SLAB kernel.
         /// </summary>
         /// <typeparam name="T">float or double.</typeparam>
         /// <param name="d">Accumulator lanes.</param>
         /// <param name="x">The slab's values.</param>
         /// <param name="count">Number of lanes.</param>
-        /// <param name="product">True to multiply, false to add.</param>
-        private static unsafe void AccumulateLanes<T>(T* d, T* x, long count, bool product) where T : unmanaged, INumber<T>
+        private static unsafe void AccumulateLanes<T>(T* d, T* x, long count) where T : unmanaged, INumber<T>
         {
             long i = 0;
             if (Vector.IsHardwareAccelerated && count >= Vector<T>.Count)
             {
                 int w = Vector<T>.Count;
                 // Unaligned reads/writes: the scratch block and the output are not vector-aligned in general.
-                if (product)
-                {
-                    for (; i <= count - w; i += w)
-                        Unsafe.WriteUnaligned(d + i,
-                            Unsafe.ReadUnaligned<Vector<T>>(d + i) * Unsafe.ReadUnaligned<Vector<T>>(x + i));
-                }
-                else
-                {
-                    for (; i <= count - w; i += w)
-                        Unsafe.WriteUnaligned(d + i,
-                            Unsafe.ReadUnaligned<Vector<T>>(d + i) + Unsafe.ReadUnaligned<Vector<T>>(x + i));
-                }
+                for (; i <= count - w; i += w)
+                    Unsafe.WriteUnaligned(d + i,
+                        Unsafe.ReadUnaligned<Vector<T>>(d + i) + Unsafe.ReadUnaligned<Vector<T>>(x + i));
             }
 
-            if (product)
-            {
-                for (; i < count; i++) d[i] = d[i] * x[i];
-            }
-            else
-            {
-                for (; i < count; i++) d[i] = d[i] + x[i];
-            }
+            for (; i < count; i++)
+                d[i] = d[i] + x[i];
         }
     }
 }

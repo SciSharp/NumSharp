@@ -351,12 +351,13 @@ namespace NumSharp.Tests
         // ============================================================================
         //  FIXED 2026-11-21 (regression pins): an axis reduction over an EMPTY axis returned its seed.
         //
-        //  DefaultEngine.EvaluateAxisReduce seeds the accumulator with the reduction's identity and skips the fold when
-        //  the reduced axis has no elements. Sum, Prod, Any and All have an identity and NumPy returns it. Max and Min
+        //  DefaultEngine.EvaluateAxisReduce (gone since 2026-12-22) seeded the accumulator with the reduction's identity and
+        //  skipped the fold when the reduced axis had no elements. Sum, Prod, Any and All have an identity and NumPy returns it. Max and Min
         //  have none (NumPy: ValueError "zero-size array to reduction operation maximum which has no identity", raised
         //  even when the result itself is empty), and the seed came back as the answer: -inf / +inf for floats, the
         //  dtype's extremes for integers. Mean returned the seed 0 where NumPy divides 0 by 0 (NaN, with a
-        //  RuntimeWarning). The route now raises NumPy's error for Min / Max and writes NaN for Mean.
+        //  RuntimeWarning). The route then raised NumPy's error for Min / Max and wrote NaN for Mean; since 2026-12-22 the
+        //  engine's own np.min / np.max / np.mean answer.
         // ============================================================================
 
         /// <summary>
@@ -419,18 +420,19 @@ namespace NumSharp.Tests
         // ============================================================================
         //  FIXED 2026-11-21 (regression pins): an axis reduction's out= was checked for its dtype only.
         //
-        //  The flat reductions validate out= (ValidateFlatReduceOut); the axis forms ended in
-        //  `UnmanagedStorage.Copyto(@out, reduced, NPY_SAME_KIND_CASTING)` (EvaluateAxisReduce, and the delegating, stat
-        //  and average routes), a broadcasting copy with a fixed rule. So:
+        //  The flat reductions validated out= (ValidateFlatReduceOut); the axis forms ended in
+        //  `UnmanagedStorage.Copyto(@out, reduced, NPY_SAME_KIND_CASTING)` (the axis, delegating, stat and average routes of
+        //  the time), a broadcasting copy with a fixed rule. So:
         //    - an out= of another rank was filled by BROADCASTING the result into it (Sum(a, 0) of a (3, 4) array into a
         //      (2, 4) out wrote the four sums twice), where NumPy raises "output parameter for reduction operation add
         //      has the wrong number of dimensions: Found 2 but expected 1"; a keepdims result went into a (4,) out,
         //      where NumPy says "Found 1 but expected 2 (must match the operand's when keepdims=True)";
         //    - casting='unsafe' passed the keyword check and then the copy raised InvalidCastException("... according
         //      to the rule 'same_kind'"), while the flat form of the same reduction wrote the cast value.
-        //  Every axis route now checks out='s shape before computing with NumPy's reduction checks
+        //  Every axis route then checked out='s shape before computing with NumPy's reduction checks
         //  (ReductionArguments.ValidateOperands, the ufunc each kind reduces through; np.argmax's own text for the index
-        //  kinds), and copies without a rule of its own once the cast was validated under casting=.
+        //  kinds). Since 2026-12-22 the reduction IS np.sum / np.max / ... with its out=; an explicit casting= is np.evaluate's
+        //  own keyword and decides instead of the function's rule.
         // ============================================================================
 
         /// <summary>
@@ -546,23 +548,24 @@ namespace NumSharp.Tests
         }
 
         // ============================================================================
-        //  DIVERGENCE: a reduction's out= follows the elementwise rule, not NumPy's reduction rule.
+        //  FIXED 2026-12-22 (regression pin): a reduction's out= followed the elementwise rule, not NumPy's reduction rule.
         //
-        //  np.evaluate validates a reduction's out= with the ufunc default `same_kind` and refuses a float result into an
+        //  np.evaluate validated a reduction's out= with the ufunc default `same_kind` and refused a float result into an
         //  integer out. NumPy's reductions cast into out= with the UNSAFE rule (PyUFunc_Reduce), so
         //  np.sum(float64, out=int32) is the truncated sum, np.max(..., out=int32) the truncated maximum; np.argmax is
         //  the exception, it takes out= through a SAFE cast to intp and refuses a float64 out (TypeError), which
-        //  np.evaluate accepts. (One more difference is not pinned: NumPy accumulates at out's dtype when the input casts
-        //  to it safely, so np.sum(float32[0.1] * 10, out=float64) is 1.0000000149011612, the float64 sum of the float32
-        //  values, where np.evaluate sums in float32 and casts 1.0.)
+        //  np.evaluate accepted. NumPy also accumulates at out's dtype when the input casts to it safely, so
+        //  np.sum(float32[0.1] * 10, out=float64) is 1.0000000149011612, the float64 sum of the float32 values. The
+        //  function gets the out= itself now (DefaultEngine.Evaluate.Reduce.cs); every reduction against its function, over six
+        //  out dtypes: NDEvaluateReductionTests.Out_FollowsTheFunctionsOwnRule.
         // ============================================================================
 
         /// <summary>
-        ///     A reduction writes into an <c>out=</c> of another kind as NumPy's does: <c>np.sum(float64, out=int32)</c> is 2
-        ///     and [1, 1] for four halves, and <c>np.argmax(..., out=float64)</c> is NumPy's <c>TypeError</c>.
+        ///     Regression pin (fixed 2026-12-22): a reduction writes into an <c>out=</c> of another kind as NumPy's does:
+        ///     <c>np.sum(float64, out=int32)</c> is 2 and [1, 1] for four halves, <c>np.sum(float32, out=float64)</c> adds in
+        ///     float64, and <c>np.argmax(..., out=float64)</c> is NumPy's <c>TypeError</c>.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while the elementwise out= rule decides.</exception>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-review-2026-11-21-reduction-out-casting-rule")]
+        [TestMethod]
         public void Reduction_OutOfAnotherKind_FollowsNumPysReductionRule()
         {
             using var halves = np.full(new Shape(2, 2), 0.5);
@@ -570,9 +573,16 @@ namespace NumSharp.Tests
             using var total = np.zeros(new Shape(), NPTypeCode.Int32);
             using var columns = np.zeros(new Shape(2), NPTypeCode.Int32);
             using var floatIndices = np.zeros(new Shape(4), NPTypeCode.Double);
+            using var tenths = np.full(new Shape(10), 0.1f);
+            using var wide = np.zeros(new Shape(), NPTypeCode.Double);
 
             using (new AssertionScope())
             {
+                np.evaluate(NDExpr.Sum(tenths), @out: wide);
+                wide.ToArray<double>().Should().Equal(new[] { 1.0000000149011612 }, "the loop is float64, float32's own sum is 1.0");
+                np.evaluate(NDExpr.Sum(NDExpr.Arr(tenths) * 1), @out: wide);
+                wide.ToArray<double>().Should().Equal(new[] { 1.0000000149011612 }, "and so it is for a computed operand");
+
                 Action flat = () => np.evaluate(NDExpr.Sum(NDExpr.Arr(halves)), @out: total);
                 flat.Should().NotThrow("np.sum(float64, out=int32) casts unsafely");
                 total.ToArray<int>().Should().Equal(new[] { 2 }, "np.sum of four halves into an int32 out");
@@ -832,25 +842,22 @@ namespace NumSharp.Tests
         }
 
         // ============================================================================
-        //  BUG: Mean along an axis of an INTEGER child is not summed in NumPy's order.
+        //  FIXED 2026-12-22 (regression pin): Mean along an axis of an INTEGER child was not summed in NumPy's order.
         //
         //  NumPy's np.mean of an integer array is np.add.reduce with dtype=float64: each element cast, then the pairwise
-        //  sum. The fused flat Mean reproduces it (ExactIntegerMeanSumInto), and so does the 1-D axis form. Along an axis
-        //  of a multi-dimensional integer child the fused path still folds through its four accumulators, so the sum
-        //  differs in the last bits whenever it is not exact in float64, and by any amount under cancellation: a row
-        //  [2**63 - 1, -(2**63 - 1), 1, 2, 3, 4, 5, 6, 7] has the mean 28 / 9 in NumPy (the two big values meet first and
-        //  cancel) and 14 / 9 here (the small addends are absorbed by the big accumulators). The library's np.mean
-        //  gives NumPy's bits. The fuzz also met the float cousin, which the plan documents: Var / Std along an axis of a
-        //  non-C-contiguous child differ from NumPy by a few ULP.
+        //  sum. The fused flat Mean reproduced it, and so did the 1-D axis form. Along an axis of a multi-dimensional integer
+        //  child the fused path folded through its four accumulators, so the sum differed in the last bits whenever it was
+        //  not exact in float64, and by any amount under cancellation: a row [2**63 - 1, -(2**63 - 1), 1, 2, 3, 4, 5, 6, 7]
+        //  has the mean 28 / 9 in NumPy (the two big values meet first and cancel) and had 14 / 9 here (the small addends
+        //  were absorbed by the big accumulators). It is np.mean over the child's values now, and so are the float cousins the
+        //  fuzz met, Var / Std along an axis of a non-C-contiguous child (NDEvaluateReductionTests, the corpus block C12).
         // ============================================================================
 
         /// <summary>
-        ///     <c>Mean</c> along an axis of an int64 block is NumPy's pairwise float64 sum over each row: the bits of
-        ///     <c>np.mean(rows, axis=1)</c> (NumPy 2.5.4).
+        ///     Regression pin (fixed 2026-12-22): <c>Mean</c> along an axis of an int64 block is NumPy's pairwise float64 sum
+        ///     over each row: the bits of <c>np.mean(rows, axis=1)</c> (NumPy 2.5.4), for the block itself and a computed one.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while the axis form folds through four
-        ///     accumulators.</exception>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-review-2026-11-21-integer-axis-mean-order")]
+        [TestMethod]
         public void Mean_AlongAnAxisOfAnIntegerBlock_IsNumPysPairwiseSum()
         {
             using var rows = np.array(new long[,]
@@ -862,6 +869,8 @@ namespace NumSharp.Tests
             using var mean = np.evaluate(NDExpr.Mean(NDExpr.Arr(rows), 1, false));
             // 1000799917193444.5, 8.977175257225189e+17, 3.111111111111111
             BitsShouldBe(mean, "24c7711cc7710c43abaaaaaaaaeaa843398ee3388ee30840", "np.mean(rows, axis=1)");
+            using var computed = np.evaluate(NDExpr.Mean(NDExpr.Arr(rows) + 0, 1, false));
+            BitsShouldBe(computed, "24c7711cc7710c43abaaaaaaaaeaa843398ee3388ee30840", "np.mean(rows + 0, axis=1)");
         }
 
         // ============================================================================

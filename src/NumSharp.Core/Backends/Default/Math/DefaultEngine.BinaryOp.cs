@@ -1465,9 +1465,16 @@ namespace NumSharp.Backends
         ///     A sliced source (<c>offset != 0</c>) or a view into a larger buffer
         ///     (<c>bufferSize &gt; size</c>) must NOT be reused — the freshly-allocated result
         ///     starts at 0 and owns exactly <c>size</c> elements, so inheriting the source's
-        ///     offset/bufferSize would mis-describe it. Those fall back to building a fresh
-        ///     canonical Shape exactly as before.
+        ///     offset/bufferSize would mis-describe it. Neither may one whose length-1 axes carry
+        ///     another stride than the order's own (a <c>newaxis</c> or broadcast view, a reduction
+        ///     that kept its axis): its flags are contiguous, but NumPy's fresh result has the plain
+        ///     strides (<c>-s</c> of a (5, 1) float32 <c>s</c> with byte strides (4, 20) has (4, 4)).
+        ///     Those fall back to building a fresh canonical Shape.
         /// </summary>
+        /// <param name="src">The operand's shape.</param>
+        /// <param name="wantF">F order for the result (else C).</param>
+        /// <returns><paramref name="src"/> itself when a fresh allocation would have this very layout, else a new shape of
+        ///     its dimensions.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
         private static Shape CanonicalResultShape(Shape src, bool wantF)
         {
@@ -1478,9 +1485,9 @@ namespace NumSharp.Backends
                 // column-major (ndim > 1) sources — matching new Shape(dims, 'F').
                 if (!wantF)
                 {
-                    if (src.IsContiguous) return src;
+                    if (src.IsContiguous && Shape.HasPlainStrides(src, fortran: false)) return src;
                 }
-                else if (src.IsFContiguous && !src.IsContiguous)
+                else if (src.IsFContiguous && !src.IsContiguous && Shape.HasPlainStrides(src, fortran: true))
                 {
                     return src;
                 }

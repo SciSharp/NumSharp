@@ -148,7 +148,7 @@ namespace NumSharp.Backends
         }
 
         /// <summary>
-        ///     The smallest bool operand <see cref="TryStreamLogicalAxis"/> sends to np.evaluate's axis stream: 16K elements.
+        ///     The smallest bool operand <see cref="TryStreamLogicalAxis"/> sends to the axis stream: 16K elements.
         ///     Measured (NPY/NS, two pinned P-cores, (n/100, 100) operands, all-true / sparse / half-true data, C and F,
         ///     both axes): at 1K the engine's per-row kernels win (1.5-9x NumPy, np.evaluate's fixed cost puts some cells
         ///     at 1.0-1.2x), from 100K the stream wins every cell where the engine walked a strided row per output (an F
@@ -165,8 +165,8 @@ namespace NumSharp.Backends
         private const long LogicalAxisLongRowElements = 4096;
 
         /// <summary>
-        ///     <c>np.all</c> / <c>np.any</c> along one axis of a bool operand in one memory order (C or F), through np.evaluate's
-        ///     Any / All axis stream: a contiguous reduced axis folds whole rows with vectorized span scans, a strided one
+        ///     <c>np.all</c> / <c>np.any</c> along one axis of a bool operand in one memory order (C or F), through the
+        ///     Any / All axis stream (<see cref="TryStream"/>): a contiguous reduced axis folds whole rows with vectorized span scans, a strided one
         ///     combines each output's slab into an accumulator row a vector at a time, both stopping once every output of
         ///     the current block is decided. Exact by construction (logical OR / AND are order-free), and the result comes
         ///     back in the operand's order (C for C, F for F) — NumPy's reduction layout.
@@ -180,7 +180,7 @@ namespace NumSharp.Backends
         ///     <see cref="LogicalAxisStreamMinElements"/>, reduced along its contiguous axis with rows of at least
         ///     <see cref="LogicalAxisLongRowElements"/>, or dynamic code is unavailable — the engine's kernels then run.</returns>
         /// <exception cref="InvalidOperationException">The stream returned a non-bool array (an internal invariant).</exception>
-        private static NDArray<bool> TryStreamLogicalAxis(NDArray nd, int axis, bool keepdims, bool reduceAll)
+        private NDArray<bool> TryStreamLogicalAxis(NDArray nd, int axis, bool keepdims, bool reduceAll)
         {
             var shape = nd.Shape;
             if (nd.typecode != NPTypeCode.Boolean || nd.ndim < 2 || shape.size < LogicalAxisStreamMinElements
@@ -191,8 +191,10 @@ namespace NumSharp.Backends
             if (contiguousAxis && shape.dimensions[axis] >= LogicalAxisLongRowElements)
                 return null;
             var source = NDExpr.Arr(nd);
-            // Taken WITHOUT keepdims: np.evaluate's keepdims form is a reshaped view, where NumPy's reduction owns its result.
-            var result = nd.TensorEngine.Evaluate(reduceAll ? NDExpr.All(source, axis) : NDExpr.Any(source, axis));
+            // Taken WITHOUT keepdims: the axis is re-inserted on the fresh result, at NumPy's place.
+            var result = TryStream(reduceAll ? NDExpr.All(source, axis) : NDExpr.Any(source, axis));
+            if (result is null)
+                return null;
             if (keepdims)
                 ExpandReducedAxis(result, nd.Shape, axis);
             return result.AsGeneric<bool>() ?? throw new InvalidOperationException("np.all/np.any expected a Boolean result.");

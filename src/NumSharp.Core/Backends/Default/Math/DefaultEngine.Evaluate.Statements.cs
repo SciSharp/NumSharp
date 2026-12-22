@@ -29,13 +29,20 @@ namespace NumSharp.Backends
         /// <param name="owned2">Receives the buffer behind a view in <paramref name="owned1"/>, or null: dispose it after
         /// the view.</param>
         /// <returns>The operand: one of <paramref name="inputs"/> (the caller's array), or the array in
-        /// <paramref name="owned1"/>.</returns>
+        /// <paramref name="owned1"/>. Always a plain array: the engine's functions compute with NumPy's ndarray rules, and a
+        /// numpy.matrix operand answers with its class's own only where the caller's call was np.sum(matrix) itself.</returns>
         /// <exception cref="IncorrectShapeException">A computed sub-tree's operands do not broadcast.</exception>
         private NDArray StatementOperand(NDExprStatementOperand operand, NDArray[] inputs, out NDArray owned1, out NDArray owned2)
         {
             owned1 = owned2 = null;
             if (operand.Input >= 0)
-                return inputs[operand.Input];
+            {
+                var leaf = inputs[operand.Input];
+                var plain = NDSubclass.PlainView(leaf);
+                if (!ReferenceEquals(plain, leaf))
+                    owned1 = plain;
+                return plain;
+            }
             if (operand.Literal is not null)
                 return owned1 = operand.Literal.ToOperandArray();
 

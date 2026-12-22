@@ -32,9 +32,9 @@ namespace NumSharp.Tests.Backends.Iterators
         private static float NaN32(uint bits) => BitConverter.Int32BitsToSingle((int)bits);
 
         /// <summary>
-        /// Evaluate <c>Max</c> / <c>Min</c> of <paramref name="x"/> on the three exact routes — the bare leaf (in place),
-        /// <c>x * 1</c> streamed, and <c>x * 1</c> materialized (streaming disabled) — asserting each engaged the exact
-        /// schedule, and return the three raw bit patterns.
+        /// Evaluate <c>Max</c> / <c>Min</c> of <paramref name="x"/> on the three exact routes — the bare leaf (np.max of the
+        /// array itself), <c>x * 1</c> streamed, and np.max of <c>x * 1</c> evaluated first (streaming disabled) — asserting
+        /// each engaged the exact schedule, and return the three raw bit patterns.
         /// </summary>
         /// <param name="x">A C-contiguous float64 or float32 array.</param>
         /// <param name="isMax">Max when true, min when false.</param>
@@ -47,14 +47,16 @@ namespace NumSharp.Tests.Backends.Iterators
                 ? BitConverter.DoubleToInt64Bits(r.GetAtIndex<double>(0))
                 : BitConverter.SingleToInt32Bits(r.GetAtIndex<float>(0));
 
+            // np.max of ONE element is that element: the function has no schedule to run, and counts none.
+            int scheduled = x.size > 1 ? 1 : 0;
             NDExpr.ExactMinMaxRuns = 0;
             NDExpr.StreamingReductions = 0;
             long leaf = Bits(np.evaluate(Wrap((NDExpr)x)));
-            Assert.AreEqual(1, NDExpr.ExactMinMaxRuns, "the bare contiguous leaf must take the exact schedule in place");
+            Assert.AreEqual(scheduled, NDExpr.ExactMinMaxRuns, "the bare contiguous leaf must take the exact schedule in place");
             Assert.AreEqual(0, NDExpr.StreamingReductions, "the in-place route streams nothing");
 
             long stream = Bits(np.evaluate(Wrap((NDExpr)x * (NDExpr)one)));
-            Assert.AreEqual(2, NDExpr.ExactMinMaxRuns, "a contiguous computed child must take the exact schedule");
+            Assert.AreEqual(scheduled + 1, NDExpr.ExactMinMaxRuns, "a contiguous computed child must take the exact schedule");
             Assert.AreEqual(1, NDExpr.StreamingReductions, "... streamed");
 
             long mat;
@@ -68,7 +70,7 @@ namespace NumSharp.Tests.Backends.Iterators
                 NDExpr.DisableStreamingReduce = false;
             }
 
-            Assert.AreEqual(3, NDExpr.ExactMinMaxRuns, "with streaming off the float child is materialized and still exact");
+            Assert.AreEqual(2 * scheduled + 1, NDExpr.ExactMinMaxRuns, "with streaming off np.max reduces the evaluated child, still exact");
             return (leaf, stream, mat);
         }
 
@@ -329,7 +331,8 @@ namespace NumSharp.Tests.Backends.Iterators
                     NDExpr.ExactMinMaxRuns = 0;
                     var leaf = np.evaluate(isMax ? NDExpr.Max((NDExpr)a) : NDExpr.Min((NDExpr)a));
                     var stream = np.evaluate(isMax ? NDExpr.Max((NDExpr)a * (NDExpr)one) : NDExpr.Min((NDExpr)a * (NDExpr)one));
-                    Assert.AreEqual(2, NDExpr.ExactMinMaxRuns, $"{tc} n={n}: both contiguous routes are exact-schedule");
+                    // (np.max of one element is that element; its stream still runs the schedule's scalar tail)
+                    Assert.AreEqual(n > 1 ? 2 : 1, NDExpr.ExactMinMaxRuns, $"{tc} n={n}: both contiguous routes are exact-schedule");
                     Assert.AreEqual(tc, leaf.typecode);
                     Assert.AreEqual(want.GetAtIndex(0), leaf.GetAtIndex(0), $"{tc} leaf n={n} max={isMax}");
                     Assert.AreEqual(want.GetAtIndex(0), stream.GetAtIndex(0), $"{tc} stream n={n} max={isMax}");
@@ -341,11 +344,10 @@ namespace NumSharp.Tests.Backends.Iterators
         /// Where the host must NOT impose the CONTIGUOUS schedule, and what it does instead. A bare strided leaf is no
         /// longer a decline: NumPy reduces it through its iterator (one strided run's 8-accumulator unroll here), and
         /// the flat walker (<c>NumPyMinMaxReduce.ReduceFlat</c>, the same one the engine's <c>np.max</c> runs) reproduces
-        /// that in place. What still declines to the fold, value still right: a bare BROADCAST leaf (NumPy's stride-0
-        /// reduce path is not ported), an integer child that does not stream (the fold is exact — min/max of integers is
-        /// order-free), and every dtype outside the served set (Complex, Boolean). A strided FLOAT computed child is
-        /// materialized (NumPy materializes it too) and does take the exact schedule; a float16 child takes NumPy's
-        /// sequential HALF fold (served since 2026-10-03).
+        /// that in place. What declines the lane schedules, value still right: a bare BROADCAST leaf (NumPy's stride-0
+        /// reduce path is not ported) and every dtype outside the served set (Complex, Boolean, Half), whose functions have
+        /// loops of their own. A computed child that does not stream is evaluated (NumPy materializes it too) and handed to
+        /// np.max / np.min, integers included, which take the exact schedule.
         /// </summary>
         /// <remarks>
         /// The counter is reset before every evaluate it checks: the engine's own <c>np.amax</c> / <c>np.amin</c> —
@@ -361,11 +363,11 @@ namespace NumSharp.Tests.Backends.Iterators
             Assert.AreEqual(1, NDExpr.ExactMinMaxRuns, "a bare strided leaf runs NumPy's strided schedule in place");
             Assert.AreEqual((double)np.amax(strided), s.GetAtIndex<double>(0));
 
-            // A bare broadcast leaf: the flat walker refuses stride-0 operands, so the fold answers (value-exact).
+            // A bare broadcast leaf: the flat walker refuses stride-0 operands, so np.min's other kernels answer (value-exact).
             var bleaf = np.broadcast_to(np.arange(7).astype(NPTypeCode.Double) - 3, new Shape(5, 7));
             NDExpr.ExactMinMaxRuns = 0;
             var bl = np.evaluate(NDExpr.Min((NDExpr)bleaf));
-            Assert.AreEqual(0, NDExpr.ExactMinMaxRuns, "a bare broadcast leaf keeps the fold");
+            Assert.AreEqual(0, NDExpr.ExactMinMaxRuns, "a bare broadcast leaf has no lane schedule");
             Assert.AreEqual(-3.0, bl.GetAtIndex<double>(0));
 
             NDExpr.ExactMinMaxRuns = 0;
@@ -378,7 +380,7 @@ namespace NumSharp.Tests.Backends.Iterators
             var istrided = (np.arange(4000).astype(NPTypeCode.Int32) % 97)["::3"];
             NDExpr.ExactMinMaxRuns = 0;
             var ic = np.evaluate(NDExpr.Min((NDExpr)istrided * 2));
-            Assert.AreEqual(0, NDExpr.ExactMinMaxRuns, "a non-streamable integer child keeps the (exact) fold");
+            Assert.AreEqual(1, NDExpr.ExactMinMaxRuns, "a non-streamable integer child is np.min of the evaluated tree");
             Assert.AreEqual((int)np.amin(istrided * 2), ic.GetAtIndex<int>(0));
 
             var row = np.arange(50).astype(NPTypeCode.Double);
@@ -397,12 +399,9 @@ namespace NumSharp.Tests.Backends.Iterators
                 Assert.AreEqual(np.amax(a).GetAtIndex(0), r.GetAtIndex(0), $"{tc} value");
             }
 
-            // float16 IS served (2026-10-03): NumPy's sequential HALF_maximum fold over the leaf in place
-            // (DefaultEngine.TryExactFlatMinMaxHalf), so its first NaN and first ±0 are NumPy's, not the fold's.
+            // float16 is np.max's sequential HALF_maximum loop (its first NaN and first ±0: HalfMinMaxLayoutTests).
             var h = (np.arange(100) % 5).astype(NPTypeCode.Half);
-            NDExpr.ExactMinMaxRuns = 0;
             var hr = np.evaluate(NDExpr.Max((NDExpr)h));
-            Assert.AreEqual(1, NDExpr.ExactMinMaxRuns, "Half runs NumPy's sequential fold");
             Assert.AreEqual(np.amax(h).GetAtIndex(0), hr.GetAtIndex(0), "Half value");
 
             Assert.ThrowsException<ValueError>(() => np.evaluate(NDExpr.Max((NDExpr)np.zeros(new Shape(0), NPTypeCode.Double))),

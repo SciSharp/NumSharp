@@ -25,10 +25,11 @@ NDArray s = np.evaluate(NDExpr.Sum((NDExpr)a * b), @out: x);        // one-pass 
 
 Sources: `Backends/Iterators/NDExpr.cs` (nodes and emission), `NDExpr.Typing.cs` (the per-node result_type pass),
 `NDExpr.Evaluate.cs` (array leaves, binding, reductions, operators, `NDExprReduceKind`, `WeightedAverageNode`, the
-factories and their `keepdims` overloads), `NDExpr.{Program,Structure,Params}.cs` (programs, the structural cache,
-parameters), and the host `Backends/Default/Math/DefaultEngine.Evaluate*.cs` (`EvaluateReduce`, `EvaluateAxisReduce`,
-`EvaluateDelegatingReduce`, `EvaluateStatReduce`, `EvaluateWeightedAverage`, `KeepdimsFlat`, `FlatReduceShape`,
-`ValidateFlatReduceOut`). Semantics are pinned in `NDEvaluateTests.cs`.
+factories and their `keepdims` overloads), `NDExpr.StatementOperand.cs`, `NDExpr.{Program,Structure,Params}.cs` (programs,
+the structural cache, parameters), and the host `Backends/Default/Math/DefaultEngine.Evaluate*.cs` (`.cs` the entry, the
+elementwise pass and the weighted average; `.Reduce.cs` the reductions' two routes; `.Statements.cs` a statement's operand;
+`.Stream.cs`, `.Stream.Product.cs`, `.ArgStream.cs`, `.MinMax.cs`, `.MinMaxAxis.cs` the streams; `.Trivial.cs`; `.Text.cs`;
+`.FMaxStages.cs`). Semantics are pinned in `NDEvaluateTests.cs`.
 
 ## Typing
 
@@ -118,31 +119,38 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
 
 ## Reductions (root only)
 
-- `NDExpr.Sum/Prod/Min/Max/Mean(expr)` with NumPy's reduce dtypes; empty: sum = 0, prod = 1, mean = NaN, min/max raise.
-- Flat float32/float64/complex `Sum`/`Mean`, float `Prod`, and their axis forms over a C-contiguous child run NumPy's own
-  schedule (the pairwise `np.add.reduce`, the sequential `np.multiply.reduce`). Over contiguous inputs in one shared
-  order the host streams that schedule: it drives the pairwise recursion itself, each ≤ 8 KB leaf evaluated by the fused
-  child kernel into L1 scratch and folded by the same cached fold, so no intermediate is allocated and the result is
-  bit-identical; strided/broadcast/mixed-order inputs are materialized first. All-F operands stream as the C reduction of
-  axis `nd-1-k` over the reversed dims (`TryStreamAxisReduce`), NumPy's memory-order schedule for the F child it
-  materializes. float16 at any axis and complex `Prod` (the npy_cmul FMA gap) run the 4-accumulator fold
-  (`MisalignedRegistry` E1).
-- `Any`/`All` (logical OR/AND; identities False/True, so an empty input gives False/True) and
-  `CountNonzero`/`NanSum`/`NanProd` (the factories rewrite `Sum(x != 0)`, `Sum(Where(IsNaN(x), 0, x))`,
-  `Prod(Where(IsNaN(x), 1, x))`).
-- `Ptp`/`NanMin`/`NanMax` and `ArgMax`/`ArgMin` delegate (`EvaluateDelegatingReduce`: the child is materialized once,
-  then `np.ptp`/`np.nanmin`/`np.nanmax`/`np.argmax`/`np.argmin` run over it), inheriting NumPy's type rules (an int child
-  → plain min/max; `Ptp` keeps the dtype, so integer overflow wraps; `NanMin`/`NanMax` skip NaN, all-NaN → NaN; `Ptp`
-  propagates NaN). `NanMin`/`NanMax` are bit-exact (`TryExactNanMinMaxEval` runs NumPy's fmax/fmin schedules over the
-  buffer NumPy reduces); `Ptp`'s bits over a permuted computed child are not pinned. `ArgMax`/`ArgMin` return int64 and
-  follow the C-order first-tie / first-NaN rule; an empty child raises.
-- `NanMean`/`Var`/`Std` are host-computed (`EvaluateStatReduce`) over the materialized child, NumPy's `nanmean` / `_var`
-  op for op over the same pairwise/axis sums: `NanMean = pairwise_sum(NaN → 0) / count_of_non_NaN`,
-  `Var = pairwise_sum((x − mean)²) / max(N − ddof, 0)` with `mean = pairwise_sum(x) / N`, `Std = sqrt(Var)`. `ddof` is
-  part of the program identity (hash, `StructureEquals`, string key). `Var`/`Std` of complex128 yield a real float64
-  (`|x − mean|²` computed as `re² + im²`, not an FMA). FLAT folds the child buffer in memory order (bit-exact for a C or F
-  child); AXIS rides the engine's C-contiguous axis add.reduce. float16 and decimal result dtypes are refused
-  (`NotSupportedException`: NumPy accumulates a float16 variance in float16).
+- A root reduction IS NumPy's function over the array NumPy's sequence holds for the reduced tree:
+  `np.evaluate(NDExpr.Var(tree, axis))` is `np.var(t, axis)`, in bits, dtype, layout, errors and `out=` rule
+  (`DefaultEngine.Evaluate.Reduce.cs`). Two routes, and nothing else computes a reduction:
+  - the STATEMENT (`ReduceStatement`): the engine's function over `t`. A plain leaf is handed over as it is, every layout,
+    no copy; a computed tree is evaluated over exactly the inputs it reads, in the layout NumPy's ufunc allocates
+    (`StatementOperand`), so an operand of a positional list the tree does not read takes no part;
+  - STREAMED (`TryStreamReduction`): `t` is never written. The tree's kernel produces it block by block into L1 scratch
+    (8 KB, on a cache line: `OnCacheLine`), and each block is folded in the schedule NumPy's function runs over `t`.
+- A new reduction is a new arm of `ReduceStatement`. It gets a stream only with NumPy's own schedule for it, and never an
+  algorithm of its own beside np.evaluate: the copies of `_var` / `nanmean` / a four-accumulator fold that once lived here
+  missed NumPy's bits, refused float16 and decimal, and were slower than the functions they copied.
+- The engine's OWN functions reach the streams through `TryStream(tree)` (np.sum / np.any / np.all of masks), never through
+  np.evaluate: it answers a reduction of a plain array by calling them, and the two would recurse until the stack ends.
+- What streams: operands of ONE shape the tree reads, dense in one shared memory order (C or F, an F walk being the C walk
+  of the reversed dims; any axis permutation for a flat reduction, which NumPy's K order coalesces into one run). Then:
+  `Sum` / `Mean` of float32 / float64 / complex128 (the host drives the pairwise recursion, a leaf at most a block), `Prod`
+  of float32 / float64, `Min` / `Max` / `NanMin` / `NanMax` of the numeric dtypes with a lane schedule
+  (`NumPyMinMaxReduce`), `Any` / `All` / `CountNonzero` and the sum and mean of a mask (byte scans), the flat `Mean` of
+  integers, `ArgMax` / `ArgMin` over C-ordered operands. Everything else (float16, decimal, integer sums, `Ptp`, `Var`,
+  `Std`, a float `NanMean`, a broadcast, strided or mixed-order operand) is the statement.
+- A stream keeps the function's NaN, payload and sign, not only its value, which the oracle cannot see: a commutative
+  operation written plainly leaves the choice to RyuJIT. Products run np.prod's own kernels over each block
+  (`NumPyMultiplyLoops`; rows eight chains at a time). Gate:
+  `NDEvaluateReductionTests.StreamedReductions_KeepTheirFunctionsNaN`.
+- The flat `Mean` of integers produces the child at its OWN dtype (a cast inside the tree would make its kernel scalar) and
+  sums it as integers while no partial sum can pass 2^53 (every order is exact), else as NumPy does: one pairwise sum per
+  `np.getbufsize()` fill of the float64 cast (`np.setbufsize` changes the last bits in NumPy too).
+- `Any` / `All` / `CountNonzero` test `x != 0`; over a Boolean `x` that is typed by NEP 50 as an int64 compare (a scalar
+  kernel), so `NDExprProgram.NonzeroBoolOperandProgram` streams `x` itself. `Any` / `All` stop at the first deciding block.
+  A float16 operand (`TestsFloat16`) is the statement: its test has no vector form.
+- The statement reads the operand the FUNCTION is called on (`ReduceNode.StatementOperand`): `x` for the factories whose
+  child is a rewrite for the streams (`x != 0`, `Where(IsNaN(x), fill, x)`).
 - The weighted `Average` (`NDExpr.Average(values, weights[, axis, keepdims])`, `WeightedAverageNode`) is
   `np.average(V, axis, W)` over the two sub-trees' VALUES, not a formula over their broadcast: weights of the values'
   shape stand as they are, weights of another shape must be one-dimensional with the axis's length and stand along it,
@@ -158,59 +166,20 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
   reduced shape, and a zero total weight (an empty input included) raises `ZeroDivisionError`. Gates:
   `NDEvaluateAverageTests`, corpus blocks C8 and C11.
 - `axis=None` + `keepdims` exists for every reduction kind: each flat factory has a `keepdims` overload (a REQUIRED
-  `bool`, so `Sum(x)` stays 0-d and `Sum(x, keepdims: true)` is `(1,)*ndim`), relabelling the 0-d result (it keeps
-  owning its buffer; a 0-d child stays 0-d; a direct `out=` is validated for the keepdims shape).
-- An AXIS reduction's `out=` is checked before computing with NumPy's reduction checks and texts
-  (`ValidateAxisReduceOut` → `ReductionArguments.ValidateOperands`, naming the ufunc each kind reduces through: `add` for
-  Mean / Var / Std / NanMean, `maximum` for Ptp, `fmax` / `fmin` for NanMax / NanMin; np.argmax's exact-shape text for
-  the index kinds, after their empty-axis check as in NumPy), then written without a rule of its own once `casting=`
-  passed. A FLAT reduction's `out=` gets the same checks over every axis (`ValidateFlatReduceOut`: NumPy's
-  `ValueError`, the reducing ufunc's name, the `(must match the operand's when keepdims=True)` suffix; np.argmax's text
-  for the index kinds). `Min` / `Max` along an empty axis raise NumPy's zero-size `ValueError` even when the result is
-  empty; `Mean` along one is NaN.
+  `bool`, so `Sum(x)` stays 0-d and `Sum(x, keepdims: true)` is `(1,)*ndim`; a 0-d operand stays 0-d).
+- Results: an array of the caller's own, writeable, 0-d included (NumPy's scalar stand-ins are read-only;
+  `AsOwnWriteableResult`), in the layout NumPy's reduction allocates. A stream writes in the operands' K order, so
+  `InReductionLayout` only relabels it.
+- `out=` follows the FUNCTION's rule: np.sum picks its loop from it and stores unsafely (`np.sum(float32, out=float64)` adds
+  in float64), np.argmax takes a safe cast to intp. An explicit `casting=`, which NumPy's reductions do not have, is
+  np.evaluate's own promise instead: the natural result written under that rule, the dtype and the shape checked before
+  anything is computed (`ValidateReduceOut`, NumPy's texts). np.count_nonzero has no `out=`: a count is written under
+  `same_kind`.
 - A tuple `axis` is not supported (every NumSharp reduction is single-axis).
-- Flat `Any`/`All`/`CountNonzero` stream rather than fold (`DefaultEngine.TryStreamBoolFold`): the bool child is
-  evaluated block by block into L1 scratch and folded with vectorized span scans (`IndexOfAnyExcept`/`IndexOf`/`Count`);
-  `Any`/`All` stop at the first deciding block. The factories' `x != 0` over a Boolean `x` is typed by NEP 50 as an int64
-  compare (a scalar kernel), so `NDExprProgram.NonzeroBoolOperandProgram` streams `x` itself through its SIMD kernel; a
-  bare bool leaf is scanned in place (`Address + offset`). The axis forms stream too (`DefaultEngine.TryStreamAxisBoolFold`,
-  all-C or all-F operands; an F walk is the C walk of the reversed dims with an F-contiguous result): a contiguous reduced
-  axis folds whole rows with the span scans; otherwise each output's slab is one contiguous run, combined into an
-  accumulator row a vector at a time (`nz = ~(v == 0) & 1`; `Any`/`All` stop once every output of the current outer index
-  is decided; the count runs in byte counters flushed into the int64 result every 255 slabs, the result row cleared
-  first because the allocation is uninitialized). Other kinds, an empty axis/output and strided/broadcast/mixed-order
-  operands decline to the seeded fold.
-- Flat `Min`/`Max` are NumPy's own schedule, bit for bit (`DefaultEngine.Evaluate.MinMax.cs`, `NumPyMinMaxReduce`): a
-  lane-exact port of `simd_reduce_c_{max,min}` (AVX2 build: `splat(x[0])`, 8-vector `maxn` groups, a canonical +NaN
-  horizontal step, an SSE scalar tail; the second operand wins a tie), so the sign of a ±0 result and a NaN's payload
-  match NumPy. It is shaped as `Vector256<T>` on every host (the lanes are the contract), the float lanes NumPy's
-  `vmaxp`+`vcmpordp`+`vblendvp` under `Avx.IsSupported`. Routes: a dense bare leaf in place (memory order), a streamed
-  computed child, a materialized non-streamable float child (in the layout NumPy's own ufunc would allocate); a non-dense
-  bare leaf runs NumPy's iterator schedule (the engine's flat walker for `np.max`); only a broadcast leaf keeps the fold.
-  The axis forms are exact too: a bare leaf reduces in place through `ReduceAxis`, a computed child over all-C/all-F
-  operands streams (`DefaultEngine.Evaluate.MinMaxAxis.cs`), anything else is materialized in NumPy's layout first.
-  Corpus block C9 (signed zeros kept) gates it. `MisalignedRegistry`'s generic unary ~ULP excuse does not apply to
-  evaluate trees.
-- complex128 `Max`/`Min` delegate to `np.max` / `np.min` (`EvaluateDelegatingReduce` → `ReduceAMax` / `ReduceAMin`,
-  NumPy's scalar `CDOUBLE_maximum` / `CDOUBLE_minimum` loop in LOGICAL order): a bare leaf as it is, a computed child
-  materialized in NumPy's layout first (`TryComplexMinMaxEval`), so the first NaN-bearing element in logical order sticks
-  and a tie keeps the earlier element (`np.max(cn[::-1])` of `[nan+1j, 2, nan+2j, 1]` is `nan+2j`); an empty input raises
-  NumPy's "zero-size array to reduction operation maximum which has no identity". Gate:
-  `NDEvaluateMinMaxTests.Complex_MaxMin_PickNumPysElementInLogicalOrder`.
-- Flat reductions over a shared dense axis permutation (a transposed block) stream in memory order
-  (`CanStreamChild(allowPermuted)` / `IsSharedDensePermutation`, NumPy's K-order coalescing), and a flat `Mean` of an
-  integer/bool child is NumPy's buffered-cast float64 sum (a pairwise sum per `np.getbufsize()` chunk; `np.setbufsize`
-  changes the last bits in NumPy too).
-- `ArgMax`/`ArgMin` stream over a fast engine axis argmax (`DefaultEngine.Evaluate.ArgStream.cs`, `TryStreamArgReduce`,
-  tried first in `EvaluateDelegatingReduce`): a bare leaf goes straight to the engine argmax (every layout, no copy); a
-  computed child over all-C operands (`CanStreamChild(allowF: false)`: only there is memory index k the logical C index
-  NumPy's argmax visits) is produced block by block into L1 scratch. ROWS (the reduced axis innermost, or flat): the flat
-  SIMD row kernel per row; a row longer than a block is taken chunk by chunk, the chunk winners combined in increasing
-  order by the same strict rule (a later tie never replaces; stop once decided). SLABS (an outer axis): the engine's
-  `SeedSlabChunk`/`FoldSlabRows` fed with the produced rows. F/strided/broadcast/mixed children, Half/Decimal/Complex,
-  empty children and a bad axis decline to the materialize route (NumPy's errors kept). Hooks
-  `NDExpr.DisableStreamingReduce` / `StreamingReductions`; gates `NDEvaluateStreamingTests` `ArgReduce_*`,
-  `AxisArgFastPathTests`.
+- Gates: `NDEvaluateReductionTests` (every reduction x 15 dtypes x layouts x axes against its function),
+  `NDEvaluateMinMaxTests`, `NDEvaluateStreamingTests`, corpus blocks C9 (signed zeros kept) and C12 (2,130 cells against
+  NumPy). `MisalignedRegistry` excuses no evaluate reduction. Hooks: `NDExpr.DisableStreamingReduce`,
+  `DisableExactMinMax`, `StreamingReductions`.
 
 ## Execution
 
@@ -234,12 +203,10 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
 - Result layout is NumPy's. A fresh elementwise result of the caller's `order='K'` (the default) is laid out in NpyIter's
   K order over the call's leaf operands (`KeepOrderLayout`: C for C operands, F for F operands beside a broadcast or 0-d
   one, a 3-D transpose's own permutation; C wins a conflict); `'A'` is F only when every input is strictly F, `'C'` /
-  `'F'` force. An internal materialization (a reduction's child; options left unset, `IsCallerKeepOrder` false) keeps
-  C / strict-F, which the reduction routes read their child in. A reduction finishes in NumPy's reduce layout
-  (`AsNumPyReductionLayout`: the child's K order with the axis removed, or kept at extent 1 at its memory position —
-  `np.sum(t, axis=0, keepdims=True)` of a (3,4,2) transpose has strides (32,8,32) — owning its data; C for `ArgMax` /
-  `ArgMin`); keepdims relabels a fresh C owner in place (`RelabelOrReshape`), anything else is copied once into the
-  layout. The order is taken over the LEAVES; NumPy decides it per statement, which agrees whenever the operands agree.
+  `'F'` force. A reduction finishes in NumPy's reduce layout (`NumPyReduceLayout`: the child's K order with the axis
+  removed, or kept at extent 1 at its memory position — `np.sum(t, axis=0, keepdims=True)` of a (3,4,2) transpose has
+  strides (32,8,32); C for `ArgMax` / `ArgMin`). The order is taken over the LEAVES; NumPy decides it per statement, which
+  agrees whenever the operands agree.
 - Trivially iterable calls skip NDIter (`DefaultEngine.Evaluate.Trivial.cs`, a port of NumPy's
   `try_trivial_single_output_loop`): identical dims on every non-0-d operand, each 1-D (any stride) or contiguous in one
   shared C/F order, no cast / `dtype=` / `where=`, and a provided `out` overlapping an input only exactly → the fused

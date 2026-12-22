@@ -412,7 +412,8 @@ namespace NumSharp.Tests.Backends.Iterators
                     NDExpr.StreamingReductions = 0;
                     NDExpr.ExactMinMaxRuns = 0;
                     long got = Bits(np.evaluate(make()));
-                    Assert.IsTrue(NDExpr.StreamingReductions > 0 || NDExpr.ExactMinMaxRuns > 0,
+                    // A leaf is np.sum(t1) itself, whose bits below are the claim; a computed product must stream.
+                    Assert.IsTrue(name.EndsWith("leaf", StringComparison.Ordinal) || NDExpr.StreamingReductions > 0 || NDExpr.ExactMinMaxRuns > 0,
                         $"{tc} {string.Join(",", perm)} {name}: the permuted dense block must take the memory-order route");
                     Assert.AreEqual(Bits(np.evaluate(baseMake())), got, $"{tc} ({string.Join(",", perm)}) {name}: memory order");
                 }
@@ -449,7 +450,8 @@ namespace NumSharp.Tests.Backends.Iterators
                 return np.array(v);
             }
 
-            long MeanBits(NDArray a) => BitConverter.DoubleToInt64Bits(np.evaluate(NDExpr.Mean((NDExpr)a)).GetAtIndex<double>(0));
+            // uint64 * the Python int 1 keeps the dtype and the values: the computed spelling of the same data.
+            long MeanBits(NDArray a) => BitConverter.DoubleToInt64Bits(np.evaluate(NDExpr.Mean((NDExpr)a * 1)).GetAtIndex<double>(0));
 
             foreach (var (n, at8192, at4096) in new[]
                      {
@@ -462,6 +464,8 @@ namespace NumSharp.Tests.Backends.Iterators
                 NDExpr.StreamingReductions = 0;
                 Assert.AreEqual(at8192, MeanBits(a), $"n={n} default bufsize (streamed)");
                 Assert.IsTrue(NDExpr.StreamingReductions > 0, "a contiguous integer child streams the float64 cast");
+                Assert.AreEqual(at8192, BitConverter.DoubleToInt64Bits(np.evaluate(NDExpr.Mean((NDExpr)a)).GetAtIndex<double>(0)),
+                    $"n={n} default bufsize (np.mean of the array itself)");
 
                 try
                 {
@@ -700,7 +704,7 @@ namespace NumSharp.Tests.Backends.Iterators
             var dst = np.full(new Shape(40), -7L);
             var want = np.count_nonzero(a, 0);
             NDExpr.StreamingReductions = 0;
-            var got = np.evaluate(NDExpr.CountNonzero((NDExpr)a, 0), @out: dst);
+            var got = np.evaluate(NDExpr.CountNonzero((NDExpr)a * 1.0, 0), @out: dst);
             Assert.IsTrue(NDExpr.StreamingReductions > 0, "the count streams");
             Assert.AreSame(dst, got, "out= is returned");
             Assert.IsTrue(np.array_equal(want, dst), "out= holds the counts");
@@ -865,10 +869,10 @@ namespace NumSharp.Tests.Backends.Iterators
         }
 
         /// <summary>
-        /// The route choice and the result plumbing: a BARE leaf streams in every layout (the engine's fast fold reads it in
-        /// place); a computed child over F / strided / broadcast / mixed-order operands, a Half / Decimal child and an
-        /// empty child keep the materialize route (same answer, same exception); <c>out=</c> — int64 or a same-kind float64
-        /// — receives the streamed result and is what comes back; NumPy's pinned values hold.
+        /// The route choice and the result plumbing: a BARE leaf is np.argmax itself in every layout (the engine's fast fold
+        /// reads it in place); a computed child over F / strided / broadcast / mixed-order operands, a Half / Decimal child and an
+        /// empty child keep the materialize route (same answer, same exception); <c>out=</c> — int64, or float64 under an
+        /// explicit <c>casting="same_kind"</c> — receives the result and is what comes back; NumPy's pinned values hold.
         /// </summary>
         [TestMethod]
         public void ArgReduce_LeavesDeclinesOutAndPinnedValues()
@@ -914,7 +918,9 @@ namespace NumSharp.Tests.Backends.Iterators
             Assert.AreSame(dst, got, "out= is returned");
             CollectionAssert.AreEqual(np.argmax(benign * 2.0, 0).ToArray<long>(), dst.ToArray<long>());
             var dstf = np.zeros(new Shape(40), NPTypeCode.Double);
-            np.evaluate(NDExpr.ArgMin((NDExpr)benign * 2.0, 1), @out: dstf);
+            Assert.ThrowsException<TypeError>(() => np.evaluate(NDExpr.ArgMin((NDExpr)benign * 2.0, 1), @out: dstf),
+                "np.argmin casts out= to intp with the safe rule, so a float64 out is refused");
+            np.evaluate(NDExpr.ArgMin((NDExpr)benign * 2.0, 1), @out: dstf, casting: "same_kind");   // the caller's own rule
             CollectionAssert.AreEqual(np.argmin(benign * 2.0, 1).astype(NPTypeCode.Double).ToArray<double>(), dstf.ToArray<double>());
 
             // NumPy 2.4.2: argmax/argmin(m, 0) = [1 2 0 2] and axis 1 = [2 0 1] — the first NaN wins either way.
@@ -959,7 +965,10 @@ namespace NumSharp.Tests.Backends.Iterators
         /// and on, assert engagement, and compare dtype, shape and raw bytes.
         /// </summary>
         /// <param name="make">Builds the tree to evaluate.</param>
-        /// <param name="expectStream">Whether the streaming path must have engaged.</param>
+        /// <param name="expectStream">Whether the streaming path must have engaged. Asserted for a computed operand that
+        /// streams only: a plain array, and an operand that does not stream, go to np.any / np.argmax themselves
+        /// (2026-12-22), which choose their own kernels and stream where that is faster, so there the two answers are the
+        /// claim.</param>
         private static void AssertSameBothWaysExact(Func<NDExpr> make, bool expectStream)
         {
             NDArray want;
@@ -979,7 +988,8 @@ namespace NumSharp.Tests.Backends.Iterators
             CollectionAssert.AreEqual(want.shape, got.shape, "shape");
             CollectionAssert.AreEqual(np.ascontiguousarray(want).Unsafe.ReadOnlyBytes().ToArray(),
                 np.ascontiguousarray(got).Unsafe.ReadOnlyBytes().ToArray(), "raw bytes");
-            Assert.AreEqual(expectStream, NDExpr.StreamingReductions > 0, "streaming engagement");
+            if (expectStream && make() is not ReduceNode { StatementOperand: ArrayNode })
+                Assert.IsTrue(NDExpr.StreamingReductions > 0, "streaming engagement");
         }
 
         /// <summary>

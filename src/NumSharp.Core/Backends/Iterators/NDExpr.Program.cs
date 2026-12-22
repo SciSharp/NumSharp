@@ -86,9 +86,6 @@ namespace NumSharp.Backends.Iteration
         /// <summary>The root reduction, or null for an elementwise tree.</summary>
         internal readonly ReduceNode Reduce;
 
-        /// <summary>The reduction's accumulator dtype (see <see cref="ReduceNode.ResolveAccType"/>).</summary>
-        internal readonly NPTypeCode ReduceAccType;
-
         /// <summary>The root weighted average, or null when the root is elementwise or an ordinary reduction.</summary>
         internal readonly WeightedAverageNode Average;
 
@@ -118,20 +115,19 @@ namespace NumSharp.Backends.Iteration
         /// </summary>
         internal readonly NDExprFMaxPlan FMaxPlan;
 
-        private NDInnerLoopFunc _flatReduce;
-        private NDInnerLoopFunc _axisReduce;
         private NDExprProgram _childElementwise;
+        private NDExprStatementOperand _reduceOperand;
         private NDExprStatementOperand _avgValues;
         private NDExprStatementOperand _avgWeights;
         private NDExprProgram _avgNumerator;
         private NDExprProgram _avgDenominator;
         private bool _avgDenominatorResolved;
         private NDExprProgram _nonzeroBoolOperand;
+        private NPTypeCode _nonzeroOperandType;
         private bool _nonzeroBoolOperandResolved;
-        private NDExprProgram _childAsFloat64;
 
         private NDExprProgram(NDExpr bound, NPTypeCode[] inputTypes, bool[] isParam, bool forcedScalar,
-            NDInnerLoopFunc kernel, NPTypeCode resultType, ReduceNode reduce, NPTypeCode reduceAcc,
+            NDInnerLoopFunc kernel, NPTypeCode resultType, ReduceNode reduce,
             WeightedAverageNode average = null, NDExprDirectOp directOp = default, NDExprTextPlan textPlan = null,
             NDExprFMaxPlan fmaxPlan = null)
         {
@@ -143,7 +139,6 @@ namespace NumSharp.Backends.Iteration
             Kernel = kernel;
             ResultType = resultType;
             Reduce = reduce;
-            ReduceAccType = reduceAcc;
             Average = average;
             DirectOp = directOp;
             TextPlan = textPlan;
@@ -167,28 +162,23 @@ namespace NumSharp.Backends.Iteration
             return n;
         }
 
-        /// <summary>The flat (axis=None) accumulating kernel, compiled on first use.</summary>
-        internal NDInnerLoopFunc FlatReduceKernel
-            => _flatReduce ??= Reduce.CompileReduceKernel(InputTypes, IsParam, out _, out _);
-
-        /// <summary>The axis-aware accumulating kernel (axis-independent), compiled on first use.</summary>
-        internal NDInnerLoopFunc AxisReduceKernel
-            => _axisReduce ??= Reduce.CompileAxisReduceKernel(InputTypes, IsParam, out _, out _);
+        /// <summary>
+        /// The array NumPy's statement reduces (null when this is not a reduction): <see cref="ReduceNode.StatementOperand"/>
+        /// as a leaf, a literal, or the sub-tree over exactly the inputs it reads. Built once and cached.
+        /// </summary>
+        internal NDExprStatementOperand ReduceOperand
+            => Reduce is null ? null : _reduceOperand ??= NDExprStatementOperand.Of(Reduce.StatementOperand);
 
         /// <summary>
-        /// The reduction's CHILD sub-tree as its own elementwise program (null when this is not a
-        /// reduction). Built once and cached — this program is itself per-root cached, so the child's
-        /// binding, typing and kernel JIT are paid once, not per call.
-        /// <para>
-        /// Used by the flat float/complex <c>Sum</c>/<c>Mean</c>/<c>Prod</c> path (plan P2.1): the host
-        /// materializes the child through this program (the already-bit-exact elementwise engine) and
-        /// then reduces the contiguous result with NumPy's own pairwise / sequential schedule, which the
-        /// straight 4-accumulator fold in <see cref="ReduceNode.CompileReduceKernel(NPTypeCode[], bool[],
-        /// out NPTypeCode, out NPTypeCode, string)"/> does not reproduce (MisalignedRegistry E1). The
-        /// child shares this program's input signature and parameter mask, so it is driven with the SAME
-        /// inputs array; <see cref="ResultType"/> of the returned program is the child expression's dtype.
-        /// </para>
+        /// The reduction's CHILD sub-tree as its own elementwise program (null when this is not a reduction): the kernel the
+        /// streamed reductions produce the child with, block by block. Built once and cached — this program is itself
+        /// per-root cached, so the child's binding, typing and kernel JIT are paid once, not per call. It shares this
+        /// program's input signature and parameter mask, so it is driven with the SAME inputs array;
+        /// <see cref="ResultType"/> of the returned program is the child expression's dtype.
         /// </summary>
+        /// <remarks>The whole input list, an operand the child does not read included, so a route that uses it must first
+        /// know that every streamed input has the child's shape (<c>DefaultEngine.TryStreamReduction</c>); to evaluate the
+        /// reduced array itself use <see cref="ReduceOperand"/>.</remarks>
         internal NDExprProgram ChildElementwiseProgram
             => Reduce is null
                 ? null
@@ -294,40 +284,53 @@ namespace NumSharp.Backends.Iteration
         {
             get
             {
-                // A benign race: two threads may both resolve it, to equivalent programs (Build and the typing pass
-                // are pure). The Volatile pair publishes the program before the flag that says it is ready.
-                if (!Volatile.Read(ref _nonzeroBoolOperandResolved))
-                {
-                    NDExprProgram resolved = null;
-                    // Type first, build second: ResolveNumPyTypes only records into its own dictionary, so asking
-                    // "is x Boolean?" compiles nothing — a kernel is JIT-ed only for the operand we will actually run.
-                    if (Reduce?.Child is ComparisonNode test && test.NonzeroTestOperand is NDExpr x
-                        && x.ResolveNumPyTypes(InputTypes, out _) == NPTypeCode.Boolean)
-                        resolved = Build(x, InputTypes, IsParam);
-
-                    _nonzeroBoolOperand = resolved;
-                    Volatile.Write(ref _nonzeroBoolOperandResolved, true);
-                }
-
+                ResolveNonzeroOperand();
                 return _nonzeroBoolOperand;
             }
         }
 
         /// <summary>
-        /// The reduction's child cast to float64 as its own elementwise program — the buffer NumPy's
-        /// <c>np.mean</c> of an integer / bool child actually sums (<c>add.reduce(child, dtype=float64)</c> converts
-        /// every element to float64 in its buffered iterator before the pairwise sum). Null when this is not a
-        /// reduction. Built once and cached, sharing this program's input signature and parameter mask.
+        /// Whether this is a reduction of the factories' nonzero test over a FLOAT16 expression (<c>Any(h)</c>, <c>All(h)</c>,
+        /// <c>CountNonzero(h)</c>). The test has no vector form (a float16 comparison converts element by element), so the
+        /// bool streams are slower than the engine's functions over the written float16s, which test their bits with vectors
+        /// (0.2x to 0.7x at 32,768 elements): the streams leave it to them.
         /// </summary>
-        /// <remarks>
-        /// The <c>Cast</c> node makes its kernel scalar (a conversion per element) — acceptable here: the host only
-        /// asks for it on the integer-mean route, whose alternative was the scalar fold anyway, and it is what lets the
-        /// chunked pairwise sum see exactly NumPy's float64 values in NumPy's order.
-        /// </remarks>
-        internal NDExprProgram ChildAsFloat64Program
-            => Reduce is null
-                ? null
-                : _childAsFloat64 ??= Build(NDExpr.Cast(Reduce.Child, NPTypeCode.Double), InputTypes, IsParam);
+        internal bool TestsFloat16
+        {
+            get
+            {
+                ResolveNonzeroOperand();
+                return _nonzeroOperandType == NPTypeCode.Half;
+            }
+        }
+
+        /// <summary>
+        /// Resolves, once per program, what a truth-testing reduction tests: the operand's dtype and, for a bool operand, its
+        /// own program (<see cref="NonzeroBoolOperandProgram"/>, <see cref="TestsFloat16"/>). A program that tests nothing
+        /// records <see cref="NPTypeCode.Empty"/> and no program, so it is not asked again.
+        /// </summary>
+        private void ResolveNonzeroOperand()
+        {
+            // A benign race: two threads may both resolve it, to equivalent programs (Build and the typing pass are pure).
+            // The Volatile pair publishes the fields before the flag that says they are ready.
+            if (Volatile.Read(ref _nonzeroBoolOperandResolved))
+                return;
+
+            var tested = NPTypeCode.Empty;
+            NDExprProgram resolved = null;
+            // Type first, build second: ResolveNumPyTypes only records into its own dictionary, so asking for x's dtype
+            // compiles nothing — a kernel is JIT-ed only for the operand we will actually run.
+            if (Reduce?.Child is ComparisonNode test && test.NonzeroTestOperand is NDExpr x)
+            {
+                tested = x.ResolveNumPyTypes(InputTypes, out _);
+                if (tested == NPTypeCode.Boolean)
+                    resolved = Build(x, InputTypes, IsParam);
+            }
+
+            _nonzeroOperandType = tested;
+            _nonzeroBoolOperand = resolved;
+            Volatile.Write(ref _nonzeroBoolOperandResolved, true);
+        }
 
         /// <summary>
         /// <paramref name="x"/> converted to this program's <see cref="ResultType"/> — itself when
@@ -474,7 +477,7 @@ namespace NumSharp.Backends.Iteration
                 var plan = NDExprTextPlan.Lower(bound, inputTypes);
                 var textResult = plan.ResolveResultType();
                 return new NDExprProgram(bound, inputTypes, isParam, forcedScalar, null, textResult, reduce: null,
-                    reduceAcc: NPTypeCode.Empty, textPlan: plan);
+                    textPlan: plan);
             }
 
             // float32 / float64 fmax / fmin: each node becomes a per-call stage running NumPy's own np.fmax / np.fmin over
@@ -486,14 +489,13 @@ namespace NumSharp.Backends.Iteration
             {
                 var stagedResult = fmaxPlan.Remainder.ResolveNumPyTypes(fmaxPlan.RemainderTypes, out _);
                 return new NDExprProgram(bound, inputTypes, isParam, forcedScalar, null, stagedResult, reduce: null,
-                    reduceAcc: NPTypeCode.Empty, fmaxPlan: fmaxPlan);
+                    fmaxPlan: fmaxPlan);
             }
 
             if (bound is ReduceNode reduce)
             {
                 var resolved = reduce.ResolveNumPyTypes(inputTypes, out _);
-                var acc = ReduceNode.ResolveAccType(reduce.Kind, resolved);
-                return new NDExprProgram(bound, inputTypes, isParam, forcedScalar, null, resolved, reduce, acc);
+                return new NDExprProgram(bound, inputTypes, isParam, forcedScalar, null, resolved, reduce);
             }
 
             // The weighted average reduces over TWO sub-trees; like a ReduceNode it carries no kernel of
@@ -503,14 +505,14 @@ namespace NumSharp.Backends.Iteration
             {
                 var resolved = avg.ResolveNumPyTypes(inputTypes, out _);
                 return new NDExprProgram(bound, inputTypes, isParam, forcedScalar, null, resolved,
-                    reduce: null, reduceAcc: NPTypeCode.Empty, average: avg);
+                    reduce: null, average: avg);
             }
 
             var kernel = bound.CompileNumPy(inputTypes, isParam, out var resultType);
             // Phase 6.3: recognise a single-op-over-array-leaves root ONCE, here, so a cached program
             // carries the delegation plan and the per-call hot path is a single Kind != None check.
             var directOp = bound.AsDirectSingleOp();
-            return new NDExprProgram(bound, inputTypes, isParam, forcedScalar, kernel, resultType, null, NPTypeCode.Empty,
+            return new NDExprProgram(bound, inputTypes, isParam, forcedScalar, kernel, resultType, null,
                 average: null, directOp: directOp);
         }
 

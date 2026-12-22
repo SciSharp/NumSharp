@@ -207,6 +207,42 @@ public class ReductionPostPassTests
         CollectionAssert.AreEqual(before, Bytes(a), "a read-only output must not be written");
     }
 
+    /// <summary>
+    /// The complex mean's division by the count keeps each part's OWN NaN when both parts are NaN, and gives a NaN of one part
+    /// to the other — the payloads and signs NumPy 2.5.4 printed for <c>np.mean</c> of <c>[z, 0, 0]</c>, flat and along an axis,
+    /// and for <c>np.true_divide(z, np.intp(3))</c>.
+    /// </summary>
+    /// <remarks>The division read <c>re + im * 0.0</c>, whose NaN RyuJIT picks (it may swap an addition's operands), so np.mean
+    /// of one array could answer with another NaN once the loop was compiled at tier 1.</remarks>
+    [TestMethod]
+    public void ComplexMean_KeepsEachPartsOwnNaN()
+    {
+        const long nan1 = 0x7FF8000000000001, minusNan1 = unchecked((long)0xFFF8000000000001), nan2 = 0x7FF8000000000002;
+        long one = BitConverter.DoubleToInt64Bits(1.0);
+        foreach (var (re, im, wantRe, wantIm) in new[]
+                 {
+                     (nan1, nan2, nan1, nan2), (minusNan1, nan2, minusNan1, nan2), (nan1, one, nan1, nan1), (one, nan2, nan2, nan2),
+                 })
+        {
+            var z = new Complex(BitConverter.Int64BitsToDouble(re), BitConverter.Int64BitsToDouble(im));
+            // Nine columns, so the axis form divides a whole output block; the flat form divides one scalar.
+            var column = np.array(new[] { z, Complex.Zero, Complex.Zero });
+            var block = np.broadcast_to(column.reshape(3, 1), new Shape(3, 9)).copy();
+            void Check(NDArray mean, string what)
+            {
+                foreach (Complex got in mean.ToArray<Complex>())
+                {
+                    Assert.AreEqual(wantRe, BitConverter.DoubleToInt64Bits(got.Real), $"{what}, real part of ({re:x}, {im:x})");
+                    Assert.AreEqual(wantIm, BitConverter.DoubleToInt64Bits(got.Imaginary), $"{what}, imaginary part of ({re:x}, {im:x})");
+                }
+            }
+
+            Check(np.mean(column), "np.mean");
+            Check(np.mean(block, 0), "np.mean along axis 0");
+            Check(np.evaluate(NDExpr.Mean(NDExpr.Negate(NDExpr.Negate(block)), 0)), "the fused mean along axis 0");
+        }
+    }
+
     [TestMethod]
     public void AxisMean_ThroughTheEngineAndEvaluate_MatchesAnExplicitSumThenDivide()
     {

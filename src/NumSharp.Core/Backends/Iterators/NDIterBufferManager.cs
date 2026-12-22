@@ -597,6 +597,19 @@ namespace NumSharp.Backends.Iteration
         }
 
         /// <summary>
+        /// Converts one contiguous run of elements to another dtype with the buffered iterator's own cast (NumPy's unsafe
+        /// conversion): for a caller that produces its elements itself, block by block, and must see the values a cast loop
+        /// would (np.evaluate's streamed mean of integers).
+        /// </summary>
+        /// <param name="src">The first source element.</param>
+        /// <param name="srcType">The source dtype.</param>
+        /// <param name="dst">The first destination element; must not overlap the source.</param>
+        /// <param name="dstType">The destination dtype.</param>
+        /// <param name="count">The element count; 0 or less converts nothing.</param>
+        internal static void CastContiguousRun(byte* src, NPTypeCode srcType, byte* dst, NPTypeCode dstType, long count)
+            => CopyRunToBuffer(src, 1, srcType, srcType.SizeOf(), dst, dstType, count);
+
+        /// <summary>
         /// One inner-axis run: array (element stride <paramref name="srcStride"/>)
         /// → tight buffer. SIMD IL cast kernels when available; same-type memcpy /
         /// typed loop otherwise; scalar ConvertValue as the last resort

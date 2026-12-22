@@ -88,6 +88,56 @@ namespace NumSharp.Tests.Backends
         }
 
         /// <summary>
+        ///     A result never inherits the stride its operand happens to carry on a length-1 axis: whatever made it (a reduction
+        ///     that kept its axis, <c>np.newaxis</c>, a broadcast view, a transpose), NumPy allocates the result fresh. Every
+        ///     value printed by NumPy 2.5.4.
+        /// </summary>
+        /// <remarks>The dense fast paths reused the operand's shape whenever its flags were contiguous, and the flags never read
+        ///     a length-1 axis: <c>-s</c> of a kept-axis sum with byte strides (8, 40) had (8, 40) too, where NumPy has (8, 8)
+        ///     (fixed 2026-12-22, the third part of parity QB-36).</remarks>
+        [TestMethod]
+        public void OperandsLengthOneStrides_AreNotInherited()
+        {
+            var operands = new (string Name, Func<NPTypeCode, NDArray> Make, long[] EightByte, long[] OneByte)[]
+            {
+                ("the kept axis of an F array's sum", t => np.sum(np.ones(new Shape(5, 9), t).copy('F'), 1, keepdims: true, dtype: t), new long[] { 8, 8 }, new long[] { 1, 1 }),
+                ("newaxis last", t => np.ones(new Shape(5), t)[":, np.newaxis"], new long[] { 8, 8 }, new long[] { 1, 1 }),
+                ("newaxis first", t => np.ones(new Shape(5), t)["np.newaxis, :"], new long[] { 40, 8 }, new long[] { 5, 1 }),
+                ("a broadcast (1, 3)", t => np.broadcast_to(np.ones(new Shape(3), t), new Shape(1, 3)), new long[] { 24, 8 }, new long[] { 3, 1 }),
+                ("an F (1, 7)", t => np.ones(new Shape(1, 7), t).copy('F'), new long[] { 56, 8 }, new long[] { 7, 1 }),
+                ("an F (4, 1, 3)", t => np.ones(new Shape(4, 1, 3), t).copy('F'), new long[] { 8, 32, 32 }, new long[] { 1, 4, 4 }),
+                ("a transpose that moves a length-1 axis", t => np.ones(new Shape(3, 1, 4), t).transpose(new[] { 1, 0, 2 }), new long[] { 96, 32, 8 }, new long[] { 12, 4, 1 }),
+            };
+            var same = new (string Name, Func<NDArray, NDArray> Call)[]
+            {
+                ("negative", x => np.negative(x)), ("x + x", x => x + x), ("x * x", x => x * x), ("square", x => np.square(x)),
+                ("reciprocal", x => np.reciprocal(x)), ("evaluate(-x)", x => np.evaluate(-(NumSharp.Backends.Iteration.NDExpr)x)),
+                ("evaluate(x * x + 1)", x => np.evaluate((NumSharp.Backends.Iteration.NDExpr)x * x + 1)),
+            };
+            var masks = new (string Name, Func<NDArray, NDArray> Call)[]
+            {
+                ("x == x", x => x == x), ("isfinite", x => np.isfinite(x)), ("logical_not", x => np.logical_not(x)),
+            };
+            using (new AwesomeAssertions.Execution.AssertionScope())
+                foreach (var (name, make, eightByte, oneByte) in operands)
+                    foreach (var dtype in new[] { NPTypeCode.Double, NPTypeCode.Int64, NPTypeCode.Single, NPTypeCode.Int32 })
+                    {
+                        using var x = make(dtype);
+                        foreach (var (op, call) in same)
+                        {
+                            using var r = call(x);
+                            // The 4-byte result's strides are half of the 8-byte one's: the layout is the same.
+                            r.strides.Should().Equal(System.Array.ConvertAll(eightByte, s => s * dtype.SizeOf() / 8), "{0} of {1}, {2}", op, name, dtype);
+                        }
+                        foreach (var (op, call) in masks)
+                        {
+                            using var r = call(x);
+                            r.strides.Should().Equal(oneByte, "{0} of {1}, {2}", op, name, dtype);
+                        }
+                    }
+        }
+
+        /// <summary>
         ///     Negative strides: an allocated output never flips them, but NpyIter sorts by |stride|, so a flipped F operand
         ///     gives an F result (byte strides (8, 16, 48)) and a reversed C one a C result. The values are the operand's,
         ///     element for element.
