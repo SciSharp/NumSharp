@@ -241,6 +241,14 @@ namespace NumSharp.Backends.Iteration
             => throw new ArgumentOutOfRangeException(nameof(index));
 
         /// <summary>
+        ///     The error of NumPy's function for this node when its operands do not broadcast.
+        /// </summary>
+        /// <param name="operands">The operands' shapes, <c>()</c> for a number.</param>
+        /// <param name="program">The program the node belongs to, for its dtypes.</param>
+        /// <returns>The exception, or null for the ufuncs' text over <paramref name="operands"/>: nearly every node.</returns>
+        internal virtual IncorrectShapeException Misfit(Shape[] operands, NDExprProgram program) => null;
+
+        /// <summary>
         ///     Takes <paramref name="operand"/> as an operand of the node being built, collecting what it holds. Every
         ///     constructor takes its operands through this: a node read around it would hide a delegate or a reduction from the
         ///     checks that ask for them.

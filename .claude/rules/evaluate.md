@@ -169,7 +169,8 @@ OverflowError); `true_divide` of ints → f64; `arctan2` tier floats; `power`/`r
 unary math tiers (bool/i8 → f16, i16 → f32, i32+ → f64); comparisons → bool. `(i4*i4)+f8` wraps the multiply in int32
 before promoting, as NumPy's unfused sequence does. A node NumPy has no loop for raises NumPy's plain `TypeError` at
 typing, with its coercion text (bitwise / invert / bitwise_count of floats; fabs / spacing / signbit / floor / ceil /
-trunc / floor_divide / remainder of complex; isposinf / isneginf of complex its ambiguity text). `Real` / `Imag` of a weak
+trunc / cbrt / deg2rad / rad2deg / arctan2 / floor_divide / remainder of complex; isposinf / isneginf of complex its
+ambiguity text). `Real` / `Imag` of a weak
 literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, as `np.real(7)` is the Python int 7:
 `np.real(7) + uint8` is uint8); of a strong literal (float16, decimal, char) it stays a node.
 
@@ -399,9 +400,13 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
   trees, `IsPositional`/`IsReduction`/`InputTypes`/`ResultType`. A positional handle PINS its dtype signature (a
   `TypeError` naming both signatures on a mismatch, never a silent recompile). It is not the Tier-3C
   `Compile(inputTypes, outputType, cacheKey)`, which emits a raw kernel computed at one dtype.
-- The inputs' broadcast is one N-ary single-allocation pass (`BroadcastInputDims`) whose mismatch lists every operand
-  shape like NumPy (`operands could not be broadcast together with shapes (2,3) (2,3) (4,) `, as
-  `IncorrectShapeException`); `out=` joins through `ResolveUfuncIterationShape`.
+- The inputs' broadcast is one N-ary single-allocation pass (`BroadcastInputDims`); `out=` and `where=` join through
+  `ResolveUfuncIterationShape`. Once it has failed, and only then, the statements are gone through in NumPy's order, once and
+  over the whole expression (`DefaultEngine.Evaluate.Shapes.cs`: `EvaluateForCaller`, `StatementsOf`, `FirstMisfit`; the
+  parts of a divided evaluation do not run in that order), because NumPy names the operands of the first one that fails: `a*b + c` over (2,3) (2,3) (4,) says `… shapes (2,3) (4,) `. A number and a 0-d array are `()`, `out=` and `where=`
+  stand at the end of the LAST statement's list, np.clip leaves out a bound it was not given, np.select has
+  np.broadcast_arrays' text (`NDExpr.Misfit`). A dtype refusal comes first whatever its place in the order: a program is typed
+  before a shape is read. Gates: `NDEvaluateRefusalTests`, block C19.
 - `Call` nodes: a static method with no bound argument compiles to a direct `call`, identified by the method (a generic
   method's type arguments included: `F<int>` and `F<long>` are two kernels); any other delegate (a closure, an instance
   method, an `Expression.Compile()` lambda, a DynamicMethod bound to its `Closure`, an interpreted lambda) is called

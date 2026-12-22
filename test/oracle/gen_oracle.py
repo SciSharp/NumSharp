@@ -17989,6 +17989,47 @@ def gen_evaluate():
             ax = int(rng.integers(-1, len(shape)))
             emit(expr, ops, "layouts/sum", params={"reduce": {"kind": "sum", "axis": None if ax < 0 else ax, "keepdims": False}}, cid_tag="c18")
 
+    # ---- C19. operands that do not fit, operands without a loop (fix of 2026-12-22) --------------------------------
+    # NumPy runs statement after statement, so its error lists the operands of the first one that fails, whatever else does not
+    # fit. Random expressions over operands of random shapes, most of which do not go together; those that do are compared like
+    # any other. float64 throughout: an operand without a loop is another error, whose place in the order is the typing's.
+    verbatim += ("could not be broadcast together", "objects cannot be broadcast to a single shape")
+    rng = np.random.default_rng(19)
+
+    def _c19_operand():
+        dims = [int(d) for d in rng.choice([1, 2, 3], int(rng.integers(0, 4)), p=[0.35, 0.3, 0.35])]
+        v = (rng.integers(1, 100, int(np.prod(dims, dtype=int))) / 4.0).reshape(dims)
+        return v, v
+
+    def _c19_tree(size, leaves):
+        if size == 0:
+            return f"in{int(rng.integers(0, leaves))}" if rng.random() < 0.9 else "lf:2.5"
+        op = str(rng.choice(["add", "mul", "sub", "max", "fmax", "fmin", "pow", "where", "select", "select2", "clip", "clipmin", "clipmax", "sqrt", "round_1", "cmp"]))
+        k = int(rng.integers(0, size))
+        sub = lambda n: _c19_tree(n, leaves)
+        return {"where": lambda: f"where(gt({sub(0)},lf:9.5),{sub(k)},{sub(size - 1 - k)})", "select": lambda: f"select(gt({sub(0)},lf:9.5),{sub(k)},{sub(size - 1 - k)})",
+                "select2": lambda: f"select(gt({sub(0)},lf:9.5),lt({sub(0)},lf:2.5),{sub(k)},{sub(size - 1 - k)},{sub(0)})", "clip": lambda: f"clip({sub(k)},{sub(size - 1 - k)},{sub(0)})",
+                "clipmin": lambda: f"clip({sub(k)},{sub(size - 1 - k)},no:0)", "clipmax": lambda: f"clip({sub(k)},no:0,{sub(size - 1 - k)})", "cmp": lambda: f"mul(le({sub(k)},{sub(size - 1 - k)}),lf:3)",
+                "pow": lambda: f"pow({sub(size - 1)},lf:2)" if k % 2 else f"pow({sub(k)},{sub(size - 1 - k)})",
+                }.get(op, lambda: f"{op}({sub(size - 1)})" if op in ("sqrt", "round_1") else f"{op}({sub(k)},{sub(size - 1 - k)})")()
+
+    for i in range(360):
+        leaves = int(rng.integers(2, 6))
+        ops = [_c19_operand() for _ in range(leaves)]
+        expr = _c19_tree(int(rng.integers(1, 9)), leaves)
+        if not _ev_ops_in_expr(expr) or "in" not in re.sub(r"[a-z_0-9]+\(", "", expr):
+            continue                                # an operand or numbers alone
+        kind = ("none", "sum", "max", "argmin", "average")[i % 5]
+        red = None if kind == "none" else {"kind": kind, "axis": None, "keepdims": False}
+        if kind == "average":
+            red["weights"] = f"add({expr},in0)"
+        emit(expr, ops, f"misfit/{kind}", params=None if red is None else {"reduce": red}, cid_tag="c19")
+    for expr in ("floor(in0)", "ceil(in0)", "trunc(in0)", "cbrt(in0)", "deg2rad(in0)", "rad2deg(in0)", "atan2(in0,in1)", "atan2(in1,in0)", "mod(in0,in1)", "floordiv(in1,in0)", "fmod(in0,in0)",
+                 "atan2(sqrt(in0),li:1)", "atan2(lc:1;2,in1)", "add(cbrt(mul(in0,in1)),in1)", "atan2(real(in0),imag(in0))"):
+        for sb, shape in (("float64", (3,)), ("bool", (3,)), ("complex128", (0,)), ("float32", ()), ("int8", (2, 2))):
+            o, p = np.ones(shape, "complex128"), np.ones(shape, sb)
+            emit(expr, [(o, o), (p, p)], "noloop", cid_tag=f"c19/{sb}/{expr}")
+
     if skipped:
         print(f"  (skipped {skipped} evaluate cells: NumPy raised a non-verbatim error, or complex64 width)")
     return cases

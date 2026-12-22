@@ -196,12 +196,17 @@ namespace NumSharp.Backends.Iteration
                     return _layouts = NDExprStack.OnLargeStack(List);
                 }
 
-                NDExprLayouts List()
-                {
-                    Bound.ResolveNumPyTypes(InputTypes, out var types, IsParam);
-                    return NDExprLayouts.Of(Bound, types, IsParam);
-                }
+                NDExprLayouts List() => NDExprLayouts.Of(Bound, NodeTypes(), IsParam);
             }
+        }
+
+        /// <summary>The dtype of every node of <see cref="Bound"/>, typed again: the build keeps no table.</summary>
+        /// <returns>The table.</returns>
+        /// <exception cref="InvalidOperationException">The program is over text.</exception>
+        internal IReadOnlyDictionary<NDExpr, NPTypeCode> NodeTypes()
+        {
+            Bound.ResolveNumPyTypes(InputTypes, out var types, IsParam);
+            return types;
         }
 
         /// <summary>
@@ -768,34 +773,58 @@ namespace NumSharp.Backends.Iteration
         internal static NDExprProgram TryFind(ulong hash, NDExpr root, NDExprOperandScratch operands,
             ReadOnlySpan<NPTypeCode> types, ReadOnlySpan<bool> mask, bool forceScalar)
         {
-            if (s_entries.TryGetValue(hash, out var program)
-                && program.ForcedScalar == forceScalar
-                && program.SignatureEquals(types, mask)
-                && operands.Revisits.SequenceEqual(program.Revisits))
+            if (s_entries.TryGetValue(hash, out var program) && Serves(program, root, operands, types, mask, forceScalar))
             {
-                operands.BeginComparing();
-                if (root.StructureEquals(program.Bound, operands))
-                {
-                    Interlocked.Increment(ref s_hits);
-                    return program;
-                }
+                Interlocked.Increment(ref s_hits);
+                return program;
             }
 
             Interlocked.Increment(ref s_misses);
             return null;
         }
 
-        /// <summary>Publish a freshly built program under its hash (replacing a colliding entry; clearing first when full).</summary>
+        /// <summary>Whether a program under the right hash is the one for a tree: the hash only picks the candidate.</summary>
+        /// <param name="program">The candidate.</param>
+        /// <param name="root">The tree being evaluated (array leaves allowed).</param>
+        /// <param name="operands">The scratch of the hash walk over <paramref name="root"/>.</param>
+        /// <param name="types">The dtype signature of the call.</param>
+        /// <param name="mask">The parameter mask of the call (empty = none).</param>
+        /// <param name="forceScalar">The <see cref="NDExpr.ForceScalar"/> mode of the call.</param>
+        /// <returns>True when the mode, the signature, the mask and every node agree.</returns>
+        /// <exception cref="InsufficientExecutionStackException">The tree is too deep for this thread
+        /// (<see cref="NDExprStack"/>).</exception>
+        private static bool Serves(NDExprProgram program, NDExpr root, NDExprOperandScratch operands,
+            ReadOnlySpan<NPTypeCode> types, ReadOnlySpan<bool> mask, bool forceScalar)
+        {
+            if (program.ForcedScalar != forceScalar || !program.SignatureEquals(types, mask)
+                                                    || !operands.Revisits.SequenceEqual(program.Revisits))
+                return false;
+            operands.BeginComparing();
+            return root.StructureEquals(program.Bound, operands);
+        }
+
+        /// <summary>Publishes a freshly built program under its hash, clearing the cache first when it is full.</summary>
         /// <param name="hash">The structural hash the program was built for.</param>
+        /// <param name="root">The tree the program was built from.</param>
         /// <param name="program">The program.</param>
-        /// <param name="operands">The scratch of the hash walk over the tree the program was built from.</param>
-        internal static void Add(ulong hash, NDExprProgram program, NDExprOperandScratch operands)
+        /// <param name="operands">The scratch of the hash walk over <paramref name="root"/>.</param>
+        /// <returns>The program to evaluate with: <paramref name="program"/>, or the one another thread published for the same
+        /// structure while this one was building. The two compute the same, but a program carries what later calls add to it
+        /// (its layouts, its parts), so one is kept.</returns>
+        /// <exception cref="InsufficientExecutionStackException">The tree is too deep for this thread
+        /// (<see cref="NDExprStack"/>).</exception>
+        internal static NDExprProgram Add(ulong hash, NDExpr root, NDExprProgram program, NDExprOperandScratch operands)
         {
             if (operands.Revisits.Length != 0)
                 program.Revisits = operands.Revisits.ToArray();
             if (s_entries.Count >= Capacity)
                 s_entries.Clear();
+            var first = s_entries.GetOrAdd(hash, program);
+            if (ReferenceEquals(first, program) || Serves(first, root, operands, program.InputTypes, program.IsParam, program.ForcedScalar))
+                return first;
+            // another structure with this hash: the two take turns
             s_entries[hash] = program;
+            return program;
         }
 
         /// <summary>Drop every entry and reset the counters (tests).</summary>
@@ -959,7 +988,7 @@ namespace NumSharp.Backends.Iteration
                 if (program is null)
                 {
                     program = NDExprProgram.Build(this, embedded ? null : types.ToArray(), mask.IsEmpty ? null : mask.ToArray());
-                    NDExprProgramCache.Add(hash, program, scratch);
+                    program = NDExprProgramCache.Add(hash, this, program, scratch);
                 }
 
                 if (embedded)
@@ -1091,7 +1120,7 @@ namespace NumSharp.Backends.Iteration
                 if (program is null)
                 {
                     program = NDExprProgram.Build(this, types);
-                    NDExprProgramCache.Add(hash, program, scratch);
+                    program = NDExprProgramCache.Add(hash, this, program, scratch);
                 }
 
                 return program;

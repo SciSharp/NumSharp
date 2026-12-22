@@ -152,6 +152,24 @@ namespace NumSharp.Backends.Iteration
         }
 
         /// <inheritdoc/>
+        /// <remarks>np.select broadcasts the conditions, then the choices with the default, then the two together, each by
+        ///     np.broadcast_arrays, whose text names the first two that do not fit.</remarks>
+        internal override IncorrectShapeException Misfit(Shape[] operands, NDExprProgram program)
+        {
+            int n = _choices.Length;
+            try
+            {
+                Shape conditions = Shape.BroadcastShape(operands[..n]), choices = Shape.BroadcastShape(operands[n..]);
+                Shape.BroadcastShape(conditions, choices);
+                return null;
+            }
+            catch (IncorrectShapeException e)
+            {
+                return e;
+            }
+        }
+
+        /// <inheritdoc/>
         /// <remarks>np.select fills a new array with the default and copies the choices into it, whatever order they
         ///     have.</remarks>
         internal override NDExprLayout ResultLayout(IReadOnlyDictionary<NDExpr, NPTypeCode> types) => NDExprLayout.RowMajor;

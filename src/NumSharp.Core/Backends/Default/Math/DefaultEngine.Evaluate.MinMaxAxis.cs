@@ -328,6 +328,7 @@ namespace NumSharp.Backends
         /// <param name="ops">The child's iterator operands (at least one).</param>
         /// <param name="buffer">Receives the dense buffer in memory order (the returned array itself, or its base).</param>
         /// <returns>The materialized child in logical axis order (a view over <paramref name="buffer"/> when permuted).</returns>
+        /// <exception cref="IncorrectShapeException">The child's operands do not broadcast.</exception>
         private NDArray MaterializeChildNumPyLayout(NDExprProgram child, NDArray[] inputs, NDArray[] ops, out NDArray buffer)
         {
             Shape iter = ResolveInputShape(ops);

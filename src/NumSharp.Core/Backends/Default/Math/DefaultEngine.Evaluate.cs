@@ -180,8 +180,7 @@ namespace NumSharp.Backends
             // The root's slot, else the global structural cache, else a build — and the distinct arrays the
             // tree references in binding order (the operand list the program was compiled against).
             var program = expr.GetProgram(null, out var operands);
-            ThrowIfDisposed(operands, @out, options.Where);
-            return EvaluateCore(program, operands, @out, options);
+            return EvaluateForCaller(program, operands, @out, options);
         }
 
         /// <summary>
@@ -235,8 +234,7 @@ namespace NumSharp.Backends
                     throw new ArgumentNullException(nameof(operands), "no operand may be null.");
 
             var program = expr.GetProgram(operands);
-            ThrowIfDisposed(operands, @out, options.Where);
-            return EvaluateCore(program, operands, @out, options);
+            return EvaluateForCaller(program, operands, @out, options);
         }
 
         /// <summary>
@@ -257,10 +255,7 @@ namespace NumSharp.Backends
         /// <remarks>An engine derived from this one overrides it to observe or reroute compiled evaluations and calls
         ///     <c>base</c> to run them.</remarks>
         public override NDArray Evaluate(NDExprProgram program, NDArray[] operands, NDArray @out, in NDEvaluateOptions options = default)
-        {
-            ThrowIfDisposed(operands, @out, options.Where);
-            return EvaluateCore(program, operands, @out, options);
-        }
+            => EvaluateForCaller(program, operands, @out, options);
 
         /// <summary>True when every operand has exactly the same dimensions (no broadcasting to resolve).</summary>
         private static bool AllSameDims(NDArray[] ops)
@@ -295,10 +290,12 @@ namespace NumSharp.Backends
         /// <see cref="Shape.Clean"/> — ~450 ns and ~1 KB per call, the whole gap between <c>a*b+c</c>
         /// (identical dims, 404 ns at n = 8) and <c>a*b+k</c> with a 0-d <c>k</c> (823 ns), i.e. the
         /// parameter form a sweep uses so ONE kernel serves every constant. A mismatch raises the
-        /// ufunc-layer text with EVERY operand's shape listed, as NumPy does (<c>operands could not be
-        /// broadcast together with shapes (2,3) (2,3) (4,) </c> — trailing space included); the fold
-        /// could only name its running shape and the offending operand.
+        /// ufunc-layer text with EVERY operand's shape listed; an evaluation replaces it by that of
+        /// NumPy's first statement that fails (<see cref="EvaluateForCaller"/>).
         /// </summary>
+        /// <param name="ops">The operands, at least one.</param>
+        /// <returns>The joint dimensions, a new array.</returns>
+        /// <exception cref="IncorrectShapeException">They do not broadcast.</exception>
         private static long[] BroadcastInputDims(NDArray[] ops)
         {
             int nd = 0;
@@ -326,19 +323,11 @@ namespace NumSharp.Backends
                     if (cur == 1)
                         cur = v;
                     else if (cur != v)
-                        throw EvaluateBroadcastError(ops);
+                        throw OperandsDoNotBroadcast(Array.ConvertAll(ops, op => op.Shape));
                 }
             }
 
             return dims;
-        }
-
-        private static IncorrectShapeException EvaluateBroadcastError(NDArray[] ops)
-        {
-            var sb = new StringBuilder("operands could not be broadcast together with shapes ");
-            foreach (var op in ops)
-                sb.Append(op.Shape.ToPythonTuple()).Append(' ');
-            return new IncorrectShapeException(sb.ToString());
         }
 
         private unsafe NDArray EvaluateCore(NDExprProgram program, NDArray[] inputs, NDArray @out, in NDEvaluateOptions options = default)
@@ -433,11 +422,11 @@ namespace NumSharp.Backends
             // ResolveUfuncIterationShape). A where= without out= still joins the mask so the fresh result's
             // shape includes it (NumPy: where broadcasts with everything). An out with exactly the inputs'
             // broadcast dims makes the out join an identity transform that cannot raise, so it is skipped
-            // (the *UfuncInto routes skip it the same way) — ResolveUfuncIterationShape + Clean() allocate.
+            // (the *UfuncInto routes skip it the same way) — JointShape allocates.
             Shape inputShape = ResolveInputShape(ops);
             Shape iterShape = (where is null && (@out is null || SameDims(inputShape, @out.Shape)))
                 ? inputShape
-                : ResolveUfuncIterationShape(inputShape, ops, @out, where).Clean();
+                : JointShape(program, inputs, ops, inputShape, @out, where);
 
             // NumPy-aligned layout preservation (mirrors TryExecuteBinaryOpViaNDIter):
             // by default ('K') the result is column-major only when every input operand is

@@ -40,6 +40,25 @@ namespace NumSharp.Backends.Iteration
         internal static void Descend() => RuntimeHelpers.EnsureSufficientExecutionStack();
 
         /// <summary>
+        ///     Runs a pass here, or on a large stack when this thread's is too small for it.
+        /// </summary>
+        /// <typeparam name="T">What the pass produces.</typeparam>
+        /// <param name="pass">The pass, from its beginning; it may run twice.</param>
+        /// <returns>The pass's result.</returns>
+        /// <exception cref="InsufficientExecutionStackException">The expression is too deep even for the large stack.</exception>
+        internal static T WithRoom<T>(Func<T> pass)
+        {
+            try
+            {
+                return pass();
+            }
+            catch (InsufficientExecutionStackException)
+            {
+                return OnLargeStack(pass);
+            }
+        }
+
+        /// <summary>
         ///     Runs a pass on a thread with a large stack and waits for it.
         /// </summary>
         /// <typeparam name="T">What the pass produces.</typeparam>

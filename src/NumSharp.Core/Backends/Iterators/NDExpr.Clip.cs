@@ -119,6 +119,19 @@ namespace NumSharp.Backends.Iteration
             return NDExprTypeInfo.Strong(common);
         }
 
+        /// <inheritdoc/>
+        /// <remarks>A bound that np.clip drops is no operand of the ufunc it calls.</remarks>
+        internal override IncorrectShapeException Misfit(Shape[] operands, NDExprProgram program)
+        {
+            var x = program.NodeTypes()[_x];
+            var passed = new List<Shape>(3) { operands[0] };
+            if (HasLower(x))
+                passed.Add(operands[1]);
+            if (HasUpper(x))
+                passed.Add(operands[^1]);
+            return passed.Count == operands.Length ? null : DefaultEngine.OperandsDoNotBroadcast(passed);
+        }
+
         // ---- which loop it is ---------------------------------------------------------------
 
         /// <inheritdoc/>

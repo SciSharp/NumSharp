@@ -863,12 +863,11 @@ namespace NumSharp.Backends.Iteration
                     => WidestFloatTier(lt.IsWeak ? common : lt.Code, rt.IsWeak ? common : rt.Code),
 
                 // The same float-only family (and fmod) has NO complex loop: NumPy raises the
-                // coercion TypeError (recorded verbatim in the evaluate oracle's error tier). arctan2
-                // itself is left on `_ => common` (its complex cells are oracle-excluded, not thrown —
-                // unchanged pre-existing behavior). floor_divide and remainder have none either (probed
+                // coercion TypeError (recorded verbatim in the evaluate oracle's error tier).
+                // floor_divide and remainder have none either (probed
                 // 2.5.4: c16 // c16, c16 % 2); typing let them through to the emitter, whose own
                 // NotSupportedException ("Operation FloorDivide not supported for Complex") was the only report.
-                (BinaryOp.CopySign or BinaryOp.NextAfter or BinaryOp.LogAddExp or BinaryOp.LogAddExp2
+                (BinaryOp.ATan2 or BinaryOp.CopySign or BinaryOp.NextAfter or BinaryOp.LogAddExp or BinaryOp.LogAddExp2
                     or BinaryOp.Hypot or BinaryOp.Heaviside or BinaryOp.Fmod
                     or BinaryOp.FloorDivide or BinaryOp.Mod)
                     when common == NPTypeCode.Complex => throw NoLoopNotSupported(_op),
@@ -981,6 +980,7 @@ namespace NumSharp.Backends.Iteration
             BinaryOp.FloorDivide => "floor_divide",
             BinaryOp.Mod => "remainder",
             BinaryOp.Fmod => "fmod",
+            BinaryOp.ATan2 => "arctan2",
             BinaryOp.CopySign => "copysign",
             BinaryOp.NextAfter => "nextafter",
             BinaryOp.LogAddExp => "logaddexp",
@@ -1015,7 +1015,23 @@ namespace NumSharp.Backends.Iteration
             _ => false,
         };
 
+        /// <summary>NumPy's name of a ufunc of one operand that has float loops and no complex one, whose dtype rule is
+        /// otherwise the general one.</summary>
+        /// <param name="op">The operation.</param>
+        /// <returns>The name; null for every other operation.</returns>
+        private static string RealOnlyName(UnaryOp op) => op switch
+        {
+            UnaryOp.Floor => "floor",
+            UnaryOp.Ceil => "ceil",
+            UnaryOp.Truncate => "trunc",
+            UnaryOp.Cbrt => "cbrt",
+            UnaryOp.Deg2Rad => "deg2rad",
+            UnaryOp.Rad2Deg => "rad2deg",
+            _ => null,
+        };
+
         /// <inheritdoc/>
+        /// <exception cref="TypeError">NumPy has no loop for the operand's dtype.</exception>
         internal override NDExprTypeInfo InferNode(
             NPTypeCode[] inputTypes, Dictionary<NDExpr, NPTypeCode> nodeTypes)
         {
@@ -1074,16 +1090,14 @@ namespace NumSharp.Backends.Iteration
                         "safely coerced to any supported types according to the casting rule ''safe''");
                 result = NPTypeCode.Byte;
             }
-            else if ((_op == UnaryOp.Floor || _op == UnaryOp.Ceil || _op == UnaryOp.Truncate)
-                     && childType == NPTypeCode.Complex)
+            else if (childType == NPTypeCode.Complex && RealOnlyName(_op) is { } ufunc)
             {
-                // np.floor / np.ceil / np.trunc have no complex loop. Typing let a complex child through to the
-                // emitter, whose NotSupportedException ("Unary operation Floor not supported for Complex") was the
-                // only report; NumPy raises its coercion TypeError, and so does the library's np.floor.
+                // Typing let a complex child through to the emitter, whose NotSupportedException ("Unary operation
+                // Floor not supported for Complex") was the only report; NumPy raises its coercion TypeError, and so
+                // does the library's np.floor.
                 throw new TypeError(
-                    $"ufunc '{(_op == UnaryOp.Floor ? "floor" : _op == UnaryOp.Ceil ? "ceil" : "trunc")}' not supported " +
-                    "for the input types, and the inputs could not be safely coerced to any supported types according " +
-                    "to the casting rule ''safe''");
+                    $"ufunc '{ufunc}' not supported for the input types, and the inputs could not be safely coerced " +
+                    "to any supported types according to the casting rule ''safe''");
             }
             else if (_op == UnaryOp.Real || _op == UnaryOp.Imag)
             {

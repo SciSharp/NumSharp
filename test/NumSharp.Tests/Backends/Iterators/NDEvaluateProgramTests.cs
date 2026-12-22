@@ -1,4 +1,6 @@
 using System;
+using System.Linq;
+using System.Threading;
 using NumSharp.Backends.Iteration;
 using NumSharp.Backends.Kernels;
 
@@ -141,6 +143,41 @@ namespace NumSharp.Tests.Backends.Iterators
             // A positional tree with a repeated input is NOT the dedup pattern of a*b (two streams vs one).
             Assert.AreNotSame(embedded, (NDExpr.Input(0) * NDExpr.Input(0)).GetProgram(new[] { a }));
             Assert.AreSame(((NDExpr)a * a).GetProgram(null), (NDExpr.Input(0) * NDExpr.Input(0)).GetProgram(new[] { a }));
+        }
+
+        /// <summary>
+        ///     Threads that evaluate a structure for the first time at the same moment get one program, as later callers do: each
+        ///     of them builds one, and the first to be published serves all.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception when two of them hold different
+        ///     programs.</exception>
+        /// <remarks>Two tests of this class met over <c>a * b + c</c> that way and failed when the class ran on its own. A new
+        ///     literal per round makes every round a first meeting. Alone, over an emptied cache: a program that another test
+        ///     publishes can fill it, which drops the first of a round.</remarks>
+        [TestMethod, DoNotParallelize]
+        public void StructuralCache_ThreadsThatMeetAStructureTogether_ShareOneProgram()
+        {
+            NDExprProgramCache.Clear();
+            const int threads = 6;
+            var a = Vec(1, 2, 3, 4);
+            var b = Vec(5, 6, 7, 8);
+            for (int round = 0; round < 40; round++)
+            {
+                double literal = 7000.5 + round;
+                var programs = new NDExprProgram[threads];
+                using var together = new Barrier(threads);
+                var workers = Enumerable.Range(0, threads).Select(i => new Thread(() =>
+                {
+                    var tree = round % 2 == 0 ? (NDExpr)a * b + literal : NDExpr.Input(0) * NDExpr.Input(1) + literal;
+                    together.SignalAndWait();
+                    programs[i] = tree.GetProgram(round % 2 == 0 ? null : new[] { a, b });
+                })).ToArray();
+                foreach (var worker in workers)
+                    worker.Start();
+                foreach (var worker in workers)
+                    worker.Join();
+                Assert.AreEqual(1, programs.Distinct().Count(), $"round {round}: one structure, one program");
+            }
         }
 
         [TestMethod]
@@ -429,24 +466,27 @@ namespace NumSharp.Tests.Backends.Iterators
         // The N-ary input broadcast
         // =====================================================================
 
+        /// <summary>
+        ///     Operands that do not broadcast are reported as NumPy's statements report them: <c>a * b</c> fits, and the addition
+        ///     that fails sees its result and <c>c</c>. The one N-ary broadcast knows all the operands and named the three.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception when the text is another one.</exception>
         [TestMethod]
-        public void Broadcast_Mismatch_ListsEveryOperandShape_LikeNumPy()
+        public void Broadcast_Mismatch_ListsTheFailingStatementsShapes_LikeNumPy()
         {
             var a = np.arange(6).astype(NPTypeCode.Double).reshape(2, 3);
             var b = np.arange(6).astype(NPTypeCode.Double).reshape(2, 3);
             var c = Vec(1, 2, 3, 4);
 
-            // NumPy: ValueError: operands could not be broadcast together with shapes (2,3) (2,3) (4,)
-            // (trailing space included). The old pairwise fold could only name the running shape
-            // and the offending operand.
+            // NumPy: ValueError: operands could not be broadcast together with shapes (2,3) (4,) (trailing space included)
             var ex = Assert.ThrowsException<IncorrectShapeException>(() => np.evaluate((NDExpr)a * b + c));
-            Assert.AreEqual("operands could not be broadcast together with shapes (2,3) (2,3) (4,) ", ex.Message);
+            Assert.AreEqual("operands could not be broadcast together with shapes (2,3) (4,) ", ex.Message);
 
             var exr = Assert.ThrowsException<IncorrectShapeException>(() => np.evaluate(NDExpr.Sum((NDExpr)a * b + c)));
-            Assert.AreEqual("operands could not be broadcast together with shapes (2,3) (2,3) (4,) ", exr.Message);
+            Assert.AreEqual("operands could not be broadcast together with shapes (2,3) (4,) ", exr.Message);
 
             var exa = Assert.ThrowsException<IncorrectShapeException>(() => np.evaluate(NDExpr.Sum((NDExpr)a * b + c, axis: 0)));
-            Assert.AreEqual("operands could not be broadcast together with shapes (2,3) (2,3) (4,) ", exa.Message);
+            Assert.AreEqual("operands could not be broadcast together with shapes (2,3) (4,) ", exa.Message);
         }
 
         [TestMethod]

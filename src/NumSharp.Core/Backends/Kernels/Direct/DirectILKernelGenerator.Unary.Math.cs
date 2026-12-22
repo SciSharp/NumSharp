@@ -44,7 +44,7 @@ namespace NumSharp.Backends.Kernels
             if (op == UnaryOp.Conjugate && type != NPTypeCode.Complex)
                 return;
             if ((op == UnaryOp.Floor || op == UnaryOp.Ceil || op == UnaryOp.Truncate || op == UnaryOp.Round) &&
-                (type == NPTypeCode.Boolean || type.IsInteger()))
+                (type is NPTypeCode.Boolean or NPTypeCode.Char || type.IsInteger()))
                 return;
 
             // Special handling for decimal

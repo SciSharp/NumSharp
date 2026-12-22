@@ -7,19 +7,21 @@ namespace NumSharp.Tests
     public partial class OpenBugsNDExprTests
     {
         // ============================================================================
-        //  FINDING 5: some nodes refuse with a .NET exception, and some do not refuse at all.
+        //  FINDING 5, fixed 2026-12-22: some nodes refused with a .NET exception, and some did not refuse at all. The wider
+        //  coverage is NDEvaluateRefusalTests and the oracle's block C19.
         //
         //  The error side of every factory was compared with NumPy 2.5.4 (class, then text):
         //    - 67 one-operand and 35 two-operand factories over 16 dtypes and all 256 dtype pairs, 10,032 calls: the class
-        //      differs only for complex Cbrt / Deg2Rad / Rad2Deg / ATan2, which reach the IL emitter's
-        //      NotSupportedException because their loop check is missing (NDExpr.Typing.cs refuses the others first).
+        //      differed only for complex Cbrt / Deg2Rad / Rad2Deg / ATan2, which reached the IL emitter's
+        //      NotSupportedException because their loop check was missing (NDExpr.Typing.cs refused the others first).
         //    - 2,477 calls whose error depends on a shape, an axis, an empty operand, a literal out of range, out= or
-        //      where=. np.average, np.select and np.power are right in NumSharp; their nodes are not:
-        //        * Average(x, w, axis) BROADCASTS the weights. NumPy aligns one-dimensional weights with the axis, so for a
-        //          square x and axis 0 the node weights the wrong axis without an error: [4, 5, 6.33] for [5.29, 6.29, 7.86].
-        //        * Select nonzero-tested a condition np.select refuses, and refused a default np.select wraps (fixed 2026-12-22:
-        //          it is np.select, one node, NDExpr.Select.cs).
-        //        * Power(uint8, -1) named integer powers where NumPy names the literal that does not fit (fixed 2026-12-22).
+        //      where=. np.average, np.select and np.power were right in NumSharp; their nodes were not:
+        //        * Average(x, w, axis) BROADCAST the weights. NumPy aligns one-dimensional weights with the axis, so for a
+        //          square x and axis 0 the node weighted the wrong axis without an error: [4, 5, 6.33] for [5.29, 6.29, 7.86].
+        //        * Select nonzero-tested a condition np.select refuses, and refused a default np.select wraps (it is
+        //          np.select now, one node, NDExpr.Select.cs).
+        //        * Power(uint8, -1) named integer powers where NumPy names the literal that does not fit.
+        //        * operands that do not broadcast were listed all together; NumPy names those of the statement that fails.
         //    - 22,485 calls of every factory over 15 dtypes: no other exception that is not NumPy's.
         //  Two differences are NumSharp-wide, not the node's: a shape mismatch is an IncorrectShapeException (no ValueError)
         //  and a refused out= / where= an ArgumentException. They are not pinned here.
@@ -27,14 +29,14 @@ namespace NumSharp.Tests
         // ============================================================================
 
         /// <summary>
-        ///     A complex operand of a function NumPy has no complex loop for raises NumPy's <see cref="TypeError"/> and text.
-        ///     Today four nodes raise <see cref="NotSupportedException"/> ("Unary operation Cbrt not supported for
-        ///     Complex"), so a <c>catch (TypeError)</c> that guards np.cbrt does not guard the fused call.
+        ///     Regression pin (fixed 2026-12-22): a complex operand of a function NumPy has no complex loop for raises NumPy's
+        ///     <see cref="TypeError"/> and text. Four nodes raised <see cref="NotSupportedException"/> ("Unary operation Cbrt not
+        ///     supported for Complex"), so a <c>catch (TypeError)</c> that guards np.cbrt did not guard the fused call.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while a node raises another
-        ///     class.</exception>
-        /// <remarks><c>NDExpr.Fabs</c> is the control: its loop check exists, so it already raises NumPy's error.</remarks>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-weakspots-2026-12-22-complex-loop-refusals")]
+        /// <exception cref="Exception">The assertion framework's failure exception when a node raises another
+        ///     class again.</exception>
+        /// <remarks><c>NDExpr.Fabs</c> is the control: its loop check always existed.</remarks>
+        [TestMethod]
         public void ComplexOperandWithoutALoop_RaisesNumPysTypeError()
         {
             using var c = np.array(new System.Numerics.Complex[] { 1, 2 });
@@ -228,14 +230,15 @@ namespace NumSharp.Tests
         }
 
         /// <summary>
-        ///     floor, ceil and trunc of a char array have one dtype in both spellings. The node keeps char, as every integer
-        ///     dtype keeps its own (NumPy's integer loops of the three are the identity); np.floor returns float64.
+        ///     Regression pin (fixed 2026-12-22): floor, ceil and trunc of a char array have one dtype in both spellings. The node
+        ///     kept char, as every integer dtype keeps its own (NumPy's integer loops of the three are the identity); np.floor
+        ///     returned float64.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while the two spellings
-        ///     disagree.</exception>
+        /// <exception cref="Exception">The assertion framework's failure exception when the two spellings disagree
+        ///     again.</exception>
         /// <remarks>char is NumSharp's own dtype and has no NumPy answer; uint16, its NumPy twin, is the control and keeps its
-        ///     dtype in both. The eager functions are the likelier side to change.</remarks>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-weakspots-2026-12-22-char-rounding-dtype")]
+        ///     dtype in both.</remarks>
+        [TestMethod]
         public void RoundingAChar_HasOneDtypeInBothSpellings()
         {
             using (new AssertionScope())
