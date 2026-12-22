@@ -105,7 +105,9 @@ internal static unsafe class DoubleHyperbolic
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     internal static long Prefix(double* src, double* dst, long n, bool cosh)
     {
-        long start = Avx512F.IsSupported ? PrefixWide(src, dst, n, cosh) : 0;
+        long start = 0;
+        if (Avx512F.IsSupported)
+            start = cosh ? PrefixWide<Even>(src, dst, n) : PrefixWide<Odd>(src, dst, n);
         // A partial eight-lane group can still have four valid lanes.
         return start + PrefixFour(src + start, dst + start, n - start, cosh);
     }
@@ -188,9 +190,13 @@ internal static unsafe class DoubleHyperbolic
         return Vector512.ConditionalSelect(lower, small, big);
     }
 
+    private readonly struct Even { }
+    private readonly struct Odd { }
+
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static long PrefixWide(double* src, double* dst, long n, bool cosh)
+    private static long PrefixWide<T>(double* src, double* dst, long n) where T : struct
     {
+        bool cosh = typeof(T) == typeof(Even);
         long i = 0;
         for (; i <= n - 8; i += 8)
         {

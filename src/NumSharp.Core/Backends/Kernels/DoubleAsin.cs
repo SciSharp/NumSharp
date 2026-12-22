@@ -200,6 +200,13 @@ internal static unsafe class DoubleAsin
 
     internal static bool TryAcos(double* src, double* dst, long count)
     {
+        if (count >= 8)
+        {
+            var a = Vector512.Abs(Vector512.Load(src));
+            if (Vector512.LessThanAll(a, W(1e-6)) ||
+                BitOperations.PopCount(Vector512.GreaterThanOrEqual(a, W(1)).ExtractMostSignificantBits()) > 2)
+                return false;
+        }
         long i = 0;
         for (; i <= count - 8; i += 8)
         {

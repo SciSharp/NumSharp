@@ -617,6 +617,40 @@ namespace NumSharp.Backends.Kernels
             }
         }
 
+        // For compact integer ranges the lookup fits in two registers.
+        // Test all lanes before each store. A wider input resumes at the
+        // first incomplete vector using the regular table or scalar path.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static long RegisterLookup<T>(T* src, double* dst, long n, double* center)
+            where T : unmanaged, IBinaryInteger<T>
+        {
+            int bias = T.IsNegative(T.AllBitsSet) ? 8 : 0;
+            var low = Vector512.Load(center - bias);
+            var high = Vector512.Load(center - bias + 8);
+            long i = 0;
+            if (sizeof(T) == 4)
+            {
+                var delta = Vector256.Create(bias);
+                for (; i <= n - 8; i += 8)
+                {
+                    var index = Vector256.Load((int*)src + i) + delta;
+                    if (Vector256.GreaterThanAny(index.AsUInt32(), Vector256.Create(15u))) break;
+                    Avx512F.PermuteVar8x64x2(low, Avx512F.ConvertToVector512Int64(index), high).Store(dst + i);
+                }
+            }
+            else
+            {
+                var delta = Vector512.Create((long)bias);
+                for (; i <= n - 8; i += 8)
+                {
+                    var index = Vector512.Load((long*)src + i) + delta;
+                    if (Vector512.GreaterThanAny(index.AsUInt64(), Vector512.Create(15UL))) break;
+                    Avx512F.PermuteVar8x64x2(low, index, high).Store(dst + i);
+                }
+            }
+            return i;
+        }
+
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private long Wide<T>(T* src, double* dst, long n) where T : unmanaged, IBinaryInteger<T>
         {
@@ -632,6 +666,8 @@ namespace NumSharp.Backends.Kernels
                         // could wrap their largest values into the table.
                         int bias = T.IsNegative(T.AllBitsSet) ? Radius : 0;
                         double* center = values + Radius;
+                        if (Avx512F.IsSupported)
+                            i = RegisterLookup(src, dst, n, center);
                         if (sizeof(T) == 4)
                         {
                             var limit = Vector128.Create((uint)(Radius + bias - 1));
@@ -692,6 +728,8 @@ namespace NumSharp.Backends.Kernels
                             i = end;
                         }
                     }
+                    if (Avx512F.IsSupported && i == 0)
+                        i = RegisterLookup(src, dst, n, values + radius);
                     if (HasConstantTails && Avx2.IsSupported)
                     {
                         // Clamp in the input type before treating the indices

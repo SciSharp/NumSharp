@@ -53,6 +53,15 @@ namespace NumSharp.Backends
                 throw Backends.Strings.NDStringUfuncs.NoLoop("multiply", promoted, promoted);
             }
             NPTypeCode dtype = DTypePromotion.PromoteTypes(a.typecode, b.typecode);
+            if (leading.NDim == 1 && leading.size >= 8 && dtype != NPTypeCode.Boolean &&
+                a.typecode == dtype && b.typecode == dtype && Kernels.DirectILKernelGenerator.Enabled)
+            {
+                var result = NDArray.ForOverwrite(dtype, new Shape(leading.size, 3), this);
+                if (Kernels.CrossProduct.TryBatch(a, b, result))
+                    return MoveAxis(result, new[] { -1 }, new[] { NormalizeCrossAxis(axisc, 2, "axisc") });
+                result.Dispose();
+            }
+
             a = a.astype(dtype);
             b = b.astype(dtype);
 

@@ -93,7 +93,7 @@ internal static unsafe class Exponentials
                 : 512;
             if (gathered) limit = SmallLimit;
             if (!(Math.Abs(x) < limit) ||
-                (op == UnaryOp.Expm1 && Math.Abs(x) >= SmallLimit && x >= -0.6931472 && x <= 0.4054652))
+                (op == UnaryOp.Expm1 && !(Avx512F.IsSupported && OperatingSystem.IsLinux()) && Math.Abs(x) >= SmallLimit && x >= -0.6931472 && x <= 0.4054652))
                 if (++rejected > 5) return false;
         }
         return true;
@@ -136,7 +136,7 @@ internal static unsafe class Exponentials
             for (; i <= n - 16; i += 16)
             {
                 var x = Vector512.Load(src + i);
-                (binary ? NDFloatMath.Exp2Wide(x) : NDFloatMath.Exp(x)).Store(dst + i);
+                (binary ? NDFloatMath.Exp2Wide(x) : NDFloatMath.ExpWide(x)).Store(dst + i);
             }
         for (; i <= n - 8; i += 8)
         {
@@ -177,9 +177,72 @@ internal static unsafe class Exponentials
         else Double4<T>(src, dst, n);
     }
 
+    // For -ln(2) < x < ln(1.5), Expm1F narrows the double result
+    // once. Approximate (expm1(x)-x)/x² with 12 Chebyshev nodes on
+    // that interval (mpmath, 85 digits). Reserve 64 double ulps on
+    // each side of a float midpoint for the original scalar kernel.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector512<double> SmallSingle(Vector512<double> x, out Vector512<double> retry)
+    {
+        var a = Avx512F.FusedMultiplyAdd(x, D8(1.4258650069756686e-10), D8(2.08341070235923e-9));
+        var b = Avx512F.FusedMultiplyAdd(x, D8(2.505897151922812e-8), D8(2.7557645684119715e-7));
+        var c = Avx512F.FusedMultiplyAdd(x, D8(2.7557310718136534e-6), D8(2.4801586721630615e-5));
+        var d = Avx512F.FusedMultiplyAdd(x, D8(0.00019841269844943433), D8(0.0013888888889289552));
+        var e = Avx512F.FusedMultiplyAdd(x, D8(0.008333333333333047), D8(0.0416666666666657));
+        var f = Avx512F.FusedMultiplyAdd(x, D8(1.0 / 6), D8(0.5));
+        var x2 = x * x;
+        var x4 = x2 * x2;
+        var p = Avx512F.FusedMultiplyAdd(x4, Avx512F.FusedMultiplyAdd(x2, a, b),
+            Avx512F.FusedMultiplyAdd(x2, c, d));
+        p = Avx512F.FusedMultiplyAdd(x4, p, Avx512F.FusedMultiplyAdd(x2, e, f));
+        var y = Avx512F.FusedMultiplyAdd(x2, p, x);
+        var bits = (y.AsInt64() + Vector512.Create(64L - (1L << 28))) & Vector512.Create(0x1fffffffL);
+        retry = Vector512.LessThan(bits, Vector512.Create(129L)).AsDouble();
+        return Vector512.ConditionalSelect(Vector512.Equals(x, Vector512<double>.Zero), x, y);
+    }
+
+    // Outside the band, round expf to float before the subtraction.
+    // Splitting at the vector level lets mixed inputs retain both
+    // rounding rules without a scalar call for every small lane.
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void MixedSingle(float* src, float* dst, long n)
+    {
+        long i = 0;
+        for (; i <= n - 8; i += 8)
+        {
+            var x = Avx512F.ConvertToVector512Double(Vector256.Load(src + i));
+            var band = Vector512.GreaterThan(x, D8(NDLog1pExpm1Math.Expm1BandLowF)) &
+                       Vector512.LessThan(x, D8(NDLog1pExpm1Math.Expm1BandHighF));
+            var valid = Vector512.LessThan(Vector512.Abs(x), D8(86));
+            Vector256<float> y = default;
+            if (band.AsInt64() != Vector512.Create(-1L))
+            {
+                var exp = ExpF(x);
+                // Multiplication by 32/log(2) can change the low bits
+                // of the scalar reduction. Keep 64 double ulps clear
+                // of the final expf midpoint, including x = 32.564632f.
+                var bits = (exp.AsInt64() + Vector512.Create(64L - (1L << 28))) & Vector512.Create(0x1fffffffL);
+                valid &= band | Vector512.GreaterThan(bits, Vector512.Create(128L)).AsDouble();
+                y = Avx512F.ConvertToVector256Single(exp) - Vector256.Create(1f);
+            }
+            if (band != Vector512<double>.Zero)
+            {
+                var t = SmallSingle(x & band, out var uncertain);
+                valid &= ~uncertain;
+                y = Vector256.ConditionalSelect(Avx512F.ConvertToVector256Int32(band.AsInt64()).AsSingle(),
+                    Avx512F.ConvertToVector256Single(t), y);
+            }
+            y.Store(dst + i);
+            if ((~valid) != Vector512<double>.Zero)
+                Repair(src + i, dst + i, (uint)(~valid).ExtractMostSignificantBits());
+        }
+        for (; i < n; i++) dst[i] = NDLog1pExpm1Math.Expm1F(src[i]);
+    }
+
     private static void Expm1Single(float* src, float* dst, long n)
     {
-        if (Avx512F.IsSupported) Single8(src, dst, n);
+        if (Avx512F.IsSupported && OperatingSystem.IsLinux()) MixedSingle(src, dst, n);
+        else if (Avx512F.IsSupported) Single8(src, dst, n);
         else Single4(src, dst, n);
     }
 
@@ -316,7 +379,8 @@ internal static unsafe class Exponentials
             else
             {
                 y = ExpF(a);
-                safe &= Vector256.LessThan(abs, D4(86));
+                var bits = (y.AsInt64() + Vector256.Create(64L - (1L << 28))) & Vector256.Create(0x1fffffffL);
+                safe &= Vector256.LessThan(abs, D4(86)) & Vector256.GreaterThan(bits, Vector256.Create(128L)).AsDouble();
             }
             // Round before subtracting one, just like MathF.Exp(x) - 1f.
             (Avx.ConvertToVector128Single(y) - Vector128.Create(1f)).Store(dst + i);
@@ -332,18 +396,45 @@ internal static unsafe class Exponentials
     // Mirror NDLog1pExpm1Math.Expm1Sun for k == 0. Do not fuse the
     // Horner steps. Float32 uses the same double result narrowed once.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static Vector512<double> Small(Vector512<double> x)
+    private static Vector512<double> SmallCorrection(Vector512<double> x, out Vector512<double> h)
     {
         var half = x * D8(0.5);
-        var h = x * half;
+        h = x * half;
         var r = D8(4.00821782732936239552e-06) + h * D8(-2.01099218183624371326e-07);
         r = D8(-7.93650757867487942473e-05) + h * r;
         r = D8(1.58730158725481460165e-03) + h * r;
         r = D8(-3.33333333333331316428e-02) + h * r;
         r = D8(1) + h * r;
         var t = D8(3) - r * half;
-        var e = h * ((r - t) / (D8(6) - x * t));
+        return h * ((r - t) / (D8(6) - x * t));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector512<double> Small(Vector512<double> x)
+    {
+        var e = SmallCorrection(x, out var h);
         return x - (x * e - h);
+    }
+
+    // Match the original double kernel's k = -1, 0 and 1 reductions
+    // without contracting any rounded products into an FMA.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector512<double> Band(Vector512<double> a)
+    {
+        var abs = Vector512.Abs(a);
+        var shift = Vector512.GreaterThan(abs.AsInt64(), Vector512.Create(0x3fd62e42ffffffffL)).AsDouble();
+        var sign = a & D8(-0.0);
+        var hi = a - (shift & (D8(6.93147180369123816490e-01) | sign));
+        var lo = shift & (D8(1.90821492927058770002e-10) | sign);
+        var x = hi - lo;
+        var c = (hi - x) - lo;
+        var e = SmallCorrection(x, out var h);
+        var direct = x - (x * e - h);
+        e = (x * (e - c) - c) - h;
+        var pos = Vector512.ConditionalSelect(Vector512.LessThan(x, D8(-0.25)),
+            D8(-2) * (e - (x + D8(0.5))), D8(1) + D8(2) * (x - e));
+        var scaled = Vector512.ConditionalSelect(Vector512.LessThan(a, D8(0)), D8(0.5) * (x - e) - D8(0.5), pos);
+        return Vector512.ConditionalSelect(shift, scaled, direct);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
@@ -370,14 +461,23 @@ internal static unsafe class Exponentials
             // Outside the normal reduction interval the scalar library
             // rounds overflow and underflow on separate paths.
             var safe = Vector512.LessThan(abs, D8(binary ? 736 : 512));
-            if (minus)
-                safe &= Vector512.LessThan(x, D8(NDLog1pExpm1Math.Expm1BandLow)) |
-                        Vector512.GreaterThan(x, D8(NDLog1pExpm1Math.Expm1BandHigh));
             // exp and exp2 round to one below 2^-54. Avoid feeding
             // subnormals to the reduction. Minus-one lanes are repaired.
             var reduced = Vector512.AndNot(x, Vector512.LessThan(abs, D8(5.551115123125783e-17)));
-            var y = NDFloatMath.ExpReduced(reduced, binary);
-            if (minus) y -= D8(1);
+            Vector512<double> y;
+            if (minus)
+            {
+                var band = Vector512.GreaterThanOrEqual(x, D8(NDLog1pExpm1Math.Expm1BandLow)) &
+                           Vector512.LessThanOrEqual(x, D8(NDLog1pExpm1Math.Expm1BandHigh));
+                y = band.AsInt64() == Vector512.Create(-1L) ? default : NDFloatMath.ExpReduced(reduced) - D8(1);
+                if (band != Vector512<double>.Zero)
+                {
+                    var local = Band(band & reduced);
+                    local = Vector512.ConditionalSelect(Vector512.LessThan(abs, D8(5.551115123125783e-17)), x, local);
+                    y = Vector512.ConditionalSelect(band, local, y);
+                }
+            }
+            else y = NDFloatMath.ExpReduced(reduced, binary);
             y.Store(dst + i);
             uint retry = (uint)(~safe).ExtractMostSignificantBits();
             if (retry != 0) Repair(src + i, dst + i, retry, op);

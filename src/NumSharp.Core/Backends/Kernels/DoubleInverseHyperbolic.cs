@@ -61,7 +61,25 @@ internal static unsafe class DoubleInverseHyperbolic
                 UnaryOp.Atanh => Vector512.GreaterThanOrEqual(Vector512.Abs(x), D(1)),
                 _ => Vector512.GreaterThan(Vector512.Abs(x), D(268435455))
             };
-            if (BitOperations.PopCount(invalid.ExtractMostSignificantBits()) > 4) return false;
+            // A cluster near zero or a pole would repair nearly every
+            // lane. Extend the probe to the next three vectors when
+            // available, including the end of a strided tile.
+            if (op != UnaryOp.Acosh) invalid |= Vector512.LessThan(Vector512.Abs(x), D(1.9073486328125e-6));
+            int rejected = BitOperations.PopCount(invalid.ExtractMostSignificantBits());
+            if (rejected > 2) return false;
+            if (n >= 32 && rejected != 0)
+            {
+                for (int i = 8; i < 32; i += 8)
+                {
+                    var a = Vector512.Load(src + i);
+                    var abs = Vector512.Abs(a);
+                    var miss = op == UnaryOp.Acosh ? Vector512.LessThan(a, D(1)) :
+                        Vector512.LessThan(abs, D(1.9073486328125e-6)) |
+                        Vector512.GreaterThanOrEqual(abs, D(op == UnaryOp.Atanh ? 1 : 268435456));
+                    rejected += BitOperations.PopCount(miss.ExtractMostSignificantBits());
+                }
+                if (rejected > 8) return false;
+            }
         }
         switch (op)
         {

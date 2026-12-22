@@ -334,7 +334,7 @@ namespace NumSharp.Backends
             // fits. Otherwise center the window on the observed range.
             ulong zero = unchecked(0UL - bias);
             if (low >= zero && high - zero < (ulong)bins)
-                low = zero;
+                low = zero >= 128 && high - zero < 128 ? zero - 128 : zero;
             else
             {
                 ulong pad = ((ulong)bins - 1 - (high - low)) >> 1;

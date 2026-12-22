@@ -1,0 +1,103 @@
+using System;
+using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
+
+namespace NumSharp.Backends.Kernels;
+
+/// <summary>
+/// NumPy's cross product over a batch of three-component vectors.
+/// Read the broadcast and component strides directly. Multiplication
+/// rounds in the result dtype before each subtraction. If a result is
+/// nonfinite, the original component loops decide NaN signs and payloads.
+/// </summary>
+internal static unsafe class CrossProduct
+{
+    internal static bool TryBatch(NDArray a, NDArray b, NDArray result)
+    {
+        bool ok = result.typecode switch
+        {
+            NPTypeCode.Byte or NPTypeCode.SByte => Run<byte>(a, b, result),
+            NPTypeCode.Int16 or NPTypeCode.UInt16 or NPTypeCode.Char => Run<ushort>(a, b, result),
+            NPTypeCode.Int32 or NPTypeCode.UInt32 => Run<uint>(a, b, result),
+            NPTypeCode.Int64 or NPTypeCode.UInt64 => Run<ulong>(a, b, result),
+            NPTypeCode.Half => Run<Half>(a, b, result),
+            NPTypeCode.Single => Run<float>(a, b, result),
+            NPTypeCode.Double => Run<double>(a, b, result),
+            NPTypeCode.Complex => Run<Complex>(a, b, result),
+            NPTypeCode.Decimal => Run<decimal>(a, b, result),
+            _ => false
+        };
+        GC.KeepAlive(a);
+        GC.KeepAlive(b);
+        return ok;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static bool Run<T>(NDArray a, NDArray b, NDArray result) where T : unmanaged, INumberBase<T>
+    {
+        var x = (T*)a.Address + a.Shape.offset;
+        var y = (T*)b.Address + b.Shape.offset;
+        var dst = (T*)result.Address;
+        long rx = a.ndim == 1 || a.Shape.dimensions[0] == 1 ? 0 : a.Shape.strides[0];
+        long ry = b.ndim == 1 || b.Shape.dimensions[0] == 1 ? 0 : b.Shape.strides[0];
+        long sx = a.Shape.strides[^1], sy = b.Shape.strides[^1];
+        long n = result.Shape.dimensions[0];
+
+        if (sx == 1 && sy == 1 && rx == 3 && ry == 3)
+        {
+            // A pair of vectors fits in six lanes. The last two lanes
+            // are in the next row, overwritten before returning. Never
+            // load a third row unless it exists.
+            if (Avx2.IsSupported && sizeof(T) == 4)
+            {
+                var left = Vector256.Create(1, 2, 0, 4, 5, 3, 1, 2);
+                var right = Vector256.Create(2, 0, 1, 5, 3, 4, 2, 0);
+                for (; n >= 3; n -= 2, x += 6, y += 6, dst += 6)
+                {
+                    var u = Vector256.Load(x).AsInt32();
+                    var v = Vector256.Load(y).AsInt32();
+                    var p = Avx2.PermuteVar8x32(u, left).As<int, T>() * Avx2.PermuteVar8x32(v, right).As<int, T>();
+                    var q = Avx2.PermuteVar8x32(u, right).As<int, T>() * Avx2.PermuteVar8x32(v, left).As<int, T>();
+                    var r = p - q;
+                    if (typeof(T) == typeof(float) &&
+                        Vector256.GreaterThanAny(Vector256.Abs(r.AsSingle()).AsInt32(), Vector256.Create(0x7f7fffff)))
+                        return false;
+                    r.Store(dst);
+                }
+            }
+            if (Avx512DQ.IsSupported && sizeof(T) == 8)
+            {
+                var left = Vector512.Create(1L, 2, 0, 4, 5, 3, 1, 2);
+                var right = Vector512.Create(2L, 0, 1, 5, 3, 4, 2, 0);
+                for (; n >= 3; n -= 2, x += 6, y += 6, dst += 6)
+                {
+                    var u = Vector512.Load(x).AsInt64();
+                    var v = Vector512.Load(y).AsInt64();
+                    var p = Avx512F.PermuteVar8x64(u, left).As<long, T>() * Avx512F.PermuteVar8x64(v, right).As<long, T>();
+                    var q = Avx512F.PermuteVar8x64(u, right).As<long, T>() * Avx512F.PermuteVar8x64(v, left).As<long, T>();
+                    var r = p - q;
+                    if (typeof(T) == typeof(double) &&
+                        Vector512.GreaterThanAny(Vector512.Abs(r.AsDouble()).AsInt64(), Vector512.Create(0x7fefffffffffffffL)))
+                        return false;
+                    r.Store(dst);
+                }
+            }
+        }
+        for (; n > 0; n--, x += rx, y += ry, dst += 3)
+        {
+            var x0 = Unsafe.ReadUnaligned<T>(x);
+            var x1 = Unsafe.ReadUnaligned<T>(x + sx);
+            var x2 = Unsafe.ReadUnaligned<T>(x + 2 * sx);
+            var y0 = Unsafe.ReadUnaligned<T>(y);
+            var y1 = Unsafe.ReadUnaligned<T>(y + sy);
+            var y2 = Unsafe.ReadUnaligned<T>(y + 2 * sy);
+            dst[0] = unchecked(x1 * y2 - x2 * y1);
+            dst[1] = unchecked(x2 * y0 - x0 * y2);
+            dst[2] = unchecked(x0 * y1 - x1 * y0);
+            if (!T.IsFinite(dst[0]) || !T.IsFinite(dst[1]) || !T.IsFinite(dst[2])) return false;
+        }
+        return true;
+    }
+}

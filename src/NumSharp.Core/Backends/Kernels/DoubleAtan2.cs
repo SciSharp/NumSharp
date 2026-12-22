@@ -70,6 +70,9 @@ namespace NumSharp.Backends.Kernels
 
         internal static bool TryAtan(double* src, double* dst, long n)
         {
+            if (n >= 8 && BitOperations.PopCount(Vector512.LessThan(Vector512.Abs(Vector512.Load(src)),
+                    Vector512.Create(1.0 / 16)).ExtractMostSignificantBits()) > 3)
+                return false;
             long i = WidePrefix(src, null, dst, n);
             if (i == 0) return false;
             for (; i < n; i++) dst[i] = Math.Atan(src[i]);

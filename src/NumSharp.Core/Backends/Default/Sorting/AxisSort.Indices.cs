@@ -24,11 +24,6 @@ internal static unsafe partial class AxisSort
         // One 16-bit offset per key fits either radix workspace.
         ushort* offsets = sizeof(T) == 8 ? (ushort*)c->k64 : (ushort*)c->k32;
         long step = c->inStride;
-        if (step == 0)
-        {
-            for (int i = 0; i < n; i++) *(long*)(dst + i * c->outStride) = i;
-            return true;
-        }
         if (sizeof(T) > 1 && unchecked(ulong.CreateTruncating(*(T*)(src + (n - 1) * step)) - origin) >= 512)
             return false;
         for (int i = 0; i < n; i++)
@@ -72,6 +67,10 @@ internal static unsafe partial class AxisSort
             ulong b = *(ulong*)(src + step) >> 32;
             ulong d = *(ulong*)(src + 2 * step) >> 32;
             if (a == b || a == d || b == d) return false;
+            // The conventional path separates NaNs before radix sorting.
+            // It avoids long high-word runs on inputs rich in special values.
+            for (int j = 0; j < 12; j++)
+                if (!double.IsFinite(*(double*)(src + j * step))) return false;
         }
 
         ulong* packed = (ulong*)c->idx;

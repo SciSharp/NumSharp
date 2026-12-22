@@ -21,7 +21,7 @@ internal static unsafe class MatrixCopy
         long rows = s.dimensions[outer], cols = s.dimensions[inner];
         long rs = s.strides[outer], cs = s.strides[inner];
         // A common flat layout already takes one memcpy.
-        if (rows <= 1 || cols <= 1 || (cs == 1 && rs == cols) || (cs == 0 && rs == 0)) return false;
+        if (rows <= 1 || cols <= 1 || (cs == 1 && rs == cols)) return false;
         int size = src.dtypesize;
         Copy((byte*)src.Address + s.offset * size, rs, cs, (byte*)dst.Address, cols, rows, cols, size);
         return true;
@@ -61,7 +61,11 @@ internal static unsafe class MatrixCopy
     private static void Rows<T>(T* src, long rs, long cs, T* dst, long pitch, long rows, long cols)
         where T : unmanaged
     {
-        if (rs == 0)
+        if (rs == 0 && cs == 0 && pitch == cols)
+        {
+            NumPyMinMaxReduce.FillRun(dst, 1, Unsafe.ReadUnaligned<T>(src), rows * cols);
+        }
+        else if (rs == 0)
         {
             // Copy a repeated row once, including a reversed or strided
             // source. All remaining transfers read a dense row.

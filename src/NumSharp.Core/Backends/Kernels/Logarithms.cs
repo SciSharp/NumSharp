@@ -121,7 +121,8 @@ internal static unsafe class Logarithms
         if (typeof(T) == typeof(float) && op == UnaryOp.Log) return true;
         const int samples = 16;
         long spacing = cols / samples * step;
-        bool bounded = op == UnaryOp.Log10 || (op == UnaryOp.Log1p && OperatingSystem.IsWindows());
+        bool bounded = op == UnaryOp.Log10 && !(OperatingSystem.IsLinux() && Avx512F.IsSupported) ||
+                       op == UnaryOp.Log1p && OperatingSystem.IsWindows();
         float low = OperatingSystem.IsWindows() ? 4f : 0.5f;
         int rejected = 0;
         for (int i = 0; i < samples; i++)

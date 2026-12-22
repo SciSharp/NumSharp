@@ -509,6 +509,30 @@ namespace NumSharp.Backends.Sorting
             // and the key column are both element-sized and would otherwise cap at ~2^31). The scalar
             // BCL argsort path (Decimal, w==0) allocates its own managed buffers and so cannot exceed
             // int range. float16 and complex128 argsort by radix too (ArgKeyWidth).
+            // Each element on a broadcast axis compares equal. Stable
+            // argsort is the same index vector on every line, including
+            // complex and NaN inputs. No radix workspace is needed.
+            if (ctx.inStride == 0 && dst.Shape.IsContiguous)
+            {
+                long* target = (long*)dst.Address + dst.Shape.offset;
+                long width = dst.Shape.strides[axis];
+                if (width == 1)
+                {
+                    for (long i = 0; i < N; i++) target[i] = i;
+                    long bytes = N * sizeof(long);
+                    for (long row = N; row < dst.size; row += N)
+                        Buffer.MemoryCopy(target, target + row, bytes, bytes);
+                    return;
+                }
+                if (width > 1)
+                {
+                    for (long row = 0; row < dst.size; row += N * width)
+                        for (long i = 0; i < N; i++)
+                            NumPyMinMaxReduce.FillRun(target + row + i * width, 1, i, width);
+                    return;
+                }
+            }
+
             int w = ArgKeyWidth(tc);
 
             if (w == 0)

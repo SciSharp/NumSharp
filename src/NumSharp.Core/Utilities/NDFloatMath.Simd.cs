@@ -151,6 +151,29 @@ namespace NumSharp.Utilities
             return Vector256.ConditionalSelect(xminMask, zero, poly);
         }
 
+        // Finite inputs of moderate size need none of the pole,
+        // overflow or gradual-underflow handling in the general loop.
+        // The low bits of the biased integer give the same exponent
+        // adjustment as a float-to-int conversion of the quadrant.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Vector512<float> ExpWide(Vector512<float> x)
+        {
+            if (!Vector512.LessThanAll(Vector512.Abs(x), Vector512.Create(86f))) return Exp(x);
+            var magic = Vector512.Create(RintCvtMagic);
+            var biased = MulAdd(x, Vector512.Create(Log2E), magic);
+            var quadrant = biased - magic;
+            var y = MulAdd(quadrant, Vector512.Create(CodyWaiteLogE2High), x);
+            y = MulAdd(quadrant, Vector512.Create(CodyWaiteLogE2Low), y);
+            var num = MulAdd(Vector512.Create(ExpP5), y, Vector512.Create(ExpP4));
+            num = MulAdd(num, y, Vector512.Create(ExpP3));
+            num = MulAdd(num, y, Vector512.Create(ExpP2));
+            num = MulAdd(num, y, Vector512.Create(ExpP1));
+            num = MulAdd(num, y, Vector512.Create(ExpP0));
+            var den = MulAdd(Vector512.Create(ExpQ2), y, Vector512.Create(ExpQ1));
+            den = MulAdd(den, y, Vector512.Create(ExpQ0));
+            return ((num / den).AsInt32() + (biased.AsInt32() << 23)).AsSingle();
+        }
+
         /// <summary>NumPy 2.4.2's float32 exponential, 16 lanes at a time. See <see cref="Exp(float)"/>.</summary>
         [MethodImpl(MethodImplOptions.AggressiveOptimization | MethodImplOptions.AggressiveInlining)]
         public static Vector512<float> Exp(Vector512<float> x)

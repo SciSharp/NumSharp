@@ -127,6 +127,44 @@ internal static unsafe class SingleAngles
         return true;
     }
 
+    // NumPy HALF_arctan2 widens the arguments and rounds the answer
+    // to float32 *before* narrowing to half. This intermediate rounding
+    // is observable near a half midpoint. Keep NaNs and axis cases in
+    // the exact scalar loop, including signalling NaN payloads.
+    internal static void ApplyHalfAtan2(void* lhs, void* rhs, void* result, long* lhsStrides,
+        long* rhsStrides, long* shape, int ndim, long count)
+    {
+        var y = (Half*)lhs;
+        var x = (Half*)rhs;
+        var dst = (Half*)result;
+        long i = 0;
+        if (count >= 128 && (y + count <= dst || dst + count <= y) && (x + count <= dst || dst + count <= x))
+        {
+            for (; i <= count - 8; i += 8)
+            {
+                var hy = Vector128.Load((ushort*)(y + i));
+                var hx = Vector128.Load((ushort*)(x + i));
+                var first = DirectILKernelGenerator.HalfWiden8V(hy);
+                var second = DirectILKernelGenerator.HalfWiden8V(hx);
+                var v = InvTan(ConvertToVector512Double(first), ConvertToVector512Double(second), true);
+                var lower = (v.AsInt64() + Vector512.Create(128L - Halfway)) & Vector512.Create(2 * Halfway - 1);
+                var mask = (uint)Vector512.LessThan(lower, Vector512.Create(257L)).ExtractMostSignificantBits();
+                var mag = Vector128.Create((ushort)0x7fff);
+                var last = Vector128.Create((ushort)0x7bff);
+                var bad = Vector128.GreaterThan(hy & mag, last) | Vector128.GreaterThan(hx & mag, last) |
+                          Vector128.Equals(hx & mag, Vector128<ushort>.Zero);
+                mask |= bad.ExtractMostSignificantBits();
+                DirectILKernelGenerator.HalfNarrow8V(ConvertToVector256Single(v)).Store((ushort*)(dst + i));
+                for (; mask != 0; mask &= mask - 1)
+                {
+                    long at = i + BitOperations.TrailingZeroCount(mask);
+                    dst[at] = DirectILKernelGenerator.ATan2HalfNumPy(y[at], x[at]);
+                }
+            }
+        }
+        for (; i < count; i++) dst[i] = DirectILKernelGenerator.ATan2HalfNumPy(y[i], x[i]);
+    }
+
     internal static void ApplyAtan2(void* lhs, void* rhs, void* result, long* lhsStrides,
         long* rhsStrides, long* shape, int ndim, long count)
     {
