@@ -176,6 +176,24 @@ namespace NumSharp.Backends.Iteration
         internal ConstNode ForReader(ConstNode literal)
             => (_literals ??= new HashSet<ConstNode>(ReferenceEqualityComparer.Instance)).Add(literal) ? literal : literal.Copy();
 
+        /// <summary>The distinct objects met so far that the tree calls, in first-visit order.</summary>
+        public readonly List<object> Callees = new();
+
+        /// <summary>The number of an object the tree calls, adding it the first time it is met.</summary>
+        /// <param name="callee">The object, compared by reference.</param>
+        /// <returns>Its position in <see cref="Callees"/>, or its number in <see cref="Numbering"/>, which has met them
+        /// all.</returns>
+        public int NumberOf(object callee)
+        {
+            if (Numbering is not null)
+                return Numbering.IndexOf(callee);
+            int known = Callees.FindIndex(c => ReferenceEquals(c, callee));
+            if (known >= 0)
+                return known;
+            Callees.Add(callee);
+            return Callees.Count - 1;
+        }
+
         /// <summary>The operand number of an array, adding it the first time it is met.</summary>
         /// <param name="array">The array, compared by reference: two views of one buffer are two operands.</param>
         /// <returns>Its position in <see cref="Operands"/>, or its number in <see cref="Numbering"/>, where every leaf has one
@@ -656,25 +674,12 @@ namespace NumSharp.Backends.Iteration
 
     public sealed partial class CallNode
     {
-        /// <summary>The same call over other arguments: it reuses the registered slot and method, so rebuilding a tree registers
-        ///     nothing.</summary>
-        /// <param name="source">The node to copy.</param>
-        /// <param name="args">One argument per parameter; read into an array of the node's own.</param>
-        private CallNode(CallNode source, NDExpr[] args)
-        {
-            _kind = source._kind;
-            _method = source._method;
-            _delegateType = source._delegateType;
-            _slotId = source._slotId;
-            _args = ReadsAll(args);
-            _paramCodes = source._paramCodes;
-            _returnCode = source._returnCode;
-            _signatureId = source._signatureId;
-        }
-
         /// <inheritdoc/>
+        /// <remarks>The object the call needs gets its number, and the bound node does not hold it: a program outlives the
+        ///     expression it was built from.</remarks>
         internal override NDExpr BindNode(NDExprBindContext ctx)
         {
+            int number = _callee is null ? _number : ctx.NumberOf(_callee);   // before the arguments, as HashNode takes it
             NDExpr[]? rebound = null;
             for (int i = 0; i < _args.Length; i++)
             {
@@ -689,7 +694,7 @@ namespace NumSharp.Backends.Iteration
                     rebound[i] = b;
             }
 
-            return rebound is null ? this : new CallNode(this, rebound);
+            return rebound is null && number == _number ? this : new CallNode(this, rebound ?? _args, number);
         }
     }
 

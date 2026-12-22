@@ -25,8 +25,7 @@ The csproj is an **Exe** (not a library) with `OutputType=Exe`,
 `AllowUnsafeBlocks=true`, multi-targets `net8.0;net10.0`. It builds against
 **NumSharp's public API only** (no `InternalsVisibleTo` grant): `NDIterRef`,
 `NDExpr`, `GeneratedDelegates.InnerLoopCount` (kernel-cache observability),
-`DelegateSlots.RegisteredCount`, and raw buffer writes via `NDArray.Unsafe.Address`
-are all public surface.
+and raw buffer writes via `NDArray.Unsafe.Address` are all public surface.
 
 Current demo defaults (in `MnistMlp/Program.cs`):
 - `Epochs = 100`, `BatchSize = 128`
@@ -218,7 +217,7 @@ cache-hit on every subsequent forward/backward pass.
 
 | File | What it does |
 |---|---|
-| `Program.cs` | Entry point. Loads data, builds 2-FC model, runs fusion probe, trains via MlpTrainer, runs the **serialization + callbacks showcase** (weights→.npz + architecture→JSON, rebuild-from-JSON and reload — random 8.9% → restored 99.90%, then a 12-epoch fit driven by EarlyStopping + ReduceLROnPlateau + ModelCheckpoint + CSVLogger with `validationSplit: 0.1` and `ClipNorm = 1.0`) and the **regularization + normalization showcase** (Dense→BatchNorm→Dropout→Dense + L2, 8 epochs; then the same input forwarded with `Training` false twice and true once, showing eval is deterministic and train differs), reports IL-kernel cache + delegate-slot counts. Both showcases are deliberately SEPARATE short runs so the headline 100-epoch numbers stay comparable across commits. |
+| `Program.cs` | Entry point. Loads data, builds 2-FC model, runs fusion probe, trains via MlpTrainer, runs the **serialization + callbacks showcase** (weights→.npz + architecture→JSON, rebuild-from-JSON and reload — random 8.9% → restored 99.90%, then a 12-epoch fit driven by EarlyStopping + ReduceLROnPlateau + ModelCheckpoint + CSVLogger with `validationSplit: 0.1` and `ClipNorm = 1.0`) and the **regularization + normalization showcase** (Dense→BatchNorm→Dropout→Dense + L2, 8 epochs; then the same input forwarded with `Training` false twice and true once, showing eval is deterministic and train differs), reports the IL-kernel cache count. Both showcases are deliberately SEPARATE short runs so the headline 100-epoch numbers stay comparable across commits. |
 | `MnistLoader.cs` | IDX parser (big-endian) + learnable synthetic fallback (shared class templates across train/test, sigma=2.5 noise). |
 | `FullyConnectedFused.cs` | FC with bias + optional fused activation. Three NDIter kernels (two forward, one backward), cache keys are stable strings. |
 | `SoftmaxCrossEntropy.cs` | Combined loss computed in LOG space (log-softmax via log-sum-exp) so extreme logits give the true loss — a clipped softmax-then-log caps at -log(eps) ≈ 16.1 where e.g. logits (-1000, 0) should give 1000 (Keras from_logits=True parity, oracle-pinned). Caches softmax; (softmax-labels)/batch backward. Also ships `OneHot` helper. |
@@ -433,7 +432,6 @@ filing: NDIter broadcast-operand inner-loop throughput vs the Direct kernels.
 
 **Instrumentation (after a 100-epoch run):**
 - IL kernel cache entries: delta of 10 (unique fused expressions + probe paths)
-- NDExpr delegate slots: 0 (pure DSL, no captured lambdas)
 
 ---
 

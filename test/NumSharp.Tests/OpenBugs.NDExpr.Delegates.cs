@@ -1,6 +1,4 @@
 using System;
-using System.Collections;
-using System.Reflection;
 using System.Runtime.CompilerServices;
 using AwesomeAssertions.Execution;
 using NumSharp.Backends.Iteration;
@@ -10,113 +8,68 @@ namespace NumSharp.Tests
     public partial class OpenBugsNDExprTests
     {
         // ============================================================================
-        //  FINDING 12: a C# lambda takes the slow Call route, and the route keeps everything it ever saw.
+        //  FINDING 12, FIXED 2026-12-22: a C# lambda took the slow Call route, and the route kept everything it ever saw.
         //
-        //  CallNode compiles a static method group to a direct `call` (0.33 ns per element). Everything else goes through
-        //  DelegateSlots, a process-wide dictionary of strong references: the kernel holds the slot's number and looks the
-        //  delegate up PER ELEMENT. A lambda that captures nothing is no exception, because the C# compiler gives it a target
-        //  (its closure singleton). Per element, net10.0 / net8.0: lambda 3.35 / 4.28 ns, np.vectorize(lambda) 3.43 / 4.48, a
-        //  C# loop calling the same lambda 0.43 / 0.47.
+        //  CallNode compiled a static method group to a direct `call`. Everything else went through DelegateSlots, a
+        //  process-wide dictionary of strong references: the kernel held the slot's number and looked the delegate up PER
+        //  ELEMENT, a lambda that captures nothing included, because the C# compiler gives it a target (its closure singleton).
         //
-        //  Neighbours:
-        //    - Slots are never released. A closure created per call (np.vectorize(v => v * k) inside a method) leaves its
-        //      delegate, what it captured (arrays included) and one compiled kernel behind, every time.
-        //    - A static method group is called through its MethodInfo, so a MULTICAST delegate of static methods runs its
-        //      last handler only, where invoking it runs all of them.
-        //    - np.vectorize with a tuple-returning function runs one fused pass per output and calls the function in each:
-        //      NumPy calls it once per element. The class remarks say so and call it identical for a pure function; for a
-        //      generator, a counter or a random draw the outputs do not belong together.
+        //  The object a call needs is an input of the evaluation now (NDExpr.Callees.cs): numbered like an array, published for
+        //  the thread while the evaluation runs, and loaded once by the kernel's prologue. A delegate to one instance method,
+        //  which is what a lambda is, is called as that method. Net10.0:
+        //                                                    before     now
+        //        a lambda, per element                       3.1 ns     0.23 (a static method: 0.23)
+        //        np.vectorize(closure), per element          3.1        0.31
+        //        Expression.Compile()'s delegate             2.7        0.84
+        //        a new closure per call, 8 elements        169 us       0.49
+        //
+        //  Neighbours, fixed with it:
+        //    - Slots were never released. A closure created per call left its delegate, what it captured (arrays included) and
+        //      one compiled kernel behind, every time. Nothing global holds one now, and closures of one lambda share a kernel.
+        //    - A static method group is called through its MethodInfo, so a MULTICAST delegate of static methods ran its
+        //      last handler only, where invoking it runs all of them. Such a delegate is invoked.
+        //    - np.vectorize with a tuple-returning function ran one fused pass per output and called the function in each.
+        //      It is one pass, whose further components are put aside as the function returns them.
         //  Not problems (checked): a delegate that throws (the exception arrives, the tree still works), one that calls
         //  np.evaluate, even on the tree it is in. Different by design of a fused pass: Where(cond, Call, x) calls the
         //  delegate for the chosen elements only, and two delegates of one tree are called alternately.
         //
-        //  The fix: load the delegates once in the kernel's prologue, from the parameter block of the call, not from a static
-        //  table; then nothing global keeps them. Take the direct route only for a single-cast delegate.
+        //  The wider coverage is NDExprCalleeTests and np.vectorize.Test.
         // ============================================================================
 
         /// <summary>
-        ///     The kernel loads a delegate once per call, so what happens to its slot afterwards does not matter. Today it
-        ///     looks the slot up for every element: when the first call removes the slot, the second element raises
-        ///     <see cref="System.Collections.Generic.KeyNotFoundException"/>.
+        ///     Regression pin (fixed 2026-12-22): the kernel loads the object it calls once per inner loop, so what happens to the
+        ///     evaluation's list afterwards does not matter. It looked a delegate up for every element.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while the lookup happens per
-        ///     element.</exception>
-        /// <remarks>
-        ///     The delegate removes ITS OWN slot, through the private table, during its first call: an exact, clock-free sign
-        ///     of when the lookup happens, that touches no other test's delegates. A fix that drops the table makes the field
-        ///     null here and passes.
-        /// </remarks>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-weakspots-2026-12-22-delegate-lookup-per-element")]
+        /// <exception cref="Exception">The assertion framework's failure exception when the lookup happens per element
+        ///     again.</exception>
+        /// <remarks>The delegate withdraws the list during its first call: an exact, clock-free sign of when it is read. A kernel
+        ///     that asked again at the second element would find nothing.</remarks>
+        [TestMethod]
         public void DelegateNode_LoadsItsDelegateOncePerCall()
         {
             using var x = np.array(new double[] { 1, 2, 3, 4 });
-            var table = typeof(DelegateSlots).GetField("_delegates", BindingFlags.NonPublic | BindingFlags.Static)?.GetValue(null) as IDictionary;
-            int slot = -1, calls = 0;
-            Func<double, double> removesItsSlot = v =>
+            int calls = 0;
+            Func<double, double> withdraws = v =>
             {
                 if (calls++ == 0)
-                    table?.Remove(slot);
-                return v;
+                    NDExprCallees.Enter(null);
+                return v + calls;
             };
-            slot = DelegateSlots.RegisterDelegate(removesItsSlot);
-
-            double[] values = null;
-            Action act = () =>
-            {
-                using var r = np.evaluate(NDExpr.Call(removesItsSlot, x));
-                values = r.ToArray<double>();
-            };
-            using (new AssertionScope())
-            {
-                act.Should().NotThrow("one evaluation needs one lookup");
-                values.Should().Equal(new double[] { 1, 2, 3, 4 }, "the delegate returns its argument");
-            }
+            using var r = np.evaluate(NDExpr.Call(withdraws, x));
+            r.ToArray<double>().Should().Equal(new double[] { 2, 4, 6, 8 }, "one inner loop needs one lookup");
         }
 
         /// <summary>
-        ///     A lambda in a tree costs a delegate call per element, a few times a static method that is called directly. Today
-        ///     it costs 13 to 41 times as much, in np.evaluate and in np.vectorize alike: a dictionary lookup, a cast and the
-        ///     call.
+        ///     Regression pin (fixed 2026-12-22): a closure can be collected once its tree is gone, with everything it captured.
+        ///     The slot table rooted it for the life of the process, through np.vectorize as well.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while the lambda costs more than eight
-        ///     direct calls.</exception>
-        /// <remarks>
-        ///     Both routes are the same fused kernel over 16,384 elements, compiled once and fully optimized, so the ratio does
-        ///     not depend on how far the JIT got with a C# loop (one over the same lambda takes 0.43 ns per element where the
-        ///     JIT inlines it, 1.5 where it does not). Holding the delegate in a local would leave 3 to 5 times.
-        /// </remarks>
-        [TestMethod, DoNotParallelize, OpenBugs(IssueUrl = "ndexpr-weakspots-2026-12-22-lambda-cost")]
-        public void LambdaNode_CostsAFewDirectCalls()
-        {
-            using var x = Spread(16384, 0.1, 0.9, NPTypeCode.Double, 1);
-            Func<double, double> lambda = v => v * 2 + 1;
-            var vectorized = np.vectorize(lambda);
-            NDExpr throughLambda = NDExpr.Call(lambda, x), direct = NDExpr.Call((Func<double, double>)Affine, x);
-            using (new AssertionScope())
-            {
-                foreach (var (route, call) in new (string, Action)[]
-                         {
-                             ("np.evaluate(NDExpr.Call(lambda, x))", () => np.evaluate(throughLambda).Dispose()),
-                             ("np.vectorize(lambda)(x)", () => vectorized(x).Dispose()),
-                         })
-                {
-                    var (slow, fast) = OpenBugsOptunaSharpConsumerTests.BestOfAlternatingBatches(call, () => np.evaluate(direct).Dispose());
-                    (slow / fast).Should().BeLessThan(8,
-                        "{0} took {1:F1} us, the same function as a static method {2:F1} us", route, slow * 1000, fast * 1000);
-                }
-            }
-        }
-
-        /// <summary>
-        ///     A closure can be collected once its tree is gone, with everything it captured. Today the slot table roots it
-        ///     for the life of the process, through np.vectorize as well.
-        /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while the captured object survives a full
-        ///     collection.</exception>
+        /// <exception cref="Exception">The assertion framework's failure exception when the captured object survives a full
+        ///     collection again.</exception>
         /// <remarks>The arrays a closure captures survive with it, so a method that builds
         ///     <c>np.vectorize(v =&gt; table[(int)v])</c> per call leaks its table per call. The closures are created in
         ///     methods of their own that are not inlined, so no local of this one keeps them.</remarks>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-weakspots-2026-12-22-closures-never-collected")]
+        [TestMethod]
         public void Closure_IsCollectedAfterItsEvaluation()
         {
             using var x = np.array(new double[] { 1, 2, 3 });
@@ -134,13 +87,13 @@ namespace NumSharp.Tests
         }
 
         /// <summary>
-        ///     A multicast delegate runs all its handlers, as invoking it does. Today, when the last handler is a static
-        ///     method, only that one runs.
+        ///     Regression pin (fixed 2026-12-22): a multicast delegate runs all its handlers, as invoking it does. When the last
+        ///     handler was a static method, only that one ran.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while a handler is skipped.</exception>
-        /// <remarks>The result is the last handler's in both cases, so the loss is silent: a logging or counting handler
-        ///     added with <c>+=</c> never sees an element.</remarks>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-weakspots-2026-12-22-multicast-delegate")]
+        /// <exception cref="Exception">The assertion framework's failure exception when a handler is skipped again.</exception>
+        /// <remarks>The result is the last handler's in both cases, so the loss was silent: a logging or counting handler
+        ///     added with <c>+=</c> never saw an element.</remarks>
+        [TestMethod]
         public void MulticastDelegate_RunsEveryHandler()
         {
             using var x = np.array(new double[] { 1, 2, 3 });
@@ -157,15 +110,14 @@ namespace NumSharp.Tests
         }
 
         /// <summary>
-        ///     np.vectorize calls a two-output function once per element and splits its result: a counting function gives
-        ///     [1, 2, 3, 4] and [10, 20, 30, 40]. Today every output is a pass of its own: 8 calls, and the second output is
-        ///     [50, 60, 70, 80].
+        ///     Regression pin (fixed 2026-12-22): np.vectorize calls a two-output function once per element and splits its result:
+        ///     a counting function gives [1, 2, 3, 4] and [10, 20, 30, 40]. Every output was a pass of its own: 8 calls, and the
+        ///     second output was [50, 60, 70, 80].
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while the function runs once per
-        ///     output.</exception>
-        /// <remarks>NumPy 2.5.4: <c>np.vectorize(f, otypes=[int, int])(x)</c>. Several outputs of one pass is the missing
-        ///     feature behind it (plan item C1), which divmod, modf and frexp need too.</remarks>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-weakspots-2026-12-22-vectorize-two-outputs")]
+        /// <exception cref="Exception">The assertion framework's failure exception when the function runs once per
+        ///     output again.</exception>
+        /// <remarks>NumPy 2.5.4: <c>np.vectorize(f, otypes=[int, int])(x)</c>.</remarks>
+        [TestMethod]
         public void VectorizeWithTwoOutputs_CallsTheFunctionOncePerElement()
         {
             using var x = np.array(new double[] { 1, 2, 3, 4 });
@@ -185,11 +137,6 @@ namespace NumSharp.Tests
                 second.ToArray<int>().Should().Equal(new[] { 10, 20, 30, 40 }, "the second output of the same calls");
             }
         }
-
-        /// <summary>2v + 1 as a static method, which a fused kernel calls directly.</summary>
-        /// <param name="v">The element.</param>
-        /// <returns><c>v * 2 + 1</c>.</returns>
-        private static double Affine(double v) => v * 2 + 1;
 
         private static int s_firstHandlerCalls, s_lastHandlerCalls;
 

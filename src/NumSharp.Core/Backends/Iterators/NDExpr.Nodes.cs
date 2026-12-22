@@ -64,6 +64,10 @@ namespace NumSharp.Backends.Iteration
         /// <summary>An np.select (<see cref="SelectNode"/>): a compile expands it first, and its literals are looked at once the
         ///     dtypes are known.</summary>
         Select = 1 << 5,
+
+        /// <summary>A delegate that is called through an object, itself or the one it is bound to: the evaluation has to bring it
+        ///     (NDExpr.Callees.cs).</summary>
+        Callee = 1 << 6,
     }
 
     /// <summary>

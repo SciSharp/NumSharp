@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Text;
 
@@ -119,6 +120,9 @@ namespace NumSharp.Backends.Iteration
         private NDArray[] _items = new NDArray[8];
         private int[] _positions = new int[8];
         private int _count;
+
+        // The objects the tree calls, in first-visit order too.
+        private readonly List<object> _callees = new();
 
         // The hash walk's nodes, each with the position it was entered at, and its REVISITS: the positions where it met one of
         // them again, each followed by the position of that node's entry. The comparing walk follows the second list.
@@ -381,10 +385,38 @@ namespace NumSharp.Backends.Iteration
             return types;
         }
 
+        /// <summary>The number of an object the tree calls, adding it when it is new.</summary>
+        /// <param name="callee">The object, compared by reference.</param>
+        /// <returns>Its 0-based number.</returns>
+        internal int NumberOf(object callee)
+        {
+            int known = IndexOf(callee);
+            if (known >= 0)
+                return known;
+            _callees.Add(callee);
+            return _callees.Count - 1;
+        }
+
+        /// <summary>The number of an object that was collected already.</summary>
+        /// <param name="callee">The object.</param>
+        /// <returns>Its number, or -1.</returns>
+        internal int IndexOf(object callee)
+        {
+            for (int i = 0; i < _callees.Count; i++)
+                if (ReferenceEquals(_callees[i], callee))
+                    return i;
+            return -1;
+        }
+
+        /// <summary>The objects the tree calls, by number.</summary>
+        /// <returns>A new array, or null when there are none.</returns>
+        internal object[] ToCallees() => _callees.Count == 0 ? null : _callees.ToArray();
+
         /// <summary>Drop every reference (the caller's arrays must not outlive the call through this scratch).</summary>
         public void Reset()
         {
             Array.Clear(_items, 0, _count);
+            _callees.Clear();
             _count = 0;
             _visits = 0;
             _revisitsLength = 0;
@@ -741,13 +773,12 @@ namespace NumSharp.Backends.Iteration
         /// <inheritdoc/>
         internal override void HashNode(ref NDExprStructureHasher h, NDExprOperandScratch operands)
         {
-            // The emitted IL is decided by (kind, method identity, slot): a direct `call` to a static
-            // method, or a slot lookup of a captured delegate / bound target followed by callvirt. Two
-            // closures over the same lambda body share the method but not the slot, so the slot is part
-            // of the identity (the kernel key carries it too — see AppendSignature).
+            // The emitted IL is decided by the kind, the method and which of the evaluation's objects it is called on: the
+            // number of the object and not the object, so that two closures of one lambda share a program. The number is taken
+            // before the arguments, as binding takes it.
             h.Add(NDExprNodeTag.Call, (long)_kind);
-            h.Add((ulong)(uint)_signatureId.GetHashCode());
-            h.Add((ulong)_slotId);
+            h.Add(_signature.Hash);
+            h.Add((ulong)(_callee is null ? _number : operands.NumberOf(_callee)));
             h.Add((ulong)_args.Length);
             for (int i = 0; i < _args.Length; i++)
                 _args[i].HashStructure(ref h, operands);
@@ -756,10 +787,10 @@ namespace NumSharp.Backends.Iteration
         /// <inheritdoc/>
         internal override bool NodeEquals(NDExpr bound, NDExprOperandScratch operands)
         {
-            if (bound is not CallNode o || o._kind != _kind || o._slotId != _slotId
+            if (bound is not CallNode o || o._kind != _kind || o._number != (_callee is null ? _number : operands.IndexOf(_callee))
                 || o._args.Length != _args.Length
-                || !ReferenceEquals(o._delegateType, _delegateType)
-                || !string.Equals(o._signatureId, _signatureId, StringComparison.Ordinal))
+                || !ReferenceEquals(o._calleeType, _calleeType)
+                || !string.Equals(o._signature.Id, _signature.Id, StringComparison.Ordinal))
                 return false;
             for (int i = 0; i < _args.Length; i++)
                 if (!_args[i].StructureEquals(o._args[i], operands))

@@ -24,6 +24,8 @@ namespace NumSharp.Backends
         /// </summary>
         /// <param name="program">The program.</param>
         /// <param name="operands">The arrays bound to its inputs.</param>
+        /// <param name="callees">The objects the expression calls, or null when it calls none or the caller has published
+        /// them.</param>
         /// <param name="out">The caller's result array, or null.</param>
         /// <param name="options">The resolved keywords.</param>
         /// <returns>The evaluated array, or <paramref name="out"/> holding it.</returns>
@@ -33,9 +35,10 @@ namespace NumSharp.Backends
         /// <exception cref="ArgumentException"><paramref name="out"/> or the mask does not fit the operands.</exception>
         /// <remarks>A part of an expression is evaluated through <see cref="EvaluateCore"/> instead, so that its error reaches
         /// this method.</remarks>
-        private NDArray EvaluateForCaller(NDExprProgram program, NDArray[] operands, NDArray @out, in NDEvaluateOptions options)
+        private NDArray EvaluateForCaller(NDExprProgram program, NDArray[] operands, object[] callees, NDArray @out, in NDEvaluateOptions options)
         {
             ThrowIfDisposed(operands, @out, options.Where);
+            var outer = callees is null ? null : NDExprCallees.Enter(callees);
             try
             {
                 return EvaluateCore(program, operands, @out, options);
@@ -47,6 +50,11 @@ namespace NumSharp.Backends
                     throw first;
                 ExceptionDispatchInfo.Throw(e);
                 throw;
+            }
+            finally
+            {
+                if (callees is not null)
+                    NDExprCallees.Leave(outer);
             }
         }
 

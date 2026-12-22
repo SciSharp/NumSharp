@@ -438,13 +438,18 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
   stand at the end of the LAST statement's list, np.clip leaves out a bound it was not given, np.select has
   np.broadcast_arrays' text (`NDExpr.Misfit`). A dtype refusal comes first whatever its place in the order: a program is typed
   before a shape is read. Gates: `NDEvaluateRefusalTests`, block C19.
-- `Call` nodes: a static method with no bound argument compiles to a direct `call`, identified by the method (a generic
-  method's type arguments included: `F<int>` and `F<long>` are two kernels); any other delegate (a closure, an instance
-  method, an `Expression.Compile()` lambda, a DynamicMethod bound to its `Closure`, an interpreted lambda) is called
-  through its slot and typed by its delegate type's `Invoke`, the signature its callers see. The delegate/target SLOT is
-  part of the kernel identity (two closures over one lambda body get separate
-  kernels), and `DelegateSlots` deduplicates registration by delegate identity (target reference + method) / target
-  reference, so a delegate held in a field and rebuilt into the tree per call keeps one slot and one kernel. A closure
-  allocated per call is a new identity (a new slot and a new kernel JIT): hold delegates in fields.
-- Gates: `NDEvaluateProgramTests`, `NDEvaluateParamTests`, the `evaluate.jsonl` tier (its `pp_scalar_*` / `scalar_0d`
-  layouts drive the parameter path bit-exact), `windows.jsonl`.
+- `Call` nodes run the method itself where the delegate would run nothing else: a static method, and the method of a lambda,
+  a closure or an instance (`call`, so the JIT can inline it). A `MethodInfo` with a target is a `callvirt`. A delegate with
+  several handlers, one from `Expression.Compile()`, a DynamicMethod or one bound to its method's first argument goes through
+  `Invoke` and is typed by it, the signature its callers see. The kernel names the method (a generic method's type arguments
+  included: `F<int>` and `F<long>` are two kernels).
+- THE OBJECTS A CALL NEEDS ARE INPUTS OF THE EVALUATION (`NDExpr.Callees.cs`): binding numbers the distinct ones as it numbers
+  the arrays, `GetProgram` hands them out beside the inputs, `NDExprCallees.Enter` publishes them for the thread while the
+  engine runs, and a kernel's prologue loads each into a local. So the closures of one lambda share a program and a kernel,
+  nothing global refers to a closure, and whatever stores a tree for later (a plan, a handle, a divided evaluation) must bring
+  the objects too. A path that runs a kernel without an evaluation wraps it (`NDExprCalleeLoop.Over`).
+- `np.vectorize` over a function of several outputs evaluates one `Call` whose first output is the expression's value; the
+  others go into the call's own arrays in the order in which the elements are visited (`InMemoryOrderOf`), so the function
+  runs once per element.
+- Gates: `NDEvaluateProgramTests`, `NDEvaluateParamTests`, `NDExprCalleeTests`, `np.vectorize.Test.cs`, the `evaluate.jsonl`
+  tier (its `pp_scalar_*` / `scalar_0d` layouts drive the parameter path bit-exact), `windows.jsonl`.

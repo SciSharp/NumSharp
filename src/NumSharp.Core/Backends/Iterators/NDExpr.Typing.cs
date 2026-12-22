@@ -621,9 +621,11 @@ namespace NumSharp.Backends.Iteration
             NDInnerLoopFunc BindAndCompile(out NPTypeCode type)
             {
                 // Binding a positional tree changes nothing but its literals: one that two nodes read becomes two, each typed
-                // by its own reader. A tree with arrays is left as it is, for the typing pass to refuse.
-                var tree = Holds(NDExprContent.Array) ? this : BindArrays(new NDExprBindContext());
-                return tree.CompileNumPy(inputTypes, null, out type, cacheKey);
+                // by its own reader; and it numbers the objects the tree calls, which the loop then brings itself. A tree with
+                // arrays is left as it is, for the typing pass to refuse.
+                var context = new NDExprBindContext();
+                var tree = Holds(NDExprContent.Array) ? this : BindArrays(context);
+                return NDExprCalleeLoop.Over(tree.CompileNumPy(inputTypes, null, out type, cacheKey), context.Callees);
             }
         }
 
@@ -725,6 +727,7 @@ namespace NumSharp.Backends.Iteration
             var vectorShared = wantSimd ? NDExprSharedLocals.For(shared) : null;
             // Which exponents and bounds read no array: they get NumPy's other loop (NDExpr.Steps.cs).
             var still = looksAtSteps ? NDExprStillValues.Of(this, isParam) : null;
+            var callees = Holds(NDExprContent.Callee) ? NDExprCalleeLocals.Of(nodeTypes.Keys) : null;
 
             // Parameter locals are declared by the prologue (emitted first, at kernel entry) and read
             // by the bodies through the context — the arrays are shared by closure.
@@ -745,8 +748,12 @@ namespace NumSharp.Backends.Iteration
                         paramRead[j] = true;
             }
             Action<ILGenerator>? prologue = plan.ParamCount == 0
-                ? null
-                : il => plan.EmitPrologue(il, paramScalar!, paramVector, laneType, auxByteOffset: 0, mixedPrologue, sameWidthPrologue, paramRead, numbers);
+                ? callees is null ? null : callees.EmitPrologue
+                : il =>
+                {
+                    plan.EmitPrologue(il, paramScalar!, paramVector, laneType, auxByteOffset: 0, mixedPrologue, sameWidthPrologue, paramRead, numbers);
+                    callees?.EmitPrologue(il);
+                };
 
             // The loop loads an iterator operand when a body asks for it: an element's value, or its vector (in uniform mode the
             // lane's vector, a bool operand a mask of it; in mixed-width mode each operand's own container; in same-width mode
@@ -755,7 +762,7 @@ namespace NumSharp.Backends.Iteration
             {
                 scalarShared?.BeginBody(il);
                 var ctx = new NDExprCompileContext(inputTypes, resolved, Array.Empty<LocalBuilder>(), vectorMode: false, nodeTypes,
-                    NPTypeCode.Empty, plan.Slots, plan.ParamIndex, paramScalar) { Shared = scalarShared, Operand = operand, Still = still };
+                    NPTypeCode.Empty, plan.Slots, plan.ParamIndex, paramScalar) { Shared = scalarShared, Operand = operand, Still = still, Callees = callees };
                 ctx.EmitScalar(il, this);
             };
 
@@ -1323,11 +1330,11 @@ namespace NumSharp.Backends.Iteration
                 var at = _args[i].InferType(inputTypes, nodeTypes);
                 // Weak literals adopt the parameter dtype directly; strong
                 // args keep their own dtype (emission converts at the edge).
-                ResolveChild(_args[i], at, _paramCodes[i], nodeTypes);
+                ResolveChild(_args[i], at, _signature.Parameters[i], nodeTypes);
             }
 
-            nodeTypes[this] = _returnCode;
-            return NDExprTypeInfo.Strong(_returnCode);
+            nodeTypes[this] = _signature.Result;
+            return NDExprTypeInfo.Strong(_signature.Result);
         }
     }
 }

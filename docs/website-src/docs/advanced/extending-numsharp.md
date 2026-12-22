@@ -118,7 +118,7 @@ NDArray t = np.evaluate(NDExpr.Call((double x) => MyScalarFn(x), a));   // the f
 
 `np.evaluate` compiles **once per (tree structure, input dtype signature)** and caches, so building the tree inside a loop is cheap. Per-node dtypes follow the same NEP 50 rules as the built-in ufuncs. This is NumSharp's equivalent of `numexpr` and the closest thing to authoring a ufunc - see the fused-expressions section of [Universal functions](../fundamentals/ufuncs.md).
 
-> Hold `Call` delegates in a field, not a per-call closure - a closure allocated per call is a new delegate identity and forces a fresh kernel JIT. See the `NDExpr` notes in the API reference.
+> A function can capture what it needs, written where you use it: all closures of one lambda run the same compiled kernel, each over its own captures.
 
 ---
 
@@ -208,7 +208,7 @@ OpenBlasEngine.Enable();     // reference NumSharp.Interop.OpenBLAS; products no
 Both exist. `np.vectorize((int a, int b) => a > b ? a - b : a + b)` returns a `Func<NDArray, NDArray, NDArray>` that reads like NumPy's `vfunc(a, b)` and broadcasts element-wise; a tuple-returning delegate (multi-output) or a gufunc `signature:` returns a `Vectorized` object you call with `.Call(...)` / `.CallMany(...)`. `np.frompyfunc(func, nin, nout)` is the typed sibling (NumSharp has no object dtype, so it produces typed arrays). The element-wise path is a fused `np.evaluate` + `NDExpr.Call` pass - a C# delegate call is ~50–100× cheaper than NumPy's per-element Python call, so it beats NumPy's for-loop `vectorize` by 3–30×. For a hot inner loop, drop to `np.evaluate` with `NDExpr.Call` or an `np.nditer<T>` loop directly.
 
 ### "My `np.evaluate` recompiles every call"
-A `Call` delegate captured in a per-call closure is a new identity each time. Hold the delegate in a field. Also prefer a 0-d `NDArray` over a literal for a runtime-varying scalar (a literal bakes one kernel per value).
+A literal is part of the compiled kernel, so a number that changes from call to call compiles one kernel per value. Pass it as a 0-d `NDArray` instead (`NDArray.Scalar(rate)`).
 
 ### "`nd.Unsafe.Span<T>()` threw"
 The Span/Memory/Bytes views require C-contiguity, the exact dtype, and ≤ `int.MaxValue` elements. Use `Pointer<T>()` + `nd.strides` for non-contiguous or huge arrays. See [Iterating & Enumerating → .NET interop](../iterating-and-enumerating.md).

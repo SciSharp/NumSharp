@@ -139,7 +139,13 @@ namespace NumSharp.Backends.Iteration
             }
 
             NDInnerLoopFunc ExpandAndCompile()
-                => (Holds(NDExprContent.Select) ? SelectNode.Expand(this, null) : this).CompileAt(inputTypes, outputType, cacheKey, divide: true);
+            {
+                // The objects a tree calls get their numbers by binding, and the loop brings them itself.
+                var context = new NDExprBindContext();
+                var tree = Holds(NDExprContent.Callee) && !Holds(NDExprContent.Array) ? BindArrays(context) : this;
+                var loop = (Holds(NDExprContent.Select) ? SelectNode.Expand(tree, null) : tree).CompileAt(inputTypes, outputType, cacheKey, divide: true);
+                return NDExprCalleeLoop.Over(loop, context.Callees);
+            }
         }
 
         /// <summary><see cref="Compile(NPTypeCode[], NPTypeCode, string)"/> of the whole tree or of a part of it.</summary>
@@ -189,12 +195,13 @@ namespace NumSharp.Backends.Iteration
             var shared = NDExprSharedNodes.Of(this);
             var scalarShared = NDExprSharedLocals.For(shared);
             var vectorShared = wantSimd ? NDExprSharedLocals.For(shared) : null;
+            var callees = Holds(NDExprContent.Callee) ? NDExprCalleeLocals.Of(types.Keys) : null;
 
             DirectILKernelGenerator.FusedBody scalarBody = (il, operand) =>
             {
                 scalarShared?.BeginBody(il);
                 new NDExprCompileContext(inputTypes, outputType, Array.Empty<LocalBuilder>(), vectorMode: false)
-                    { Shared = scalarShared, Operand = operand }.EmitScalar(il, this);
+                    { Shared = scalarShared, Operand = operand, Callees = callees }.EmitScalar(il, this);
             };
             // A bool operand rides the byte lanes (Vector{N}<bool> is not a type), as in a NumPy-typed tree of bools.
             DirectILKernelGenerator.FusedBody vectorBody = (il, operand) =>
@@ -214,6 +221,7 @@ namespace NumSharp.Backends.Iteration
                 Lane = outputType,
                 ScalarBody = scalarBody,
                 VectorBody = wantSimd ? vectorBody : null,
+                Prologue = callees is null ? null : callees.EmitPrologue,
                 Operations = work,
                 Key = key,
             });
@@ -907,12 +915,11 @@ namespace NumSharp.Backends.Iteration
         //       respectively. Useful when reflecting over types at runtime.
         //
         // Implementation notes:
-        //   * Static methods with no target are emitted as a direct `call`
-        //     opcode to the underlying `MethodInfo` — no indirection.
-        //   * Instance methods or delegates with captured state are stored in a
-        //     process-wide slot dictionary (`DelegateSlots`). The emitted IL
-        //     loads the delegate via an integer ID and invokes it through
-        //     `Delegate.Invoke` (callvirt).
+        //   * A delegate to one method, static or of an object (a lambda is one), is
+        //     emitted as a direct `call` opcode to that `MethodInfo`.
+        //   * The object, or a delegate that needs its `Invoke`, is an input of the
+        //     evaluation like an array: numbered by binding, loaded once by the
+        //     kernel's prologue (NDExpr.Callees.cs). No table keeps it.
         //   * SIMD is always disabled for trees containing a CallNode.
         //   * Argument values are auto-converted from `ctx.OutputType` to each
         //     parameter's dtype; the return value is converted back to
@@ -1110,6 +1117,9 @@ namespace NumSharp.Backends.Iteration
 
         /// <summary>The values that read no array, or null when no node of the tree asks for them.</summary>
         internal NDExprStillValues? Still { get; init; }
+
+        /// <summary>The objects the tree calls, loaded by the prologue; null when it calls none.</summary>
+        internal NDExprCalleeLocals? Callees { get; init; }
 
         /// <summary>Whether an operand is one number for the whole evaluation, the question of the nodes whose loop depends on it
         /// (<see cref="NDExpr.StepOperands"/>).</summary>
@@ -3169,17 +3179,21 @@ namespace NumSharp.Backends.Iteration
     // =========================================================================
     // Node: Call — invoke an arbitrary .NET method (delegate or MethodInfo).
     //
-    // THREE PATHS
-    // -----------
-    // 1. Static method, no captures  → emit `call <methodinfo>` directly.
-    //    Zero indirection. Used when `Target == null && Method.IsStatic` for a
-    //    Delegate, or when the user passes a MethodInfo without an instance.
+    // FOUR PATHS
+    // ----------
+    // 1. A static method: `call <methodinfo>`. A delegate to one, when it is the only one the delegate calls, or a MethodInfo
+    //    without an instance.
     //
-    // 2. Instance method with a target object → stash the target in the slot
-    //    dictionary, emit a lookup for the target, then `callvirt <methodinfo>`.
+    // 2. A delegate to one instance method: `call <methodinfo>` on the object it is bound to. That is what C# makes of a
+    //    lambda, one without captures included, and the JIT may inline it.
     //
-    // 3. Delegate with captured state (closure / instance method wrapper) →
-    //    stash the whole delegate, emit a lookup, then `callvirt Invoke`.
+    // 3. A MethodInfo with the caller's object: `callvirt <methodinfo>`.
+    //
+    // 4. Any other delegate (several handlers, a method built at run time, a static method bound to its first argument):
+    //    `callvirt Invoke`.
+    //
+    // For 2 to 4 the kernel needs a managed object. It is an input of the evaluation, numbered like an array, and the
+    // kernel's prologue loads it into a local (NDExpr.Callees.cs).
     //
     // TYPE DISCIPLINE
     // ---------------
@@ -3200,27 +3214,69 @@ namespace NumSharp.Backends.Iteration
     {
         private enum Kind
         {
-            StaticMethod,  // direct `call <methodinfo>`
-            BoundTarget,   // load target from slots, then `callvirt <methodinfo>`
-            Delegate,      // load delegate from slots, then `callvirt Invoke`
+            StaticMethod,  // `call <methodinfo>`
+            BoundMethod,   // the object of a delegate, then `call <methodinfo>`: exactly the method the delegate would run
+            BoundTarget,   // the caller's object, then `callvirt <methodinfo>`
+            Delegate,      // the delegate, then `callvirt Invoke`
+        }
+
+        /// <summary>
+        ///     What a call needs to know of a method: its parameters' and result's dtypes and its name in the kernel cache.
+        /// </summary>
+        /// <remarks>Read by reflection once per method, because an expression over a delegate is commonly built anew for every
+        ///     call. The table does not keep a method alive, or a collectible assembly could not be unloaded.</remarks>
+        private sealed class Signature
+        {
+            private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<System.Reflection.MethodInfo, Signature> s_known = new();
+
+            /// <summary>The parameters' dtypes.</summary>
+            internal readonly NPTypeCode[] Parameters;
+
+            /// <summary>The result's dtype.</summary>
+            internal readonly NPTypeCode Result;
+
+            /// <summary>The method's identity (<see cref="BuildMethodSignatureId"/>).</summary>
+            internal readonly string Id;
+
+            /// <summary>A hash of <see cref="Id"/>.</summary>
+            internal readonly uint Hash;
+
+            /// <summary>Reads a method.</summary>
+            /// <param name="method">The method.</param>
+            /// <exception cref="ArgumentException">A parameter or the result is not one of the 15 dtypes, or it returns
+            ///     void.</exception>
+            private Signature(System.Reflection.MethodInfo method)
+            {
+                Parameters = MapParamCodes(method.GetParameters());
+                Result = MapReturnCode(method.ReturnType, method);
+                Id = BuildMethodSignatureId(method);
+                Hash = (uint)Id.GetHashCode();
+            }
+
+            /// <summary>The signature of a method.</summary>
+            /// <param name="method">The method the kernel calls.</param>
+            /// <returns>The signature.</returns>
+            /// <exception cref="ArgumentException">A parameter or the result is not one of the 15 dtypes, or it returns
+            ///     void.</exception>
+            internal static Signature Of(System.Reflection.MethodInfo method) => s_known.GetValue(method, static m => new Signature(m));
         }
 
         private readonly Kind _kind;
         private readonly System.Reflection.MethodInfo _method;
-        private readonly Type _delegateType; // only for Kind.Delegate
-        private readonly int _slotId;        // only for Kind.BoundTarget / Kind.Delegate
+        private readonly Type _calleeType;   // what the object is called as; null for a static method
+        private readonly object _callee;     // the object, until binding gives it a number; null for a static method
+        private readonly int _number;        // its number once bound, else -1
         private readonly NDExpr[] _args;
-        private readonly NPTypeCode[] _paramCodes;
-        private readonly NPTypeCode _returnCode;
-        private readonly string _signatureId;
+        private readonly Signature _signature;
 
         /// <summary>
         ///     A node that calls <paramref name="func"/> once per element with <paramref name="args"/>' values, converted to
         ///     the delegate's parameter dtypes; the result converts from its return dtype to the node's dtype.
         /// </summary>
-        /// <param name="func">The function: a static method compiles to a direct <c>call</c>; anything else (a closure,
-        ///     an instance method, a delegate compiled from an expression tree) is kept in <see cref="DelegateSlots"/> for
-        ///     the process's life and called through its <c>Invoke</c>, one kernel per delegate instance.</param>
+        /// <param name="func">The function: one static or one instance method (a lambda, a closure) is called directly; a
+        ///     delegate with several handlers, one compiled from an expression tree and one bound to a static method's first
+        ///     argument through its <c>Invoke</c>. Closures of one lambda share a kernel, and nothing keeps a closure alive
+        ///     but the expression.</param>
         /// <param name="args">One expression per parameter of the delegate's own signature.</param>
         /// <exception cref="ArgumentNullException"><paramref name="func"/>, <paramref name="args"/> or an element of it
         ///     is null.</exception>
@@ -3228,80 +3284,64 @@ namespace NumSharp.Backends.Iteration
         ///     type is not one of the 15 dtypes, or it returns void.</exception>
         /// <exception cref="InvalidOperationException">The delegate type has no <c>Invoke</c> method.</exception>
         /// <remarks>
-        ///     The parameters are read from the method the kernel calls: the target method for the direct call, the
-        ///     delegate type's <c>Invoke</c> otherwise. A delegate bound to its method's first argument hides that
-        ///     argument from its callers (the <c>Closure</c> of <c>Expression&lt;T&gt;.Compile()</c>, an interpreted
+        ///     The parameters are read from the method the kernel calls. A delegate bound to its method's first argument hides
+        ///     that argument from its callers (the <c>Closure</c> of <c>Expression&lt;T&gt;.Compile()</c>, an interpreted
         ///     lambda's closure, a closed static delegate), so counting the target method's parameters refused
-        ///     <c>Func&lt;double, double&gt;</c>s ("expects 2 arg(s), got 1"). A <see cref="System.Reflection.Emit.DynamicMethod"/>
-        ///     has no metadata token to name it in the kernel cache, so it is always called through its slot.
+        ///     <c>Func&lt;double, double&gt;</c>s ("expects 2 arg(s), got 1"). A
+        ///     <see cref="System.Reflection.Emit.DynamicMethod"/> has no metadata token to name it in the kernel cache, so its
+        ///     delegate is always called through <c>Invoke</c>.
         /// </remarks>
         public CallNode(Delegate func, NDExpr[] args)
         {
             if (func is null) throw new ArgumentNullException(nameof(func));
-            if (args is null) throw new ArgumentNullException(nameof(args));
-            foreach (var a in args)
-                if (a is null) throw new ArgumentNullException(nameof(args), "No arg may be null.");
-
-            _args = ReadsAll(args);
-            _delegateType = func.GetType();
-
             var mi = func.Method;
-            // The direct `call` needs a static method whose whole parameter list is the caller's (no bound first
-            // argument) and which a metadata token identifies; every other delegate goes through its Invoke.
-            bool direct = func.Target is null && mi.IsStatic && mi is not System.Reflection.Emit.DynamicMethod;
-            var invoke = direct
-                ? null
-                : _delegateType.GetMethod("Invoke") ?? throw new InvalidOperationException("Delegate has no Invoke method.");
-            var called = direct ? mi : invoke!;
-
-            var parameters = called.GetParameters();
-            if (parameters.Length != args.Length)
-                throw new ArgumentException(
-                    string.Create(CultureInfo.InvariantCulture, $"Delegate {mi.Name} expects {parameters.Length} arg(s), got {args.Length}."),
-                    nameof(args));
-
-            _paramCodes = MapParamCodes(parameters);
-            _returnCode = MapReturnCode(called.ReturnType, mi);
-
-            if (direct)
+            var target = func.Target;
+            // Calling the method itself is right when the delegate would run nothing else and passes nothing of its own but the
+            // object; and a metadata token must name it.
+            bool direct = RunsOneMethod(func) && mi.DeclaringType is not null && mi is not System.Reflection.Emit.DynamicMethod;
+            if (direct && target is null && mi.IsStatic)
             {
-                // Fast path: compile to a direct static call.
                 _kind = Kind.StaticMethod;
                 _method = mi;
-                _slotId = -1;
+            }
+            else if (direct && target is not null && !mi.IsStatic && !mi.DeclaringType!.IsValueType)
+            {
+                _kind = Kind.BoundMethod;
+                _method = mi;
+                _callee = target;
+                _calleeType = mi.DeclaringType;
             }
             else
             {
-                // Slow path: stash whole delegate and call Invoke through slots.
                 _kind = Kind.Delegate;
-                _method = called;
-                _slotId = DelegateSlots.RegisterDelegate(func);
+                _callee = func;
+                _calleeType = func.GetType();
+                _method = _calleeType.GetMethod("Invoke") ?? throw new InvalidOperationException("Delegate has no Invoke method.");
             }
 
-            // The id names the method the IL calls (the slot, compared beside it, names the delegate): a
-            // DynamicMethod target has no metadata token, and its delegate's Invoke always has one.
-            _signatureId = BuildMethodSignatureId(_method);
+            _number = -1;
+            _args = ReadsAll(args);
+            _signature = SignatureFor(_method, $"Delegate {mi.Name}");
         }
 
+        /// <summary>
+        ///     A node that calls a method found by reflection once per element.
+        /// </summary>
+        /// <param name="method">The method; a virtual one runs the object's override.</param>
+        /// <param name="target">The object of an instance method, whose state is read at every call; null for a static
+        ///     method.</param>
+        /// <param name="args">One expression per parameter.</param>
+        /// <exception cref="ArgumentNullException"><paramref name="method"/>, <paramref name="args"/> or an element of it is
+        ///     null.</exception>
+        /// <exception cref="ArgumentException">The method takes another number of arguments, a parameter or the return type is
+        ///     not one of the 15 dtypes, it returns void, or it needs an object and has none, or the wrong one.</exception>
         public CallNode(System.Reflection.MethodInfo method, object? target, NDExpr[] args)
         {
             if (method is null) throw new ArgumentNullException(nameof(method));
-            if (args is null) throw new ArgumentNullException(nameof(args));
-            foreach (var a in args)
-                if (a is null) throw new ArgumentNullException(nameof(args), "No arg may be null.");
-
-            _args = ReadsAll(args);
-            _delegateType = null!;
-
-            var parameters = method.GetParameters();
-            if (parameters.Length != args.Length)
-                throw new ArgumentException(
-                    string.Create(CultureInfo.InvariantCulture, $"Method {method.Name} expects {parameters.Length} arg(s), got {args.Length}."),
-                    nameof(args));
-
-            _paramCodes = MapParamCodes(parameters);
-            _returnCode = MapReturnCode(method.ReturnType, method);
-
+            _method = method;
+            _number = -1;
+            _args = ReadsAll(args, holdsCallee: target is not null);
+            _signature = SignatureFor(method, $"Method {method.Name}");
             if (target is null)
             {
                 if (!method.IsStatic)
@@ -3309,38 +3349,86 @@ namespace NumSharp.Backends.Iteration
                         $"Method {method.Name} is an instance method; pass a target object.",
                         nameof(target));
                 _kind = Kind.StaticMethod;
-                _method = method;
-                _slotId = -1;
-            }
-            else
-            {
-                if (method.IsStatic)
-                    throw new ArgumentException(
-                        $"Method {method.Name} is static; do not pass a target object.",
-                        nameof(target));
-                if (!method.DeclaringType!.IsInstanceOfType(target))
-                    throw new ArgumentException(
-                        $"Target is {target.GetType().FullName}, method declares {method.DeclaringType.FullName}.",
-                        nameof(target));
-                _kind = Kind.BoundTarget;
-                _method = method;
-                _slotId = DelegateSlots.RegisterTarget(target);
+                return;
             }
 
-            _signatureId = BuildMethodSignatureId(method);
+            if (method.IsStatic)
+                throw new ArgumentException(
+                    $"Method {method.Name} is static; do not pass a target object.",
+                    nameof(target));
+            if (!method.DeclaringType!.IsInstanceOfType(target))
+                throw new ArgumentException(
+                    $"Target is {target.GetType().FullName}, method declares {method.DeclaringType.FullName}.",
+                    nameof(target));
+            _kind = Kind.BoundTarget;
+            _callee = target;
+            // A struct stays in its box, which a local of its own type could not hold.
+            _calleeType = method.DeclaringType.IsValueType ? typeof(object) : method.DeclaringType;
         }
+
+        /// <summary>The same call over other arguments, its object under a number.</summary>
+        /// <param name="source">The node to copy.</param>
+        /// <param name="args">One argument per parameter; read into an array of the node's own.</param>
+        /// <param name="number">The object's number, or -1 for a static method.</param>
+        private CallNode(CallNode source, NDExpr[] args, int number)
+        {
+            _kind = source._kind;
+            _method = source._method;
+            _calleeType = source._calleeType;
+            _signature = source._signature;
+            _number = number;
+            _args = ReadsAll(args, holdsCallee: number >= 0);
+        }
+
+        /// <summary>Whether invoking a delegate runs one method and nothing else.</summary>
+        /// <param name="func">The delegate.</param>
+        /// <returns>False for one that handlers were added to: <c>Method</c> names the last of them only.</returns>
+        private static bool RunsOneMethod(Delegate func)
+#if NET9_0_OR_GREATER
+            => func.HasSingleTarget;
+#else
+            => func.GetInvocationList().Length == 1;
+#endif
+
+        /// <summary>Reads the signature of the method the kernel calls and checks the number of arguments.</summary>
+        /// <param name="method">The method.</param>
+        /// <param name="name">What the caller gave, for the message.</param>
+        /// <returns>The signature.</returns>
+        /// <exception cref="ArgumentException">The number differs, or a type is not one of the 15 dtypes.</exception>
+        private Signature SignatureFor(System.Reflection.MethodInfo method, string name)
+        {
+            int parameters = method.GetParameters().Length;
+            if (parameters != _args.Length)
+                throw new ArgumentException(string.Create(CultureInfo.InvariantCulture, $"{name} expects {parameters} arg(s), got {_args.Length}."), "args");
+            return Signature.Of(method);
+        }
+
+        /// <summary>The number of the object a kernel has to load for this call, and the type it is called as; null for a static
+        ///     method.</summary>
+        /// <exception cref="InvalidOperationException">The object has no number: the tree was not bound.</exception>
+        internal (int Number, Type Type)? Callee
+            => _kind == Kind.StaticMethod ? null
+                : _number >= 0 ? (_number, _calleeType)
+                : throw new InvalidOperationException("CallNode must be bound before compilation: its object has no number.");
 
         /// <summary>Takes the arguments as this node's operands, in an array of its own: the caller's (a <c>params</c> array, or
         /// one they go on filling) may change after the node is built, and a node must not.</summary>
-        /// <param name="args">The arguments, none null.</param>
+        /// <param name="args">The arguments.</param>
+        /// <param name="holdsCallee">Whether the call needs an object; decided by the kind when it is known already.</param>
         /// <returns>The operands to store.</returns>
-        private NDExpr[] ReadsAll(NDExpr[] args)
+        /// <exception cref="ArgumentNullException">The list or an argument is null.</exception>
+        private NDExpr[] ReadsAll(NDExpr[] args, bool? holdsCallee = null)
         {
+            if (args is null) throw new ArgumentNullException(nameof(args));
+            foreach (var a in args)
+                if (a is null) throw new ArgumentNullException(nameof(args), "No arg may be null.");
             var own = new NDExpr[args.Length];
             for (int i = 0; i < own.Length; i++)
                 own[i] = Reads(args[i], nameof(args));
             // Recorded with the operands, which every constructor takes: evaluating the tree runs the caller's code.
             Is(NDExprContent.Call);
+            if (holdsCallee ?? _kind != Kind.StaticMethod)
+                Is(NDExprContent.Callee);
             return own;
         }
 
@@ -3459,76 +3547,44 @@ namespace NumSharp.Backends.Iteration
         /// <inheritdoc/>
         internal override bool HasSimd => false;
 
+        /// <inheritdoc/>
+        /// <exception cref="InvalidOperationException">The tree was not bound.</exception>
         public override void EmitScalar(ILGenerator il, NDExprCompileContext ctx)
         {
-            switch (_kind)
-            {
-                case Kind.StaticMethod:
-                    EmitArgs(il, ctx);
-                    il.EmitCall(OpCodes.Call, _method, null);
-                    break;
-
-                case Kind.BoundTarget:
-                    // Load target: DelegateSlots.LookupTarget(slotId)  → object
-                    il.Emit(OpCodes.Ldc_I4, _slotId);
-                    il.EmitCall(OpCodes.Call, DelegateSlots.LookupTargetMethod, null);
-                    // Cast to the method's declaring type
-                    var declaring = _method.DeclaringType!;
-                    if (declaring.IsValueType)
-                    {
-                        // Unbox to a managed reference; call uses managed ref for value-type 'this'
-                        il.Emit(OpCodes.Unbox, declaring);
-                    }
-                    else
-                    {
-                        il.Emit(OpCodes.Castclass, declaring);
-                    }
-                    EmitArgs(il, ctx);
-                    il.EmitCall(OpCodes.Callvirt, _method, null);
-                    break;
-
-                case Kind.Delegate:
-                    // Load delegate: DelegateSlots.LookupDelegate(slotId) → Delegate
-                    il.Emit(OpCodes.Ldc_I4, _slotId);
-                    il.EmitCall(OpCodes.Call, DelegateSlots.LookupDelegateMethod, null);
-                    il.Emit(OpCodes.Castclass, _delegateType);
-                    EmitArgs(il, ctx);
-                    il.EmitCall(OpCodes.Callvirt, _method, null);
-                    break;
-            }
-
-            DirectILKernelGenerator.EmitConvertTo(il, _returnCode, ctx.TypeOf(this));
-        }
-
-        private void EmitArgs(ILGenerator il, NDExprCompileContext ctx)
-        {
+            if (Callee is { } callee)
+                ctx.Callees!.EmitLoad(il, callee);
+            bool ofAStruct = _kind == Kind.BoundTarget && _method.DeclaringType!.IsValueType;
+            if (ofAStruct)
+                il.Emit(OpCodes.Unbox, _method.DeclaringType!);
             for (int i = 0; i < _args.Length; i++)
             {
                 ctx.EmitScalar(il, _args[i]);
                 // Each arg leaves its own resolved dtype on the stack
                 // (== ctx.OutputType in legacy mode) — convert to the
                 // method's parameter dtype if different.
-                DirectILKernelGenerator.EmitConvertTo(il, ctx.TypeOf(_args[i]), _paramCodes[i]);
+                DirectILKernelGenerator.EmitConvertTo(il, ctx.TypeOf(_args[i]), _signature.Parameters[i]);
             }
+
+            // A delegate has settled which override it runs, so a virtual call could reach another one.
+            il.EmitCall(_kind is Kind.StaticMethod or Kind.BoundMethod || ofAStruct ? OpCodes.Call : OpCodes.Callvirt, _method, null);
+            DirectILKernelGenerator.EmitConvertTo(il, _signature.Result, ctx.TypeOf(this));
         }
 
+        /// <inheritdoc/>
+        /// <exception cref="InvalidOperationException">Always: a call computes one element.</exception>
         public override void EmitVector(ILGenerator il, NDExprCompileContext ctx)
         {
             throw new InvalidOperationException("CallNode has no vector path.");
         }
 
         /// <inheritdoc/>
+        /// <remarks>The object's number and not the object: two closures of one lambda run one kernel, each over its own
+        ///     captures.</remarks>
         internal override void WriteNode(StringBuilder sb, NDExprSignature nodes)
         {
-            sb.Append("Call[").Append(_signatureId);
-            // The slot is part of the kernel's identity for BOTH slot-backed kinds: the IL bakes the slot
-            // id and calls whatever object sits there. Two closures over the same lambda body share the
-            // MethodInfo (hence the signature id) but capture different state — keying the kernel on the
-            // method alone handed the second closure the first one's kernel, i.e. the first closure's
-            // captured values. (DelegateSlots dedups by delegate identity, so the SAME delegate instance
-            // rebuilt into a fresh tree every call keeps one slot and one kernel.)
+            sb.Append("Call").Append((int)_kind).Append('[').Append(_signature.Id);
             if (_kind != Kind.StaticMethod)
-                sb.Append(",slot#").Append(_slotId);
+                sb.Append(",#").Append(_number);
             sb.Append("](");
             for (int i = 0; i < _args.Length; i++)
             {
@@ -3536,117 +3592,6 @@ namespace NumSharp.Backends.Iteration
                 nodes.Write(_args[i]);
             }
             sb.Append(')');
-        }
-    }
-
-    // =========================================================================
-    // DelegateSlots — process-wide registry of captured delegates and bound
-    // instance targets, keyed by a monotonically-increasing int.
-    //
-    // The IL emitter stores an integer ID in the kernel's bytecode and looks
-    // up the managed object at runtime. Strong references — entries live for
-    // the process lifetime. Registration DEDUPS by identity (the same delegate
-    // instance / the same target object gets its first slot back), so a tree
-    // rebuilt per call around a delegate held in a field keeps ONE slot and ONE
-    // kernel; a NEW closure allocated per call is a new identity and gets a new
-    // slot (and, since the slot is baked into the kernel, a new kernel JIT) —
-    // hold delegates in a field, never allocate them inside the hot loop.
-    //
-    // Thread-safe: ConcurrentDictionary + Interlocked.Increment.
-    // =========================================================================
-
-    public static class DelegateSlots
-    {
-        private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, Delegate> _delegates = new();
-        private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, object> _targets = new();
-        // Reverse maps for the identity dedup. A delegate's identity is (target reference, method):
-        // Delegate.Equals compares exactly that, but Delegate.GetHashCode ignores the target, so a
-        // custom comparer keeps distinct closures out of one bucket; targets dedup by reference.
-        private static readonly System.Collections.Concurrent.ConcurrentDictionary<Delegate, int> _delegateIds = new(DelegateIdentityComparer.Instance);
-        private static readonly System.Collections.Concurrent.ConcurrentDictionary<object, object> _targetIds = new(ReferenceEqualityComparer.Instance);
-        private static int _nextId;
-
-        public static readonly System.Reflection.MethodInfo LookupDelegateMethod =
-            typeof(DelegateSlots).GetMethod(nameof(LookupDelegate),
-                System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)!;
-
-        public static readonly System.Reflection.MethodInfo LookupTargetMethod =
-            typeof(DelegateSlots).GetMethod(nameof(LookupTarget),
-                System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)!;
-
-        /// <summary>
-        /// The slot of <paramref name="d"/>: its existing slot when an identical delegate (same target
-        /// object, same method) was registered before, else a fresh one. The kernel bakes the slot id,
-        /// so this dedup is what lets a per-call rebuilt tree reuse its compiled kernel.
-        /// </summary>
-        /// <param name="d">The delegate a <see cref="CallNode"/> invokes through its slot.</param>
-        /// <returns>The slot id the emitted IL loads it by.</returns>
-        public static int RegisterDelegate(Delegate d)
-        {
-            if (_delegateIds.TryGetValue(d, out int existing))
-                return existing;
-            int id = System.Threading.Interlocked.Increment(ref _nextId);
-            _delegates[id] = d;
-            // Two threads registering the same delegate at once: the loser drops its orphan slot.
-            int winner = _delegateIds.GetOrAdd(d, id);
-            if (winner != id)
-                _delegates.TryRemove(id, out _);
-            return winner;
-        }
-
-        /// <summary>
-        /// The slot of a bound instance target: its existing slot when the SAME object (by reference) was
-        /// registered before, else a fresh one.
-        /// </summary>
-        /// <param name="t">The instance a <see cref="CallNode"/> calls its method on.</param>
-        /// <returns>The slot id the emitted IL loads it by.</returns>
-        public static int RegisterTarget(object t)
-        {
-            if (_targetIds.TryGetValue(t, out var existing))
-                return (int)existing;
-            int id = System.Threading.Interlocked.Increment(ref _nextId);
-            _targets[id] = t;
-            object winner = _targetIds.GetOrAdd(t, id);
-            if ((int)winner != id)
-                _targets.TryRemove(id, out _);
-            return (int)winner;
-        }
-
-        // Called from emitted IL.
-        public static Delegate LookupDelegate(int id) => _delegates[id];
-        public static object LookupTarget(int id) => _targets[id];
-
-        // Test hook.
-        public static int RegisteredCount => _delegates.Count + _targets.Count;
-
-        public static void Clear()
-        {
-            _delegates.Clear();
-            _targets.Clear();
-            _delegateIds.Clear();
-            _targetIds.Clear();
-        }
-
-        /// <summary>
-        /// Delegate identity = (target reference, method): what decides which code a slot's callvirt
-        /// runs. <see cref="Delegate.GetHashCode"/> hashes the method only, which would chain every
-        /// closure of one lambda into a single bucket.
-        /// </summary>
-        private sealed class DelegateIdentityComparer : IEqualityComparer<Delegate>
-        {
-            public static readonly DelegateIdentityComparer Instance = new();
-
-            public bool Equals(Delegate x, Delegate y)
-                => ReferenceEquals(x, y)
-                   || (x is not null && y is not null
-                       && ReferenceEquals(x.Target, y.Target)
-                       && x.Method == y.Method
-                       && x.GetType() == y.GetType());
-
-            public int GetHashCode(Delegate d)
-                => System.HashCode.Combine(
-                    d.Target is null ? 0 : System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(d.Target),
-                    d.Method.GetHashCode());
         }
     }
 }

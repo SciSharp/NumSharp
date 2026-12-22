@@ -723,19 +723,17 @@ There is no single cache shared by every entry point:
 - Whole-array helpers use family-specific caches such as `_mixedTypeCache`, `_unaryCache`, `_comparisonCache`, `_elementReductionCache`, `_scanCache`, and `_copyKernelCache`.
 - `ExecuteGeneric`/`ExecuteReducing` rely on normal JIT generic specialization, not a DynamicMethod dictionary.
 - A caller-supplied `ForEach` delegate is not inserted into a generator cache by `ForEach`.
-- `DelegateSlots` separately roots bound targets/captured delegates used by `NDExpr.Call`; those registrations live for the process.
+- No cache holds a function of `NDExpr.Call`: a kernel knows the type of the object it calls, and each evaluation brings the object.
 
-The public observability for the custom inner-loop/Call lifetimes is:
+The public observability for the custom inner loops is:
 
 ```csharp
 int customInnerLoops = GeneratedDelegates.InnerLoopCount;
-int callSlots        = DelegateSlots.RegisteredCount;
 
 GeneratedDelegates.ClearInnerLoop();  // internal, test-only
-DelegateSlots.Clear();                 // test-only; clear with the kernel cache
 ```
 
-Every new captured delegate instance gets a new slot even if an explicit kernel key reuses compiled IL. Keep delegates/targets in stable fields and construct reusable expression trees once; see [Memory model and lifetime](#memory-model-and-lifetime).
+See [Memory model and lifetime](#memory-model-and-lifetime) for what each of them keeps alive.
 
 ### Layer 1 - Canonical Inner-Loop API
 
@@ -1133,7 +1131,7 @@ Unlike NumPy's comparison ufuncs (which return `bool` arrays), Tier 3C's single-
 
 NaN semantics match IEEE 754: any comparison involving NaN produces 0 (false). `NaN == NaN → 0`, `NaN < 5 → 0`, `NaN >= 5 → 0`. To test for NaN, use `IsNaN(x)`.
 
-**Call - invoke a supported .NET numeric method.** The escape hatch for math not in the node catalog. Scalar path only; signatures are limited to the 12 CLR dtypes listed below.
+**Call - invoke a supported .NET numeric method.** The escape hatch for math not in the node catalog. Scalar path only; parameters and results are the CLR types of the 15 dtypes.
 
 | Factory | Semantics |
 |---------|-----------|
@@ -1144,7 +1142,7 @@ NaN semantics match IEEE 754: any comparison involving NaN produces 0 (false). `
 
 In `np.evaluate`, a call whose arguments read no array (`x + NDExpr.Call(f, k)` with a 0-d `k`, or a method without arguments) runs once per evaluation and gives one number, as `x + f(k)` does in NumPy. For a value per element, pass an array.
 
-See [Call - invoke supported .NET numeric methods](#call---invoke-supported-net-numeric-methods) below for dispatch paths, auto-conversion rules, supported signatures, performance envelope, and overload-disambiguation guidance.
+See [Call - invoke supported .NET numeric methods](#call---invoke-supported-net-numeric-methods) below for what the kernel runs, auto-conversion rules, supported signatures, performance envelope, and overload-disambiguation guidance.
 
 ##### Operator overloads
 
@@ -1167,22 +1165,18 @@ Overloads: `+ - * /` (arithmetic), `%` (NumPy mod), `& | ^` (bitwise), unary `-`
 
 The DSL's built-in catalog covers most element-wise math. `Call` is the escape hatch for supported numeric user-defined activations, BCL helpers without a dedicated node (for example `Math.BitDecrement`/`Math.CopySign`), plugin methods discovered through reflection, and captured-state logic. It trades SIMD for flexibility, but it is not arbitrary managed interop.
 
-Supported parameter and return types are `Boolean`, `Byte`, `Int16`, `UInt16`, `Int32`, `UInt32`, `Int64`, `UInt64`, `Char`, `Single`, `Double`, and `Decimal`. `SByte`, `Half`, and `Complex` are currently rejected when the `CallNode` is constructed, as are `void`, reference types, by-ref parameters, and unrelated structs. Built-in `NDExpr` nodes cover more dtypes than `Call`; use Tier 3B/3A when the missing signature matters.
+Parameters and results are the CLR types of NumSharp's 15 dtypes, `SByte`, `Half` and `Complex` included. `void`, reference types, by-ref parameters, and other structs are refused when the `CallNode` is constructed.
 
-**One node, four factory shapes, three dispatch paths.** All four factories construct the same `CallNode`; the node inspects its input and picks the cheapest dispatch at construction:
+**One node, four factory shapes.** All four factories construct the same `CallNode`, which picks the most direct way to run the function:
 
-```
-                      ┌─────────────────────────┐
-  NDExpr.Call(...)   │       CallNode          │
-  ─────────────▶      │  _kind ∈ {              │
-                      │    StaticMethod,        │ ← call <methodinfo>
-                      │    BoundTarget,         │ ← load target, callvirt
-                      │    Delegate             │ ← load delegate, Invoke
-                      │  }                      │
-                      └─────────────────────────┘
-```
+| You pass | The kernel runs |
+|----------|-----------------|
+| A static method: `Math.Sqrt`, any method group | The method: `call <methodinfo>` |
+| A lambda, a closure, a delegate to an instance method | The method, on the object C# made for it: `call <methodinfo>` |
+| A `MethodInfo` and a target | The method on the target, an override if it has one: `callvirt <methodinfo>` |
+| Any other delegate: one with several handlers, one from `Expression.Compile()` | The delegate: `callvirt Invoke` |
 
-**Path A - static methods (zero indirection).**
+**Static methods.**
 
 ```csharp
 // Func<T...> overload: compiler infers delegate signature, no cast needed
@@ -1196,9 +1190,26 @@ var mi = typeof(Math).GetMethod("BitIncrement", new[] { typeof(double) });
 NDExpr.Call(mi, NDExpr.Input(0));
 ```
 
-Emit: one `call <methodinfo>` opcode after the arguments are pushed. The JIT may inline the target when it's small and visible. No DelegateSlots entry, no runtime lookup. This is the fast path and is what you get automatically whenever the delegate has no captured state.
+The JIT may inline the target when it's small and visible.
 
-**Path B - bound instance methods (one indirection).**
+**Lambdas and closures.**
+
+```csharp
+Func<double, double> swish = x => x / (1.0 + Math.Exp(-x));
+NDExpr.Call(swish, NDExpr.Input(0));
+
+// In place, over whatever the method has at hand.
+double scale = 0.5;
+NDExpr.Call((double x) => x * scale, NDExpr.Input(0));
+
+// A pre-constructed delegate of any type.
+Delegate d = swish;
+NDExpr.Call(d, NDExpr.Input(0));
+```
+
+A lambda is an instance method to C#, and the kernel calls that method, so it costs what a static method costs.
+
+**Instance methods found by reflection.**
 
 ```csharp
 class Activations
@@ -1213,22 +1224,11 @@ var mi = typeof(Activations).GetMethod("Softmax");
 NDExpr.Call(mi, inst, NDExpr.Input(0));
 ```
 
-Emit: the kernel first loads the target object from a process-wide `DelegateSlots` registry by integer ID, casts it to the method's declaring type, pushes the arguments, then `callvirt <methodinfo>`. Cost is one dictionary lookup (~5 ns) plus a virtual call. The target object's state is live - mutations are visible to subsequent kernel invocations.
+**The object is an input of the evaluation.** The closure, the target or the delegate belongs to the expression, as an array does. Each evaluation hands it to the kernel, which loads it once, before its first element:
 
-**Path C - captured delegates (one indirection).**
-
-```csharp
-// Works uniformly for lambdas with captures, instance-method-bound delegates,
-// or any pre-constructed Delegate instance.
-Func<double, double> swish = x => x / (1.0 + Math.Exp(-x));
-NDExpr.Call(swish, NDExpr.Input(0));
-
-// Pre-constructed delegate with explicit type (no method-group cast needed here).
-Delegate d = swish;
-NDExpr.Call(d, NDExpr.Input(0));
-```
-
-Emit: the kernel loads the delegate from `DelegateSlots`, casts it to its concrete runtime type (e.g. `Func<double, double>`), pushes arguments, then `callvirt Invoke`. Same ~5-10 ns overhead as Path B, plus the `Delegate.Invoke` dispatch stub (single virtual call).
+- Closures of one lambda run one compiled kernel, each over its own captures. A method that builds `NDExpr.Call((double v) => v * scale, x)` whenever it runs compiles it once.
+- Captured state is read while the kernel runs, so a new `inst.Temperature` or `scale` shows in the next evaluation of a kept expression.
+- Nothing but the expression keeps the object alive.
 
 **Auto-conversion at the call boundary.**
 
@@ -1278,19 +1278,20 @@ NDExpr.Call(mi, x);  // unambiguous - the MethodInfo is already picked
 
 **Thread safety.**
 
-`DelegateSlots` registration uses `Interlocked.Increment` for ID generation and `ConcurrentDictionary` for storage, so concurrent `Call` construction publishes safe slot ids. The inner-loop cache also publishes safely with `ConcurrentDictionary.GetOrAdd`, but its value factory is allowed to run more than once under contention; multiple equivalent DynamicMethods may be compiled transiently and only one is retained. Once published, kernels are re-entrant because invocation reads schedule pointers plus immutable slot references.
+Several threads can evaluate the same expression at once, and a function may evaluate another expression: every evaluation has its own operands and objects. The function itself must be safe for the threads that run it. The inner-loop cache publishes with `ConcurrentDictionary.GetOrAdd`, whose value factory is allowed to run more than once under contention; multiple equivalent DynamicMethods may be compiled transiently and only one is retained.
 
 **Performance envelope.**
 
-Per-element cost of the three paths, measured against a built-in DSL op on a post-warmup 1M-element double array:
+A call costs what the function costs. What you give up is SIMD. Nanoseconds per element over 100,000 values, for a square root and for Swish, `x / (1 + exp(-x))`:
 
-| Path | Relative to built-in Sqrt | Notes |
-|------|--------------------------|-------|
-| Static method (Path A) | ~1.5× slower | One managed call per element; JIT may inline small targets |
-| Bound instance (Path B) | ~2-3× slower | Dict lookup + castclass + virtual call |
-| Captured delegate (Path C) | ~2-4× slower | Same lookup + castclass + `Delegate.Invoke` stub |
+| | `float64` root | `float64` Swish | `float32` root | `float32` Swish |
+|---|---|---|---|---|
+| Built-in nodes | 0.65 | 3.5 | 0.17 | 0.73 |
+| Static method, lambda | 3.8 | 3.5 | 2.7 | 2.3 |
+| Closure, `MethodInfo` with a target | 4.7 | | | |
+| `Expression.Compile()` | 4.0 | 3.8 | | |
 
-These ratios assume the user's method does comparable arithmetic to `Math.Sqrt`. If your target does substantially more work (e.g. three `Math.Exp` calls), the ratio collapses toward 1 - the call overhead becomes negligible compared to the math.
+The `float64` exponential runs element by element either way, so there a call keeps up with the nodes; the `float32` one has a vector form.
 
 ##### Type discipline
 
@@ -1363,7 +1364,7 @@ Two trees with identical structure and types get the same auto-derived key and s
 
 ##### Memory model and lifetime
 
-Three things outlive a single Tier 3C call. Knowing what they are and how long they live explains the steady-state memory profile of a Tier 3C-heavy program.
+Compiled kernels stay, functions live as long as the expression that calls them, and operands as long as the iterator. That explains the steady-state memory profile of a Tier 3C-heavy program.
 
 **1. Compiled kernels (`_innerLoopCache`).**
 
@@ -1372,7 +1373,7 @@ Every unique `(structural signature, inputTypes, outputType)` triple retains one
 Typical memory profile:
 - Each compiled kernel is ~2-5 KB of native code + its metadata in the runtime's dynamic-method table.
 - Typical application: a few dozen unique expressions → ~100-200 KB of steady-state cache.
-- Worst case: a hot loop constructing new-per-call trees → linear growth. Reuse expression objects or pass explicit cache keys.
+- Worst case: a hot loop whose trees hold a new constant every time → linear growth. Pass a changing number as an input.
 
 To inspect or reset during tests:
 ```csharp
@@ -1380,49 +1381,29 @@ GeneratedDelegates.InnerLoopCount;        // count of compiled kernels (public)
 GeneratedDelegates.ClearInnerLoop();  // internal - wipe for fresh-start testing
 ```
 
-Both are `internal`, so scripts need the `AssemblyName=NumSharp.DotNetRunScript` override.
+`ClearInnerLoop` is `internal`, so a script needs the `AssemblyName=NumSharp.DotNetRunScript` override to call it.
 
-**2. Registered delegates and bound targets (`DelegateSlots`).**
+**2. The functions a `Call` runs.**
 
-Paths B and C of `Call` stash a managed reference in a static `ConcurrentDictionary<int, Delegate>` or `ConcurrentDictionary<int, object>` so the emitted IL can look it up at runtime. The reference is **strong** - entries live for the process lifetime. This is necessary: if the reference were weak, the GC could collect the delegate while a compiled kernel still holds its slot ID, and the next lookup would throw.
-
-The cost is small per registration (~16-32 bytes for the dictionary entry plus whatever the delegate captures), but unbounded across registrations. Registering one delegate per kernel is fine; registering one delegate per iteration of a loop is a leak.
-
-| Pattern | Registrations | Memory impact |
-|--------|---------------|---------------|
-| Static method (Path A) | zero | none |
-| Cached delegate reused every iter | one | negligible |
-| Per-call lambda | one per call | linear in call count |
-
-Test hook:
-```csharp
-DelegateSlots.RegisteredCount;  // strong-ref count across both dicts
-DelegateSlots.Clear();          // wipe for testing (invalidates kernels that reference it!)
-```
-
-> Calling `DelegateSlots.Clear()` while a kernel that references a slot is still compiled makes the next call throw `KeyNotFoundException` from inside the generated IL. Use it only in test setup/teardown, paired with clearing the inner-loop cache.
+The expression holds the closure or the target, and a kernel holds neither. When the expression becomes garbage, so does the function with everything it captured, arrays included. A closure per call is an ordinary short-lived object.
 
 **3. NDArrays referenced by the iterator.**
 
 Orthogonal to Tier 3C, but worth mentioning in the same section for completeness: `NDIterRef` holds a managed `NDArray[]` field so the operands' backing memory isn't collected mid-iteration. The field is released when you `Dispose()` the ref - the `using var iter = ...` pattern handles this automatically. Forgetting to dispose keeps the NDArrays alive for however long the iterator lives.
 
-**Registration-once pattern.**
+**A library of functions.**
 
-For `Call`-based activations or user kernels used in hot loops, the idiomatic pattern is:
+Activations and other per-element functions are static methods of a class, passed by name:
 
 ```csharp
 static class MyActivations
 {
-    // One delegate instance, registered once when the static class is first touched.
-    public static readonly Func<double, double> Swish =
-        x => x / (1.0 + Math.Exp(-x));
+    public static double Swish(double x) => x / (1.0 + Math.Exp(-x));
 
-    public static readonly Func<double, double> GELU =
-        x => 0.5 * x * (1.0 + Math.Tanh(
-            Math.Sqrt(2.0 / Math.PI) * (x + 0.044715 * x * x * x)));
+    public static double GELU(double x)
+        => 0.5 * x * (1.0 + Math.Tanh(Math.Sqrt(2.0 / Math.PI) * (x + 0.044715 * x * x * x)));
 }
 
-// Usage - reuses the same slot + cached kernel every time:
 var swished = NDExpr.Call(MyActivations.Swish, NDExpr.Input(0));
 var gelud   = NDExpr.Call(MyActivations.GELU,  NDExpr.Input(0));
 ```
@@ -1475,11 +1456,13 @@ Non-obvious but permanent behaviors of the DSL:
 
 - **`Where` duplicates both branches in IL.** The true-branch IL and false-branch IL are emitted sequentially with a `br` skipping the false side when cond is true. Deeply-nested `Where`s quadruple IL size (1 → 2 → 4 → 8 branches). For more than ~10 levels of nesting, consider flattening with a lookup table via Tier 3B.
 
-- **`Call` delegates are held forever.** `CallNode` stashes captured delegates and bound instance targets in a process-wide `DelegateSlots` dictionary so the emitted IL can look them up. There is no eviction. If you call `NDExpr.Call(x => x * scale, in0)` inside a hot loop (creating a new closure each iteration), the dictionary grows without bound. Register delegates once at startup - a `static readonly Func<double, double>` field or a DI singleton - and reuse them.
+- **`Call` reads captured state when it runs.** `NDExpr.Call((double v) => v * scale, x)` multiplies by the value `scale` has during the evaluation, so a kept expression follows the variable.
+
+- **`Call` runs every handler of a delegate** and returns what the last one returned, as `Invoke` does.
 
 - **`Call` method-group ambiguity.** `NDExpr.Call(Math.Abs, x)` fails to compile because `Math.Abs` has nine overloads (`double`, `float`, `int`, `long`, etc.) and the compiler can't pick one. Cast to the specific `Func<...>` you want: `NDExpr.Call((Func<double, double>)Math.Abs, x)`. Single-overload methods like `Math.Sqrt`, `Math.Cbrt`, `Math.Log` bind without cast.
 
-- **`Call` runs at scalar speed.** A managed method call per element forfeits SIMD. For a sustained throughput-critical op, it's ~30-50% slower than the equivalent built-in DSL node because the call itself has overhead beyond just computing the result. Use `Call` for math the DSL doesn't expose (user-defined activations, `MathNet.Numerics` routines, lookup tables via a method), not for things like `Sqrt` where `NDExpr.Sqrt(x)` is the right answer.
+- **`Call` runs at scalar speed.** A managed method call per element forfeits SIMD. Use `Call` for math the DSL doesn't expose (user-defined activations, `MathNet.Numerics` routines, lookup tables via a method), not for things like `Sqrt` where `NDExpr.Sqrt(x)` is the right answer.
 
 - **`Call` return type widening is lossy for NaN.** If a delegate returns `int` and the tree output is `double`, `Math.Floor(NaN) = NaN` gets cast to `int` (yielding `0` or some CPU-dependent value), which widens back to the float representation of that integer. NaN information is lost across integer-returning calls. Match return dtype to output dtype when NaN correctness matters.
 
@@ -1488,7 +1471,6 @@ Non-obvious but permanent behaviors of the DSL:
 Tier 3C kernels are `DynamicMethod` delegates - you can't step into their IL with a debugger as-is. What you *can* do:
 
 - **Inspect the kernel cache.** `GeneratedDelegates.InnerLoopCount` (public) gives you a count. `GeneratedDelegates.ClearInnerLoop()` (internal; needs `[InternalsVisibleTo]` or a `dotnet_run` script with `AssemblyName=NumSharp.DotNetRunScript`) lets you force recompilation in a test.
-- **Inspect the delegate slot registry** (only relevant when `Call` is in play). `DelegateSlots.RegisteredCount` (internal) returns the sum of registered delegates + registered instance targets. Growing unboundedly means a per-call lambda or target allocation somewhere - find it by comparing counts before and after your suspected hot path. `DelegateSlots.Clear()` wipes the registry; always pair with `GeneratedDelegates.ClearInnerLoop()` because cleared-but-cached kernels will throw `KeyNotFoundException` on their next invocation.
 - **Print the auto-derived cache key.** Construct the tree, call `new StringBuilder().Also(e => node.AppendSignature(sb))` (`AppendSignature` is internal). The printed signature is exactly what goes into the cache key - useful for diagnosing "why aren't these two trees sharing a kernel?". For `Call` nodes in particular, the signature includes `MetadataToken` and `ModuleVersionId` - if those differ across two calls of what you thought was the same method, the compiler loaded the method from different assemblies or modules.
 - **Reduce to a minimal tree.** If a compiled kernel misbehaves, isolate the failing subtree by compiling just that fragment against a tiny input (1-3 elements). `ExecuteExpression` on a 3-element array still exercises the scalar path; crashes become reproducible in a few lines.
 - **Watch the output dtype.** `ExecuteExpression` expects `outputType` to match the output NDArray's dtype. If they disagree, the kernel reads/writes wrong byte counts. Double-check both.
@@ -2019,19 +2001,15 @@ iter.ExecuteExpression(expr,
 Say you want **Swish** (`x * sigmoid(x)`, used in EfficientNet and family) but Tier 3C doesn't have a `Sigmoid` node. Drop to `Call`:
 
 ```csharp
-// Registered once at startup - static readonly field, not a per-call lambda.
-static readonly Func<double, double> SwishActivation =
-    x => x / (1.0 + Math.Exp(-x));
-
 // Tree: out = Swish(x) + bias  (bias is a broadcast-scalar Input, not a Const)
-var expr = NDExpr.Call(SwishActivation, NDExpr.Input(0)) + NDExpr.Input(1);
+var expr = NDExpr.Call((double x) => x / (1.0 + Math.Exp(-x)), NDExpr.Input(0)) + NDExpr.Input(1);
 iter.ExecuteExpression(expr,
     new[] { NPTypeCode.Double, NPTypeCode.Double }, NPTypeCode.Double);
 ```
 
-The `SwishActivation` delegate is registered exactly once into `DelegateSlots`; every subsequent iter reuses the same slot ID and the same compiled kernel (auto-derived cache key is stable because it's keyed by `MethodInfo.MetadataToken`, not delegate identity). Runtime overhead is ~5 ns per element for the slot lookup + one `Delegate.Invoke` call per element - still single-pass, still zero intermediates.
+The kernel calls the lambda's method once per element, in a single pass without intermediates. It is compiled once: the cache key names the method (`MethodInfo.MetadataToken`), so every tree built around this lambda finds the same kernel.
 
-For maximum speed, if your activation is hot enough to matter, compose it out of DSL primitives:
+An activation composed of DSL primitives runs in SIMD lanes where every node has a vector form. For `float32` that makes this one three times as fast as the call:
 ```csharp
 var x = NDExpr.Input(0);
 var swish = x / (NDExpr.Const(1.0) + NDExpr.Exp(-x));   // same op, no Call overhead
@@ -2051,7 +2029,7 @@ iter.ExecuteExpression(expr,
     new[] { NPTypeCode.Double }, NPTypeCode.Double);
 ```
 
-The `provider` object's state (`Temperature`) is captured into the compiled kernel via a `DelegateSlots` slot ID. Mutating `provider.Temperature` between calls is visible to subsequent invocations - the slot holds the reference, not a snapshot.
+The expression holds a reference to `provider`, not a snapshot: a `provider.Temperature` that changes between two calls shows in the second.
 
 ---
 
@@ -2067,7 +2045,7 @@ The dominant costs to reason about are:
 - **Kernel body:** Tier 3B vector IL gets the shared 4×-unrolled shell only when every operand dtype is identical/SIMD-capable and a vector body exists. Otherwise it uses the scalar-strided body.
 - **Fusion:** Tier 3C/Tier 3B can avoid intermediate arrays and memory traffic, but unsupported nodes demote the entire expression to scalar.
 - **Early exit:** `ExecuteReducing` can stop on the first decisive chunk; this is why the benchmark's early-hit `any` can be dramatically faster than a full scan.
-- **`Call`:** static methods emit a direct call; captured delegates/bound targets add a process-wide slot lookup and virtual dispatch per element. Use it for meaningful scalar work, not as a replacement for a built-in SIMD-capable node.
+- **`Call`:** the kernel calls the method directly, whether it is static, a lambda or a closure. Use it for meaningful scalar work, not as a replacement for a built-in SIMD-capable node.
 
 ### JIT warmup and measurement
 
@@ -2137,9 +2115,7 @@ Separate iterator-state allocation from execution-call allocation:
 | Tier 3A (`ExecuteRawIL`) | Caller-provided emit callback; `ForEach` schedule | Compiled `DynamicMethod` cached by key for process lifetime |
 | Tier 3B (`ExecuteElementWise`) | Operand-type array and caller emit callbacks (typically static/cached) | Compiled `NDInnerLoopFunc` cached by key |
 | Tier 3C (`ExecuteExpression`) | Expression tree is allocated by the caller; auto-key walks the tree | Compiled inner loop cached by structural/explicit key |
-| Tier 3C with `Call` | same as Tier 3C, plus one `DelegateSlots` entry per unique captured delegate / bound target | registered references live for process lifetime; see [Memory model and lifetime](#memory-model-and-lifetime) |
-
-The unbounded-growth anti-pattern is constructing a new `Call` delegate per iteration: each reference gets a new slot id, and an auto-derived key includes that id, so it also grows the custom kernel cache. An explicit reused key would instead bind to the first compiled slot, not the new delegate-another reason to register and reuse stable delegates.
+| Tier 3C with `Call` | same as Tier 3C, plus the list of the objects it calls | same as Tier 3C; see [Memory model and lifetime](#memory-model-and-lifetime) |
 
 ---
 

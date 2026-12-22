@@ -1154,7 +1154,7 @@ namespace NumSharp.Backends.Iteration
                     lowered[i] = a.Node;
             }
 
-            return NDExprLowered.Numeric(lowered is null ? this : new CallNode(this, lowered));
+            return NDExprLowered.Numeric(lowered is null ? this : new CallNode(this, lowered, _number));
         }
     }
 

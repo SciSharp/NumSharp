@@ -242,39 +242,38 @@ namespace NumSharp.Tests.Backends.Iterators
             var twice = Scale(2.0);
             var thrice = Scale(3.0);
 
-            // Both trees share the MethodInfo; before the slot joined the signature the second closure was
-            // served the first closure's kernel and returned x * 2.
+            // Both trees share the method, the program and the kernel, and each evaluation brings its own closure. When a
+            // kernel held the closure, the second one was once served the first one's and returned x * 2.
             AssertSameArray(x * 2.0, np.evaluate(NDExpr.Call(twice, NDExpr.Arr(x))));
             AssertSameArray(x * 3.0, np.evaluate(NDExpr.Call(thrice, NDExpr.Arr(x))));
             AssertSameArray(x * 2.0, np.evaluate(NDExpr.Call(twice, NDExpr.Arr(x))));
         }
 
-        [TestMethod]
-        [DoNotParallelize] // counts the process-wide inner-loop kernel cache, which other tests' work grows
-        public void Call_SameDelegateInstanceRebuiltPerCall_KeepsOneSlotAndOneKernel()
+        /// <summary>
+        ///     A closure made anew for every call, and a method of another object in every call, run the kernel the first one
+        ///     compiled. Each closure had a kernel of its own before, which cost some 170 microseconds and was never released.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception when a call compiles something or gets
+        ///     another's values.</exception>
+        /// <remarks>Alone: it counts the process-wide inner-loop kernel cache, which other tests' work grows.</remarks>
+        [TestMethod, DoNotParallelize]
+        public void Call_ANewClosurePerCall_CompilesNothing()
         {
             var x = Vec(1, 2, 3, 4);
-            double k = 0.5;
-            Func<double, double> f = v => v * k;                       // a captured delegate held in a local
-
-            AssertSameArray(x * 0.5, np.evaluate(NDExpr.Call(f, NDExpr.Arr(x))));
-            int slots = DelegateSlots.RegisteredCount;
-            int kernels = GeneratedDelegates.InnerLoopCount;
-            for (int i = 0; i < 5; i++)
-                AssertSameArray(x * 0.5, np.evaluate(NDExpr.Call(f, NDExpr.Arr(x))));   // a NEW CallNode each time
-            Assert.AreEqual(slots, DelegateSlots.RegisteredCount, "the same delegate instance dedups to one slot");
-            Assert.AreEqual(kernels, GeneratedDelegates.InnerLoopCount, "and the kernel is reused");
-
-            // A bound instance target dedups by reference the same way.
-            var box = new Scaler(4.0);
+            NDArray Scaled(double k) => np.evaluate(NDExpr.Call((double v) => v * k, NDExpr.Arr(x)));
+            AssertSameArray(x * 0.5, Scaled(0.5));
             var mi = typeof(Scaler).GetMethod(nameof(Scaler.Apply));
-            AssertSameArray(x * 4.0, np.evaluate(NDExpr.Call(mi, box, NDExpr.Arr(x))));
-            slots = DelegateSlots.RegisteredCount;
-            AssertSameArray(x * 4.0, np.evaluate(NDExpr.Call(mi, box, NDExpr.Arr(x))));
-            Assert.AreEqual(slots, DelegateSlots.RegisteredCount);
-            // A different instance is a different target: its own slot, its own answer.
-            AssertSameArray(x * 5.0, np.evaluate(NDExpr.Call(mi, new Scaler(5.0), NDExpr.Arr(x))));
-            Assert.AreEqual(slots + 1, DelegateSlots.RegisteredCount);
+            AssertSameArray(x * 4.0, np.evaluate(NDExpr.Call(mi, new Scaler(4.0), NDExpr.Arr(x))));
+
+            int kernels = GeneratedDelegates.InnerLoopCount, programs = NDExprProgramCache.Count;
+            for (int i = 0; i < 5; i++)
+            {
+                AssertSameArray(x * (i + 1.0), Scaled(i + 1.0));
+                AssertSameArray(x * (i + 2.0), np.evaluate(NDExpr.Call(mi, new Scaler(i + 2.0), NDExpr.Arr(x))));
+            }
+
+            Assert.AreEqual(kernels, GeneratedDelegates.InnerLoopCount, "one kernel per method");
+            Assert.AreEqual(programs, NDExprProgramCache.Count, "one program per method");
         }
 
         private sealed class Scaler

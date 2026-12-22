@@ -111,7 +111,7 @@ namespace NumSharp.Tests.Backends.Iterators
         }
 
         // =====================================================================
-        // Captured lambdas — delegate slot lookup path
+        // Captured lambdas: the method, on the closure the evaluation brings
         // =====================================================================
 
         [TestMethod]

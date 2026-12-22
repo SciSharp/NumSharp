@@ -179,8 +179,8 @@ namespace NumSharp.Backends
 
             // The root's slot, else the global structural cache, else a build — and the distinct arrays the
             // tree references in binding order (the operand list the program was compiled against).
-            var program = expr.GetProgram(null, out var operands);
-            return EvaluateForCaller(program, operands, @out, options);
+            var program = expr.GetProgram(null, out var operands, out var callees);
+            return EvaluateForCaller(program, operands, callees, @out, options);
         }
 
         /// <summary>
@@ -235,11 +235,11 @@ namespace NumSharp.Backends
                 if (op is null)
                     throw new ArgumentNullException(nameof(operands), "no operand may be null.");
 
-            var program = expr.GetProgram(operands, out var inputs);
+            var program = expr.GetProgram(operands, out var inputs, out var callees);
             // The refusal of a disposed operand counts them as the caller does.
             if (!ReferenceEquals(inputs, operands))
                 ThrowIfDisposed(operands, null, null);
-            return EvaluateForCaller(program, inputs, @out, options);
+            return EvaluateForCaller(program, inputs, callees, @out, options);
         }
 
         /// <summary>
@@ -259,9 +259,10 @@ namespace NumSharp.Backends
         /// <exception cref="NotSupportedException">A node the fused path does not evaluate for these dtypes.</exception>
         /// <exception cref="ObjectDisposedException">An array of the call was disposed.</exception>
         /// <remarks>An engine derived from this one overrides it to observe or reroute compiled evaluations and calls
-        ///     <c>base</c> to run them.</remarks>
+        ///     <c>base</c> to run them, on the calling thread: the handle has published the objects the expression calls
+        ///     there.</remarks>
         public override NDArray Evaluate(NDExprProgram program, NDArray[] operands, NDArray @out, in NDEvaluateOptions options = default)
-            => EvaluateForCaller(program, operands, @out, options);
+            => EvaluateForCaller(program, operands, null, @out, options);
 
         /// <summary>True when every operand has exactly the same dimensions (no broadcasting to resolve).</summary>
         private static bool AllSameDims(NDArray[] ops)
@@ -302,7 +303,7 @@ namespace NumSharp.Backends
         /// <param name="ops">The operands, at least one.</param>
         /// <returns>The joint dimensions, a new array.</returns>
         /// <exception cref="IncorrectShapeException">They do not broadcast.</exception>
-        private static long[] BroadcastInputDims(NDArray[] ops)
+        internal static long[] BroadcastInputDims(NDArray[] ops)
         {
             int nd = 0;
             for (int i = 0; i < ops.Length; i++)
