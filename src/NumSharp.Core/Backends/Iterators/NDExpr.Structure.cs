@@ -493,24 +493,31 @@ namespace NumSharp.Backends.Iteration
 
     public sealed partial class ReduceNode
     {
+        /// <summary>Folds the reduction into the structural hash: the kind, the reduced expression, then every argument.</summary>
+        /// <param name="h">The hasher.</param>
+        /// <param name="operands">The walk's operand numbering.</param>
+        /// <remarks>
+        ///     The arguments are read by the HOST per evaluation (flat vs axis path, output shape, the function's keywords), so
+        ///     two roots that differ only there must be two programs even though the child kernel is shared. The NaN-family mark
+        ///     (NanSum / NanProd over their replacement) lowers differently over text from a user's own
+        ///     <c>Sum(Where(IsNaN(x), 0, x))</c> — np.nansum against the statements — so the two must not share one either.
+        ///     The child before the arguments' expressions: BindArrays' order, which numbers the arrays.
+        /// </remarks>
         internal override void HashStructure(ref NDExprStructureHasher h, NDExprOperandScratch operands)
         {
-            // Axis, keepdims and ddof are read by the HOST per evaluation (flat vs axis path, output
-            // shape, the Var/Std divisor N-ddof), so two roots that differ only there must be two
-            // programs even though the child kernel is shared.
             h.Add(NDExprNodeTag.Reduce, (long)_kind);
-            h.Add((ulong)(_axis is int ax ? (long)ax : long.MinValue));
-            // The NaN-family mark (NanSum / NanProd over their replacement) lowers differently over text from a user's own
-            // Sum(Where(IsNaN(x), 0, x)) — np.nansum against the statements — so the two must not share a cached program.
-            h.Add((_keepdims ? 1UL : 0UL) | (_nanFamily ? 2UL : 0UL));
-            h.Add((ulong)(long)_ddof);
+            h.Add(_nanFamily ? 1UL : 0UL);
             _child.HashStructure(ref h, operands);
+            _args.HashStructure(ref h, operands);
         }
 
+        /// <summary>Whether a cached bound node is this reduction: the same kind, mark, child and arguments.</summary>
+        /// <param name="bound">The bound node.</param>
+        /// <param name="operands">The walk's operand numbering.</param>
+        /// <returns>True when they agree.</returns>
         internal override bool StructureEquals(NDExpr bound, NDExprOperandScratch operands)
-            => bound is ReduceNode o && o._kind == _kind && o._axis == _axis && o._keepdims == _keepdims
-               && o._ddof == _ddof && o._nanFamily == _nanFamily
-               && _child.StructureEquals(o._child, operands);
+            => bound is ReduceNode o && o._kind == _kind && o._nanFamily == _nanFamily
+               && _child.StructureEquals(o._child, operands) && _args.StructureEquals(o._args, operands);
     }
 
     public sealed partial class WeightedAverageNode
@@ -520,14 +527,14 @@ namespace NumSharp.Backends.Iteration
             // Axis / keepdims are read by the HOST per evaluation (flat vs axis path, output shape), so
             // two averages that differ only there must be two programs. Values THEN weights — the
             // BindArrays child order, so an ArrayNode hashes as the operand index it will bind to.
-            h.Add(NDExprNodeTag.WeightedAverage, _axis is int ax ? (long)ax : long.MinValue);
+            h.Add(NDExprNodeTag.WeightedAverage, _axis is { } ax ? (uint)ax.GetHashCode() : long.MinValue);
             h.Add(_keepdims ? 1UL : 0UL);
             _values.HashStructure(ref h, operands);
             _weights.HashStructure(ref h, operands);
         }
 
         internal override bool StructureEquals(NDExpr bound, NDExprOperandScratch operands)
-            => bound is WeightedAverageNode o && o._axis == _axis && o._keepdims == _keepdims
+            => bound is WeightedAverageNode o && Nullable.Equals(o._axis, _axis) && o._keepdims == _keepdims
                && _values.StructureEquals(o._values, operands)
                && _weights.StructureEquals(o._weights, operands);
     }

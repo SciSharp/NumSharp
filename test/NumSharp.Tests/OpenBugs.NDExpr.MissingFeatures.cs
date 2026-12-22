@@ -17,7 +17,8 @@ namespace NumSharp.Tests
         //  against the NDExpr factories, and every reduction's parameters against its np.* function's.
         //    - A reduction is legal at the root only (plan C2). Standardizing, normalizing, a norm, `where(x > mean(x), ...)`
         //      take two calls and a named temporary.
-        //    - Reductions take one axis; np.* take several since NDAxis. None takes dtype, initial, where, mean or correction.
+        //    - FIXED 2026-12-22: reductions took one axis, and none of dtype, initial, where, mean and correction. Every factory
+        //      has its function's whole signature now, less out= (NDExpr.Reductions.cs, NDEvaluateReductionKeywordTests).
         //    - No node: float_power, ldexp, divmod, modf, frexp (the last three need several outputs, plan C1); nan_to_num,
         //      isreal, iscomplex, isin, sinc, i0, fix; nanvar, nanstd, nanargmax / nanargmin, the median and quantile family;
         //      cumsum, cumprod, diff and shifts (plan C3), take (C4), Complex(re, im) (C7).
@@ -72,15 +73,12 @@ namespace NumSharp.Tests
         }
 
         /// <summary>
-        ///     A reduction takes several axes, as np.sum, np.mean and np.max do: <c>Sum(x, { 0, 2 })</c> of a (2, 3, 2) array
-        ///     is [14, 22, 30]. Today only one <c>int</c> is accepted, and the comments that call every NumSharp reduction
-        ///     single-axis predate <see cref="NDAxis"/>.
+        ///     Regression pin (fixed 2026-12-22): a reduction takes several axes, as np.sum, np.mean and np.max do:
+        ///     <c>Sum(x, { 0, 2 })</c> of a (2, 3, 2) array is [14, 22, 30]. Only one <c>int</c> was accepted.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while no overload takes the axes.</exception>
-        /// <remarks>The axes are passed as <c>dynamic</c>, so the call compiles today and binds to whatever parameter type the
-        ///     feature takes (an <c>int[]</c>, or an <see cref="NDAxis"/> through its conversion). NumPy 2.5.4's
-        ///     values.</remarks>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-weakspots-2026-12-22-several-axes")]
+        /// <remarks>The axes are passed as <c>dynamic</c>: the runtime binder repeats the compiler's overload resolution over the
+        ///     <c>int[]</c> and <see cref="NDAxis"/> forms. NumPy 2.5.4's values.</remarks>
+        [TestMethod]
         public void Reduction_TakesSeveralAxes()
         {
             using var flat = np.arange(12.0);
@@ -114,14 +112,13 @@ namespace NumSharp.Tests
         }
 
         /// <summary>
-        ///     A reduction node takes the keywords of the np.* function it stands for. Today none takes <c>dtype</c>,
-        ///     <c>initial</c>, <c>where</c>, <c>mean</c> or <c>correction</c>.
+        ///     Regression pin (fixed 2026-12-22): a reduction node takes the keywords of the np.* function it stands for. None took
+        ///     <c>dtype</c>, <c>initial</c>, <c>where</c>, <c>mean</c> or <c>correction</c>.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception listing, per function, the keywords its node
-        ///     lacks.</exception>
         /// <remarks>The reference is NumSharp's own np.* signature, read by reflection, so the pin follows it. <c>out</c> is
-        ///     np.evaluate's own argument, and np.average's <c>returned</c> asks for a second output.</remarks>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-weakspots-2026-12-22-reduction-keywords")]
+        ///     np.evaluate's own argument. Order, defaults and overloads:
+        ///     <c>NDEvaluateReductionKeywordTests.EveryFactory_HasItsFunctionsSignature</c>.</remarks>
+        [TestMethod]
         public void ReductionNode_TakesTheKeywordsOfItsFunction()
         {
             static HashSet<string> Parameters(Type type, string name)

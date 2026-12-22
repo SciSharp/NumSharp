@@ -239,19 +239,19 @@ namespace NumSharp.Tests.Backends.Iterators
             {
                 var v = Pool(shape, tc, 3 + shape.Length);
                 var w = Pool(shape, tc, 4 + shape.Length, benign: true);
-                AssertSameBothWays(() => NDExpr.Average((NDExpr)v, (NDExpr)w), expectStream: true);
-                AssertSameBothWays(() => NDExpr.Average((NDExpr)v * v, (NDExpr)w, keepdims: true), expectStream: true);
+                AssertSameBothWays(() => NDExpr.Average((NDExpr)v, weights: (NDExpr)w), expectStream: true);
+                AssertSameBothWays(() => NDExpr.Average((NDExpr)v * v, weights: (NDExpr)w, keepdims: true), expectStream: true);
                 for (int ax = 0; ax < shape.Length; ax++)
                 {
                     int k = ax;
-                    AssertSameBothWays(() => NDExpr.Average((NDExpr)v, (NDExpr)w, k), expectStream: true);
+                    AssertSameBothWays(() => NDExpr.Average((NDExpr)v, k, (NDExpr)w), expectStream: true);
                 }
             }
 
             var iv = np.arange(1000).astype(NPTypeCode.Int32).reshape(10, 100) * 100000;
             var iw = (np.arange(1000).astype(NPTypeCode.Int32) % 7 + 1).reshape(10, 100) * 30000;
-            AssertSameBothWays(() => NDExpr.Average((NDExpr)iv, (NDExpr)iw), expectStream: true);
-            AssertSameBothWays(() => NDExpr.Average((NDExpr)iv, (NDExpr)iw, 1), expectStream: true);
+            AssertSameBothWays(() => NDExpr.Average((NDExpr)iv, weights: (NDExpr)iw), expectStream: true);
+            AssertSameBothWays(() => NDExpr.Average((NDExpr)iv, 1, (NDExpr)iw), expectStream: true);
         }
 
         [TestMethod]
@@ -271,16 +271,16 @@ namespace NumSharp.Tests.Backends.Iterators
                 // Flat: the F memory walk of v.T is the C memory walk of v, so the flat F average equals the flat C
                 // average over the SAME data (NumPy: np.average(a.T, weights=w.T) == np.average(a, weights=w)).
                 NDExpr.StreamingReductions = 0;
-                var fFlat = np.evaluate(NDExpr.Average((NDExpr)v.T, (NDExpr)w.T));
+                var fFlat = np.evaluate(NDExpr.Average((NDExpr)v.T, weights: (NDExpr)w.T));
                 Assert.IsTrue(NDExpr.StreamingReductions > 0, "the flat F average must stream");
-                AssertBitsEqualNaNTokenized(np.evaluate(NDExpr.Average((NDExpr)v, (NDExpr)w)), fFlat);
+                AssertBitsEqualNaNTokenized(np.evaluate(NDExpr.Average((NDExpr)v, weights: (NDExpr)w)), fFlat);
 
                 for (int k = 0; k < nd; k++)
                 {
                     NDExpr.StreamingReductions = 0;
-                    var fAx = np.evaluate(NDExpr.Average((NDExpr)v.T, (NDExpr)w.T, k));
+                    var fAx = np.evaluate(NDExpr.Average((NDExpr)v.T, k, (NDExpr)w.T));
                     Assert.IsTrue(NDExpr.StreamingReductions > 0, $"the F axis-{k} average must stream");
-                    var cAx = np.evaluate(NDExpr.Average((NDExpr)v, (NDExpr)w, nd - 1 - k));
+                    var cAx = np.evaluate(NDExpr.Average((NDExpr)v, nd - 1 - k, (NDExpr)w));
                     AssertBitsEqualNaNTokenized(cAx.T, fAx);
                 }
             }

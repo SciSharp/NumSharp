@@ -203,7 +203,7 @@ namespace NumSharp.Backends
                 {
                     tot = engine.Evaluate(flat
                         ? (keepdims ? NDExpr.Sum(zeroed, keepdims: true) : NDExpr.Sum(zeroed))
-                        : NDExpr.Sum(zeroed, axis.Value, keepdims));
+                        : NDExpr.Sum(zeroed, axis.Value, keepdims: keepdims));
                 }
                 else
                 {

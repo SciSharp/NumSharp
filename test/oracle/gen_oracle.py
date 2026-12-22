@@ -15963,7 +15963,9 @@ def gen_windows():
 #   <fn>(<arg>,...)            a node — see _EV_BINARY / _EV_UNARY / where
 #
 # Reductions are root-only in NDExpr, so they ride params["reduce"] = {kind, axis, keepdims}
-# over the tree in "expr" (kind: sum | prod | min | max | mean).
+# over the tree in "expr" (kind: the np.* function's name). The function's other arguments ride there too (block C13): an
+# axis list is NumPy's tuple, "dtype" a dtype name, "ddof" / "correction" integers, "where" and "initial" expressions of this
+# grammar over the same operands, and "mean": true the mean of the reduced array over the same axes, kept.
 #
 # "out" cases (params["out"] = true) carry the out view as the LAST operand and record the
 # out_where tuple shape [returned, out_base] so a kernel writing outside a strided / offset
@@ -16255,7 +16257,33 @@ _EV_VERBATIM_ERRORS = (
     # an empty reduction without an identity (block C12)
     "zero-size array to reduction operation",
     "attempt to get argmax of an empty sequence",
+    # the reductions' own keywords (block C13)
+    "so to use a where mask one has to specify 'initial'",
+    "duplicate value in 'axis'",
+    "ddof and correction can't be provided simultaneously",
+    "'tuple' object cannot be interpreted as an integer",
 )
+
+
+def _ev_reduce_keywords(red, views, t):
+    """The np.* call of a reduction that carries more than one axis and keepdims (block C13).
+
+    red: the case's params["reduce"]; views: the operands; t: the reduced array. A key that is absent is an argument that was
+    not given, which NumPy tells from None (where=<no value>).
+    """
+    ax = red.get("axis")
+    kw = {"axis": tuple(ax) if isinstance(ax, list) else ax, "keepdims": bool(red.get("keepdims", False))}
+    if "dtype" in red:
+        kw["dtype"] = np.dtype(red["dtype"])
+    for name in ("ddof", "correction"):
+        if name in red:
+            kw[name] = int(red[name])
+    for name in ("where", "initial"):
+        if name in red:
+            kw[name] = _ev_eval(red[name], views)
+    if red.get("mean"):
+        kw["mean"] = np.mean(t, axis=kw["axis"], keepdims=True)
+    return getattr(np, red["kind"])(t, **kw)
 
 _EV_FLOAT_DTYPES = {"float16", "float32", "float64"}
 _EV_INT_DTYPES = {"int8", "uint8", "int16", "uint16", "int32", "uint32", "int64", "uint64"}
@@ -16286,8 +16314,11 @@ def gen_evaluate():
                     # weights tree in red["weights"]. np.average(v, weights=w) IS the fused contract,
                     # its rule for weights of another shape included (block C11).
                     w = _ev_eval(red["weights"], views)
-                    r = np.average(r, weights=w, axis=red.get("axis"),
+                    ax = red.get("axis")
+                    r = np.average(r, weights=w, axis=tuple(ax) if isinstance(ax, list) else ax,
                                    keepdims=bool(red.get("keepdims", False)))
+                elif isinstance(red.get("axis"), list) or any(k in red for k in ("dtype", "where", "initial", "mean", "correction")):
+                    r = _ev_reduce_keywords(red, views, r)
                 elif rk in ("var", "std"):   # the ddof-carrying kinds
                     r = _EV_REDUCE[rk](r, red.get("axis"), bool(red.get("keepdims", False)), int(red.get("ddof", 0)))
                 else:
@@ -17572,6 +17603,62 @@ def gen_evaluate():
         e = np.zeros((0, 3))
         for ax in (None, 0, 1):
             emit("mul(in0,lf:2.0)", [(e, e)], "reduction_statement", params={"reduce": dict(red, axis=ax)}, cid_tag=f"c12/empty/{kind}[{ax}]")
+
+    # ---- C13. the reductions' other arguments (fix of 2026-12-22) --------------------------------------------------
+    # A node takes its function's whole signature: several axes, dtype=, initial=, where=, and np.var's ddof / mean /
+    # correction. Every kind x dtype x layout meets a rotating choice of axis and keywords, so each keyword meets each kind of
+    # axis, layout and dtype somewhere, over order-sensitive values with NaNs for the nan family.
+    c13_with = {"sum": "diw", "prod": "diw", "nansum": "diw", "nanprod": "diw", "mean": "dw", "nanmean": "dw", "var": "dwv", "std": "dwv",
+                "min": "iw", "max": "iw", "nanmin": "iw", "nanmax": "iw", "any": "w", "all": "w", "ptp": "", "count_nonzero": "",
+                "argmax": "", "argmin": ""}
+    c13_axes = [None, 1, [0, 2], [1], [], [0, 1, 2], [2, 0], -1, [1, 2], [0, 0]]
+    c13_n = 0
+    for di, dt in enumerate(("float64", "float32", "float16", "complex128", "int64", "int32", "uint8", "bool")):
+        a = _c12_values((3, 4, 5), dt, 23000 + di)
+        gaps = a.copy()
+        if np.dtype(dt).kind in "fc":
+            gaps[(np.arange(60).reshape(3, 4, 5) * 7) % 11 == 3] = np.nan
+        full = (np.arange(60).reshape(3, 4, 5) * 13) % 7 > 1
+        row = np.array([True, False, True, True, False])
+        start = np.array(3, dtype=dt)
+        for kind, takes in c13_with.items():
+            if kind == "ptp" and dt in ("bool", "complex128"):
+                continue
+            source = gaps if kind.startswith("nan") else a
+            for lname, base, view in _c12_views(source):
+                view = base if view is None else view
+                for _ in range(3):
+                    c13_n += 1
+                    red = {"kind": kind, "axis": c13_axes[c13_n % len(c13_axes)], "keepdims": c13_n % 3 == 1}
+                    if "d" in takes and c13_n % 4 == 1:
+                        red["dtype"] = ("float64", "complex128", "float32", "int64")[(c13_n // 4) % 4]
+                    if "w" in takes and c13_n % 2 == 0:
+                        red["where"] = ("in1", "in2", "gt(in0,li:0)", "lb:1", "lb:0")[(c13_n // 2) % 5]
+                    if "i" in takes and c13_n % 5 in (0, 2) or kind in ("min", "max", "nanmin", "nanmax") and "where" in red and c13_n % 7:
+                        red["initial"] = ("li:3", "in3", "li:0")[c13_n % 3]
+                    if "v" in takes:
+                        red["ddof"] = (0, 1, 2)[c13_n % 3]
+                        if c13_n % 5 == 3:
+                            red["correction"] = 1
+                        if c13_n % 7 in (1, 4) and red["axis"] != [0, 0]:
+                            red["mean"] = True
+                    operands = [(base, view), (full, full), (row, row), (start, start)]
+                    tag = f"c13/{dt}/{kind}/{lname}"
+                    emit("in0", operands, "reduction_keywords", params={"reduce": red}, cid_tag=tag)
+                    if dt != "bool" and c13_n % 2:
+                        emit("mul(in0,li:1)", operands, "reduction_keywords", params={"reduce": red}, cid_tag=tag + "/tree")
+    # the weighted average over several axes: weights of the values' shape, and weights of the reduced axes' shape
+    for di, dt in enumerate(("float64", "float32", "int64")):
+        v, w = _c12_values((3, 4, 5), dt, 23100 + di), np.abs(_c12_values((3, 4, 5), dt, 23200 + di)) + 1
+        plane = np.abs(_c12_values((3, 5), dt, 23300 + di)) + 1
+        fv = np.array(v.T, order="C")
+        for ax in ([0, 2], [1], [0, 1, 2], [2, 0], [0, 0]):
+            for kd in (False, True):
+                for vb, vv in ((v, v), (fv, fv.T)):
+                    emit("in0", [(vb, vv), (w, w)], "reduction_keywords", params={"reduce": {"kind": "average", "axis": ax, "keepdims": kd, "weights": "in1"}},
+                         cid_tag=f"c13/{dt}/average{ax}")
+        emit("in0", [(v, v), (plane, plane)], "reduction_keywords", params={"reduce": {"kind": "average", "axis": [0, 2], "keepdims": False, "weights": "in1"}},
+             cid_tag=f"c13/{dt}/average[plane]")
 
     if skipped:
         print(f"  (skipped {skipped} evaluate cells: NumPy raised a non-verbatim error, or complex64 width)")

@@ -205,7 +205,7 @@ namespace NumSharp.Backends
                 NDExpr products = x * y;
                 // np.evaluate's engine is its expression's first array's: a's.
                 return a.TensorEngine.Evaluate(
-                    flat ? NDExpr.Sum(products, keepdims) : NDExpr.Sum(products, axes[0], keepdims));
+                    flat ? NDExpr.Sum(products, keepdims: keepdims) : NDExpr.Sum(products, axes[0], keepdims: keepdims));
             }
 
             NDArray product = UfuncResultBuffer(resultDtype, a, wgt);

@@ -282,8 +282,8 @@ namespace NumSharp.Tests.Backends.Iterators
                         result.Shape.IsWriteable.Should().BeTrue("{0}, {1}", r.Name, what);
                         result.Shape.OwnsData.Should().BeTrue("{0}, {1}", r.Name, what);
                     }
-                np.evaluate(NDExpr.Average(x, x)).Shape.IsWriteable.Should().BeTrue("average, streamed");
-                np.evaluate(NDExpr.Average(x.T["::2"], x.T["::2"])).Shape.IsWriteable.Should().BeTrue("average, np.average itself");
+                np.evaluate(NDExpr.Average(x, weights: x)).Shape.IsWriteable.Should().BeTrue("average, streamed");
+                np.evaluate(NDExpr.Average(x.T["::2"], weights: x.T["::2"])).Shape.IsWriteable.Should().BeTrue("average, np.average itself");
             }
         }
 

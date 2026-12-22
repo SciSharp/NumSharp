@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Numerics;
 using System.Text.Json;
 using NumSharp;
@@ -22,7 +23,7 @@ namespace NumSharp.Tests.Fuzz
     ///       ls:&lt;hex&gt;              Python str (its UTF-32LE bytes; the string oracle's evaltext section)
     ///       fn(arg,...)            node — see BuildNode
     ///     </code>
-    ///     params["reduce"] = {kind, axis, keepdims} wraps the tree in a root reduction;
+    ///     params["reduce"] = {kind, axis, keepdims, ...} wraps the tree in a root reduction (<see cref="BuildReduction"/>);
     ///     params["out"] = true names the LAST operand as the out= target (tuple result:
     ///     [returned, whole out base buffer], the out_where convention);
     ///     params["where"] = true (plan P4.5) additionally appends a boolean mask AFTER out, so the
@@ -88,70 +89,66 @@ namespace NumSharp.Tests.Fuzz
 
             if (p.TryGetValue("reduce", out var red) && red.ValueKind == JsonValueKind.Object)
             {
-                string kind = red.GetProperty("kind").GetString();
-                int? axis = red.TryGetProperty("axis", out var ax) && ax.ValueKind == JsonValueKind.Number ? ax.GetInt32() : null;
-                bool keepdims = red.TryGetProperty("keepdims", out var kd) && kd.ValueKind == JsonValueKind.True;
-                int ddof = red.TryGetProperty("ddof", out var ddj) && ddj.ValueKind == JsonValueKind.Number ? ddj.GetInt32() : 0;
-
-                // The weighted average reduces over TWO trees — the values tree already parsed above and a
-                // second WEIGHTS tree carried in red["weights"] — so it is built before the single-child
-                // reduce switch. Both trees bind against the SAME operand list (in0/in1/…).
-                if (kind == "average")
-                {
-                    var weightsExpr = red.GetProperty("weights").GetString();
-                    NDExpr weightsTree = new EvaluateExprParser(weightsExpr, ops, nInputs).Parse();
-                    return axis is int aAvg
-                        ? NDExpr.Average(tree, weightsTree, aAvg, keepdims)
-                        : keepdims ? NDExpr.Average(tree, weightsTree, true)   // flat + keepdims (P2 M5)
-                                   : NDExpr.Average(tree, weightsTree);
-                }
-
-                // Flat (axis=null) arms honor keepdims via the P2 M5 keepdims overloads: keepdims=false
-                // is the 0-d form, keepdims=true the (1,)*ndim form (the bool is REQUIRED on those
-                // overloads, so the ternary picks the intended one — never the 0-d form by default).
-                tree = (kind, axis) switch
-                {
-                    ("sum", null) => keepdims ? NDExpr.Sum(tree, true) : NDExpr.Sum(tree),
-                    ("prod", null) => keepdims ? NDExpr.Prod(tree, true) : NDExpr.Prod(tree),
-                    ("min", null) => keepdims ? NDExpr.Min(tree, true) : NDExpr.Min(tree),
-                    ("max", null) => keepdims ? NDExpr.Max(tree, true) : NDExpr.Max(tree),
-                    ("mean", null) => keepdims ? NDExpr.Mean(tree, true) : NDExpr.Mean(tree),
-                    ("any", null) => keepdims ? NDExpr.Any(tree, true) : NDExpr.Any(tree),
-                    ("all", null) => keepdims ? NDExpr.All(tree, true) : NDExpr.All(tree),
-                    ("count_nonzero", null) => keepdims ? NDExpr.CountNonzero(tree, true) : NDExpr.CountNonzero(tree),
-                    ("nansum", null) => keepdims ? NDExpr.NanSum(tree, true) : NDExpr.NanSum(tree),
-                    ("nanprod", null) => keepdims ? NDExpr.NanProd(tree, true) : NDExpr.NanProd(tree),
-                    ("ptp", null) => keepdims ? NDExpr.Ptp(tree, true) : NDExpr.Ptp(tree),
-                    ("nanmin", null) => keepdims ? NDExpr.NanMin(tree, true) : NDExpr.NanMin(tree),
-                    ("nanmax", null) => keepdims ? NDExpr.NanMax(tree, true) : NDExpr.NanMax(tree),
-                    ("argmax", null) => keepdims ? NDExpr.ArgMax(tree, true) : NDExpr.ArgMax(tree),
-                    ("argmin", null) => keepdims ? NDExpr.ArgMin(tree, true) : NDExpr.ArgMin(tree),
-                    ("nanmean", null) => keepdims ? NDExpr.NanMean(tree, true) : NDExpr.NanMean(tree),
-                    ("var", null) => keepdims ? NDExpr.Var(tree, true, ddof) : NDExpr.Var(tree, ddof),
-                    ("std", null) => keepdims ? NDExpr.Std(tree, true, ddof) : NDExpr.Std(tree, ddof),
-                    ("sum", int a) => NDExpr.Sum(tree, a, keepdims),
-                    ("prod", int a) => NDExpr.Prod(tree, a, keepdims),
-                    ("min", int a) => NDExpr.Min(tree, a, keepdims),
-                    ("max", int a) => NDExpr.Max(tree, a, keepdims),
-                    ("mean", int a) => NDExpr.Mean(tree, a, keepdims),
-                    ("any", int a) => NDExpr.Any(tree, a, keepdims),
-                    ("all", int a) => NDExpr.All(tree, a, keepdims),
-                    ("count_nonzero", int a) => NDExpr.CountNonzero(tree, a, keepdims),
-                    ("nansum", int a) => NDExpr.NanSum(tree, a, keepdims),
-                    ("nanprod", int a) => NDExpr.NanProd(tree, a, keepdims),
-                    ("ptp", int a) => NDExpr.Ptp(tree, a, keepdims),
-                    ("nanmin", int a) => NDExpr.NanMin(tree, a, keepdims),
-                    ("nanmax", int a) => NDExpr.NanMax(tree, a, keepdims),
-                    ("argmax", int a) => NDExpr.ArgMax(tree, a, keepdims),
-                    ("argmin", int a) => NDExpr.ArgMin(tree, a, keepdims),
-                    ("nanmean", int a) => NDExpr.NanMean(tree, a, keepdims),
-                    ("var", int a) => NDExpr.Var(tree, a, keepdims, ddof),
-                    ("std", int a) => NDExpr.Std(tree, a, keepdims, ddof),
-                    _ => throw new NotSupportedException($"evaluate reduce kind '{kind}'"),
-                };
+                return BuildReduction(red, tree, ops, nInputs);
             }
 
             return tree;
+        }
+
+        /// <summary>
+        ///     The reduction node of a case's <c>params["reduce"]</c>: the factory of the np.* function named by <c>kind</c>,
+        ///     with NumPy's arguments (an <c>axis</c> list is its tuple; <c>where</c>, <c>initial</c> and <c>weights</c> are
+        ///     expressions of the corpus grammar over the same operands; <c>mean: true</c> is the mean over the same axes,
+        ///     kept, as a reduction of its own).
+        /// </summary>
+        /// <param name="red">The case's reduction.</param>
+        /// <param name="tree">The reduced tree.</param>
+        /// <param name="ops">The case's operands.</param>
+        /// <param name="nInputs">How many of them the expressions may read.</param>
+        /// <returns>The node.</returns>
+        /// <exception cref="NotSupportedException">A kind without a factory here.</exception>
+        private static NDExpr BuildReduction(JsonElement red, NDExpr tree, NDArray[] ops, int nInputs)
+        {
+            int? Integer(string name) => red.TryGetProperty(name, out var j) && j.ValueKind == JsonValueKind.Number ? j.GetInt32() : null;
+            NDExpr Expression(string name) => red.TryGetProperty(name, out var j) && j.ValueKind == JsonValueKind.String
+                ? new EvaluateExprParser(j.GetString(), ops, nInputs).Parse()
+                : null;
+
+            NDAxis? axis = Integer("axis") is int one ? new NDAxis(one)
+                : red.TryGetProperty("axis", out var ax) && ax.ValueKind == JsonValueKind.Array ? new NDAxis(ax.EnumerateArray().Select(e => e.GetInt32()).ToArray())
+                : default(NDAxis?);
+            bool keepdims = red.TryGetProperty("keepdims", out var kd) && kd.ValueKind == JsonValueKind.True;
+            DType dtype = red.TryGetProperty("dtype", out var dt) && dt.ValueKind == JsonValueKind.String ? EvaluateDtype(dt.GetString()) : null;
+            int ddof = Integer("ddof") ?? 0;
+            int? correction = Integer("correction");
+            NDExpr where = Expression("where"), initial = Expression("initial");
+            NDExpr mean = red.TryGetProperty("mean", out var m) && m.ValueKind == JsonValueKind.True ? NDExpr.Mean(tree, axis, keepdims: true) : null;
+
+            string kind = red.GetProperty("kind").GetString();
+            return kind switch
+            {
+                "sum" => NDExpr.Sum(tree, axis, dtype, keepdims, initial, where),
+                "prod" => NDExpr.Prod(tree, axis, dtype, keepdims, initial, where),
+                "mean" => NDExpr.Mean(tree, axis, dtype, keepdims, where),
+                "var" => NDExpr.Var(tree, axis, dtype, ddof, keepdims, where, mean, correction),
+                "std" => NDExpr.Std(tree, axis, dtype, ddof, keepdims, where, mean, correction),
+                "min" => NDExpr.Min(tree, axis, keepdims, initial, where),
+                "max" => NDExpr.Max(tree, axis, keepdims, initial, where),
+                "ptp" => NDExpr.Ptp(tree, axis, keepdims),
+                "any" => NDExpr.Any(tree, axis, keepdims, where),
+                "all" => NDExpr.All(tree, axis, keepdims, where),
+                "count_nonzero" => NDExpr.CountNonzero(tree, axis, keepdims),
+                "nansum" => NDExpr.NanSum(tree, axis, dtype, keepdims, initial, where),
+                "nanprod" => NDExpr.NanProd(tree, axis, dtype, keepdims, initial, where),
+                "nanmean" => NDExpr.NanMean(tree, axis, dtype, keepdims, where),
+                "nanmin" => NDExpr.NanMin(tree, axis, keepdims, initial, where),
+                "nanmax" => NDExpr.NanMax(tree, axis, keepdims, initial, where),
+                "argmax" => NDExpr.ArgMax(tree, axis, keepdims),
+                "argmin" => NDExpr.ArgMin(tree, axis, keepdims),
+                // The weighted average reduces over TWO trees; both bind against the SAME operand list (in0/in1/...).
+                "average" => NDExpr.Average(tree, axis, Expression("weights"), keepdims),
+                _ => throw new NotSupportedException($"evaluate reduce kind '{kind}'"),
+            };
         }
 
         /// <summary>Recursive-descent parser over the prefix grammar; one instance per case.</summary>

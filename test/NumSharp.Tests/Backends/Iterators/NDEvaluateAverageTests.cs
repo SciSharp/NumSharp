@@ -8,7 +8,7 @@ using NumSharp.Backends.Iteration;
 namespace NumSharp.Tests.Backends.Iterators
 {
     /// <summary>
-    ///     <c>NDExpr.Average(values, weights, axis)</c> is <c>np.average(values, axis, weights)</c> over the two trees'
+    ///     <c>NDExpr.Average(values, axis, weights)</c> is <c>np.average(values, axis, weights)</c> over the two trees'
     ///     values — the rule for the weights' SHAPE included: weights of the values' shape stand as they are, weights of
     ///     another shape must be one-dimensional with the axis's length and stand along that axis, and without an axis they
     ///     are refused. Until 2026-12-22 the node broadcast the two trees together, so one-dimensional weights met the last
@@ -113,18 +113,18 @@ namespace NumSharp.Tests.Backends.Iterators
 
             using (new AssertionScope())
             {
-                Gives(NDExpr.Average(block, w2, 0), new long[] { 3, 4 },
+                Gives(NDExpr.Average(block, 0, w2), new long[] { 3, 4 },
                     1.75, 2.75, -1.5, -0.5, 0.5, 1.5, 2.5, 1.75, 2.75, -1.5, -0.5, 0.5);
-                Gives(NDExpr.Average(block, w3, 1), new long[] { 2, 4 },
+                Gives(NDExpr.Average(block, 1, w3), new long[] { 2, 4 },
                     -0.2857142857142857, 0.7142857142857143, 1.7142857142857142, 0.7142857142857143,
                     2.7142857142857144, -0.2857142857142857, -0.2857142857142857, 0.7142857142857143);
-                Gives(NDExpr.Average(block, w4, 2), new long[] { 2, 3 },
+                Gives(NDExpr.Average(block, 2, w4), new long[] { 2, 3 },
                     -0.4666666666666667, 3.066666666666667, 0.5333333333333333, 0.3333333333333333, 1.5333333333333334, -0.5333333333333333);
-                Gives(NDExpr.Average(block, w4, -1, keepdims: true), new long[] { 2, 3, 1 },
+                Gives(NDExpr.Average(block, -1, w4, keepdims: true), new long[] { 2, 3, 1 },
                     -0.4666666666666667, 3.066666666666667, 0.5333333333333333, 0.3333333333333333, 1.5333333333333334, -0.5333333333333333);
-                Gives(NDExpr.Average(m, rows, 0), new long[] { 4 }, 6, 7, 8, 9);
-                Gives(NDExpr.Average(m, columns, 1), new long[] { 3 }, 1.75, 5.75, 9.75);
-                Gives(NDExpr.Average(NDExpr.Arr(m) * m + 1, NDExpr.Sqrt(np.array(new[] { 1.0, 4.0, 16.0 })), 0), new long[] { 4 },
+                Gives(NDExpr.Average(m, 0, rows), new long[] { 4 }, 6, 7, 8, 9);
+                Gives(NDExpr.Average(m, 1, columns), new long[] { 3 }, 1.75, 5.75, 9.75);
+                Gives(NDExpr.Average(NDExpr.Arr(m) * m + 1, 0, NDExpr.Sqrt(np.array(new[] { 1.0, 4.0, 16.0 }))), new long[] { 4 },
                     42.142857142857146, 54.57142857142857, 69, 85.42857142857143);
             }
         }
@@ -163,7 +163,7 @@ namespace NumSharp.Tests.Backends.Iterators
                                 foreach (bool keepdims in new[] { false, true })
                                 {
                                     cells++;
-                                    Outcome(() => np.evaluate(NDExpr.Average(v, weights, axis, keepdims))).Should().Be(
+                                    Outcome(() => np.evaluate(NDExpr.Average(v, axis, weights, keepdims))).Should().Be(
                                         Outcome(() => np.average(v, axis, weights, keepdims: keepdims)),
                                         "({0}) {1} values, {2} weights along axis {3}, keepdims {4}", string.Join(",", shape), vName, wName, axis, keepdims);
                                 }
@@ -171,10 +171,10 @@ namespace NumSharp.Tests.Backends.Iterators
                         foreach (var (wName, weights) in Layouts(same))
                         {
                             cells++;
-                            Outcome(() => np.evaluate(NDExpr.Average(v, weights, keepdims: true))).Should().Be(
+                            Outcome(() => np.evaluate(NDExpr.Average(v, weights: weights, keepdims: true))).Should().Be(
                                 Outcome(() => np.average(v, weights: weights, keepdims: true)),
                                 "({0}) {1} values, {2} weights of the same shape", string.Join(",", shape), vName, wName);
-                            Outcome(() => np.evaluate(NDExpr.Average(v, weights, 0))).Should().Be(
+                            Outcome(() => np.evaluate(NDExpr.Average(v, 0, weights))).Should().Be(
                                 Outcome(() => np.average(v, 0, weights)),
                                 "({0}) {1} values, {2} weights of the same shape along axis 0", string.Join(",", shape), vName, wName);
                         }
@@ -207,11 +207,11 @@ namespace NumSharp.Tests.Backends.Iterators
                     foreach (var wt in dtypes)
                     {
                         NDArray v = values.astype(vt), w = line.astype(wt), f = full.astype(wt);
-                        Outcome(() => np.evaluate(NDExpr.Average(v, w, 0))).Should().Be(
+                        Outcome(() => np.evaluate(NDExpr.Average(v, 0, w))).Should().Be(
                             Outcome(() => np.average(v, 0, w)), "{0} values, one {1} weight per row", vt, wt);
-                        Outcome(() => np.evaluate(NDExpr.Average(v, f, 1))).Should().Be(
+                        Outcome(() => np.evaluate(NDExpr.Average(v, 1, f))).Should().Be(
                             Outcome(() => np.average(v, 1, f)), "{0} values, {1} weights of their shape, axis 1", vt, wt);
-                        Outcome(() => np.evaluate(NDExpr.Average(v, f))).Should().Be(
+                        Outcome(() => np.evaluate(NDExpr.Average(v, weights: f))).Should().Be(
                             Outcome(() => np.average(v, weights: f)), "{0} values, {1} weights of their shape", vt, wt);
                     }
             }
@@ -232,15 +232,15 @@ namespace NumSharp.Tests.Backends.Iterators
 
             using (new AssertionScope())
             {
-                using var down = np.evaluate(NDExpr.Average(h, rows, 0));
+                using var down = np.evaluate(NDExpr.Average(h, 0, rows));
                 down.typecode.Should().Be(NPTypeCode.Half);
                 Convert.ToHexString(Bytes(down)).Should().Be("0046004700488048");
-                using var across = np.evaluate(NDExpr.Average(h, columns, 1));
+                using var across = np.evaluate(NDExpr.Average(h, 1, columns));
                 Convert.ToHexString(Bytes(across)).Should().Be("003FC045E048");
-                using var flat = np.evaluate(NDExpr.Average(h, NDExpr.Arr(h) + 1));
+                using var flat = np.evaluate(NDExpr.Average(h, weights: NDExpr.Arr(h) + 1));
                 flat.typecode.Should().Be(NPTypeCode.Half, "a Python int beside float16 keeps float16");
                 Convert.ToHexString(Bytes(flat)).Should().Be("5547");
-                using var paid = np.evaluate(NDExpr.Average(money, shares));
+                using var paid = np.evaluate(NDExpr.Average(money, weights: shares));
                 paid.typecode.Should().Be(NPTypeCode.Decimal);
                 paid.ToArray<decimal>().Should().Equal(0.425m);
             }
@@ -264,7 +264,7 @@ namespace NumSharp.Tests.Backends.Iterators
             using (new AssertionScope())
             {
                 void Same(string what, NDExpr values, NDExpr weights, int axis) =>
-                    Outcome(() => np.evaluate(NDExpr.Average(values, weights, axis))).Should().Be(
+                    Outcome(() => np.evaluate(NDExpr.Average(values, axis, weights))).Should().Be(
                         Outcome(() => np.average(np.evaluate(values), axis, np.evaluate(weights))), what);
 
                 Same("a row in the values, weights per row", NDExpr.Arr(m) * row, w3, 0);
@@ -300,26 +300,26 @@ namespace NumSharp.Tests.Backends.Iterators
 
             using (new AssertionScope())
             {
-                Of(NDExpr.Average(m, w)).Should().Be(needsAxis);
-                Of(NDExpr.Average(m, w, keepdims: true)).Should().Be(needsAxis);
-                Of(NDExpr.Average(m, 2.0)).Should().Be(needsAxis, "a scalar weight is another shape too");
-                Of(NDExpr.Average(m, NDArray.Scalar(2.0))).Should().Be(needsAxis, "a 0-d array as the weight");
-                Of(NDExpr.Average(2.0, w)).Should().Be(needsAxis, "a scalar value");
-                Of(NDExpr.Average(m, w["0:2"], 0)).Should().Be(shape, "two weights for three rows");
-                Of(NDExpr.Average(m, w["0:1"], 0)).Should().Be(shape, "one weight never broadcasts");
-                Of(NDExpr.Average(m, w.reshape(1, 3), 0)).Should().Be(shape, "a row of weights would broadcast");
-                Of(NDExpr.Average(m, w.reshape(3, 1), 0)).Should().Be(shape, "a column of weights would broadcast");
-                Of(NDExpr.Average(m, 1, 0)).Should().Be(shape, "a literal weight along an axis");
-                Of(NDExpr.Average(m, w, 2)).Should().Be("AxisError: axis: axis 2 is out of bounds for array of dimension 2");
-                Of(NDExpr.Average(m, m, -3)).Should().Be("AxisError: axis: axis -3 is out of bounds for array of dimension 2");
-                Of(NDExpr.Average(w, m, 1)).Should().Be("AxisError: axis: axis 1 is out of bounds for array of dimension 1",
+                Of(NDExpr.Average(m, weights: w)).Should().Be(needsAxis);
+                Of(NDExpr.Average(m, weights: w, keepdims: true)).Should().Be(needsAxis);
+                Of(NDExpr.Average(m, weights: 2.0)).Should().Be(needsAxis, "a scalar weight is another shape too");
+                Of(NDExpr.Average(m, weights: NDArray.Scalar(2.0))).Should().Be(needsAxis, "a 0-d array as the weight");
+                Of(NDExpr.Average(2.0, weights: w)).Should().Be(needsAxis, "a scalar value");
+                Of(NDExpr.Average(m, 0, w["0:2"])).Should().Be(shape, "two weights for three rows");
+                Of(NDExpr.Average(m, 0, w["0:1"])).Should().Be(shape, "one weight never broadcasts");
+                Of(NDExpr.Average(m, 0, w.reshape(1, 3))).Should().Be(shape, "a row of weights would broadcast");
+                Of(NDExpr.Average(m, 0, w.reshape(3, 1))).Should().Be(shape, "a column of weights would broadcast");
+                Of(NDExpr.Average(m, 0, 1)).Should().Be(shape, "a literal weight along an axis");
+                Of(NDExpr.Average(m, 2, w)).Should().Be("AxisError: axis: axis 2 is out of bounds for array of dimension 2");
+                Of(NDExpr.Average(m, -3, m)).Should().Be("AxisError: axis: axis -3 is out of bounds for array of dimension 2");
+                Of(NDExpr.Average(w, 1, m)).Should().Be("AxisError: axis: axis 1 is out of bounds for array of dimension 1",
                     "the axis is the values', whatever rank the weights have");
-                Of(NDExpr.Average(m, balanced, 0)).Should().Be(zero);
-                Of(NDExpr.Average(m, balanced, 1)).Should().Be(zero);
-                Of(NDExpr.Average(m, oneBalancedRow, 1)).Should().Be(zero, "one slice of three sums to zero");
-                Of(NDExpr.Average(m, NDExpr.Arr(w) - w, 0)).Should().Be(zero, "computed weights");
-                Of(NDExpr.Average(empty, empty)).Should().Be(zero, "no element, no weight");
-                Of(NDExpr.Average(NDExpr.Arr(m) + np.arange(4), w, 0)).Should().StartWith("IncorrectShapeException: operands could not be broadcast",
+                Of(NDExpr.Average(m, 0, balanced)).Should().Be(zero);
+                Of(NDExpr.Average(m, 1, balanced)).Should().Be(zero);
+                Of(NDExpr.Average(m, 1, oneBalancedRow)).Should().Be(zero, "one slice of three sums to zero");
+                Of(NDExpr.Average(m, 0, NDExpr.Arr(w) - w)).Should().Be(zero, "computed weights");
+                Of(NDExpr.Average(empty, weights: empty)).Should().Be(zero, "no element, no weight");
+                Of(NDExpr.Average(NDExpr.Arr(m) + np.arange(4), 0, w)).Should().StartWith("IncorrectShapeException: operands could not be broadcast",
                     "a side's own mistake comes first");
             }
         }
@@ -337,31 +337,31 @@ namespace NumSharp.Tests.Backends.Iterators
             using (new AssertionScope())
             {
                 var fits = np.zeros(4);
-                np.evaluate(NDExpr.Average(m, rows, 0), @out: fits).Should().BeSameAs(fits);
+                np.evaluate(NDExpr.Average(m, 0, rows), @out: fits).Should().BeSameAs(fits);
                 fits.ToArray<double>().Should().Equal(6, 7, 8, 9);
 
                 var kept = np.zeros(new Shape(1, 4), np.float32);
-                np.evaluate(NDExpr.Average(m, rows, 0, keepdims: true), @out: kept);
+                np.evaluate(NDExpr.Average(m, 0, rows, keepdims: true), @out: kept);
                 kept.ToArray<float>().Should().Equal(6, 7, 8, 9);
 
                 var strided = np.zeros(8);
-                np.evaluate(NDExpr.Average(m, rows, 0), @out: strided["::2"]);
+                np.evaluate(NDExpr.Average(m, 0, rows), @out: strided["::2"]);
                 strided.ToArray<double>().Should().Equal(6, 0, 7, 0, 8, 0, 9, 0);
 
                 var three = np.full(new Shape(3), -1.0);
-                Action wrongShape = () => np.evaluate(NDExpr.Average(m, rows, 0), @out: three);
+                Action wrongShape = () => np.evaluate(NDExpr.Average(m, 0, rows), @out: three);
                 wrongShape.Should().Throw<Exception>("the average over the rows has four elements, not three");
                 three.ToArray<double>().Should().Equal(new[] { -1.0, -1.0, -1.0 }, "nothing was written");
 
                 var whole = np.full(new Shape(4), -1);
-                Action wrongDtype = () => np.evaluate(NDExpr.Average(m, rows, 0), @out: whole);
+                Action wrongDtype = () => np.evaluate(NDExpr.Average(m, 0, rows), @out: whole);
                 wrongDtype.Should().Throw<Exception>("float64 does not go into int32 under same_kind");
                 whole.ToArray<int>().Should().Equal(new[] { -1, -1, -1, -1 }, "nothing was written");
-                np.evaluate(NDExpr.Average(m, rows, 0), @out: whole, casting: "unsafe").ToArray<int>().Should().Equal(6, 7, 8, 9);
+                np.evaluate(NDExpr.Average(m, 0, rows), @out: whole, casting: "unsafe").ToArray<int>().Should().Equal(6, 7, 8, 9);
 
                 // out= over the memory being averaged: every value is read before the first write.
                 var shared = np.arange(12).astype(np.float64).reshape(3, 4);
-                np.evaluate(NDExpr.Average(shared, rows, 0), @out: shared["0"]);
+                np.evaluate(NDExpr.Average(shared, 0, rows), @out: shared["0"]);
                 shared["0"].ToArray<double>().Should().Equal(6, 7, 8, 9);
             }
         }
@@ -379,12 +379,12 @@ namespace NumSharp.Tests.Backends.Iterators
             var unread = np.zeros(new Shape(5, 7));
             using (new AssertionScope())
             {
-                var handle = NDExpr.Average(m, rows, 0).Compile();
+                var handle = NDExpr.Average(m, 0, rows).Compile();
                 handle.Evaluate().ToArray<double>().Should().Equal(6, 7, 8, 9);
                 handle.IsReduction.Should().BeTrue();
                 handle.ResultType.Should().Be(NPTypeCode.Double);
 
-                var tree = NDExpr.Average(NDExpr.Input(0), NDExpr.Input(1), 0);
+                var tree = NDExpr.Average(NDExpr.Input(0), 0, NDExpr.Input(1));
                 np.evaluate(tree, new[] { m, rows }).ToArray<double>().Should().Equal(6, 7, 8, 9);
                 np.evaluate(tree, new[] { m, rows, unread }).ToArray<double>().Should().Equal(new double[] { 6, 7, 8, 9 }, "an unread operand");
                 np.evaluate(tree, new[] { m, m }).ToArray<double>().Should().Equal(
@@ -414,12 +414,12 @@ namespace NumSharp.Tests.Backends.Iterators
             using var line = w["0:20000"];
             using (new AssertionScope())
             {
-                Bits(np.evaluate(NDExpr.Average(v, w))).Should().Equal(new[] { "0x3fdfe33636a4f05d" }, "every element");
-                Bits(np.evaluate(NDExpr.Average(NDExpr.Arr(v) * 1.0, NDExpr.Arr(w) * 1))).Should().Equal(
+                Bits(np.evaluate(NDExpr.Average(v, weights: w))).Should().Equal(new[] { "0x3fdfe33636a4f05d" }, "every element");
+                Bits(np.evaluate(NDExpr.Average(NDExpr.Arr(v) * 1.0, weights: NDExpr.Arr(w) * 1))).Should().Equal(
                     new[] { "0x3fdfe33636a4f05d" }, "computed sides, the weights still float32");
-                Bits(np.evaluate(NDExpr.Average(rows, rowWeights, 1))).Should().Equal(
+                Bits(np.evaluate(NDExpr.Average(rows, 1, rowWeights))).Should().Equal(
                     "0x3fe02b5e75f9479e", "0x3fdfab2405373b8a", "0x3fdf4b95091129b9");
-                Bits(np.evaluate(NDExpr.Average(rows, line, 1))).Should().Equal(
+                Bits(np.evaluate(NDExpr.Average(rows, 1, line))).Should().Equal(
                     "0x3fe02b5e75f9479e", "0x3fe01a67ed675a00", "0x3fdfc425be1faf60");
             }
         }
@@ -438,17 +438,17 @@ namespace NumSharp.Tests.Backends.Iterators
             using var block = x.reshape(2, 3);
             using (new AssertionScope())
             {
-                using var flat = np.evaluate(NDExpr.Average(x, NDExpr.Call(next, NDExpr.Arr(x))));
+                using var flat = np.evaluate(NDExpr.Average(x, weights: NDExpr.Call(next, NDExpr.Arr(x))));
                 calls.Should().Be(6, "one call per element");
                 flat.ToArray<double>().Should().Equal(new[] { 3.3333333333333335 }, "weights 1..6 over 0..5");
 
                 calls = 0;
-                using var perRow = np.evaluate(NDExpr.Average(block, NDExpr.Call(next, NDExpr.Arr(block)), 1));
+                using var perRow = np.evaluate(NDExpr.Average(block, 1, NDExpr.Call(next, NDExpr.Arr(block))));
                 calls.Should().Be(6);
                 perRow.ToArray<double>().Should().Equal(new[] { 8.0 / 6, 62.0 / 15 }, "weights 1..3, then 4..6");
 
                 calls = 0;
-                using var values = np.evaluate(NDExpr.Average(NDExpr.Call(next, NDExpr.Arr(x)), x));
+                using var values = np.evaluate(NDExpr.Average(NDExpr.Call(next, NDExpr.Arr(x)), weights: x));
                 calls.Should().Be(6, "a function in the values is read by one sum only");
                 values.ToArray<double>().Should().Equal(70.0 / 15);
             }
@@ -469,11 +469,11 @@ namespace NumSharp.Tests.Backends.Iterators
             var cities = np.array(new[] { "paris", "rome", "paris" });
             using (new AssertionScope())
             {
-                Outcome(() => np.evaluate(NDExpr.Average(NDExpr.FMax(m, other), NDExpr.FMax(w, ones), 0))).Should().Be(
+                Outcome(() => np.evaluate(NDExpr.Average(NDExpr.FMax(m, other), 0, NDExpr.FMax(w, ones)))).Should().Be(
                     Outcome(() => np.average(np.fmax(m, other), 0, np.fmax(w, ones))));
-                Outcome(() => np.evaluate(NDExpr.Average(NDExpr.FMin(m, other), NDExpr.FMin(w, ones)))).Should().Be(
+                Outcome(() => np.evaluate(NDExpr.Average(NDExpr.FMin(m, other), weights: NDExpr.FMin(w, ones)))).Should().Be(
                     "TypeError: Axis must be specified when shapes of a and weights differ.");
-                np.evaluate(NDExpr.Average(m, NDExpr.Equal(cities, "paris"), 0)).ToArray<double>().Should().Equal(
+                np.evaluate(NDExpr.Average(m, 0, NDExpr.Equal(cities, "paris"))).ToArray<double>().Should().Equal(
                     new double[] { 4, 5, 6, 7 }, "the mean of the two Paris rows");
             }
         }
@@ -507,9 +507,9 @@ namespace NumSharp.Tests.Backends.Iterators
                             NDArray v = c.copy(order), w = d.copy(order);
                             foreach (var (what, make) in new (string, Func<NDExpr>)[]
                                      {
-                                         ("flat", () => NDExpr.Average(v, NDExpr.Arr(w) + 1)),
-                                         ("axis 0", () => NDExpr.Average(NDExpr.Arr(v) * v, NDExpr.Arr(w) + 1, 0)),
-                                         ("axis 1, kept", () => NDExpr.Average(v, NDExpr.Arr(w) + 1, 1, keepdims: true)),
+                                         ("flat", () => NDExpr.Average(v, weights: NDExpr.Arr(w) + 1)),
+                                         ("axis 0", () => NDExpr.Average(NDExpr.Arr(v) * v, 0, NDExpr.Arr(w) + 1)),
+                                         ("axis 1, kept", () => NDExpr.Average(v, 1, NDExpr.Arr(w) + 1, keepdims: true)),
                                      })
                             {
                                 string streamed = Outcome(() => np.evaluate(make()));

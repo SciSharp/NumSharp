@@ -17,8 +17,8 @@ namespace NumSharp.Tests
         //    A. Compiles, silently wrong:
         //       - `exprA == exprB` is reference equality (== is not overloaded, on purpose: `expr == null`), and its bool
         //         converts to a literal, so Where(exprA == exprB, x, y) is y everywhere. `!=` is the constant true.
-        //       - Var(x, 1) and Std(x, 0) bind to the (x, int ddof = 0) overload: the FLAT variance with ddof 1. NumPy's
-        //         second parameter is the axis, and Sum / Mean / Max / NanMean(x, 1) read it as the axis.
+        //       - Var(x, 1) and Std(x, 0) bound to a (x, int ddof = 0) overload: the FLAT variance with ddof 1. FIXED
+        //         2026-12-22: every reduction factory has its function's signature, the axis second.
         //       - A C# number beside a bool array has another dtype than in the plain spelling: `mask * 2f` is float32 and
         //         `(NDExpr)mask * 2f` float64 (short, ushort, uint, ulong and byte differ the same way), and `expr + 'a'` binds to the
         //         int operator, a weak 97, where NDExpr.Const('a') is documented as a strong char.
@@ -78,17 +78,14 @@ namespace NumSharp.Tests
         }
 
         /// <summary>
-        ///     <c>NDExpr.Var(x, 1)</c> and <c>NDExpr.Std(x, 0)</c> reduce along the axis they name, as <c>np.var(x, 1)</c>,
-        ///     <c>np.std(x, 0)</c> and every sibling factory (<c>Sum(x, 1)</c>, <c>Mean(x, 1)</c>, <c>NanMean(x, 1)</c>) do.
-        ///     Today the number is taken for <c>ddof</c> and the whole array is reduced: 8.916666666666666 and
-        ///     2.5860201081971503, with no error.
+        ///     Regression pin (fixed 2026-12-22): <c>NDExpr.Var(x, 1)</c> and <c>NDExpr.Std(x, 0)</c> reduce along the axis they
+        ///     name, as <c>np.var(x, 1)</c> and <c>np.std(x, 0)</c> do. The number was taken for <c>ddof</c> and the whole array
+        ///     reduced: 8.916666666666666 and 2.5860201081971503, with no error.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while the second argument is
-        ///     ddof.</exception>
-        /// <remarks>NumPy 2.5.4 for [[1, -2], [3, 5]]: <c>np.var(x, 1)</c> is [2.25, 1.0], <c>np.std(x, 0)</c> [1.0, 3.5].
-        ///     NumPy's positional order is <c>var(a, axis, dtype, out, ddof)</c>. The overload <c>(x, int ddof = 0)</c> wins
-        ///     over <c>(x, int axis, bool keepdims = false, int ddof = 0)</c> because it needs no defaulted argument.</remarks>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-weakspots-2026-12-22-var-second-argument")]
+        /// <remarks>NumPy 2.5.4 for [[1, -2], [3, 5]]: <c>np.var(x, 1)</c> is [2.25, 1.0], <c>np.std(x, 0)</c> [1.0, 3.5]. An
+        ///     overload <c>(x, int ddof = 0)</c> won over the axis one because it needed no defaulted argument; the factories'
+        ///     signatures are held to np.*'s by <c>NDEvaluateReductionKeywordTests</c>.</remarks>
+        [TestMethod]
         public void VarAndStd_SecondArgument_IsTheAxis()
         {
             using var x = np.array(new double[,] { { 1, -2 }, { 3, 5 } });

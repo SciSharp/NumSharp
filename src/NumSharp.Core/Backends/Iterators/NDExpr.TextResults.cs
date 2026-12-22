@@ -324,28 +324,25 @@ namespace NumSharp.Backends.Iteration
         /// <summary>The reduction.</summary>
         internal readonly NDExprReduceKind Kind;
 
-        /// <summary>The axis, or null for a flat reduction.</summary>
-        internal readonly int? Axis;
-
-        /// <summary>Whether the reduced axes are kept as length 1.</summary>
-        internal readonly bool Keepdims;
-
-        /// <summary>Var / Std's delta degrees of freedom.</summary>
-        internal readonly int Ddof;
+        /// <summary>The function's arguments; their expressions are the stage's own operands 1 to 3 (start value, mask,
+        ///     mean).</summary>
+        internal readonly NDExprReduceArguments Arguments;
 
         /// <summary>Creates a reduction stage.</summary>
-        /// <param name="kind">The reduction (never Any / All: those read the truth through a truth stage).</param>
-        /// <param name="axis">The axis, or null.</param>
-        /// <param name="keepdims">Whether the reduced axes stay as length 1.</param>
-        /// <param name="ddof">Var / Std's delta degrees of freedom.</param>
-        /// <param name="x">The reduced text.</param>
-        internal NDExprReduceStage(NDExprReduceKind kind, int? axis, bool keepdims, int ddof, NDExprStageOperand x)
-            : base(FunctionName(kind), ResultTypeOf(kind), x)
+        /// <param name="kind">The reduction (never Any / All of text: those read the truth through a truth stage).</param>
+        /// <param name="arguments">The function's arguments.</param>
+        /// <param name="numericResult">The result dtype when the reduced operand is numbers (an argument is the text), or null
+        ///     for a reduction of text.</param>
+        /// <param name="x">The reduced operand.</param>
+        /// <param name="initial">The start value, or an absent operand.</param>
+        /// <param name="where">The mask, or an absent operand.</param>
+        /// <param name="mean">The precomputed mean, or an absent operand.</param>
+        internal NDExprReduceStage(NDExprReduceKind kind, NDExprReduceArguments arguments, NPTypeCode? numericResult,
+            NDExprStageOperand x, NDExprStageOperand initial, NDExprStageOperand @where, NDExprStageOperand mean)
+            : base(FunctionName(kind), numericResult ?? ResultTypeOf(kind), x, initial, @where, mean)
         {
             Kind = kind;
-            Axis = axis;
-            Keepdims = keepdims;
-            Ddof = ddof;
+            Arguments = arguments;
         }
 
         /// <summary>NumPy's function of a reduction kind.</summary>
@@ -408,7 +405,7 @@ namespace NumSharp.Backends.Iteration
         /// <exception cref="InvalidOperationException">Any / All reached here — a lowering bug (they read the truth).</exception>
         internal override NDArray Execute(DefaultEngine engine, NDArray[] args)
         {
-            var reduced = Reduce(engine, args[0]);
+            var reduced = engine.ReduceStatement(Kind, false, false, Arguments, args[0], args[1], args[2], args[3], null);
             // A flat reduction's answer is NumPy's SCALAR (an np.int64, a Python str), which the engine's member models as a
             // READ-ONLY 0-d array; np.evaluate answers with a writeable array of its own, as its numeric reductions do.
             if (reduced.Shape.IsWriteable)
@@ -417,32 +414,6 @@ namespace NumSharp.Backends.Iteration
                 return reduced.copy('K');
         }
 
-        /// <summary>The engine member for the kind, with the node's axis, keepdims and ddof (see <see cref="Execute"/>).</summary>
-        /// <param name="engine">The engine.</param>
-        /// <param name="x">The reduced text.</param>
-        /// <returns>The member's answer (possibly a read-only 0-d stand-in for NumPy's scalar).</returns>
-        /// <exception cref="InvalidOperationException">Any / All reached here — a lowering bug.</exception>
-        private NDArray Reduce(DefaultEngine engine, NDArray x)
-        {
-            return Kind switch
-            {
-                NDExprReduceKind.Sum => engine.ReduceAdd(x, Axis, Keepdims),
-                NDExprReduceKind.Prod => engine.ReduceProduct(x, Axis, Keepdims),
-                NDExprReduceKind.Min => engine.ReduceAMin(x, Axis, Keepdims),
-                NDExprReduceKind.Max => engine.ReduceAMax(x, Axis, Keepdims),
-                NDExprReduceKind.Mean => engine.ReduceMean(x, Axis, Keepdims),
-                NDExprReduceKind.Ptp => engine.Ptp(x, Axis, null, Keepdims),
-                NDExprReduceKind.NanMin => engine.NanMin(x, Axis, Keepdims),
-                NDExprReduceKind.NanMax => engine.NanMax(x, Axis, Keepdims),
-                NDExprReduceKind.ArgMax => engine.ReduceArgMax(x, Axis, Keepdims),
-                NDExprReduceKind.ArgMin => engine.ReduceArgMin(x, Axis, Keepdims),
-                NDExprReduceKind.NanMean => engine.NanMean(x, Axis, null, Keepdims),
-                NDExprReduceKind.Var => engine.ReduceVar(x, Axis, Keepdims, Ddof),
-                NDExprReduceKind.Std => engine.ReduceStd(x, Axis, Keepdims, Ddof),
-                _ => throw new InvalidOperationException(
-                    $"np.evaluate's {Kind} of text reads the truth through a truth stage, not a reduction stage: a lowering bug."),
-            };
-        }
     }
 
     /// <summary>
@@ -452,8 +423,8 @@ namespace NumSharp.Backends.Iteration
     /// </summary>
     internal sealed class NDExprAverageStage : NDExprTextStage
     {
-        /// <summary>The axis, or null for the whole array.</summary>
-        internal readonly int? Axis;
+        /// <summary>The axis (or tuple) as given, or null for the whole array.</summary>
+        internal readonly NDAxis? Axis;
 
         /// <summary>Whether the reduced axes are kept as length 1.</summary>
         internal readonly bool Keepdims;
@@ -463,7 +434,7 @@ namespace NumSharp.Backends.Iteration
         /// <param name="keepdims">Whether the reduced axes stay as length 1.</param>
         /// <param name="values">The values.</param>
         /// <param name="weights">The weights.</param>
-        internal NDExprAverageStage(int? axis, bool keepdims, NDExprStageOperand values, NDExprStageOperand weights)
+        internal NDExprAverageStage(NDAxis? axis, bool keepdims, NDExprStageOperand values, NDExprStageOperand weights)
             : base("average", NPTypeCode.Double, values, weights)
         {
             Axis = axis;
@@ -475,6 +446,6 @@ namespace NumSharp.Backends.Iteration
         ///     texts).</exception>
         /// <exception cref="ArgumentException">The weights' shape does not fit the values (NumPy's texts).</exception>
         internal override NDArray Execute(DefaultEngine engine, NDArray[] args)
-            => engine.Average(args[0], Axis is int axis ? new[] { axis } : null, args[1], returned: false, keepdims: Keepdims).avg;
+            => engine.Average(args[0], Axis?.ToArray(), args[1], returned: false, keepdims: Keepdims).avg;
     }
 }

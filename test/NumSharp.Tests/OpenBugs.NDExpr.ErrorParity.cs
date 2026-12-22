@@ -59,7 +59,7 @@ namespace NumSharp.Tests
         }
 
         /// <summary>
-        ///     Regression pin (fixed 2026-12-22): <c>NDExpr.Average(x, weights, axis)</c> applies one-dimensional weights along
+        ///     Regression pin (fixed 2026-12-22): <c>NDExpr.Average(x, axis, weights)</c> applies one-dimensional weights along
         ///     <c>axis</c>, as <c>np.average(x, axis, weights)</c> does. They broadcast against the LAST axis: a square matrix
         ///     averaged over its rows gave another average without an error, and any other shape an
         ///     <see cref="IncorrectShapeException"/>. The wider coverage is <c>NDEvaluateAverageTests</c>.
@@ -81,7 +81,7 @@ namespace NumSharp.Tests
 
             double[] Fused(NDArray x, NDArray w, int axis)
             {
-                using var r = np.evaluate(NDExpr.Average(x, w, axis));
+                using var r = np.evaluate(NDExpr.Average(x, axis, w));
                 return r.ToArray<double>();
             }
 
@@ -115,8 +115,8 @@ namespace NumSharp.Tests
                 foreach (var (what, call) in new (string, Action)[]
                          {
                              ("np.average itself, the control", () => np.average(x, weights: w).Dispose()),
-                             ("three weights for nine values", () => np.evaluate(NDExpr.Average(x, w)).Dispose()),
-                             ("one weight for nine values", () => np.evaluate(NDExpr.Average(x, single)).Dispose()),
+                             ("three weights for nine values", () => np.evaluate(NDExpr.Average(x, weights: w)).Dispose()),
+                             ("one weight for nine values", () => np.evaluate(NDExpr.Average(x, weights: single)).Dispose()),
                          })
                     ShouldRaise<TypeError>(call, "Axis must be specified when shapes of a and weights differ.", what);
             }

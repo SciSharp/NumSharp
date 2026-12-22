@@ -117,6 +117,7 @@ namespace NumSharp.Backends.Iteration
 
         private NDExprProgram _childElementwise;
         private NDExprStatementOperand _reduceOperand;
+        private NDExprStatementOperand[] _reduceArguments;
         private NDExprStatementOperand _avgValues;
         private NDExprStatementOperand _avgWeights;
         private NDExprProgram _avgNumerator;
@@ -168,6 +169,22 @@ namespace NumSharp.Backends.Iteration
         /// </summary>
         internal NDExprStatementOperand ReduceOperand
             => Reduce is null ? null : _reduceOperand ??= NDExprStatementOperand.Of(Reduce.StatementOperand);
+
+        /// <summary>
+        /// The reduction's arguments that are expressions, as statement operands: the start value, the mask and the precomputed
+        /// mean, null where the call has none (and a null array when it has none at all). Built once and cached.
+        /// </summary>
+        internal NDExprStatementOperand[] ReduceArgumentOperands
+        {
+            get
+            {
+                if (Reduce is not { Arguments: { HasOperands: true } args })
+                    return null;
+                return _reduceArguments ??= new[] { Of(args.Initial), Of(args.Where), Of(args.Mean) };
+
+                static NDExprStatementOperand Of(NDExpr argument) => argument is null ? null : NDExprStatementOperand.Of(argument);
+            }
+        }
 
         /// <summary>
         /// The reduction's CHILD sub-tree as its own elementwise program (null when this is not a reduction): the kernel the
@@ -519,6 +536,8 @@ namespace NumSharp.Backends.Iteration
         /// <summary>
         /// Rejects a reduction anywhere but at the root: a root reduction whose child (or a weighted average whose values
         /// or weights) reduces again, or an elementwise tree holding a reduction. The fused programs reduce once, at the end.
+        /// A reduction's arguments are trees of their own (<c>Var(x, 1, mean: Mean(x, 1, keepdims: true))</c>), so each may
+        /// have a reduction at ITS root.
         /// </summary>
         /// <param name="bound">The bound tree.</param>
         /// <exception cref="NotSupportedException">A reduction nests another, or sits below an elementwise root.</exception>
@@ -529,6 +548,9 @@ namespace NumSharp.Backends.Iteration
                 if (reduce.Child.ContainsReduce)
                     throw new NotSupportedException(
                         "nested reductions are not supported — a reduction must be the root of the expression.");
+                foreach (var argument in new[] { reduce.Arguments.Initial, reduce.Arguments.Where, reduce.Arguments.Mean })
+                    if (argument is not null)
+                        ThrowIfReductionMisplaced(argument);
                 return;
             }
 

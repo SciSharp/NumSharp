@@ -32,7 +32,7 @@ namespace NumSharp.Backends
         ///     Evaluates a program whose root is a reduction: streamed when the operands allow, else NumPy's function over the
         ///     reduced operand (see the section header).
         /// </summary>
-        /// <param name="program">The reduction program (its <c>Reduce</c> carries the kind, axis, keepdims and ddof).</param>
+        /// <param name="program">The reduction program (its <c>Reduce</c> carries the kind and the function's arguments).</param>
         /// <param name="inputs">The call's operand arrays.</param>
         /// <param name="out">NumPy's <c>out=</c>, or null for a fresh result.</param>
         /// <param name="options">The call's keywords; only an explicit <c>casting=</c> is read, a rule NumPy's reductions do
@@ -40,13 +40,13 @@ namespace NumSharp.Backends
         /// <returns>The reduced array in NumPy's layout, writeable and owned by the caller (a flat reduction is 0-d), or
         ///     <paramref name="out"/> itself.</returns>
         /// <exception cref="AxisError">The axis is out of range for the reduced operand's rank.</exception>
-        /// <exception cref="ValueError">An <paramref name="out"/> of the wrong shape (NumPy's reduction texts), or an empty
-        ///     reduction without an identity (<c>zero-size array to reduction operation maximum which has no identity</c>,
-        ///     <c>attempt to get argmax of an empty sequence</c>).</exception>
+        /// <exception cref="ValueError">An <paramref name="out"/> of the wrong shape (NumPy's reduction texts), an axis named
+        ///     twice, or an empty reduction without an identity (<c>zero-size array to reduction operation maximum which has
+        ///     no identity</c>, <c>attempt to get argmax of an empty sequence</c>).</exception>
         /// <exception cref="UFuncOutputCastingError">An <paramref name="out"/> dtype the explicit <c>casting=</c> rule
         ///     refuses (a <see cref="TypeError"/>).</exception>
         /// <exception cref="TypeError">An <paramref name="out"/> dtype NumPy's function refuses (np.argmax takes a safe cast
-        ///     to intp).</exception>
+        ///     to intp), or a tuple axis for np.argmax / np.argmin.</exception>
         /// <exception cref="IncorrectShapeException">The tree's operands do not broadcast, or the out does not broadcast with
         ///     the reduction.</exception>
         /// <exception cref="OverflowException">A decimal sum or product leaves decimal's range.</exception>
@@ -61,7 +61,7 @@ namespace NumSharp.Backends
             if (@out is not null && options.HasExplicitCasting)
             {
                 ValidateOutCast(program.ResultType, @out.typecode, "evaluate", options.Casting);
-                ValidateReduceOut(@out, StatementOperandDims(operand, inputs), reduce);
+                ValidateReduceOut(@out, StatementOperandDims(operand, inputs), reduce.Arguments.Axis, reduce.Arguments.Keepdims, reduce.Kind);
                 using var natural = EvaluateReduce(program, inputs, null);
                 UnmanagedStorage.Copyto(@out, natural, NPY_CASTING.NPY_UNSAFE_CASTING);
                 return @out;
@@ -82,26 +82,47 @@ namespace NumSharp.Backends
                 }
             }
 
-            NDArray owned1 = null, owned2 = null;
+            // Each operand with the arrays its evaluation made: a view (or the array itself), then the buffer behind it.
+            NDArray owned1 = null, owned2 = null, owned3 = null, owned4 = null, owned5 = null, owned6 = null, owned7 = null, owned8 = null;
             try
             {
-                return ReduceStatement(reduce, StatementOperand(operand, inputs, out owned1, out owned2), @out);
+                NDArray x = StatementOperand(operand, inputs, out owned1, out owned2), initial = null, where = null, mean = null;
+                if (program.ReduceArgumentOperands is { } arguments)
+                {
+                    if (arguments[0] is not null) initial = StatementOperand(arguments[0], inputs, out owned3, out owned4);
+                    if (arguments[1] is not null) where = StatementOperand(arguments[1], inputs, out owned5, out owned6);
+                    if (arguments[2] is not null) mean = StatementOperand(arguments[2], inputs, out owned7, out owned8);
+                }
+
+                return ReduceStatement(reduce.Kind, reduce.IsNanFamily, reduce.IsCountNonzero, reduce.Arguments, x, initial, where, mean, @out);
             }
             finally
             {
                 // A view before the buffer it views. No reduction returns a view of its operand.
                 owned1?.Dispose();
                 owned2?.Dispose();
+                owned3?.Dispose();
+                owned4?.Dispose();
+                owned5?.Dispose();
+                owned6?.Dispose();
+                owned7?.Dispose();
+                owned8?.Dispose();
             }
         }
 
         /// <summary>
-        ///     The NumPy function a reduction node stands for, run over its operand: <c>np.sum(x, axis, out=...,
-        ///     keepdims=...)</c> and its siblings, through this engine's members.
+        ///     The NumPy function a reduction node stands for, run over its operand: <c>np.sum(x, axis, dtype, out,
+        ///     keepdims, initial, where)</c> and its siblings, through this engine's members.
         /// </summary>
-        /// <param name="reduce">The reduction node.</param>
+        /// <param name="kind">The reduction.</param>
+        /// <param name="nanFamily">np.nansum / np.nanprod for a <paramref name="kind"/> of Sum / Prod.</param>
+        /// <param name="count">np.count_nonzero for a <paramref name="kind"/> of Sum.</param>
+        /// <param name="arguments">The function's arguments; its expressions come evaluated in the parameters below.</param>
         /// <param name="x">The reduced operand (for the truth and NaN-family factories the operand of their rewrite, so that
         ///     np.any / np.count_nonzero / np.nansum read the values themselves).</param>
+        /// <param name="initial">The start value, or null.</param>
+        /// <param name="where">The mask, or null.</param>
+        /// <param name="mean">np.var / np.std's precomputed mean, or null.</param>
         /// <param name="out">NumPy's <c>out=</c>, or null.</param>
         /// <returns>The result: <paramref name="out"/>, or a fresh writeable array (a flat reduction's read-only 0-d stand-in
         ///     for NumPy's scalar is made writeable: np.evaluate answers with an array of its own).</returns>
@@ -110,12 +131,14 @@ namespace NumSharp.Backends
         /// <exception cref="NotSupportedException">A kind without a function here (a new kind's missing arm).</exception>
         /// <exception cref="Exception">Whatever the function raises, with NumPy's class and text (see
         ///     <see cref="EvaluateReduce"/>).</exception>
-        private NDArray ReduceStatement(ReduceNode reduce, NDArray x, NDArray @out)
+        internal NDArray ReduceStatement(NDExprReduceKind kind, bool nanFamily, bool count, NDExprReduceArguments arguments,
+            NDArray x, NDArray initial, NDArray @where, NDArray mean, NDArray @out)
         {
-            NDAxis? axis = NDAxis.FromNullable(reduce.Axis);
-            bool keepdims = reduce.Keepdims;
+            NDAxis? axis = arguments.Axis;
+            DType dtype = arguments.Dtype;
+            bool keepdims = arguments.Keepdims;
 
-            if (reduce.IsCountNonzero)
+            if (count)
             {
                 if (@out is null)
                     return AsOwnWriteableResult(CountNonZero(x, axis, keepdims));
@@ -123,34 +146,40 @@ namespace NumSharp.Backends
                 // np.count_nonzero has no out=, so there is no NumPy rule for one: the count is written as an elementwise
                 // result is, under the same_kind default (an explicit casting= was handled by the caller).
                 ValidateOutCast(NPTypeCode.Int64, @out.typecode, "evaluate", NPY_CASTING.NPY_SAME_KIND_CASTING);
-                ValidateReduceOut(@out, x.Shape.dimensions, reduce);
-                using var count = CountNonZero(x, axis, keepdims);
-                UnmanagedStorage.Copyto(@out, count, NPY_CASTING.NPY_UNSAFE_CASTING);
+                ValidateReduceOut(@out, x.Shape.dimensions, axis, keepdims, kind);
+                using var counted = CountNonZero(x, axis, keepdims);
+                UnmanagedStorage.Copyto(@out, counted, NPY_CASTING.NPY_UNSAFE_CASTING);
                 return @out;
             }
 
-            NDArray result = reduce.Kind switch
+            // np.ptp / np.any / np.all have a member for a tuple and one for an integer or None, as np.* calls them.
+            int[] tuple = axis is { IsTuple: true } several ? several.ToArray() : null;
+            int? single = tuple is null ? ReductionArguments.IntegerAxis(axis) : null;
+            if (tuple is not null && kind is NDExprReduceKind.ArgMax or NDExprReduceKind.ArgMin)
+                throw new TypeError("'tuple' object cannot be interpreted as an integer");   // np.argmax's argument parser
+
+            NDArray result = kind switch
             {
-                NDExprReduceKind.Sum => reduce.IsNanFamily
-                    ? NanSum(x, axis, keepdims, null, @out)
-                    : ReduceAdd(x, axis, keepdims, null, @out),
-                NDExprReduceKind.Prod => reduce.IsNanFamily
-                    ? NanProd(x, axis, keepdims, null, @out)
-                    : ReduceProduct(x, axis, keepdims, null, @out),
-                NDExprReduceKind.Mean => ReduceMean(x, axis, keepdims, null, @out),
-                NDExprReduceKind.Var => ReduceVar(x, axis, keepdims, reduce.Ddof, null, @out),
-                NDExprReduceKind.Std => ReduceStd(x, axis, keepdims, reduce.Ddof, null, @out),
-                NDExprReduceKind.NanMean => NanMean(x, axis, null, keepdims, @out),
-                NDExprReduceKind.Min => ReduceAMin(x, axis, keepdims, null, @out),
-                NDExprReduceKind.Max => ReduceAMax(x, axis, keepdims, null, @out),
-                NDExprReduceKind.NanMin => NanMin(x, axis, keepdims, @out),
-                NDExprReduceKind.NanMax => NanMax(x, axis, keepdims, @out),
-                NDExprReduceKind.Ptp => Ptp(x, reduce.Axis, @out, keepdims),
-                NDExprReduceKind.Any => Any(x, reduce.Axis, @out, keepdims),
-                NDExprReduceKind.All => All(x, reduce.Axis, @out, keepdims),
-                NDExprReduceKind.ArgMax => ReduceArgMax(x, reduce.Axis, keepdims, @out),
-                NDExprReduceKind.ArgMin => ReduceArgMin(x, reduce.Axis, keepdims, @out),
-                _ => throw new NotSupportedException($"np.evaluate has no statement for the reduction {reduce.Kind}."),
+                NDExprReduceKind.Sum => nanFamily
+                    ? NanSum(x, axis, keepdims, dtype, @out, initial, @where)
+                    : ReduceAdd(x, axis, keepdims, dtype, @out, initial, @where),
+                NDExprReduceKind.Prod => nanFamily
+                    ? NanProd(x, axis, keepdims, dtype, @out, initial, @where)
+                    : ReduceProduct(x, axis, keepdims, dtype, @out, initial, @where),
+                NDExprReduceKind.Mean => ReduceMean(x, axis, keepdims, dtype, @out, @where),
+                NDExprReduceKind.Var => ReduceVar(x, axis, keepdims, arguments.Ddof, dtype, @out, @where, mean, arguments.Correction),
+                NDExprReduceKind.Std => ReduceStd(x, axis, keepdims, arguments.Ddof, dtype, @out, @where, mean, arguments.Correction),
+                NDExprReduceKind.NanMean => NanMean(x, axis, dtype, keepdims, @out, @where),
+                NDExprReduceKind.Min => ReduceAMin(x, axis, keepdims, null, @out, initial, @where),
+                NDExprReduceKind.Max => ReduceAMax(x, axis, keepdims, null, @out, initial, @where),
+                NDExprReduceKind.NanMin => NanMin(x, axis, keepdims, @out, initial, @where),
+                NDExprReduceKind.NanMax => NanMax(x, axis, keepdims, @out, initial, @where),
+                NDExprReduceKind.Ptp => tuple is null ? Ptp(x, single, @out, keepdims) : Ptp(x, tuple, @out, keepdims),
+                NDExprReduceKind.Any => tuple is null ? Any(x, single, @out, keepdims, @where) : Any(x, tuple, @out, keepdims, @where),
+                NDExprReduceKind.All => tuple is null ? All(x, single, @out, keepdims, @where) : All(x, tuple, @out, keepdims, @where),
+                NDExprReduceKind.ArgMax => ReduceArgMax(x, single, keepdims, @out),
+                NDExprReduceKind.ArgMin => ReduceArgMin(x, single, keepdims, @out),
+                _ => throw new NotSupportedException($"np.evaluate has no statement for the reduction {kind}."),
             };
             return ReferenceEquals(result, @out) ? result : AsOwnWriteableResult(result);
         }
@@ -169,20 +198,62 @@ namespace NumSharp.Backends
             return result;
         }
 
-        /// <summary>A caller's <c>out=</c> checked against a reduction's result shape, with NumPy's texts, before any
-        ///     work.</summary>
+        /// <summary>
+        ///     A caller's <c>out=</c> checked against a reduction's result shape before any work, with NumPy's checks and
+        ///     texts: <c>PyUFunc_ReduceWrapper</c>'s
+        ///     (<see cref="ReductionArguments.ValidateOperands(long[], bool[], bool, NDArray, NDArray, string)"/>) under the
+        ///     ufunc the function reduces through, or np.argmax's exact-shape check for the index kinds.
+        /// </summary>
         /// <param name="out">The caller's output array.</param>
         /// <param name="operandDims">The reduced operand's dimensions.</param>
-        /// <param name="reduce">The reduction.</param>
-        /// <exception cref="ValueError">The out does not have the result's shape.</exception>
-        /// <exception cref="IncorrectShapeException">The out does not broadcast with the reduction.</exception>
-        /// <remarks>Nothing is checked for an axis out of the operand's range: the reduction reports it.</remarks>
-        private static void ValidateReduceOut(NDArray @out, long[] operandDims, ReduceNode reduce)
+        /// <param name="axis">The reduced axis as given: one, a tuple, or null for every axis.</param>
+        /// <param name="keepdims">Whether the reduced axes stay with length 1.</param>
+        /// <param name="kind">The reduction, or null for the weighted average.</param>
+        /// <exception cref="ValueError">The out has the wrong rank (<c>output parameter for reduction operation add has the
+        ///     wrong number of dimensions: Found 2 but expected 1</c>), a length-1 axis where the result is longer, or for an
+        ///     index kind another shape (<c>output array does not match result of np.argmax.</c>).</exception>
+        /// <exception cref="IncorrectShapeException">The out does not broadcast with the reduction (NumPy's "remapped shapes"
+        ///     text).</exception>
+        /// <remarks>Nothing is checked where the function raises first: an axis out of range or named twice, and an index kind's
+        ///     empty reduction (<c>attempt to get argmax of an empty sequence</c> comes before NumPy's out check). The copy
+        ///     into the out broadcasts, so without this check four sums went into a (2, 4) out twice.</remarks>
+        private static void ValidateReduceOut(NDArray @out, long[] operandDims, NDAxis? axis, bool keepdims, NDExprReduceKind? kind)
         {
-            if (reduce.Axis is int axis && operandDims.Length > 0)
-                ValidateAxisReduceOut(@out, operandDims, axis, reduce.Keepdims, reduce.Kind);
-            else
-                ValidateFlatReduceOut(@out, operandDims, reduce.Keepdims, reduce.Kind);
+            int nd = operandDims.Length;
+            var reduced = new bool[nd];
+            if (axis is not { } given)
+                Array.Fill(reduced, true);
+            else if (nd > 0 || given.IsTuple || given[0] is not (0 or -1))   // a 0-d operand's axis 0 / -1 is no axis
+                for (int i = 0; i < given.Count; i++)
+                {
+                    int ax = given[i];
+                    if (ax < -nd || ax >= nd)
+                        return;
+                    if (ax < 0)
+                        ax += nd;
+                    if (reduced[ax])
+                        return;
+                    reduced[ax] = true;
+                }
+
+            if (kind is not (NDExprReduceKind.ArgMax or NDExprReduceKind.ArgMin))
+            {
+                ReductionArguments.ValidateOperands(operandDims, reduced, keepdims, @out, null,
+                    kind is { } ufunc ? ReduceOutUfuncName(ufunc) : "average");
+                return;
+            }
+
+            var resultDims = new long[keepdims ? nd : nd - Array.FindAll(reduced, r => r).Length];
+            for (int d = 0, k = 0; d < nd; d++)
+            {
+                if (reduced[d] && operandDims[d] == 0)
+                    return;
+                if (!reduced[d])
+                    resultDims[k++] = operandDims[d];
+                else if (keepdims)
+                    resultDims[k++] = 1;
+            }
+            ValidateArgOutShape(@out, resultDims, kind == NDExprReduceKind.ArgMax ? "argmax" : "argmin");
         }
 
         /// <summary>
@@ -208,26 +279,35 @@ namespace NumSharp.Backends
                 return null;
             long[] dims = ops[0].Shape.dimensions;
             long n = ops[0].size;
-            if (n == 0 || dims.Length == 0)
+            if (n == 0 || dims.Length == 0 || !reduce.RunsTheDefaultLoop(program.ChildElementwiseProgram.ResultType))
                 return null;
 
+            // One axis or every axis, spelled as a tuple too; a set between the two is the function's own schedule, and an axis
+            // the function refuses its error.
+            var arguments = reduce.Arguments;
             int? axis = null;
-            if (reduce.Axis is int given)
+            if (arguments.Axis is { IsTuple: true } tuple)
             {
-                int ax = given < 0 ? given + dims.Length : given;
+                if (reduce.Kind is NDExprReduceKind.ArgMax or NDExprReduceKind.ArgMin
+                    || !ReductionArguments.TryIntegerForm(dims.Length, tuple, out axis))
+                    return null;
+            }
+            else if (arguments.Axis is { } given)
+            {
+                int ax = given[0] < 0 ? given[0] + dims.Length : given[0];
                 if (ax < 0 || ax >= dims.Length)
                     return null;
                 axis = ax;
             }
 
             if (@out is not null)
-                ValidateReduceOut(@out, dims, reduce);
+                ValidateReduceOut(@out, dims, arguments.Axis, arguments.Keepdims, reduce.Kind);
 
             NDArray result = axis is int reduced
                 ? TryStreamAxisReduction(program, inputs, dims, reduced)
                 : TryStreamFlatReduction(program, inputs, n);
             // np.argmax streams over C-ordered operands only, whose K order is the C order its result has.
-            return result is null ? null : InReductionLayout(result, ops, axis, reduce.Keepdims);
+            return result is null ? null : InReductionLayout(result, ops, axis, arguments.Keepdims);
         }
 
         /// <summary>
@@ -265,7 +345,7 @@ namespace NumSharp.Backends
             {
                 case NDExprReduceKind.ArgMax:
                 case NDExprReduceKind.ArgMin:
-                    return TryStreamArgReduce(program, inputs);
+                    return TryStreamArgReduce(program, inputs, null);
 
                 case NDExprReduceKind.Any:
                 case NDExprReduceKind.All:
@@ -343,7 +423,7 @@ namespace NumSharp.Backends
             {
                 case NDExprReduceKind.ArgMax:
                 case NDExprReduceKind.ArgMin:
-                    return TryStreamArgReduce(program, inputs);
+                    return TryStreamArgReduce(program, inputs, axis);
 
                 case NDExprReduceKind.Any:
                 case NDExprReduceKind.All:

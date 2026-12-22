@@ -48,14 +48,15 @@ namespace NumSharp
         ///     prior contents (and without <paramref name="out"/> the unmasked slots of the fresh result are
         ///     left uninitialised, exactly as NumPy's ufuncs leave them). It broadcasts with the inputs and
         ///     <paramref name="out"/> but never stretches a provided <paramref name="out"/>, and must be a
-        ///     boolean array. NOT supported on a reduction tree (a masked reduction is a different operation).
+        ///     boolean array. Refused for a reduction, whose mask selects what is REDUCED: give it to the node,
+        ///     <c>NDExpr.Sum(expr, where: mask)</c>.
         /// </param>
         /// <param name="dtype">
         ///     Optional result dtype — an implicit root cast (plan P4.5): the tree still COMPUTES at its
         ///     natural per-node NEP50 dtypes and the RESULT is cast to this, so
         ///     <c>np.evaluate(expr, dtype: X)</c> equals <c>np.evaluate(expr).astype(X)</c> in one fused
-        ///     pass. NOT an accumulator/loop dtype — for a reduction tree it is rejected (a reduction fixes
-        ///     its own accumulator dtype); cast the reduction result instead. Mutually exclusive with
+        ///     pass. NOT the dtype a reduction accumulates in, so it is refused for a reduction: give that one to the
+        ///     node, <c>NDExpr.Sum(expr, dtype: np.float64)</c>. Mutually exclusive with
         ///     <paramref name="out"/> (which already fixes the result dtype).
         /// </param>
         /// <param name="casting">
@@ -73,8 +74,8 @@ namespace NumSharp
         ///     The evaluated array at the tree's NumPy result_type (or <paramref name="dtype"/> if given) —
         ///     dtypes otherwise match the equivalent unfused NumPy expression node-for-node (NEP50,
         ///     including weak python-scalar literals). Root reductions
-        ///     (<see cref="NDExpr.Sum(NDExpr)"/> / Prod / Min / Max / Mean)
-        ///     return a 0-d scalar array.
+        ///     (<see cref="NDExpr.Sum(NDExpr, NDAxis?, DType, bool, NDExpr, NDExpr)"/> and its siblings) return what
+        ///     their np.* function returns; over every axis a 0-d array of the caller's own, writeable.
         /// </returns>
         /// <exception cref="TypeError"><paramref name="out"/> is not reachable from the result dtype under
         ///     <paramref name="casting"/> (NumPy's UFuncTypeError text); or a node NumPy has no loop for (a bitwise node
@@ -93,7 +94,7 @@ namespace NumSharp
         /// <exception cref="TypeError">A text node NumPy refuses (a comparison of <c>S</c> with <c>U</c> or of text with a number, a numpy.strings function over the wrong class, <c>IsNaN</c> of <c>S</c> / <c>U</c>), with NumPy's <c>UFuncTypeError</c> text.</exception>
         /// <exception cref="OverflowError">A <c>Cast</c> of text to an integer whose parsed value is out of the target's range (NumPy's <c>OverflowError</c>).</exception>
         /// <exception cref="ArgumentNullException"><paramref name="expr"/> is null, or an entry of <paramref name="operands"/> is.</exception>
-        /// <exception cref="System.NotSupportedException"><paramref name="dtype"/>, a non-'K' <paramref name="order"/>, or a <paramref name="where"/> mask was given for a reduction tree; or the operands' engine has no fused evaluation.</exception>
+        /// <exception cref="System.NotSupportedException"><paramref name="dtype"/>, a non-'K' <paramref name="order"/>, or a <paramref name="where"/> mask was given for a reduction tree (the message names the node's own argument); a reduction stands below another node; or the operands' engine has no fused evaluation.</exception>
         /// <remarks>
         ///     One overload, its optional parameters defaulted (the np-layer dtype plan's D11, D19: a function NumPy does not
         ///     have keeps one overload). The whole call is the engine member

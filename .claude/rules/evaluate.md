@@ -24,9 +24,9 @@ NDArray s = np.evaluate(NDExpr.Sum((NDExpr)a * b), @out: x);        // one-pass 
 ```
 
 Sources: `Backends/Iterators/NDExpr.cs` (nodes and emission), `NDExpr.Typing.cs` (the per-node result_type pass),
-`NDExpr.Evaluate.cs` (array leaves, binding, reductions, operators, `NDExprReduceKind`, `WeightedAverageNode`, the
-factories and their `keepdims` overloads), `NDExpr.StatementOperand.cs`, `NDExpr.{Program,Structure,Params}.cs` (programs,
-the structural cache, parameters), and the host `Backends/Default/Math/DefaultEngine.Evaluate*.cs` (`.cs` the entry, the
+`NDExpr.Evaluate.cs` (array leaves, binding, operators, `NDExprReduceKind`), `NDExpr.Reductions.cs` (the reductions:
+factories, arguments, `ReduceNode`, `WeightedAverageNode`), `NDExpr.StatementOperand.cs`,
+`NDExpr.{Program,Structure,Params}.cs` (programs, the structural cache, parameters), and the host `Backends/Default/Math/DefaultEngine.Evaluate*.cs` (`.cs` the entry, the
 elementwise pass and the weighted average; `.Reduce.cs` the reductions' two routes; `.Statements.cs` a statement's operand;
 `.Stream.cs`, `.Stream.Product.cs`, `.ArgStream.cs`, `.MinMax.cs`, `.MinMaxAxis.cs` the streams; `.Trivial.cs`; `.Text.cs`;
 `.FMaxStages.cs`). Semantics are pinned in `NDEvaluateTests.cs`.
@@ -127,12 +127,21 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
     (`StatementOperand`), so an operand of a positional list the tree does not read takes no part;
   - STREAMED (`TryStreamReduction`): `t` is never written. The tree's kernel produces it block by block into L1 scratch
     (8 KB, on a cache line: `OnCacheLine`), and each block is folded in the schedule NumPy's function runs over `t`.
+- A factory has its np.* function's signature without `out=`: NumPy's names, order and defaults, as np.*'s overload trio
+  (`NDAxis? axis = null`, `int axis`, `int[] axis`; argmax / argmin `int?`), held by reflection in
+  `NDEvaluateReductionKeywordTests`. What is an array in NumPy is an expression here (`where:`, `initial:`, `mean:`,
+  `weights:`): a statement operand of its own, evaluated over exactly the arrays it reads, never part of the reduced
+  tree's broadcast or promotion; it may have a reduction at ITS root (`Var(x, 1, mean: Mean(x, 1, keepdims: true))`). All
+  of it is one bundle on the node (`NDExprReduceArguments`) and part of the program's identity. np.evaluate's own
+  `dtype=` / `where=` / `order=` shape elementwise results and are refused for a reduction, naming the node's argument.
 - A new reduction is a new arm of `ReduceStatement`. It gets a stream only with NumPy's own schedule for it, and never an
   algorithm of its own beside np.evaluate: the copies of `_var` / `nanmean` / a four-accumulator fold that once lived here
   missed NumPy's bits, refused float16 and decimal, and were slower than the functions they copied.
 - The engine's OWN functions reach the streams through `TryStream(tree)` (np.sum / np.any / np.all of masks), never through
   np.evaluate: it answers a reduction of a plain array by calling them, and the two would recurse until the stack ends.
-- What streams: operands of ONE shape the tree reads, dense in one shared memory order (C or F, an F walk being the C walk
+- What streams: a call in the function's default loop (no `initial` / `where` / `mean`, no other `dtype`) over one axis or
+  every axis, a tuple that names one or all of them included, of operands of ONE shape the tree reads, dense in one shared
+  memory order (C or F, an F walk being the C walk
   of the reversed dims; any axis permutation for a flat reduction, which NumPy's K order coalesces into one run). Then:
   `Sum` / `Mean` of float32 / float64 / complex128 (the host drives the pairwise recursion, a leaf at most a block), `Prod`
   of float32 / float64, `Min` / `Max` / `NanMin` / `NanMax` of the numeric dtypes with a lane schedule
@@ -151,8 +160,8 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
   A float16 operand (`TestsFloat16`) is the statement: its test has no vector form.
 - The statement reads the operand the FUNCTION is called on (`ReduceNode.StatementOperand`): `x` for the factories whose
   child is a rewrite for the streams (`x != 0`, `Where(IsNaN(x), fill, x)`).
-- The weighted `Average` (`NDExpr.Average(values, weights[, axis, keepdims])`, `WeightedAverageNode`) is
-  `np.average(V, axis, W)` over the two sub-trees' VALUES, not a formula over their broadcast: weights of the values'
+- The weighted `Average` (`NDExpr.Average(a, axis, weights, keepdims)`, `WeightedAverageNode`; without weights it is `Mean`)
+  is `np.average(V, axis, W)` over the two sub-trees' VALUES, not a formula over their broadcast: weights of the values'
   shape stand as they are, weights of another shape must be one-dimensional with the axis's length and stand along it,
   and every other shape (a scalar, a row that would broadcast, no axis) is NumPy's `TypeError` / `ValueError`. So each
   sub-tree is a STATEMENT OPERAND (`NDExprStatementOperand`, `NDExprProgram.AvgValues` / `AvgWeights`: a leaf, a literal,
@@ -165,8 +174,6 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
   `result_type(values, weights, float64)`, else `result_type(values, weights)`), `out=` is checked over the values'
   reduced shape, and a zero total weight (an empty input included) raises `ZeroDivisionError`. Gates:
   `NDEvaluateAverageTests`, corpus blocks C8 and C11.
-- `axis=None` + `keepdims` exists for every reduction kind: each flat factory has a `keepdims` overload (a REQUIRED
-  `bool`, so `Sum(x)` stays 0-d and `Sum(x, keepdims: true)` is `(1,)*ndim`; a 0-d operand stays 0-d).
 - Results: an array of the caller's own, writeable, 0-d included (NumPy's scalar stand-ins are read-only;
   `AsOwnWriteableResult`), in the layout NumPy's reduction allocates. A stream writes in the operands' K order, so
   `InReductionLayout` only relabels it.
@@ -175,10 +182,9 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
   np.evaluate's own promise instead: the natural result written under that rule, the dtype and the shape checked before
   anything is computed (`ValidateReduceOut`, NumPy's texts). np.count_nonzero has no `out=`: a count is written under
   `same_kind`.
-- A tuple `axis` is not supported (every NumSharp reduction is single-axis).
 - Gates: `NDEvaluateReductionTests` (every reduction x 15 dtypes x layouts x axes against its function),
-  `NDEvaluateMinMaxTests`, `NDEvaluateStreamingTests`, corpus blocks C9 (signed zeros kept) and C12 (2,130 cells against
-  NumPy). `MisalignedRegistry` excuses no evaluate reduction. Hooks: `NDExpr.DisableStreamingReduce`,
+  `NDEvaluateReductionKeywordTests` (every keyword and kind of axis), `NDEvaluateMinMaxTests`, `NDEvaluateStreamingTests`,
+  corpus blocks C9 (signed zeros kept), C12 (2,130 cells against NumPy) and C13 (3,104: the keywords, tuple axes). `MisalignedRegistry` excuses no evaluate reduction. Hooks: `NDExpr.DisableStreamingReduce`,
   `DisableExactMinMax`, `StreamingReductions`.
 
 ## Execution

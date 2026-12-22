@@ -606,7 +606,18 @@ namespace NumSharp.Backends
             var numProgram = program.AvgNumeratorProgram;
             var denProgram = program.AvgDenominatorProgram;   // null: the weights need a cast
 
-            if (avg.Axis is null)
+            // np.average's normalize_axis_tuple(axis, a.ndim, argname="axis"): NumPy's AxisError names the argument. A tuple of
+            // one axis or of every axis sums as the integer or None form does; any other is np.average's own statement.
+            int? reduced = null;
+            if (avg.Axis is { IsTuple: true } tuple)
+            {
+                if (!ReductionArguments.TryIntegerForm(nd, tuple, out reduced))
+                    return false;
+            }
+            else if (avg.Axis is { } given)
+                reduced = Shape.check_and_adjust_axis(nd, given[0], "axis");
+
+            if (reduced is not int ax)
             {
                 byte* slot = stackalloc byte[NDExprParamPlan.SlotBytes];
                 *(ulong*)slot = 0; *(ulong*)(slot + 8) = 0;
@@ -633,8 +644,6 @@ namespace NumSharp.Backends
                 return true;
             }
 
-            // np.average's normalize_axis_tuple(axis, a.ndim, argname="axis"): NumPy's AxisError names the argument.
-            int ax = Shape.check_and_adjust_axis(nd, avg.Axis.Value, "axis");
             var reducedDims = new long[nd - 1];
             for (int d = 0, rd = 0; d < nd; d++) if (d != ax) reducedDims[rd++] = ops[0].Shape.dimensions[d];
             Shape reducedShape = reducedDims.Length > 0 ? new Shape(reducedDims, copy: false) : Shape.NewScalar();

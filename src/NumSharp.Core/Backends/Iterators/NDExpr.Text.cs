@@ -197,6 +197,10 @@ namespace NumSharp.Backends.Iteration
             }
         }
 
+        /// <summary>A lowering over the same inputs whose stages nobody runs: for asking what a sub-tree would become.</summary>
+        /// <returns>A fresh lowering.</returns>
+        internal NDExprTextLowering Probe() => new(_inputTypes);
+
         /// <summary>Whether original input <paramref name="index"/> holds text (S, U or StringDType).</summary>
         /// <param name="index">The original input index.</param>
         /// <returns>True for a text input.</returns>
@@ -1146,6 +1150,11 @@ namespace NumSharp.Backends.Iteration
         /// </remarks>
         internal override NDExprLowered LowerText(NDExprTextLowering ctx)
         {
+            // A start value, mask or mean that is text itself: the function answers for it (NumPy parses an initial="5" and
+            // refuses the others), so the whole call is a stage, over numbers too.
+            if (_args.HasOperands && ArgumentsAreText(ctx))
+                return ReductionStage(ctx, StatementOperand);
+
             if (_child is ComparisonNode { IsTruthTest: true } truthTest)
             {
                 // The truth test's operand is lowered once: its own stages (a strings function, a comparison) are recorded
@@ -1155,17 +1164,15 @@ namespace NumSharp.Backends.Iteration
                 {
                     var rule = _kind is NDExprReduceKind.Any or NDExprReduceKind.All
                         ? NDExprTruthRule.Cast
-                        : _axis is null && !_keepdims ? NDExprTruthRule.Nonzero : NDExprTruthRule.CountNonzeroAxis;
+                        : _args.Axis is null && !_args.Keepdims ? NDExprTruthRule.Nonzero : NDExprTruthRule.CountNonzeroAxis;
                     var truth = ctx.Truth(x, rule);
-                    return NDExprLowered.Numeric(new ReduceNode(_kind, ComparisonNode.TruthTest(truth), _axis, _keepdims, _ddof));
+                    return NDExprLowered.Numeric(With(ComparisonNode.TruthTest(truth), LowerArguments(ctx)));
                 }
 
                 var test = ReferenceEquals(x.Node, truthTest.Left)
                     ? truthTest
                     : ComparisonNode.TruthTest(x.Node);
-                return NDExprLowered.Numeric(ReferenceEquals(test, _child)
-                    ? this
-                    : new ReduceNode(_kind, test, _axis, _keepdims, _ddof));
+                return NDExprLowered.Numeric(With(test, LowerArguments(ctx)));
             }
 
             if (TryGetNanReplacement(out var nanOperand, out var fill))
@@ -1174,21 +1181,61 @@ namespace NumSharp.Backends.Iteration
                 // into two equal sub-trees; lowering both would record their stages twice.
                 var x = nanOperand.LowerText(ctx);
                 if (x.IsText)
-                    return ctx.AddRootReduction(new NDExprReduceStage(_kind, _axis, _keepdims, _ddof, ctx.Operand(x, nanOperand)));
+                    return ReductionStage(ctx, x, nanOperand);
                 var replaced = ReferenceEquals(x.Node, nanOperand)
                     ? _child
                     : new WhereNode(new UnaryNode(UnaryOp.IsNan, x.Node), fill, x.Node);
-                return NDExprLowered.Numeric(ReferenceEquals(replaced, _child)
-                    ? this
-                    : new ReduceNode(_kind, replaced, _axis, _keepdims, _ddof, nanFamily: true));
+                return NDExprLowered.Numeric(With(replaced, LowerArguments(ctx)));
             }
 
             var c = _child.LowerText(ctx);
-            if (c.IsText)
-                return ctx.AddRootReduction(new NDExprReduceStage(_kind, _axis, _keepdims, _ddof, ctx.Operand(c, _child)));
-            return NDExprLowered.Numeric(ReferenceEquals(c.Node, _child)
-                ? this
-                : new ReduceNode(_kind, c.Node, _axis, _keepdims, _ddof, _nanFamily));
+            return c.IsText
+                ? ReductionStage(ctx, c, _child)
+                : NDExprLowered.Numeric(With(c.Node, LowerArguments(ctx)));
+        }
+
+        /// <summary>Whether one of the arguments' expressions has text for its value.</summary>
+        /// <param name="ctx">The lowering.</param>
+        /// <returns>True for a text start value, mask or mean.</returns>
+        /// <remarks>Asked of a throw-away lowering, because answering records the stages of a strings function inside an
+        ///     argument, and the real lowering must record each stage once, in evaluation order.</remarks>
+        private bool ArgumentsAreText(NDExprTextLowering ctx)
+        {
+            return IsText(_args.Initial) || IsText(_args.Where) || IsText(_args.Mean);
+
+            bool IsText(NDExpr argument) => argument is not null && argument.LowerText(ctx.Probe()).IsText;
+        }
+
+        /// <summary>Lowers the arguments' expressions into the remainder (none is text, see <see cref="ArgumentsAreText"/>), in
+        ///     BindArrays' order, after the reduced expression.</summary>
+        /// <param name="ctx">The lowering.</param>
+        /// <returns>The arguments over the lowered expressions.</returns>
+        private NDExprReduceArguments LowerArguments(NDExprTextLowering ctx)
+            => _args.HasOperands
+                ? _args.WithOperands(_args.Initial?.LowerText(ctx).Node, _args.Where?.LowerText(ctx).Node, _args.Mean?.LowerText(ctx).Node)
+                : _args;
+
+        /// <summary><see cref="ReductionStage(NDExprTextLowering, in NDExprLowered, NDExpr)"/> of an operand not lowered
+        ///     yet.</summary>
+        /// <param name="ctx">The lowering.</param>
+        /// <param name="operand">The operand of the function.</param>
+        /// <returns>What reads the stage's result.</returns>
+        private NDExprLowered ReductionStage(NDExprTextLowering ctx, NDExpr operand)
+            => ReductionStage(ctx, operand.LowerText(ctx), operand);
+
+        /// <summary>The whole reduction as one stage running NumPy's function: over text, or with a text argument.</summary>
+        /// <param name="ctx">The lowering.</param>
+        /// <param name="lowered">The function's operand, lowered.</param>
+        /// <param name="operand">The same operand before lowering.</param>
+        /// <returns>What reads the stage's result.</returns>
+        private NDExprLowered ReductionStage(NDExprTextLowering ctx, in NDExprLowered lowered, NDExpr operand)
+        {
+            // Text has the dtypes the stage knows; a numeric operand beside a text argument the function's own rule.
+            NPTypeCode? numeric = lowered.IsText
+                ? null
+                : ResolveReduceResultType(_kind, lowered.Node.ResolveNumPyTypes(ctx.RemainderTypes.ToArray(), out _), _args.Dtype);
+            return ctx.AddRootReduction(new NDExprReduceStage(_kind, _args, numeric, ctx.Operand(lowered, operand),
+                ctx.OptionalOperand(_args.Initial), ctx.OptionalOperand(_args.Where), ctx.OptionalOperand(_args.Mean)));
         }
     }
 

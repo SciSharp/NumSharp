@@ -172,7 +172,7 @@ namespace NumSharp.Tests
                 sum.ToArray<double>().Should().Equal(new[] { 21.0 }, "np.nansum(f(x)) of 1..6");
                 using var product = np.evaluate(NDExpr.NanProd(Next()));
                 product.ToArray<double>().Should().Equal(new[] { 720.0 }, "np.nanprod(f(x)) of 1..6");
-                using var average = np.evaluate(NDExpr.Average(NDExpr.Arr(x) * 1.0, Next()));
+                using var average = np.evaluate(NDExpr.Average(NDExpr.Arr(x) * 1.0, weights: Next()));
                 OpenBugsNDExprReviewTests.BitsShouldBe(average, "abaaaaaaaaaa0a40", "np.average(x, weights=f(x)) with weights 1..6");
                 using var skipped = np.evaluate(NDExpr.NanSum(NextOrNaN()));
                 skipped.ToArray<double>().Should().Equal(new[] { 3.0 }, "np.nansum of [1, nan, 1, nan, 1, nan]");

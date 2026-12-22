@@ -219,8 +219,8 @@ mapped memory ends. Two tools make it fail:
   engine, one file per finding; each header tells how the neighbourhood was searched and what the fix is. Wrong answers
   and crashes: `SharedNodes` (a node used twice is processed once per use, so a 25-node recurrence ends the process; a
   factory that reads its argument twice calls a delegate twice), `ScalarOperands` (`Power` and `Clip` run NumPy's array
-  loop where NumPy runs its scalar-operand one), `Operators` (`exprA == exprB` is the constant false, `Var(x, 1)` takes
-  the 1 for ddof, 188 of 658 operator forms do not compile), `Lifetime` (a hoisted tree or handle reads, and `out=`
+  loop where NumPy runs its scalar-operand one), `Operators` (`exprA == exprB` is the constant false, 188 of 658 operator
+  forms do not compile), `Lifetime` (a hoisted tree or handle reads, and `out=`
   writes, a disposed array's memory; `ReplaceData` with another dtype keeps the old kernel), `ErrorParity`
   (`Select`'s conditions; four complex nodes), `RepeatedWork` (a delegate
   over a broadcast row or a 0-d array runs per element of the result), `Delegates` (closures never collected, a multicast
@@ -229,12 +229,13 @@ mapped memory ends. Two tools make it fail:
   is 6 times slower fused), `EngineKernels` and `ScalarTrees` (a function, a dtype edge or a cast without a vector body
   makes the whole tree scalar), `Literals` (a kernel per number, in `np.trapezoid` and `np.unwrap` too), `Reductions`
   (a reduction of a broadcast, strided or mixed-order operand writes a temporary), `Masks` (`where=` per run), `Threads` (an
-  array is two finalizable objects). `MissingFeatures` compares the factories and their keywords with np.*'s by reflection.
+  array is two finalizable objects). `MissingFeatures` compares the factories with np.*'s functions by reflection.
   A cost pin counts something exact where it can (stack bytes, kernels, buffers, delegate calls) and otherwise times two
   routes in one process (`ShouldCostAtMost`), alone. The two warnings the build does not give are `NDExprOpenBugsTests`
   in `NumSharp.Tests.Build.Analyzer`. Regression pins since their fixes, a fixed cost held by an exact count (buffers,
   streams) instead of a clock: `Average`'s weights along the axis and its shape errors (the wider coverage:
-  `NDEvaluateAverageTests`), the reductions as NumPy's functions (`NDEvaluateReductionTests`).
+  `NDEvaluateAverageTests`), the reductions as NumPy's functions (`NDEvaluateReductionTests`) with their whole signature
+  (`NDEvaluateReductionKeywordTests`).
 - The LIFETIME OpenBugs (lost GC anchors) live in the Oracle project, because the bug exists only in optimized code and
   needs the lifetime child process (`oracle.md`): none is open; a new open gap gets a `Lifetime_LT<nn>_*` test beside the
   aggregate `Lifetime_KnownGaps` (and `LifetimeOracleTests.Scaled.cs`'s `LifetimeScaled_KnownGaps`).

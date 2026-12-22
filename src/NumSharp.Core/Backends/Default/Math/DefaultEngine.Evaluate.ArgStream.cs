@@ -36,6 +36,7 @@ namespace NumSharp.Backends
         /// </summary>
         /// <param name="program">The reduction program (its <c>Reduce</c> is an ArgMax / ArgMin).</param>
         /// <param name="inputs">Every input of the call, in input order (iterator operands and hoisted parameters).</param>
+        /// <param name="axis">The normalized reduced axis, or null for the flattened child.</param>
         /// <returns>
         /// A fresh writeable int64 array of the reduced shape (0-d for a flat reduction), C-contiguous, without the reduced
         /// axis: the dispatch re-inserts it under keepdims. Null when declined.
@@ -46,10 +47,9 @@ namespace NumSharp.Backends
         /// exception never means "fall back".
         /// </exception>
         [SkipLocalsInit]
-        private unsafe NDArray TryStreamArgReduce(NDExprProgram program, NDArray[] inputs)
+        private unsafe NDArray TryStreamArgReduce(NDExprProgram program, NDArray[] inputs, int? axis)
         {
-            var reduce = program.Reduce;
-            bool isMax = reduce.Kind == NDExprReduceKind.ArgMax;
+            bool isMax = program.Reduce.Kind == NDExprReduceKind.ArgMax;
             var child = program.ChildElementwiseProgram;
             // Test hook: DisableStreamingReduce forces np.argmax's statement, so a test can compare the two.
             if (child is null || NDExpr.DisableStreamingReduce || !IsArgStreamType(child.ResultType))
@@ -71,19 +71,16 @@ namespace NumSharp.Backends
 
             long outer, rowLen, inner;
             Shape resultShape;
-            if (reduce.Axis is int a)
+            if (axis is int a)
             {
-                int axis = a < 0 ? a + nd : a;
-                if (axis < 0 || axis >= nd)
-                    return null;   // np.argmax raises NumPy's AxisError
                 outer = 1;
                 inner = 1;
-                for (int d = 0; d < axis; d++) outer *= dims[d];
-                for (int d = axis + 1; d < nd; d++) inner *= dims[d];
-                rowLen = dims[axis];
+                for (int d = 0; d < a; d++) outer *= dims[d];
+                for (int d = a + 1; d < nd; d++) inner *= dims[d];
+                rowLen = dims[a];
                 var reducedDims = new long[nd - 1];
                 for (int d = 0, rd = 0; d < nd; d++)
-                    if (d != axis)
+                    if (d != a)
                         reducedDims[rd++] = dims[d];
                 resultShape = reducedDims.Length > 0 ? new Shape(reducedDims, copy: false) : Shape.NewScalar();
             }
@@ -122,7 +119,7 @@ namespace NumSharp.Backends
             stream.Block = EvaluateStreamScratchBytes / child.ResultType.SizeOf();
 
             NDExpr.StreamingReductions++;
-            if (reduce.Axis is null)
+            if (axis is null)
             {
                 // Flat: one row, one index.
                 long index;

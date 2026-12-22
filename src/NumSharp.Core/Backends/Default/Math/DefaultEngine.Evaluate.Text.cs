@@ -164,7 +164,8 @@ namespace NumSharp.Backends
 #pragma warning disable NDW012 // not a leak: FinishResult takes the natural result (owned: true) and returns it or releases it on every path
             var natural = EvaluateCore(program, inputs, null, options.ForNaturalResult());
 #pragma warning restore NDW012
-            var rule = program.Reduce is { } reduce ? new ReductionOut(ReduceUfuncName(reduce.Kind), reduce.Axis is null, reduce.Keepdims)
+            var rule = program.Reduce is { } reduce
+                ? new ReductionOut(ReduceUfuncName(reduce.Kind), reduce.Arguments.Axis is null, reduce.Arguments.Keepdims)
                 : program.Average is { } average ? new ReductionOut("add", average.Axis is null, average.Keepdims)
                 : default;
 #pragma warning disable NDW012 // not a leak: IteratorOperands hands back the call's own operands (a subset of inputs), named by an error only
@@ -191,7 +192,7 @@ namespace NumSharp.Backends
         /// <returns>The rule.</returns>
         private static ReductionOut ReductionOutRule(NDExprTextStage stage) => stage switch
         {
-            NDExprReduceStage r => new ReductionOut(r.ReduceUfunc, r.Axis is null, r.Keepdims),
+            NDExprReduceStage r => new ReductionOut(r.ReduceUfunc, r.Arguments.Axis is null, r.Arguments.Keepdims),
             NDExprAverageStage a => new ReductionOut("add", a.Axis is null, a.Keepdims),
             _ => default,
         };
@@ -437,6 +438,8 @@ namespace NumSharp.Backends
             for (int i = 0; i < ops.Length; i++)
                 ops[i] = plan.RemainderInput(operand.Inputs[i], inputs, results);
             var childProgram = operand.Tree.GetProgram(ops);
+            if (childProgram.IsReduction)   // np.var's mean= as a reduction of its own
+                return owned1 = EvaluateCore(childProgram, ops, null);
 #pragma warning disable NDW012 // not a leak: IteratorOperands hands back the call's own operands (a subset of ops), which the caller holds
             var view = MaterializeChildNumPyLayout(childProgram, ops, childProgram.IteratorOperands(ops), out var buffer);
 #pragma warning restore NDW012

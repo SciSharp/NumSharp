@@ -91,7 +91,7 @@ namespace NumSharp.Tests
                              ("var(float16)", NDExpr.Var(h), () => np.var(h), 9.5),
                              ("std(float16)", NDExpr.Std(h), () => np.std(h), 3.08203125),
                              ("nanmean(float16)", NDExpr.NanMean(gap), () => np.nanmean(gap), 2.5),
-                             ("average(float16)", NDExpr.Average(h, weights), () => np.average(h, weights: weights), 5.30078125),
+                             ("average(float16)", NDExpr.Average(h, weights: weights), () => np.average(h, weights: weights), 5.30078125),
                              ("var(decimal)", NDExpr.Var(money), () => np.var(money), 9.5),
                          })
                 {

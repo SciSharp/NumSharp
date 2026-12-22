@@ -2302,8 +2302,8 @@ namespace NumSharp.Backends.Iteration
         }
 
         /// <summary>
-        /// The truth test of the reduction factories (<see cref="NDExpr.Any(NDExpr)"/>, <see cref="NDExpr.All(NDExpr)"/>,
-        /// <see cref="NDExpr.CountNonzero(NDExpr)"/> and their axis / keepdims forms): <c>x != 0</c>, flagged so the text
+        /// The truth test of the reduction factories <c>NDExpr.Any</c>, <c>NDExpr.All</c> and
+        /// <c>NDExpr.CountNonzero</c>: <c>x != 0</c>, flagged so the text
         /// lowering can tell it from a user's own <c>NotEqual(x, 0)</c> (<see cref="IsTruthTest"/>).
         /// </summary>
         /// <param name="x">The tested expression.</param>
@@ -2316,7 +2316,7 @@ namespace NumSharp.Backends.Iteration
         /// <summary>
         /// The tested operand <c>x</c> when this node is the reduction factories' nonzero test <c>x != 0</c> — a
         /// <see cref="ComparisonOp.NotEqual"/> whose right operand is the integer literal 0, exactly the form
-        /// <see cref="NDExpr.Any(NDExpr)"/>, <see cref="NDExpr.All(NDExpr)"/> and <see cref="NDExpr.CountNonzero(NDExpr)"/>
+        /// <c>NDExpr.Any</c>, <c>NDExpr.All</c> and <c>NDExpr.CountNonzero</c>
         /// build — otherwise null. For a Boolean-typed <c>x</c> the test is the identity (a bool is nonzero iff it is
         /// true), which lets the host reduce <c>x</c>'s own mask kernel rather than the comparison NEP50 types as
         /// <c>bool</c> vs a weak int, i.e. an int64 compare the vector plan declines as mixed-width. Any other

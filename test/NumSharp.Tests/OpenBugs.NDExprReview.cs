@@ -264,7 +264,7 @@ namespace NumSharp.Tests
         // ============================================================================
 
         /// <summary>
-        ///     Regression pin of (2): <c>NDExpr.Average(x, k * x)</c> with a 0-d <c>k</c> computes, NumPy 2.5.4's
+        ///     Regression pin of (2): <c>NDExpr.Average(x, weights: k * x)</c> with a 0-d <c>k</c> computes, NumPy 2.5.4's
         ///     <c>np.average(int16[1..17], weights=np.array(3, uint64) * x)</c> being 11.666666666666666.
         /// </summary>
         /// <exception cref="Exception">The assertion framework's failure exception when the values program fails to build
@@ -274,7 +274,7 @@ namespace NumSharp.Tests
         {
             using var x = np.array(Enumerable.Range(1, 17).Select(v => (short)v).ToArray());
             using var k = NDArray.Scalar(3UL);
-            using var r = np.evaluate(NDExpr.Average(NDExpr.Arr(x), NDExpr.Arr(k) * NDExpr.Arr(x)));
+            using var r = np.evaluate(NDExpr.Average(NDExpr.Arr(x), weights: NDExpr.Arr(k) * NDExpr.Arr(x)));
             using (new AssertionScope())
             {
                 r.typecode.Should().Be(NPTypeCode.Double, "np.average of an integer array is float64");
@@ -321,7 +321,7 @@ namespace NumSharp.Tests
         // ============================================================================
 
         /// <summary>
-        ///     Guards the average's axis rank: <c>NDExpr.Average(values, weights, axis)</c> takes its axis in the broadcast
+        ///     Guards the average's axis rank: <c>NDExpr.Average(values, axis, weights)</c> takes its axis in the broadcast
         ///     values' rank, NumPy 2.5.4's <c>np.average(w1 * 0 + v, weights=v + 1, axis=1)</c> for a (4,) <c>w1</c> and a
         ///     (2, 3, 4) <c>v</c>, and the same for <c>axis=-2</c>.
         /// </summary>
@@ -341,7 +341,7 @@ namespace NumSharp.Tests
                 foreach (int axis in new[] { 1, -2 })
                 {
                     // The (4,) row is the first array the tree mentions.
-                    using var r = np.evaluate(NDExpr.Average(NDExpr.Arr(row) * 0 + NDExpr.Arr(v), NDExpr.Arr(v) + 1, axis, false));
+                    using var r = np.evaluate(NDExpr.Average(NDExpr.Arr(row) * 0 + NDExpr.Arr(v), axis, NDExpr.Arr(v) + 1, false));
                     r.shape.Should().Equal(new long[] { 2, 4 }, "axis {0} of a (2, 3, 4) block", axis);
                     BitsShouldBe(r, NumPyBytes, $"np.average(row * 0 + v, weights=v + 1, axis={axis})");
                 }
@@ -408,7 +408,7 @@ namespace NumSharp.Tests
                          })
                 {
                     using var empty = np.zeros(new Shape(0, 2), dtype);
-                    using var mean = np.evaluate(NDExpr.Mean(NDExpr.Arr(empty), 0, false));
+                    using var mean = np.evaluate(NDExpr.Mean(NDExpr.Arr(empty), 0, keepdims: false));
                     mean.typecode.Should().Be(result, "np.mean of {0} along an empty axis", dtype);
                     using var asDouble = mean.astype(NPTypeCode.Double);
                     asDouble.ToArray<double>().Should().OnlyContain(v => double.IsNaN(v),
@@ -448,14 +448,14 @@ namespace NumSharp.Tests
             NDExpr leaf = NDExpr.Arr(a);
             var reductions = new (string Name, Func<NDExpr> Tree, NPTypeCode Out, string Text)[]
             {
-                ("sum", () => NDExpr.Sum(leaf, 0, false), NPTypeCode.Double, "output parameter for reduction operation add has the wrong number of dimensions: Found 2 but expected 1"),
+                ("sum", () => NDExpr.Sum(leaf, 0, keepdims: false), NPTypeCode.Double, "output parameter for reduction operation add has the wrong number of dimensions: Found 2 but expected 1"),
                 ("max", () => NDExpr.Max(leaf, 0, false), NPTypeCode.Double, "output parameter for reduction operation maximum has the wrong number of dimensions: Found 2 but expected 1"),
-                ("mean", () => NDExpr.Mean(leaf, 0, false), NPTypeCode.Double, "output parameter for reduction operation add has the wrong number of dimensions: Found 2 but expected 1"),
+                ("mean", () => NDExpr.Mean(leaf, 0, keepdims: false), NPTypeCode.Double, "output parameter for reduction operation add has the wrong number of dimensions: Found 2 but expected 1"),
                 ("any", () => NDExpr.Any(leaf, 0, false), NPTypeCode.Boolean, "output parameter for reduction operation logical_or has the wrong number of dimensions: Found 2 but expected 1"),
                 ("ptp", () => NDExpr.Ptp(leaf, 0, false), NPTypeCode.Double, "output parameter for reduction operation maximum has the wrong number of dimensions: Found 2 but expected 1"),
                 ("nanmax", () => NDExpr.NanMax(leaf, 0, false), NPTypeCode.Double, "output parameter for reduction operation fmax has the wrong number of dimensions: Found 2 but expected 1"),
-                ("var", () => NDExpr.Var(leaf, 0, false, 0), NPTypeCode.Double, "output parameter for reduction operation add has the wrong number of dimensions: Found 2 but expected 1"),
-                ("nanmean", () => NDExpr.NanMean(leaf, 0, false), NPTypeCode.Double, "output parameter for reduction operation add has the wrong number of dimensions: Found 2 but expected 1"),
+                ("var", () => NDExpr.Var(leaf, 0, keepdims: false, ddof: 0), NPTypeCode.Double, "output parameter for reduction operation add has the wrong number of dimensions: Found 2 but expected 1"),
+                ("nanmean", () => NDExpr.NanMean(leaf, 0, keepdims: false), NPTypeCode.Double, "output parameter for reduction operation add has the wrong number of dimensions: Found 2 but expected 1"),
                 ("argmax", () => NDExpr.ArgMax(leaf, 0, false), NPTypeCode.Int64, "output array does not match result of np.argmax."),
             };
 
@@ -470,7 +470,7 @@ namespace NumSharp.Tests
                 }
 
                 using var flat = np.zeros(new Shape(4), NPTypeCode.Double);
-                Action keepdims = () => np.evaluate(NDExpr.Sum(leaf, 0, true), @out: flat);
+                Action keepdims = () => np.evaluate(NDExpr.Sum(leaf, 0, keepdims: true), @out: flat);
                 keepdims.Should().Throw<ValueError>("np.sum(a, axis=0, keepdims=True, out=<a (4,) array>) has a (1, 4) result")
                     .WithMessage("output parameter for reduction operation add has the wrong number of dimensions: Found 1 but " +
                                  "expected 2 (must match the operand's when keepdims=True)");
@@ -537,7 +537,7 @@ namespace NumSharp.Tests
 
             using (new AssertionScope())
             {
-                Action sum = () => np.evaluate(NDExpr.Sum(NDExpr.Arr(a), 0, false), @out: sums, casting: "unsafe");
+                Action sum = () => np.evaluate(NDExpr.Sum(NDExpr.Arr(a), 0, keepdims: false), @out: sums, casting: "unsafe");
                 sum.Should().NotThrow("casting='unsafe' was accepted for this out=");
                 sums.ToArray<int>().Should().Equal(new[] { 12, 15, 18, 21 }, "the column sums cast to int32");
 
@@ -587,7 +587,7 @@ namespace NumSharp.Tests
                 flat.Should().NotThrow("np.sum(float64, out=int32) casts unsafely");
                 total.ToArray<int>().Should().Equal(new[] { 2 }, "np.sum of four halves into an int32 out");
 
-                Action axis = () => np.evaluate(NDExpr.Sum(NDExpr.Arr(halves), 0, false), @out: columns);
+                Action axis = () => np.evaluate(NDExpr.Sum(NDExpr.Arr(halves), 0, keepdims: false), @out: columns);
                 axis.Should().NotThrow("np.sum(float64, axis=0, out=int32) casts unsafely");
                 columns.ToArray<int>().Should().Equal(new[] { 1, 1 }, "the two column sums into an int32 out");
 
@@ -866,10 +866,10 @@ namespace NumSharp.Tests
                 { 4611686018427387905, 3, 2305843009213693953, 5, 1152921504606846979, 7, 11, 13, 9007199254740993 },
                 { 9223372036854775807, -9223372036854775807, 1, 2, 3, 4, 5, 6, 7 },
             });
-            using var mean = np.evaluate(NDExpr.Mean(NDExpr.Arr(rows), 1, false));
+            using var mean = np.evaluate(NDExpr.Mean(NDExpr.Arr(rows), 1, keepdims: false));
             // 1000799917193444.5, 8.977175257225189e+17, 3.111111111111111
             BitsShouldBe(mean, "24c7711cc7710c43abaaaaaaaaeaa843398ee3388ee30840", "np.mean(rows, axis=1)");
-            using var computed = np.evaluate(NDExpr.Mean(NDExpr.Arr(rows) + 0, 1, false));
+            using var computed = np.evaluate(NDExpr.Mean(NDExpr.Arr(rows) + 0, 1, keepdims: false));
             BitsShouldBe(computed, "24c7711cc7710c43abaaaaaaaaeaa843398ee3388ee30840", "np.mean(rows + 0, axis=1)");
         }
 
@@ -944,17 +944,17 @@ namespace NumSharp.Tests
                     .WithMessage("zero-size array to reduction operation minimum which has no identity");
 
                 using var emptyRows = np.zeros(new Shape(2, 0));
-                using var keptMean = np.evaluate(NDExpr.Mean(NDExpr.Arr(emptyRows), 1, true));
+                using var keptMean = np.evaluate(NDExpr.Mean(NDExpr.Arr(emptyRows), 1, keepdims: true));
                 keptMean.shape.Should().Equal(new long[] { 2, 1 }, "np.mean(np.zeros((2, 0)), axis=1, keepdims=True)");
                 BitsShouldBe(keptMean, "000000000000f8ff000000000000f8ff", "np.mean(np.zeros((2, 0)), axis=1, keepdims=True)");
                 using var emptyComplex = np.zeros(new Shape(0, 2), NPTypeCode.Complex);
-                using var complexMean = np.evaluate(NDExpr.Mean(NDExpr.Arr(emptyComplex), 0, false));
+                using var complexMean = np.evaluate(NDExpr.Mean(NDExpr.Arr(emptyComplex), 0, keepdims: false));
                 BitsShouldBe(complexMean, "000000000000f8ff000000000000f8ff000000000000f8ff000000000000f8ff",
                     "np.mean(np.zeros((0, 2), complex128), axis=0)");
 
                 // out= checks: a length-1 axis where the result is longer; np.argmax's empty check comes first.
                 using var one = np.zeros(new Shape(1));
-                Action lengthOne = () => np.evaluate(NDExpr.Sum(NDExpr.Arr(a), 0, false), @out: one);
+                Action lengthOne = () => np.evaluate(NDExpr.Sum(NDExpr.Arr(a), 0, keepdims: false), @out: one);
                 lengthOne.Should().Throw<ValueError>("np.sum(a, axis=0, out=np.zeros(1))")
                     .WithMessage("output operand requires a reduction along dimension 0, but the reduction is not enabled. " +
                                  "The dimension size of 1 does not match the expected output shape.");
@@ -963,7 +963,7 @@ namespace NumSharp.Tests
                 argmaxEmpty.Should().Throw<ValueError>("np.argmax(np.zeros((2, 0)), axis=1, out=np.zeros(5, intp))")
                     .WithMessage("attempt to get argmax of an empty sequence");
                 using var variances = np.zeros(new Shape(4), NPTypeCode.Int32);
-                np.evaluate(NDExpr.Var(NDExpr.Arr(a), 0, false, 0), @out: variances, casting: "unsafe");
+                np.evaluate(NDExpr.Var(NDExpr.Arr(a), 0, keepdims: false, ddof: 0), @out: variances, casting: "unsafe");
                 variances.ToArray<int>().Should().Equal(new[] { 10, 10, 10, 10 }, "np.var(a, axis=0, out=int32)");
 
                 // The parts of literals NDExpr.Real / NDExpr.Imag fold: weak, value and sign kept.
@@ -992,7 +992,7 @@ namespace NumSharp.Tests
                 threeDtypes.ToArray<float>().Should().Equal(new[] { 3f, 10f, 21f, 36f }, "(np.array(2) * x * int16[1..4]).astype(float32)");
 
                 // An Average whose weights read a streamed uint64 array the values program does not read.
-                using var average = np.evaluate(NDExpr.Average(NDExpr.Arr(x16), NDExpr.Arr(threes) * NDExpr.Arr(x16)));
+                using var average = np.evaluate(NDExpr.Average(NDExpr.Arr(x16), weights: NDExpr.Arr(threes) * NDExpr.Arr(x16)));
                 BitsShouldBe(average, "5555555555552740", "np.average(x, weights=np.full(17, 3, np.uint64) * x)");
 
                 // A lambda compiled for the interpreter is a closed static delegate: its Invoke has one parameter.

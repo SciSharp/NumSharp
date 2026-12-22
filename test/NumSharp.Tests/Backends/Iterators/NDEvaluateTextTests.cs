@@ -722,7 +722,7 @@ namespace NumSharp.Tests.Backends.Iterators
             RaisesNumPys<ValueError>(() => NDExpr.Sum(t33),
                 "reduction operation 'add' is not reorderable, so at most one axis may be specified");
             Txt(np.evaluate(NDExpr.Sum(t33, 0))).Should().Equal("ab\U0001F600", "aba\0b", "a\0ézz");
-            var rows = np.evaluate(NDExpr.Sum(t33, 1, true));
+            var rows = np.evaluate(NDExpr.Sum(t33, 1, keepdims: true));
             rows.shape.Should().Equal(3, 1);
             Txt(rows).Should().Equal("aa\0", "abbé", "\U0001F600a\0bzz");
             Txt(np.evaluate(NDExpr.Max(t))).Should().Equal("\U0001F600");
@@ -762,7 +762,7 @@ namespace NumSharp.Tests.Backends.Iterators
                 "ufunc 'fmin' did not contain a loop with signature matching types (dtype('<U3'), dtype('<U3')) -> None");
             RaisesNumPys<TypeError>(() => NDExpr.NanMax(t),
                 "ufunc 'fmax' did not contain a loop with signature matching types (None, <class 'numpy.dtypes.StringDType'>) -> None");
-            new Action(() => np.evaluate(NDExpr.Average(t, np.ones(new Shape(9))))).Should().Throw<DTypePromotionError>()
+            new Action(() => np.evaluate(NDExpr.Average(t, weights: np.ones(new Shape(9))))).Should().Throw<DTypePromotionError>()
                 .Which.Message.Should().StartWith("The DType <class 'numpy.dtypes.StringDType'> could not be promoted by " +
                                                   "<class 'numpy.dtypes.Float64DType'>.");
             using var tnone = np.array(new object[] { "a", null, "b" }, np.dtypes.StringDType(na_object: null));
