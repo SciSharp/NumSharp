@@ -41,7 +41,7 @@ namespace NumSharp.Backends
             var outer = supply is null ? null : NDExprSupply.Enter(supply);
             try
             {
-                return EvaluateCore(program, operands, @out, options);
+                return EvaluateCore(program, operands, @out, ResolveAnyOrder(program, operands, @out, options));
             }
             catch (IncorrectShapeException e)
             {

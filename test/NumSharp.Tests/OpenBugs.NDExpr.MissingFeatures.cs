@@ -22,8 +22,9 @@ namespace NumSharp.Tests
         //    - No node: float_power, ldexp, divmod, modf, frexp (the last three need several outputs, plan C1); nan_to_num,
         //      isreal, iscomplex, isin, sinc, i0, fix; nanvar, nanstd, nanargmax / nanargmin, the median and quantile family;
         //      cumsum, cumprod, diff and shifts (plan C3), take (C4), Complex(re, im) (C7).
-        //    - A tree cannot be written with np.* (plan C8), and a compiled handle takes no keyword but out.
-        //    - FIXED 2026-12-22/23: there was no << and >>, and ToString printed the class name (NDExpr.Formula.cs).
+        //    - A tree cannot be written with np.* (plan C8).
+        //    - FIXED 2026-12-22/23: there was no << and >>, ToString printed the class name (NDExpr.Formula.cs), and a compiled
+        //      handle took no keyword but out.
         //  Every function named here exists eagerly in NumSharp, which each test checks first: the gap is the node.
         //  Not pinned: a string front end, threading and a vector twin for a delegate (plan C5), which no NumPy or NumSharp
         //  behaviour defines, and folding of sub-trees that hold only literals, which the JIT already does for the most part
@@ -247,14 +248,13 @@ namespace NumSharp.Tests
         }
 
         /// <summary>
-        ///     A compiled handle takes np.evaluate's keywords: <c>where</c>, <c>dtype</c>, <c>casting</c> and <c>order</c>.
-        ///     Today its two <c>Evaluate</c> overloads take the operands and <c>out</c>, so a masked update cannot use the form
-        ///     the docs recommend for a hot loop.
+        ///     Regression pin (fixed 2026-12-23): a compiled handle takes np.evaluate's keywords: <c>where</c>, <c>dtype</c>,
+        ///     <c>casting</c> and <c>order</c>. Its two <c>Evaluate</c> overloads took the operands and <c>out</c>, so a masked
+        ///     update could not use the form the docs recommend for a hot loop.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception listing the keywords the handle
-        ///     lacks.</exception>
-        /// <remarks>Read by reflection from np.evaluate's own signature, so the pin follows it.</remarks>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-weakspots-2026-12-22-handle-keywords")]
+        /// <remarks>Read by reflection from np.evaluate's own signature, so the pin follows it. What the keywords do, and that
+        ///     they have the same order and defaults: <c>NDEvaluateHandleTests</c>.</remarks>
+        [TestMethod]
         public void CompiledHandle_TakesTheKeywordsOfEvaluate()
         {
             var handle = typeof(CompiledExpression).GetMethods().Where(m => m.Name == "Evaluate").SelectMany(m => m.GetParameters()).Select(p => p.Name).ToHashSet();

@@ -248,7 +248,7 @@ namespace NumSharp
 
         /// <summary>
         ///     Fused evaluation of an <see cref="NDExpr"/> tree in one iterator pass: <c>np.evaluate</c>'s whole call, its
-        ///     keywords as the caller passed them (the np-layer dtype plan's D11). Virtual with a
+        ///     keywords as the caller passed them. Virtual with a
         ///     <see cref="NotSupportedException"/> default, so an alternative engine opts in explicitly.
         /// </summary>
         /// <param name="expr">The tree; its array leaves are embedded NDArrays, or <see cref="NDExpr.Input"/> leaves
@@ -266,8 +266,7 @@ namespace NumSharp
         /// <remarks>
         ///     An implementation checks the arguments in <c>np.evaluate</c>'s order: a read-only <paramref name="out"/>,
         ///     then the keywords (<paramref name="dtype"/> with <paramref name="out"/>, the order letter, the casting name),
-        ///     then the tree when its program is built (a node over a text operand that it does not compute among them) -
-        ///     <see cref="Backends.DefaultEngine"/>'s does.
+        ///     then the tree when its program is built - <see cref="Backends.DefaultEngine"/>'s does.
         /// </remarks>
         public virtual NDArray Evaluate(NDExpr expr, NDArray[] operands = null, NDArray @out = null, NDArray where = null,
             DType dtype = null, string casting = null, char order = 'K')
@@ -282,7 +281,7 @@ namespace NumSharp
         /// <param name="program">The compiled program: the bound tree, its input signature and kernel(s).</param>
         /// <param name="operands">The arrays bound to the program's inputs, in the program's order.</param>
         /// <param name="out">NumPy's <c>out=</c>: the array that receives the result, or <c>null</c> for a fresh one.</param>
-        /// <param name="options">Resolved <c>dtype=</c>/<c>casting=</c>/<c>order=</c> keywords (plan P4.5); <c>default</c> = no override.</param>
+        /// <param name="options">The resolved <c>where=</c>, <c>dtype=</c>, <c>casting=</c> and <c>order=</c>; <c>default</c> for none.</param>
         /// <returns>The result: <paramref name="out"/> when given, else a fresh array bound to this engine.</returns>
         /// <exception cref="NotSupportedException">This engine does not evaluate expressions (the base behaviour; an engine
         ///     derived from <see cref="Backends.DefaultEngine"/> inherits its implementation).</exception>

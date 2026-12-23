@@ -24,8 +24,8 @@ namespace NumSharp
         ///     NDArray o = np.evaluate((NDExpr)a * b, @out: x);                         // into x
         ///     </code>
         ///     A repeated NDArray reference becomes ONE iterator operand. Text operands (<c>S</c>, <c>U</c> and
-        ///     <c>StringDType</c> arrays, and a C# <c>string</c>, which is NumPy's <c>str</c>) take part through the six
-        ///     comparisons, each computed as NumPy's own string comparison before the fused pass reads its bool result:
+        ///     <c>StringDType</c> arrays, and a C# <c>string</c>, which is NumPy's <c>str</c>) take every node that NumPy has a
+        ///     loop for, each computed as NumPy's own function before the fused pass reads its result:
         ///     <code>
         ///     NDArray m = np.evaluate(NDExpr.Equal(city, "paris") &amp; ((NDExpr)age &gt; 30));   // text and numbers, one call
         ///     </code>
@@ -54,7 +54,7 @@ namespace NumSharp
         ///     what is REDUCED: give it to the node, <c>NDExpr.Sum(expr, where: mask)</c>.
         /// </param>
         /// <param name="dtype">
-        ///     Optional result dtype — an implicit root cast (plan P4.5): the tree still COMPUTES at its
+        ///     Optional result dtype — an implicit root cast: the tree still COMPUTES at its
         ///     natural per-node NEP50 dtypes and the RESULT is cast to this, so
         ///     <c>np.evaluate(expr, dtype: X)</c> equals <c>np.evaluate(expr).astype(X)</c> in one fused
         ///     pass. NOT the dtype a reduction accumulates in, so it is refused for a reduction: give that one to the
@@ -67,10 +67,10 @@ namespace NumSharp
         ///     <c>same_kind</c>. With no <paramref name="out"/> it only validates the string.
         /// </param>
         /// <param name="order">
-        ///     The memory layout of a FRESH result (plan P4.5): 'K' (default) keeps today's heuristic
-        ///     (column-major only when every input is strictly F-contiguous, else row-major), 'C' forces
-        ///     row-major, 'F' forces column-major, 'A' resolves like 'K'. A caller <paramref name="out"/>
-        ///     keeps its own layout, and a reduction (a fixed-layout result) rejects a non-'K' order.
+        ///     The memory order of a FRESH result, as NumPy's last statement takes it: 'K' (default) follows the
+        ///     operands of each statement, 'C' is row-major, 'F' column-major, and 'A' column-major when every operand
+        ///     of the last statement is F-contiguous, else row-major. A caller <paramref name="out"/> keeps its own
+        ///     layout, and a reduction, whose function has no such keyword, refuses any order but 'K'.
         /// </param>
         /// <returns>
         ///     The evaluated array at the tree's NumPy result_type (or <paramref name="dtype"/> if given) —
@@ -95,17 +95,24 @@ namespace NumSharp
         ///     a reduction's <paramref name="out"/> of another shape than its result (NumPy's reduction texts); a
         ///     <c>Min</c> / <c>Max</c> over an empty axis or array (<c>zero-size array to reduction operation maximum
         ///     which has no identity</c>).</exception>
-        /// <exception cref="StringComputationNotSupportedException">A node takes a text operand where NumPy's answer is not a number or a bool — a text result (concatenation, a <c>Where</c> with text branches, a bare text leaf), a reduction of text other than <c>Any</c> / <c>All</c> / <c>CountNonzero</c>, an arithmetic or math node (the message names it); raised when the expression's program is built, before any text is read. The comparisons, the truth readers, <c>IsNaN</c>, <c>Cast</c> to a number and the numpy.strings factories compute on text.</exception>
-        /// <exception cref="TypeError">A text node NumPy refuses (a comparison of <c>S</c> with <c>U</c> or of text with a number, a numpy.strings function over the wrong class, <c>IsNaN</c> of <c>S</c> / <c>U</c>), with NumPy's <c>UFuncTypeError</c> text.</exception>
+        /// <exception cref="StringComputationNotSupportedException">A delegate (<c>NDExpr.Call</c>) is given text, which its
+        ///     parameters, numbers all, cannot hold.</exception>
+        /// <exception cref="TypeError">A text node NumPy refuses (a comparison of <c>S</c> with <c>U</c> or of text with a
+        ///     number, the square root of text, a numpy.strings function over the wrong class, <c>IsNaN</c> of <c>S</c> /
+        ///     <c>U</c>), with NumPy's <c>UFuncTypeError</c> text.</exception>
         /// <exception cref="OverflowError">A <c>Cast</c> of text to an integer whose parsed value is out of the target's range (NumPy's <c>OverflowError</c>).</exception>
         /// <exception cref="ArgumentNullException"><paramref name="expr"/> is null, or an entry of <paramref name="operands"/> is.</exception>
         /// <exception cref="System.NotSupportedException"><paramref name="dtype"/>, a non-'K' <paramref name="order"/>, or a <paramref name="where"/> mask was given for a reduction tree (the message names the node's own argument); a reduction stands below another node; or the operands' engine has no fused evaluation.</exception>
         /// <remarks>
-        ///     One overload, its optional parameters defaulted (the np-layer dtype plan's D11, D19: a function NumPy does not
-        ///     have keeps one overload). The whole call is the engine member
+        ///     The first call over an expression compiles it, and later ones, over an equal expression built anew too, find
+        ///     what it made. A loop that keeps its expression can hold on to it: <see cref="NDExpr.Compile()"/> returns a handle
+        ///     that takes the same keywords.
+        ///     <para>
+        ///     The whole call is the engine member
         ///     <see cref="TensorEngine.Evaluate(NDExpr, NDArray[], NDArray, NDArray, DType, string, char)"/>, which takes the
-        ///     keywords as given and checks them in this order: a read-only <paramref name="out"/>, then the keyword bundle,
-        ///     then the tree itself when its program is built (a text node it does not compute among them).
+        ///     keywords as given and checks them in this order: a read-only <paramref name="out"/>, then the other keywords,
+        ///     then the tree itself when its program is built.
+        ///     </para>
         /// </remarks>
         public static NDArray evaluate(NDExpr expr, NDArray[] operands = null, NDArray @out = null, NDArray where = null,
             DType dtype = null, string casting = null, char order = 'K')

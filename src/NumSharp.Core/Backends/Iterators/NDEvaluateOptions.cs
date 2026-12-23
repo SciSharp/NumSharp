@@ -106,6 +106,12 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The options of the natural evaluation.</returns>
         internal NDEvaluateOptions ForNaturalResult() => new NDEvaluateOptions(null, null, _order);
 
+        /// <summary>The same keywords with another <c>order=</c>: what <c>'A'</c> comes to for a call
+        ///     (DefaultEngine.ResolveAnyOrder).</summary>
+        /// <param name="order"><c>'C'</c> or <c>'F'</c>.</param>
+        /// <returns>The options.</returns>
+        internal NDEvaluateOptions WithOrder(char order) => new NDEvaluateOptions(Dtype, _casting, order, Where, DtypeDescr);
+
         /// <summary>True when a <c>where=</c> write mask was supplied (the fused pass runs masked).</summary>
         internal bool HasWhere => Where is not null;
 

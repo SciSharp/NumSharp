@@ -91,11 +91,9 @@ namespace NumSharp.Backends
         /// <exception cref="ValueError">A read-only <paramref name="out"/> (<c>output array is read-only</c>); a
         ///     <paramref name="casting"/> name that is not a rule; an <paramref name="order"/> that is not 'C' / 'F' / 'A' /
         ///     'K'.</exception>
-        /// <exception cref="StringComputationNotSupportedException">A node takes a text operand (S, U or StringDType) that
-        ///     np.evaluate does not compute yet: the six comparisons compute on text, every other node waits for a later phase
-        ///     of np.evaluate's text support (the message names it).</exception>
-        /// <exception cref="TypeError">A comparison of text that NumPy refuses (S with U, text with a number): NumPy's own
-        ///     <c>UFuncTypeError</c> text, raised by the comparison's guard when the call runs.</exception>
+        /// <exception cref="StringComputationNotSupportedException">A delegate is given text.</exception>
+        /// <exception cref="TypeError">A node over text that NumPy refuses (S compared with U, text with a number): NumPy's own
+        ///     <c>UFuncTypeError</c> text, raised when the call runs.</exception>
         /// <exception cref="ArgumentException">Both <paramref name="dtype"/> and <paramref name="out"/>; an empty
         ///     <paramref name="operands"/> list; an <paramref name="out"/> not reachable from the result dtype under
         ///     <paramref name="casting"/>; a <paramref name="where"/> that is not boolean.</exception>
@@ -104,7 +102,7 @@ namespace NumSharp.Backends
         /// <exception cref="NotSupportedException"><paramref name="dtype"/>, a non-'K' <paramref name="order"/> or a
         ///     <paramref name="where"/> mask for a reduction tree.</exception>
         /// <remarks>
-        ///     The checks run in the order np.evaluate ran them before they moved here (D11): the writeable check, then the
+        ///     The checks run in np.evaluate's order: the writeable check, then the
         ///     keyword bundle (<see cref="BuildEvaluateOptions"/>); the tree's own checks follow in
         ///     <see cref="EvaluateTree"/> / <see cref="EvaluateOperands"/> (the program build, which lowers the nodes that
         ///     compute on text, see NDExpr.Text.cs).
@@ -123,10 +121,10 @@ namespace NumSharp.Backends
         }
 
         /// <summary>
-        ///     Validates and RESOLVES the <c>np.evaluate</c> keyword bundle (plan P4.5), so the internal paths only ever see
-        ///     a legal, resolved <see cref="NDEvaluateOptions"/>: a bad casting string or order char raises here, before any
+        ///     Validates and RESOLVES the keywords of <c>np.evaluate</c> and of a compiled handle, so the internal paths only ever
+        ///     see a legal, resolved <see cref="NDEvaluateOptions"/>: a bad casting string or order char raises here, before any
         ///     work and independent of the tree's shape, and the <c>dtype</c> / <c>out</c> conflict is caught before either
-        ///     is used. Moved from np.evaluate's facade with the keywords (D11).
+        ///     is used.
         /// </summary>
         /// <param name="dtype">The requested result dtype (an implicit root cast), or null for the natural type.</param>
         /// <param name="casting">The out= cast rule string, or null for <c>same_kind</c>.</param>
@@ -469,8 +467,8 @@ namespace NumSharp.Backends
             // Forcing C-order here made np.evaluate stride across rows on F/transposed
             // operands — ~16x slower than the unfused chain (the fused F/T cliff). order=
             // (plan P4.5) overrides that heuristic for the FRESH result: 'C' forces C, 'F'
-            // forces F even from C inputs, 'A'/'K' keep the heuristic. A provided out keeps
-            // its own layout (order= applies to a fresh alloc only).
+            // forces F even from C inputs ('A' has become one of the two at the entry, ResolveAnyOrder).
+            // A provided out keeps its own layout (order= applies to a fresh alloc only).
             bool allStrictFContig = AreAllInputsStrictFContig(ops, iterShape);
             bool wantFOrder = @out is null && ResolveEvalOrder(options.Order, allStrictFContig);
             Shape targetShape = wantFOrder
@@ -707,35 +705,21 @@ namespace NumSharp.Backends
         }
 
         /// <summary>
-        /// Resolve np.evaluate's <c>order=</c> (plan P4.5) to whether the FRESH elementwise result is
+        /// Resolve np.evaluate's <c>order=</c> to whether the FRESH elementwise result is
         /// allocated F-contiguous: <c>'C'</c> → never (row-major), <c>'F'</c> → always (column-major, even
-        /// from C-contiguous inputs), <c>'A'</c>/<c>'K'</c> → today's heuristic (<paramref
-        /// name="allStrictFContig"/> — F only when every input is strictly F-contiguous). The order char is
-        /// already validated at the API boundary, so the default arm is unreachable for a legal call and is
-        /// only a defensive C fallback.
+        /// from C-contiguous inputs), <c>'K'</c> → F only when every input is strictly F-contiguous
+        /// (<paramref name="allStrictFContig"/>), which a caller's <c>'K'</c> refines (NumPyMemoryOrder). <c>'A'</c> does not
+        /// come here: the entry has replaced it by one of the two (<see cref="ResolveAnyOrder"/>).
         /// </summary>
-        /// <param name="order">The (API-validated) order char: 'C'/'F'/'A'/'K', case-insensitive.</param>
-        /// <param name="allStrictFContig">Whether the input operands make the <c>'K'</c> heuristic prefer F.</param>
+        /// <param name="order">The order char, validated at the API boundary: 'C'/'F'/'K', case-insensitive.</param>
+        /// <param name="allStrictFContig">Whether the input operands make <c>'K'</c> prefer F.</param>
         /// <returns>True to allocate the fresh result column-major (F), false for row-major (C).</returns>
-        private static bool ResolveEvalOrder(char order, bool allStrictFContig)
+        private static bool ResolveEvalOrder(char order, bool allStrictFContig) => order switch
         {
-            switch (order)
-            {
-                case 'C':
-                case 'c':
-                    return false;
-                case 'F':
-                case 'f':
-                    return true;
-                case 'A':
-                case 'a':
-                case 'K':
-                case 'k':
-                    return allStrictFContig;
-                default:
-                    return allStrictFContig; // API-validated; defensive
-            }
-        }
+            'C' or 'c' => false,
+            'F' or 'f' => true,
+            _ => allStrictFContig,
+        };
 
         // =====================================================================
         // Fused reductions

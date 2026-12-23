@@ -1446,18 +1446,25 @@ namespace NumSharp.Backends.Iteration
         public override string ToString() => $"{_root}  # {NDExprProgram.SignatureText(InputTypes)} -> {ResultType.AsNumpyDtypeName()}";
 
         /// <summary>
-        ///     Evaluate an embedded-array handle over the arrays the tree references (their current
-        ///     contents). Same contract as <c>np.evaluate(expr, out)</c>: <paramref name="out"/> joins
-        ///     the broadcast but is never stretched, takes a same_kind cast from
-        ///     <see cref="ResultType"/>, and may alias an input.
+        ///     Evaluate an embedded-array handle over the arrays the tree references (their current contents), with the keywords of
+        ///     <see cref="np.evaluate"/> and their meaning there: a masked update of a hot loop is
+        ///     <c>handle.Evaluate(x, where: mask)</c>.
         /// </summary>
-        /// <param name="out">An optional pre-allocated, writeable result.</param>
+        /// <param name="out">An optional pre-allocated, writeable result. It joins the broadcast but is never stretched, and may
+        ///     alias an input.</param>
+        /// <param name="where">An optional bool mask of the elements to write; the others keep what <paramref name="out"/>
+        ///     holds.</param>
+        /// <param name="dtype">The dtype of a fresh result, cast from <see cref="ResultType"/>; not together with
+        ///     <paramref name="out"/>.</param>
+        /// <param name="casting">The rule for the cast into <paramref name="out"/>; null for <c>same_kind</c>.</param>
+        /// <param name="order">The memory order of a fresh result: <c>'K'</c>, <c>'C'</c>, <c>'F'</c> or <c>'A'</c>.</param>
         /// <returns>The evaluated array (<paramref name="out"/> itself when given).</returns>
         /// <exception cref="InvalidOperationException">The handle is positional — pass its operands; or an array it was compiled
         ///     over has another dtype now, or a 0-d one another rank.</exception>
-        /// <exception cref="ObjectDisposedException">An array it was compiled over, or <paramref name="out"/>, was
-        ///     disposed.</exception>
-        public NDArray Evaluate(NDArray @out = null)
+        /// <exception cref="ObjectDisposedException">An array it was compiled over, <paramref name="out"/> or
+        ///     <paramref name="where"/> was disposed.</exception>
+        /// <exception cref="Exception">Whatever <see cref="np.evaluate"/> raises for the same keywords and arrays.</exception>
+        public NDArray Evaluate(NDArray @out = null, NDArray where = null, DType dtype = null, string casting = null, char order = 'K')
         {
             if (IsPositional)
                 throw new InvalidOperationException(
@@ -1466,26 +1473,45 @@ namespace NumSharp.Backends.Iteration
             var inputs = _inputs;
             if (!_program.Matches(inputs))
                 throw NoLongerApplies();
+            var options = Resolve(@out, where, dtype, casting, order);
+            if (NDExprOverSubclass.Applies(_root, null))
+                return NDExprOverSubclass.Evaluate(_root, null, @out, where, dtype, casting, order);
+            return Run(inputs.Length == 0 ? TensorEngine.Default : inputs[0].TensorEngine, inputs, @out, options);
+        }
+
+        /// <summary>Checks the keywords of a call as np.evaluate does, in its order, before anything is computed.</summary>
+        /// <param name="out">The caller's result array, or null.</param>
+        /// <param name="where">The mask, or null.</param>
+        /// <param name="dtype">The dtype of a fresh result, or null.</param>
+        /// <param name="casting">The cast rule, or null.</param>
+        /// <param name="order">The memory order of a fresh result.</param>
+        /// <returns>The resolved keywords.</returns>
+        /// <exception cref="NumSharpException"><paramref name="out"/> is read-only (NumPy's <see cref="ValueError"/>).</exception>
+        /// <exception cref="ValueError"><paramref name="casting"/> or <paramref name="order"/> is no such rule.</exception>
+        /// <exception cref="ArgumentException">Both <paramref name="dtype"/> and <paramref name="out"/>.</exception>
+        private static NDEvaluateOptions Resolve(NDArray @out, NDArray where, DType dtype, string casting, char order)
+        {
             if (@out is not null)
                 NumSharpException.ThrowIfNotWriteable(@out.Shape, "output array");
-            if (NDExprOverSubclass.Applies(_root, null))
-                return NDExprOverSubclass.Evaluate(_root, null, @out);
-            return Run(inputs.Length == 0 ? TensorEngine.Default : inputs[0].TensorEngine, inputs, @out);
+            return where is null && dtype is null && casting is null && order == 'K'
+                ? NDEvaluateOptions.OfHandle
+                : DefaultEngine.BuildEvaluateOptions(dtype, casting, order, @out is not null, where);
         }
 
         /// <summary>Evaluates the program with the objects the expression calls and the values of its literals.</summary>
         /// <param name="engine">The engine of the first operand.</param>
         /// <param name="inputs">The program's inputs.</param>
         /// <param name="out">The caller's result array, or null.</param>
+        /// <param name="options">The resolved keywords.</param>
         /// <returns>The evaluated array.</returns>
-        private NDArray Run(TensorEngine engine, NDArray[] inputs, NDArray @out)
+        private NDArray Run(TensorEngine engine, NDArray[] inputs, NDArray @out, in NDEvaluateOptions options)
         {
             if (_supply is null)
-                return engine.Evaluate(_program, inputs, @out, NDEvaluateOptions.OfHandle);
+                return engine.Evaluate(_program, inputs, @out, options);
             var outer = NDExprSupply.Enter(_supply);
             try
             {
-                return engine.Evaluate(_program, inputs, @out, NDEvaluateOptions.OfHandle);
+                return engine.Evaluate(_program, inputs, @out, options);
             }
             finally
             {
@@ -1514,12 +1540,21 @@ namespace NumSharp.Backends.Iteration
         /// </summary>
         /// <param name="operands">The positional operands, one per <see cref="NDExpr.Input"/> index.</param>
         /// <param name="out">An optional pre-allocated, writeable result.</param>
+        /// <param name="where">An optional bool mask of the elements to write; the others keep what <paramref name="out"/>
+        ///     holds.</param>
+        /// <param name="dtype">The dtype of a fresh result, cast from <see cref="ResultType"/>; not together with
+        ///     <paramref name="out"/>.</param>
+        /// <param name="casting">The rule for the cast into <paramref name="out"/>; null for <c>same_kind</c>.</param>
+        /// <param name="order">The memory order of a fresh result: <c>'K'</c>, <c>'C'</c>, <c>'F'</c> or <c>'A'</c>.</param>
         /// <returns>The evaluated array (<paramref name="out"/> itself when given).</returns>
         /// <exception cref="ArgumentNullException"><paramref name="operands"/> or one of its entries is null.</exception>
-        /// <exception cref="InvalidOperationException">The handle is an embedded-array handle — evaluate it with <see cref="Evaluate(NDArray)"/>.</exception>
+        /// <exception cref="InvalidOperationException">The handle is an embedded-array handle — evaluate it without an operand
+        ///     list.</exception>
         /// <exception cref="TypeError">The operands' dtype signature differs from the compiled one.</exception>
-        /// <exception cref="ObjectDisposedException">An operand or <paramref name="out"/> was disposed.</exception>
-        public NDArray Evaluate(NDArray[] operands, NDArray @out = null)
+        /// <exception cref="ObjectDisposedException">An operand, <paramref name="out"/> or <paramref name="where"/> was
+        ///     disposed.</exception>
+        /// <exception cref="Exception">Whatever <see cref="np.evaluate"/> raises for the same keywords and arrays.</exception>
+        public NDArray Evaluate(NDArray[] operands, NDArray @out = null, NDArray where = null, DType dtype = null, string casting = null, char order = 'K')
         {
             if (operands is null) throw new ArgumentNullException(nameof(operands));
             if (!IsPositional)
@@ -1539,19 +1574,18 @@ namespace NumSharp.Backends.Iteration
                     "(NDExpr.Compile(params NPTypeCode[])) or use np.evaluate, which recompiles per signature.");
             }
 
-            if (@out is not null)
-                NumSharpException.ThrowIfNotWriteable(@out.Shape, "output array");
+            var options = Resolve(@out, where, dtype, casting, order);
             if (NDExprOverSubclass.Applies(_root, operands))
-                return NDExprOverSubclass.Evaluate(_root, operands, @out);
+                return NDExprOverSubclass.Evaluate(_root, operands, @out, where, dtype, casting, order);
             var inputs = operands;
             if (_sources is not null)
             {
                 // Before the choice, so that the refusal counts the operands as the caller does.
-                DefaultEngine.ThrowIfDisposed(operands, @out, null);
+                DefaultEngine.ThrowIfDisposed(operands, @out, where);
                 inputs = _sources.Pick(operands);
             }
 
-            return Run(operands[0].TensorEngine, inputs, @out);
+            return Run(operands[0].TensorEngine, inputs, @out, options);
         }
 
         /// <summary>Whether operands have the dtypes this positional handle was compiled for.</summary>

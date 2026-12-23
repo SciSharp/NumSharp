@@ -126,10 +126,14 @@ namespace NumSharp.Tests.Fuzz
             DType dtype = null;
             if (p.TryGetValue("dtype", out var dt) && dt.ValueKind == JsonValueKind.String)
                 dtype = EvaluateDtype(dt.GetString());   // a number's NPTypeCode, or a text descriptor (phase E3)
-            char order = p.TryGetValue("order", out var ord) && ord.ValueKind == JsonValueKind.String
-                ? ord.GetString()[0] : 'K';
-            return np.evaluate(expr, operands, dtype: dtype, order: order);
+            return np.evaluate(expr, operands, dtype: dtype, order: EvaluateOrder(p));
         }
+
+        /// <summary>The <c>order=</c> of a case.</summary>
+        /// <param name="p">The case's parameters.</param>
+        /// <returns>The keyword's letter, np.evaluate's default when the case has none.</returns>
+        private static char EvaluateOrder(IReadOnlyDictionary<string, JsonElement> p)
+            => p.TryGetValue("order", out var order) && order.ValueKind == JsonValueKind.String ? order.GetString()[0] : 'K';
 
         /// <summary>Evaluates one case whose answer is several arrays: the output and its whole buffer, or a result and its
         ///     strides.</summary>
@@ -145,10 +149,10 @@ namespace NumSharp.Tests.Fuzz
         /// <returns>The answers.</returns>
         private static NDArray[] EvaluateArrays(IReadOnlyDictionary<string, JsonElement> p, NDArray[] ops)
         {
-            // params["strides"] = true (block C18): the result and its strides in elements, 0 along an axis of one element.
+            // params["strides"] = true (blocks C18 and C21): the result and its strides in elements, 0 along an axis of one element.
             if (p.TryGetValue("strides", out var strides) && strides.ValueKind == JsonValueKind.True)
             {
-                var laid = np.evaluate(BuildEvaluateTree(p, ops, ops.Length), EvaluateOperandList(ops, ops.Length));
+                var laid = np.evaluate(BuildEvaluateTree(p, ops, ops.Length), EvaluateOperandList(ops, ops.Length), order: EvaluateOrder(p));
                 var steps = new long[laid.ndim];
                 for (int i = 0; i < steps.Length; i++)
                     steps[i] = laid.shape[i] == 1 ? 0 : laid.Shape.strides[i];

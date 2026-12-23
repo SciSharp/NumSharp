@@ -95,7 +95,7 @@ namespace NumSharp.Backends
                     handedOut = results[rootStage];
                     if (@out is not null || !options.HasExplicitOrder)
                         return handedOut;
-                    var laidOut = RelayoutResult(handedOut, options.Order);
+                    var laidOut = RelayoutResult(handedOut, AnyOrderOfStage(options, plan.Stages[rootStage], inputs, results).Order);
                     if (!ReferenceEquals(laidOut, handedOut))
                         results[rootStage] = null;   // RelayoutResult released the stage's array
                     return handedOut = laidOut;
@@ -108,9 +108,10 @@ namespace NumSharp.Backends
                     bool owned = plan.TextRoot.Kind == NDExprStageOperandKind.StageResult;
                     var natural = owned ? results[plan.TextRoot.Index] : inputs[plan.TextRoot.Index];
                     var reduction = plan.RootReductionStage >= 0 ? plan.Stages[plan.RootReductionStage] : null;
+                    var finish = owned ? AnyOrderOfStage(options, plan.Stages[plan.TextRoot.Index], inputs, results) : options;
                     if (owned)
                         results[plan.TextRoot.Index] = null;   // FinishResult owns it now (hands it out or releases it)
-                    return handedOut = FinishResult(natural, owned, @out, options, inputs, ReductionOutRule(reduction));
+                    return handedOut = FinishResult(natural, owned, @out, finish, inputs, ReductionOutRule(reduction));
                 }
 
                 if (plan.RootReductionStage >= 0)
@@ -131,7 +132,9 @@ namespace NumSharp.Backends
 
                 var remainderInputs = plan.RemainderInputs(inputs, results);
                 var remainder = plan.Remainder.GetProgram(remainderInputs, out var read);
-                return EvaluateCore(remainder, read, @out, options);
+                if (rootStage >= 0)   // the remainder is that stage's result and nothing more: its statement is the last
+                    return EvaluateCore(remainder, read, @out, AnyOrderOfStage(options, plan.Stages[rootStage], inputs, results));
+                return EvaluateCore(remainder, read, @out, ResolveAnyOrder(remainder, read, @out, options));
             }
             finally
             {
@@ -322,6 +325,31 @@ namespace NumSharp.Backends
             if (o == 'C' || o == 'F')
                 return o;
             return result.Shape.IsFContiguous && !result.Shape.IsContiguous ? 'F' : 'C';
+        }
+
+        /// <summary>
+        ///     The keywords of a call whose last statement is a stage, with <c>order='A'</c> replaced by the order it comes to:
+        ///     column-major when the arrays the stage reads all are, else row-major (<see cref="ResolveAnyOrder"/>).
+        /// </summary>
+        /// <param name="options">The call's keywords.</param>
+        /// <param name="stage">The stage.</param>
+        /// <param name="inputs">The call's inputs.</param>
+        /// <param name="results">The stage results of the call.</param>
+        /// <returns>The keywords. An operand that was computed for the stage alone is not asked any more, and has no say.</returns>
+        private static NDEvaluateOptions AnyOrderOfStage(in NDEvaluateOptions options, NDExprTextStage stage, NDArray[] inputs, NDArray[] results)
+        {
+            if (options.Order is not ('A' or 'a'))
+                return options;
+            bool isColumnMajor = options.Where?.Shape.IsFContiguous != false;
+            foreach (var operand in stage.Operands)
+            {
+                if (operand.Kind == NDExprStageOperandKind.Input)
+                    isColumnMajor &= inputs[operand.Index].Shape.IsFContiguous;
+                else if (operand.Kind == NDExprStageOperandKind.StageResult)
+                    isColumnMajor &= results[operand.Index].Shape.IsFContiguous;
+            }
+
+            return options.WithOrder(isColumnMajor ? 'F' : 'C');
         }
 
         /// <summary>

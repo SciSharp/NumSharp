@@ -248,10 +248,14 @@ are pinned in `NDEvaluateTests.cs`.
   numbers is row-major unless the operand is column-major, and `np.round` has three ways (`OfRound`): a copy like astype's for
   complex numbers and for integers that keep their digits, the rint ufunc without decimals, row-major unless column-major with
   some. A new node that is not a ufunc states its rule there.
+- `order='A'` is the LAST statement's keyword: column-major when every operand of that statement is F-contiguous by its flags, a
+  mask included, and those operands are the results of the statements before it. `ResolveAnyOrder` replaces it by `'C'` or
+  `'F'` at the entry (`EvaluateForCaller`; a text root asks its stage, `AnyOrderOfStage`), so nothing below meets an `'A'`.
 - `where=` is an operand of the last statement and votes with it. The array a reduction streams lies in the order this gives
   (`TryDescribe`); operands that are dense in one common order leave nothing to ask when every statement keeps it
   (`KeepOneOrder`).
-- Gates: `NDEvaluateStatementLayoutTests`, `NDEvaluateLayoutTests`, corpus block C18 (random expressions with their strides and sums).
+- Gates: `NDEvaluateStatementLayoutTests`, `NDEvaluateLayoutTests`, `NDEvaluateHandleTests` (`order='A'`), corpus blocks C18 (random
+  expressions with their strides and sums) and C21 (`order=`).
 
 ## `np.select`
 
@@ -578,8 +582,9 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
   float64 (`PromoteMixed`), as their functions do. An int past int64 beside another int is NumPy's OverflowError (the library's
   own functions compute it).
 - `expr.Compile()` / `expr.Compile(params NPTypeCode[] inputTypes)` → `CompiledExpression`, the explicit handle
-  (numexpr's `NumExpr(expr)`): eager JIT, `Evaluate(out)` for embedded arrays / `Evaluate(operands, out)` for positional
-  trees, `IsPositional`/`IsReduction`/`InputTypes`/`ResultType`. A positional handle PINS its dtype signature (a
+  (numexpr's `NumExpr(expr)`): eager JIT, `Evaluate(out, where, dtype, casting, order)` for embedded arrays, the same behind an
+  operand list for positional trees (np.evaluate's keywords, defaults and refusals: a keyword added there is added here,
+  `NDEvaluateHandleTests`), `IsPositional`/`IsReduction`/`InputTypes`/`ResultType`. A positional handle PINS its dtype signature (a
   `TypeError` naming both signatures on a mismatch, never a silent recompile). It is not the Tier-3C
   `Compile(inputTypes, outputType, cacheKey)`, which emits a raw kernel computed at one dtype.
 - The inputs' broadcast is one N-ary single-allocation pass (`BroadcastInputDims`); `out=` and `where=` join through

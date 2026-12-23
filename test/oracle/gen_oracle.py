@@ -16205,26 +16205,26 @@ def _ev_literal(tok):
     raise ValueError(f"unknown literal {tok!r}")
 
 
-def _ev_eval(expr, operands, named=None):
+def _ev_eval(expr, operands, named=None, order=None):
     """Evaluate a prefix-grammar expression with NumPy, node by node (the unfused chain).
 
     named: the values of the parts named so far, by name; the expression's own named parts are evaluated once each, in
-    order, and added to it.
+    order, and added to it. order: NumPy's order= for the last statement (block C21), or None.
     """
     named = {} if named is None else named
     for name, part in _ev_parts(expr):
-        r = _ev_eval_tree(part, operands, named)
+        r = _ev_eval_tree(part, operands, named, order if name is None else None)
         if name is not None:
             named[name] = r
     return r
 
 
-def _ev_eval_tree(expr, operands, named):
-    """Evaluate one prefix tree; named: the parts it may name."""
+def _ev_eval_tree(expr, operands, named, order=None):
+    """Evaluate one prefix tree; named: the parts it may name; order: the order= of its last statement, or None."""
     toks = _ev_tokens(expr)
     pos = [0]
 
-    def parse():
+    def parse(last=False):
         tok = toks[pos[0]]
         pos[0] += 1
         if tok.startswith("in") and tok[2:].isdigit():
@@ -16243,6 +16243,12 @@ def _ev_eval_tree(expr, operands, named):
             if sep == ")":
                 break
             assert sep == ",", f"expected ',' in {expr}"
+        if last and order is not None:
+            if tok.startswith("cast_"):
+                return np.asarray(args[0]).astype(np.dtype(tok[len("cast_"):]), order=order)
+            f = np.clip if tok == "clip" else _EV_BINARY.get(tok) or _EV_UNARY.get(tok)
+            assert f is np.clip or isinstance(f, np.ufunc), f"{tok} takes no order="
+            return f(*args, order=order)
         if tok == "where":
             return np.where(*args)
         if tok.startswith("cast_"):
@@ -16261,7 +16267,7 @@ def _ev_eval_tree(expr, operands, named):
             return _EV_COMBINATOR[tok](*args)
         raise ValueError(f"unknown node {tok!r} in {expr}")
 
-    r = parse()
+    r = parse(last=True)
     assert pos[0] == len(toks), f"trailing tokens in {expr}"
     return r
 
@@ -16340,7 +16346,7 @@ def gen_evaluate():
         cid = f"evaluate/{layout}/{cid_tag}/{n}"
         try:
             named = {}
-            r = _ev_eval(expr, views, named)
+            r = _ev_eval(expr, views, named, params.get("order"))
             red = params.get("reduce")
             if red:
                 rk = red["kind"]
@@ -18057,6 +18063,37 @@ def gen_evaluate():
         expr = str(formulas[i % len(formulas)]).replace("{k}", number()).replace("{j}", number())
         if ok_for(expr, dt):
             emit(expr, [(x, x), (y, y)], "numbers", params={"reduce": {"kind": "sum", "axis": None, "keepdims": False}} if i % 7 == 0 and dt != "float16" else None, cid_tag=f"c20/{dt}")
+
+    # ---- C21. order= (fix of 2026-12-23) ----------------------------------------------------------------------------
+    # The keyword is the last statement's. 'C' and 'F' say what they mean; 'A' is column-major when every operand of that
+    # statement is F-contiguous, and those are the results of the statements before it, not the expression's arrays. Operands
+    # mostly column-major, some with a gap, repeated, or of fewer axes; the result with its strides.
+    rng = np.random.default_rng(21)
+
+    def _c21_operand(shape):
+        dims = [1 if rng.random() < 0.15 else d for d in shape]
+        if rng.random() < 0.2:
+            dims = dims[int(rng.integers(0, len(shape))):]
+        nd = len(dims)
+        kind = rng.random()
+        perm = list(range(nd))[::-1] if kind < 0.65 else list(range(nd)) if kind < 0.85 else [int(p) for p in rng.permutation(nd)]
+        # One axis with a gap: twice as long in memory, every second element taken.
+        gap = int(rng.integers(0, nd)) if rng.random() < 0.25 else -1
+        long_dims = [2 * d if k == gap else d for k, d in enumerate(dims)]
+        dt = np.dtype(str(rng.choice(["float64", "float64", "float32", "int32"])))
+        base = rng.integers(1, 100, int(np.prod(long_dims, dtype=int))).astype(dt).reshape([long_dims[p] for p in perm])
+        view = base.transpose([int(p) for p in np.argsort(perm)])[tuple(slice(None, None, 2) if k == gap else slice(None) for k in range(nd))]
+        return base, np.broadcast_to(view, tuple(shape[len(shape) - nd:])) if rng.random() < 0.15 else view
+
+    made = 0
+    while made < 420:
+        shape = [int(rng.integers(2, 5)) for _ in range(int(rng.integers(2, 5)))]
+        leaves = int(rng.integers(1, 4))
+        expr = _c18_tree(int(rng.integers(1, 5)), leaves)
+        if re.match(r"(in|real\(|imag\(|where\(|select\()", expr):
+            continue                                # an operand, a view of one, or a function without the keyword
+        emit(expr, [_c21_operand(shape) for _ in range(leaves)], "order", params={"strides": True, "order": "ACAF"[made % 4]}, cid_tag="c21")
+        made += 1
 
     if skipped:
         print(f"  (skipped {skipped} evaluate cells: NumPy raised a non-verbatim error, or complex64 width)")

@@ -1616,6 +1616,21 @@ NDArray output = np.empty_like(c);
 np.evaluate((NDExpr)a * b + c, @out: output);
 ```
 
+`np.evaluate` compiles an expression on its first call and finds the compiled code again for every expression of the same form, so writing the formula inside a loop is cheap. A loop that keeps its arrays can also keep the compiled handle. It reads what the arrays hold at each call and takes the same keywords:
+
+```csharp
+CompiledExpression step = ((NDExpr)weights - rate * (NDExpr)gradient).Compile();
+for (int i = 0; i < steps; i++)
+{
+    ComputeGradient(@out: gradient);
+    step.Evaluate(@out: weights, where: trainable);   // the elements the mask leaves out are not touched
+}
+
+// Over arrays that change from call to call, by position:
+CompiledExpression axpy = (NDExpr.Input(0) * NDExpr.Input(1) + NDExpr.Input(2)).Compile(np.float64, np.float64, np.float64);
+NDArray y = axpy.Evaluate(new[] { a, x, b }, dtype: np.float32);
+```
+
 An expression prints as the NumPy statement it stands for. That is the quickest way to see what was built, and to compare it with NumPy:
 
 ```csharp

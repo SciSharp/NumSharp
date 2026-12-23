@@ -52,6 +52,48 @@ namespace NumSharp.Backends
         }
 
         /// <summary>
+        /// The keywords of a call with <c>order='A'</c> replaced by the order it comes to: column-major when every operand of
+        /// NumPy's last statement is F-contiguous, else row-major.
+        /// </summary>
+        /// <param name="program">The expression's program.</param>
+        /// <param name="inputs">Every input of the call, in input order.</param>
+        /// <param name="out">The call's <c>out=</c>, which keeps its own layout; null for a fresh result.</param>
+        /// <param name="options">The keywords.</param>
+        /// <returns>The keywords the evaluation runs with. A reduction's stay as they are, for it to refuse; so do those of a program
+        /// over text, whose last statement answers for itself (<see cref="AnyOrderOfStage"/>).</returns>
+        /// <exception cref="ArgumentException">The mask is no bool array, or the operands do not fit together: the refusals of the
+        /// evaluation itself.</exception>
+        /// <remarks>
+        /// NumPy asks about the operands of the ufunc that is called with the keyword (<c>npyiter_apply_forced_iteration_order</c>),
+        /// and those of the last statement are the results of the statements before it: <c>np.add(a * 2, b, order='A')</c> of
+        /// column-major arrays with a gap is column-major, although no array of the expression is F-contiguous. A 1-D or a
+        /// repeating operand counts as what its flags say. A function without the keyword (np.where) is held to the same rule.
+        /// </remarks>
+        private static NDEvaluateOptions ResolveAnyOrder(NDExprProgram program, NDArray[] inputs, NDArray @out, in NDEvaluateOptions options)
+        {
+            if (options.Order is not ('A' or 'a') || @out is not null || program.TextPlan is not null || program.IsReduction)
+                return options;
+            if (options.HasWhere)
+                ValidateWhereMask(options.Where);
+
+            var ops = program.IteratorOperands(inputs);
+            if (ops.Length == 0)
+                return options.WithOrder('C');
+            Shape shape = ResolveInputShape(ops);
+            if (options.HasWhere)
+                shape = JointShape(program, inputs, ops, shape, null, options.Where);
+
+            bool isColumnMajor;
+            if (shape.NDim <= 1)
+                isColumnMajor = false;   // both orders are the same
+            else if (program.Layouts.Statements.Length == 0)
+                isColumnMajor = (program.Bound is not InputNode leaf || inputs[leaf.Index].Shape.IsFContiguous) && options.Where?.Shape.IsFContiguous != false;
+            else
+                isColumnMajor = FollowStatements(program.Layouts, program.Layouts.Statements.Length - 1, inputs, options.Where, shape, out _, isAny: true)[0] != 0;
+            return options.WithOrder(isColumnMajor ? 'F' : 'C');
+        }
+
+        /// <summary>
         /// The array NumPy makes for one node of an expression, described: its shape, dense, in NumPy's memory order.
         /// </summary>
         /// <param name="program">The expression's program.</param>
@@ -161,8 +203,9 @@ namespace NumSharp.Backends
         /// <param name="where">The call's <c>where=</c> when <paramref name="last"/> takes it, or null.</param>
         /// <param name="shape">The shape of its result.</param>
         /// <param name="layout">Receives the result's shape with its strides, dense.</param>
+        /// <param name="isAny">Whether that statement is called with <c>order='A'</c>; the ones before it keep NumPy's default.</param>
         /// <returns>The logical axes, outermost first.</returns>
-        private static int[] FollowStatements(NDExprLayouts layouts, int last, NDArray[] inputs, NDArray where, in Shape shape, out Shape layout)
+        private static int[] FollowStatements(NDExprLayouts layouts, int last, NDArray[] inputs, NDArray where, in Shape shape, out Shape layout, bool isAny = false)
         {
             int nd = shape.NDim;
             var dims = shape.dimensions;
@@ -195,7 +238,15 @@ namespace NumSharp.Backends
 
                 for (int d = 0; d < nd; d++)
                     order[d] = d;
-                switch (rule)
+                if (isAny && s == last)
+                {
+                    bool isColumnMajor = where is null || IsColumnMajor(strides.Slice((arrays - 1) * nd, nd), isLong.Slice((arrays - 1) * nd, nd), dims);
+                    foreach (int operand in operands)
+                        isColumnMajor &= IsColumnMajor(strides.Slice(ArrayOf(operand) * nd, nd), isLong.Slice(ArrayOf(operand) * nd, nd), dims);
+                    if (isColumnMajor)
+                        order.Reverse();
+                }
+                else switch (rule)
                 {
                     case NDExprLayout.View or NDExprLayout.ViewOfHalves when s != last:
                         // Not a new array. In numbers of its own dtype, each step over a complex number is a step over two.
