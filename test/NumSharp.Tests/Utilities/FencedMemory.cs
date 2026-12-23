@@ -25,7 +25,7 @@ namespace NumSharp.Tests
         /// <summary>Bytes of one page (each fence is one page).</summary>
         public const int PageBytes = 4096;
 
-        private const uint MemCommit = 0x1000, MemReserve = 0x2000, MemRelease = 0x8000, PageReadWrite = 0x04, PageNoAccess = 0x01;
+        private const uint MemCommit = 0x1000, MemReserve = 0x2000, MemRelease = 0x8000, PageReadWrite = 0x04, PageReadOnly = 0x02, PageNoAccess = 0x01;
 
         /// <summary>Reserves or commits pages (kernel32).</summary>
         /// <param name="address">Start of the range to commit, or zero to let the system choose a region.</param>
@@ -44,6 +44,16 @@ namespace NumSharp.Tests
         [DllImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool VirtualFree(IntPtr address, UIntPtr size, uint freeType);
+
+        /// <summary>Changes what may be done with committed pages (kernel32).</summary>
+        /// <param name="address">Start of the range.</param>
+        /// <param name="size">Bytes.</param>
+        /// <param name="protect">The new page protection.</param>
+        /// <param name="before">Receives the protection of the first page until now.</param>
+        /// <returns>True on success.</returns>
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool VirtualProtect(IntPtr address, UIntPtr size, uint protect, out uint before);
 
         /// <summary>True where the fences can be built.</summary>
         public static bool IsSupported => OperatingSystem.IsWindows();
@@ -98,6 +108,22 @@ namespace NumSharp.Tests
             if (span < 0 || span > Bytes)
                 throw new ArgumentOutOfRangeException(nameof(span), $"{span} bytes do not fit {Bytes} fenced bytes.");
             return atEnd ? End - span : Start;
+        }
+
+        /// <summary>
+        ///     Makes data pages read-only from now on: a write to one ends the process like an access outside the fences, also a write
+        ///     of the value that is there already, which no comparison afterwards could show.
+        /// </summary>
+        /// <param name="page">The first of them, counted from <see cref="Start"/>.</param>
+        /// <param name="pages">How many.</param>
+        /// <exception cref="ArgumentOutOfRangeException">The pages are not all data pages of this region.</exception>
+        /// <exception cref="InvalidOperationException">The system refused.</exception>
+        public void MakeReadOnly(int page, int pages)
+        {
+            if (page < 0 || pages < 1 || (long)(page + pages) * PageBytes > Bytes)
+                throw new ArgumentOutOfRangeException(nameof(page), $"pages {page} to {page + pages - 1} of {Bytes / PageBytes}.");
+            if (!VirtualProtect((IntPtr)(Start + (long)page * PageBytes), (UIntPtr)((ulong)pages * PageBytes), PageReadOnly, out _))
+                throw new InvalidOperationException("VirtualProtect could not make the pages read-only.");
         }
 
         /// <summary>Releases the region. Pointers into it must not be used afterwards.</summary>

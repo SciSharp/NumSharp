@@ -430,8 +430,8 @@ namespace NumSharp.Backends
             // where= (plan P4.5): the boolean write mask. NumPy requires it to be exactly bool (its
             // _wheremask_converter casts with the 'safe' rule, which only bool→bool passes) — validate it
             // with the same check the ufunc where= path uses, so the verbatim TypeError text matches. When
-            // present it rides the iterator as a trailing ARRAYMASK operand below and ForEach's masked driver
-            // runs the fused kernel per mask-true run, leaving masked-off destination slots untouched.
+            // present it rides the iterator as a trailing ARRAYMASK operand below, and the selected elements are
+            // computed block by block (NDIter.Execution.MaskedRuns.cs), leaving masked-off destination slots untouched.
             NDArray where = options.Where;
             if (where is not null)
                 ValidateWhereMask(where);
@@ -508,7 +508,9 @@ namespace NumSharp.Backends
             var globalFlags = NDIterGlobalFlags.EXTERNAL_LOOP | NDIterGlobalFlags.COPY_IF_OVERLAP;
             var casting = NPY_CASTING.NPY_SAFE_CASTING;
             NPTypeCode[] opDtypes = null;
-            if (outNeedsCast && (masked || target.Shape.IsBroadcasted))
+            // An out that is repeated along an axis goes through the iterator's buffers. Any other is converted block by block below.
+            bool buffered = outNeedsCast && target.Shape.IsBroadcasted;
+            if (buffered)
             {
                 // The kernel writes the resolved dtype into the out operand's
                 // buffer; the buffer write-back casts (same_kind was validated, so
@@ -558,8 +560,11 @@ namespace NumSharp.Backends
 
             // Rows of a few elements (a mean per channel, three of six columns) are handed over as long runs, and a result that
             // is cast is converted run by run.
-            if (iter.CanRun)
-                iter.ForEachRun(kernel, aux, outNeedsCast ? resolvedType : NPTypeCode.Empty);
+            NPTypeCode computed = outNeedsCast && !buffered ? resolvedType : NPTypeCode.Empty;
+            if (masked)
+                iter.ForEachSelected(kernel, aux, computed, program.CostOfAnyElement);
+            else if (iter.CanRun)
+                iter.ForEachRun(kernel, aux, computed);
             else
                 iter.ForEach(kernel, aux);
             return target;

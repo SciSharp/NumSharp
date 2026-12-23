@@ -44,13 +44,14 @@ namespace NumSharp
         ///     <paramref name="operands"/>.
         /// </param>
         /// <param name="where">
-        ///     Optional boolean write mask (ufunc where= convention, plan P4.5): the fused kernel writes the
-        ///     result only where the mask is True, so masked-off slots of <paramref name="out"/> keep their
-        ///     prior contents (and without <paramref name="out"/> the unmasked slots of the fresh result are
-        ///     left uninitialised, exactly as NumPy's ufuncs leave them). It broadcasts with the inputs and
-        ///     <paramref name="out"/> but never stretches a provided <paramref name="out"/>, and must be a
-        ///     boolean array. Refused for a reduction, whose mask selects what is REDUCED: give it to the node,
-        ///     <c>NDExpr.Sum(expr, where: mask)</c>.
+        ///     Optional boolean write mask (ufunc where= convention): the result is written only where the mask is
+        ///     True. The other elements of <paramref name="out"/> are not touched, so threads may fill one array
+        ///     through masks that exclude each other; without <paramref name="out"/> they are left uninitialised,
+        ///     as NumPy's ufuncs leave them. A delegate (<c>NDExpr.Call</c>) sees the selected elements only. What
+        ///     the call costs depends on the number of elements, hardly on how the selected ones are scattered.
+        ///     The mask broadcasts with the inputs and <paramref name="out"/> but never stretches a provided
+        ///     <paramref name="out"/>, and must be a boolean array. Refused for a reduction, whose mask selects
+        ///     what is REDUCED: give it to the node, <c>NDExpr.Sum(expr, where: mask)</c>.
         /// </param>
         /// <param name="dtype">
         ///     Optional result dtype — an implicit root cast (plan P4.5): the tree still COMPUTES at its

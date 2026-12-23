@@ -88,13 +88,14 @@ mapped memory ends. Two tools make it fail:
   an inaccessible page directly below its first byte and directly above its last (the region is reserved whole, only the
   data pages committed). `fence.Place(bytes, atEnd)` gives the address of a block against the low or the high page, and
   `np.frombuffer((IntPtr)p, bytes, dtype)` makes it an array, so the public API runs over it. A violation ends the test
-  host ("Test host process crashed") with the stack of the kernel that left its operand.
+  host ("Test host process crashed") with the stack of the kernel that left its operand. `fence.MakeReadOnly(page, pages)`
+  shows a write of the value that is there already, which no comparison can (`where=` must not touch an element it leaves out).
 - `NUMSHARP_DEBUG_GUARD_PAGES=1` (the pool's diagnostic mode): every pooled buffer ends at an inaccessible page (none
   below). Run a class, the unit suite or the oracle replay with it after writing pointer code:
   `NUMSHARP_DEBUG_GUARD_PAGES=1 dotnet test --no-build -c Release --framework net10.0 --filter "TestCategory!=OpenBugs&TestCategory!=HighMemory"`.
   The tests that count pool takes and returns fail in this mode, because it bypasses the pool (in `NumSharp.Tests`:
   `NoOperationDefersItsBufferRelease`, `EightThreads_MixedOps_ZeroErrors_ZeroStrandSlope`, `ScopedSurface_ZeroStrandsPerCall`,
-  `TupleCarrier_Polydiv_ZeroStrands`; in the oracle project the `…LeaveNoUndisposedIntermediates` gates and
+  `TupleCarrier_Polydiv_ZeroStrands`, `Views_AllocateNoElementData`; in the oracle project the `…LeaveNoUndisposedIntermediates` gates and
   `OperatorNot_ReclaimsUntypedMakeGenericWrapper`); a CRASH is the finding. The whole unit suite and the whole oracle
   replay run under guard pages without a crash.
 - Rules:
@@ -111,6 +112,13 @@ mapped memory ends. Two tools make it fail:
   optimized code (`DOTNET_TieredCompilation=0`) do not. Box a `Half` built from its bits (`UnmanagedStorage.HalfAt`:
   `BitConverter.UInt16BitsToHalf(*(ushort*)p)`). A fenced test hits it only while the getter is still tier-0 code, so it
   shows when the test runs ALONE (never in the full parallel run): run a fenced test by itself on net8.0 too.
+- An x64 host is as narrow as the macOS leg (128-bit vectors, no AVX2) with `DOTNET_EnableAVX=0`, and nearly so with
+  `DOTNET_EnableAVX2=0`. Run a test with them that says which kernel, plan or number of calls a formula gets. The unit suite
+  passes with either but for `Scaling_EveryRoute_GivesTheUfuncBits` (`NDMatrix.Tests.cs`).
+- Trap: the depth of a call's stack is measured with a sentinel below it (`OpenBugsNDExprReviewTests.StackBytesWrittenBy`).
+  Read the sentinel through the pointer the fill returned, never through a second `stackalloc` of the region: while that goes
+  down page by page, a collection on another thread suspends this one, and what the runtime then writes to the stack looks like
+  a call that used megabytes (one full run in ten).
 - Mutation scripts: a test host that ends in the middle of a run still prints a summary line for the tests that finished
   ("Passed! - Failed: 0, Passed: 1, Total: 1"), so an out-of-bounds mutant can read as a survivor. Compare the summary's
   total with a clean run's, or look for "aborted".
@@ -215,7 +223,7 @@ mapped memory ends. Two tools make it fail:
   `FixedReview_EdgeCases_AreNumPys` holds those fixes' corners.
   `OpenBugs.NDExpr.*.cs` (one partial class, `OpenBugsNDExprTests`) holds the 2026-12-22 review of the same
   engine, one file per finding; each header tells how the neighbourhood was searched and what the fix is. The wrong answers
-  and crashes are fixed. Cost: `Masks` (`where=` per run), `Threads` (an array is two finalizable objects). `MissingFeatures`
+  and crashes are fixed. Cost: `Threads` (an array is two finalizable objects). `MissingFeatures`
   compares the factories with np.*'s functions by reflection.
   A cost pin counts something exact where it can (stack bytes, kernels, buffers, delegate calls) and otherwise times two
   routes in one process (`BestOfAlternatingBatches`), alone. The two warnings the build does not give are `NDExprOpenBugsTests`
@@ -237,7 +245,8 @@ mapped memory ends. Two tools make it fail:
   `EngineKernels` and `ScalarTrees` (a function, a dtype edge or a cast without a vector body made the whole tree compute one
   element after another; held by the letters of `NDEvaluateRouteTests.WaysOf`, what computes each part), `ShortRows` (a kernel
   call per row of three made a channel-last image 6 times slower fused; held by the number of calls,
-  `NDEvaluateShortRowTests`). A clock pin over the
+  `NDEvaluateShortRowTests`), `Masks` (`where=` called the kernel once per run of true elements, 12 to 70 times a blend; held by
+  the number of calls, `NDEvaluateMaskTests`). A clock pin over the
   engine's own C# loops measures tier-0 code for a process's first 200 ms, however often it warms up in between. A garbage collection on the measuring thread writes deeper than the call, so a stack pin with
   a tight bound takes the smallest of a few measurements.
 - The LIFETIME OpenBugs (lost GC anchors) live in the Oracle project, because the bug exists only in optimized code and

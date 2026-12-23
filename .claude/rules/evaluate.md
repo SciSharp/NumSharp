@@ -27,7 +27,7 @@ Sources: `Backends/Iterators/NDExpr.cs` (nodes and emission), `NDExpr.Nodes.cs` 
 `NDExpr.SharedNodes.cs` (a node several others read), `NDExpr.Steps.cs` (power and clip over an operand that stands still),
 `NDExpr.Clip.cs` and `NDExpr.Select.cs` (np.clip's and np.select's node), `NDExpr.Layouts.cs` (how the results of NumPy's
 statements lie in memory), `NDExpr.Blocks.cs` (a tree as several parts), `NDExpr.Routes.cs` (what computes each node),
-`NDExpr.Costs.cs` (whether that pays), `NDExpr.DeepTrees.cs` (stack for the passes), `NDExpr.Typing.cs` (the per-node
+`NDExpr.Costs.cs` (whether that pays), `NDIter.Execution.Runs.cs` and `.MaskedRuns.cs` (short rows and masks as runs), `NDExpr.DeepTrees.cs` (stack for the passes), `NDExpr.Typing.cs` (the per-node
 result_type pass),
 `NDExpr.Evaluate.cs` (array leaves, binding, operators, `NDExprReduceKind`), `NDExpr.Reductions.cs` (the reductions:
 factories, arguments, `ReduceNode`, `WeightedAverageNode`), `NDExpr.Statements.cs` and `NDExpr.StatementOperand.cs` (the
@@ -176,7 +176,7 @@ are pinned in `NDEvaluateTests.cs`.
   most; an operand in steps does not count, for a kernel reads it one by one as well. Beyond them there is a call per row. An
   operand with a panel lifts all three: a row of any length is then cut into even pieces of up to 8 KB that end with it.
 - A result of another dtype (`dtype=`, `out=`) is converted run by run on its way out, for every shape. The buffered iterator is
-  left for `where=` with a cast.
+  left for a cast into an output that is repeated along an axis.
 - An output that is repeated along an axis keeps a call per row: somebody's own reduction. An iterator without
   `COPY_IF_OVERLAP` asks `OutputSharesMemory` first (`ExecuteExpression`): a row computed from the row before it is an
   accumulation. `np.where` runs its kernel this way too.
@@ -184,6 +184,27 @@ are pinned in `NDEvaluateTests.cs`.
 - Gates: `NDEvaluateShortRowTests` (every pair of eleven layouts, operands in columns, the limits, casts, results into slices,
   aliases, failures),
   `NDIterRunsTests`, `RowCopyTests` (against inaccessible pages), `OpenBugs.NDExpr.ShortRows.cs`.
+
+## Masks: `where=` of a call
+
+- The selected elements are written and NO other, not even with the value it has: another thread may be writing it through a mask
+  of its own. So nothing is blended. AVX2 has a store that skips lanes of 4 and 8 bytes; elements of 1, 2 and 16 are stored one
+  after another, which is why a scattered mask costs bytes 0.3 ns each and float32 0.2 (`SelectedElements`). `np.copyto(where=)`
+  is another design: it writes every element of the run.
+- `NDIterRef.ForEachSelected` takes the iteration in the runs above, cut into blocks of 8 KB, and counts the mask of a block
+  first. Nothing selected: nothing is read. Everything: as without a mask. Otherwise the cheapest of three ways: RUN BY RUN (a
+  call per run of selected elements, in place), PACKED (the selected elements of each operand side by side, one call, the values
+  put where they belong), ALL (the block is computed whole, the selected values are stored).
+- ALL computes elements nobody asked for. It is closed to a tree that holds a `Call` or may raise (`NDExpr.MayRaise`): then
+  `NDExprProgram.CostOfAnyElement` is `NDIterRef.OnlySelected`. A delegate sees the selected elements only, once each, in the
+  order of the iteration, however they are computed.
+- The estimates stand beside what they are for: `SelectedElements.PackCost` / `UnpackCost` / `StoreCost`, `NDIterRef.CallCost`
+  (12 ns: the call, and the end of a run that no processor foresees), `NDExprCosts.OfAnyElement`. An operand whose run is one
+  value (step 0) is not packed.
+- The eager functions keep NumPy's loop, a call per run: which of two NaNs comes out depends on where in a run its element
+  stands. So does a tree that is one `fmax` / `fmin`.
+- Gates: `NDEvaluateMaskTests` (NumPy's bytes for 18 dtype pairs; every layout, conversion and kind of mask; `out=` as an operand
+  or as the mask; delegates; threads; a page that cannot be written), `SelectedElementsTests`, `OpenBugs.NDExpr.Masks.cs`.
 
 ## Operands that stand still (`np.power`, `np.clip`)
 

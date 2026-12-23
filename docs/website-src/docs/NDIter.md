@@ -589,7 +589,7 @@ NumPy's ufunc `where=` machinery is represented by one `ARRAYMASK` operand and o
 
 The execution path depends on buffering:
 
-1. `ForEach`/Tier 3B recognizes a trailing bool/`Byte` mask and decomposes every chunk into mask-true runs. It calls the ordinary unmasked kernel only for those runs, so dense masks keep SIMD-sized stretches.
+1. `ForEach`/Tier 3B recognizes a trailing bool/`Byte` mask and decomposes every chunk into mask-true runs. It calls the ordinary unmasked kernel only for those runs, so dense masks keep SIMD-sized stretches. `np.evaluate(where:)` computes scattered masks block by block instead ([General expression fusion](#general-expression-fusion---npevaluate)).
 2. Buffered non-reduction output uses the same run decomposition in `CopyWindowFromBufferMasked`; false slots are never scattered back.
 3. A stride-0 mask gates the entire chunk/window from one byte.
 4. Buffered masks must be `Boolean` or `Byte`. Other mask dtypes keep the plain low-level contract, where the custom kernel is responsible for masking.
@@ -1634,6 +1634,14 @@ NDArray normalized = np.evaluate(((NDExpr)image - mean) / std);
 
 // The same for uint8 pixels, computed in float64 as the statements would and stored as float32.
 NDArray input = np.evaluate(((NDExpr)bytes / 255.0 - mean) / std, dtype: np.float32);
+```
+
+`where:` takes a mask of the elements to write. No other element is touched, so several threads may fill one array through masks that exclude each other, and a delegate (`NDExpr.Call`) is called for the selected elements only. The time depends on the number of elements, not on how the selected ones are scattered: a block with long runs is computed run by run, any other whole, or with its selected elements moved together first.
+
+```csharp
+// Half of 16,384 float64 pixels, chosen at random: 6 us. np.add(dimmed, b, image, where: mask), which calls its loop once per run
+// of selected elements, takes 32.
+np.evaluate((NDExpr)a * 0.5 + b, @out: image, where: mask);
 ```
 
 An operand that lies in columns beside one that lies in rows is fetched a few rows at a time, transposed, so that each cache line is read once and not once per row:

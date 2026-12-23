@@ -14,6 +14,8 @@ using NumSharp.Backends.Kernels;
 // The figures are orders of magnitude, from the scan of every function, dtype pair, comparison and conversion as `F(x) + c`
 // (16,384 elements, one 2023 desktop core, .NET 10). What both ways compute alike, a call of the C library or a delegate, is in
 // neither sum.
+//
+// where= asks for the whole of it: whether an expression is cheap enough to be computed for the elements a mask leaves out as well.
 // =============================================================================
 
 namespace NumSharp.Backends.Iteration
@@ -54,6 +56,39 @@ namespace NumSharp.Backends.Iteration
         /// <param name="bytes">The bytes of a lane.</param>
         /// <returns>Picoseconds per element.</returns>
         internal static int VectorLoop(int streams, int bytes) => VectorByte * bytes * streams;
+
+        /// <summary>
+        ///     What an expression costs per element, its loads included, however it is computed.
+        /// </summary>
+        /// <param name="tree">The expression, bound.</param>
+        /// <param name="inputTypes">Every input's dtype, parameters included.</param>
+        /// <param name="isParam">Per input, whether it is a hoisted 0-d parameter; null for none.</param>
+        /// <returns>Picoseconds, the order of magnitude; <see cref="NDIterRef.OnlySelected"/> for an expression that must not be
+        ///     computed for an element nobody asked for, because it calls a delegate or raises for some values.</returns>
+        /// <exception cref="InsufficientExecutionStackException">The tree is too deep for this thread
+        /// (<see cref="NDExprStack"/>).</exception>
+        internal static long OfAnyElement(NDExpr tree, NPTypeCode[] inputTypes, bool[] isParam)
+        {
+            if (tree.Holds(NDExprContent.Call))
+                return NDIterRef.OnlySelected;
+            tree.ResolveNumPyTypes(inputTypes, out var types, isParam);
+            long sum = 0;
+            for (int i = 0; i < inputTypes.Length; i++)
+                if (isParam is null || !isParam[i])   // a parameter is loaded once per call
+                    sum += VectorLoop(1, inputTypes[i].SizeOf()) + Load(inputTypes[i]);
+            foreach (var node in NDExprSharedNodes.OperandsFirst(tree, out _))
+            {
+                if (node.MayRaise(types))
+                    return NDIterRef.OnlySelected;
+                // A function costs about the same in every way but for two dtypes: float32 has most of them in vectors, and float16 is
+                // computed in those. Complex numbers have no vectors at all.
+                sum += ByElement(node, types) < Function ? types[node] == NPTypeCode.Complex ? ByElement(node, types) : InVectors(node, types)
+                    : types[node] is NPTypeCode.Single or NPTypeCode.Half ? ByEngine(node, types)
+                    : Function;
+            }
+
+            return sum;
+        }
 
         /// <summary>What a node costs in the element kernel. The conversions its operands need are nodes of their own.</summary>
         /// <param name="node">The node.</param>

@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.Numerics;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
@@ -162,21 +164,29 @@ namespace NumSharp.Backends.Kernels
             }
         }
 
+        /// <summary>
+        /// Repeats each chunk of a C-contiguous stream a few times: 16 input bytes become <paramref name="count"/> vectors at once.
+        /// </summary>
+        /// <param name="src">The first chunk.</param>
+        /// <param name="dst">Receives <paramref name="bytes"/> * <paramref name="count"/> bytes, and not one more.</param>
+        /// <param name="bytes">The bytes of the chunks, a multiple of <paramref name="width"/>.</param>
+        /// <param name="width">A chunk's bytes.</param>
+        /// <param name="count">How often each is repeated.</param>
+        /// <returns>False, with nothing written, without AVX2, for fewer than 16 bytes, for chunks of another width than 1, 2, 4 or 8, and
+        /// for runs shorter than 3 chunks or as long as a vector: the generated kernel stores those a vector per chunk.</returns>
         // Below a full AVX2 vector per repeated chunk the generated kernel copies one
-        // chunk per iteration. Instead expand 16 input bytes into count vectors. Each
-        // byte in a shuffle mask selects the corresponding byte in the original chunk.
+        // chunk per iteration. Each byte in a shuffle mask selects the corresponding byte
+        // in the original chunk.
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static unsafe bool TryRepeatShortRuns(byte* src, byte* dst, long bytes, int width, long count)
         {
-            if (!Avx2.IsSupported || bytes < 512 || width is not (1 or 2 or 4 or 8) ||
+            if (!Avx2.IsSupported || bytes < 16 || width is not (1 or 2 or 4 or 8) ||
                 count < 3 || count > 31 / width)
                 return false;
 
             int run = (int)count;
             int step = run * 16;
-            byte* mask = stackalloc byte[step]; // At most 496 bytes, once for the entire array.
-            for (int j = 0; j < step; j++)
-                mask[j] = (byte)(j / (run * width) * width + j % width);
+            byte* mask = RepeatMask(width, run);
 
             long last = bytes - 16;
             if (run == 3)
@@ -195,6 +205,30 @@ namespace NumSharp.Backends.Kernels
                 RepeatBlock(src + i, dst + i * run, mask, step);
             RepeatBlock(src + last, dst + last * run, mask, step);
             return true;
+        }
+
+        /// <summary>The masks <see cref="RepeatMask"/> has made, by the width's power of two and the count. They never change and never move.</summary>
+        private static readonly byte[][] _repeatMasks = new byte[4 * 32][];
+
+        /// <summary>
+        /// The shuffle masks of <see cref="TryRepeatShortRuns"/>: kept, because making one takes as long as repeating a thousand bytes.
+        /// </summary>
+        /// <param name="width">A chunk's bytes: 1, 2, 4 or 8.</param>
+        /// <param name="run">How often each chunk is repeated, 3 to 31.</param>
+        /// <returns><paramref name="run"/> * 16 bytes: for each output byte the input byte it is, of 16. Valid for as long as the process.</returns>
+        private static unsafe byte* RepeatMask(int width, int run)
+        {
+            ref byte[] kept = ref _repeatMasks[BitOperations.Log2((uint)width) * 32 + run];
+            if (kept is null)
+            {
+                // Two threads may both make it, to the same effect: it is complete before it can be seen.
+                var mask = GC.AllocateUninitializedArray<byte>(run * 16, pinned: true);
+                for (int j = 0; j < mask.Length; j++)
+                    mask[j] = (byte)(j / (run * width) * width + j % width);
+                kept = mask;
+            }
+
+            return (byte*)Unsafe.AsPointer(ref MemoryMarshal.GetArrayDataReference(kept));
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

@@ -434,8 +434,9 @@ trailing dimensions. A contiguous flat input already has C traversal order. Keep
 AVX2 streams whole, aligned 64-byte cache lines for outputs from 16 MiB up to the pool limit, then
 executes `sfence`. A partial line uses the ordinary stores for the entire result.
 For three or more copies, `TryRepeatShortRuns` expands groups of 16 bytes with AVX2 byte shuffles.
-It needs at least 512 input bytes and a 1-, 2-, 4- or 8-byte chunk whose copies together take less
-than 32 bytes. One mask per result maps each destination byte back to its chunk. Wider runs, other
+It needs at least 16 input bytes and a 1-, 2-, 4- or 8-byte chunk whose copies together take less
+than 32 bytes. A mask per width and count, kept once made, maps each destination byte back to its chunk;
+`RowCopy` repeats a column along short rows with it. Wider runs, other
 chunk widths and scalar hosts keep the generated broadcast kernel. Per-element counts
 still use the per-j kernel. `StringDType` must go through `NDVStringMove.Gather`, which duplicates the
 strings after applying the same selection to its temporary cells. See `RepeatTwoTests` and `RepeatTwoOracleTests`.

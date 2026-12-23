@@ -201,7 +201,7 @@ namespace NumSharp.Tests
             using (new AssertionScope())
             {
                 NDExprVectorPlan.TryPlan(tree, types, nodeTypes, out _, out _, out _).Should().Be(
-                    System.Runtime.Intrinsics.Vector256.IsHardwareAccelerated, "x ** 2 * y runs in vectors");
+                    System.Runtime.Intrinsics.Vector128.IsHardwareAccelerated, "x ** 2 * y runs in vectors");
                 fused.ToArray<double>().Should().Equal(product.ToArray<double>(), "x ** 2 is x * x");
                 System.Math.Pow(757.7617475757002, 2).Should().NotBe(757.7617475757002 * 757.7617475757002, "the values tell the two apart");
             }

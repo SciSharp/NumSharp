@@ -205,6 +205,23 @@ namespace NumSharp.Backends.Iteration
         private NDExprLayouts _layouts;
 
         /// <summary>
+        /// What an element costs the kernel, in picoseconds and as an order of magnitude; <see cref="NDIterRef.OnlySelected"/> when
+        /// one that a <c>where=</c> does not select must not be computed (<see cref="NDExprCosts.OfAnyElement"/>). Found on first use.
+        /// </summary>
+        internal long CostOfAnyElement
+        {
+            get
+            {
+                // Two threads may both find it, to the same effect. 0 is "not known yet", and stays so for an expression without a node.
+                if (_costOfAnyElement == 0)
+                    _costOfAnyElement = NDExprStack.WithRoom(() => NDExprCosts.OfAnyElement(Bound, InputTypes, IsParam));
+                return _costOfAnyElement;
+            }
+        }
+
+        private long _costOfAnyElement;
+
+        /// <summary>
         /// The statements NumPy runs for this expression, for the memory order of their results. They are listed when a call first
         /// asks: most programs only ever see operands in one order.
         /// </summary>

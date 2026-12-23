@@ -387,6 +387,90 @@ namespace NumSharp.Backends.Iteration
                 Move(start, count, _block, outwards: true);
         }
 
+        /// <summary>Stores those elements of a run that a mask selects. The others are not touched.</summary>
+        /// <param name="start">The first element's place in the iteration.</param>
+        /// <param name="count">The number of elements, at least 1.</param>
+        /// <param name="from">Their values, side by side.</param>
+        /// <param name="mask">Their mask, side by side.</param>
+        /// <param name="packed">Whether <paramref name="from"/> has the selected elements' values only; one for each element
+        ///     otherwise.</param>
+        [SkipLocalsInit]
+        internal readonly void StoreSelected(long start, long count, byte* from, byte* mask, bool packed)
+        {
+            if (Kind == RunKind.Adjacent)
+            {
+                if (packed)
+                    SelectedElements.Unpack(_first + start * Size, from, Size, mask, count);
+                else
+                    SelectedElements.Store(_first + start * Size, from, Size, mask, count);
+                return;
+            }
+
+            int inner = _axes - 1;
+            long* at = stackalloc long[_axes];
+            byte* element = Place(start, at);
+            while (true)
+            {
+                long some = Math.Min(_extents[inner] - at[inner], count);
+                from += SelectedElements.StoreApart(element, _steps[inner], from, Size, mask, some, packed) * Size;
+                count -= some;
+                if (count == 0)
+                    return;
+                mask += some;
+                element = NextRow(element, at, 1);
+            }
+        }
+
+        /// <summary>What <see cref="StoreSelected"/> takes for a run.</summary>
+        /// <param name="count">The number of elements.</param>
+        /// <param name="selected">How many of them are selected.</param>
+        /// <param name="mixed">How many groups of 32 are partly selected (<see cref="SelectedElements.Count"/>).</param>
+        /// <param name="packed">Whether there are values for the selected elements only.</param>
+        /// <returns>Picoseconds, the order of magnitude.</returns>
+        internal readonly long StoreCost(long count, long selected, long mixed, bool packed)
+            => Kind != RunKind.Adjacent ? SelectedElements.OneByOne(count, selected)
+                : packed ? SelectedElements.UnpackCost(Size, count, selected)
+                : SelectedElements.StoreCost(Size, count, selected, mixed);
+
+        /// <summary>Finds an element.</summary>
+        /// <param name="start">Its place in the iteration.</param>
+        /// <param name="at">Receives its position along each axis.</param>
+        /// <returns>Its address.</returns>
+        private readonly byte* Place(long start, long* at)
+        {
+            byte* element = _first;
+            for (int d = _axes - 1; d >= 0; d--)
+            {
+                long next = d == 0 ? 0 : start / _extents[d];
+                at[d] = start - next * _extents[d];
+                element += at[d] * _steps[d];
+                start = next;
+            }
+
+            return element;
+        }
+
+        /// <summary>Goes to the beginning of a row further on, over the ends of the axes that are completed on the way.</summary>
+        /// <param name="element">Where one is.</param>
+        /// <param name="at">The position along each axis; receives the new one.</param>
+        /// <param name="rows">How many rows further: at most as many as there are along the axis outside the rows.</param>
+        /// <returns>The address of the row's first element. There must be such a row.</returns>
+        private readonly byte* NextRow(byte* element, long* at, long rows)
+        {
+            int inner = _axes - 1;
+            element += rows * _steps[inner - 1] - at[inner] * _steps[inner];
+            at[inner] = 0;
+            at[inner - 1] += rows;
+            for (int d = inner - 1; d > 0 && at[d] == _extents[d]; d--)
+            {
+                element += _steps[d - 1] - _extents[d] * _steps[d];
+                at[d] = 0;
+                at[d - 1]++;
+            }
+
+            return element;
+        }
+
         /// <summary>Copies elements between where they lie and a dense block.</summary>
         /// <param name="start">The first element's place in the iteration.</param>
         /// <param name="count">The number of elements, at least 1.</param>
@@ -398,14 +482,7 @@ namespace NumSharp.Backends.Iteration
             int inner = _axes - 1;
             long width = _extents[inner], step = _steps[inner];
             long* at = stackalloc long[_axes];
-            byte* element = _first;
-            for (int d = inner; d >= 0; d--)
-            {
-                long next = d == 0 ? 0 : start / _extents[d];
-                at[d] = start - next * _extents[d];
-                element += at[d] * _steps[d];
-                start = next;
-            }
+            byte* element = Place(start, at);
 
             // The rest of a row, then whole rows for as long as they are equally far apart, then the beginning of one.
             while (true)
@@ -422,17 +499,8 @@ namespace NumSharp.Backends.Iteration
                 if (count == 0)
                     return;
 
-                // To the beginning of the row behind them, over the ends of the axes they completed.
                 dense += some * rows * Size;
-                element += rows * outer - at[inner] * step;
-                at[inner] = 0;
-                at[inner - 1] += rows;
-                for (int d = inner - 1; d > 0 && at[d] == _extents[d]; d--)
-                {
-                    element += _steps[d - 1] - _extents[d] * _steps[d];
-                    at[d] = 0;
-                    at[d - 1]++;
-                }
+                element = NextRow(element, at, rows);
             }
         }
     }
@@ -561,42 +629,26 @@ namespace NumSharp.Backends.Iteration
         private bool TryRuns(NDInnerLoopFunc kernel, void* auxdata, NPTypeCode computed)
         {
             int nop = _state->NOp, ndim = _state->NDim;
-            long* shape = _state->Shape;
-            long total = _state->IterSize, width = ndim > 0 ? shape[ndim - 1] : 1;
+            long total = _state->IterSize, width = ndim > 0 ? _state->Shape[ndim - 1] : 1;
             bool converts = computed != NPTypeCode.Empty;
             bool few = total / width < FewestRows;
             if (!converts && (ndim < 2 || few && total < RunOperand.LeastPanel))
                 return false;
 
-            // The data pointers walk source memory, so element strides scale by the source element sizes, as in ForEachRows.
-            int* sizes = _state->SrcElementSizes;
-            void** first = GetDataPtrArray();
             var operands = stackalloc RunOperand[nop];
             long* tables = stackalloc long[2 * ndim * nop];
-            long copied = 0;
-            int largest = converts ? computed.SizeOf() : 1;
-            for (int op = 0; op < nop; op++, tables += 2 * ndim)
-            {
-                if (sizes[op] > 16 || !BitOperations.IsPow2(sizes[op]))
-                    return false;   // a string: RowCopy has no element of its width
-                for (int d = 0; d < ndim; d++)
-                    tables[d] = _state->GetStride(d, op) * sizes[op];
-                operands[op] = new RunOperand((byte*)first[op], sizes[op], ndim, shape, tables, tables + ndim, written: op == nop - 1);
-                copied += operands[op].CopiedBytes(width);
-                largest = Math.Max(largest, sizes[op]);
-            }
-
-            // Whole rows, and if there is room for it whole turns of an unrolled vector loop. A longer row is cut into even pieces.
-            long block = RunBlockBytes / largest, turn = WholeTurns(width);
-            if (width <= block)
-                block -= block % (turn <= block ? turn : width);
-            else
-                block = Math.Min(block, (width / ((width + block - 1) / block) + 63) & -64);
-            block = Math.Min(block, total);
-
+            if (!DescribeRuns(operands, tables, nop - 1, out int largest))
+                return false;
+            if (converts)
+                largest = Math.Max(largest, computed.SizeOf());
+            long block = BlockOf(width, total, largest), copied = operands[nop - 1].CopiedBytes(width);
             bool panels = false;
             for (int op = 0; op < nop - 1; op++)
+            {
+                copied += operands[op].CopiedBytes(width);
                 panels |= operands[op].UsesPanel(block);
+            }
+
             if (operands[nop - 1].RepeatsItself || !converts && !panels && (few || copied > MostCopiedPerRow || width > LongestRowBytes / largest))
                 return false;
 
@@ -622,6 +674,48 @@ namespace NumSharp.Backends.Iteration
             }
 
             return true;
+        }
+
+        /// <summary>Looks at every operand along the order of the iteration.</summary>
+        /// <param name="operands">Receives them.</param>
+        /// <param name="tables">Room for two numbers per operand and axis, which lives as long as <paramref name="operands"/>.</param>
+        /// <param name="output">The operand that is written.</param>
+        /// <param name="largest">Receives the bytes of the largest element.</param>
+        /// <returns>False when one has elements of a width that <see cref="RowCopy"/> does not know: a string.</returns>
+        private bool DescribeRuns(RunOperand* operands, long* tables, int output, out int largest)
+        {
+            int nop = _state->NOp, ndim = _state->NDim;
+            // The data pointers walk source memory, so element strides scale by the source element sizes, as in ForEachRows.
+            int* sizes = _state->SrcElementSizes;
+            void** first = GetDataPtrArray();
+            largest = 1;
+            for (int op = 0; op < nop; op++, tables += 2 * ndim)
+            {
+                if (sizes[op] > 16 || !BitOperations.IsPow2(sizes[op]))
+                    return false;
+                for (int d = 0; d < ndim; d++)
+                    tables[d] = _state->GetStride(d, op) * sizes[op];
+                operands[op] = new RunOperand((byte*)first[op], sizes[op], ndim, _state->Shape, tables, tables + ndim, written: op == output);
+                largest = Math.Max(largest, sizes[op]);
+            }
+
+            return true;
+        }
+
+        /// <summary>The elements of a run: whole rows, and if there is room for it whole turns of an unrolled vector loop. A longer row is
+        ///     cut into even pieces.</summary>
+        /// <param name="width">A row's elements.</param>
+        /// <param name="total">The iteration's.</param>
+        /// <param name="largest">The bytes of the largest element.</param>
+        /// <returns>The number, at most <paramref name="total"/>.</returns>
+        private static long BlockOf(long width, long total, int largest)
+        {
+            long block = RunBlockBytes / largest, turn = WholeTurns(width);
+            if (width <= block)
+                block -= block % (turn <= block ? turn : width);
+            else
+                block = Math.Min(block, (width / ((width + block - 1) / block) + 63) & -64);
+            return Math.Min(block, total);
         }
 
         /// <summary>The least common multiple of a row and 64 elements, the turn of a vector loop over the smallest ones.</summary>

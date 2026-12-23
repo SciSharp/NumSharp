@@ -133,6 +133,42 @@ namespace NumSharp.Tests.Manipulation
             }
         }
 
+        /// <summary>
+        ///     The shuffle kernel repeats chunks of 1, 2, 4 and 8 bytes 3 to 31 times from one vector of input on: each chunk's
+        ///     copies lie together, in order, and neither a byte behind the input is read nor one behind the output written.
+        /// </summary>
+        /// <exception cref="AssertFailedException">A wrong byte, or an input that is refused or taken against the kernel's
+        ///     contract.</exception>
+        /// <exception cref="AssertInconclusiveException">The host has no AVX2, or is not Windows.</exception>
+        /// <remarks>Input and output end at inaccessible pages, so a violation ends the test host. Every width and count has a
+        ///     shuffle pattern of its own, made once and kept.</remarks>
+        [TestMethod]
+        public unsafe void ShortRunsFromOneVectorOn()
+        {
+            if (!FencedMemory.IsSupported || !System.Runtime.Intrinsics.X86.Avx2.IsSupported)
+                Assert.Inconclusive("needs AVX2 and Windows' VirtualAlloc");
+            using FencedMemory input = new(1), output = new(3);
+            foreach (int width in new[] { 1, 2, 4, 8 })
+                for (int count = 1; count <= 33; count++)
+                    foreach (int bytes in Enumerable.Range(1, 80 / width).Select(n => n * width).Append(304).Append(320))
+                    {
+                        if (bytes * count > output.Bytes)
+                            continue;
+                        byte* src = input.Place(bytes, atEnd: true), dst = output.Place(bytes * count, atEnd: true);
+                        for (int i = 0; i < bytes; i++)
+                            src[i] = (byte)(i * 97 + i / 13 + 31);
+                        new Span<byte>(dst, bytes * count).Fill(0xEE);
+                        bool taken = NumSharp.Backends.Kernels.DirectILKernelGenerator.TryRepeatShortRuns(src, dst, bytes, width, count);
+                        Assert.AreEqual(bytes >= 16 && count >= 3 && count * width < 32, taken, $"{bytes} bytes, {width} each, {count} times");
+                        for (int i = 0; i < bytes * count; i++)
+                        {
+                            int expected = taken ? src[i / (width * count) * width + i % width] : 0xEE;
+                            if (dst[i] != expected)
+                                Assert.Fail($"{bytes} bytes, {width} each, {count} times: byte {i}");
+                        }
+                    }
+        }
+
         [TestMethod]
         public void WholeAndPartialCacheLinesAtStreamingThreshold()
         {

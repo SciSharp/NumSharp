@@ -94,6 +94,13 @@ Casts:
   2-D layouts, lengths around each kernel's vector group, and `np.zeros(new Shape(40 * 4096), NPTypeCode.Byte)["1::2"].copy()`).
 - Emit a per-element copy as a typed `Ldind`/`Stind` move for the dtype width, not `cpblk` of a runtime-tiny size
   (a memcpy call where a `mov` belongs is about 2× slower).
+- No call from a loop that keeps a 256-bit value in a register (a hoisted constant is enough): the JIT cannot clear the upper
+  halves before the call, and where the callee has instructions of the old SSE encoding (the runtime's copy and fill routines,
+  the C library) the processor puts them aside and back: 80 ns per call instead of 3, for `Unsafe.CopyBlock` of 256 bytes. Copy
+  small blocks with vectors. .NET 8 does not even clear halves that nobody needs any more: `Math.Exp` after a 256-bit
+  instruction is 85 ns there. The base library's precompiled methods are such code until the runtime has promoted them, some
+  100 ms into their use: from an AVX2 kernel `Complex.Pow` takes 600 ns an element at first and 20 later, a conversion to
+  `Half` 100 and 2. Time a kernel that calls them after a pause.
 
 ## float16
 

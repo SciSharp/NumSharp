@@ -1038,19 +1038,21 @@ namespace NumSharp.Tests
         ///     stack no kernel of these tests can exhaust: the safe way to see a frame that, a little larger, ends the
         ///     process on a default stack.
         /// </summary>
-        /// <param name="call">The call to measure; it runs three times (twice first, so no JIT compilation is measured).</param>
+        /// <param name="call">The call to measure; it runs five times (twice first, so no JIT compilation is measured).</param>
         /// <returns>The distance from the caller's frame to the deepest byte the call wrote.</returns>
         /// <exception cref="InvalidOperationException"><paramref name="call"/> threw on the measuring thread; the original
         ///     exception is the <see cref="Exception.InnerException"/>.</exception>
         /// <remarks>
-        ///     The measuring thread fills the 16 MB below it with a sentinel, runs the call, and looks for the deepest
-        ///     byte that changed (<see cref="StackSentinel"/>). A frame's untouched padding is not counted, so the number is
-        ///     a lower bound of the frame, which is the direction the assertions need.
+        ///     The measuring thread fills the 16 MB below it with a sentinel (<see cref="StackSentinel"/>), runs the call, and
+        ///     looks for the deepest byte that changed (<see cref="StackWritten"/>). A frame's untouched padding is not counted, so
+        ///     the number is a lower bound of the frame, which is the direction the assertions need.
+        ///     <para>The least of three is returned: a collection that the call sets off runs on its stack, some 30 KB of it, and
+        ///     another test may empty the program cache in between, which makes the call compile its kernel again.</para>
         /// </remarks>
-        internal static long StackBytesWrittenBy(Action call)
+        internal static unsafe long StackBytesWrittenBy(Action call)
         {
             const int Region = 16 << 20;
-            long written = -1;
+            long written = long.MaxValue;
             Exception failure = null;
             var thread = new Thread(() =>
             {
@@ -1059,9 +1061,12 @@ namespace NumSharp.Tests
                     // The JIT compiles on the calling thread and uses its stack: compile everything before measuring.
                     call();
                     call();
-                    StackSentinel(fill: true, Region);
-                    call();
-                    written = StackSentinel(fill: false, Region);
+                    for (int turn = 0; turn < 3; turn++)
+                    {
+                        byte* region = StackSentinel(Region);
+                        call();
+                        written = System.Math.Min(written, StackWritten(region, Region));
+                    }
                 }
                 catch (Exception e)
                 {
@@ -1076,30 +1081,39 @@ namespace NumSharp.Tests
         }
 
         /// <summary>
-        ///     Fills the <paramref name="bytes"/> of stack below the caller with a sentinel, or reports how deep a call
-        ///     made since the fill wrote into them.
+        ///     Fills the <paramref name="bytes"/> of stack below the caller with a sentinel.
         /// </summary>
-        /// <param name="fill">True to write the sentinel, false to measure.</param>
-        /// <param name="bytes">The size of the region; the same value for the fill and the measurement.</param>
-        /// <returns>0 after a fill; otherwise the number of bytes between the caller and the deepest overwritten one.</returns>
-        /// <remarks>
-        ///     Both modes must see the same addresses, so both are this one method called from the same frame, never inlined;
-        ///     <see cref="SkipLocalsInitAttribute"/> keeps the measuring call's <c>stackalloc</c> from zeroing what it reads.
-        /// </remarks>
+        /// <param name="bytes">The size of the region.</param>
+        /// <returns>The region's lowest address. It lies in a frame that is gone when this returns: every call the thread makes
+        ///     from now on may write there, and <see cref="StackWritten"/> says how far they have.</returns>
         [MethodImpl(MethodImplOptions.NoInlining), SkipLocalsInit]
-        private static unsafe long StackSentinel(bool fill, int bytes)
+        private static unsafe byte* StackSentinel(int bytes)
         {
-            const byte Sentinel = 0xA5;
             byte* region = stackalloc byte[bytes];
-            if (fill)
-            {
-                new Span<byte>(region, bytes).Fill(Sentinel);
-                return 0;
-            }
+            new Span<byte>(region, bytes).Fill(StackSentinelByte);
+            return region;
+        }
 
-            // region[0] is the deepest byte: the first one that lost the sentinel bounds what the call wrote.
+        /// <summary>What <see cref="StackSentinel"/> fills the stack with.</summary>
+        private const byte StackSentinelByte = 0xA5;
+
+        /// <summary>
+        ///     How deep the calls made since <see cref="StackSentinel"/> have written into its region.
+        /// </summary>
+        /// <param name="region">What <see cref="StackSentinel"/> returned to the caller of this.</param>
+        /// <param name="bytes">Its size.</param>
+        /// <returns>The number of bytes between the caller and the deepest overwritten one.</returns>
+        /// <remarks>
+        ///     It reads below its own frame and must not make room there: while a <c>stackalloc</c> of the region goes down page
+        ///     by page, a collection on another thread suspends this one, and what the runtime then puts on the stack looks like
+        ///     a call that had written megabytes deep (one run in ten of the whole suite, before 2026-12-23).
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static unsafe long StackWritten(byte* region, int bytes)
+        {
+            // region[0] is the deepest byte: the first one that lost the sentinel bounds what the calls wrote.
             long untouched = 0;
-            while (untouched < bytes && region[untouched] == Sentinel)
+            while (untouched < bytes && region[untouched] == StackSentinelByte)
                 untouched++;
             return bytes - untouched;
         }

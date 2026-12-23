@@ -711,28 +711,30 @@ namespace NumSharp.Tests.Backends.Iterators
         ///     rest of its tree in vectors.
         /// </summary>
         /// <exception cref="Exception">The assertion framework's failure exception for a tree without a vector plan.</exception>
-        /// <remarks>What the timings rest on: x ** 2 through pow took 11 to 45 times as long as the product.</remarks>
+        /// <remarks>What the timings rest on: x ** 2 through pow took 11 to 45 times as long as the product. Two widths in one kernel
+        ///     need 256-bit vectors, one width has them of 128 bits too.</remarks>
         [NDScoped]
         [TestMethod]
         public void PowersAndClips_HaveVectorBodies()
         {
             using var scope = new AssertionScope();
+            bool wide = System.Runtime.Intrinsics.Vector256.IsHardwareAccelerated, any = System.Runtime.Intrinsics.Vector128.IsHardwareAccelerated;
             NDExpr x = NDExpr.Input(0), y = NDExpr.Input(1);
             foreach (var (what, tree, types, expected) in new (string, NDExpr, NPTypeCode[], bool)[]
                      {
-                         ("f8 ** 2 * f8", NDExpr.Power(x, 2) * y, new[] { NPTypeCode.Double, NPTypeCode.Double }, true),
-                         ("f4 ** 0.5 + f8", NDExpr.Power(x, 0.5) + y, new[] { NPTypeCode.Single, NPTypeCode.Double }, true),
-                         ("f8 ** f8 + f8", NDExpr.Power(x, y) + x, new[] { NPTypeCode.Double, NPTypeCode.Double }, true),
-                         ("f8 ** 1.7 + f8", NDExpr.Power(x, 1.7) + y, new[] { NPTypeCode.Double, NPTypeCode.Double }, true),
-                         ("i4 ** 2 - i4", NDExpr.Power(x, 2) - y, new[] { NPTypeCode.Int32, NPTypeCode.Int32 }, true),
+                         ("f8 ** 2 * f8", NDExpr.Power(x, 2) * y, new[] { NPTypeCode.Double, NPTypeCode.Double }, any),
+                         ("f4 ** 0.5 + f8", NDExpr.Power(x, 0.5) + y, new[] { NPTypeCode.Single, NPTypeCode.Double }, wide),
+                         ("f8 ** f8 + f8", NDExpr.Power(x, y) + x, new[] { NPTypeCode.Double, NPTypeCode.Double }, any),
+                         ("f8 ** 1.7 + f8", NDExpr.Power(x, 1.7) + y, new[] { NPTypeCode.Double, NPTypeCode.Double }, any),
+                         ("i4 ** 2 - i4", NDExpr.Power(x, 2) - y, new[] { NPTypeCode.Int32, NPTypeCode.Int32 }, any),
                          ("i4 ** 3 - i4: an integer loop", NDExpr.Power(x, 3) - y, new[] { NPTypeCode.Int32, NPTypeCode.Int32 }, false),
                          ("f2 ** 2: one loop", NDExpr.Power(x, 2) + y, new[] { NPTypeCode.Half, NPTypeCode.Half }, false),
-                         ("clip(f8, 0, 1) * f8", NDExpr.Clip(x, 0, 1) * y, new[] { NPTypeCode.Double, NPTypeCode.Double }, true),
-                         ("clip(i2, -5, i2)", NDExpr.Clip(x, -5, y), new[] { NPTypeCode.Int16, NPTypeCode.Int16 }, true),
+                         ("clip(f8, 0, 1) * f8", NDExpr.Clip(x, 0, 1) * y, new[] { NPTypeCode.Double, NPTypeCode.Double }, any),
+                         ("clip(i2, -5, i2)", NDExpr.Clip(x, -5, y), new[] { NPTypeCode.Int16, NPTypeCode.Int16 }, any),
                      })
             {
                 tree.ResolveNumPyTypes(types, out var nodeTypes);
-                NDExprVectorPlan.TryPlan(tree, types, nodeTypes, out _, out _, out _).Should().Be(expected && System.Runtime.Intrinsics.Vector256.IsHardwareAccelerated, "{0}", what);
+                NDExprVectorPlan.TryPlan(tree, types, nodeTypes, out _, out _, out _).Should().Be(expected, "{0}", what);
             }
         }
     }
