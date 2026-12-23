@@ -116,7 +116,7 @@ NDArray s = np.evaluate(NDExpr.Sum((NDExpr)a * b));
 NDArray t = np.evaluate(NDExpr.Call((double x) => MyScalarFn(x), a));   // the function first, then its operands
 ```
 
-`np.evaluate` compiles **once per (tree structure, input dtype signature)** and caches, so building the tree inside a loop is cheap. Per-node dtypes follow the same NEP 50 rules as the built-in ufuncs. This is NumSharp's equivalent of `numexpr` and the closest thing to authoring a ufunc - see the fused-expressions section of [Universal functions](../fundamentals/ufuncs.md).
+`np.evaluate` compiles **once per (tree structure, input dtype signature)** and caches, so building the tree inside a loop is cheap. Per-node dtypes follow the same NEP 50 rules as the built-in ufuncs. Printing an expression shows the NumPy statement it stands for (`a0 * a1 + a2`), ready to run beside NumPy. This is NumSharp's equivalent of `numexpr` and the closest thing to authoring a ufunc - see the fused-expressions section of [Universal functions](../fundamentals/ufuncs.md).
 
 > A function can capture what it needs, written where you use it: all closures of one lambda run the same compiled kernel, each over its own captures.
 

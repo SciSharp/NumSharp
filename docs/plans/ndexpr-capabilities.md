@@ -683,9 +683,10 @@ to be refactored to a small "emit operation" abstraction with IL and C#-text imp
 
 ### Tree API (1–2 days)
 
-- `NDExpr.ToString()`: a readable rendering (`(in0 * in1) + 2.5`, `Sum(exp(in0 - Max(in0, axis=1, keepdims)), axis=1)`),
-  and `ToString("prefix")` for the oracle grammar's spelling (`add(mul(in0,in1),lf:2.5)`), so a failing
-  tree can be pasted into `gen_oracle.py` as a case.
+- **Landed 2026-12-23 (`NDExpr.Formula.cs`)**: `NDExpr.ToString()` prints the NumPy statement itself, as Python that runs
+  (`in0 * in1 + 2.5`, `np.sum(np.exp(in0), axis=1)`), so NumPy's answer is one paste away; `CompiledExpression.ToString()`
+  adds the dtypes. The oracle grammar's prefix spelling (`add(mul(in0,in1),lf:2.5)`) is not printed: a failing tree is
+  checked by running its text.
 - `NDExpr.Accept<T>(INDExprVisitor<T>)` — a public visitor over the node kinds (the shape
   `BindArrays`/`HashStructure` already follow), so tools and backends can walk trees without
   reflection.

@@ -31,7 +31,7 @@ namespace NumSharp.Backends.Iteration
     /// <summary>
     ///     <c>np.select(condlist, choicelist, default)</c> (see the file header). Built by <see cref="NDExpr.Select"/>.
     /// </summary>
-    internal sealed class SelectNode : NDExpr
+    internal sealed partial class SelectNode : NDExpr
     {
         private readonly NDExpr[] _conditions;
         private readonly NDExpr[] _choices;   // as many as conditions

@@ -22,8 +22,8 @@ namespace NumSharp.Tests
         //    - No node: float_power, ldexp, divmod, modf, frexp (the last three need several outputs, plan C1); nan_to_num,
         //      isreal, iscomplex, isin, sinc, i0, fix; nanvar, nanstd, nanargmax / nanargmin, the median and quantile family;
         //      cumsum, cumprod, diff and shifts (plan C3), take (C4), Complex(re, im) (C7).
-        //    - A tree cannot be written with np.* (plan C8), has no << and >>, a compiled handle takes no keyword but out, and
-        //      ToString prints the class name (plan C13).
+        //    - A tree cannot be written with np.* (plan C8), and a compiled handle takes no keyword but out.
+        //    - FIXED 2026-12-22/23: there was no << and >>, and ToString printed the class name (NDExpr.Formula.cs).
         //  Every function named here exists eagerly in NumSharp, which each test checks first: the gap is the node.
         //  Not pinned: a string front end, threading and a vector twin for a delegate (plan C5), which no NumPy or NumSharp
         //  behaviour defines, and folding of sub-trees that hold only literals, which the JIT already does for the most part
@@ -265,13 +265,12 @@ namespace NumSharp.Tests
         }
 
         /// <summary>
-        ///     An expression prints its formula, so a debugger, a log line and an exception can show what was built. Today
-        ///     <c>ToString</c> is the class name, "NumSharp.Backends.Iteration.BinaryNode".
+        ///     Regression pin (fixed 2026-12-23): an expression prints its formula, so a debugger, a log line and an exception can
+        ///     show what was built. <c>ToString</c> was the class name, "NumSharp.Backends.Iteration.BinaryNode".
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while the text is the class name.</exception>
-        /// <remarks>The plan's rendering is <c>(in0 * in1) + 2.5</c> and <c>Sum(exp(in0 - ...), axis=1)</c>; the test asks only
-        ///     for the operator, the literal and the function's name, not for a layout.</remarks>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-weakspots-2026-12-22-tostring")]
+        /// <remarks>The text is the NumPy statement the expression stands for: <c>NDExprFormulaTests</c> has its rules, and the
+        ///     pythonnet suite runs it (<c>EvaluateFormulaLiveParityTests</c>).</remarks>
+        [TestMethod]
         public void Expression_PrintsItsFormula()
         {
             using var a = np.array(new double[] { 1, 2 });

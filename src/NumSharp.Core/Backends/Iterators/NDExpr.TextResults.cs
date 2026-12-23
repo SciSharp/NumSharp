@@ -348,7 +348,7 @@ namespace NumSharp.Backends.Iteration
         /// <summary>NumPy's function of a reduction kind.</summary>
         /// <param name="kind">The kind.</param>
         /// <returns>The np.* name.</returns>
-        private static string FunctionName(NDExprReduceKind kind) => kind switch
+        internal static string FunctionName(NDExprReduceKind kind) => kind switch
         {
             NDExprReduceKind.Sum => "sum",
             NDExprReduceKind.Prod => "prod",

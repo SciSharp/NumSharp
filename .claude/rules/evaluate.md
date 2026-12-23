@@ -27,7 +27,7 @@ Sources: `Backends/Iterators/NDExpr.cs` (nodes and emission), `NDExpr.Nodes.cs` 
 `NDExpr.SharedNodes.cs` (a node several others read), `NDExpr.Steps.cs` (power and clip over an operand that stands still),
 `NDExpr.Clip.cs` and `NDExpr.Select.cs` (np.clip's and np.select's node), `NDExpr.Layouts.cs` (how the results of NumPy's
 statements lie in memory), `NDExpr.Blocks.cs` (a tree as several parts), `NDExpr.Routes.cs` (what computes each node),
-`NDExpr.Costs.cs` (whether that pays), `NDIter.Execution.Runs.cs` and `.MaskedRuns.cs` (short rows and masks as runs), `NDExpr.DeepTrees.cs` (stack for the passes), `NDExpr.Typing.cs` (the per-node
+`NDExpr.Costs.cs` (whether that pays), `NDExpr.Formula.cs` (what a tree prints), `NDIter.Execution.Runs.cs` and `.MaskedRuns.cs` (short rows and masks as runs), `NDExpr.DeepTrees.cs` (stack for the passes), `NDExpr.Typing.cs` (the per-node
 result_type pass),
 `NDExpr.Evaluate.cs` (array leaves, binding, operators, `NDExprReduceKind`), `NDExpr.Reductions.cs` (the reductions:
 factories, arguments, `ReduceNode`, `WeightedAverageNode`), `NDExpr.Statements.cs` and `NDExpr.StatementOperand.cs` (the
@@ -270,6 +270,27 @@ are pinned in `NDEvaluateTests.cs`.
 - `Cast`, `Where` and `Select` convert with `EmitAssignmentConversion`, the arrays' own cast. It differs from an operand's
   conversion (`EmitConvertTo`) beside decimal only: `Converts` wraps and gives 0 where the C# operators raise.
 - Gates: `NDEvaluateSelectTests`, corpus block C17.
+
+## The text of an expression
+
+`ToString()` prints the NumPy statement the tree stands for, as Python that runs (`NDExpr.Formula.cs`): bind the names and NumPy's
+answer is the reference. `CompiledExpression.ToString()` adds the dtypes as a comment.
+
+- Names: `in0` is `Input(0)`; `a0`, `a1` are the embedded arrays in the order the text comes to them; a 0-d array is its value
+  (`np.float64(0.5)`; a text scalar with its dtype where `np.str_` would lose it); a node that several others read is written
+  once, `(t0 := a0 + a1) * t0`.
+- What reads right and is another statement: `a ** 0.5` (np.sqrt, so powers print as `np.power`), an operator over numbers alone
+  (Python computes it, and the result adopts a dtype), `np.int8(300)` for a cast (it raises), `*` over a matrix
+  (`NDExprFormula.IsFunctionOf`).
+- A number is written for who reads it (`NDExprLiteralText`), as it is typed: beside a ufunc's operand a C# `float` is
+  `np.float32(0.1)`, numbers alone have the dtypes of their C# types, and a comparison, np.where, np.clip and np.select take
+  Python's number.
+- A new node implements `WriteFormula` (it does not compile without) and hands its operands to `Ufunc` / `Call` / `Operand` /
+  `Argument`, never to their own `WriteFormula`: those name the shared ones, set the brackets and watch the stack. A node whose
+  tree is a rewrite of the function it prints as overrides `FormulaOperands` too.
+- Gates: `NDExprFormulaTests` (the texts; every factory is in its table) and, in the pythonnet suite,
+  `EvaluateFormulaLiveParityTests` (the texts run in NumPy and answer what np.evaluate answers: every form, every C# number type
+  beside every dtype, random expressions beside the same statement in calls alone).
 
 ## Typing
 

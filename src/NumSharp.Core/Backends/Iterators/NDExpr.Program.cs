@@ -1437,6 +1437,15 @@ namespace NumSharp.Backends.Iteration
         public NPTypeCode ResultType => _program.ResultType;
 
         /// <summary>
+        ///     The NumPy statement this handle evaluates and the dtypes it was compiled for, for a log line or the debugger:
+        ///     <c>in0 * in1 + 2.5  # (float64, int32) -> float64</c>. The dtypes are a comment, so the text still runs in Python.
+        /// </summary>
+        /// <returns>The statement as <see cref="NDExpr.ToString"/> prints it, then <see cref="InputTypes"/> and
+        ///     <see cref="ResultType"/>.</returns>
+        /// <exception cref="InsufficientExecutionStackException">The expression is deeper than half a million levels.</exception>
+        public override string ToString() => $"{_root}  # {NDExprProgram.SignatureText(InputTypes)} -> {ResultType.AsNumpyDtypeName()}";
+
+        /// <summary>
         ///     Evaluate an embedded-array handle over the arrays the tree references (their current
         ///     contents). Same contract as <c>np.evaluate(expr, out)</c>: <paramref name="out"/> joins
         ///     the broadcast but is never stretched, takes a same_kind cast from

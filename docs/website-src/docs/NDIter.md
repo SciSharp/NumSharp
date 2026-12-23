@@ -212,6 +212,7 @@ The handle is cheap to pass, but construction performs unmanaged allocation: one
 | `NDIterKernels.cs` | Legacy `INDIterKernel`/`NDIterExecutionPath` experiment; no current production or test call sites |
 | `NDMemOverlap.cs` | Diophantine memory-overlap solver for `COPY_IF_OVERLAP` (port of NumPy's `mem_overlap.c`) |
 | `NDExpr.cs`, `NDExpr.Typing.cs`, `NDExpr.Evaluate.cs` | Tier 3C / `np.evaluate` expression tree, per-node NEP50 typing, lowering to one pass |
+| `NDExpr.Formula.cs` | What an expression prints: the NumPy statement it stands for |
 | `NDScalarReductionKernels.cs`, `NDNanReductionKernels.cs` | Half/Complex + NaN-aware scalar (axis=None) reduction kernel structs |
 | `NDAxisIter.cs`, `NDAxisIter.State.cs` | Single-axis reduction iterator for `var` / `std` / `cumsum` / `cumprod` |
 | `NDLogicalReductionKernels.cs` | `All` / `Any` reduction kernel structs |
@@ -1478,6 +1479,7 @@ Non-obvious but permanent behaviors of the DSL:
 
 Tier 3C kernels are `DynamicMethod` delegates - you can't step into their IL with a debugger as-is. What you *can* do:
 
+- **Print the expression.** `expr.ToString()` is the NumPy statement it stands for, e.g. `np.where(in0 > 0, in0, 0.1 * in0)`; a debugger shows it beside the variable.
 - **Inspect the kernel cache.** `GeneratedDelegates.InnerLoopCount` (public) gives you a count. `GeneratedDelegates.ClearInnerLoop()` (internal; needs `[InternalsVisibleTo]` or a `dotnet_run` script with `AssemblyName=NumSharp.DotNetRunScript`) lets you force recompilation in a test.
 - **Print the auto-derived cache key.** Construct the tree, call `new StringBuilder().Also(e => node.AppendSignature(sb))` (`AppendSignature` is internal). The printed signature is exactly what goes into the cache key - useful for diagnosing "why aren't these two trees sharing a kernel?". For `Call` nodes in particular, the signature includes `MetadataToken` and `ModuleVersionId` - if those differ across two calls of what you thought was the same method, the compiler loaded the method from different assemblies or modules.
 - **Reduce to a minimal tree.** If a compiled kernel misbehaves, isolate the failing subtree by compiling just that fragment against a tiny input (1-3 elements). `ExecuteExpression` on a 3-element array still exercises the scalar path; crashes become reproducible in a few lines.
@@ -1613,6 +1615,17 @@ NDArray mixed = np.evaluate((NDExpr)ai * 2 + c);
 NDArray output = np.empty_like(c);
 np.evaluate((NDExpr)a * b + c, @out: output);
 ```
+
+An expression prints as the NumPy statement it stands for. That is the quickest way to see what was built, and to compare it with NumPy:
+
+```csharp
+NDExpr points = p, weights = w;
+var centered = points - mean;
+Console.WriteLine(NDExpr.Sum(centered * centered * weights, axis: 0));
+// np.sum((t0 := a0 - a1) * t0 * a2, axis=0)
+```
+
+The text is Python. `a0`, `a1`, … are the arrays in the order the text comes to them, `in0` is `NDExpr.Input(0)`, a 0-d array is written as its value, and a part that is read twice is written once and named. A C# number is written the way NumPy has to see it to compute the same dtype: `image / 255f` over `uint8` pixels prints `a0 / np.float32(255.0)`. A handle from `Compile` adds the dtypes it was compiled for as a comment, `in0 * in1  # (float32, int32) -> float64`.
 
 The result has the class NumPy's functions would give it: a `np.matrix` among the operands makes it a matrix, a reduction along an axis keeps the matrix's two dimensions, and `np.where` and `np.select` make a plain array. An expression is also an array-like: `np.asanyarray(expr)` computes it, and `expr + maskedArray` is masked arithmetic with its value.
 

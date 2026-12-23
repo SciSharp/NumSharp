@@ -31,7 +31,7 @@ namespace NumSharp.Backends.Iteration
     ///     <c>np.clip(x, lo, hi)</c>, either bound of which may be absent (see the file header). Built by
     ///     <see cref="NDExpr.Clip"/>.
     /// </summary>
-    internal sealed class ClipNode : NDExpr
+    internal sealed partial class ClipNode : NDExpr
     {
         private readonly NDExpr _x;
         private readonly NDExpr _lo;   // null: no lower bound
