@@ -312,7 +312,7 @@ namespace NumSharp.Backends.Iteration
     }
 
     /// <summary>
-    ///     E3: a root reduction of text, through the engine's member for NumPy's function with the node's axis, keepdims and
+    ///     E3: a reduction of text, through the engine's member for NumPy's function with the node's axis, keepdims and
     ///     ddof: np.argmax / np.argmin over <c>S</c> / <c>U</c> / StringDType (int64 indices; a NaN-like NA ranks last), np.sum
     ///     / np.max / np.min over StringDType (a concatenation and a selection; NumPy refuses a flat one over several axes,
     ///     <c>reduction operation 'add' is not reorderable</c>), np.mean / np.nanmean (float64 NaN when a NaN-like NA makes

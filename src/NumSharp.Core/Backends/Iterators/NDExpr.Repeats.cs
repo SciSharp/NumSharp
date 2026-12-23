@@ -29,7 +29,8 @@ namespace NumSharp.Backends.Iteration
     internal sealed class NDExprRepeats
     {
         /// <summary>How much computing has to be saved for a part to be evaluated first, in additions of one element
-        ///     (<see cref="CostOf"/>).</summary>
+        ///     (<see cref="CostOf"/>). 0 evaluates first whatever is computed twice, the values that several statements read included
+        ///     (<see cref="NDExprSharedValues"/>).</summary>
         /// <remarks>An evaluation and its array cost some 300 ns more than the loop that reads it, in which a vector loop makes
         ///     about this many additions. Measured over matrices of 32 to 65,536 elements with functions, roots and arithmetic of a
         ///     row or a column, float64 and float32: the faster way is taken, or the two are within a tenth. The answers do not
@@ -113,7 +114,7 @@ namespace NumSharp.Backends.Iteration
         /// <param name="node">The node.</param>
         /// <param name="types">The nodes' dtypes.</param>
         /// <returns>The order of magnitude.</returns>
-        private static int CostOf(NDExpr node, IReadOnlyDictionary<NDExpr, NPTypeCode> types)
+        internal static int CostOf(NDExpr node, IReadOnlyDictionary<NDExpr, NPTypeCode> types)
         {
             // Element by element: a call of the C library, or arithmetic without vectors.
             const int call = 64;

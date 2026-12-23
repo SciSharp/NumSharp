@@ -6,12 +6,16 @@ using NumSharp.Backends.Kernels;
 // NDExpr.Statements.cs — the parts of a tree np.evaluate runs as NumPy statements of their own, before the fused kernel
 // =============================================================================
 //
-// np.evaluate promises the answer of the unfused NumPy sequence and fuses that sequence into one pass. Three kinds of node
+// np.evaluate promises the answer of the unfused NumPy sequence and fuses that sequence into one pass. Some kinds of node
 // cannot be fused and keep that promise, so each is LOWERED into a statement: per call its operands are evaluated on their
 // own (a leaf as it is, a literal as the Python scalar NumPy would see, a computed subtree into the fresh array NumPy's
 // ufunc would allocate — its K-order layout), the statement runs over whole arrays, and its result joins the rest of the
 // tree as a positional input. The rest stays fused. A statement's operands are lowered before it, so they never hold one.
 //
+//   • a REDUCTION below the root: (x - mean(x)) / std(x). Its value depends on every element of its operand, so it is there before
+//     the loop that reads it starts. It is evaluated like a reduction at the root of an expression, its operand streamed where
+//     that is possible (DefaultEngine.Evaluate.Reduce.cs), and what reads it stays fused: a softmax over an axis,
+//     exp(x - m) / sum(exp(x - m)) with m = max(x), is a maximum, a streamed sum and one elementwise pass.
 //   • float32 / float64 fmax / fmin (parity QA-20). NumPy gives a ±0 tie and a NaN pair one answer inside whole SIMD
 //     vectors of an inner-loop call and the C library's answer elsewhere (DefaultEngine, Default.FMaxFMin.Positions.cs), so
 //     an element's bits depend on where it falls in the calls NumPy makes for that ufunc call: on the operands' layouts, the
@@ -98,8 +102,8 @@ namespace NumSharp.Backends.Iteration
             => engine.ExecuteBinaryOp(args[0], args[1], Op, @out, where, Dtype);
     }
 
-    /// <summary>A value that is evaluated once, before what reads it: one that calls a delegate and is read by several statements
-    /// or reads no array, or one that the call would repeat (NDExpr.Repeats.cs).</summary>
+    /// <summary>A value that is evaluated once, before what reads it: a reduction, a value that calls a delegate and is read by
+    /// several statements or reads no array, or one that the call would repeat (NDExpr.Repeats.cs).</summary>
     internal sealed class NDExprValueStatement : NDExprStatement
     {
         /// <summary>Stores the value.</summary>
@@ -124,6 +128,10 @@ namespace NumSharp.Backends.Iteration
         /// <summary>The statements, inner first (one reads only original inputs and earlier statements' results).</summary>
         internal readonly NDExprStatement[] Statements;
 
+        /// <summary>The node of the lowered tree that each statement computes. When a statement is refused, an elementwise one
+        /// that NumPy runs before it may not fit either, and NumPy names that one.</summary>
+        internal readonly NDExpr[] Nodes;
+
         /// <summary>The tree with every lowered node replaced by the positional leaf of its result, renumbered over just
         /// the operands it reads (<see cref="RemainderInputs"/>), so an input only the statements read joins neither its
         /// broadcast nor its iterator.</summary>
@@ -136,14 +144,16 @@ namespace NumSharp.Backends.Iteration
         /// input index, or <c>InputCount + k</c> for statement <c>k</c>'s result).</summary>
         internal readonly int[] RemainderInputs;
 
-        /// <summary>Stores a plan; only <see cref="TryLower"/> builds one.</summary>
+        /// <summary>Stores a plan; only <see cref="Lower"/> builds one.</summary>
         /// <param name="statements">The statements.</param>
+        /// <param name="nodes">The node each of them computes.</param>
         /// <param name="remainder">The renumbered remainder tree.</param>
         /// <param name="inputCount">The original input count.</param>
         /// <param name="remainderInputs">The remainder's input map.</param>
-        private NDExprStatementPlan(NDExprStatement[] statements, NDExpr remainder, int inputCount, int[] remainderInputs)
+        private NDExprStatementPlan(NDExprStatement[] statements, NDExpr[] nodes, NDExpr remainder, int inputCount, int[] remainderInputs)
         {
             Statements = statements;
+            Nodes = nodes;
             Remainder = remainder;
             InputCount = inputCount;
             RemainderInputs = remainderInputs;
@@ -160,16 +170,18 @@ namespace NumSharp.Backends.Iteration
             => Remainder is InputNode leaf && RemainderInputs[leaf.Index] == InputCount + Statements.Length - 1;
 
         /// <summary>
-        /// Lowers a bound tree's float32 / float64 fmax / fmin nodes, the functions that need their operands whole, and the delegate
-        /// values that NumPy computes once, into statements; null when it has none of them.
+        /// Lowers a bound tree's reductions below the root, its float32 / float64 fmax / fmin nodes, the functions that need their
+        /// operands whole, and the delegate values that NumPy computes once, into statements; null when it has none of them.
         /// </summary>
-        /// <param name="bound">The bound tree (positional leaves; a reduction, if any, at its root only).</param>
+        /// <param name="bound">The bound tree (positional leaves).</param>
         /// <param name="inputTypes">The program's input dtypes.</param>
         /// <param name="isParam">Per input, whether it is a hoisted 0-d parameter; null for none.</param>
         /// <param name="nodeTypes">The typing pass's table of the tree.</param>
+        /// <param name="first">Values to evaluate first besides those, computed nodes below the root (<see cref="NDExprSharedValues"/>);
+        /// null for none.</param>
         /// <returns>The plan, or null.</returns>
         internal static NDExprStatementPlan TryLower(NDExpr bound, NPTypeCode[] inputTypes, bool[] isParam,
-            Dictionary<NDExpr, NPTypeCode> nodeTypes)
+            IReadOnlyDictionary<NDExpr, NPTypeCode> nodeTypes, HashSet<NDExpr> first = null)
         {
             HashSet<NDExpr> fmax = null;
             foreach (var (node, type) in nodeTypes)
@@ -180,11 +192,14 @@ namespace NumSharp.Backends.Iteration
             var once = NDExprSharedNodes.CallsReadByStatements(bound, node => node is ArrayFunctionNode || fmax is not null && fmax.Contains(node));
             if (bound.Holds(NDExprContent.Call))
                 AddStillCalls(bound, isParam, ref once);
-            if (fmax is null && once is null && !bound.Holds(NDExprContent.ArrayFunction))
+            if (fmax is null && once is null && first is null && !bound.Holds(NDExprContent.ArrayFunction) && !ReducesInside(bound))
                 return null;
 
             return Lower(bound, inputTypes.Length, (node, rebuilt) =>
             {
+                if (node is ReduceNode or WeightedAverageNode)
+                    return ReferenceEquals(node, bound) ? null : new NDExprValueStatement(NDExprStatementOperand.Of(rebuilt), nodeTypes[node]);
+
                 if (rebuilt is ArrayFunctionNode function)
                 {
                     var operands = new NDExprStatementOperand[function.OperandCount];
@@ -206,10 +221,26 @@ namespace NumSharp.Backends.Iteration
                             NDExprStatementOperand.Of(right), nodeTypes[node]);
                 }
 
-                return once is not null && once.Contains(node)
+                return once is not null && once.Contains(node) || first is not null && first.Contains(node)
                     ? new NDExprValueStatement(NDExprStatementOperand.Of(rebuilt), nodeTypes[node])
                     : null;
             });
+        }
+
+        /// <summary>Whether an expression reduces something on the way to its value, and not only at the end.</summary>
+        /// <param name="root">The expression.</param>
+        /// <returns>True for a reduction anywhere below the root, an argument of the root's own reduction included
+        ///     (<c>Var(x, 1, mean: Mean(x, 1, keepdims: true))</c>).</returns>
+        internal static bool ReducesInside(NDExpr root)
+        {
+            if (!root.Holds(NDExprContent.Reduction))
+                return false;
+            if (root is not (ReduceNode or WeightedAverageNode))
+                return true;
+            for (int k = 0; k < root.OperandCount; k++)
+                if (root.OperandAt(k).Holds(NDExprContent.Reduction))
+                    return true;
+            return false;
         }
 
         /// <summary>The plan that evaluates some values before the rest of a tree.</summary>
@@ -234,6 +265,7 @@ namespace NumSharp.Backends.Iteration
         private static NDExprStatementPlan Lower(NDExpr bound, int inputCount, Func<NDExpr, NDExpr, NDExprStatement> statementOf)
         {
             var statements = new List<NDExprStatement>();
+            var nodes = new List<NDExpr>();
             var remainder = bound.BindArrays(new NDExprBindContext
             {
                 NodeRewrite = (node, rebuilt) =>
@@ -241,6 +273,7 @@ namespace NumSharp.Backends.Iteration
                     if (statementOf(node, rebuilt) is not { } statement)
                         return null;
                     statements.Add(statement);
+                    nodes.Add(node);
                     return NDExpr.Input(inputCount + statements.Count - 1);   // the leaf that stands for its result
                 },
             });
@@ -262,7 +295,7 @@ namespace NumSharp.Backends.Iteration
                     return NDExpr.Input(k);
                 },
             });
-            return new NDExprStatementPlan(statements.ToArray(), remainder, inputCount, map.ToArray());
+            return new NDExprStatementPlan(statements.ToArray(), nodes.ToArray(), remainder, inputCount, map.ToArray());
         }
 
         /// <summary>

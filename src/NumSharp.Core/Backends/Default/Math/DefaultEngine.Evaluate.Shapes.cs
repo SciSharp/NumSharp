@@ -16,7 +16,8 @@ namespace NumSharp.Backends
         // fit. NumPy runs statement after statement and names the operands of the first one that fails: for a * b + c over
         // (3,), (4,) and (2, 3) that is "(3,) (4,) ". So when an evaluation has failed, and only then, the statements are gone
         // through in NumPy's order with their operands' shapes. That happens once, at the entry, over the whole expression: the
-        // parts an evaluation is divided into do not run in NumPy's order.
+        // parts an evaluation is divided into do not run in NumPy's order. For the same reason a statement of its own that is
+        // refused for whatever reason (a reduction over an axis that is not there) asks first whether NumPy would have got to it.
         // =============================================================================
 
         /// <summary>
@@ -94,16 +95,22 @@ namespace NumSharp.Backends
         /// <param name="inputs">Every input of the call.</param>
         /// <param name="out">The call's <c>out=</c>, or null.</param>
         /// <param name="where">The call's <c>where=</c>, or null.</param>
+        /// <param name="before">Asks about the statements that NumPy runs before this node only; null for all of them.</param>
         /// <returns>The exception, for the caller to throw; null when every statement's operands fit (an operand that the
         /// expression does not read was the cause) and when the first that does not fit is a reduction, whose arguments NumPy
         /// words in its own way.</returns>
-        private static IncorrectShapeException FirstMisfit(NDExprProgram program, NDArray[] inputs, NDArray @out, NDArray where)
+        private static IncorrectShapeException FirstMisfit(NDExprProgram program, NDArray[] inputs, NDArray @out, NDArray where, NDExpr before = null)
         {
             foreach (var (node, operands) in StatementsOf(program, inputs))
+            {
+                if (ReferenceEquals(node, before))
+                    return null;
                 if (!node.TryShapeOver(operands, out _))
                     return node is ReduceNode or WeightedAverageNode ? null
                         : node.Misfit(operands, program) ?? OperandsDoNotBroadcast(
                             ReferenceEquals(node, program.Bound) ? WithKeywords(operands, @out, where) : operands);
+            }
+
             return null;
         }
 

@@ -8,10 +8,11 @@ using NumSharp.Backends.Kernels;
 // NDExpr.Reductions.cs — reductions of an expression (sum, mean, max, argmax, average, ...)
 // =============================================================================
 //
-// A reduction is the ROOT of an expression, and it IS NumPy's function over the array NumPy's sequence holds for the reduced
-// tree: np.evaluate(NDExpr.Var(tree, axis, ddof: 1)) is np.var(t, axis, ddof=1). The nodes only carry the call; the host
-// (DefaultEngine.Evaluate.Reduce.cs) streams t through the function's own schedule where the operands allow, and otherwise
-// runs the engine's function over it.
+// A reduction IS NumPy's function over the array NumPy's sequence holds for the reduced tree: np.evaluate(NDExpr.Var(tree, axis,
+// ddof: 1)) is np.var(t, axis, ddof=1). The nodes only carry the call; the host (DefaultEngine.Evaluate.Reduce.cs) streams t
+// through the function's own schedule where the operands allow, and otherwise runs the engine's function over it. One that stands
+// inside an expression, (x - mean(x)) / std(x), is evaluated the same way before the loop that reads it (NDExpr.Statements.cs), so
+// everything below is about a reduction at the root of some expression.
 //
 // The factories have the function's signature without out= (np.evaluate's own argument): NumPy's names, order and defaults,
 // as the np.* overload trio (NDAxis? axis = null, int axis, int[] axis; argmax / argmin one integer, int?). A parameter that
@@ -45,8 +46,8 @@ namespace NumSharp.Backends.Iteration
         /// <param name="where">A bool array or expression that selects the elements to add (<c>np.sum</c>'s
         ///     <c>where=</c>), broadcast against <paramref name="a"/>; null for all of them. Not np.evaluate's own
         ///     <c>where:</c>, which masks the writes of an elementwise result.</param>
-        /// <returns>A reduction node, the root of an expression for <c>np.evaluate</c> or
-        ///     <see cref="Compile()"/>; it computes nothing itself.</returns>
+        /// <returns>A reduction node, an expression for <c>np.evaluate</c> or <see cref="Compile()"/>, or a part of one
+        ///     (<c>x / Sum(x)</c>); it computes nothing itself.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="a"/> is null.</exception>
         /// <remarks>
         ///     Over operands that share one dense memory order the elements are produced block by block and added as
@@ -97,8 +98,8 @@ namespace NumSharp.Backends.Iteration
         /// <param name="where">A bool array or expression that selects the elements to multiply (<c>np.prod</c>'s
         ///     <c>where=</c>), broadcast against <paramref name="a"/>; null for all of them. Not np.evaluate's own
         ///     <c>where:</c>, which masks the writes of an elementwise result.</param>
-        /// <returns>A reduction node, the root of an expression for <c>np.evaluate</c> or
-        ///     <see cref="Compile()"/>; it computes nothing itself.</returns>
+        /// <returns>A reduction node, an expression for <c>np.evaluate</c> or <see cref="Compile()"/>, or a part of one
+        ///     (<c>x / Sum(x)</c>); it computes nothing itself.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="a"/> is null.</exception>
         /// <remarks>
         ///     NumPy has no pairwise product, so where an overflow meets a zero decides between infinity and NaN, as
@@ -147,8 +148,8 @@ namespace NumSharp.Backends.Iteration
         ///     <c>where=</c>), broadcast against <paramref name="a"/>; null for all of them. Not np.evaluate's own
         ///     <c>where:</c>, which masks the writes of an elementwise result. Needs an
         ///     <paramref name="initial"/>.</param>
-        /// <returns>A reduction node, the root of an expression for <c>np.evaluate</c> or
-        ///     <see cref="Compile()"/>; it computes nothing itself.</returns>
+        /// <returns>A reduction node, an expression for <c>np.evaluate</c> or <see cref="Compile()"/>, or a part of one
+        ///     (<c>x / Sum(x)</c>); it computes nothing itself.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="a"/> is null.</exception>
         /// <remarks>
         ///     There is no minimum of nothing: an empty reduction, and a <paramref name="where"/> without an
@@ -196,8 +197,8 @@ namespace NumSharp.Backends.Iteration
         ///     <c>where=</c>), broadcast against <paramref name="a"/>; null for all of them. Not np.evaluate's own
         ///     <c>where:</c>, which masks the writes of an elementwise result. Needs an
         ///     <paramref name="initial"/>.</param>
-        /// <returns>A reduction node, the root of an expression for <c>np.evaluate</c> or
-        ///     <see cref="Compile()"/>; it computes nothing itself.</returns>
+        /// <returns>A reduction node, an expression for <c>np.evaluate</c> or <see cref="Compile()"/>, or a part of one
+        ///     (<c>x / Sum(x)</c>); it computes nothing itself.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="a"/> is null.</exception>
         /// <remarks>
         ///     There is no maximum of nothing: an empty reduction, and a <paramref name="where"/> without an
@@ -244,8 +245,8 @@ namespace NumSharp.Backends.Iteration
         /// <param name="where">A bool array or expression that selects the elements to average (<c>np.mean</c>'s
         ///     <c>where=</c>), broadcast against <paramref name="a"/>; null for all of them. Not np.evaluate's own
         ///     <c>where:</c>, which masks the writes of an elementwise result.</param>
-        /// <returns>A reduction node, the root of an expression for <c>np.evaluate</c> or
-        ///     <see cref="Compile()"/>; it computes nothing itself.</returns>
+        /// <returns>A reduction node, an expression for <c>np.evaluate</c> or <see cref="Compile()"/>, or a part of one
+        ///     (<c>x / Sum(x)</c>); it computes nothing itself.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="a"/> is null.</exception>
         /// <remarks>
         ///     A NaN gives NaN (<see cref="NanMean(NDExpr, NDAxis?, DType, bool, NDExpr)"/> skips them), and so does
@@ -299,8 +300,8 @@ namespace NumSharp.Backends.Iteration
         ///     itself.</param>
         /// <param name="correction">The array API's name for <paramref name="ddof"/>; null to use that one. Both
         ///     at once is NumPy's <see cref="ValueError"/>.</param>
-        /// <returns>A reduction node, the root of an expression for <c>np.evaluate</c> or
-        ///     <see cref="Compile()"/>; it computes nothing itself.</returns>
+        /// <returns>A reduction node, an expression for <c>np.evaluate</c> or <see cref="Compile()"/>, or a part of one
+        ///     (<c>x / Sum(x)</c>); it computes nothing itself.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="a"/> is null.</exception>
         /// <remarks>
         ///     The variance needs the mean first, so the expression is evaluated once into a temporary, as NumPy's
@@ -356,8 +357,8 @@ namespace NumSharp.Backends.Iteration
         ///     itself.</param>
         /// <param name="correction">The array API's name for <paramref name="ddof"/>; null to use that one. Both
         ///     at once is NumPy's <see cref="ValueError"/>.</param>
-        /// <returns>A reduction node, the root of an expression for <c>np.evaluate</c> or
-        ///     <see cref="Compile()"/>; it computes nothing itself.</returns>
+        /// <returns>A reduction node, an expression for <c>np.evaluate</c> or <see cref="Compile()"/>, or a part of one
+        ///     (<c>x / Sum(x)</c>); it computes nothing itself.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="a"/> is null.</exception>
         /// <remarks>
         ///     Everything else is <see cref="Var(NDExpr, NDAxis?, DType, int, bool, NDExpr, NDExpr, int?)"/>'s.
@@ -399,8 +400,8 @@ namespace NumSharp.Backends.Iteration
         ///     expression is evaluated.</param>
         /// <param name="keepdims">Keep the reduced axes with length 1, so the result broadcasts against the
         ///     expression.</param>
-        /// <returns>A reduction node, the root of an expression for <c>np.evaluate</c> or
-        ///     <see cref="Compile()"/>; it computes nothing itself.</returns>
+        /// <returns>A reduction node, an expression for <c>np.evaluate</c> or <see cref="Compile()"/>, or a part of one
+        ///     (<c>x / Sum(x)</c>); it computes nothing itself.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="a"/> is null.</exception>
         /// <remarks>
         ///     An integer range wider than the dtype WRAPS, as in NumPy: cast the expression first
@@ -443,8 +444,8 @@ namespace NumSharp.Backends.Iteration
         /// <param name="where">A bool array or expression that selects the elements to test (<c>np.any</c>'s
         ///     <c>where=</c>), broadcast against <paramref name="a"/>; null for all of them. Not np.evaluate's own
         ///     <c>where:</c>, which masks the writes of an elementwise result.</param>
-        /// <returns>A reduction node, the root of an expression for <c>np.evaluate</c> or
-        ///     <see cref="Compile()"/>; it computes nothing itself.</returns>
+        /// <returns>A reduction node, an expression for <c>np.evaluate</c> or <see cref="Compile()"/>, or a part of one
+        ///     (<c>x / Sum(x)</c>); it computes nothing itself.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="a"/> is null.</exception>
         /// <remarks>
         ///     The scan stops at the first true element of an answer, so a delegate in the expression may not see
@@ -487,8 +488,8 @@ namespace NumSharp.Backends.Iteration
         /// <param name="where">A bool array or expression that selects the elements to test (<c>np.all</c>'s
         ///     <c>where=</c>), broadcast against <paramref name="a"/>; null for all of them. Not np.evaluate's own
         ///     <c>where:</c>, which masks the writes of an elementwise result.</param>
-        /// <returns>A reduction node, the root of an expression for <c>np.evaluate</c> or
-        ///     <see cref="Compile()"/>; it computes nothing itself.</returns>
+        /// <returns>A reduction node, an expression for <c>np.evaluate</c> or <see cref="Compile()"/>, or a part of one
+        ///     (<c>x / Sum(x)</c>); it computes nothing itself.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="a"/> is null.</exception>
         /// <remarks>
         ///     The scan stops at the first false element of an answer, so a delegate in the expression may not see
@@ -528,8 +529,8 @@ namespace NumSharp.Backends.Iteration
         ///     expression is evaluated.</param>
         /// <param name="keepdims">Keep the reduced axes with length 1, so the result broadcasts against the
         ///     expression.</param>
-        /// <returns>A reduction node, the root of an expression for <c>np.evaluate</c> or
-        ///     <see cref="Compile()"/>; it computes nothing itself.</returns>
+        /// <returns>A reduction node, an expression for <c>np.evaluate</c> or <see cref="Compile()"/>, or a part of one
+        ///     (<c>x / Sum(x)</c>); it computes nothing itself.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="a"/> is null.</exception>
         /// <remarks>
         ///     It is np.count_nonzero, not <c>np.sum(x != 0)</c>, which a <c>Sum</c> of the comparison spells; the
@@ -576,8 +577,8 @@ namespace NumSharp.Backends.Iteration
         /// <param name="where">A bool array or expression that selects the elements to add (<c>np.nansum</c>'s
         ///     <c>where=</c>), broadcast against <paramref name="a"/>; null for all of them. Not np.evaluate's own
         ///     <c>where:</c>, which masks the writes of an elementwise result.</param>
-        /// <returns>A reduction node, the root of an expression for <c>np.evaluate</c> or
-        ///     <see cref="Compile()"/>; it computes nothing itself.</returns>
+        /// <returns>A reduction node, an expression for <c>np.evaluate</c> or <see cref="Compile()"/>, or a part of one
+        ///     (<c>x / Sum(x)</c>); it computes nothing itself.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="a"/> is null.</exception>
         /// <remarks>
         ///     Integers and bool hold no NaN: <c>np.sum</c>. Text too, whose NaN replacement NumPy skips. Evaluating
@@ -628,8 +629,8 @@ namespace NumSharp.Backends.Iteration
         /// <param name="where">A bool array or expression that selects the elements to multiply
         ///     (<c>np.nanprod</c>'s <c>where=</c>), broadcast against <paramref name="a"/>; null for all of them. Not
         ///     np.evaluate's own <c>where:</c>, which masks the writes of an elementwise result.</param>
-        /// <returns>A reduction node, the root of an expression for <c>np.evaluate</c> or
-        ///     <see cref="Compile()"/>; it computes nothing itself.</returns>
+        /// <returns>A reduction node, an expression for <c>np.evaluate</c> or <see cref="Compile()"/>, or a part of one
+        ///     (<c>x / Sum(x)</c>); it computes nothing itself.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="a"/> is null.</exception>
         /// <remarks>
         ///     Integers and bool hold no NaN: <c>np.prod</c>. Evaluating it raises what <c>np.nanprod</c> raises:
@@ -676,8 +677,8 @@ namespace NumSharp.Backends.Iteration
         /// <param name="where">A bool array or expression that selects the elements to average
         ///     (<c>np.nanmean</c>'s <c>where=</c>), broadcast against <paramref name="a"/>; null for all of them. Not
         ///     np.evaluate's own <c>where:</c>, which masks the writes of an elementwise result.</param>
-        /// <returns>A reduction node, the root of an expression for <c>np.evaluate</c> or
-        ///     <see cref="Compile()"/>; it computes nothing itself.</returns>
+        /// <returns>A reduction node, an expression for <c>np.evaluate</c> or <see cref="Compile()"/>, or a part of one
+        ///     (<c>x / Sum(x)</c>); it computes nothing itself.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="a"/> is null.</exception>
         /// <remarks>
         ///     The count and the sum both read the elements, so a float expression is evaluated once into a
@@ -725,8 +726,8 @@ namespace NumSharp.Backends.Iteration
         ///     (<c>np.nanmin</c>'s <c>where=</c>), broadcast against <paramref name="a"/>; null for all of them. Not
         ///     np.evaluate's own <c>where:</c>, which masks the writes of an elementwise result. Needs an
         ///     <paramref name="initial"/>.</param>
-        /// <returns>A reduction node, the root of an expression for <c>np.evaluate</c> or
-        ///     <see cref="Compile()"/>; it computes nothing itself.</returns>
+        /// <returns>A reduction node, an expression for <c>np.evaluate</c> or <see cref="Compile()"/>, or a part of one
+        ///     (<c>x / Sum(x)</c>); it computes nothing itself.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="a"/> is null.</exception>
         /// <remarks>
         ///     NumPy's <c>fmin.reduce</c>. An empty reduction is its <see cref="ValueError"/>. Evaluating it raises
@@ -773,8 +774,8 @@ namespace NumSharp.Backends.Iteration
         ///     (<c>np.nanmax</c>'s <c>where=</c>), broadcast against <paramref name="a"/>; null for all of them. Not
         ///     np.evaluate's own <c>where:</c>, which masks the writes of an elementwise result. Needs an
         ///     <paramref name="initial"/>.</param>
-        /// <returns>A reduction node, the root of an expression for <c>np.evaluate</c> or
-        ///     <see cref="Compile()"/>; it computes nothing itself.</returns>
+        /// <returns>A reduction node, an expression for <c>np.evaluate</c> or <see cref="Compile()"/>, or a part of one
+        ///     (<c>x / Sum(x)</c>); it computes nothing itself.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="a"/> is null.</exception>
         /// <remarks>
         ///     NumPy's <c>fmax.reduce</c>. An empty reduction is its <see cref="ValueError"/>. Evaluating it raises
@@ -815,8 +816,8 @@ namespace NumSharp.Backends.Iteration
         ///     evaluated.</param>
         /// <param name="keepdims">Keep the reduced axes with length 1, so the result broadcasts against the
         ///     expression.</param>
-        /// <returns>A reduction node, the root of an expression for <c>np.evaluate</c> or
-        ///     <see cref="Compile()"/>; it computes nothing itself.</returns>
+        /// <returns>A reduction node, an expression for <c>np.evaluate</c> or <see cref="Compile()"/>, or a part of one
+        ///     (<c>x / Sum(x)</c>); it computes nothing itself.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="a"/> is null.</exception>
         /// <remarks>
         ///     The first of equal elements wins, and the first NaN wins over every number, in the expression's
@@ -846,8 +847,8 @@ namespace NumSharp.Backends.Iteration
         ///     evaluated.</param>
         /// <param name="keepdims">Keep the reduced axes with length 1, so the result broadcasts against the
         ///     expression.</param>
-        /// <returns>A reduction node, the root of an expression for <c>np.evaluate</c> or
-        ///     <see cref="Compile()"/>; it computes nothing itself.</returns>
+        /// <returns>A reduction node, an expression for <c>np.evaluate</c> or <see cref="Compile()"/>, or a part of one
+        ///     (<c>x / Sum(x)</c>); it computes nothing itself.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="a"/> is null.</exception>
         /// <remarks>
         ///     The first of equal elements wins, and the first NaN wins over every number, in the expression's
@@ -881,8 +882,8 @@ namespace NumSharp.Backends.Iteration
         ///     other shape is NumPy's error. Null for a plain mean.</param>
         /// <param name="keepdims">Keep the reduced axes with length 1, so the result broadcasts against the
         ///     expression.</param>
-        /// <returns>A reduction node, the root of an expression for <c>np.evaluate</c> or
-        ///     <see cref="Compile()"/>; it computes nothing itself.</returns>
+        /// <returns>A reduction node, an expression for <c>np.evaluate</c> or <see cref="Compile()"/>, or a part of one
+        ///     (<c>x / Sum(x)</c>); it computes nothing itself.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="a"/> is null.</exception>
         /// <remarks>
         ///     <para>The dtype is NumPy's, keyed on the VALUES: <c>result_type(a, weights, float64)</c> for bool and integers, else
@@ -894,7 +895,8 @@ namespace NumSharp.Backends.Iteration
         ///     second result, which an expression does not have.</para>
         /// </remarks>
         public static NDExpr Average(NDExpr a, NDAxis? axis = null, NDExpr weights = null, bool keepdims = false)
-            => weights is null ? Mean(a, axis, keepdims: keepdims) : new WeightedAverageNode(a, weights, axis, keepdims);
+            => weights is null ? new ReduceNode(NDExprReduceKind.Mean, NotNull(a), new NDExprReduceArguments(axis, keepdims: keepdims, isAverage: true))
+                : new WeightedAverageNode(a, weights, axis, keepdims);
 
         /// <summary>
         ///     <see cref="Average(NDExpr, NDAxis?, NDExpr, bool)"/> with the axis as one <c>int</c>: what a C#
@@ -972,6 +974,9 @@ namespace NumSharp.Backends.Iteration
         /// <summary>np.var / np.std's precomputed mean, or null.</summary>
         internal readonly NDExpr Mean;
 
+        /// <summary>Whether a mean is np.average's without weights: the same numbers, and refusals of its own.</summary>
+        internal readonly bool IsAverage;
+
         /// <summary>Stores the arguments.</summary>
         /// <param name="axis">The axis as given.</param>
         /// <param name="dtype">The requested dtype, or null.</param>
@@ -981,9 +986,11 @@ namespace NumSharp.Backends.Iteration
         /// <param name="where">The mask, or null.</param>
         /// <param name="mean">The precomputed mean, or null.</param>
         /// <param name="correction">The second name for <paramref name="ddof"/>, or null.</param>
+        /// <param name="isAverage">Whether it is np.average's mean.</param>
         internal NDExprReduceArguments(NDAxis? axis, DType dtype = null, int ddof = 0, bool keepdims = false,
-            NDExpr initial = null, NDExpr @where = null, NDExpr mean = null, int? correction = null)
+            NDExpr initial = null, NDExpr @where = null, NDExpr mean = null, int? correction = null, bool isAverage = false)
         {
+            IsAverage = isAverage;
             Axis = axis;
             Dtype = dtype;
             Ddof = ddof;
@@ -1005,7 +1012,40 @@ namespace NumSharp.Backends.Iteration
         internal NDExprReduceArguments WithOperands(NDExpr initial, NDExpr @where, NDExpr mean)
             => ReferenceEquals(initial, Initial) && ReferenceEquals(@where, Where) && ReferenceEquals(mean, Mean)
                 ? this
-                : new NDExprReduceArguments(Axis, Dtype, Ddof, Keepdims, initial, @where, mean, Correction);
+                : new NDExprReduceArguments(Axis, Dtype, Ddof, Keepdims, initial, @where, mean, Correction, IsAverage);
+
+        /// <summary>The shape a reduction leaves.</summary>
+        /// <param name="operand">The shape of what is reduced.</param>
+        /// <param name="axis">The axis, a tuple of them, or null for every one.</param>
+        /// <param name="keepdims">Whether the reduced axes stay with length 1.</param>
+        /// <param name="result">Receives it.</param>
+        /// <returns>False for an axis that the function refuses: out of range, or named twice.</returns>
+        internal static bool TryReduce(in Shape operand, NDAxis? axis, bool keepdims, out Shape result)
+        {
+            result = default;
+            var dims = operand.dimensions;
+            int nd = dims.Length;
+            var isReduced = new bool[nd];
+            if (axis is not { } given)
+                Array.Fill(isReduced, true);
+            else if (nd > 0 || given.IsTuple || given[0] is not (0 or -1))   // NumPy lets axis 0 and -1 of a number pass
+                for (int i = 0; i < given.Count; i++)
+                {
+                    int ax = given[i] < 0 ? given[i] + nd : given[i];
+                    if (ax < 0 || ax >= nd || isReduced[ax])
+                        return false;
+                    isReduced[ax] = true;
+                }
+
+            var left = new List<long>(nd);
+            for (int d = 0; d < nd; d++)
+                if (!isReduced[d])
+                    left.Add(dims[d]);
+                else if (keepdims)
+                    left.Add(1);
+            result = new Shape(left.ToArray(), copy: false);
+            return true;
+        }
 
         /// <summary>Binds the expressions, in the order every pass visits them: initial, where, mean, after the reduced
         ///     expression.</summary>
@@ -1035,7 +1075,7 @@ namespace NumSharp.Backends.Iteration
         {
             h.Add(Axis is { } axis ? (ulong)(uint)axis.GetHashCode() : ulong.MaxValue);
             h.Add((Keepdims ? 1UL : 0UL) | (Initial is null ? 0UL : 2UL) | (Where is null ? 0UL : 4UL) | (Mean is null ? 0UL : 8UL)
-                  | (Correction is null ? 0UL : 16UL) | (Dtype is null ? 0UL : 32UL));
+                  | (Correction is null ? 0UL : 16UL) | (Dtype is null ? 0UL : 32UL) | (IsAverage ? 64UL : 0UL));
             h.Add((ulong)(long)Ddof);
             if (Correction is int correction)
                 h.Add((ulong)(long)correction);
@@ -1052,7 +1092,7 @@ namespace NumSharp.Backends.Iteration
         /// <returns>True when every argument agrees.</returns>
         internal bool StructureEquals(NDExprReduceArguments bound, NDExprOperandScratch operands)
         {
-            return Nullable.Equals(Axis, bound.Axis) && Keepdims == bound.Keepdims && Ddof == bound.Ddof
+            return Nullable.Equals(Axis, bound.Axis) && Keepdims == bound.Keepdims && Ddof == bound.Ddof && IsAverage == bound.IsAverage
                    && Correction == bound.Correction && Equals(Dtype, bound.Dtype)
                    && Same(Initial, bound.Initial) && Same(Where, bound.Where) && Same(Mean, bound.Mean);
 
@@ -1068,6 +1108,7 @@ namespace NumSharp.Backends.Iteration
         {
             if (Axis is { } axis) sb.Append("_ax").Append(axis);
             if (Keepdims) sb.Append("_kd");
+            if (IsAverage) sb.Append("_avg");
             if (Dtype is not null) sb.Append("_dt").Append(Dtype);
             if (Ddof != 0) sb.Append("_dd").Append(Ddof);
             if (Correction is int correction) sb.Append("_co").Append(correction);
@@ -1087,7 +1128,7 @@ namespace NumSharp.Backends.Iteration
     }
 
     // =========================================================================
-    // Node: ReduceNode — root-only reduction over an elementwise tree (see the file header).
+    // Node: ReduceNode — a reduction over an elementwise tree (see the file header).
     //
     // dtype rules without dtype= (NumPy 2.5.4, probed):
     //   sum/prod: bool/int→int64, uint→uint64, floats preserved
@@ -1096,7 +1137,7 @@ namespace NumSharp.Backends.Iteration
     // =========================================================================
 
     /// <summary>
-    ///     A reduction of an expression, the root of its tree: the call of a NumPy function over the array the expression
+    ///     A reduction of an expression: the call of a NumPy function over the array the expression
     ///     stands for. Build one with a factory (<see cref="NDExpr.Sum(NDExpr, NDAxis?, DType, bool, NDExpr, NDExpr)"/> and its
     ///     siblings), which knows the function's keywords and rewrites.
     /// </summary>
@@ -1223,29 +1264,27 @@ namespace NumSharp.Backends.Iteration
         /// <summary>Never SIMD: a reduction has no elementwise vector body; the host drives it.</summary>
         internal override bool HasSimd => false;
 
-        /// <summary>A reduction is driven by np.evaluate as the tree root; it emits no elementwise value.</summary>
+        /// <summary>A reduction needs its operand whole, so it has no value per element: np.evaluate runs it before the loop that
+        ///     reads it.</summary>
         /// <param name="il">Unused.</param>
         /// <param name="ctx">Unused.</param>
-        /// <exception cref="InvalidOperationException">Always.</exception>
+        /// <exception cref="InvalidOperationException">Always: only a raw kernel
+        ///     (<see cref="NDExpr.Compile(NPTypeCode[], NPTypeCode, string)"/>) asks.</exception>
         public override void EmitScalar(ILGenerator il, NDExprCompileContext ctx)
-            => throw new InvalidOperationException(
-                $"Reduction nodes are driven by np.evaluate as the tree root — " +
-                $"{_kind} cannot be emitted as an elementwise value.");
+            => throw new InvalidOperationException($"The reduction {_kind} needs its operand whole, so it has no element-wise kernel. Evaluate the expression with np.evaluate.");
 
-        /// <summary>A reduction has no vector path; it is driven by np.evaluate.</summary>
+        /// <summary>A reduction has no vector path either (see <see cref="EmitScalar"/>).</summary>
         /// <param name="il">Unused.</param>
         /// <param name="ctx">Unused.</param>
         /// <exception cref="InvalidOperationException">Always.</exception>
-        public override void EmitVector(ILGenerator il, NDExprCompileContext ctx)
-            => throw new InvalidOperationException(
-                "Reduction nodes have no vector path — they are driven by np.evaluate.");
+        public override void EmitVector(ILGenerator il, NDExprCompileContext ctx) => EmitScalar(il, ctx);
 
         /// <summary>Folds the node into a text signature: the kind, every argument and the reduced expression.</summary>
         /// <param name="sb">The signature.</param>
         /// <param name="nodes">Writes the operands.</param>
         internal override void WriteNode(StringBuilder sb, NDExprSignature nodes)
         {
-            sb.Append("Reduce").Append(_kind);
+            sb.Append(_nanFamily ? "ReduceNan" : "Reduce").Append(_kind);
             _args.WriteNode(sb, nodes);
             sb.Append('(');
             nodes.Write(_child);
@@ -1354,11 +1393,11 @@ namespace NumSharp.Backends.Iteration
     }
 
     // =========================================================================
-    // Node: WeightedAverageNode — root-only weighted average over TWO trees
+    // Node: WeightedAverageNode — a weighted average over TWO trees
     // (plan P2 M4c-average). np.average(values, weights) = Σ(values·weights) / Σ(weights).
     //
     // Unlike every other reduction it reduces over TWO operand trees, which the single-child
-    // ReduceNode cannot carry — so it is its own root node, host-computed. NumPy's np.average is a
+    // ReduceNode cannot carry — so it is a node of its own, host-computed. NumPy's np.average is a
     // function with rules about its operands, not a formula over their broadcast: weights of another
     // shape than the values' must be the reduced axis's, and stand along it. So the host needs each
     // tree's OWN shape (NDExprProgram.AvgValues / AvgWeights). Trees of one shape stream NumPy's two
@@ -1372,10 +1411,9 @@ namespace NumSharp.Backends.Iteration
     // =========================================================================
 
     /// <summary>
-    /// A root-only fused weighted average <c>Σ(values·weights) / Σ(weights)</c> over two elementwise
+    /// A fused weighted average <c>Σ(values·weights) / Σ(weights)</c> over two elementwise
     /// sub-trees (<see cref="NDExpr.Average(NDExpr, NDAxis?, NDExpr, bool)"/>), with <c>np.average</c>'s own rules for weights of
-    /// another shape. Like <see cref="ReduceNode"/> it is host-driven (no elementwise emit) and must be the root of the
-    /// expression.
+    /// another shape. Like <see cref="ReduceNode"/> it is host-driven and has no element-wise kernel.
     /// </summary>
     public sealed partial class WeightedAverageNode : NDExpr
     {
@@ -1414,21 +1452,19 @@ namespace NumSharp.Backends.Iteration
         /// <summary>Never SIMD — a reduction has no elementwise vector body; the host drives it.</summary>
         internal override bool HasSimd => false;
 
-        /// <summary>A weighted average is host-driven as the tree root; it emits no elementwise scalar value.</summary>
-        /// <param name="il">Unused.</param>
-        /// <param name="ctx">Unused.</param>
-        /// <exception cref="InvalidOperationException">Always — the node is driven by np.evaluate, never emitted.</exception>
-        public override void EmitScalar(ILGenerator il, NDExprCompileContext ctx)
-            => throw new InvalidOperationException(
-                "np.average is driven by np.evaluate as the tree root — it cannot be emitted as an elementwise value.");
-
-        /// <summary>A weighted average has no vector path — it is driven by np.evaluate.</summary>
+        /// <summary>A weighted average needs its operands whole, so it has no value per element (see
+        ///     <see cref="ReduceNode.EmitScalar"/>).</summary>
         /// <param name="il">Unused.</param>
         /// <param name="ctx">Unused.</param>
         /// <exception cref="InvalidOperationException">Always.</exception>
-        public override void EmitVector(ILGenerator il, NDExprCompileContext ctx)
-            => throw new InvalidOperationException(
-                "Weighted-average nodes have no vector path — they are driven by np.evaluate.");
+        public override void EmitScalar(ILGenerator il, NDExprCompileContext ctx)
+            => throw new InvalidOperationException("np.average needs its operands whole, so it has no element-wise kernel. Evaluate the expression with np.evaluate.");
+
+        /// <summary>A weighted average has no vector path either.</summary>
+        /// <param name="il">Unused.</param>
+        /// <param name="ctx">Unused.</param>
+        /// <exception cref="InvalidOperationException">Always.</exception>
+        public override void EmitVector(ILGenerator il, NDExprCompileContext ctx) => EmitScalar(il, ctx);
 
         /// <summary>Fold the node's identity into a structural signature (axis / keepdims + both children).</summary>
         /// <param name="sb">The signature builder.</param>

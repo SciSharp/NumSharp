@@ -34,7 +34,7 @@ namespace NumSharp.Backends
         /// <paramref name="owned1"/>. Always a plain array: the engine's functions compute with NumPy's ndarray rules, and a
         /// numpy.matrix operand answers with its class's own only where the caller's call was np.sum(matrix) itself.</returns>
         /// <exception cref="IncorrectShapeException">A computed sub-tree's operands do not broadcast.</exception>
-        /// <remarks>A sub-tree with a reduction at its root (np.var's <c>mean=</c>) is that reduction's own evaluation.</remarks>
+        /// <remarks>A sub-tree with a reduction at its root is that reduction's own evaluation.</remarks>
         private NDArray StatementOperand(NDExprStatementOperand operand, NDArray[] inputs, out NDArray owned1, out NDArray owned2)
         {
             owned1 = owned2 = null;

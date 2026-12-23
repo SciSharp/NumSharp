@@ -16186,6 +16186,34 @@ _EV_COMBINATOR = {
 
 _EV_TOKEN = re.compile(r"\s*([A-Za-z_][A-Za-z0-9_]*(?::[^,()]+)?|[(),])")
 
+# A reduction inside a tree (evaluate_statements, block S2): red_<function> and its keywords, _a<axes> (0x2 for a tuple, 0x for one of
+# one axis, m1 for -1), _k (keepdims), _d<n> (ddof), _t<dtype>; and the ones that are arguments of the token behind what is reduced, in
+# this order: _w (where), _i (initial), _m (mean), and np.average's weights.
+_EV_RED = re.compile(r"red_(count_nonzero|[a-z]+)((?:_[a-z][A-Za-z0-9]*)*)$")
+
+
+def _ev_red(tok, args):
+    """The np.* call of a red_ token."""
+    function, options = _EV_RED.match(tok).groups()
+    options, rest, kw = options.split("_")[1:], list(args[1:]), {}
+    for o in options:
+        if o[0] == "a":
+            axes = [int(a.replace("m", "-")) for a in o[1:].split("x") if a]
+            kw["axis"] = axes[0] if len(axes) == 1 and not o.endswith("x") else tuple(axes)
+        elif o == "k":
+            kw["keepdims"] = True
+        elif o[0] == "d":
+            kw["ddof"] = int(o[1:])
+        elif o[0] == "t":
+            kw["dtype"] = np.dtype(o[1:])
+    for o, name in (("w", "where"), ("i", "initial"), ("m", "mean")):
+        if o in options:
+            kw[name] = rest.pop(0)
+    if function == "average" and rest:
+        kw["weights"] = rest.pop(0)
+    assert not rest, f"{tok} has arguments to spare"
+    return getattr(np, function)(args[0], **kw)
+
 
 def _ev_tokens(expr):
     pos, out = 0, []
@@ -16275,6 +16303,8 @@ def _ev_eval_tree(expr, operands, named, order=None):
             s = tok[len("round_"):]
             d = -int(s[1:]) if s.startswith("m") else int(s)
             return np.round(np.asarray(args[0]), d)
+        if tok.startswith("red_"):
+            return _ev_red(tok, args)
         if tok in _EV_BINARY:
             return _EV_BINARY[tok](*args)
         if tok in _EV_UNARY:
@@ -18207,6 +18237,111 @@ def gen_evaluate_statements():
         ops = [_ev2_operand(rng, shape, dt), _ev2_operand(rng, shape, dt), (keys, keys)][:3 if "in2" in expr else 2]
         reduce = {"kind": str(rng.choice(["sum", "max", "count_nonzero"])), "axis": None if rng.random() < 0.5 else 0, "keepdims": bool(rng.random() < 0.3)} if i % 5 == 4 else None
         emit(expr, ops, "composed", params={"reduce": reduce} if reduce else {"strides": True}, cid_tag=f"s1/{dt}")
+
+    # ---- S2. reductions inside an expression (fix of 2026-12-23) ---------------------------------------------------
+    # A reduction below the root is a statement of its own: its value is there before the loop that reads it. The formulas one
+    # writes, over every dtype in four layouts with their strides; then random trees with reductions anywhere, over shapes that do
+    # not always fit, so that which statement NumPy refuses first is compared as well.
+    rec.verbatim += ("could not be broadcast together", "objects cannot be broadcast to a single shape")
+    formulas = ["div(sub(in0,red_mean(in0)),red_std(in0))", "div(in0,red_sum(in0))", "div(in0,red_max_a1_k(in0))", "sqrt(red_sum(square(in0)))", "m=sub(in0,red_max_a1_k(in0))|e=exp(m)|div(e,red_sum_a1_k(e))",
+                "mu=red_mean_am1_k(in0)|div(sub(in0,mu),sqrt(add(red_var_am1_k(in0),lf:1e-05)))", "where(gt(in0,red_mean(in0)),in0,li:0)", "sub(in0,red_mean_a1_k(in0))", "sub(in0,red_mean_a0(in0))",
+                "div(sub(in0,red_min_a0(in0)),red_ptp_a0(in0))", "red_max(red_sum_a1(mul(in0,in0)))", "red_sum(abs(sub(in0,red_mean_a0(in0))))", "red_mean(red_std_a1(in0))", "eq(in0,red_max_a1_k(in0))", "add(red_argmax_a1(in0),li:1)",
+                "div(red_count_nonzero_a0(gt(in0,li:2)),red_count_nonzero(in0))", "land(red_any_a1_k(gt(in0,li:3)),red_all_a0_k(in0))", "sub(in0,red_average_a1_k(in0,in0))", "sub(red_sum_a0_k_w(in0,gt(in0,red_mean(in0))),in0)",
+                "red_var_a1_m(in0,red_mean_a1_k(in0))", "add(red_max_a0_i(in0,red_min(in0)),in0)", "mul(red_prod_a0x1(in0),in0)", "add(red_nansum_a0(in0),red_nanmax(in0))", "sub(in0,red_mean_a1_k_tfloat32(in0))", "red_std_a0_d1(sub(in0,red_min(in0)))",
+                "where(red_any(gt(in0,li:200)),in0,neg(in0))", "add(in0,red_sum(li:3))", "red_sum(red_sum_a0(red_sum_a0(in0)))", "pow(in0,red_argmin_a1_k(in0))", "clip(in0,red_min_a0(in0),red_mean(in0))"]
+    for dt in dtypes:
+        base = _ev2_values(dt)
+        base = np.where(np.isfinite(base), base, 3).astype(dt) if dt[0] in "fc" else base
+        layouts = {"c": (base, base), "f": _ev2_f(base), "reversed": (base, base[::-1, ::-1]), "step2": (base, base[:, ::2])}
+        for expr in formulas:
+            for ln, pair in layouts.items():
+                emit(expr, [pair], ln, params={} if expr.startswith(("red_", "sqrt(red_")) else {"strides": True}, cid_tag=f"s2/{dt}")
+    # NaN and infinities on the way through
+    for dt in ("float16", "float32", "float64", "complex128"):
+        base = _ev2_values(dt)
+        for expr in formulas:
+            emit(expr, [(base, base)], "special", cid_tag=f"s2/{dt}")
+
+    rng = np.random.default_rng(23)
+    kinds = ["sum", "mean", "max", "min", "prod", "any", "count_nonzero", "std", "ptp", "argmax", "nansum", "average"]
+
+    def _s2_tree(size, leaves, nd):
+        """A random tree with size operations over leaves operands of at most nd axes."""
+        if size == 0:
+            return f"in{int(rng.integers(0, leaves))}"
+        k = int(rng.integers(0, size))
+        sub = lambda n: _s2_tree(n, leaves, nd)
+        if rng.random() < 0.38:
+            picked = [int(a) for a in rng.choice(nd, 1 if rng.random() < 0.8 else min(nd, 2), replace=rng.random() < 0.05)]
+            axes = "" if rng.random() < 0.35 else "_a" + "x".join(str(a if rng.random() < 0.6 else a - nd).replace("-", "m") for a in picked)
+            keep = "_k" if rng.random() < 0.55 else ""
+            kind = str(rng.choice(kinds))
+            if kind == "argmax" and "x" in axes:
+                kind = "max"
+            if kind in ("sum", "mean", "any") and rng.random() < 0.2:
+                return f"red_{kind}{axes}{keep}_w({sub(size - 1 - k)},gt({sub(k)},li:2))"
+            return f"red_{kind}{axes}{keep}({sub(size - 1)})"
+        op = str(rng.choice(["add", "mul", "sub", "max", "where", "gt", "abs", "neg", "square", "cast", "lit"]))
+        if op in ("abs", "neg", "square"):
+            return f"{op}({sub(size - 1)})"
+        if op == "cast":
+            return f"cast_{rng.choice(['float32', 'float64', 'int32'])}({sub(size - 1)})"
+        if op == "lit":
+            return f"mul({sub(size - 1)},{rng.choice(['li:2', 'lf:0.5', 'li:-1'])})"
+        if op == "where":
+            return f"where(gt({sub(0)},li:1),{sub(k)},{sub(size - 1 - k)})"
+        return f"{op}({sub(k)},{sub(size - 1 - k)})"
+
+    def _s2_refuses_dtype(expr, operands):
+        """Whether NumPy has no loop for a statement of a tree, or a number does not fit its dtype."""
+        try:
+            _ev_eval(expr, operands)
+        except (TypeError, OverflowError):
+            return True
+        except Exception:
+            pass
+        return False
+
+    made = 0
+    while made < 1600:
+        shape = [int(rng.choice([1, 2, 3, 4, 5])) for _ in range(int(rng.integers(1, 4)))]
+        if rng.random() < 0.04:
+            shape[int(rng.integers(0, len(shape)))] = 0
+        leaves = int(rng.integers(1, 4))
+        expr = _s2_tree(int(rng.integers(2, 8)), leaves, len(shape))
+        if "red_" not in expr:
+            continue
+        dt = str(rng.choice(["float64", "float64", "float64", "float32", "float16", "int32", "int8", "uint8", "bool", "complex128"]))
+        # np.evaluate types a whole expression before it looks at a shape, so a tree with a refusal of a dtype gets shapes that fit:
+        # no axes, no empty operands.
+        whole = re.sub(r"(red_\w*?)_a\w*?(_k\b|_w\b|\()", r"\1\2", expr)
+        fits = _s2_refuses_dtype(whole, [np.ones((2, 2), dt)] * leaves)
+        if fits and "red_ptp" in expr:
+            continue                                # np.ptp of a bool refuses when it runs, behind every refusal of the typing
+        if fits:
+            expr, shape = whole, [max(d, 1) for d in shape]
+        ops = [_ev2_operand(rng, shape if fits or rng.random() < 0.8 else [int(d) + 1 for d in shape], dt, floats=(0.5, 1, 2, 3.25, -1, -1.75, 4, 1e5, 0.1), ints=(0, 1, 2, 3, 4, 5, 9)) for _ in range(leaves)]
+        emit(expr, ops, "random", params={} if expr.startswith("red_") else {"strides": True}, cid_tag=f"s2/{dt}")
+        made += 1
+
+    # order=, out= and where= go to the last statement
+    for i, (expr, order) in enumerate((e, o) for e in ("add(in0,red_sum_a0(in0))", "sub(in0,red_mean_a1_k(in0))", "mul(red_max_a0_k(in0),in1)", "neg(mul(in0,red_sum(in1)))", "add(red_sum_a0(in0),red_max_a1(in1))") for o in "ACFK"):
+        for shape in ([3, 4], [4, 4], [4, 1], [1, 5]):
+            for ln in ("c", "f", "gap", "mixed"):
+                v = [np.arange(1, 1 + int(np.prod(shape)), dtype="float64").reshape(shape) / (3 + k) for k in range(2)]
+                pairs = [_ev2_f(a) if ln == "f" or ln == "mixed" and k else (a, a) for k, a in enumerate(v)]
+                if ln == "gap":
+                    wide = [np.repeat(a.T, 2, axis=1) for a in v]
+                    pairs = [(w, w[:, ::2].T) for w in wide]
+                emit(expr, pairs, f"order/{ln}", params={"strides": True, "order": order}, cid_tag="s2")
+    for expr in ("sub(in0,red_mean_a0(in0))", "div(in0,red_max(in0))", "where(gt(in0,red_mean(in0)),in0,li:0)"):
+        for dt in ("float64", "float32", "int32"):
+            a = (np.arange(12).reshape(3, 4) * 7 % 5).astype(dt)
+            for odt in ("float64", "float32"):
+                for masked in (False, True):
+                    prior = np.full((3, 4), 9, odt)
+                    mask = np.arange(12).reshape(3, 4) % 3 == 0
+                    emit(expr, [(a, a)], "out", out=(prior, prior), where=(mask, mask) if masked else None, cid_tag=f"s2/{dt}/{odt}")
 
     return rec.finish()
 

@@ -3565,7 +3565,8 @@ namespace NumSharp.Backends.Iteration
         /// <summary>The same call over other arguments, its object under a number.</summary>
         /// <param name="source">The node to copy.</param>
         /// <param name="args">One argument per parameter; read into an array of the node's own.</param>
-        /// <param name="number">The object's number, or -1 for a static method.</param>
+        /// <param name="number">The object's number; -1 for a static method, and for a copy that holds the object as
+        ///     <paramref name="source"/> does (<see cref="NDExprBindContext.KeepsLeaves"/>).</param>
         private CallNode(CallNode source, NDExpr[] args, int number)
         {
             _isOfLibrary = source._isOfLibrary;
@@ -3574,7 +3575,8 @@ namespace NumSharp.Backends.Iteration
             _calleeType = source._calleeType;
             _signature = source._signature;
             _number = number;
-            _args = ReadsAll(args, holdsCallee: number >= 0);
+            _callee = number < 0 ? source._callee : null;
+            _args = ReadsAll(args, holdsCallee: number >= 0 || _callee is not null);
         }
 
         /// <summary>Whether invoking a delegate runs one method and nothing else.</summary>

@@ -29,7 +29,9 @@ namespace NumSharp.Backends
     ///   • a root ReduceNode (NDExpr.Sum/Prod/Min/Max/Mean/...) is NumPy's
     ///     function over the tree's values: streamed in the function's own
     ///     schedule when the operands allow (sum(a*b) never writes a*b), the
-    ///     function itself otherwise (DefaultEngine.Evaluate.Reduce.cs).
+    ///     function itself otherwise (DefaultEngine.Evaluate.Reduce.cs). One
+    ///     inside the tree, (x - mean(x)) / std(x), is computed the same way
+    ///     before the pass that reads it (DefaultEngine.Evaluate.StatementPlan.cs).
     ///
     /// Per call, everything that depends only on the tree and the operand dtypes
     /// — binding, the typing pass, the vector plan, the kernel — comes from a
@@ -373,10 +375,10 @@ namespace NumSharp.Backends
             if (options.HasTextDtype || (@out is not null && @out.typecode == NPTypeCode.String))
                 return EvaluateIntoText(program, inputs, @out, options);
 
-            // The nodes that are NumPy statements of their own run before the remainder (NDExpr.Statements.cs): a float
-            // fmax / fmin, whose answers depend on NumPy's inner-loop calls, and a delegate's value NumPy computes once.
+            // The nodes that are NumPy statements of their own run before the remainder (NDExpr.Statements.cs): a reduction inside the
+            // expression, a float fmax / fmin, whose answers depend on NumPy's inner-loop calls, a delegate's value NumPy computes once.
             if (program.StatementPlan is not null)
-                return EvaluateStatementPlan(program, program.StatementPlan, inputs, @out, options);
+                return EvaluateStatementPlan(program, program.StatementPlanFor(inputs), inputs, @out, options);
 
             // A part over an operand that this call repeats is a statement over that operand's own elements (NDExpr.Repeats.cs).
             if (PartsToEvaluateFirst(program, inputs) is { } parts)

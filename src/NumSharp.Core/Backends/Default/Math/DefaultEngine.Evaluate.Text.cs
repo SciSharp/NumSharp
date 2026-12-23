@@ -167,9 +167,9 @@ namespace NumSharp.Backends
 #pragma warning disable NDW012 // not a leak: FinishResult takes the natural result (owned: true) and returns it or releases it on every path
             var natural = EvaluateCore(program, inputs, null, options.ForNaturalResult());
 #pragma warning restore NDW012
-            var rule = program.Reduce is { } reduce
+            var rule = program.Bound is ReduceNode reduce
                 ? new ReductionOut(ReduceUfuncName(reduce.Kind), reduce.Arguments.Axis is null, reduce.Arguments.Keepdims)
-                : program.Average is { } average ? new ReductionOut("add", average.Axis is null, average.Keepdims)
+                : program.Bound is WeightedAverageNode average ? new ReductionOut("add", average.Axis is null, average.Keepdims)
                 : default;
 #pragma warning disable NDW012 // not a leak: IteratorOperands hands back the call's own operands (a subset of inputs), named by an error only
             return FinishResult(natural, owned: true, @out, options, program.IteratorOperands(inputs), rule);
@@ -463,8 +463,9 @@ namespace NumSharp.Backends
             for (int i = 0; i < given.Length; i++)
                 given[i] = plan.RemainderInput(operand.Inputs[i], inputs, results);
             var childProgram = operand.Tree.GetProgram(given, out var ops);
-            if (childProgram.IsReduction)   // np.var's mean= as a reduction of its own
-                return owned1 = EvaluateCore(childProgram, ops, null);
+            // A reduction, or statements of its own, whose operands need not fit together: evaluated as np.evaluate would.
+            if (childProgram.IsReduction || childProgram.StatementPlan is not null)
+                return owned1 = EvaluateCore(childProgram, ops, null, NDEvaluateOptions.OfHandle);
 #pragma warning disable NDW012 // not a leak: IteratorOperands hands back the call's own operands (a subset of ops), which the caller holds
             var view = MaterializeChildNumPyLayout(childProgram, ops, childProgram.IteratorOperands(ops), out var buffer);
 #pragma warning restore NDW012

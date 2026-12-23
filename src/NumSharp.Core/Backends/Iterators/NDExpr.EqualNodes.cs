@@ -22,7 +22,8 @@ using System.Text;
 //   • parts in different branches. An element-by-element kernel computes one branch of a where for each element, so a part
 //     of the first branch and an equal one of the second are never both computed; merged, the value would be needed before the
 //     branch, for every element. A part is merged into an equal one only where that one is computed anyway: in the same block
-//     of code or in one around it.
+//     of code or in one around it. A reduction and any other statement of its own is computed before the kernel starts, in
+//     whatever branch it is written, so equal ones are always one.
 // =============================================================================
 
 namespace NumSharp.Backends.Iteration
@@ -43,6 +44,9 @@ namespace NumSharp.Backends.Iteration
 
         /// <summary>Per node that is given up, the equal one that takes its place.</summary>
         private readonly NDExprNodeMap<NDExpr> _instead = new();
+
+        /// <summary>The body of the kernel, around every branch.</summary>
+        private readonly NDExprSharedNodes.Block _body = new(null, null);
 
         /// <summary>Only <see cref="Merge"/> makes one.</summary>
         private NDExprEqualNodes()
@@ -81,16 +85,16 @@ namespace NumSharp.Backends.Iteration
             foreach (var node in order)
             {
                 int number = _equal.Count;
-                // A test for nonzero that a reduction asks of its operand is marked as such, which its text does not say; the
-                // reductions themselves have settings that it leaves out.
-                bool own = node.Holds(NDExprContent.Call) || node is ReduceNode or WeightedAverageNode || node is ComparisonNode { NonzeroTestOperand: not null };
-                if (!own)
+                if (!node.Holds(NDExprContent.Call))
                 {
                     text.Clear();
                     node.WriteNode(text, signature);
-                    // a == b and Equal(a, b) have one kernel, and two answers for text beside numbers.
+                    // a == b and Equal(a, b) have one kernel, and two answers for text beside numbers. A test for nonzero that a
+                    // reduction asks of its operand (np.count_nonzero) is not the caller's own x != 0 (np.sum of it).
                     if (node is ComparisonNode { IsOperator: true })
                         text.Append("op");
+                    else if (node is ComparisonNode { IsTruthTest: true })
+                        text.Append("truth");
                     if (!known.TryAdd(text.ToString(), number))
                     {
                         number = known[text.ToString()];
@@ -112,7 +116,7 @@ namespace NumSharp.Backends.Iteration
         /// <param name="root">The expression.</param>
         private void Choose(NDExpr root)
         {
-            _blocks.Set(root, new NDExprSharedNodes.Block(null, null));
+            _blocks.Set(root, _body);
             var stay = new List<(NDExpr Node, NDExprSharedNodes.Block Block)>();
             for (int number = _equal.Count - 1; number >= 0; number--)
             {
@@ -162,6 +166,8 @@ namespace NumSharp.Backends.Iteration
                     from = k - conditions < conditions ? branches[k - conditions] : around;
 
                 var operand = node.OperandAt(k);
+                if (operand is ReduceNode or WeightedAverageNode or ArrayFunctionNode)
+                    from = _body;
                 if (!operand.IsLeaf && !_blocks.TryAdd(operand, from, out var known))
                     _blocks.Set(operand, NDExprSharedNodes.Block.Around(known, from));
             }

@@ -60,7 +60,8 @@ namespace NumSharp.Backends
         /// <param name="out">The call's <c>out=</c>, which keeps its own layout; null for a fresh result.</param>
         /// <param name="options">The keywords.</param>
         /// <returns>The keywords the evaluation runs with. A reduction's stay as they are, for it to refuse; so do those of a program
-        /// over text, whose last statement answers for itself (<see cref="AnyOrderOfStage"/>).</returns>
+        /// over text, whose last statement answers for itself (<see cref="AnyOrderOfStage"/>), and of one that runs in statements:
+        /// what its last one reads is known when the others have run (<see cref="EvaluateStatementPlan"/>).</returns>
         /// <exception cref="ArgumentException">The mask is no bool array, or the operands do not fit together: the refusals of the
         /// evaluation itself.</exception>
         /// <remarks>
@@ -71,7 +72,7 @@ namespace NumSharp.Backends
         /// </remarks>
         private static NDEvaluateOptions ResolveAnyOrder(NDExprProgram program, NDArray[] inputs, NDArray @out, in NDEvaluateOptions options)
         {
-            if (options.Order is not ('A' or 'a') || @out is not null || program.TextPlan is not null || program.IsReduction)
+            if (options.Order is not ('A' or 'a') || @out is not null || program.TextPlan is not null || program.StatementPlan is not null || program.IsReduction)
                 return options;
             if (options.HasWhere)
                 ValidateWhereMask(options.Where);

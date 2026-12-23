@@ -10,8 +10,9 @@ namespace NumSharp.Backends
         // The statements np.evaluate runs before its fused kernel (NDExpr.Statements.cs)
         // =============================================================================
         //
-        // A float fmax / fmin is NumPy's own np.fmax / np.fmin call (parity QA-20) and a delegate's value that several
-        // statements read is NumPy's own `v = f(x)`. The operands are evaluated as NumPy's unfused sequence would hold them (a
+        // A reduction inside the expression is NumPy's own `m = np.mean(x)`, a float fmax / fmin its own np.fmax / np.fmin call
+        // (parity QA-20), and a delegate's value that several statements read its own `v = f(x)`. The operands are evaluated as
+        // NumPy's unfused sequence would hold them (a
         // leaf as it is, a literal as a Python scalar, a computed subtree in the fresh layout NumPy's ufunc allocates), the
         // statement runs over them, and the remainder over the results is an ordinary program. When the expression IS one
         // fmax / fmin, its call takes out= and where= itself, because NumPy's masked or out= call has positions of its own.
@@ -49,15 +50,29 @@ namespace NumSharp.Backends
             // A root statement with no keyword is the answer in the layout NumPy gives it, unless an internal evaluation wants
             // the fused one's (C, or F over F operands).
             bool isAnswer = rootIsLast && @out is null && options.IsCallerKeepOrder && !options.HasWhere && !options.HasDtype;
+            var keywords = options;
 
             NDArray returned = null;
             try
             {
                 for (int k = 0; k < count; k++)
                 {
-                    bool last = k == count - 1;
-                    all[n + k] = RunStatement(plan.Statements[k], all, keywordsToRoot && last ? @out : null,
-                        keywordsToRoot && last ? options.Where : null, keepsLayout: rootIsLast && last && !isAnswer, out behind[k]);
+                    bool last = k == count - 1, isColumnMajor;
+                    try
+                    {
+                        all[n + k] = RunStatement(plan.Statements[k], all, keywordsToRoot && last ? @out : null,
+                            keywordsToRoot && last ? options.Where : null, keepsLayout: rootIsLast && last && !isAnswer, out behind[k], out isColumnMajor);
+                    }
+                    catch (Exception) when (FirstMisfit(program, inputs, null, null, before: plan.Nodes[k]) is { } first)
+                    {
+                        // NumPy would have come to an elementwise statement that does not fit before this one: the remainder has
+                        // yet to compute it.
+                        throw first;
+                    }
+
+                    // order='A' asks the operands of the last statement, which is this one or the remainder's.
+                    if (rootIsLast && last && @out is null && options.Order is 'A' or 'a')
+                        keywords = options.WithOrder(isColumnMajor && options.Where?.Shape.IsFContiguous != false ? 'F' : 'C');
                 }
 
                 if (keywordsToRoot)
@@ -73,7 +88,7 @@ namespace NumSharp.Backends
                 for (int i = 0; i < remainderOps.Length; i++)
                     remainderOps[i] = all[plan.RemainderInputs[i]];
                 var remainder = plan.Remainder.GetProgram(remainderOps, out var remainderInputs);
-                return returned = EvaluateCore(remainder, remainderInputs, @out, options);
+                return returned = EvaluateCore(remainder, remainderInputs, @out, ResolveAnyOrder(remainder, remainderInputs, @out, keywords));
             }
             finally
             {
@@ -153,14 +168,16 @@ namespace NumSharp.Backends
         /// be the one NumPy holds: its layout decides a later np.fmax's calls and a reduction's order.</param>
         /// <param name="buffer">Receives the buffer behind the result when the result is a view of one this call made, or null;
         /// the caller releases it after the result.</param>
+        /// <param name="isColumnMajor">Receives whether every operand is F-contiguous, which is what order='A' asks.</param>
         /// <returns>The result, the caller's to release unless it is <paramref name="out"/>.</returns>
         /// <exception cref="IncorrectShapeException">The operands do not broadcast.</exception>
         /// <exception cref="TypeError">out= cannot hold the result's dtype.</exception>
         /// <exception cref="ArgumentException">where= is not a bool array.</exception>
         private NDArray RunStatement(NDExprStatement statement, NDArray[] all, NDArray @out, NDArray where, bool keepsLayout,
-            out NDArray buffer)
+            out NDArray buffer, out bool isColumnMajor)
         {
             buffer = null;
+            isColumnMajor = true;
             var operands = statement.Operands;
             var args = new NDArray[operands.Length];
             // Per operand, up to two arrays this call made: the operand itself, and the buffer it is a view of.
@@ -169,7 +186,11 @@ namespace NumSharp.Backends
             try
             {
                 for (int i = 0; i < operands.Length; i++)
+                {
                     args[i] = StatementOperand(operands[i], all, out made[2 * i], out made[2 * i + 1]);
+                    isColumnMajor &= args[i].Shape.IsFContiguous;
+                }
+
                 result = statement.Run(this, args, @out, where);
 
                 // The result of a value statement is its own operand, which the call therefore keeps.

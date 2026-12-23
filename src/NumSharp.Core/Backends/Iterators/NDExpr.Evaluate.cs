@@ -133,6 +133,12 @@ namespace NumSharp.Backends.Iteration
         public readonly List<NDArray> Operands = new();
 
         /// <summary>
+        /// Whether the pass leaves the tree an expression of its own (false in ordinary binding): the arrays and the objects it
+        /// calls stay in it instead of becoming numbered inputs, and only the other hooks change something.
+        /// </summary>
+        public bool KeepsLeaves;
+
+        /// <summary>
         /// A rewrite hook for a pass over an already-bound tree (null in ordinary binding): called for every node but the
         /// leaves with the original node and the one rebuilt over its rewritten operands (so nested nodes are rewritten first,
         /// in evaluation order); a non-null return takes the node's place for everything that reads it. The staging
@@ -505,7 +511,7 @@ namespace NumSharp.Backends.Iteration
         ///     expression it was built from.</remarks>
         internal override NDExpr BindNode(NDExprBindContext ctx)
         {
-            int number = _callee is null ? _number : ctx.NumberOf(_callee);   // before the arguments, as HashNode takes it
+            int number = _callee is null || ctx.KeepsLeaves ? _number : ctx.NumberOf(_callee);   // before the arguments, as HashNode takes it
             NDExpr[]? rebound = null;
             for (int i = 0; i < _args.Length; i++)
             {
@@ -576,6 +582,6 @@ namespace NumSharp.Backends.Iteration
 
         /// <inheritdoc/>
         internal override NDExpr BindNode(NDExprBindContext ctx)
-            => new InputNode(ctx.IndexOf(_array));
+            => ctx.KeepsLeaves ? this : new InputNode(ctx.IndexOf(_array));
     }
 }

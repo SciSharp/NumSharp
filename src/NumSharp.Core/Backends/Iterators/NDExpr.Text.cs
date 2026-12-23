@@ -199,11 +199,6 @@ namespace NumSharp.Backends.Iteration
         /// <summary>The stages, in evaluation order (a stage's operands never name a later stage).</summary>
         internal readonly List<NDExprTextStage> Stages = new();
 
-        /// <summary>The stage a root reduction became (a reduction or a weighted average of text, root-only like every
-        ///     reduction), or -1: the call validates <c>out=</c> by the reduction's rules and refuses the elementwise
-        ///     keywords for it.</summary>
-        internal int RootReductionStage = -1;
-
         /// <summary>Creates the lowering of a program over <paramref name="inputTypes"/>.</summary>
         /// <param name="inputTypes">The program's input signature (embedded arrays in binding order, or the positional
         ///     operands).</param>
@@ -290,17 +285,13 @@ namespace NumSharp.Backends.Iteration
             return NDExprLowered.Numeric(new InputNode(RemainderTypes.Count - 1));
         }
 
-        /// <summary>
-        ///     Records the stage a ROOT reduction became (a text reduction or weighted average): the call checks the
-        ///     reduction keywords and validates <c>out=</c> the way a reduction does (<see cref="RootReductionStage"/>).
-        /// </summary>
-        /// <param name="stage">The reduction stage.</param>
-        /// <returns>What reads its result (see <see cref="AddStage"/>).</returns>
-        internal NDExprLowered AddRootReduction(NDExprTextStage stage)
-        {
-            RootReductionStage = Stages.Count;
-            return AddStage(stage);
-        }
+        /// <summary>The stage whose result a lowered value is.</summary>
+        /// <param name="lowered">What lowering a node gave.</param>
+        /// <returns>Its index, or -1 for an input and for a value the remainder computes.</returns>
+        internal int StageOf(in NDExprLowered lowered)
+            => lowered.IsText ? lowered.TextStage
+                : lowered.Node is InputNode leaf && leaf.Index >= NumericInputs.Count ? RemainderStages[leaf.Index - NumericInputs.Count]
+                : -1;
 
         /// <summary>
         ///     The truth stage of a text value (see the file header): records it and returns the remainder leaf of its bool
@@ -786,8 +777,9 @@ namespace NumSharp.Backends.Iteration
         ///     remainder's.</summary>
         internal readonly NDExprStageOperand TextRoot;
 
-        /// <summary>The stage a root reduction (or weighted average) of text became, or -1 (see
-        ///     <see cref="NDExprTextLowering.RootReductionStage"/>).</summary>
+        /// <summary>The stage that a reduction (or weighted average) of text at the root of the expression became, or -1: the call
+        ///     validates <c>out=</c> by the reduction's rules and refuses the elementwise keywords for it. One inside the expression
+        ///     is a stage like any other.</summary>
         internal readonly int RootReductionStage;
 
         /// <summary>Creates the plan.</summary>
@@ -890,7 +882,7 @@ namespace NumSharp.Backends.Iteration
             // (np.evaluate always answers with an array of its own); the call casts it into the keywords.
             var textRoot = root.IsText ? ctx.Operand(root, null) : NDExprStageOperand.Absent;
             return new NDExprTextPlan(ctx.Stages.ToArray(), root.IsText ? null : root.Node, ctx.NumericInputs.ToArray(),
-                ctx.RemainderTypes.ToArray(), ctx.RemainderStages.ToArray(), textRoot, ctx.RootReductionStage);
+                ctx.RemainderTypes.ToArray(), ctx.RemainderStages.ToArray(), textRoot, bound is ReduceNode or WeightedAverageNode ? ctx.StageOf(root) : -1);
         }
     }
 
@@ -1260,7 +1252,7 @@ namespace NumSharp.Backends.Iteration
             NPTypeCode? numeric = lowered.IsText
                 ? null
                 : ResolveReduceResultType(_kind, lowered.Node.ResolveNumPyTypes(ctx.RemainderTypes.ToArray(), out _), _args.Dtype);
-            return ctx.AddRootReduction(new NDExprReduceStage(_kind, _args, numeric, ctx.Operand(lowered, operand),
+            return ctx.AddStage(new NDExprReduceStage(_kind, _args, numeric, ctx.Operand(lowered, operand),
                 ctx.OptionalOperand(_args.Initial), ctx.OptionalOperand(_args.Where), ctx.OptionalOperand(_args.Mean)));
         }
     }
@@ -1276,7 +1268,7 @@ namespace NumSharp.Backends.Iteration
             var v = _values.LowerText(ctx);
             var w = _weights.LowerText(ctx);
             if (v.IsText || w.IsText)
-                return ctx.AddRootReduction(new NDExprAverageStage(_axis, _keepdims, ctx.Operand(v, _values), ctx.Operand(w, _weights)));
+                return ctx.AddStage(new NDExprAverageStage(_axis, _keepdims, ctx.Operand(v, _values), ctx.Operand(w, _weights)));
             return NDExprLowered.Numeric(ReferenceEquals(v.Node, _values) && ReferenceEquals(w.Node, _weights)
                 ? this
                 : new WeightedAverageNode(v.Node, w.Node, _axis, _keepdims));

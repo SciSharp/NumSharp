@@ -15,8 +15,8 @@ namespace NumSharp.Tests
         //
         //  Compared by machine, not from memory: NumPy 2.5.4's 106 ufuncs, its other elementwise functions and its reductions
         //  against the NDExpr factories, and every reduction's parameters against its np.* function's.
-        //    - A reduction is legal at the root only (plan C2). Standardizing, normalizing, a norm, `where(x > mean(x), ...)`
-        //      take two calls and a named temporary.
+        //    - FIXED 2026-12-23: a reduction was legal at the root only (plan C2), so standardizing, normalizing, a norm,
+        //      `where(x > mean(x), ...)` took two calls and a named temporary (NDExpr.Statements.cs, NDEvaluateInnerReductionTests).
         //    - FIXED 2026-12-22: reductions took one axis, and none of dtype, initial, where, mean and correction. Every factory
         //      has its function's whole signature now, less out= (NDExpr.Reductions.cs, NDEvaluateReductionKeywordTests).
         //    - No node: nanvar, nanstd, nanargmax / nanargmin, the median and quantile family; cumsum, cumprod, diff and shifts
@@ -35,15 +35,14 @@ namespace NumSharp.Tests
         // ============================================================================
 
         /// <summary>
-        ///     A reduction can be part of an expression: standardizing an array, dividing by its maximum, its norm, selecting
-        ///     what exceeds the mean and centering the rows of a matrix are one call each. Today each raises
+        ///     Regression pin (fixed 2026-12-23): a reduction can be part of an expression: standardizing an array, dividing by its
+        ///     maximum, its norm, selecting what exceeds the mean and centering the rows of a matrix are one call each. Each raised
         ///     <see cref="NotSupportedException"/> ("needs two np.evaluate calls").
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while a reduction is refused below the
-        ///     root.</exception>
         /// <remarks>Expected values printed by NumPy 2.5.4 for the same formulas; <c>Std</c> and <c>Mean</c> of the first
-        ///     are over [1, 2, 3, 4, 5, 9].</remarks>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-weakspots-2026-12-22-reduction-inside-tree")]
+        ///     are over [1, 2, 3, 4, 5, 9]. Every dtype and layout: <c>NDEvaluateInnerReductionTests</c>; random expressions against
+        ///     NumPy: the oracle's <c>evaluate_statements.jsonl</c>, block S2.</remarks>
+        [TestMethod]
         public void ReductionInsideATree_IsEvaluated()
         {
             using var a = np.array(new double[] { 1, 2, 3, 4, 5, 9 });

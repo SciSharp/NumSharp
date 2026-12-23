@@ -104,7 +104,7 @@ namespace NumSharp.Tests.Backends.Iterators
             (nameof(NDExpr.ArgMax), NDExpr.ArgMax(x), "np.argmax(in0)"), (nameof(NDExpr.ArgMin), NDExpr.ArgMin(x), "np.argmin(in0)"),
             (nameof(NDExpr.NanSum), NDExpr.NanSum(x), "np.nansum(in0)"), (nameof(NDExpr.NanProd), NDExpr.NanProd(x), "np.nanprod(in0)"),
             (nameof(NDExpr.NanMean), NDExpr.NanMean(x), "np.nanmean(in0)"), (nameof(NDExpr.NanMin), NDExpr.NanMin(x), "np.nanmin(in0)"), (nameof(NDExpr.NanMax), NDExpr.NanMax(x), "np.nanmax(in0)"),
-            (nameof(NDExpr.Average), NDExpr.Average(x), "np.mean(in0)"), (nameof(NDExpr.Average), NDExpr.Average(x, 1, y), "np.average(in0, axis=1, weights=in1)"),
+            (nameof(NDExpr.Average), NDExpr.Average(x), "np.average(in0)"), (nameof(NDExpr.Average), NDExpr.Average(x, 1, y), "np.average(in0, axis=1, weights=in1)"),
             (nameof(NDExpr.Max), NDExpr.Max(x), "np.max(in0)"), (nameof(NDExpr.Max), NDExpr.Max(x, y), "np.maximum(in0, in1)"),
             (nameof(NDExpr.Min), NDExpr.Min(x), "np.min(in0)"), (nameof(NDExpr.Min), NDExpr.Min(x, y), "np.minimum(in0, in1)"),
             // what NumPy spells out

@@ -202,6 +202,27 @@ namespace NumSharp.Backends.Iteration
             }
         }
 
+        private NDExprSharedValues _sharedValues;
+        private bool _sharedValuesListed;
+
+        /// <summary>
+        /// The statements a call runs: the program's own (<see cref="StatementPlan"/>), or a plan that also evaluates first a value
+        /// several of them read, where computing it again would cost this call more (NDExpr.SharedValues.cs).
+        /// </summary>
+        /// <param name="inputs">The call's inputs.</param>
+        /// <returns>The plan. The program must have one.</returns>
+        internal NDExprStatementPlan StatementPlanFor(NDArray[] inputs)
+        {
+            // Two threads may both list the values, to the same effect. The Volatile pair publishes them before the flag.
+            if (!Volatile.Read(ref _sharedValuesListed))
+            {
+                _sharedValues = NDExprStack.WithRoom(() => NDExprSharedValues.Of(this));
+                Volatile.Write(ref _sharedValuesListed, true);
+            }
+
+            return _sharedValues?.PlanFor(this, inputs) ?? StatementPlan;
+        }
+
         private NDExprLayouts _layouts;
 
         /// <summary>
@@ -645,7 +666,6 @@ namespace NumSharp.Backends.Iteration
         /// The embedded form references no arrays, a positional signature is given for a tree that
         /// embeds arrays (mixed binding styles), or the mask flags every input.
         /// </exception>
-        /// <exception cref="NotSupportedException">A reduction sits below the root, or nests another.</exception>
         internal static NDExprProgram Build(NDExpr root, NPTypeCode[] positionalTypes, bool[] isParam = null, bool overScalars = false,
             NDExprOperandScratch literals = null)
         {
@@ -668,7 +688,6 @@ namespace NumSharp.Backends.Iteration
         /// <returns>A fresh program.</returns>
         /// <exception cref="ArgumentException">The binding styles are mixed, there is no array, or the mask does not
         /// fit.</exception>
-        /// <exception cref="NotSupportedException">A reduction sits below the root, or nests another.</exception>
         /// <exception cref="InsufficientExecutionStackException">The tree is too deep for this thread
         /// (<see cref="NDExprStack"/>).</exception>
         private static NDExprProgram BuildHere(NDExpr root, NPTypeCode[] positionalTypes, bool[] isParam, bool overScalars, NDExprOperandScratch literals)
@@ -697,9 +716,6 @@ namespace NumSharp.Backends.Iteration
 
             var kernels = NDExpr.Kernels;
 
-            // A reduction is root-only, whatever the inputs: checked before the text lowering too, so a misplaced
-            // reduction is reported the same way over text and over numbers.
-            ThrowIfReductionMisplaced(bound);
             bound = NDExprEqualNodes.Merge(bound);
 
             // Text inputs: the nodes that compute on text become per-call stages (NDExpr.Text.cs), and the numeric
@@ -715,9 +731,9 @@ namespace NumSharp.Backends.Iteration
                     textPlan: plan);
             }
 
-            // The nodes that run as NumPy statements of their own, a float fmax / fmin (its answer depends on NumPy's
-            // inner-loop calls, which a fused kernel does not have) and a delegate's value that NumPy computes once
-            // (NDExpr.Statements.cs); the remainder over their results resolves per call like the text plan's. A statement's
+            // The nodes that run as NumPy statements of their own: a reduction inside the expression, a float fmax / fmin (its
+            // answer depends on NumPy's inner-loop calls, which a fused kernel does not have), a delegate's value that NumPy
+            // computes once (NDExpr.Statements.cs); the remainder over their results resolves per call like the text plan's. A statement's
             // result has its node's dtype, so the remainder's result has the tree's.
             // Which operands are 0-d words np.select's refusal of a literal.
             var zeroD = isParam;
@@ -735,7 +751,7 @@ namespace NumSharp.Backends.Iteration
 
             // The weighted average reduces over TWO sub-trees; like a ReduceNode it carries no kernel of
             // its own (the host runs np.average's statement over the operands AvgValues / AvgWeights, or streams
-            // its two sums). Its children may not themselves reduce — a reduction is root-only.
+            // its two sums).
             if (bound is WeightedAverageNode avg)
                 return new NDExprProgram(bound, inputTypes, isParam, kernels, null, resolved,
                     reduce: null, average: avg, steps: steps);
@@ -746,41 +762,6 @@ namespace NumSharp.Backends.Iteration
             var directOp = bound.AsDirectSingleOp();
             return new NDExprProgram(bound, inputTypes, isParam, kernels, kernel, resolved, null,
                 average: null, directOp: directOp, steps: steps, literals: slots);
-        }
-
-        /// <summary>
-        /// Rejects a reduction anywhere but at the root: a root reduction whose child (or a weighted average whose values
-        /// or weights) reduces again, or an elementwise tree holding a reduction. The fused programs reduce once, at the end.
-        /// A reduction's arguments are trees of their own (<c>Var(x, 1, mean: Mean(x, 1, keepdims: true))</c>), so each may
-        /// have a reduction at ITS root.
-        /// </summary>
-        /// <param name="bound">The bound tree.</param>
-        /// <exception cref="NotSupportedException">A reduction nests another, or sits below an elementwise root.</exception>
-        private static void ThrowIfReductionMisplaced(NDExpr bound)
-        {
-            if (bound is ReduceNode reduce)
-            {
-                if (reduce.Child.ContainsReduce)
-                    throw new NotSupportedException(
-                        "nested reductions are not supported — a reduction must be the root of the expression.");
-                foreach (var argument in new[] { reduce.Arguments.Initial, reduce.Arguments.Where, reduce.Arguments.Mean })
-                    if (argument is not null)
-                        ThrowIfReductionMisplaced(argument);
-                return;
-            }
-
-            if (bound is WeightedAverageNode avg)
-            {
-                if (avg.Values.ContainsReduce || avg.Weights.ContainsReduce)
-                    throw new NotSupportedException(
-                        "nested reductions are not supported — a reduction must be the root of the expression.");
-                return;
-            }
-
-            if (bound.ContainsReduce)
-                throw new NotSupportedException(
-                    "reduction nodes must be the root of the expression — " +
-                    "elementwise use of a reduced value needs two np.evaluate calls.");
         }
 
         /// <summary>NumPy-style rendering of a dtype signature: <c>(float64, int32)</c>.</summary>
@@ -1058,7 +1039,6 @@ namespace NumSharp.Backends.Iteration
         /// <exception cref="ArgumentException">The tree mixes binding styles, or names positions without an operand
         ///     list.</exception>
         /// <exception cref="InvalidOperationException">A leaf names a position past the operands.</exception>
-        /// <exception cref="NotSupportedException">A reduction sits below the root, or nests another.</exception>
         internal NDExprProgram GetProgram(NDArray[] positional, out NDArray[] inputs, out NDExprSupply supply)
         {
             var kernels = Kernels;
@@ -1125,7 +1105,6 @@ namespace NumSharp.Backends.Iteration
         /// <exception cref="ArgumentException">The tree mixes binding styles: embedded arrays with an operand list, or
         ///     <see cref="Input"/> leaves without one.</exception>
         /// <exception cref="InvalidOperationException">A leaf names a position past the operands.</exception>
-        /// <exception cref="NotSupportedException">A reduction sits below the root, or nests another.</exception>
         /// <exception cref="InsufficientExecutionStackException">The tree is too deep for this thread
         /// (<see cref="NDExprStack"/>).</exception>
         private NDExprResolution ResolveSlow(NDArray[] positional, NDExprKernels kernels, out NDArray[] inputs)
@@ -1199,7 +1178,6 @@ namespace NumSharp.Backends.Iteration
         /// <param name="scratch">The hash walk over this tree.</param>
         /// <returns>The program.</returns>
         /// <exception cref="ArgumentException">The tree mixes binding styles.</exception>
-        /// <exception cref="NotSupportedException">A reduction sits below the root, or nests another.</exception>
         /// <exception cref="InsufficientExecutionStackException">The tree is too deep for this thread
         /// (<see cref="NDExprStack"/>).</exception>
         private NDExprProgram BuildFor(NDExprInputSources sources, NPTypeCode[] types, bool[] mask, bool overScalars, NDExprOperandScratch scratch)
@@ -1320,7 +1298,6 @@ namespace NumSharp.Backends.Iteration
         /// The signature is empty or names a non-storage dtype, or the tree embeds arrays (mixed binding styles).
         /// </exception>
         /// <exception cref="InvalidOperationException">A leaf names a position past the signature.</exception>
-        /// <exception cref="NotSupportedException">A reduction sits below the root, or nests another.</exception>
         public CompiledExpression Compile(params NPTypeCode[] inputTypes)
         {
             if (inputTypes is null) throw new ArgumentNullException(nameof(inputTypes));
@@ -1343,7 +1320,6 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The program and where its inputs come from.</returns>
         /// <exception cref="ArgumentException">The tree embeds arrays.</exception>
         /// <exception cref="InvalidOperationException">A leaf names a position past the signature.</exception>
-        /// <exception cref="NotSupportedException">A reduction sits below the root, or nests another.</exception>
         /// <exception cref="InsufficientExecutionStackException">The tree is too deep for this thread
         /// (<see cref="NDExprStack"/>).</exception>
         private NDExprResolution ProgramFor(NPTypeCode[] operands, NDExprKernels kernels)

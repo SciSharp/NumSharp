@@ -1717,7 +1717,23 @@ NDArray trace = np.evaluate(NDExpr.Sum((NDExpr)a * b.T));
 
 That holds for `Sum`, `Mean` and `Prod` of floating-point numbers, `Min`, `Max`, `ArgMax`, `ArgMin`, `Any`, `All`, `CountNonzero` and the mean of a mask. `Var`, `Std`, `Ptp` and the sums of integers are NumPy's functions over the computed array, one temporary. Either way the result has the bits of the statements, because each block is reduced in the order in which NumPy adds, multiplies or compares.
 
-Elementwise fusion supports broadcasting, strided operands and an `out=` that overlaps an operand. Reductions nested inside a larger elementwise expression are intentionally rejected and require two calls.
+A reduction can stand anywhere in an expression. It is computed before the pass that reads it, as the statement it is in NumPy, and its result broadcasts like any array:
+
+```csharp
+// A million float64: 0.85 ms. The four statements take 1.5.
+NDArray standardized = np.evaluate(((NDExpr)x - NDExpr.Mean(x)) / NDExpr.Std(x));
+
+// What lies above the mean of its column, and zeros.
+NDArray peaks = np.evaluate(NDExpr.Where((NDExpr)x > NDExpr.Mean(x, axis: 0), x, 0));
+
+// A softmax of every row.
+var e = NDExpr.Exp((NDExpr)x - NDExpr.Max(x, axis: 1, keepdims: true));
+NDArray softmax = np.evaluate(e / NDExpr.Sum(e, axis: 1, keepdims: true));
+```
+
+The exponentials of the softmax are read twice, by the sum and by the division. Such a value is computed twice where that is cheaper than an array of it (`x * x + 1`), and once where it is not. Each call decides by its sizes, and the answer is the same.
+
+Elementwise fusion supports broadcasting, strided operands and an `out=` that overlaps an operand.
 
 Text operands (`S`, `U` and `StringDType` arrays, and a C# `string`, which is NumPy's `str`) take every node, as NumPy's own functions do: the six comparisons, the truth value (the logical nodes, `Where`'s condition, `Any` / `All` / `CountNonzero`), `IsNaN`, `Cast` to and from text, the `np.strings` functions (`NDExpr.StrLen`, `NDExpr.IsAlpha` … `NDExpr.IsNumeric`, `NDExpr.Find`, `NDExpr.RFind`, `NDExpr.Count`, `NDExpr.Index`, `NDExpr.RIndex`, `NDExpr.StartsWith`, `NDExpr.EndsWith`), the concatenation (`+`), the `StringDType` repeat (`*`), `Maximum` / `Minimum` over `StringDType`, `Where` with text branches (NumPy's promotion of the branches) and the root reductions (`ArgMax` / `ArgMin` over every class, `Sum` / `Max` / `Min` over `StringDType`). When the program is built, each node over text is cut out of the tree: per call it runs first as NumPy's own function over whole arrays (its kernels, its `StringDType` NA rules and its errors; a computed argument such as a search's `start` is evaluated first, into the temporary NumPy would hold). A numeric result is one more operand of the fused numeric pass; a text result is read by the later text nodes or is the answer itself, which `out=`, `where=`, `dtype=` and `order=` then shape. A text value is an input, not IL, so one compiled program serves every literal and every width:
 

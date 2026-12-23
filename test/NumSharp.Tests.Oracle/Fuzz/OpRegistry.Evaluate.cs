@@ -235,8 +235,25 @@ namespace NumSharp.Tests.Fuzz
             NDExpr where = Expression("where"), initial = Expression("initial");
             NDExpr mean = red.TryGetProperty("mean", out var m) && m.ValueKind == JsonValueKind.True ? NDExpr.Mean(tree, axis, keepdims: true) : null;
 
-            string kind = red.GetProperty("kind").GetString();
-            return kind switch
+            return Reduction(red.GetProperty("kind").GetString(), tree, axis, dtype, ddof, correction, keepdims, where, initial, mean, Expression("weights"));
+        }
+
+        /// <summary>The reduction node of one np.* function.</summary>
+        /// <param name="kind">The function's name.</param>
+        /// <param name="tree">What it reduces.</param>
+        /// <param name="axis">Its <c>axis</c>, null for None.</param>
+        /// <param name="dtype">Its <c>dtype</c>, or null.</param>
+        /// <param name="ddof">np.var's and np.std's <c>ddof</c>.</param>
+        /// <param name="correction">Their <c>correction</c>, or null.</param>
+        /// <param name="keepdims">Its <c>keepdims</c>.</param>
+        /// <param name="where">Its <c>where</c>, or null.</param>
+        /// <param name="initial">Its <c>initial</c>, or null.</param>
+        /// <param name="mean">np.var's and np.std's <c>mean</c>, or null.</param>
+        /// <param name="weights">np.average's <c>weights</c>, or null.</param>
+        /// <returns>The node.</returns>
+        /// <exception cref="NotSupportedException">A function without a factory here.</exception>
+        private static NDExpr Reduction(string kind, NDExpr tree, NDAxis? axis, DType dtype, int ddof, int? correction, bool keepdims, NDExpr where, NDExpr initial, NDExpr mean, NDExpr weights)
+            => kind switch
             {
                 "sum" => NDExpr.Sum(tree, axis, dtype, keepdims, initial, where),
                 "prod" => NDExpr.Prod(tree, axis, dtype, keepdims, initial, where),
@@ -257,9 +274,45 @@ namespace NumSharp.Tests.Fuzz
                 "argmax" => NDExpr.ArgMax(tree, axis, keepdims),
                 "argmin" => NDExpr.ArgMin(tree, axis, keepdims),
                 // The weighted average reduces over TWO trees; both bind against the SAME operand list (in0/in1/...).
-                "average" => NDExpr.Average(tree, axis, Expression("weights"), keepdims),
+                "average" => NDExpr.Average(tree, axis, weights, keepdims),
                 _ => throw new NotSupportedException($"evaluate reduce kind '{kind}'"),
             };
+
+        /// <summary>
+        ///     A reduction inside a tree: <c>red_&lt;function&gt;</c> and its keywords, <c>_a&lt;axes&gt;</c> (<c>0x2</c> for a tuple,
+        ///     <c>0x</c> for one of one axis, <c>m1</c> for -1), <c>_k</c>, <c>_d&lt;ddof&gt;</c>, <c>_t&lt;dtype&gt;</c>; those that are
+        ///     arguments of the token stand behind what is reduced: <c>_w</c> (where), <c>_i</c> (initial), <c>_m</c> (mean), then
+        ///     np.average's weights.
+        /// </summary>
+        /// <param name="token">The token.</param>
+        /// <param name="args">Its arguments.</param>
+        /// <returns>The node.</returns>
+        /// <exception cref="NotSupportedException">A function without a factory here.</exception>
+        /// <exception cref="FormatException">An option that is not of the grammar.</exception>
+        private static NDExpr BuildInnerReduction(string token, List<NDExpr> args)
+        {
+            string text = token.Substring("red_".Length), kind = text.StartsWith("count_nonzero", StringComparison.Ordinal) ? "count_nonzero" : text.Split('_')[0];
+            var options = text.Substring(kind.Length).Split('_', StringSplitOptions.RemoveEmptyEntries);
+            NDAxis? axis = null;
+            DType dtype = null;
+            int ddof = 0;
+            foreach (string option in options)
+                switch (option[0])
+                {
+                    case 'a':
+                        var axes = option.Substring(1).Split('x', StringSplitOptions.RemoveEmptyEntries).Select(a => int.Parse(a.Replace('m', '-'), CultureInfo.InvariantCulture)).ToArray();
+                        axis = axes.Length == 1 && !option.EndsWith('x') ? new NDAxis(axes[0]) : new NDAxis(axes);
+                        break;
+                    case 'd': ddof = int.Parse(option.AsSpan(1), NumberStyles.Integer, CultureInfo.InvariantCulture); break;
+                    case 't': dtype = EvaluateDtype(option.Substring(1)); break;
+                    case 'k' or 'w' or 'i' or 'm' when option.Length == 1: break;
+                    default: throw new FormatException($"'{option}' in {token}");
+                }
+
+            int at = 1;
+            NDExpr Argument(string option) => options.Contains(option) ? args[at++] : null;
+            NDExpr where = Argument("w"), initial = Argument("i"), mean = Argument("m");
+            return Reduction(kind, args[0], axis, dtype, ddof, null, options.Contains("k"), where, initial, mean, kind == "average" && at < args.Count ? args[at] : null);
         }
 
         /// <summary>Recursive-descent parser over the prefix grammar; one instance per expression.</summary>
@@ -414,6 +467,8 @@ namespace NumSharp.Tests.Fuzz
                         : int.Parse(s, CultureInfo.InvariantCulture);
                     return NDExpr.Round(a[0], d);
                 }
+                if (name.StartsWith("red_", StringComparison.Ordinal))
+                    return BuildInnerReduction(name, a);
                 switch (name)
                 {
                     // binary

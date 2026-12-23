@@ -206,7 +206,8 @@ namespace NumSharp.Tests.Fuzz
         /// <summary>
         ///     np.evaluate over what is not one ufunc's loop: the functions of NumPy that other nodes compute (np.sinc, np.i0,
         ///     np.nan_to_num, np.isreal, np.modf's and np.frexp's parts, np.float_power, np.ldexp) and np.isin, which runs as a statement
-        ///     of its own, over every dtype, in four layouts and between other nodes.
+        ///     of its own, over every dtype, in four layouts and between other nodes; and reductions inside an expression, in the formulas
+        ///     one writes with them and anywhere in random ones, whose refusals have to come in NumPy's order.
         /// </summary>
         /// <remarks>
         ///     A corpus of its own for its size only: the grammar, the evaluator and the four ways of replaying it are
@@ -1441,7 +1442,7 @@ namespace NumSharp.Tests.Fuzz
             ["errors.jsonl"] = 8,
             ["errors_full.jsonl"] = 720,   // +87: curated §B1 recipes (reshape/expand_dims/flip/take/put/partition/linalg/fft), 50 distinct messages
             ["evaluate.jsonl"] = 11800,   // np.evaluate fused-tree tier (14,742 at 2026-09-08)
-            ["evaluate_statements.jsonl"] = 2900,   // np.evaluate over functions other nodes compute, and np.isin (3,003 at delivery, 2026-12-23)
+            ["evaluate_statements.jsonl"] = 6300,   // np.evaluate over functions other nodes compute and np.isin (S1), reductions inside an expression (S2): 6,595 at 2026-12-23
             ["fft.jsonl"] = 1700,
             ["groupa.jsonl"] = 590,   // 364 before the complex convolve / correlate section: infinities / NaNs (zdotu's C99 result) and one-element operands with their own strides (CDOUBLE_dot's plain loop) — 601
             ["iter.jsonl"] = 4400,

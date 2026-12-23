@@ -88,8 +88,8 @@ Read this before designing any item below; each design is expressed in these ter
   `OpRegistry.Evaluate.cs`), `NDEvaluate{Tests,ParityTests,VectorTests,ProgramTests,ParamTests}`,
   the metamorphic vector-vs-scalar sweep (`NDExpr.ForceScalar`), and `benchmark/fusion`.
 
-Two limits to keep in mind, because several items lift them: **one output per kernel** and
-**reductions are root-only** (`NDExprProgram.Build` rejects a `ReduceNode` below the root).
+A limit to keep in mind, because C1 lifts it: **one output per kernel**. (Reductions were root-only as well until C2 was built,
+2026-12-23.)
 
 ---
 
@@ -186,6 +186,11 @@ an empty forest (`ArgumentException`); K outs with one null.
 ---
 
 ## 3. C2 — Reductions inside a tree (phased reduce → broadcast)
+
+Built (2026-12-23), on the statement plan that `np.fmax` and `np.isin` already had instead of a phase plan of its own: a reduction below
+the root is a statement, its result an input of the rest (`NDExpr.Statements.cs`). There is no `Materialize` hint: each call decides
+by cost and size whether a value that several statements read is evaluated first (`NDExpr.SharedValues.cs`). What is still open
+here is one pass for several reductions of one operand (mean and std, min and max), which needs C1.
 
 ### Why
 

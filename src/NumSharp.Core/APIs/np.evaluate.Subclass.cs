@@ -15,7 +15,9 @@ using NumSharp.Backends.Iteration;
 //     np.where and np.select make a plain array), and the operand it comes from wraps the result, as npy_find_array_wrap picks
 //     one among the inputs of a ufunc;
 //   • a reduction: NumPy's function calls the matrix's METHOD, which keeps two dimensions (np.sum(m, 0) is 1 x N) and refuses the
-//     keywords it does not have. The function is called here, on the reduced operand as an array of its class.
+//     keywords it does not have. The function is called here, on the reduced operand as an array of its class. One inside the
+//     expression is evaluated first, for its shape decides the rest: m - mean(m, 1) of a square matrix takes the mean of each row
+//     from that row, where over a plain array the means line up with the columns.
 //
 // It lies above the engine because the functions' class rules are woven into np.* (Backends/Subclass). Plain operands pay a flag
 // of the expression and an exact type test per positional operand.
@@ -77,6 +79,13 @@ namespace NumSharp
         [NDScoped]
         private static NDArray WithClass(NDExpr expr, NDArray[] operands, NDArray @out, NDArray where, DType dtype, string casting, char order)
         {
+            if (NDExprStatementPlan.ReducesInside(expr))
+            {
+                _ = expr.GetProgram(operands);   // the refusals of the expression itself come before any part of it is computed
+                expr = OverItsReductions(expr, operands);
+                operands = null;
+            }
+
             // where=, dtype= and order= are refused for a reduction, by the engine.
             if (expr.Holds(NDExprContent.Reduction) && where is null && dtype is null && order is 'K' or 'k')
             {
@@ -93,6 +102,35 @@ namespace NumSharp
 
             var result = np.ResolveEngine(expr, operands).Evaluate(expr, operands, @out, where, dtype, casting, order);
             return NDSubclass.ArrayWrap(result, @out, WrapperOf(expr, operands), null, null);
+        }
+
+        /// <summary>
+        ///     Evaluates the reductions inside an expression, each as np.evaluate would (<see cref="Evaluate"/>), and puts their
+        ///     answers in their places.
+        /// </summary>
+        /// <param name="expr">The expression.</param>
+        /// <param name="operands">The operands of a positional expression, or null.</param>
+        /// <returns>The rest of the expression. It embeds its arrays, the answers among them.</returns>
+        /// <exception cref="Exception">Whatever a reduction raises.</exception>
+        /// <remarks>A value that calls a delegate and has several readers is evaluated here as well, so that they all read one
+        ///     array.</remarks>
+        private static NDExpr OverItsReductions(NDExpr expr, NDArray[] operands)
+        {
+            var once = NDExprStack.WithRoom(() => NDExprSharedNodes.CallsReadByStatements(expr, static _ => false));
+            var context = new NDExprBindContext { KeepsLeaves = true };
+            if (operands is not null)
+                context.InputRewrite = leaf => NDExpr.Arr(operands[leaf.Index]);
+
+            // The rebuilding may start over on a larger stack; an evaluation runs once.
+            foreach (var node in NDExprStack.WithRoom(() => NDExprSharedNodes.OperandsFirst(expr, out _)))
+            {
+                if (ReferenceEquals(node, expr) || !(node is ReduceNode or WeightedAverageNode || once is not null && once.Contains(node)))
+                    continue;
+                var over = NDExprStack.WithRoom(() => node.BindArrays(context));
+                context.Rebuilt.Set(node, NDExpr.Arr(Evaluate(over, null)));
+            }
+
+            return NDExprStack.WithRoom(() => expr.BindArrays(context));
         }
 
         /// <summary>The operand whose class the result of an elementwise expression has.</summary>
@@ -172,6 +210,8 @@ namespace NumSharp
             bool keepdims = arguments.Keepdims;
             if (node!.IsCountNonzero)
                 return Into(@out, np.count_nonzero(x, axis, keepdims));
+            if (arguments.IsAverage)
+                return Into(@out, (NDArray)np.average(x, axis, null, keepdims: keepdims));
             result = node.Kind switch
             {
                 NDExprReduceKind.Sum => node.IsNanFamily ? np.nansum(x, axis, dtype, @out, keepdims, initial, where) : np.sum(x, axis, dtype, @out, keepdims, initial, where),

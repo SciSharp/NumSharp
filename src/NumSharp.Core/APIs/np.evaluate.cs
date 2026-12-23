@@ -20,10 +20,12 @@ namespace NumSharp
         ///     NDArray r = np.evaluate((NDExpr)a * b + 2);                              // a*b+2 fused
         ///     NDArray d = np.evaluate((NDExpr.Arr(a) - b) / (NDExpr.Arr(a) + b));
         ///     NDArray s = np.evaluate(NDExpr.Sum((NDExpr)a * b));                     // one-pass sum(a*b)
+        ///     NDArray z = np.evaluate(((NDExpr)a - NDExpr.Mean(a)) / NDExpr.Std(a));   // reductions, then one pass
         ///     NDArray p = np.evaluate(NDExpr.Input(0) * NDExpr.Input(1), new[] { a, b }); // positional operands
         ///     NDArray o = np.evaluate((NDExpr)a * b, @out: x);                         // into x
         ///     </code>
-        ///     A repeated NDArray reference becomes ONE iterator operand. Text operands (<c>S</c>, <c>U</c> and
+        ///     A repeated NDArray reference becomes ONE iterator operand. A reduction inside the expression is computed before
+        ///     the pass that reads it, and broadcasts like the array np.* returns; at the root it is the result. Text operands (<c>S</c>, <c>U</c> and
         ///     <c>StringDType</c> arrays, and a C# <c>string</c>, which is NumPy's <c>str</c>) take every node that NumPy has a
         ///     loop for, each computed as NumPy's own function before the fused pass reads its result:
         ///     <code>
@@ -50,7 +52,7 @@ namespace NumSharp
         ///     as NumPy's ufuncs leave them. A delegate (<c>NDExpr.Call</c>) sees the selected elements only. What
         ///     the call costs depends on the number of elements, hardly on how the selected ones are scattered.
         ///     The mask broadcasts with the inputs and <paramref name="out"/> but never stretches a provided
-        ///     <paramref name="out"/>, and must be a boolean array. Refused for a reduction, whose mask selects
+        ///     <paramref name="out"/>, and must be a boolean array. Refused for a reduction at the root, whose mask selects
         ///     what is REDUCED: give it to the node, <c>NDExpr.Sum(expr, where: mask)</c>.
         /// </param>
         /// <param name="dtype">
@@ -102,7 +104,7 @@ namespace NumSharp
         ///     <c>U</c>), with NumPy's <c>UFuncTypeError</c> text.</exception>
         /// <exception cref="OverflowError">A <c>Cast</c> of text to an integer whose parsed value is out of the target's range (NumPy's <c>OverflowError</c>).</exception>
         /// <exception cref="ArgumentNullException"><paramref name="expr"/> is null, or an entry of <paramref name="operands"/> is.</exception>
-        /// <exception cref="System.NotSupportedException"><paramref name="dtype"/>, a non-'K' <paramref name="order"/>, or a <paramref name="where"/> mask was given for a reduction tree (the message names the node's own argument); a reduction stands below another node; or the operands' engine has no fused evaluation.</exception>
+        /// <exception cref="System.NotSupportedException"><paramref name="dtype"/>, a non-'K' <paramref name="order"/>, or a <paramref name="where"/> mask was given for a reduction at the root (the message names the node's own argument); or the operands' engine has no fused evaluation.</exception>
         /// <remarks>
         ///     The first call over an expression compiles it, and later ones, over an equal expression built anew too, find
         ///     what it made. A loop that keeps its expression can hold on to it: <see cref="NDExpr.Compile()"/> returns a handle

@@ -479,15 +479,15 @@ namespace NumSharp.Tests.Backends.Iterators
             Assert.IsTrue(float.IsNaN(m.GetSingle(0)));
         }
 
+        /// <summary>A reduction stands anywhere in an expression, over another one and beside a number; both were refused until
+        ///     2026-12-23. More: <c>NDEvaluateInnerReductionTests</c>.</summary>
         [TestMethod]
-        public void Reduce_MustBeRoot()
+        public void Reduce_StandsAnywhere()
         {
             var a = np.array(new double[] { 1, 2 });
 
-            Assert.ThrowsException<NotSupportedException>(
-                () => np.evaluate(NDExpr.Sum(NDExpr.Sum((NDExpr)a * 2))));
-            Assert.ThrowsException<NotSupportedException>(
-                () => np.evaluate(NDExpr.Sum((NDExpr)a) + 1.0));
+            Assert.AreEqual(6.0, np.evaluate(NDExpr.Sum(NDExpr.Sum((NDExpr)a * 2))).GetDouble());
+            Assert.AreEqual(4.0, np.evaluate(NDExpr.Sum((NDExpr)a) + 1.0).GetDouble());
         }
 
         // =====================================================================

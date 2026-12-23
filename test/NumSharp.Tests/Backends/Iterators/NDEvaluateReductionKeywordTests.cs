@@ -297,8 +297,8 @@ namespace NumSharp.Tests.Backends.Iterators
                 Outcome(() => np.evaluate(NDExpr.Max(NDExpr.FMax(x, row), 1, initial: 2, where: NDExpr.Arr(x) < 9))).Should().Be(
                     Outcome(() => np.max(np.fmax(x, row), 1, initial: 2, where: x < 9)));
 
-                Action nested = () => np.evaluate(NDExpr.Sum(t, where: t > NDExpr.Mean(t)));
-                nested.Should().Throw<NotSupportedException>("a reduction below an elementwise node is a tree of its own, not implemented yet");
+                Outcome(() => np.evaluate(NDExpr.Sum(t, where: t > NDExpr.Mean(t)))).Should().Be(
+                    Outcome(() => np.sum(evaluated, where: evaluated > np.mean(evaluated))), "a reduction inside the mask");
             }
         }
 

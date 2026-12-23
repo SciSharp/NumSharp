@@ -745,6 +745,7 @@ namespace NumSharp.Backends.Iteration
     {
         /// <summary>NumPy's function: the reduction's own, or the one whose rewrite the tree is.</summary>
         private string FormulaFunction => IsCountNonzero ? "count_nonzero"
+            : _args.IsAverage ? "average"
             : _nanFamily ? "nan" + NDExprReduceStage.FunctionName(_kind)
             : NDExprReduceStage.FunctionName(_kind);
 

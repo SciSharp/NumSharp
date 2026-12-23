@@ -475,6 +475,20 @@ namespace NumSharp.Backends.Iteration
                 return _args.Mean;
             return base.OperandAt(index);
         }
+
+        /// <inheritdoc/>
+        /// <remarks>A mask has to go into what is reduced, and a given mean beside it. What the function says about that it says
+        ///     itself, when it runs.</remarks>
+        internal override bool TryShapeOver(Shape[] operands, out Shape result)
+        {
+            result = default;
+            int at = _args.Initial is null ? 1 : 2;
+            if (_args.Where is not null && !(DefaultEngine.TryBroadcast(new[] { operands[0], operands[at++] }, out var joint) && joint.dimensions.AsSpan().SequenceEqual(operands[0].dimensions)))
+                return false;
+            if (_args.Mean is not null && !DefaultEngine.TryBroadcast(new[] { operands[0], operands[at] }, out _))
+                return false;
+            return NDExprReduceArguments.TryReduce(operands[0], _args.Axis, _args.Keepdims, out result);
+        }
     }
 
     public sealed partial class WeightedAverageNode
@@ -484,6 +498,10 @@ namespace NumSharp.Backends.Iteration
 
         /// <inheritdoc/>
         internal override NDExpr OperandAt(int index) => index switch { 0 => _values, 1 => _weights, _ => base.OperandAt(index) };
+
+        /// <inheritdoc/>
+        /// <remarks>The weights only stand along the axis of the values.</remarks>
+        internal override bool TryShapeOver(Shape[] operands, out Shape result) => NDExprReduceArguments.TryReduce(operands[0], _axis, _keepdims, out result);
     }
 
     internal sealed partial class StringsNode

@@ -152,6 +152,15 @@ namespace NumSharp.Backends
                 return @out;
             }
 
+            if (arguments.IsAverage)
+            {
+                if (@out is null)
+                    return AsOwnWriteableResult(Average(x, axis?.ToArray(), null, returned: false, keepdims).avg);
+                // np.average has no out=: its mean goes there, once it has passed what np.average asks of the axis.
+                if (axis is { } given)
+                    Shape.normalize_axis_tuple(given.ToArray(), x.ndim, "axis");
+            }
+
             // np.ptp / np.any / np.all have a member for a tuple and one for an integer or None, as np.* calls them.
             int[] tuple = axis is { IsTuple: true } several ? several.ToArray() : null;
             int? single = tuple is null ? ReductionArguments.IntegerAxis(axis) : null;

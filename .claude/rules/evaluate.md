@@ -26,7 +26,8 @@ NDArray s = np.evaluate(NDExpr.Sum((NDExpr)a * b), @out: x);        // one-pass 
 Sources: `Backends/Iterators/NDExpr.cs` (nodes and emission), `NDExpr.Nodes.cs` (what a node is to every pass),
 `NDExpr.SharedNodes.cs` (a node several others read), `NDExpr.Steps.cs` (power and clip over an operand that stands still),
 `NDExpr.Clip.cs` and `NDExpr.Select.cs` (np.clip's and np.select's node), `NDExpr.Functions.cs` (functions that other nodes
-compute), `NDExpr.ArrayFunctions.cs` (functions that need their operands whole), `NDExpr.Layouts.cs` (how the results of NumPy's
+compute), `NDExpr.ArrayFunctions.cs` (functions that need their operands whole), `NDExpr.SharedValues.cs` (a value that several statements
+read), `NDExpr.Layouts.cs` (how the results of NumPy's
 statements lie in memory), `NDExpr.Blocks.cs` (a tree as several parts), `NDExpr.Routes.cs` (what computes each node),
 `NDExpr.Costs.cs` (whether that pays), `NDExpr.Formula.cs` (what a tree prints), `NDIter.Execution.Runs.cs` and `.MaskedRuns.cs` (short rows and masks as runs), `NDExpr.DeepTrees.cs` (stack for the passes), `NDExpr.Typing.cs` (the per-node
 result_type pass),
@@ -74,9 +75,9 @@ are pinned in `NDEvaluateTests.cs`.
 
 - EQUAL PARTS are one node: `NDExprProgram.Build` merges them (`NDExprEqualNodes`), whoever wrote them, by the text each node
   writes into the kernel key over its operands' numbers. So `WriteNode` must say every setting that changes the result. Not
-  merged: a part that calls a delegate (`f(x) - f(x)` calls f twice), a reduction, and parts that only different branches of a
+  merged: a part that calls a delegate (`f(x) - f(x)` calls f twice), and parts that only different branches of a
   where compute, since a scalar kernel computes one branch per element (a part is given up only for an equal one in the same
-  block of code or one around it).
+  block of code or one around it; a statement of its own, a reduction for one, is computed before all of them).
 - A FORMULA OF NUMBERS (0-d operands and literals: `x * Exp(k)`) leaves the loop: `NDExprNumbers` makes each largest one an
   input of the tree, a parameter whose value the kernel's prologue computes. The vector plan is asked about the tree without
   them and about the inputs it still reads. A part that calls a delegate stays (a prologue runs once per inner loop). A formula
@@ -430,8 +431,24 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
   array result (its ufuncs unwrap 0-d results to scalars only as wide as their content) and a flat reduction's Python
   str / NA object as the 0-d array of the reduced dtype.
 
-## Reductions (root only)
+## Reductions
 
+- A reduction may stand anywhere. One below the root is a statement of its own (`NDExprStatementPlan.TryLower`): it is evaluated
+  like an expression with the reduction at its root, and its result is an operand of the rest, a 0-d parameter when every axis
+  is reduced. So everything below is said of a root. `(x - mean(x)) / std(x)` is two statements and one kernel; equal
+  reductions are one (`NDExprEqualNodes`, in whatever branch of a where they are written).
+- A value that several statements read (`e / sum(e)`) is computed by each of them, or evaluated first where that is cheaper
+  for the call: `NDExprSharedValues` (`NDExpr.SharedValues.cs`) weighs its cost against an array of it, per call, by the sizes, and
+  `NDExprProgram.StatementPlanFor` gives the plan. Never decide it at the build: over ten elements a store loses, over a
+  thousand an exponential does. A value that calls a delegate is evaluated once in every plan.
+- The operands of such a program need not broadcast together: a reduction's operand and `np.isin`'s keys have shapes of their
+  own. Whatever broadcasts all inputs of a program (`ResolveInputShape(program.IteratorOperands(inputs))`) must not be asked of
+  one with a `StatementPlan`; ask the remainder, or evaluate it (`order='A'` is resolved there, `ResolveStageOperand` evaluates).
+- A statement that is refused asks whether NumPy would have got to it: `FirstMisfit(before: node)`. The elementwise statements
+  before it belong to the remainder, which has not run yet.
+- Over a matrix a reduction's result has the shape of the matrix's method, which decides what the rest computes, so the
+  reductions inside are evaluated by class first (`NDExprOverSubclass.OverItsReductions`), delegates that several nodes read
+  as well. `NDExprBindContext.KeepsLeaves` rebuilds an expression that stays one: binding would number its arrays and delegates.
 - A root reduction IS NumPy's function over the array NumPy's sequence holds for the reduced tree:
   `np.evaluate(NDExpr.Var(tree, axis))` is `np.var(t, axis)`, in bits, dtype, layout, errors and `out=` rule
   (`DefaultEngine.Evaluate.Reduce.cs`). Two routes, and nothing else computes a reduction:
@@ -448,7 +465,7 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
   (`NDAxis? axis = null`, `int axis`, `int[] axis`; argmax / argmin `int?`), held by reflection in
   `NDEvaluateReductionKeywordTests`. What is an array in NumPy is an expression here (`where:`, `initial:`, `mean:`,
   `weights:`): a statement operand of its own, evaluated over exactly the arrays it reads, never part of the reduced
-  tree's broadcast or promotion; it may have a reduction at ITS root (`Var(x, 1, mean: Mean(x, 1, keepdims: true))`). All
+  tree's broadcast or promotion, reductions in it included (`Sum(x, where: x > Mean(x))`). All
   of it is one bundle on the node (`NDExprReduceArguments`) and part of the program's identity. np.evaluate's own
   `dtype=` / `where=` / `order=` shape elementwise results and are refused for a reduction, naming the node's argument.
 - A new reduction is a new arm of `ReduceStatement`. It gets a stream only with NumPy's own schedule for it, and never an
@@ -479,7 +496,9 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
   A float16 operand (`TestsFloat16`) is the statement: its test has no vector form.
 - The statement reads the operand the FUNCTION is called on (`ReduceNode.StatementOperand`): `x` for the factories whose
   child is a rewrite for the streams (`x != 0`, `Where(IsNaN(x), fill, x)`).
-- The weighted `Average` (`NDExpr.Average(a, axis, weights, keepdims)`, `WeightedAverageNode`; without weights it is `Mean`)
+- `Average` without weights is a `Mean` marked as np.average's (`NDExprReduceArguments.IsAverage`): the same streams, and
+  np.average's refusals (`axis: axis 5 is out of bounds …`, `ZeroDivisionError` for an average of nothing) where it does not stream.
+- The weighted `Average` (`NDExpr.Average(a, axis, weights, keepdims)`, `WeightedAverageNode`)
   is `np.average(V, axis, W)` over the two sub-trees' VALUES, not a formula over their broadcast: weights of the values'
   shape stand as they are, weights of another shape must be one-dimensional with the axis's length and stand along it,
   and every other shape (a scalar, a row that would broadcast, no axis) is NumPy's `TypeError` / `ValueError`. So each
@@ -504,7 +523,9 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
 - Gates: `NDEvaluateReductionTests` (every reduction x 15 dtypes x layouts x axes against its function; over products of any two
   layouts, which must stream wherever two row-major factors do),
   `NDEvaluateReductionKeywordTests` (every keyword and kind of axis), `NDEvaluateMinMaxTests`, `NDEvaluateStreamingTests`,
-  corpus blocks C9 (signed zeros kept), C12 (2,130 cells against NumPy) and C13 (3,104: the keywords, tuple axes). `MisalignedRegistry` excuses no evaluate reduction. Hooks: `NDExpr.DisableStreamingReduce`,
+  corpus blocks C9 (signed zeros kept), C12 (2,130 cells against NumPy) and C13 (3,104: the keywords, tuple axes); inside an
+  expression `NDEvaluateInnerReductionTests` and block S2 of `evaluate_statements.jsonl` (the formulas over every dtype, random
+  trees whose refusals are compared too). `MisalignedRegistry` excuses no evaluate reduction. Hooks: `NDExpr.DisableStreamingReduce`,
   `DisableExactMinMax`, `StreamingReductions`.
 
 ## Execution
