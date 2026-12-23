@@ -181,10 +181,10 @@ namespace NumSharp.Backends
                     "Please report this as a bug.");
             }
 
-            // NumPy-aligned layout preservation: comparisons preserve F-contig.
+            // NumPy lays the comparison of two F arrays out F (any other set was given its order before the routes ran).
             // copy('F') returns an NDArray; wrap its storage in place as NDArray<bool> via
             // AsGeneric (the copy is a fresh bool array we own — no need for MakeGeneric's alias).
-            if (ShouldProduceFContigOutput(lhs, rhs, result.Shape))
+            if (AreAllOperandsStrictFContig(lhs, rhs, result.Shape))
             {
                 var fResult = result.copy('F');
                 result.Dispose();   // C-contig kernel output now dead (mechanism-3 leak)
@@ -559,8 +559,8 @@ namespace NumSharp.Backends
                 if (cleanShape.dimensions[i] > int.MaxValue) return null;
 
             // Mirror binary-op F-preservation: F-allocate when every non-scalar
-            // operand is strict-F; else default to C and let the post-kernel
-            // looser-F copy step rectify.
+            // operand is strict-F, C otherwise (a set with another layout in NumPy
+            // arrives transposed into it, see ExecuteComparisonOp).
             bool allStrictFContig = AreAllOperandsStrictFContig(lhs, rhs, cleanShape);
             Shape resultShape = allStrictFContig
                 ? new Shape(cleanShape.dimensions, 'F', copy: false)
@@ -647,21 +647,6 @@ namespace NumSharp.Backends
             catch (NotSupportedException)
             {
                 return null;
-            }
-
-            if (!allStrictFContig && ShouldProduceFContigOutput(lhs, rhs, result.Shape))
-            {
-                var fResult = result.copy('F');
-                result.Dispose();   // C-contig kernel output now dead (mechanism-3 leak)
-                var fGeneric = fResult.AsGeneric<bool>() ?? throw new InvalidOperationException("Comparison expected a Boolean result.");
-                // AsGeneric wraps fResult's storage in a NEW NDArray<bool> (fResult is a base NDArray,
-                // so `this as NDArray<bool>` misses the zero-alloc branch) — orphaning fResult itself,
-                // whose ARC reference on the shared buffer then leaks to the finalizer. Drop it: the
-                // returned wrapper holds the surviving reference, so the caller's Dispose frees the
-                // buffer to the pool. This is the residual copy('F')-path drop the scope gate flagged.
-                if (!ReferenceEquals(fGeneric, fResult))
-                    fResult.Dispose();
-                return fGeneric;
             }
 
             return result;

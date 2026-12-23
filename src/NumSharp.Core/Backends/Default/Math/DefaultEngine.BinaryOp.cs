@@ -440,20 +440,8 @@ namespace NumSharp.Backends
                 FallbackBinaryOp(lhs, rhs, result, op, leftShape, rightShape);
             }
 
-            // NumPy F-output preservation for the LOOSER case (at least one strict-F operand
-            // but not all): result is currently C-contig (correct kernel output). Copy to F
-            // to match NumPy. The strict-all-F case skipped this branch by allocating F up
-            // front (a broadcast all-F set too, through the reversed walk).
-            if (!allStrictF && ShouldProduceFContigOutput(lhs, rhs, result.Shape))
-            {
-                scalarCastTemp?.Dispose();
-                // copy('F') mints a fresh F-contig array; the C-contig `result` the kernel wrote
-                // is now dead — dispose it rather than drop it to the finalizer (mechanism-3 leak).
-                var fResult = result.copy('F');
-                result.Dispose();
-                return fResult;
-            }
-
+            // The result lies as NumPy's does already: every set that is not all F was given its order before the routes ran
+            // (TryKOrderPlan), and one F operand beside a stepped or reversed view of C order comes out C.
             scalarCastTemp?.Dispose();
             return result;
         }
@@ -566,8 +554,8 @@ namespace NumSharp.Backends
                 return null;
 
             // Mirror the direct path: F-allocate output when every non-scalar
-            // operand is strict-F. Otherwise default to C and let the
-            // post-kernel "looser-F" copy step rectify when needed.
+            // operand is strict-F, C otherwise (a set with another layout in NumPy
+            // arrives transposed into it, see ExecuteBinaryOpResolved).
             bool allStrictFContig = AreAllOperandsStrictFContig(lhs, rhs, cleanShape);
             Shape resultShape = allStrictFContig
                 ? new Shape(cleanShape.dimensions, 'F', copy: false)
@@ -666,17 +654,6 @@ namespace NumSharp.Backends
                 // can throw for combos they don't cover. Surface as null so
                 // the caller falls back to the direct path.
                 return null;
-            }
-
-            // Looser-F preservation: matches the post-kernel branch in the
-            // direct path. Triggers when the result is currently C-contig but
-            // the NumPy rule says it should be F because at least one input
-            // is strict-F and no input is strict-C.
-            if (!allStrictFContig && ShouldProduceFContigOutput(lhs, rhs, result.Shape))
-            {
-                var fResult = result.copy('F');
-                result.Dispose();   // C-contig kernel output now dead (mechanism-3 leak)
-                return fResult;
             }
 
             return result;
@@ -1417,32 +1394,6 @@ namespace NumSharp.Backends
             bool rhsScalar = rhs.Shape.IsScalar || rhs.Shape.size <= 1;
             return (!lhsScalar && !SameDims(lhs.Shape, resultShape))
                 || (!rhsScalar && !SameDims(rhs.Shape, resultShape));
-        }
-
-        /// <summary>
-        /// Binary variant — require that every non-scalar operand is strictly F-contiguous
-        /// and at least one of them is (otherwise the scalar+scalar case is excluded upstream).
-        /// </summary>
-        [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        internal static bool ShouldProduceFContigOutput(NDArray lhs, NDArray rhs, Shape resultShape)
-        {
-            if (resultShape.NDim <= 1 || resultShape.size <= 1)
-                return false;
-
-            bool lhsScalar = lhs.Shape.IsScalar || lhs.Shape.size <= 1;
-            bool rhsScalar = rhs.Shape.IsScalar || rhs.Shape.size <= 1;
-
-            bool lhsPureF = !lhsScalar && lhs.Shape.IsFContiguous && !lhs.Shape.IsContiguous;
-            bool rhsPureF = !rhsScalar && rhs.Shape.IsFContiguous && !rhs.Shape.IsContiguous;
-            bool lhsPureC = !lhsScalar && lhs.Shape.IsContiguous && !lhs.Shape.IsFContiguous;
-            bool rhsPureC = !rhsScalar && rhs.Shape.IsContiguous && !rhs.Shape.IsFContiguous;
-
-            // If any non-scalar operand is strictly C-contig, fall through to the C default.
-            if (lhsPureC || rhsPureC)
-                return false;
-
-            // At least one non-scalar operand must be strictly F-contig to trigger F output.
-            return lhsPureF || rhsPureF;
         }
 
         /// <summary>

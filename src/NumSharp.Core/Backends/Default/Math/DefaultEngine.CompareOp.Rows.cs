@@ -58,7 +58,7 @@ namespace NumSharp.Backends
         ///     stepped 1-D array, <c>a[:, ::2]</c>, a fully broadcast operand). A 2-D pair always splits at 1.</para>
         ///     <para><b>Declined</b> (null): operand shapes that do not broadcast (the iterator route raises NumPy's
         ///     error), an empty result, a result NumPy lays out in F order (every array operand F-contiguous, see
-        ///     <see cref="ShouldProduceFContigOutput(NDArray, NDArray, Shape)"/>), more levels than two, and many rows
+        ///     <see cref="AreAllOperandsStrictFContig"/>), more levels than two, and many rows
         ///     of fewer than <see cref="ComparisonRun.DirectRowMinElements"/> elements whose inputs are contiguous or
         ///     one value each (the iterator's 2-D block kernel loops such rows inside one call), unless they are a
         ///     matrix against one row (<see cref="ComparisonRun.RepeatsRow"/>).</para>
@@ -115,16 +115,13 @@ namespace NumSharp.Backends
             if (size == 0 || axes == 0)
                 return null;
 
-            // NumPy lays the result out in F order when no array operand is C-contiguous-only and at least one is
-            // F-contiguous-only; the iterator route allocates and fills that layout.
+            // NumPy lays the result out in F order when every array operand is F-contiguous only; the iterator route allocates
+            // and fills that layout. An F operand beside a stepped view of C order is one more set whose result is C.
             if (rank > 1)
             {
-                bool lArray = ls.size > 1, rArray = rs.size > 1;
-                bool lOnlyF = lArray && ls.IsFContiguous && !ls.IsContiguous;
-                bool rOnlyF = rArray && rs.IsFContiguous && !rs.IsContiguous;
-                bool lOnlyC = lArray && ls.IsContiguous && !ls.IsFContiguous;
-                bool rOnlyC = rArray && rs.IsContiguous && !rs.IsFContiguous;
-                if ((lOnlyF || rOnlyF) && !lOnlyC && !rOnlyC)
+                bool lIsF = ls.size <= 1 || (ls.IsFContiguous && !ls.IsContiguous);
+                bool rIsF = rs.size <= 1 || (rs.IsFContiguous && !rs.IsContiguous);
+                if (lIsF && rIsF)
                     return null;
             }
 

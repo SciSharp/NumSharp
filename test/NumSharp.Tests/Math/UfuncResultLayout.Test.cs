@@ -1,5 +1,8 @@
 using System;
 using System.Linq;
+using AwesomeAssertions.Execution;
+using NumSharp.Backends;
+using NumSharp.Backends.Iteration;
 
 namespace NumSharp.Tests.Math
 {
@@ -117,6 +120,121 @@ namespace NumSharp.Tests.Math
             Layout(greater, false, false, 4, 8, 1);
             Layout(logicalAnd, false, false, 4, 8, 1);
             Layout(isclose, false, false, 4, 8, 1);
+        }
+
+        /// <summary>The operands of <see cref="EveryPairOfLayouts_GivesNumPysOrder"/>, all of shape (2, 3, 4) but the last.</summary>
+        private static readonly string[] Laid =
+        {
+            "C", "F", "stepped", "reversed", "window", "inner window", "stepped F", "reversed F", "permuted", "row", "column", "number",
+        };
+
+        /// <summary>
+        ///     The axes of NumPy 2.5.4's result by falling stride, for a first operand (row) and a second (column) in the order of
+        ///     <see cref="Laid"/>. "102" is a result whose second axis steps farthest.
+        /// </summary>
+        private static readonly string[] NumPysOrders =
+        {
+            "012 012 012 012 012 012 012 012 012 012 012 012",
+            "012 210 012 012 012 012 210 210 102 210 201 210",
+            "012 012 012 012 012 012 012 012 012 012 012 012",
+            "012 012 012 012 012 012 012 012 012 012 012 012",
+            "012 012 012 012 012 012 012 012 012 012 012 012",
+            "012 012 012 012 012 012 012 012 012 012 012 012",
+            "012 210 012 012 012 012 210 210 102 210 201 210",
+            "012 210 012 012 012 012 210 210 102 210 201 210",
+            "012 102 012 012 012 012 102 102 102 102 012 102",
+            "012 210 012 012 012 012 210 210 102 012 012 012",
+            "012 201 012 012 012 012 201 201 012 012 012 012",
+            "012 210 012 012 012 012 210 210 102 012 012 -",
+        };
+
+        /// <summary>An operand of <see cref="Laid"/>.</summary>
+        /// <param name="layout">Its name there.</param>
+        /// <param name="dtype">Its dtype.</param>
+        /// <returns>Values of 1 to 7 in that layout.</returns>
+        /// <exception cref="ArgumentException">There is no such layout.</exception>
+        private static NDArray Lay(string layout, NPTypeCode dtype)
+        {
+            NDArray Of(params long[] dims) => (np.arange(dims.Aggregate(1L, (a, b) => a * b)) % 7 + 1).astype(dtype).reshape(dims);
+            return layout switch
+            {
+                "C" => Of(2, 3, 4),
+                "F" => Of(2, 3, 4).copy('F'),
+                "stepped" => Of(2, 3, 8)[":, :, ::2"],
+                "reversed" => Of(2, 3, 4)["::-1"],
+                "window" => Of(4, 3, 4)["1:3"],
+                "inner window" => Of(2, 3, 7)[":, :, 1:5"],
+                "stepped F" => Of(4, 3, 4).copy('F')["::2"],
+                "reversed F" => Of(2, 3, 4).copy('F')[":, ::-1"],
+                "permuted" => Of(3, 2, 4).transpose(new[] { 1, 0, 2 }),
+                "row" => np.broadcast_to(Of(4), new Shape(2, 3, 4)),
+                "column" => np.broadcast_to(Of(2, 3, 1), new Shape(2, 3, 4)),
+                "number" => Of(1).reshape(new long[0]),
+                _ => throw new ArgumentException(layout),
+            };
+        }
+
+        /// <summary>
+        ///     Every function of two operands gives NumPy's order for every pair of layouts, and the values of the same call over
+        ///     row-major copies. Row-major order wins where two operands disagree, whether or not its operand is contiguous; one
+        ///     that repeats along an axis has no say about it.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception for another order or value.</exception>
+        /// <remarks>A column-major operand beside a stepped, reversed or windowed row-major one gave a column-major result (parity
+        ///     QB-07), and one beside a repeated column gave np.logical_and and its siblings a row-major one.</remarks>
+        [NDScoped]
+        [TestMethod]
+        public void EveryPairOfLayouts_GivesNumPysOrder()
+        {
+            var functions = new (string Name, Func<NDArray, NDArray, NDArray> Call)[]
+            {
+                ("add", (a, b) => np.add(a, b)), ("multiply", (a, b) => a * b), ("divide", (a, b) => np.divide(a, b)), ("floor_divide", (a, b) => np.floor_divide(a, b)),
+                ("mod", (a, b) => np.mod(a, b)), ("fmod", (a, b) => np.fmod(a, b)), ("power", (a, b) => np.power(a, b)), ("maximum", (a, b) => np.maximum(a, b)),
+                ("fmin", (a, b) => np.fmin(a, b)), ("arctan2", (a, b) => np.arctan2(a, b)), ("hypot", (a, b) => np.hypot(a, b)), ("copysign", (a, b) => np.copysign(a, b)),
+                ("less", (a, b) => np.less(a, b)), ("greater_equal", (a, b) => a >= b), ("not_equal", (a, b) => np.not_equal(a, b)),
+                ("logical_and", (a, b) => np.logical_and(a, b)), ("logical_or", (a, b) => np.logical_or(a, b)), ("logical_xor", (a, b) => np.logical_xor(a, b)),
+                ("clip", (a, b) => np.clip(a, null, b)), ("divmod", (a, b) => np.divmod(a, b).Item2), ("evaluate", (a, b) => np.evaluate((NDExpr)a * b)),
+                ("left_shift", (a, b) => np.left_shift(a, b)), ("gcd", (a, b) => np.gcd(a, b)), ("bitwise_or", (a, b) => np.bitwise_or(a, b)),
+            };
+            using var scope = new AssertionScope();
+            foreach (var (first, second) in new[] { (NPTypeCode.Double, NPTypeCode.Double), (NPTypeCode.Int32, NPTypeCode.Int32), (NPTypeCode.Int32, NPTypeCode.Single) })
+                for (int i = 0; i < Laid.Length; i++)
+                    for (int j = 0; j < Laid.Length; j++)
+                    {
+                        string expected = NumPysOrders[i].Split(' ')[j];
+                        if (expected == "-")
+                            continue;   // two numbers give a number
+                        NDArray a = Lay(Laid[i], first), b = Lay(Laid[j], second);
+                        foreach (var (name, call) in functions)
+                        {
+                            if (first != NPTypeCode.Int32 || second != NPTypeCode.Int32)
+                                if (name is "left_shift" or "gcd" or "bitwise_or")
+                                    continue;   // integers only
+                            var result = call(a, b);
+                            string.Concat(Enumerable.Range(0, 3).OrderByDescending(k => result.strides[k])).Should().Be(expected, "{0} of {1} ({2}) and {3} ({4})", name, first, Laid[i], second, Laid[j]);
+                            np.array_equal(result, call(a.copy(), b.copy())).Should().BeTrue("{0} of {1} ({2}) and {3} ({4}) computes the same", name, first, Laid[i], second, Laid[j]);
+                        }
+                    }
+        }
+
+        /// <summary>np.power's shortcuts for the exponents 0, 1 and 2 of integers lay their results out like the loop they stand for:
+        ///     <c>np.power(f_ordered, 1)</c> was a row-major copy.</summary>
+        /// <param name="exponent">The exponent, as a 0-d array.</param>
+        /// <exception cref="Exception">The assertion framework's failure exception for another order or value.</exception>
+        /// <remarks>NumPy 2.5.4: strides (4, 8, 24), (4, 8, 24) and (32, 64, 8) for int32, a stepped int32 and a permuted int64.</remarks>
+        [NDScoped]
+        [TestMethod]
+        [DataRow(0), DataRow(1), DataRow(2), DataRow(3)]
+        public void PowerByASmallInteger_KeepsTheBasesOrder(int exponent)
+        {
+            foreach (var (layout, dtype, strides) in new[] { ("F", NPTypeCode.Int32, new long[] { 4, 8, 24 }), ("stepped F", NPTypeCode.Int32, new long[] { 4, 8, 24 }), ("permuted", NPTypeCode.Int64, new long[] { 32, 64, 8 }) })
+            {
+                var x = Lay(layout, dtype);
+                var result = np.power(x, NDArray.Scalar(exponent).astype(dtype));
+                result.typecode.Should().Be(dtype);
+                result.strides.Should().Equal(strides, "{0} ** {1}", layout, exponent);
+                result.astype(np.int64).ToArray<long>().Should().Equal(x.astype(np.int64).ToArray<long>().Select(v => (long)System.Math.Pow(v, exponent)));
+            }
         }
 
         /// <summary>np.where allocates through a KEEPORDER iterator over (condition, x, y).</summary>

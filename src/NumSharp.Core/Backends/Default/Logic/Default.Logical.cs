@@ -60,6 +60,55 @@ namespace NumSharp.Backends
         private static NDArray AsTruthOperand(NDArray x)
             => x.typecode == NPTypeCode.Boolean ? x : (x != 0);
 
+        /// <summary>
+        ///     logical_and / or / xor as two reductions to truth values and the bitwise ufunc of these: every call that
+        ///     <see cref="TryLogicalRun"/> does not serve in one pass.
+        /// </summary>
+        /// <param name="lhs">The first operand.</param>
+        /// <param name="rhs">The second operand.</param>
+        /// <param name="op"><see cref="BinaryOp.BitwiseAnd"/>, <see cref="BinaryOp.BitwiseOr"/> or
+        ///     <see cref="BinaryOp.BitwiseXor"/>.</param>
+        /// <param name="out">The <c>out=</c> operand, or null.</param>
+        /// <param name="where">The <c>where=</c> mask, or null.</param>
+        /// <returns>The result: a fresh bool array, or <paramref name="out"/>.</returns>
+        /// <remarks>A fresh result lies in memory as the ufunc's operands do, not as their truth values: a repeated operand has
+        ///     no say in NumPy about the axis it repeats along, while an array of its truth values would have one. So the order
+        ///     is found from the operands and the composition runs inside it.</remarks>
+        [NDScoped]
+        private NDArray LogicalOfTruths(NDArray lhs, NDArray rhs, BinaryOp op, NDArray @out, NDArray where)
+        {
+            if (@out is null && where is null)
+            {
+                // The loops of the logical ufuncs read one dtype, so an operand of another is cast. (Of an int64 and a uint64 both
+                // are: the comparison's exact dtype for the pair is neither.)
+                var loop = ComparisonKernelKey.GetComparisonType(lhs.typecode, rhs.typecode);
+                return KOrderBinary(lhs, rhs, (engine: this, op), static (s, a, b) => s.engine.CombineTruths(a, b, s.op, null, null),
+                    lhs.typecode != loop, rhs.typecode != loop);
+            }
+
+            return CombineTruths(lhs, rhs, op, @out, where);
+        }
+
+        /// <summary>The composition of <see cref="LogicalOfTruths"/> over operands as they lie.</summary>
+        /// <param name="lhs">The first operand.</param>
+        /// <param name="rhs">The second operand.</param>
+        /// <param name="op">The bitwise ufunc.</param>
+        /// <param name="out">The <c>out=</c> operand, or null.</param>
+        /// <param name="where">The <c>where=</c> mask, or null.</param>
+        /// <returns>The bitwise ufunc's result.</returns>
+        [NDScoped]
+        private NDArray CombineTruths(NDArray lhs, NDArray rhs, BinaryOp op, NDArray @out, NDArray where)
+        {
+            // Both truth arrays are temporaries of this call (one of a bool operand is the operand): the scope takes them back.
+            NDArray left = AsTruthOperand(lhs), right = AsTruthOperand(rhs);
+            return op switch
+            {
+                BinaryOp.BitwiseAnd => BitwiseAnd(left, right, null, @out, where),
+                BinaryOp.BitwiseOr => BitwiseOr(left, right, null, @out, where),
+                _ => BitwiseXor(left, right, null, @out, where),
+            };
+        }
+
         /// <summary>The elements of one block of truth values: two blocks of this size live on the stack (8 KB).</summary>
         private const int LogicalRunBlock = 4096;
 
@@ -324,10 +373,8 @@ namespace NumSharp.Backends
                 return run;
             // Reduce both operands to bool truth values, then AND them through the bitwise engine's
             // out=/where= path (bool & bool == logical and; the masked write + same_kind out cast are
-            // handled there). The b1/b2 temps are reclaimed by the [NDScoped] weaver.
-            var b1 = AsTruthOperand(lhs);
-            var b2 = AsTruthOperand(rhs);
-            return BitwiseAnd(b1, b2, null, @out, where);
+            // handled there).
+            return LogicalOfTruths(lhs, rhs, BinaryOp.BitwiseAnd, @out, where);
         }
 
         /// <inheritdoc/>
@@ -341,9 +388,7 @@ namespace NumSharp.Backends
             // The one-pass route first (see LogicalAnd), then the composition.
             if (TryLogicalRun(lhs, rhs, BinaryOp.BitwiseOr, @out, where) is { } run)
                 return run;
-            var b1 = AsTruthOperand(lhs);
-            var b2 = AsTruthOperand(rhs);
-            return BitwiseOr(b1, b2, null, @out, where);
+            return LogicalOfTruths(lhs, rhs, BinaryOp.BitwiseOr, @out, where);
         }
 
         /// <inheritdoc/>
@@ -357,9 +402,7 @@ namespace NumSharp.Backends
             // The one-pass route first (see LogicalAnd), then the composition.
             if (TryLogicalRun(lhs, rhs, BinaryOp.BitwiseXor, @out, where) is { } run)
                 return run;
-            var b1 = AsTruthOperand(lhs);
-            var b2 = AsTruthOperand(rhs);
-            return BitwiseXor(b1, b2, null, @out, where);
+            return LogicalOfTruths(lhs, rhs, BinaryOp.BitwiseXor, @out, where);
         }
 
         /// <inheritdoc/>

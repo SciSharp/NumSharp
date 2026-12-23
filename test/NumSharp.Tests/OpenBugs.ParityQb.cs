@@ -216,21 +216,19 @@ namespace NumSharp.Tests
 
         // ------------------------------------------------------------------
         // QB-07 — a binary / comparison result over a reversed or stepped C-ordered view and an F array is F-ordered
+        // (FIXED 2026-12-23: a regression pin now; every pair of layouts is in UfuncResultLayoutTests)
         // ------------------------------------------------------------------
 
         /// <summary>
-        ///     NumPy 2.4.2 allocates the result of <c>np.add(a[::-1], f)</c> (a C-ordered but non-contiguous view, and an
-        ///     F-contiguous array of the same shape) through NpyIter's K order, whose axis sort compares |strides| and lets
-        ///     C order win a conflict between operands (<c>npyiter_find_best_axis_ordering</c>): the result is C-contiguous,
-        ///     strides <c>(32, 8)</c>. NumSharp's float64 binary routes and the comparison routes end with the legacy
-        ///     "looser-F preservation" step (<c>ShouldProduceFContigOutput</c> in <c>DefaultEngine.BinaryOp.cs</c> and
-        ///     <c>DefaultEngine.CompareOp.cs</c>): some operand strictly F and none strictly C → <c>result.copy('F')</c>. A
-        ///     reversed or stepped view is neither, so it does not count, and the C result is copied to F (strides
-        ///     <c>(8, 24)</c>). The K-order plan of the same routes (<c>IsKOrderCVoter</c>, which counts such a view as a C
-        ///     voter) already gets it right; the int64 route matches NumPy. Visible through strides and flags, through
-        ///     <c>ravel('K')</c> / <c>flatten('K')</c> (another element order) and as an extra copy.
+        ///     Regression pin (QB-07, fixed 2026-12-23: the routes lost the step that copied their result to F after its order
+        ///     had been decided). NumPy 2.4.2 allocates the result of <c>np.add(a[::-1], f)</c> (a C-ordered but
+        ///     non-contiguous view, and an F-contiguous array of the same shape) through NpyIter's K order, whose axis sort
+        ///     compares |strides| and lets C order win a conflict between operands (<c>npyiter_find_best_axis_ordering</c>):
+        ///     the result is C-contiguous, strides <c>(32, 8)</c>. NumSharp's was F-contiguous, strides <c>(8, 24)</c>, for every
+        ///     dtype and most functions of two operands: visible through strides and flags, through <c>ravel('K')</c> /
+        ///     <c>flatten('K')</c> (another element order), in the last bits of a sum, and as an extra copy.
         /// </summary>
-        [TestMethod, OpenBugs(IssueUrl = "parity-qa-QB07")]
+        [TestMethod]
         public void ParityQb_QB07_BinaryOfAReversedViewAndAnFArray_IsCOrdered()
         {
             using var basis = np.arange(12.0).reshape(3, 4);

@@ -1,4 +1,5 @@
 ﻿using System;
+using NumSharp.Backends.Iteration;
 using NumSharp.Backends.Kernels;
 
 namespace NumSharp.Backends
@@ -182,15 +183,26 @@ namespace NumSharp.Backends
                 // dtype the fast path would be wrong — bail out and use the slow path.
                 var resultType = ResolvePowerResultType(lhs, rhs);
                 if (resultType == lhsTc)
-                    return NDArray.ones(Shape.NewLikeLayout(lhs.Shape, 'K', (long[])lhs.Shape.dimensions.Clone()), lhs.dtype);
+                    return NDArray.ones(PowerPlainResultShape(lhs, rhs, lhs.Shape.Clean(), resultType), lhs.dtype);
                 return null;
             }
 
             // exp = 1 — works for integer or float exponent. Returns lhs (in result dtype).
             if (IsScalarValueOne(rhs))
             {
+                // A copy, but the ufunc's: laid out like the operands (ndarray.copy() is row-major, and np.power(f_ordered, 1) was).
                 var resultType = ResolvePowerResultType(lhs, rhs);
-                return resultType == lhsTc ? lhs.copy() : Cast(lhs, resultType, copy: true);
+                var result = NewArray(resultType, PowerPlainResultShape(lhs, rhs, lhs.Shape.Clean(), resultType), false);
+                try
+                {
+                    UnmanagedStorage.Copyto(result, lhs, NPY_CASTING.NPY_UNSAFE_CASTING);
+                    return result;
+                }
+                catch
+                {
+                    result.Dispose();   // a float that no decimal holds: the fresh array must not outlive the call
+                    throw;
+                }
             }
 
             // exp = 2 — multiplication path (SIMD-optimized). Returns lhs * lhs.

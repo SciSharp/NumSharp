@@ -287,14 +287,6 @@ namespace NumSharp.Backends
                 iter.ExecuteElementWiseBinary(valueLoopType, resultType, resultType, scalarBody, vectorBody, cacheKey);
             }
 
-            if (!allStrictFContig && ShouldProduceFContigOutput(value, count, result.Shape))
-            {
-                // The F copy is the result; the C-order kernel output it was copied from is dead.
-                var fResult = result.copy('F');
-                result.Dispose();
-                return fResult;
-            }
-
             return result;
         }
 
