@@ -62,7 +62,98 @@ namespace NumSharp
                 ? WithClass(expr, operands, @out, where, dtype, casting, order)
                 : np.ResolveEngine(expr, operands).Evaluate(expr, operands, @out, where, dtype, casting, order);
 
-        /// <summary><see cref="Evaluate"/> over operands that have a class.</summary>
+        /// <summary>
+        ///     np.evaluate of several expressions: the engine over plain arrays, or one by one where an operand has a class.
+        /// </summary>
+        /// <param name="exprs">The expressions.</param>
+        /// <param name="operands">The operands of positional expressions, or null.</param>
+        /// <param name="out">Per expression the caller's result array or null, or null for none.</param>
+        /// <returns>The results.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="exprs"/> or one of them is null.</exception>
+        /// <exception cref="ValueError"><paramref name="out"/> does not have one entry per expression.</exception>
+        /// <exception cref="Exception">Whatever np.evaluate raises for one of them.</exception>
+        /// <remarks>Subclass-aware for the reason that <see cref="Evaluate(NDExpr, NDArray[], NDArray, NDArray, DType, string, char)"/>
+        ///     is.</remarks>
+        [SubclassAware]
+        internal static NDArray[] Evaluate(NDExpr[] exprs, NDArray[] operands, NDArray[] @out)
+        {
+            NDArray first = operands is { Length: > 0 } ? operands[0] : null;
+            bool hasClass = NDSubclass.IsOperand(operands);
+            foreach (var expr in exprs ?? Array.Empty<NDExpr>())
+            {
+                first ??= expr?.FirstArray();
+                hasClass |= expr is not null && expr.Holds(NDExprContent.Subclass);
+            }
+
+            return hasClass ? OneByOne(exprs, operands, @out) : (first?.TensorEngine ?? TensorEngine.Default).Evaluate(exprs, operands, @out);
+        }
+
+        /// <summary>np.evaluate of a pair of expressions.</summary>
+        /// <param name="exprs">The expressions.</param>
+        /// <param name="operands">The operands of positional expressions, or null.</param>
+        /// <param name="out">Per expression the caller's result array or null, or null for none.</param>
+        /// <returns>The two results.</returns>
+        /// <exception cref="Exception">What <see cref="Evaluate(NDExpr[], NDArray[], NDArray[])"/> raises.</exception>
+        /// <remarks>np.evaluate returns this one's answer as it is. If it built the pair itself, NumSharp.Build would find no
+        ///     subclass-aware computation behind it, weave it, and hand it plain views of <paramref name="operands"/>.</remarks>
+        [SubclassAware]
+        internal static (NDArray First, NDArray Second) Evaluate((NDExpr First, NDExpr Second) exprs, NDArray[] operands, NDArray[] @out)
+        {
+            var results = Evaluate(new[] { exprs.First, exprs.Second }, operands, @out);
+            return (results[0], results[1]);
+        }
+
+        /// <summary>np.evaluate of a triple of expressions, a computation of its own for the reason that the pair's is.</summary>
+        /// <param name="exprs">The expressions.</param>
+        /// <param name="operands">The operands of positional expressions, or null.</param>
+        /// <param name="out">Per expression the caller's result array or null, or null for none.</param>
+        /// <returns>The three results.</returns>
+        /// <exception cref="Exception">What <see cref="Evaluate(NDExpr[], NDArray[], NDArray[])"/> raises.</exception>
+        [SubclassAware]
+        internal static (NDArray First, NDArray Second, NDArray Third) Evaluate((NDExpr First, NDExpr Second, NDExpr Third) exprs, NDArray[] operands, NDArray[] @out)
+        {
+            var results = Evaluate(new[] { exprs.First, exprs.Second, exprs.Third }, operands, @out);
+            return (results[0], results[1], results[2]);
+        }
+
+        /// <summary>Evaluates several expressions over operands that have a class: each by itself, and a value that calls a delegate and
+        ///     has several readers before them.</summary>
+        /// <param name="exprs">The expressions.</param>
+        /// <param name="operands">The operands of positional expressions, or null.</param>
+        /// <param name="out">Per expression the caller's result array or null, or null for none.</param>
+        /// <returns>The results, each of the class that its statements give it.</returns>
+        /// <exception cref="ArgumentNullException">One of the expressions is null.</exception>
+        /// <exception cref="ValueError"><paramref name="out"/> does not have one entry per expression.</exception>
+        /// <exception cref="Exception">Whatever np.evaluate raises for one of them.</exception>
+        /// <remarks>An <c>out=</c> is written when all are computed, for any of them may be read by the next expression. The arrays that
+        ///     stand in for them are plain ones: an <c>out=</c> of a class takes values, and gives none of its own.</remarks>
+        [NDScoped]
+        private static NDArray[] OneByOne(NDExpr[] exprs, NDArray[] operands, NDArray[] @out)
+        {
+            if (@out is not null && @out.Length != exprs.Length)
+                throw new ValueError(FormattableString.Invariant(
+                    $"np.evaluate: out= must have one entry per expression, null for a fresh result ({exprs.Length} expressions, {@out.Length} entries)."));
+            NDExpr together = new TupleNode((NDExpr[])exprs.Clone());
+            if (NDExprStack.WithRoom(() => NDExprSharedNodes.CallsReadByStatements(together, static node => node is TupleNode)) is not null)
+            {
+                together = OverItsStatements(together, operands, withRoot: false);
+                operands = null;
+            }
+
+            var results = new NDArray[exprs.Length];
+            for (int i = 0; i < results.Length; i++)
+                results[i] = Evaluate(together.OperandAt(i), operands, @out?[i] is { } target ? NDArray.empty_like(target, null, default, 'K', null) : null);
+            for (int i = 0; i < results.Length; i++)
+                if (@out?[i] is { } target)
+                {
+                    UnmanagedStorage.Copyto(target, results[i], NPY_CASTING.NPY_SAME_KIND_CASTING);
+                    results[i] = target;
+                }
+
+            return results;
+        }
+
+        /// <summary><see cref="Evaluate(NDExpr, NDArray[], NDArray, NDArray, DType, string, char)"/> over operands that have a class.</summary>
         /// <param name="expr">The expression.</param>
         /// <param name="operands">The operands of a positional expression, or null.</param>
         /// <param name="out">The caller's result array, or null.</param>
@@ -98,7 +189,7 @@ namespace NumSharp
                     if (@out is null || ReferenceEquals(reduced, @out))
                         return reduced;
                     // casting= is np.evaluate's own keyword: the function's answer, copied under that rule.
-                    np.copyto(@out, reduced, casting);
+                    UnmanagedStorage.Copyto(@out, reduced, DTypeCasting.ParseCasting(casting));
                     return @out;
                 }
             }
@@ -121,7 +212,7 @@ namespace NumSharp
         ///     array.</remarks>
         private static NDExpr OverItsStatements(NDExpr expr, NDArray[] operands, bool withRoot)
         {
-            var once = NDExprStack.WithRoom(() => NDExprSharedNodes.CallsReadByStatements(expr, static node => node is ArrayFunctionNode));
+            var once = NDExprStack.WithRoom(() => NDExprSharedNodes.CallsReadByStatements(expr, static node => node is ArrayFunctionNode or TupleNode));
             var context = new NDExprBindContext { KeepsLeaves = true };
             if (operands is not null)
                 context.InputRewrite = leaf => NDExpr.Arr(operands[leaf.Index]);
@@ -325,7 +416,8 @@ namespace NumSharp
         {
             if (@out is null)
                 return DefaultEngine.AsOwnWriteableResult(answer);
-            np.copyto(@out, answer);
+            DefaultEngine.ValidateOutCast(answer.typecode, @out.typecode, "evaluate", NPY_CASTING.NPY_SAME_KIND_CASTING);
+            UnmanagedStorage.Copyto(@out, answer, NPY_CASTING.NPY_UNSAFE_CASTING);
             return @out;
         }
     }

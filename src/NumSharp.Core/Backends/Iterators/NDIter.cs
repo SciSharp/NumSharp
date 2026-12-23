@@ -1089,19 +1089,17 @@ namespace NumSharp.Backends.Iteration
                 // - F-order on F-contiguous: Sort by stride, coalesce → memory order (== F-order)
                 // - F-order on C-contiguous: NO coalescing, reverse axes, iterate F-order
 
-                // Check contiguity once, use for all order decisions.
-                // allowFlip=true (absolute strides) only when FlipNegativeStrides will run,
-                // which is only for K-order (non-forced order).
-                // For C/F/A forced orders, negative strides are not contiguous since we
-                // preserve logical iteration order instead of memory order.
-                bool allowFlip = !isForcedOrder && (flags & NDIterGlobalFlags.DONT_NEGATE_STRIDES) == 0;
-                bool isCContiguous = CheckAllOperandsContiguous(true, allowFlip);
-                bool isFContiguous = CheckAllOperandsContiguous(false, allowFlip);
+                // Check contiguity once, use for all order decisions. An axis along which every operand runs
+                // backwards has been turned by now (K-order), so a stride that is still negative stays so: a
+                // forced order preserves the logical order, and an axis that only some operands run backwards
+                // cannot be merged with its neighbours.
+                bool isCContiguous = CheckAllOperandsContiguous(true);
+                bool isFContiguous = CheckAllOperandsContiguous(false);
                 bool hasBroadcast = HasBroadcastStrides();
 
                 // For coalescing to work correctly:
                 // 1. All operands must be contiguous (either C or F order)
-                //    - This includes reversed arrays (negative strides become positive after flip)
+                //    - This includes arrays that are all reversed (their strides are positive since the flip)
                 // 2. No broadcast dimensions (stride=0) - breaks stride-based sorting
                 bool isContiguous = (isCContiguous || isFContiguous) && !hasBroadcast;
 
@@ -2491,7 +2489,7 @@ namespace NumSharp.Backends.Iteration
         /// <param name="allowFlip">True if negative strides will be flipped (K-order).
         /// When true, uses absolute values for stride comparison. When false (C/F/A forced
         /// orders), requires actual positive strides for contiguity.</param>
-        private bool CheckAllOperandsContiguous(bool cOrder, bool allowFlip = true)
+        private bool CheckAllOperandsContiguous(bool cOrder)
         {
             // Contiguity must be judged on the ITERATOR's effective layout, not the raw operand's.
             // With op_axes the iterator spans a SUBSET of the operand's axes: axes [0,2] of a
@@ -2520,12 +2518,13 @@ namespace NumSharp.Backends.Iteration
 
                 int baseIdx = op * stridesNDim;
 
-                // Check contiguity using the iterator's per-operand strides.
-                // Negative strides are only treated as "contiguous" when FlipNegativeStrides
-                // will run (K-order / A-order without FORCEDORDER); it has already run by this
-                // point, so the state strides are positive there — Math.Abs keeps a plain
-                // reversed operand contiguous. For forced C/F order, negative strides break
-                // contiguity because the iterator traverses logical order, not memory order.
+                // Check contiguity using the iterator's per-operand strides, sign included.
+                // FlipNegativeStrides has run where it may (K-order), so an operand that is
+                // reversed with all the others has positive strides here. One that stays
+                // negative is walked in its logical order, by itself or because another operand
+                // runs forward: its axes do not merge, and the coalescing that "contiguous" leads
+                // to would leave them in its own order, the innermost first (np.nditer([a[:, ::-1], a])
+                // then went down the columns).
                 long expected = 1;
                 if (cOrder)
                 {
@@ -2535,8 +2534,7 @@ namespace NumSharp.Backends.Iteration
                         long dim = shape[axis];
                         if (dim == 1)
                             continue;  // Size-1 dimensions are always contiguous
-                        long stride = allowFlip ? Math.Abs(strides[baseIdx + axis]) : strides[baseIdx + axis];
-                        if (stride != expected)
+                        if (strides[baseIdx + axis] != expected)
                             return false;
                         expected *= dim;
                     }
@@ -2549,8 +2547,7 @@ namespace NumSharp.Backends.Iteration
                         long dim = shape[axis];
                         if (dim == 1)
                             continue;  // Size-1 dimensions are always contiguous
-                        long stride = allowFlip ? Math.Abs(strides[baseIdx + axis]) : strides[baseIdx + axis];
-                        if (stride != expected)
+                        if (strides[baseIdx + axis] != expected)
                             return false;
                         expected *= dim;
                     }

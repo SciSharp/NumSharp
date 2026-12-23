@@ -28,7 +28,7 @@ missing ufunc:
 
 | # | Capability | What it unlocks | Effort | Depends on |
 |---|---|---|---|---|
-| C1 | **Multi-output evaluation** (several roots, one pass, reference-CSE across roots) | optimizer steps in ONE pass (AdamW is 3 passes today, 1.6–1.7× headroom measured), sum+sum-of-squares / min+max in one sweep, `divmod`/`modf`/`frexp`-style pairs | 4–5 d | shell K-output contract |
+| C1 | **Multi-output evaluation** (several roots, one pass, reference-CSE across roots) (built 2026-12-23) | optimizer steps in ONE pass (AdamW is 3 passes today, 1.6–1.7× headroom measured), sum+sum-of-squares / min+max in one sweep, `divmod`/`modf`/`frexp`-style pairs | 4–5 d | shell K-output contract |
 | C2 | **Reductions inside a tree** (phased reduce → broadcast) | softmax, layernorm, standardization `(x-mean)/std`, `x/sum(x)`, `where(x > mean(x), …)` in one call, no user temporaries | 5–6 d | C1 (for materialize), P2 for exact float folds |
 | C3 | **Scan / recurrence / shift nodes** | `cumsum(a*b)`, EMA / IIR recurrences, `diff`, central-difference stencils | 4–6 d | — |
 | C4 | **Gather (`Take`) nodes** | lookup tables, embeddings, piecewise-linear interpolation | 3 d | P4 `Cast` (float index rejection text) |
@@ -88,12 +88,22 @@ Read this before designing any item below; each design is expressed in these ter
   `OpRegistry.Evaluate.cs`), `NDEvaluate{Tests,ParityTests,VectorTests,ProgramTests,ParamTests}`,
   the metamorphic vector-vs-scalar sweep (`NDExpr.ForceScalar`), and `benchmark/fusion`.
 
-A limit to keep in mind, because C1 lifts it: **one output per kernel**. (Reductions were root-only as well until C2 was built,
-2026-12-23.)
+**One output per kernel** still holds: several expressions are several kernels over one block at a time (C1, built 2026-12-23).
+Reductions were root-only until C2 was built, 2026-12-23.
 
 ---
 
 ## 2. C1 — Multi-output evaluation
+
+Built (2026-12-23), otherwise than designed below. No kernel has several outputs: each expression, and each value that several of them
+read, is a kernel of its own, and they take turns over blocks in the first-level cache, the loop that a large tree already had
+(`NDExprParts`, `NDExpr.Tuple.cs`). So every node, dtype and memory pattern works without a change to the shell. Any expressions go
+together, those of other shapes and reductions among them, and each result has the bits, the layout and the `out=` rule of its expression
+alone. The signature is `np.evaluate(NDExpr[] exprs, NDArray[] operands = null, NDArray[] out = null)`; the sugar takes and gives tuples,
+because `np.evaluate(r0, r1)` would have made `np.evaluate(expr, array)` compile with another meaning. Measured: AdamW 1.5 times three
+calls at 10M float32 and 1.3 at 1M, where 100,000 elements lie in the second-level cache and gain nothing. Open: ONE SWEEP FOR SEVERAL
+REDUCTIONS (sum and sum of squares, min and max). They are streamed one after the other; to share a sweep, the recursion of the pairwise
+sum has to be split at the size of the second-level cache and each part given to every reduction before the next.
 
 ### Why
 
@@ -190,7 +200,7 @@ an empty forest (`ArgumentException`); K outs with one null.
 Built (2026-12-23), on the statement plan that `np.fmax` and `np.isin` already had instead of a phase plan of its own: a reduction below
 the root is a statement, its result an input of the rest (`NDExpr.Statements.cs`). There is no `Materialize` hint: each call decides
 by cost and size whether a value that several statements read is evaluated first (`NDExpr.SharedValues.cs`). What is still open
-here is one pass for several reductions of one operand (mean and std, min and max), which needs C1.
+here is one sweep for several reductions of one operand (mean and std, min and max), see C1.
 
 ### Why
 

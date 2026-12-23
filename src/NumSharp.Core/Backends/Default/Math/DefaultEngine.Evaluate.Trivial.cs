@@ -213,8 +213,19 @@ namespace NumSharp.Backends
                 aux = buf;
             }
 
-            program.Kernel(dataptrs, byteStrides, count, aux);
-            return target;
+            bool isDone = false;
+            try
+            {
+                program.Kernel(dataptrs, byteStrides, count, aux);
+                isDone = true;
+                return target;
+            }
+            finally
+            {
+                // Refused values and a delegate's exception, as in the general pass.
+                if (!isDone && @out is null)
+                    target.Dispose();
+            }
         }
 
         /// <summary>

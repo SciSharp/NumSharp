@@ -461,6 +461,8 @@ For K-order on a non-contiguous broadcast array, stride-based sorting produces t
 
 The effect: a reversed slice still iterates contiguous memory in ascending order, which the SIMD kernels can chew on. Later, `GetMultiIndex` decodes the flip so the caller sees original coordinates.
 
+An axis that only some of the operands run backwards stays as it is and does not merge with its neighbours: `np.nditer([b[:, ::-1], b])` goes through the rows of `b` from the first to the last.
+
 ### Interaction with MULTI_INDEX and HASINDEX
 
 If `MULTI_INDEX` is set we **reorder but don't coalesce** - coalescing would lose the mapping from internal to original axes. Same for `C_INDEX`/`F_INDEX`, which need original axis structure to compute the flat index.
@@ -1517,6 +1519,8 @@ Non-obvious but permanent behaviors of the DSL:
 
 - **`Call` runs every handler of a delegate** and returns what the last one returned, as `Invoke` does.
 
+- **Two `Call`s in one expression take turns, element by element.** NumPy's statements would call the one for every element and then the other. Where the two share a state, a random generator or a counter, write them as two expressions of one `np.evaluate`: those are called one after the other.
+
 - **`Call` method-group ambiguity.** `NDExpr.Call(Math.Abs, x)` fails to compile because `Math.Abs` has nine overloads (`double`, `float`, `int`, `long`, etc.) and the compiler can't pick one. Cast to the specific `Func<...>` you want: `NDExpr.Call((Func<double, double>)Math.Abs, x)`. Single-overload methods like `Math.Sqrt`, `Math.Cbrt`, `Math.Log` bind without cast.
 
 - **`Call` runs at scalar speed.** A managed method call per element forfeits SIMD. Use `Call` for math the DSL doesn't expose (user-defined activations, `MathNet.Numerics` routines, lookup tables via a method), not for things like `Sqrt` where `NDExpr.Sqrt(x)` is the right answer.
@@ -1754,6 +1758,25 @@ NDArray softmax = np.evaluate(e / NDExpr.Sum(e, axis: 1, keepdims: true));
 ```
 
 The exponentials of the softmax are read twice, by the sum and by the division. Such a value is computed twice where that is cheaper than an array of it (`x * x + 1`), and once where it is not. Each call decides by its sizes, and the answer is the same.
+
+Several expressions go into one call. An array that all of them read is fetched from memory once, a part that two of them hold is computed once, and each result may be written over one of the arrays:
+
+```csharp
+// One step of Adam: the new moments, and the weights from them. Over 10 million float32 it takes 7 ms; three calls take 11.
+NDExpr newM = 0.9f * (NDExpr)m + 0.1f * (NDExpr)g;
+NDExpr newV = 0.999f * (NDExpr)v + 0.001f * NDExpr.Square(g);
+np.evaluate(new[] { newM, newV, weights - rate * newM / (NDExpr.Sqrt(newV) + 1e-8f) }, @out: new[] { m, v, weights });
+
+// Two or three expressions come back as they went in.
+var (low, high) = np.evaluate(((NDExpr)x - spread, (NDExpr)x + spread));
+var (quotient, remainder) = np.evaluate(NDExpr.Divmod(a, b));
+
+// The sum is computed once, and the shares read it.
+NDExpr sum = NDExpr.Sum(x);
+var (total, shares) = np.evaluate((sum, x / sum));
+```
+
+Every expression reads the arrays as they were before the call, whatever is written over them: `np.evaluate((b, a), @out: new[] { a, b })` swaps two arrays. Each result is what its expression gives on its own, to the bit. The elementwise expressions of one shape run in one pass over blocks that stay in the first-level cache. A reduction, an expression of another shape and one that calls a delegate are computed by themselves in the same call, in the order of the list.
 
 Elementwise fusion supports broadcasting, strided operands and an `out=` that overlaps an operand.
 

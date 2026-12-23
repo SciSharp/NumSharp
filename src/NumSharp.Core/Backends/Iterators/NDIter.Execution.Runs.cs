@@ -37,6 +37,8 @@ using NumSharp.Backends.Unmanaged.Pooling;
 //
 // A result of another dtype than the kernel computes is converted run by run on its way out, whatever the rows are: NumPy's buffered
 // iteration, with buffers that stay in the first-level cache.
+//
+// A kernel may write several outputs (several expressions in one pass, NDExpr.Tuple.cs). Each of them is adjacent or apart for itself.
 // =============================================================================
 
 namespace NumSharp.Backends.Iteration
@@ -548,27 +550,32 @@ namespace NumSharp.Backends.Iteration
         ///     Drives the whole iteration through an elementwise kernel, in runs of adjacent elements where its rows are short, and
         ///     row by row where they are long (see the file header).
         /// </summary>
-        /// <param name="kernel">The kernel. The last operand is its output, and the value of each element of that must depend on
-        ///     the same element of the others alone: the runs cross the ends of the rows.</param>
+        /// <param name="kernel">The kernel. The last operand is its output, or the last few, and the value of each element of those
+        ///     must depend on the same element of the others alone: the runs cross the ends of the rows.</param>
         /// <param name="auxdata">Passed to every call unchanged.</param>
         /// <param name="computed">The dtype the kernel computes, when the output has another one: every run is then converted, by
         ///     NumPy's unsafe rule. Empty for a kernel that writes the output's own.</param>
+        /// <param name="outputs">How many of the last operands it writes. One may lie exactly where an input does, when the kernel
+        ///     reads an element of that before it writes it.</param>
         /// <exception cref="ArgumentNullException"><paramref name="kernel"/> is null.</exception>
         /// <exception cref="InvalidOperationException"><see cref="CanRun"/> is false: a caller's mistake.</exception>
-        /// <exception cref="NotSupportedException">A conversion into an output that is repeated along an axis.</exception>
+        /// <exception cref="NotSupportedException">A conversion into an output that is repeated along an axis, or into one of
+        ///     several.</exception>
         /// <remarks>
         ///     Every element is computed once and in the order of the iteration, whichever way is taken. The iterator's own position
         ///     is not moved by the runs. An exception that leaves it marks the iteration failed (<see cref="MarkFailed"/>), as in
         ///     <see cref="ForEach"/>. An output that is repeated along an axis is a reduction of the caller's own, in which one element
         ///     depends on the ones before it: that keeps a call per row.
         /// </remarks>
-        internal void ForEachRun(NDInnerLoopFunc kernel, void* auxdata = null, NPTypeCode computed = NPTypeCode.Empty)
+        internal void ForEachRun(NDInnerLoopFunc kernel, void* auxdata = null, NPTypeCode computed = NPTypeCode.Empty, int outputs = 1)
         {
             if (kernel is null)
                 throw new ArgumentNullException(nameof(kernel));
             if (!CanRun)
                 throw new InvalidOperationException("ForEachRun needs an unbuffered, unmasked EXTERNAL_LOOP iteration at its start.");
-            if (_state->IterSize == 0 || TryRuns(kernel, auxdata, computed))
+            if (computed != NPTypeCode.Empty && outputs > 1)
+                throw new NotSupportedException("One of several outputs cannot be converted in runs.");
+            if (_state->IterSize == 0 || TryRuns(kernel, auxdata, computed, outputs))
                 return;
             if (computed != NPTypeCode.Empty)
                 throw new NotSupportedException("An output that is repeated along an axis cannot be converted in runs.");
@@ -624,9 +631,10 @@ namespace NumSharp.Backends.Iteration
         /// <param name="kernel">The kernel.</param>
         /// <param name="auxdata">Its auxiliary data.</param>
         /// <param name="computed">The dtype it computes, or Empty.</param>
+        /// <param name="outputs">How many of the last operands it writes.</param>
         /// <returns>False, with nothing computed, when a call per row is cheaper, or the only way.</returns>
         [SkipLocalsInit]
-        private bool TryRuns(NDInnerLoopFunc kernel, void* auxdata, NPTypeCode computed)
+        private bool TryRuns(NDInnerLoopFunc kernel, void* auxdata, NPTypeCode computed, int outputs)
         {
             int nop = _state->NOp, ndim = _state->NDim;
             long total = _state->IterSize, width = ndim > 0 ? _state->Shape[ndim - 1] : 1;
@@ -637,19 +645,20 @@ namespace NumSharp.Backends.Iteration
 
             var operands = stackalloc RunOperand[nop];
             long* tables = stackalloc long[2 * ndim * nop];
-            if (!DescribeRuns(operands, tables, nop - 1, out int largest))
+            if (!DescribeRuns(operands, tables, nop - outputs, outputs, out int largest))
                 return false;
             if (converts)
                 largest = Math.Max(largest, computed.SizeOf());
-            long block = BlockOf(width, total, largest), copied = operands[nop - 1].CopiedBytes(width);
-            bool panels = false;
-            for (int op = 0; op < nop - 1; op++)
+            long block = BlockOf(width, total, largest), copied = 0;
+            bool panels = false, repeats = false;
+            for (int op = 0; op < nop; op++)
             {
                 copied += operands[op].CopiedBytes(width);
-                panels |= operands[op].UsesPanel(block);
+                panels |= operands[op].UsesPanel(block);   // never an output
+                repeats |= op >= nop - outputs && operands[op].RepeatsItself;
             }
 
-            if (operands[nop - 1].RepeatsItself || !converts && !panels && (few || copied > MostCopiedPerRow || width > LongestRowBytes / largest))
+            if (repeats || !converts && !panels && (few || copied > MostCopiedPerRow || width > LongestRowBytes / largest))
                 return false;
 
             // What the kernel computes before it is converted, on cache lines of its own like every operand's block.
@@ -659,14 +668,14 @@ namespace NumSharp.Backends.Iteration
             if (bytes <= RunStackBytes)
             {
                 byte* memory = stackalloc byte[(int)bytes];
-                Runs(kernel, auxdata, computed, operands, nop, total, block, width > block ? width : total, memory, values);
+                Runs(kernel, auxdata, computed, operands, nop, outputs, total, block, width > block ? width : total, memory, values);
                 return true;
             }
 
             var pooled = SizeBucketedBufferPool.Take(bytes);
             try
             {
-                Runs(kernel, auxdata, computed, operands, nop, total, block, width > block ? width : total, (byte*)pooled, values);
+                Runs(kernel, auxdata, computed, operands, nop, outputs, total, block, width > block ? width : total, (byte*)pooled, values);
             }
             finally
             {
@@ -679,10 +688,11 @@ namespace NumSharp.Backends.Iteration
         /// <summary>Looks at every operand along the order of the iteration.</summary>
         /// <param name="operands">Receives them.</param>
         /// <param name="tables">Room for two numbers per operand and axis, which lives as long as <paramref name="operands"/>.</param>
-        /// <param name="output">The operand that is written.</param>
+        /// <param name="output">The first operand that is written.</param>
+        /// <param name="outputs">How many are, one behind the other.</param>
         /// <param name="largest">Receives the bytes of the largest element.</param>
         /// <returns>False when one has elements of a width that <see cref="RowCopy"/> does not know: a string.</returns>
-        private bool DescribeRuns(RunOperand* operands, long* tables, int output, out int largest)
+        private bool DescribeRuns(RunOperand* operands, long* tables, int output, int outputs, out int largest)
         {
             int nop = _state->NOp, ndim = _state->NDim;
             // The data pointers walk source memory, so element strides scale by the source element sizes, as in ForEachRows.
@@ -695,7 +705,7 @@ namespace NumSharp.Backends.Iteration
                     return false;
                 for (int d = 0; d < ndim; d++)
                     tables[d] = _state->GetStride(d, op) * sizes[op];
-                operands[op] = new RunOperand((byte*)first[op], sizes[op], ndim, _state->Shape, tables, tables + ndim, written: op == output);
+                operands[op] = new RunOperand((byte*)first[op], sizes[op], ndim, _state->Shape, tables, tables + ndim, written: op >= output && op < output + outputs);
                 largest = Math.Max(largest, sizes[op]);
             }
 
@@ -734,15 +744,16 @@ namespace NumSharp.Backends.Iteration
         /// <param name="kernel">The kernel.</param>
         /// <param name="auxdata">Its auxiliary data.</param>
         /// <param name="computed">The dtype it computes, when the output has another one; Empty otherwise.</param>
-        /// <param name="operands">The operands, the output last.</param>
+        /// <param name="operands">The operands, the outputs last.</param>
         /// <param name="nop">Their number.</param>
+        /// <param name="outputs">The number of the outputs; one when it is converted.</param>
         /// <param name="total">The elements of the iteration.</param>
         /// <param name="block">The elements of the longest run.</param>
         /// <param name="ends">The elements after which a run ends in any case, so that it lies within one long row.</param>
         /// <param name="memory">Room for the values to convert, the operands' blocks and 63 bytes more.</param>
         /// <param name="values">The bytes of the values to convert, a multiple of 64; 0 for none.</param>
         [SkipLocalsInit]
-        private void Runs(NDInnerLoopFunc kernel, void* auxdata, NPTypeCode computed, RunOperand* operands, int nop, long total, long block, long ends, byte* memory, long values)
+        private void Runs(NDInnerLoopFunc kernel, void* auxdata, NPTypeCode computed, RunOperand* operands, int nop, int outputs, long total, long block, long ends, byte* memory, long values)
         {
             void** at = stackalloc void*[nop];
             long* steps = stackalloc long[nop];
@@ -755,8 +766,9 @@ namespace NumSharp.Backends.Iteration
                 memory += operands[op].BlockBytes(block);
             }
 
-            ref var output = ref operands[nop - 1];
-            steps[nop - 1] = unconverted is null ? output.Size : computed.SizeOf();
+            int inputs = nop - outputs;
+            for (int op = inputs; op < nop; op++)
+                steps[op] = unconverted is null ? operands[op].Size : computed.SizeOf();
             NPTypeCode stored = _state->GetOpDType(nop - 1);
             long calls = 0;
             try
@@ -764,15 +776,17 @@ namespace NumSharp.Backends.Iteration
                 for (long done = 0, count; done < total; done += count, calls++)
                 {
                     count = Math.Min(block, ends - done % ends);
-                    for (int op = 0; op < nop - 1; op++)
+                    for (int op = 0; op < inputs; op++)
                         count = Math.Min(count, operands[op].Reach(done));
-                    for (int op = 0; op < nop - 1; op++)
+                    for (int op = 0; op < inputs; op++)
                         at[op] = operands[op].Run(done, count, out steps[op]);
-                    at[nop - 1] = unconverted is null ? output.Room(done) : unconverted;
+                    for (int op = inputs; op < nop; op++)
+                        at[op] = unconverted is null ? operands[op].Room(done) : unconverted;
                     kernel(at, steps, count, auxdata);
                     if (unconverted is not null)
-                        NDIterBufferManager.CastContiguousRun(unconverted, computed, output.Room(done), stored, count);
-                    output.Store(done, count);
+                        NDIterBufferManager.CastContiguousRun(unconverted, computed, operands[inputs].Room(done), stored, count);
+                    for (int op = inputs; op < nop; op++)
+                        operands[op].Store(done, count);
                 }
 
                 RunCalls += calls;

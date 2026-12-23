@@ -771,6 +771,11 @@ namespace NumSharp.Backends.Iteration
         private NDInnerLoopFunc CompileLoop(NPTypeCode[] inputTypes, bool[]? isParam, Dictionary<NDExpr, NPTypeCode> nodeTypes,
             NPTypeCode resolved, string key, bool divide, bool byElement, NDExprNumbers? numbers, NDExprLiteralSlot[] literals, int hoisted)
         {
+            // Several expressions: each compiled as it would be alone, and run block by block.
+            if (this is TupleNode tuple)
+                return DirectILKernelGenerator.CachedFusedLoop(key, NDExprParts.CompileTuple(tuple, inputTypes, isParam, nodeTypes,
+                    static (part, types, isParam) => new(part.CompileNumPy(types, isParam, out _, out var its), its), numbers, literals, hoisted));
+
             var plan = NDExprParamPlan.Create(inputTypes, isParam);
             int nOps = plan.OperandCount;
 

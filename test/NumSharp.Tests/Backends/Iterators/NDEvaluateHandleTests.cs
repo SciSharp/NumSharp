@@ -127,7 +127,7 @@ namespace NumSharp.Tests.Backends.Iterators
         public void Signature_IsNpEvaluates()
         {
             static string Describe(ParameterInfo p) => $"{p.ParameterType.Name} {p.Name} = {p.DefaultValue ?? "null"}";
-            var evaluate = typeof(np).GetMethods().Single(m => m.Name == "evaluate").GetParameters().Skip(1).Select(Describe).ToArray();
+            var evaluate = typeof(np).GetMethods().Single(m => m.Name == "evaluate" && m.GetParameters()[0].ParameterType == typeof(NDExpr)).GetParameters().Skip(1).Select(Describe).ToArray();
             evaluate[0].Should().StartWith("NDArray[] operands");
             var handle = typeof(CompiledExpression).GetMethods().Where(m => m.Name == "Evaluate").Select(m => m.GetParameters()).ToArray();
             handle.Should().HaveCount(2);

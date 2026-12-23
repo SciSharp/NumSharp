@@ -242,6 +242,27 @@ namespace NumSharp.Backends.Iteration
         }
 
         /// <summary>
+        ///     Compiles several expressions as one loop with an output for each (NDExpr.Tuple.cs). Every expression, and every value
+        ///     that several of them read, is a part, however large.
+        /// </summary>
+        /// <param name="tuple">The expressions, bound and typed, no two of them one node, each reading an operand that streams.</param>
+        /// <param name="inputTypes">Every input's dtype, parameters included.</param>
+        /// <param name="isParam">Per input, whether it is a hoisted 0-d parameter; null for none.</param>
+        /// <param name="types">The typing pass's table.</param>
+        /// <param name="compile">Compiles one part as the expression it is, which may divide it again.</param>
+        /// <param name="numbers">The formulas of numbers among the inputs, or null.</param>
+        /// <param name="literals">The numbers of the expressions' literals, as they lie in the caller's parameter block.</param>
+        /// <param name="firstLiteral">The slots of the block before them.</param>
+        /// <returns>The loop over the parts. Its operands are the streamed inputs, then the outputs in the tuple's order.</returns>
+        internal static unsafe NDInnerLoopFunc CompileTuple(TupleNode tuple, NPTypeCode[] inputTypes, bool[] isParam, Dictionary<NDExpr, NPTypeCode> types,
+            Func<NDExpr, NPTypeCode[], bool[], Compiled> compile, NDExprNumbers numbers, NDExprLiteralSlot[] literals, int firstLiteral)
+        {
+            var division = new NDExprParts(tuple, inputTypes, isParam, types, vector: false, numbers, literals, firstLiteral);
+            // Half of the largest int: the room of a mask is a quarter more.
+            return division.Compile(division.Divide(1, int.MaxValue / 2), compile, null, 0).Run;
+        }
+
+        /// <summary>
         ///     Plans the ways of the nodes, when some of them have a better one than a kernel that computes one element after another.
         /// </summary>
         /// <returns>False when the expression stays as it is.</returns>
@@ -375,6 +396,14 @@ namespace NumSharp.Backends.Iteration
                 var node = order[i];
                 if (!IsComputedOnce(node))
                     continue;
+                if (node is TupleNode)
+                {
+                    // Each of several expressions begins a part, one that another reads too.
+                    for (int k = 0; k < node.OperandCount; k++)
+                        readers.Set(node.OperandAt(k), new Readers(null, Always: true));
+                    continue;
+                }
+
                 int its = WorkOf(node);
                 var way = _routes?.Of(node);
                 if (!readers.TryGet(node, out var by))
@@ -452,6 +481,25 @@ namespace NumSharp.Backends.Iteration
             }
 
             var plan = NDExprParamPlan.Create(_inputTypes, _isParam);
+            // The operand of the iterator that a part writes; -1 for one whose value goes into a buffer. Another part may read the
+            // value of an expression where it was written.
+            var writes = new int[parts.Count];
+            Array.Fill(writes, -1);
+            int streams = 0;
+            if (_root is TupleNode tuple)
+            {
+                for (int k = 0; k < tuple.OperandCount; k++)
+                {
+                    writes[number[_partOf.TryGet(tuple.OperandAt(k), out var its) ? its : null!]] = plan.OperandCount + k;
+                    streams += DirectILKernelGenerator.GetTypeSize(_types[tuple.OperandAt(k)]);
+                }
+
+                foreach (var type in plan.OperandTypes)
+                    streams += DirectILKernelGenerator.GetTypeSize(type);
+            }
+            else
+                writes[last] = plan.OperandCount;
+
             var steps = new NDExprBlockLoop.Step[parts.Count];
             var bufferOf = new int[parts.Count];
             var bufferBytes = new List<int>();   // per buffer, the size of its elements
@@ -467,13 +515,13 @@ namespace NumSharp.Backends.Iteration
                     if (from[k] <= NDExprBlockLoop.FirstCell)
                         operands.Add(from[k]);
                     else if (from[k] < 0)
-                        operands.Add(-1 - bufferOf[-1 - from[k]]);
+                        operands.Add(writes[-1 - from[k]] is >= 0 and var written ? written : -1 - bufferOf[-1 - from[k]]);
                     else if (isParam is null || !isParam[k])
                         operands.Add(plan.Slots is null ? from[k] : plan.Slots[from[k]]);
                 }
 
-                if (i == last)
-                    operands.Add(plan.OperandCount);
+                if (writes[i] >= 0)
+                    operands.Add(writes[i]);
                 else
                 {
                     // The result gets its buffer before this part's inputs give theirs up: a kernel must not write what it reads.
@@ -496,11 +544,11 @@ namespace NumSharp.Backends.Iteration
                 steps[i] = new NDExprBlockLoop.Step(kernel, operands.ToArray(), parameters, engine);
                 for (int k = 0; k < from.Length; k++)
                     // An engine loop may read one value twice; its buffer is given up once.
-                    if (from[k] is < 0 and > NDExprBlockLoop.FirstCell && readLastBy[-1 - from[k]] == i && Array.IndexOf(from, from[k]) == k)
+                    if (from[k] is < 0 and > NDExprBlockLoop.FirstCell && writes[-1 - from[k]] < 0 && readLastBy[-1 - from[k]] == i && Array.IndexOf(from, from[k]) == k)
                         free.Add(bufferOf[-1 - from[k]]);
             }
 
-            return new NDExprBlockLoop(steps, bufferBytes.ToArray(), cells.ToArray(), byElement, fewest);
+            return new NDExprBlockLoop(steps, bufferBytes.ToArray(), cells.ToArray(), byElement, fewest, streams);
         }
 
         /// <summary>Compiles a part, and finds what its prologue loads in the expression's parameter block.</summary>
@@ -667,6 +715,12 @@ namespace NumSharp.Backends.Iteration
         /// <summary>The most elements of a block, however small they are.</summary>
         private const int MaxBlock = 2048;
 
+        /// <summary>What a block of several expressions may take, the arrays they read and write included. It is where one expression
+        ///     leaves an array for the next one to read, so it has to stay in the first-level cache while the processor fetches what
+        ///     comes next: over arrays from memory a quarter of that cache is a fifth faster than most of it. With less, the calls
+        ///     begin to show where everything lies in the caches.</summary>
+        private const int TupleBytes = 12288;
+
         /// <summary>Scratch up to this size is taken from the stack: over short rows the loop is entered once per row, and the pool
         ///     takes some 30 ns to give a buffer and to get it back.</summary>
         private const int StackBytes = 4096;
@@ -697,12 +751,15 @@ namespace NumSharp.Backends.Iteration
         private readonly int _parameters;      // the most one step or cell has
 
         /// <summary>Lays the blocks out.</summary>
-        /// <param name="steps">The parts in the order they run; the last one writes the iterator's output.</param>
+        /// <param name="steps">The parts in the order they run; the last one writes the iterator's output, or each of several
+        ///     expressions' its own.</param>
         /// <param name="bufferBytes">Per buffer, the size of its elements.</param>
         /// <param name="cells">The numbers that the engine's loops among the parts read.</param>
         /// <param name="byElement">Compiles the kernel for short inner loops; null when the blocks serve those too.</param>
         /// <param name="fewest">The elements an inner loop needs for the blocks; ignored without such a kernel.</param>
-        internal NDExprBlockLoop(Step[] steps, int[] bufferBytes, Cell[] cells, Func<NDInnerLoopFunc> byElement, int fewest)
+        /// <param name="streams">For several expressions, the bytes of one element of every array they read and write; 0 for one
+        ///     expression.</param>
+        internal NDExprBlockLoop(Step[] steps, int[] bufferBytes, Cell[] cells, Func<NDInnerLoopFunc> byElement, int fewest, int streams = 0)
         {
             _fewest = fewest;
             _steps = steps;
@@ -714,8 +771,8 @@ namespace NumSharp.Backends.Iteration
             foreach (int size in bufferBytes)
                 together += size;
             // One loop of the engine has nothing to keep in the cache for the next one: it takes everything at once.
-            _block = together == 0 ? long.MaxValue
-                : Math.Clamp(ScratchBytes / together, ElementGranularity, MaxBlock) / ElementGranularity * ElementGranularity;
+            _block = together + streams == 0 ? long.MaxValue
+                : Math.Clamp((streams == 0 ? ScratchBytes : TupleBytes) / (together + streams), ElementGranularity, MaxBlock) / ElementGranularity * ElementGranularity;
             foreach (var step in steps)
             {
                 _operands += step.Operands.Length;
@@ -724,6 +781,27 @@ namespace NumSharp.Backends.Iteration
 
             foreach (var cell in cells)
                 _parameters = Math.Max(_parameters, cell.Parameters.Length);
+        }
+
+        /// <summary>
+        ///     Whether an output of several expressions may lie where an input does: everything that reads the input has run when the
+        ///     output is written, in every block.
+        /// </summary>
+        /// <param name="output">The iterator operand that is written.</param>
+        /// <param name="input">The iterator operand that is read.</param>
+        /// <returns>True when no part after the one that writes <paramref name="output"/> reads <paramref name="input"/>. That one
+        ///     may: a kernel loads an element before it stores there.</returns>
+        internal bool MayWriteOver(int output, int input)
+        {
+            bool isWritten = false;
+            foreach (var step in _steps)
+            {
+                if (isWritten && Array.IndexOf(step.Operands, input) >= 0)
+                    return false;
+                isWritten |= step.Operands[^1] == output;
+            }
+
+            return true;
         }
 
         /// <summary>

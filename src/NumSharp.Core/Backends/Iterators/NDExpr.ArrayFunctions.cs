@@ -274,6 +274,9 @@ namespace NumSharp.Backends.Iteration
 
         /// <inheritdoc/>
         /// <exception cref="Exception">NumPy's refusal.</exception>
+        /// <remarks>In a scope of its own: an engine's member leaves its temporaries to the scope of the np.* function that calls it,
+        ///     and here no such function does.</remarks>
+        [NDScoped]
         internal override NDArray Run(DefaultEngine engine, NDArray[] args, NDArray @out, NDArray where)
         {
             var result = _function.Run(engine, args, @out);
@@ -295,6 +298,8 @@ namespace NumSharp.Backends.Iteration
 
         /// <inheritdoc/>
         /// <exception cref="Exception">NumPy's refusal.</exception>
+        /// <remarks>In a scope of its own, for the reason that <see cref="NDExprArrayStatement.Run"/> is.</remarks>
+        [NDScoped]
         internal override NDArray Execute(DefaultEngine engine, NDArray[] args)
         {
             var result = _function.Run(engine, args, null);

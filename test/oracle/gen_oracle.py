@@ -12654,6 +12654,41 @@ def gen_nditer_pair(dt_pairs, pair_layout_names, orders):
     return cases
 
 
+def gen_nditer_sets(count):
+    """
+    Random sets of one to three operands, each with its axes in memory in an order of its own, any of them reversed, stepped or
+    repeated: the values of every operand in iteration order and the chunk lengths, the two things that the order and the merging of
+    the axes decide. The named layouts above have no pair whose operands run in opposite directions along one axis.
+    """
+    rng = np.random.default_rng(71)
+    cases = []
+    for n in range(count):
+        shape = [int(d) for d in rng.integers(1, 5, int(rng.integers(1, 5)))]
+        operands, views = [], []
+        for dt in rng.permutation(["int64", "float32", "int16"])[:int(rng.integers(1, 4))]:
+            dims = [1 if rng.random() < 0.15 else d for d in shape]
+            if operands and rng.random() < 0.15:
+                dims = dims[int(rng.integers(0, len(shape))):]
+            perm = [int(q) for q in rng.permutation(len(dims))] if rng.random() < 0.4 else list(range(len(dims)))
+            gap = [rng.random() < 0.12 for _ in dims]
+            base = np.arange(int(np.prod([dims[q] * (2 if gap[q] else 1) for q in perm])), dtype=dt).reshape([dims[q] * (2 if gap[q] else 1) for q in perm])
+            view = base.transpose([int(q) for q in np.argsort(perm)])[tuple(slice(None, None, 2) if gap[k] else slice(None, None, -1) if rng.random() < 0.3 else slice(None) for k in range(len(dims)))] if dims else base
+            operands.append(describe(base, view))
+            views.append(view)
+        order = str(rng.choice(["K", "K", "K", "K", "A", "C", "F"]))
+        streams, lens = [[] for _ in views], []
+        with np.nditer(views, flags=["external_loop"], order=order) as it:
+            while not it.finished:
+                chunks = it.value if len(views) > 1 else (it.value,)
+                lens.append(len(chunks[0]))
+                for stream, chunk in zip(streams, chunks):
+                    stream.append(chunk.copy())
+                it.iternext()
+        cases.append(_case("nditer_extloop", {"order": order}, operands, _tuple_expected([np.concatenate(s) for s in streams] + [np.array(lens, dtype=np.intp)]), "random", "iter",
+                           cid=f"nditer_sets/{order}/{n}"))
+    return cases
+
+
 def gen_broadcast(dt_pairs, pair_layout_names):
     """np.broadcast: the resolved shape and the per-operand value streams."""
     cases = []
@@ -12697,6 +12732,7 @@ def gen_iter():
     cases += gen_nditer_pair(iter_pairs, list(PAIR_LAYOUTS.keys()), ["C", "K"])
     cases += gen_broadcast(iter_pairs, list(PAIR_LAYOUTS.keys()))
     cases += gen_nested_iters()
+    cases += gen_nditer_sets(1400)
     return cases
 
 
@@ -16192,10 +16228,10 @@ _EV_TOKEN = re.compile(r"\s*([A-Za-z_][A-Za-z0-9_]*(?::[^,()]+)?|[(),])")
 _EV_RED = re.compile(r"red_(count_nonzero|[a-z]+)((?:_[a-z][A-Za-z0-9]*)*)$")
 
 
-def _ev_red(tok, args):
-    """The np.* call of a red_ token."""
+def _ev_red(tok, args, out=None):
+    """The np.* call of a red_ token. out: the function's own out=, or None."""
     function, options = _EV_RED.match(tok).groups()
-    options, rest, kw = options.split("_")[1:], list(args[1:]), {}
+    options, rest, kw = options.split("_")[1:], list(args[1:]), {} if out is None else {"out": out}
     for o in options:
         if o[0] == "a":
             axes = [int(a.replace("m", "-")) for a in o[1:].split("x") if a]
@@ -16350,8 +16386,10 @@ def _ev_eval_tree(expr, operands, named, order=None, out=None):
             s = tok[len("round_"):]
             d = -int(s[1:]) if s.startswith("m") else int(s)
             return np.round(np.asarray(args[0]), d)
+        if last and out is not None and tok in ("fmax", "fmin"):
+            return _EV_BINARY[tok](*args, out=out)
         if tok.startswith("red_"):
-            return _ev_red(tok, args)
+            return _ev_red(tok, args, out if last else None)
         if tok.startswith("arr_"):
             return _ev_arr(tok, args, out if last else None)
         if tok in _EV_BINARY:
@@ -16510,6 +16548,62 @@ class _EvCases:
                 self.cases.append(_case("evaluate", params, ops_desc, _tuple_expected([r, strides]), layout, "mixed", cid=cid))
             else:
                 self.cases.append(_case("evaluate", params, ops_desc, _arr_expected(r), layout, "mixed", cid=cid))
+            self.n += 1
+        except Exception as e:
+            if any(s in str(e) for s in self.verbatim):
+                self.cases.append(_error_case("evaluate", params, ops_desc, e, layout, cid=cid))
+                self.n += 1
+            else:
+                self.skipped += 1
+
+    def emit_several(self, exprs, operands_bv, layout, outs=None, cid_tag=""):
+        """The statements of several expressions, one after the other, over the arrays as they were before the first of them (block S4).
+
+        exprs: the expressions; a part that one names is there for the later ones. outs: per expression the number of the operand
+        that it is written into, or None for a fresh array. They are written when all are computed, in the order of the expressions,
+        so that the later one's values stay. Recorded are the results, a fresh one with its strides, and then all the memory of every
+        array that was written into.
+        """
+        def steps(r):
+            """Its strides in elements, 0 along an axis that is never stepped along."""
+            return np.array([0 if d == 1 or r.size == 0 else s // r.itemsize for d, s in zip(r.shape, r.strides)], "int64")
+
+        views = [v for (_, v) in operands_bv]
+        targets = list(outs or [None] * len(exprs))
+        params = {"exprs": list(exprs), **({"outs": targets} if outs else {})}
+        ops_desc = [describe(b, v) for (b, v) in operands_bv]
+        cid = f"{self.prefix}/{layout}/{cid_tag}/{self.n}"
+        try:
+            named, results, trees = {}, [], {}
+            for expr, at in zip(exprs, targets):
+                r = _ev_eval(expr, views, named)
+                trees.update((name, tree) for name, tree in _ev_parts(expr) if name)
+                tree = _ev_parts(expr)[-1][1]
+                while tree in trees:
+                    tree = trees[tree]
+                if at is not None and re.match(r"(arr_cum|arr_nancum|red_(?!average)|fmax|fmin)", tree):
+                    # np.sum adds in the dtype of its out=, np.mean of float16 rounds the sum to it, and np.fmax gives one zero or the
+                    # other by the place of an element in the memory of its out=. So the function writes, into the twin of an array
+                    # that nothing else reads or writes, or into one like it. That is copied to the array itself below.
+                    base, view = operands_bv[at]
+                    like = np.empty_like(view)
+                    if view.size and targets.count(at) == 1 and not re.search(rf"\bin{at}\b", " ".join(exprs)):
+                        like = np.ndarray(view.shape, view.dtype, bytearray(base.tobytes()), view.__array_interface__["data"][0] - base.__array_interface__["data"][0], view.strides)
+                    r = _ev_eval_tree(tree, views, named, out=like)
+                r = np.asarray(r)
+                # an operand itself, or a view of one: np.evaluate gives an array of its own
+                results.append(np.copy(r, order="K") if any(np.may_share_memory(r, v) for v in views) else r)
+            if any(r.dtype.name == "complex64" for r in results):
+                self.skipped += 1
+                return
+            for r, at in zip(results, targets):
+                if at is not None:
+                    np.copyto(views[at], r, casting="same_kind")
+            slots = []
+            for r, at in zip(results, targets):
+                slots += [views[at]] if at is not None else [r, steps(r)]
+            slots += [operands_bv[at][0].ravel() for at in dict.fromkeys(targets) if at is not None]
+            self.cases.append(_case("evaluate", params, ops_desc, _tuple_expected(slots), layout, "mixed", cid=cid))
             self.n += 1
         except Exception as e:
             if any(s in str(e) for s in self.verbatim):
@@ -18513,6 +18607,152 @@ def gen_evaluate_statements():
                     for f in (False, True):
                         prior = _ev2_f(np.full(shape, 9, odt)) if f else (np.full(shape, 9, odt),) * 2
                         emit(expr, [(a, a)], "out", out=prior, cid_tag=f"s3/{dt}/{odt}")
+
+    # ---- S4. several expressions in one call (fix of 2026-12-23) ----------------------------------------------------
+    # np.evaluate over a list: the statements of all of them, from the arrays as they were before the first. The formulas that come
+    # in twos and threes, over every dtype in six layouts and written over their own operands; random lists that share parts, repeat
+    # an expression, have several shapes and write anywhere; and refusals at every place of the list.
+    several = [["m=add(mul(in1,lf:0.9),mul(in0,lf:0.1))|m", "v=add(mul(in2,lf:0.75),mul(mul(in0,in0),lf:0.25))|v", "sub(mul(in0,lf:0.99),div(mul(m,lf:0.01),add(sqrt(abs(v)),lf:1e-08)))"],
+               ["divmod0(in0,in1)", "divmod1(in0,in1)"], ["modf0(in0)", "modf1(in0)"], ["frexp0(in0)", "frexp1(in0)"], ["sub(in0,in1)", "add(in0,in1)"], ["min(in0,in1)", "max(in0,in1)"],
+               ["gt(in0,in1)", "lt(in0,in1)", "eq(in0,in1)"], ["s=red_sum(in0)|s", "div(in0,s)"], ["red_min(in0)", "red_max(in0)"], ["mu=red_mean_a0(in0)|mu", "sd=red_std_a0(in0)|sd", "div(sub(in0,mu),add(sd,li:1))"],
+               ["t=mul(in0,in1)|add(t,li:1)", "sub(t,li:1)", "red_max_a1(t)"], ["add(in0,in1)", "add(in0,in1)"], ["t=add(in0,in1)|t", "mul(t,li:2)", "t"], ["in0", "mul(in0,li:2)", "li:3", "add(in0,in1)"],
+               ["mul(in0,li:2)", "red_sum_a0(in1)", "add(in0,li:1)", "arr_cumsum_a1(in0)"], ["c=arr_cumsum_a0(in0)|c", "sub(c,in0)"], ["t=sub(in0,in1)|red_sum(mul(t,t))", "red_sum(abs(t))", "red_max(abs(t))"],
+               ["mul(in0,lf:0.5)", "mul(in0,li:2)", "mul(in0,lf:0.5)"], ["cast_float32(in0)", "cast_int32(in0)"], ["where(gt(in0,in1),in0,in1)", "where(gt(in0,in1),in1,in0)"], ["complex(in0,in1)", "complex(in1,in0)"],
+               ["t=add(in0,li:1)|where(isin(t,in1),t,li:0)", "t"], ["pow(in0,li:2)", "pow(in0,li:3)"], ["fmax(in0,in1)", "add(in0,in1)", "fmin(in0,in1)"], ["real(in0)", "imag(in0)", "mul(in0,in0)"], ["mul(in0,in1)", "red_mean_a0(in2)", "mul(in1,in2)"]]
+    for dt in dtypes:
+        raw = _ev2_values(dt)
+        base = np.where(np.isfinite(raw), raw, 3).astype(dt) if dt[0] in "fc" else raw
+        turned = [np.roll(base.ravel(), k).reshape(base.shape) for k in (0, 5, 11)]
+        layouts = {"c": [(a, a) for a in turned], "f": [_ev2_f(a) for a in turned], "mixed": [(turned[0], turned[0]), _ev2_f(turned[1]), (turned[2], turned[2][::-1])], "reversed": [(a, a[::-1, ::-1]) for a in turned],
+                   "step2": [(a, a[:, ::2]) for a in turned], "stretched": [(turned[0], turned[0]), (turned[1], turned[1][:1]), (turned[2], turned[2][:, :1])]}
+        for exprs in several:
+            if dt == "complex128" and re.search(r"div|sqrt|std|complex", " ".join(exprs)):
+                continue                            # complex division and spreads differ by libm's hypot (F5); a part that is complex
+            for ln, ops in layouts.items():
+                rec.emit_several(exprs, ops, ln, cid_tag=f"s4/{dt}")
+            if dt in ("float16", "float32", "float64"):
+                rec.emit_several(exprs, [(raw, raw), (raw, raw[::-1]), (raw, raw)], "special", cid_tag=f"s4/{dt}")
+    for dt in ("float64", "float32", "float16", "int32"):
+        for ln in ("c", "f", "mixed"):
+            for exprs, outs in ((several[0], [1, 2, 0]), (several[0], [1, None, 0]), (several[0], [0, 1, 2]), (several[0], [2, 2, 2]), (several[1], [0, 1]), (several[1], [1, 0]), (several[4], [0, 1]), (several[4], [0, 0]), (several[6][:2], [None, None]),
+                                (several[11], [0, 1]), (several[12], [0, 1, 0]), (several[13][:2], [1, 0]), (several[17], [0, 1, 0]), (several[17], [0, None, 0]), (several[19], [0, 1]), (several[23], [0, None, 1])):
+                a = [(np.arange(1, 13).reshape(3, 4) * k % 11).astype(dt) for k in (3, 5, 7)]
+                if dt == "int32" and re.search(r"lf:|div\(", " ".join(exprs)):
+                    continue                        # a float result does not go into an array of integers
+                rec.emit_several(exprs, [_ev2_f(v) if ln == "f" or ln == "mixed" and k == 1 else (v, v) for k, v in enumerate(a)], f"inplace/{ln}", outs=outs, cid_tag=f"s4/{dt}")
+
+    rng = np.random.default_rng(25)
+
+    def _s4_tree(size, nd, leaves):
+        """A random tree with size operations over leaves, which are operands and parts of the expressions before it."""
+        if size == 0:
+            return str(rng.choice(leaves))
+        k = int(rng.integers(0, size))
+        sub = lambda n: _s4_tree(n, nd, leaves)
+        if rng.random() < 0.09:
+            axis = "" if rng.random() < 0.4 else "_a" + str(int(rng.integers(-nd, nd))).replace("-", "m")
+            return f"red_{rng.choice(['sum', 'mean', 'max', 'min', 'any', 'argmax', 'std'])}{axis}{'_k' if rng.random() < 0.6 else ''}({sub(size - 1)})"
+        if rng.random() < 0.03:
+            return f"arr_{rng.choice(['cumsum', 'diff'])}_a{int(rng.integers(0, nd))}({sub(size - 1)})"
+        op = str(rng.choice(["add", "add", "mul", "mul", "sub", "max", "div", "where", "clip", "gt", "sqrt", "abs", "neg", "square", "cast", "lit", "lit", "fmax", "divmod1"]))
+        if op in ("abs", "neg", "square"):
+            return f"{op}({sub(size - 1)})"
+        if op == "sqrt":
+            return f"sqrt(abs({sub(size - 1)}))"
+        if op == "cast":
+            return f"cast_{rng.choice(['float32', 'float64', 'int32'])}({sub(size - 1)})"
+        if op == "lit":
+            return f"{rng.choice(['mul', 'add', 'sub'])}({sub(size - 1)},{rng.choice(['li:2', 'lf:0.5', 'li:1', 'lf:3.7'])})"
+        if op == "where":
+            return f"where(gt({sub(0)},li:1),{sub(k)},{sub(size - 1 - k)})"
+        if op == "clip":
+            return f"clip({sub(k)},no:0,{sub(size - 1 - k)})"
+        return f"{op}({sub(k)},{sub(size - 1 - k)})"
+
+    def _s4_target(shape, dt):
+        """An array to write into: its axes in memory in some order, some of them reversed or with a gap."""
+        if not shape:
+            return (np.full((), 7, dt),) * 2        # (indexing one gives a number, not a view)
+        perm = [int(q) for q in rng.permutation(len(shape))] if rng.random() < 0.5 else list(range(len(shape)))
+        gap = [rng.random() < 0.12 for _ in shape]
+        base = np.full([shape[q] * (2 if gap[q] else 1) for q in perm], 7, dt)
+        back = [int(q) for q in np.argsort(perm)]
+        return base, base.transpose(back)[tuple(slice(None, None, 2) if gap[k] else slice(None, None, -1) if rng.random() < 0.15 else slice(None) for k in range(len(shape)))]
+
+    def _s4_results(exprs, operands):
+        """What NumPy gives for each expression; its exception when it refuses one."""
+        named = {}
+        return [np.asarray(_ev_eval(expr, operands, named)) for expr in exprs]
+
+    made = 0
+    while made < 2600:
+        nd = int(rng.integers(1, 4))
+        shape = [int(rng.choice([1, 2, 3, 4, 5, 7])) for _ in range(nd)]
+        if rng.random() < 0.03:
+            shape[int(rng.integers(0, nd))] = 0
+        kinds = ["float64", "float64", "float64", "float32", "float32", "float16", "int32", "int16", "uint8", "bool", "complex128"]
+        dt, count, fits = str(rng.choice(kinds)), int(rng.integers(1, 5)), rng.random() < 0.9
+        types = [dt if rng.random() < 0.8 else str(rng.choice(kinds)) for _ in range(count)]
+        floats = (0, 1, 2, 3, 0.5, 2.5, -1, -1.75, 4, 100.5, 0.1) + ((np.nan, np.inf) if rng.random() < 0.3 else ())
+        ops = [_ev2_operand(rng, shape if fits or rng.random() < 0.7 else [d + 1 for d in shape], t, floats=floats) for t in types]
+        leaves, exprs = [f"in{k}" for k in range(count)], []
+        for k in range(int(rng.integers(2, 6))):
+            if exprs and rng.random() < 0.07:
+                exprs.append(exprs[int(rng.integers(0, len(exprs)))].split("|")[-1])     # one that is there already
+                continue
+            tree = _s4_tree(int(rng.integers(0 if rng.random() < 0.2 else 1, 6)), nd, leaves)
+            if fits and rng.random() < 0.4:
+                name = "abcde"[k]
+                rest = name if rng.random() < 0.6 else _s4_tree(int(rng.integers(1, 4)), nd, leaves + [name])
+                tree = f"{name}={tree}|{rest if re.search(rf'(?<![a-z0-9_]){name}(?![a-z0-9_:=(])', rest) else name}"
+                leaves.append(name)
+            exprs.append(tree)
+        together = " ".join(exprs)
+        if "complex128" in types and re.search(r"div|sqrt|std|abs|cast_", together):
+            continue                                # F5, and what a cast drops
+        # np.evaluate types all expressions before it computes one: a refusal of a dtype has the block below.
+        whole = [re.sub(r"_am?\d(?=_k\b|\()", "", expr) for expr in exprs]
+        try:
+            _s4_results(whole, [np.ones((1, 1), t) for t in types])
+        except Exception:
+            continue                                # (or the maximum of the differences of one element)
+        try:
+            results = _s4_results(exprs, [v for _, v in ops])
+        except Exception:
+            results = None
+            if "=" in together:                     # a named part is a statement before the one that reads it here, and inside it there
+                continue
+        outs = None
+        if results is not None and rng.random() < 0.6:
+            outs, trees = [], {name: tree for expr in exprs for name, tree in _ev_parts(expr) if name}
+            for expr, r in zip(exprs, results):
+                tree = _ev_parts(expr)[-1][1]
+                while tree in trees:
+                    tree = trees[tree]
+                exact = tree.startswith(("red_", "arr_"))      # the function's own out= has the shape of the result
+                own = [j for j, (_, v) in enumerate(ops) if v.shape == r.shape and np.can_cast(r.dtype, v.dtype, "same_kind")]
+                pick = rng.random()
+                if pick < 0.5 and own:
+                    outs.append(int(rng.choice(own)))
+                elif pick < 0.75:
+                    odt = r.dtype.name if rng.random() < 0.7 else str(rng.choice([t for t in ("float64", "float32", "float16", "complex128", "int64", "int16") if np.can_cast(r.dtype, t, "same_kind")] or [r.dtype.name]))
+                    wide = list(r.shape) if exact or rng.random() < 0.9 else [2] + [3 if d == 1 else d for d in r.shape]
+                    ops.append(_s4_target(wide, odt))
+                    outs.append(len(ops) - 1)
+                else:
+                    outs.append(None)
+            outs = outs if any(at is not None for at in outs) else None
+        rec.emit_several(exprs, ops, "random" if outs is None else "random/out", outs=outs, cid_tag=f"s4/{dt}")
+        made += 1
+
+    # refusals: the first expression's that has one is raised. (np.evaluate looks at every dtype before it looks at a shape.)
+    grid, more, flags = np.arange(12.0).reshape(3, 4), np.arange(1, 13.0).reshape(3, 4), np.arange(12).reshape(3, 4) > 3
+    for exprs in (["add(in0,in1)", "sub(in3,in3)", "mul(in0,in1)"], ["neg(in3)", "sub(in3,in3)"], ["sub(in3,in3)", "neg(in3)"], ["mul(in0,li:2)", "and(in0,in1)"], ["mul(in0,in1)", "add(in0,in2)"], ["add(in0,in2)", "mul(in1,in2)"],
+                  ["mul(in0,in1)", "red_sum_a2(in0)"], ["s=red_sum_a2(in0)|s", "add(in1,s)"], ["add(in0,in2)", "s=red_sum(in0)|s", "add(in1,s)", "mul(s,in1)"], ["s=red_sum(in0)|s", "add(in1,s)", "mul(in0,in2)", "red_max_a5(in1)"],
+                  ["mul(in0,in1)", "pow(cast_int32(in0),li:-1)"], ["pow(cast_int32(in0),li:-1)", "add(in0,in2)"], ["add(in0,in2)", "pow(cast_int32(in0),li:-1)"], ["arr_cumsum_a2(in0)", "add(in0,in2)"], ["add(in0,in2)", "arr_cumsum_a2(in0)"],
+                  ["mul(in0,in1)", "t=add(in0,in2)|t", "mul(t,li:2)"], ["red_sum_a0(add(in0,in2))", "red_sum_a1(mul(in0,in2))"], ["mul(in0,in1)", "add(in0,in1)", "red_max(mul(in0,in2))"], ["mul(in2,in2)", "add(in0,in1)", "sub(red_sum_a0(in0),in2)"],
+                  ["red_argmax_a7(in0)", "red_argmax_a8(in0)"], ["mul(in0,in1)", "clip(in0,in2,no:0)"], ["where(in3,in0,in2)", "add(in0,in2)"]):
+        rec.emit_several(exprs, [(grid, grid), (more, more), (row, row), (flags, flags)], "refused", cid_tag="s4")
 
     return rec.finish()
 

@@ -24,6 +24,8 @@ namespace NumSharp.Tests
         //      NDEvaluateArrayFunctionTests). A fused running total and a shift (plan C3) are still missing.
         //    - FIXED 2026-12-23: nor had float_power, ldexp, divmod, modf, frexp, nan_to_num, isreal, iscomplex, isin, sinc, i0, fix
         //      and the plan's Complex(re, im) (C7) (NDExpr.Functions.cs, NDExpr.ArrayFunctions.cs, NDEvaluateFunctionTests).
+        //    - FIXED 2026-12-23: one call took one expression (plan C1), so an optimizer step was three passes over its arrays
+        //      (NDExpr.Tuple.cs, NDEvaluateTupleTests).
         //    - A tree cannot be written with np.* (plan C8).
         //    - FIXED 2026-12-22/23: there was no << and >>, ToString printed the class name (NDExpr.Formula.cs), and a compiled
         //      handle took no keyword but out.
@@ -175,23 +177,25 @@ namespace NumSharp.Tests
                 "diff", "ediff1d", "trapezoid", "unwrap", "take").Should().BeEmpty("a formula that uses one of these is one expression");
 
         /// <summary>
-        ///     One call can evaluate several expressions in one pass: <c>np.evaluate(NDExpr[] roots, NDArray[] outs)</c>, the
-        ///     planned form. Today an optimizer step that updates two moments and the weights is three passes over the same
-        ///     arrays, and divmod, modf and frexp cannot be nodes at all.
+        ///     Regression pin (fixed 2026-12-23): one call evaluates several expressions in one pass over their arrays, and in the
+        ///     memory of these where that is asked for. An optimizer step that updates two moments and the weights was three passes
+        ///     over the same arrays.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while no overload takes several
-        ///     roots.</exception>
-        /// <remarks>Plan item C1 (docs/plans/ndexpr-capabilities.md, section 2), which measured 1.6 to 1.7 times for an AdamW
-        ///     step. The tuple sugar would satisfy this pin too: it asks for any overload whose first two parameters are
-        ///     trees, or whose first is an array of trees.</remarks>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-weakspots-2026-12-22-several-roots")]
+        /// <remarks>The passes are counted, not timed (<c>NDExpr.TuplePasses</c>). What the results are, against one evaluation
+        ///     each, is held by <c>NDEvaluateTupleTests</c>, and against NumPy by the oracle's <c>evaluate_statements.jsonl</c>,
+        ///     block S4.</remarks>
+        [NDScoped]
+        [TestMethod]
         public void SeveralExpressions_AreEvaluatedInOneCall()
         {
-            typeof(np).GetMethods(BindingFlags.Public | BindingFlags.Static).Where(m => m.Name == "evaluate").Any(m =>
-            {
-                var types = m.GetParameters().Select(p => p.ParameterType).ToArray();
-                return types[0] == typeof(NDExpr[]) || types.Length > 1 && types[0] == typeof(NDExpr) && types[1] == typeof(NDExpr);
-            }).Should().BeTrue("np.evaluate should take several roots");
+            NDArray g = np.array(new[] { 1.0, -2.0, 4.0 }), m = np.array(new[] { 2.0, 0.0, -4.0 }), p = np.array(new[] { 1.0, 1.0, 1.0 });
+            int before = NDExpr.TuplePasses;
+            var moment = (NDExpr)m * 0.5 + (NDExpr)g * 0.5;
+            var results = np.evaluate(new[] { moment, (NDExpr)p - moment * 2.0 }, @out: new[] { m, p });
+            (NDExpr.TuplePasses - before).Should().Be(1);
+            results.Should().HaveCount(2);
+            m.ToArray<double>().Should().Equal(1.5, -1, 0);
+            p.ToArray<double>().Should().Equal(-2, 3, 1);
         }
 
         /// <summary>
@@ -259,7 +263,7 @@ namespace NumSharp.Tests
         public void CompiledHandle_TakesTheKeywordsOfEvaluate()
         {
             var handle = typeof(CompiledExpression).GetMethods().Where(m => m.Name == "Evaluate").SelectMany(m => m.GetParameters()).Select(p => p.Name).ToHashSet();
-            var evaluate = typeof(np).GetMethods().Where(m => m.Name == "evaluate").SelectMany(m => m.GetParameters()).Select(p => p.Name).Distinct();
+            var evaluate = typeof(np).GetMethods().Single(m => m.Name == "evaluate" && m.GetParameters()[0].ParameterType == typeof(NDExpr)).GetParameters().Select(p => p.Name);
             handle.Should().Contain("out", "the control");
             string.Join(", ", evaluate.Except(handle).Except(new[] { "expr", "operands" })).Should().BeEmpty(
                 "a handle evaluates the same expression with the same options");

@@ -17,7 +17,8 @@ namespace NumSharp.Backends
         // (3,), (4,) and (2, 3) that is "(3,) (4,) ". So when an evaluation has failed, and only then, the statements are gone
         // through in NumPy's order with their operands' shapes. That happens once, at the entry, over the whole expression: the
         // parts an evaluation is divided into do not run in NumPy's order. For the same reason a statement of its own that is
-        // refused for whatever reason (a reduction over an axis that is not there) asks first whether NumPy would have got to it.
+        // refused for whatever reason (a reduction over an axis that is not there) asks first whether NumPy would have got to it:
+        // a power of integers by a negative one, which only its kernel finds, may stand before it as well.
         // =============================================================================
 
         /// <summary>
@@ -46,9 +47,8 @@ namespace NumSharp.Backends
             }
             catch (IncorrectShapeException e)
             {
+                ThrowWhatComesFirst(program, operands, @out, options.Where);
                 // no statement of its own: a reduction's argument that does not fit, which the reduction has worded already
-                if (FirstMisfit(program, operands, @out, options.Where) is { } first)
-                    throw first;
                 ExceptionDispatchInfo.Throw(e);
                 throw;
             }
@@ -89,29 +89,61 @@ namespace NumSharp.Backends
         }
 
         /// <summary>
-        /// The error of NumPy's first statement whose operands do not broadcast.
+        /// Raises the refusal that NumPy's statements come to first, once an evaluation has ended with another.
         /// </summary>
         /// <param name="program">The program of the expression.</param>
         /// <param name="inputs">Every input of the call.</param>
         /// <param name="out">The call's <c>out=</c>, or null.</param>
         /// <param name="where">The call's <c>where=</c>, or null.</param>
         /// <param name="before">Asks about the statements that NumPy runs before this node only; null for all of them.</param>
-        /// <returns>The exception, for the caller to throw; null when every statement's operands fit (an operand that the
-        /// expression does not read was the cause) and when the first that does not fit is a reduction or a function over whole
-        /// arrays, which NumPy words in its own way, and which does so when it runs.</returns>
-        private static IncorrectShapeException FirstMisfit(NDExprProgram program, NDArray[] inputs, NDArray @out, NDArray where, NDExpr before = null)
+        /// <exception cref="IncorrectShapeException">A statement's operands do not broadcast.</exception>
+        /// <exception cref="ValueError">An integer power before that has a negative exponent.</exception>
+        /// <remarks>Returns when every statement's operands fit (an operand that the expression does not read was the cause) and
+        /// when the first that does not fit is a reduction or a function over whole arrays, which NumPy words in its own way, and
+        /// which does so when it runs.</remarks>
+        private void ThrowWhatComesFirst(NDExprProgram program, NDArray[] inputs, NDArray @out, NDArray where, NDExpr before = null)
         {
+            // What fits, in order, and what of it another one reads.
+            var fitting = new List<NDExpr>();
+            var read = new HashSet<NDExpr>(ReferenceEqualityComparer.Instance);
+            IncorrectShapeException misfit = null;
             foreach (var (node, operands) in StatementsOf(program, inputs))
             {
                 if (ReferenceEquals(node, before))
-                    return null;
+                    break;
                 if (!node.TryShapeOver(operands, out _))
-                    return node is ReduceNode or WeightedAverageNode or ArrayFunctionNode ? null
-                        : node.Misfit(operands, program) ?? OperandsDoNotBroadcast(
-                            ReferenceEquals(node, program.Bound) ? WithKeywords(operands, @out, where) : operands);
+                {
+                    if (node is not (ReduceNode or WeightedAverageNode or ArrayFunctionNode))
+                        misfit = node.Misfit(operands, program) ?? OperandsDoNotBroadcast(ReferenceEquals(node, program.Bound) ? WithKeywords(operands, @out, where) : operands);
+                    break;
+                }
+
+                fitting.Add(node);
+                for (int k = 0; k < node.OperandCount; k++)
+                    read.Add(node.OperandAt(k));
             }
 
-            return null;
+            // The largest parts are computed to find out, but nobody expects a call that fails to call a delegate: of a part that has
+            // one, only what it reads.
+            var types = program.IsText ? null : program.NodeTypes();
+            var open = new Stack<NDExpr>();
+            for (int i = fitting.Count - 1; i >= 0 && types is not null; i--)
+                if (!read.Contains(fitting[i]))
+                    open.Push(fitting[i]);
+            var seen = new HashSet<NDExpr>(ReferenceEqualityComparer.Instance);
+            while (open.TryPop(out var part))
+            {
+                if (!seen.Add(part))
+                    continue;
+                if (part.Holds(NDExprContent.Call))
+                    for (int k = part.OperandCount - 1; k >= 0; k--)
+                        open.Push(part.OperandAt(k));
+                else if (NDExprTuplePlan.MayStop(part, types))
+                    EvaluateCore(part.GetProgram(inputs, out var its), its, null).Dispose();
+            }
+
+            if (misfit is not null)
+                throw misfit;
         }
 
         /// <summary>The operands of a ufunc call with its <c>out=</c> and <c>where=</c>, in the order NumPy lists them.</summary>

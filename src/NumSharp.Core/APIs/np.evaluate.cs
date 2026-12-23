@@ -121,6 +121,81 @@ namespace NumSharp
             => NDExprOverSubclass.Evaluate(expr, operands, @out, where, dtype, casting, order);
 
         /// <summary>
+        ///     Evaluates several expressions in one call: an array that all of them read is fetched from memory once, and a part that two
+        ///     of them hold is computed once.
+        /// </summary>
+        /// <param name="exprs">
+        ///     The expressions. Every one embeds its arrays, or every one has positional <see cref="NDExpr.Input"/> leaves, which name
+        ///     <paramref name="operands"/>.
+        ///     <code>
+        ///     // One step of Adam: the new moments are written over the old ones, and the weights read the new.
+        ///     var m2 = b1 * (NDExpr)m + (1 - b1) * g;
+        ///     var v2 = b2 * (NDExpr)v + (1 - b2) * NDExpr.Square(g);
+        ///     np.evaluate(new[] { m2, v2, p - rate * m2 / (NDExpr.Sqrt(v2) + eps) }, @out: new[] { m, v, p });
+        ///     </code>
+        /// </param>
+        /// <param name="operands">The operands of expressions over positional leaves, which they share, or null.</param>
+        /// <param name="out">
+        ///     Per expression a pre-allocated result, null for a fresh one; null for none at all. One may be an operand, of its own
+        ///     expression or of another: every expression reads the arrays as they were before the call. Where two share memory, the
+        ///     later expression's values stay.
+        /// </param>
+        /// <returns>
+        ///     The results in the order of the expressions, each what <see cref="evaluate(NDExpr, NDArray[], NDArray, NDArray, DType, string, char)"/>
+        ///     gives for its expression alone: dtype, shape, layout and bits. The array of an <paramref name="out"/> is returned as it
+        ///     is. Empty for no expressions.
+        /// </returns>
+        /// <exception cref="ArgumentNullException"><paramref name="exprs"/>, one of them, or an entry of <paramref name="operands"/> is
+        ///     null.</exception>
+        /// <exception cref="ArgumentException"><paramref name="operands"/> is empty, or the expressions mix the two kinds of leaves, one
+        ///     with another as well.</exception>
+        /// <exception cref="ValueError"><paramref name="out"/> has another number of entries than <paramref name="exprs"/>, or one of them
+        ///     is read-only.</exception>
+        /// <exception cref="TypeError">An expression has a statement that NumPy has no loop for, or its result does not go into its
+        ///     <paramref name="out"/>. Whatever else np.evaluate raises for one of them, it raises here.</exception>
+        /// <exception cref="System.NotSupportedException">The operands' engine has no fused evaluation.</exception>
+        /// <remarks>
+        ///     Elementwise expressions of one shape run in one pass. One of another shape, a reduction, and one that calls a delegate is
+        ///     evaluated by itself in the same call, after what it shares with the others has been computed once: a delegate's value that
+        ///     two expressions read, a sum that one is and another divides by. When one expression is refused, the results of others may
+        ///     already be in their <paramref name="out"/>.
+        /// </remarks>
+        public static NDArray[] evaluate(NDExpr[] exprs, NDArray[] operands = null, NDArray[] @out = null)
+            => NDExprOverSubclass.Evaluate(exprs, operands, @out);
+
+        /// <summary>
+        ///     Evaluates two expressions in one call and gives a named pair:
+        ///     <c>var (low, high) = np.evaluate((x - s, x + s));</c>, or the two parts of a function that has two,
+        ///     <c>var (whole, rest) = np.evaluate(NDExpr.Divmod(a, b));</c>.
+        /// </summary>
+        /// <param name="exprs">The expressions.</param>
+        /// <param name="operands">The operands of expressions over positional leaves, or null.</param>
+        /// <param name="out">Per expression a pre-allocated result or null; null for none at all.</param>
+        /// <returns>The results.</returns>
+        /// <exception cref="ArgumentNullException">An expression or an operand is null.</exception>
+        /// <exception cref="ArgumentException"><paramref name="operands"/> is empty, or the expressions mix the two kinds of
+        ///     leaves.</exception>
+        /// <exception cref="ValueError"><paramref name="out"/> does not have two entries, or one of them is read-only.</exception>
+        /// <exception cref="TypeError">What <see cref="evaluate(NDExpr[], NDArray[], NDArray[])"/> raises, whose call this is.</exception>
+        /// <exception cref="System.NotSupportedException">The operands' engine has no fused evaluation.</exception>
+        public static (NDArray First, NDArray Second) evaluate((NDExpr First, NDExpr Second) exprs, NDArray[] operands = null, NDArray[] @out = null)
+            => NDExprOverSubclass.Evaluate(exprs, operands, @out);
+
+        /// <summary>Evaluates three expressions in one call and gives them as a named triple: the pair's twin.</summary>
+        /// <param name="exprs">The expressions.</param>
+        /// <param name="operands">The operands of expressions over positional leaves, or null.</param>
+        /// <param name="out">Per expression a pre-allocated result or null; null for none at all.</param>
+        /// <returns>The results.</returns>
+        /// <exception cref="ArgumentNullException">An expression or an operand is null.</exception>
+        /// <exception cref="ArgumentException"><paramref name="operands"/> is empty, or the expressions mix the two kinds of
+        ///     leaves.</exception>
+        /// <exception cref="ValueError"><paramref name="out"/> does not have three entries, or one of them is read-only.</exception>
+        /// <exception cref="TypeError">What <see cref="evaluate(NDExpr[], NDArray[], NDArray[])"/> raises, whose call this is.</exception>
+        /// <exception cref="System.NotSupportedException">The operands' engine has no fused evaluation.</exception>
+        public static (NDArray First, NDArray Second, NDArray Third) evaluate((NDExpr First, NDExpr Second, NDExpr Third) exprs, NDArray[] operands = null, NDArray[] @out = null)
+            => NDExprOverSubclass.Evaluate(exprs, operands, @out);
+
+        /// <summary>
         ///     np.dot(a, b) dispatches on <c>a.TensorEngine</c>; np.evaluate follows the same rule
         ///     with the first array the tree references (ARCHITECTURE.md P2), so an array bound to
         ///     an alternative engine is evaluated by that engine. A constant-only tree names no

@@ -145,6 +145,132 @@ namespace NumSharp.Tests.Backends.Iterators
         }
 
         /// <summary>
+        ///     Several expressions in one pass over rows of any length and operands that lie in any way: each has the values of its
+        ///     statements, and one run serves them all.
+        /// </summary>
+        /// <param name="dtype">The dtype of the first operand; the second one's is another.</param>
+        /// <exception cref="Exception">The assertion framework's failure exception for a wrong value, or for rows of three that are
+        ///     computed one by one.</exception>
+        /// <remarks>A pass has a kernel call for each expression, so a call of it per row cost more than separate evaluations in
+        ///     runs: 298 us instead of 15 for two expressions over (10000, 3) and a column. Now 10.</remarks>
+        [NDScoped]
+        [TestMethod]
+        [DynamicData(nameof(EveryDtype))]
+        public void SeveralExpressions_InOneRun(NPTypeCode dtype)
+        {
+            NPTypeCode other = dtype is NPTypeCode.Decimal ? NPTypeCode.Int32 : dtype is NPTypeCode.Double ? NPTypeCode.Single : NPTypeCode.Int16;
+            using var scope = new AssertionScope();
+            foreach (long width in new long[] { 1, 3, 4, 17, 40 })
+            {
+                const long rows = 90;
+                foreach (var (how, a) in EveryWay(dtype, 1, rows, width))
+                    foreach (var (how2, b) in EveryWay(other, 50, rows, width))
+                    {
+                        NDExpr x = a, y = b, sum = x + y;
+                        NDArray[] results = null;
+                        int before = NDExpr.TuplePasses;
+                        long runs = RunsOf(() => results = np.evaluate(new[] { sum, sum * x, NDExpr.Max(x, y) + 1 }));
+                        NDArray first = np.ascontiguousarray(a), second = np.ascontiguousarray(b), both = np.add(first, second);
+                        string what = $"{how} {dtype} and {how2} {other} in rows of {width}";
+                        Text(results[0]).Should().Be(Text(both), "the sum of {0}", what);
+                        Text(results[1]).Should().Be(Text(np.multiply(both, first)), "its product, of {0}", what);
+                        Text(results[2]).Should().Be(Text(np.add(np.maximum(first, second), 1)), "the maximum of {0}", what);
+                        if (width == 3 && a.ndim == 2 && how is "cut from wider rows" or "columns from last to first")
+                        {
+                            // An addition of decimals may overflow, so each expression is evaluated by itself.
+                            runs.Should().BeInRange(1, dtype == NPTypeCode.Decimal ? 9 : 3, "{0}", what);
+                            (NDExpr.TuplePasses - before).Should().Be(dtype == NPTypeCode.Decimal ? 0 : 1, "{0}", what);
+                        }
+                    }
+            }
+        }
+
+        /// <summary>
+        ///     The results of one pass each in an array that lies in its own way, some of them over the operands: every value arrives, and
+        ///     nothing beside them is written.
+        /// </summary>
+        /// <param name="dtype">The dtype of the operands and the results.</param>
+        /// <exception cref="Exception">The assertion framework's failure exception for a wrong or a touched element.</exception>
+        [NDScoped]
+        [TestMethod]
+        [DynamicData(nameof(EveryDtype))]
+        public void SeveralResultsThatLieApart(NPTypeCode dtype)
+        {
+            using var scope = new AssertionScope();
+            foreach (long width in new long[] { 1, 3, 9, 33 })
+            {
+                const long rows = 70;
+                NDArray row = Numbers(dtype, 11, width);
+                string[] ways = { $":{rows}, 1:{width + 1}", $":{rows}, :{2 * width}:2", $":{rows}, {width - 1}::-1", $"{rows - 1}::-1, 2:{width + 2}", $"::2, 1:{width + 1}" };
+                for (int k = 0; k < ways.Length; k++)
+                {
+                    // x is overwritten by the first expression, which the second and third have read; the third goes beside it.
+                    NDArray ownerX = Numbers(dtype, 60, 2 * rows, 2 * width + 3), ownerY = Numbers(dtype, 70, 2 * rows, 2 * width + 3), beforeX = ownerX.copy(), beforeY = ownerY.copy();
+                    NDArray x = ownerX[ways[k]], y = ownerY[ways[(k + 2) % ways.Length]];
+                    NDArray wasX = x.copy('C'), wasY = y.copy('C');
+                    NDExpr X = x, Y = y;
+                    int before = NDExpr.TuplePasses;
+                    var results = np.evaluate(new[] { X * row + Y, Y + X, X + X }, @out: new[] { x, null, y });
+                    string what = $"{dtype}, rows of {width}, [{ways[k]}] and [{ways[(k + 2) % ways.Length]}]";
+                    (NDExpr.TuplePasses - before).Should().Be(dtype == NPTypeCode.Decimal ? 0 : 1, "{0}", what);
+                    results[0].Should().BeSameAs(x);
+                    Text(x).Should().Be(Text(np.add(np.multiply(wasX, row), wasY)), "the first, over an operand: {0}", what);
+                    Text(results[1]).Should().Be(Text(np.add(wasY, wasX)), "the second: {0}", what);
+                    Text(y).Should().Be(Text(np.add(wasX, wasX)), "the third, over the other: {0}", what);
+                    np.copyto(x, wasX);
+                    np.copyto(y, wasY);
+                    Text(ownerX).Should().Be(Text(beforeX), "{0}: nothing beside the first is written", what);
+                    Text(ownerY).Should().Be(Text(beforeY), "{0}: nothing beside the third is written", what);
+                }
+            }
+        }
+
+        /// <summary>
+        ///     Two kinds of <c>out=</c> that a pass writes and no run may: one that lies in columns, for which nothing is fetched into a panel
+        ///     as it is for an operand, and one whose rows are one row of memory, which has no room for a run. Whichever of the results it is.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception for a wrong element or a run.</exception>
+        [NDScoped]
+        [TestMethod]
+        public void SeveralResultsThatNoRunMayWrite()
+        {
+            NDArray a = Numbers(NPTypeCode.Double, 3, 300, 300), b = Numbers(NPTypeCode.Double, 90, 300, 300), sum = np.add(a, b), product = np.multiply(a, b);
+            NDExpr x = a, y = b;
+            using var scope = new AssertionScope();
+            foreach (var (first, second) in new (NDArray, NDArray)[] { (null, np.zeros(new Shape(300, 300)).T), (np.zeros(new Shape(300, 300)).T, null) })
+            {
+                NDArray[] results = null;
+                int before = NDExpr.TuplePasses;
+                RunsOf(() => results = np.evaluate(new[] { x + y, x * y }, @out: new[] { first, second })).Should().Be(0, "a call per row of 300");
+                (NDExpr.TuplePasses - before).Should().Be(1);
+                Text(results[0].copy('C')).Should().Be(Text(sum));
+                Text(results[1].copy('C')).Should().Be(Text(product));
+            }
+
+            // Ninety rows of three in the place of one row, of one element each, and of one element: the last value written stays, and what
+            // lies beside it is not touched.
+            NDArray c = Numbers(NPTypeCode.Double, 3, 90, 3), d = Numbers(NPTypeCode.Double, 50, 90, 3);
+            var exprs = new[] { (NDExpr)c + d, (NDExpr)c * d };
+            NDArray[] fresh = { np.add(c, d), np.multiply(c, d) };
+            foreach (var (strides, kept) in new[] { (new long[] { 0, 8 }, "89"), (new long[] { 8, 0 }, ":, 2"), (new long[] { 0, 0 }, "89, 2") })
+                foreach (int which in new[] { 0, 1 })
+                {
+                    NDArray memory = np.full(new Shape(160), -1.0), alone = np.full(new Shape(160), -1.0);
+                    NDArray Repeated(NDArray of) => NDArray.as_strided(of["8:98"], new Shape(90, 3), strides, false, true);
+                    var into = new NDArray[2];
+                    into[which] = Repeated(memory);
+                    NDArray[] results = null;
+                    string what = $"result {which} in steps of {strides[0]} and {strides[1]} bytes";
+                    RunsOf(() => results = np.evaluate(exprs, @out: into)).Should().Be(0, "{0}", what);
+                    np.evaluate(exprs[which], @out: Repeated(alone));
+                    memory.ToArray<double>().Should().Equal(alone.ToArray<double>(), "{0} is what its expression leaves alone", what);
+                    double[] last = fresh[which][kept].ToArray<double>();
+                    memory.ToArray<double>().Should().Equal(Enumerable.Range(0, 160).Select(i => i >= 8 && i < 8 + last.Length ? last[i - 8] : -1), "{0}", what);
+                    Text(results[1 - which]).Should().Be(Text(fresh[1 - which]), "{0}", what);
+                }
+        }
+
+        /// <summary>
         ///     A result that is asked for in another dtype is converted run by run, whatever its rows are: the bytes of the statement's
         ///     astype, for a new array, one row, one axis, and an array that lies in any way.
         /// </summary>

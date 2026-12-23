@@ -273,6 +273,20 @@ namespace NumSharp
             => throw new NotSupportedException($"{GetType().Name} does not support fused expression evaluation.");
 
         /// <summary>
+        ///     Evaluation of several expressions in one call: <c>np.evaluate</c>'s whole call for more than one. Each result is that of
+        ///     <see cref="Evaluate(NDExpr, NDArray[], NDArray, NDArray, DType, string, char)"/> for its expression alone, from the arrays as
+        ///     they were before the call; an engine is free to compute them together.
+        /// </summary>
+        /// <param name="exprs">The expressions. All embed their arrays, or all have <see cref="NDExpr.Input"/> leaves naming
+        ///     <paramref name="operands"/>.</param>
+        /// <param name="operands">The positional operands, which the expressions share, or null.</param>
+        /// <param name="out">Per expression a pre-allocated result (ufunc <c>out=</c> rules) or null; null for none at all.</param>
+        /// <returns>The results in the order of the expressions.</returns>
+        /// <exception cref="NotSupportedException">This engine has no fused evaluation (the default).</exception>
+        public virtual NDArray[] Evaluate(NDExpr[] exprs, NDArray[] operands = null, NDArray[] @out = null)
+            => throw new NotSupportedException($"{GetType().Name} does not support fused expression evaluation.");
+
+        /// <summary>
         ///     Fused evaluation of an already-compiled program (<see cref="CompiledExpression"/>):
         ///     the per-call work only — iteration shape, result allocation, iterator. The public
         ///     <c>Evaluate(NDExpr, …)</c> member above resolves the program from the tree's cache and

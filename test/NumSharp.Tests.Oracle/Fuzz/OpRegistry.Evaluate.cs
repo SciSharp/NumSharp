@@ -33,6 +33,8 @@ namespace NumSharp.Tests.Fuzz
     ///     params["where"] = true (plan P4.5) additionally appends a boolean mask AFTER out, so the
     ///     operand list is [inputs…, out, mask] and the masked write leaves masked-off out slots at
     ///     their prior contents (the whole-out-base slot of the tuple proves it).
+    ///     params["exprs"] = [expr, ...] in the place of "expr" is one call of several expressions, and
+    ///     params["outs"] = [k or null, ...] names the operand that each is written into (<see cref="EvaluateSeveral"/>).
     /// </summary>
     public static partial class OpRegistry
     {
@@ -114,6 +116,9 @@ namespace NumSharp.Tests.Fuzz
         /// <returns>The answer.</returns>
         private static NDArray EvaluateArray(IReadOnlyDictionary<string, JsonElement> p, NDArray[] ops)
         {
+            if (p.ContainsKey("exprs"))
+                return EvaluateSeveral(p, ops)[0];   // a refusal
+
             bool hasOut = p.TryGetValue("out", out var o) && o.ValueKind == JsonValueKind.True;
             int nInputs = hasOut ? ops.Length - 1 : ops.Length;
             var expr = BuildEvaluateTree(p, ops, nInputs);
@@ -148,16 +153,17 @@ namespace NumSharp.Tests.Fuzz
         /// <param name="p">The case's parameters.</param>
         /// <param name="ops">Its operands.</param>
         /// <returns>The answers.</returns>
+        /// <exception cref="InvalidOperationException">The answer is not the array it was to be written into.</exception>
         private static NDArray[] EvaluateArrays(IReadOnlyDictionary<string, JsonElement> p, NDArray[] ops)
         {
+            if (p.ContainsKey("exprs"))
+                return EvaluateSeveral(p, ops);
+
             // params["strides"] = true (blocks C18 and C21): the result and its strides in elements, 0 along an axis of one element.
             if (p.TryGetValue("strides", out var strides) && strides.ValueKind == JsonValueKind.True)
             {
                 var laid = np.evaluate(BuildEvaluateTree(p, ops, ops.Length), EvaluateOperandList(ops, ops.Length), order: EvaluateOrder(p));
-                var steps = new long[laid.ndim];
-                for (int i = 0; i < steps.Length; i++)
-                    steps[i] = laid.shape[i] == 1 ? 0 : laid.Shape.strides[i];
-                return new[] { laid, np.array(steps) };
+                return new[] { laid, StepsOf(laid) };
             }
 
             // params["where"]=true (plan P4.5) appends the boolean mask as the LAST operand, AFTER out:
@@ -170,7 +176,49 @@ namespace NumSharp.Tests.Fuzz
             var returned = hasWhere
                 ? np.evaluate(expr, operands, @out: target, where: ops[ops.Length - 1])
                 : np.evaluate(expr, operands, @out: target);
+            if (!ReferenceEquals(returned, target))
+                throw new InvalidOperationException("np.evaluate did not return its out=");
             return new[] { returned, BaseBuffer(target) };
+        }
+
+        /// <summary>Evaluates one case of several expressions in one call (block S4).</summary>
+        /// <param name="p">The case's parameters: <c>exprs</c>, of which a later one may read what an earlier one has named, and
+        ///     <c>outs</c>, per expression the operand it is written into or null; absent for fresh arrays only.</param>
+        /// <param name="ops">Its operands.</param>
+        /// <returns>The results, a fresh one followed by its strides, then the whole memory of every array that was written
+        ///     into.</returns>
+        /// <exception cref="Exception">Whatever np.evaluate raises.</exception>
+        /// <exception cref="InvalidOperationException">A result is not the array it was to be written into.</exception>
+        private static NDArray[] EvaluateSeveral(IReadOnlyDictionary<string, JsonElement> p, NDArray[] ops)
+        {
+            var named = new Dictionary<string, NDExpr>();
+            var exprs = p["exprs"].EnumerateArray().Select(text => new EvaluateExprParser(text.GetString(), ops, ops.Length, named).Parse()).ToArray();
+            var at = p.TryGetValue("outs", out var outs) ? outs.EnumerateArray().Select(k => k.ValueKind == JsonValueKind.Null ? -1 : k.GetInt32()).ToArray() : null;
+            var results = np.evaluate(exprs, EvaluateOperandList(ops, ops.Length), at?.Select(k => k < 0 ? null : ops[k]).ToArray());
+
+            var slots = new List<NDArray>();
+            for (int i = 0; i < results.Length; i++)
+            {
+                slots.Add(results[i]);
+                if (at is null || at[i] < 0)
+                    slots.Add(results[i].size == 0 ? np.zeros(new Shape(results[i].ndim), np.int64) : StepsOf(results[i]));
+                else if (!ReferenceEquals(results[i], ops[at[i]]))
+                    throw new InvalidOperationException($"expression {i} did not return its out=");
+            }
+
+            slots.AddRange((at ?? Array.Empty<int>()).Where(k => k >= 0).Distinct().Select(k => BaseBuffer(ops[k])));
+            return slots.ToArray();
+        }
+
+        /// <summary>Where the elements of a result lie.</summary>
+        /// <param name="laid">The result.</param>
+        /// <returns>Its strides in elements, 0 along an axis of one element, which is never stepped along.</returns>
+        private static NDArray StepsOf(NDArray laid)
+        {
+            var steps = new long[laid.ndim];
+            for (int i = 0; i < steps.Length; i++)
+                steps[i] = laid.shape[i] == 1 ? 0 : laid.Shape.strides[i];
+            return np.array(steps);
         }
 
         /// <summary>

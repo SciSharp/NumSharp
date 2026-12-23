@@ -21,6 +21,7 @@ keywords (`DefaultEngine` checks them in this order: a read-only `out=`, then th
 NDArray r = np.evaluate((NDExpr)a * b + 2);                          // fused a*b+2
 NDArray d = np.evaluate((NDExpr.Arr(a) - b) / (NDExpr.Arr(a) + b)); // a, b dedup → 3 operand streams
 NDArray s = np.evaluate(NDExpr.Sum((NDExpr)a * b), @out: x);        // one-pass sum(a*b), no temp
+var (q, m) = np.evaluate(((NDExpr)a - b, (NDExpr)a + b));           // two results, one pass ("Several expressions in one call")
 ```
 
 Sources: `Backends/Iterators/NDExpr.cs` (nodes and emission), `NDExpr.Nodes.cs` (what a node is to every pass),
@@ -28,14 +29,14 @@ Sources: `Backends/Iterators/NDExpr.cs` (nodes and emission), `NDExpr.Nodes.cs` 
 `NDExpr.Clip.cs` and `NDExpr.Select.cs` (np.clip's and np.select's node), `NDExpr.Functions.cs` (functions that other nodes
 compute), `NDExpr.ArrayFunctions.cs` (functions that need their operands whole: np.isin, np.take), `NDExpr.Scans.cs` (the running
 totals, the differences, np.trapezoid, np.unwrap), `NDExpr.Quantiles.cs` (the quantiles and the medians), `NDExpr.SharedValues.cs`
-(a value that several statements read), `NDExpr.Layouts.cs` (how the results of NumPy's statements lie in memory), `NDExpr.Blocks.cs` (a tree as several parts), `NDExpr.Routes.cs` (what computes each node),
+(a value that several statements read), `NDExpr.Tuple.cs` (several expressions in one call), `NDExpr.Layouts.cs` (how the results of NumPy's statements lie in memory), `NDExpr.Blocks.cs` (a tree as several parts), `NDExpr.Routes.cs` (what computes each node),
 `NDExpr.Costs.cs` (whether that pays), `NDExpr.Formula.cs` (what a tree prints), `NDIter.Execution.Runs.cs` and `.MaskedRuns.cs` (short rows and masks as runs), `NDExpr.DeepTrees.cs` (stack for the passes), `NDExpr.Typing.cs` (the per-node
 result_type pass),
 `NDExpr.Evaluate.cs` (array leaves, binding, operators, `NDExprReduceKind`), `NDExpr.Reductions.cs` (the reductions:
 factories, arguments, `ReduceNode`, `WeightedAverageNode`), `NDExpr.Statements.cs` and `NDExpr.StatementOperand.cs` (the
 parts that run as NumPy statements), `NDExpr.{Program,Structure,Params}.cs` (programs, the structural cache, parameters),
 and the host `Backends/Default/Math/DefaultEngine.Evaluate*.cs` (`.cs` the entry, the elementwise pass and the weighted
-average; `.Reduce.cs` the reductions' two routes; `.StatementPlan.cs` the statements before the kernel; `.Statements.cs` a
+average; `.Tuple.cs` several expressions; `.Reduce.cs` the reductions' two routes; `.StatementPlan.cs` the statements before the kernel; `.Statements.cs` a
 statement's operand; `.Steps.cs` which loop NumPy runs; `.Layouts.cs` the memory order of a result; `.Stream.Child.cs` the array a
 reduction streams, described, and any run of it; `.Stream.cs`, `.Stream.Product.cs`, `.ArgStream.cs`, `.MinMax.cs`,
 `.MinMaxAxis.cs` the streams' schedules; `.Trivial.cs`; `.Text.cs`). The kernels' loops: `Backends/Kernels/Direct/DirectILKernelGenerator.FusedLoop.cs`; the engine's
@@ -445,6 +446,39 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
   array result (its ufuncs unwrap 0-d results to scalars only as wide as their content) and a flat reduction's Python
   str / NA object as the 0-d array of the reduced dtype.
 
+## Several expressions in one call
+
+- `np.evaluate(NDExpr[] exprs, NDArray[] operands = null, NDArray[] out = null)`, and the same over a pair or a triple, which comes
+  back as a named one (`TensorEngine.Evaluate(NDExpr[], ...)`, `DefaultEngine.Evaluate.Tuple.cs`). THE CONTRACT: each result is what
+  np.evaluate gives for its expression alone (dtype, shape, layout, bits, its function's own `out=` rule), from the arrays as they
+  were before the call. Where two `out=` share memory the later expression's values stay. No keyword but `out`: `dtype=`, `where=` and
+  `order=` belong to one statement.
+- While they are compiled a `TupleNode` stands over them (`NDExpr.Tuple.cs`), so what is said above of one tree holds for all of them
+  together: an array is one operand, equal parts are one node, a delegate's value is computed once, a reduction that two read is one
+  statement. An expression that no other reads is a root like a single one (`ReadByNoOther`): it keeps its own `out=` rule.
+- `NDExprTuplePlan` says which of them run in the PASS. By themselves are evaluated: leaves and numbers, reductions, functions over
+  whole arrays, what the engine answers with bits a kernel may not give (float fmax / fmin, `a + k` and `a * k` with a 0-d array), and
+  whatever may stop in the middle (a delegate, `MayRaise`: an integer power, any decimal). So a pass cannot fail once it runs. When the
+  shapes of a call do not go together, or an `out=` needs a cast, all are evaluated by themselves.
+- NO KERNEL HAS TWO OUTPUTS. Each expression is a part with the kernel it would have alone, and so is every value that several of them
+  read (`NDExprParts.CompileTuple`); the parts take turns over blocks (`NDExprBlockLoop`), and one may read another's result where it was
+  written. A block takes a quarter of the first-level cache with ALL its streams (`TupleBytes`, measured: over arrays from memory that
+  is a fifth faster than most of the cache).
+- An `out=` that is an operand is written in place when no part reads that operand afterwards (`MayWriteOver`); any other overlap gets an
+  array that stands in for it until all is computed (`TupleCall.StandInFor`).
+- The order is NumPy's: the statements of the first expression, that expression, the statements of the next
+  (`NDExprStatementPlan.Turns`). It shows in delegates and in refusals. One that waits for the pass can be refused for its shapes and its
+  `out=` only, and is asked before a later one's refusal is raised.
+- The fixed cost is 0.1 us over separate calls. The tuple of expressions that are evaluated together again is found through the first
+  of them (`NDExpr.TupleOf`), WEAKLY: a strong reference would keep the others' arrays alive.
+- Short rows are handed over as runs, like those of one kernel (`ForEachRun(outputs:)`): a call per row costs a kernel call for every
+  expression, 20 times what separate evaluations take over (10000, 3) beside a column.
+- Over a matrix each is evaluated by itself (`NDExprOverSubclass.OneByOne`). Every overload RETURNS its `[SubclassAware]` computation's
+  answer as it is: one that built the pair itself would be woven, and hand the computation plain views of the operands by position.
+- Gates: `NDEvaluateTupleTests` (random lists against one evaluation each, `out=` anywhere in one buffer, the order),
+  `NDEvaluateShortRowTests.SeveralExpressions_InOneRun`, block S4 of `evaluate_statements.jsonl`. Hooks: `NDExpr.DisableTuplePass`,
+  `NDExpr.TuplePasses`, `NDExpr.TupleStandIns` (0 in an optimizer step, which writes every array in place).
+
 ## Reductions
 
 - A reduction may stand anywhere. One below the root is a statement of its own (`NDExprStatementPlan.TryLower`): it is evaluated
@@ -458,8 +492,9 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
 - The operands of such a program need not broadcast together: a reduction's operand and `np.isin`'s keys have shapes of their
   own. Whatever broadcasts all inputs of a program (`ResolveInputShape(program.IteratorOperands(inputs))`) must not be asked of
   one with a `StatementPlan`; ask the remainder, or evaluate it (`order='A'` is resolved there, `ResolveStageOperand` evaluates).
-- A statement that is refused asks whether NumPy would have got to it: `FirstMisfit(before: node)`. The elementwise statements
-  before it belong to the remainder, which has not run yet.
+- A statement that is refused asks whether NumPy would have got to it: `ThrowWhatComesFirst(before: node)`. The elementwise
+  statements before it belong to the remainder, which has not run yet: one whose operands do not fit is raised instead, or a power
+  of integers by a negative one, which only computing it finds. A delegate is not called to find out.
 - Over a matrix a reduction's result has the shape of the matrix's method, which decides what the rest computes, so the
   reductions inside are evaluated by class first (`NDExprOverSubclass.OverItsStatements`), delegates that several nodes read
   as well. `NDExprBindContext.KeepsLeaves` rebuilds an expression that stays one: binding would number its arrays and delegates.
@@ -654,7 +689,7 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
   `Compile(inputTypes, outputType, cacheKey)`, which emits a raw kernel computed at one dtype.
 - The inputs' broadcast is one N-ary single-allocation pass (`BroadcastInputDims`); `out=` and `where=` join through
   `ResolveUfuncIterationShape`. Once it has failed, and only then, the statements are gone through in NumPy's order, once and
-  over the whole expression (`DefaultEngine.Evaluate.Shapes.cs`: `EvaluateForCaller`, `StatementsOf`, `FirstMisfit`; the
+  over the whole expression (`DefaultEngine.Evaluate.Shapes.cs`: `EvaluateForCaller`, `StatementsOf`, `ThrowWhatComesFirst`; the
   parts of a divided evaluation do not run in that order), because NumPy names the operands of the first one that fails: `a*b + c` over (2,3) (2,3) (4,) says `… shapes (2,3) (4,) `. A number and a 0-d array are `()`, `out=` and `where=`
   stand at the end of the LAST statement's list, np.clip leaves out a bound it was not given, np.select has
   np.broadcast_arrays' text (`NDExpr.Misfit`). A dtype refusal comes first whatever its place in the order: a program is typed

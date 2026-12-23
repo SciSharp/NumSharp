@@ -65,11 +65,12 @@ namespace NumSharp.Backends
                         all[n + k] = RunStatement(plan.Statements[k], all, keywordsToRoot && last ? @out : null,
                             keywordsToRoot && last ? options.Where : null, keepsLayout: rootIsLast && last && !isAnswer, out behind[k], out isColumnMajor);
                     }
-                    catch (Exception) when (FirstMisfit(program, inputs, null, null, before: plan.Nodes[k]) is { } first)
+                    catch
                     {
-                        // NumPy would have come to an elementwise statement that does not fit before this one: the remainder has
-                        // yet to compute it.
-                        throw first;
+                        // NumPy would have come to an elementwise statement that is refused before this one: the remainder has yet to
+                        // compute it.
+                        ThrowWhatComesFirst(program, inputs, null, null, before: plan.Nodes[k]);
+                        throw;
                     }
 
                     // order='A' asks the operands of the last statement, which is this one or the remainder's.
@@ -203,8 +204,8 @@ namespace NumSharp.Backends
                     buffer = made[own + 1];
                     made[own] = made[own + 1] = null;
                 }
-                else if (Array.Exists(args, a => ReferenceEquals(a, result)))
-                    // np.diff(x, 0) is x: the caller's array, which this call must not release.
+                else if (!ReferenceEquals(result, @out) && Array.Exists(args, a => ReferenceEquals(a, result)))
+                    // np.diff(x, 0) is x: the caller's array, which this call must not release. (An out= may be an operand.)
                     result = new NDArray(result.Storage.Alias()) { TensorEngine = result.TensorEngine };
                 else if (statement.TakesOutAndWhere && !keepsLayout && !ReferenceEquals(result, @out))
                     result = AsNumPyUfuncResultLayout(result, args[0], args[1]);

@@ -122,6 +122,31 @@ namespace NumSharp.Tests.Backends.Iterators
         }
 
         /// <summary>
+        ///     An <c>out=</c> is what np.evaluate returns, itself and not an array over its memory, when it is one of the operands too and
+        ///     when there is nothing to write.
+        /// </summary>
+        /// <param name="n">The length of the operands.</param>
+        [NDScoped]
+        [TestMethod]
+        [DataRow(0), DataRow(3), DataRow(40)]
+        public void Out_IsReturnedAsItIs(int n)
+        {
+            var other = np.arange((double)n) * 3 % 4;
+            using var scope = new AssertionScope();
+            foreach (var (name, of) in new (string, Func<NDExpr, NDExpr>)[]
+                     {
+                         ("fmax(b, o)", o => NDExpr.FMax(other, o)), ("fmin(o, b)", o => NDExpr.FMin(o, other)), ("fmax(o * 2, b)", o => NDExpr.FMax(o * 2, other)), ("cumsum(o)", o => NDExpr.CumSum(o)), ("cumprod(o)", o => NDExpr.CumProd(o, 0)),
+                         ("nancumsum(o)", o => NDExpr.NanCumSum(o)), ("o + b", o => o + other), ("o * 2 + b", o => o * 2 + other), ("sqrt(o)", o => NDExpr.Sqrt(o)), ("o", o => o), ("o - mean(b)", o => o - NDExpr.Sum(other)),
+                         ("diff(o, 0)", o => NDExpr.Diff(o, 0)), ("where(o > b, o, b)", o => NDExpr.Where(o > other, o, other)), ("clip(o, 1, None)", o => NDExpr.Clip(o, 1.0, null)), ("sort-free take", o => NDExpr.Take(o, np.arange(n), 0, "clip")),
+                     })
+            {
+                NDArray o = np.arange((double)n) + 0.5, expected = np.evaluate(of(o.copy()));
+                np.evaluate(of(o), @out: o).Should().BeSameAs(o, name);
+                o.tobytes().Should().Equal(expected.tobytes(), name);
+            }
+        }
+
+        /// <summary>
         ///     Every function with random arguments, over every dtype and in five layouts, of an array and of a computed one, alone and
         ///     inside an expression: the dtype, shape, memory order and bytes of np.*'s calls, or their refusal. The dtype and the shape
         ///     that the node says beforehand are the result's.

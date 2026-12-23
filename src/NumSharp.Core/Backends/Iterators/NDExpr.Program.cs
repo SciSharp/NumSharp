@@ -56,7 +56,7 @@ namespace NumSharp.Backends.Iteration
     /// <remarks>Public as the parameter type of <see cref="TensorEngine.Evaluate(NDExprProgram, NDArray[], NDArray, in NDEvaluateOptions)"/>
     ///     only: outside NumSharp.dll it is an opaque handle an engine passes on (to <c>base</c>), with no member to read or
     ///     run.</remarks>
-    public sealed class NDExprProgram
+    public sealed partial class NDExprProgram
     {
         /// <summary>The tree with every array leaf rewritten to a positional <see cref="InputNode"/>.</summary>
         internal readonly NDExpr Bound;
@@ -132,6 +132,9 @@ namespace NumSharp.Backends.Iteration
         /// first take <see cref="ForStepsOf"/>.
         /// </summary>
         private readonly NDExprStepNodes _steps;
+
+        /// <summary>Whether the shapes and the layouts of a call, its <c>out=</c> among them, may ask for another loop.</summary>
+        internal bool HasSteps => _steps is not null;
 
         /// <summary>This program compiled with NumPy's other loop in some nodes of <see cref="_steps"/>.</summary>
         /// <param name="Still">Those nodes, a flag per node.</param>
@@ -270,6 +273,9 @@ namespace NumSharp.Backends.Iteration
             }
         }
 
+        /// <summary>Whether it is over text, or holds a function of text: its nodes are typed when they run.</summary>
+        internal bool IsText => TextPlan is not null || Array.IndexOf(InputTypes, NPTypeCode.String) >= 0 || Bound.Holds(NDExprContent.TextFunction);
+
         /// <summary>The dtype of every node of <see cref="Bound"/>, typed again: the build keeps no table.</summary>
         /// <returns>The table.</returns>
         /// <exception cref="InvalidOperationException">The program is over text.</exception>
@@ -312,11 +318,13 @@ namespace NumSharp.Backends.Iteration
         /// <param name="statementPlan">The nodes evaluated as statements of their own, or null.</param>
         /// <param name="steps">The nodes whose loop depends on a call's steps, or null.</param>
         /// <param name="literals">The places of the literals, or null for none.</param>
+        /// <param name="tuple">How several expressions are evaluated, or null for one.</param>
         private NDExprProgram(NDExpr bound, NPTypeCode[] inputTypes, bool[] isParam, NDExprKernels kernels,
             NDInnerLoopFunc kernel, NPTypeCode resultType, ReduceNode reduce,
             WeightedAverageNode average = null, NDExprDirectOp directOp = default, NDExprTextPlan textPlan = null,
-            NDExprStatementPlan statementPlan = null, NDExprStepNodes steps = null, NDExprLiteralSlot[] literals = null)
+            NDExprStatementPlan statementPlan = null, NDExprStepNodes steps = null, NDExprLiteralSlot[] literals = null, NDExprTuplePlan tuple = null)
         {
+            Tuple = tuple;
             Literals = literals ?? Array.Empty<NDExprLiteralSlot>();
             AuxSlots = Literals.Length + (isParam is null ? 0 : CountTrue(isParam));
             Bound = bound;
@@ -723,7 +731,10 @@ namespace NumSharp.Backends.Iteration
             // holds only the plan, typed with the remainder's NumPy result dtype (String for a text result). A numpy.strings
             // node or a cast to text takes the plan even over numbers: neither has a kernel, and the stage gives NumPy's own
             // answer per call (StrLen over an int array is NumPy's no-loop error, Cast(age, "U5") formats the numbers).
-            if (Array.IndexOf(inputTypes, NPTypeCode.String) >= 0 || bound.Holds(NDExprContent.TextFunction))
+            bool isText = Array.IndexOf(inputTypes, NPTypeCode.String) >= 0 || bound.Holds(NDExprContent.TextFunction);
+            if (bound is TupleNode tuple)
+                return BuildTuple(tuple, inputTypes, isParam, kernels, isText, overScalars);
+            if (isText)
             {
                 var plan = NDExprTextPlan.Lower(bound, inputTypes);
                 var textResult = plan.ResolveResultType();

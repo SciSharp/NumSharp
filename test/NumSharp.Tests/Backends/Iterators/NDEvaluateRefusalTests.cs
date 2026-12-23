@@ -24,6 +24,41 @@ namespace NumSharp.Tests.Backends.Iterators
         private const string Arrays = "shape mismatch: objects cannot be broadcast to a single shape.  Mismatch is between arg ";
 
         /// <summary>
+        ///     A power of integers by a negative one is refused by the kernel that computes it, which runs behind the statements of the
+        ///     expression and not at all where shapes do not fit. NumPy comes to whichever stands first.
+        /// </summary>
+        /// <remarks>A delegate that stands before the refusal is not called to find that out.</remarks>
+        [NDScoped]
+        [TestMethod]
+        public void IntegerPowers_AreRefusedAtTheirPlace()
+        {
+            const string negative = "Integers to negative integer powers are not allowed.", empty = "zero-size array to reduction operation maximum which has no identity";
+            NDArray twos = np.array(new[] { 2, 2 }), minus = np.array(new[] { 1, -1 }), five = np.arange(5), nothing = np.zeros(0);
+            NDExpr power = NDExpr.Power((NDExpr)twos, minus), T = twos, none = NDExpr.Max(nothing);
+            int calls = 0;
+            var called = NDExpr.Call((Func<int, int>)(v =>
+            {
+                calls++;
+                return v;
+            }), twos);
+            using var scope = new AssertionScope();
+            foreach (var (text, expr) in new (string, NDExpr)[]
+                     {
+                         (negative, power + none), (empty, none + power), (negative, power + five), (negative, power * 2 + 1 + five), (Ufunc + "(2,) (5,) ", (T + five) * power), (negative, NDExpr.Sqrt(power) * none),
+                         (empty, T * T + none), (negative, NDExpr.Sum(power) / none), (negative, (T + 1) * power + (T + five)), (Ufunc + "(2,) (5,) ", T * 3 - NDExpr.Sum(T + five) + power), (negative, NDExpr.CumSum(power) - none),
+                         (empty, called + none), (negative, called * power + none), (negative, NDExpr.FMax(power * 0.5, five)),
+                     })
+                ((Action)(() => np.evaluate(expr))).Should().Throw<Exception>("of {0}", expr).Which.Message.Should().Be(text, "of {0}", expr);
+            calls.Should().Be(0);
+
+            // Neither changes the out=, and a mask goes with the last statement alone.
+            NDArray into = np.full(2, 9.0), mask = np.array(new[] { true, false });
+            ((Action)(() => np.evaluate(power + none, @out: into))).Should().Throw<ValueError>().WithMessage(negative);
+            ((Action)(() => np.evaluate(power * 2.0 + five, @out: into, where: mask))).Should().Throw<ValueError>().WithMessage(negative);
+            into.ToArray<double>().Should().Equal(9, 9);
+        }
+
+        /// <summary>
         ///     Expressions whose operands do not fit, with NumPy's text. The operands: <c>a</c> (3,), <c>b</c> (4,), <c>c</c>
         ///     (2, 3), <c>d</c> (5,), <c>z</c> 0-d, the masks <c>m</c> (3,) and <c>w</c> (4,), <c>col</c> (3, 1).
         /// </summary>

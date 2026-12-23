@@ -229,17 +229,26 @@ namespace NumSharp.Backends
         {
             if (expr is null) throw new ArgumentNullException(nameof(expr));
             if (operands is null) throw new ArgumentNullException(nameof(operands));
-            if (operands.Length == 0)
-                throw new ArgumentException("operands must not be empty.", nameof(operands));
-            foreach (var op in operands)
-                if (op is null)
-                    throw new ArgumentNullException(nameof(operands), "no operand may be null.");
+            ThrowIfNoOperands(operands);
 
             var program = expr.GetProgram(operands, out var inputs, out var supply);
             // The refusal of a disposed operand counts them as the caller does.
             if (!ReferenceEquals(inputs, operands))
                 ThrowIfDisposed(operands, null, null);
             return EvaluateForCaller(program, inputs, supply, @out, options);
+        }
+
+        /// <summary>Refuses an operand list that is not one.</summary>
+        /// <param name="operands">The positional operands.</param>
+        /// <exception cref="ArgumentException">The list is empty.</exception>
+        /// <exception cref="ArgumentNullException">An operand is null.</exception>
+        private static void ThrowIfNoOperands(NDArray[] operands)
+        {
+            if (operands.Length == 0)
+                throw new ArgumentException("operands must not be empty.", nameof(operands));
+            foreach (var op in operands)
+                if (op is null)
+                    throw new ArgumentNullException(nameof(operands), "no operand may be null.");
         }
 
         /// <summary>
@@ -540,34 +549,46 @@ namespace NumSharp.Backends
             if (masked)
                 operands[nData + 1] = where;
 
-            using var iter = NDIterRef.MultiNew(
-                nOps, operands,
-                globalFlags, order, casting,
-                masked ? EvalElementwiseMaskedFlags(nData) : EvalElementwiseFlags(nData),
-                opDtypes);
-
-            // Parameters and literals: their single elements packed once, here, into the aux block the kernel's
-            // prologue loads (16 bytes per slot) — read BEFORE the pass, so a parameter aliasing `out`
-            // keeps its original value.
-            byte* aux = null;
-            if (program.AuxSlots > 0)
+            bool isDone = false;
+            try
             {
-                // stackalloc memory lives until the METHOD returns, so the block-scoped declaration is safe.
-                byte* buf = stackalloc byte[NDExprParamPlan.SlotBytes * program.AuxSlots];
-                program.PackParams(inputs, buf);
-                aux = buf;
-            }
+                using var iter = NDIterRef.MultiNew(
+                    nOps, operands,
+                    globalFlags, order, casting,
+                    masked ? EvalElementwiseMaskedFlags(nData) : EvalElementwiseFlags(nData),
+                    opDtypes);
 
-            // Rows of a few elements (a mean per channel, three of six columns) are handed over as long runs, and a result that
-            // is cast is converted run by run.
-            NPTypeCode computed = outNeedsCast && !buffered ? resolvedType : NPTypeCode.Empty;
-            if (masked)
-                iter.ForEachSelected(kernel, aux, computed, program.CostOfAnyElement);
-            else if (iter.CanRun)
-                iter.ForEachRun(kernel, aux, computed);
-            else
-                iter.ForEach(kernel, aux);
-            return target;
+                // Parameters and literals: their single elements packed once, here, into the aux block the kernel's
+                // prologue loads (16 bytes per slot) — read BEFORE the pass, so a parameter aliasing `out`
+                // keeps its original value.
+                byte* aux = null;
+                if (program.AuxSlots > 0)
+                {
+                    // stackalloc memory lives until the METHOD returns, so the block-scoped declaration is safe.
+                    byte* buf = stackalloc byte[NDExprParamPlan.SlotBytes * program.AuxSlots];
+                    program.PackParams(inputs, buf);
+                    aux = buf;
+                }
+
+                // Rows of a few elements (a mean per channel, three of six columns) are handed over as long runs, and a result that
+                // is cast is converted run by run.
+                NPTypeCode computed = outNeedsCast && !buffered ? resolvedType : NPTypeCode.Empty;
+                if (masked)
+                    iter.ForEachSelected(kernel, aux, computed, program.CostOfAnyElement);
+                else if (iter.CanRun)
+                    iter.ForEachRun(kernel, aux, computed);
+                else
+                    iter.ForEach(kernel, aux);
+                isDone = true;
+                return target;
+            }
+            finally
+            {
+                // A kernel may refuse a value (an integer to a negative power) and a delegate may throw. Only the entry of an
+                // expression over its own arrays has a scope that would release the result then.
+                if (!isDone && @out is null)
+                    target.Dispose();
+            }
         }
 
         /// <summary>

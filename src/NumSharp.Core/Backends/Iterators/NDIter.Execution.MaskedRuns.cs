@@ -105,7 +105,7 @@ namespace NumSharp.Backends.Iteration
 
             var operands = stackalloc RunOperand[nop];
             long* tables = stackalloc long[2 * ndim * nop];
-            if (!DescribeRuns(operands, tables, inputs, out int largest) || operands[inputs].RepeatsItself)
+            if (!DescribeRuns(operands, tables, inputs, 1, out int largest) || operands[inputs].RepeatsItself)
                 return false;
             if (converts)
                 largest = Math.Max(largest, computed.SizeOf());

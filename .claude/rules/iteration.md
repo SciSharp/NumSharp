@@ -21,6 +21,9 @@ buffering, casting, masks, reductions, and synchronized traversal for copy and e
   every array the iterator hands out must start zeroed (`BaseOffsets` is accumulated with `+=` by
   `FlipNegativeStrides`). Arena overflow (about ndim × nop beyond 8 × 8) falls back to separate blocks; stack states
   (`CreateCopyState`) have no arena.
+- K order turns an axis around only when every operand runs it backwards or stands still. One that some operands run backwards
+  keeps its negative strides, which are NOT contiguous (`CheckAllOperandsContiguous` looks at the sign): the merge for contiguous
+  operands sorts the axes innermost first and leaves them so when it cannot merge them all, and the walk goes down the columns.
 - The ufunc routes identify their Tier-3B kernel by the packed `InnerLoopKernelKey` (a front cache over the string-keyed
   `_innerLoopCache`; `ToCacheKey()` reproduces the `npy_binop_{op}_{l}_{r}_{res}` string on a miss), never by
   interpolating a string per call.
@@ -165,7 +168,7 @@ are `long` (intp), and every step yields a fresh index array.
 - Gates: unit tests from probed NumPy 2.4.2 output (`Indexing/np.ndindex.Test.cs`, `Indexing/np.ndenumerate.Test.cs`,
   `APIs/np.nditer.Test.cs`, `APIs/np.nditer.NumPyParity.Test.cs`, `APIs/np.nditer.{Construction,Protocol,Strings}.Test.cs`,
   `APIs/np.nditer.BufferedReduce.Test.cs`) and the oracle tiers that materialize the protocols into comparable results:
-  `iter.jsonl` (value streams, multi_index, c_index / f_index and external-loop chunk lengths), `nditer_construct.jsonl`
+  `iter.jsonl` (value streams, multi_index, c_index / f_index and external-loop chunk lengths, also of random sets of operands), `nditer_construct.jsonl`
   and `nditer_protocol.jsonl` (state traces as text; the buffered sections record the reduce double loop, the chunking
   with and without `grow_inner`, CONTIG and WRITEMASKED), and the string oracle's `striter` / `titer` sections. The unit
   suites hold what a trace does not reach: the setters, copies, closed-state errors, buffered write-back and the

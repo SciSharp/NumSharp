@@ -21,7 +21,8 @@ namespace NumSharp.Backends
         ///     <see cref="ReduceArgMax"/> / <see cref="ReduceArgMin"/> end with it, so np.argmax / np.argmin and
         ///     np.nanargmax / np.nanargmin (whose members call them) write their out= this way.
         /// </summary>
-        /// <param name="result">The int64 indices.</param>
+        /// <param name="result">The int64 indices, an array of the caller's own. With an out it is released here: np.evaluate calls
+        ///     the engine without the scope of np.argmax, which would release it.</param>
         /// <param name="out">The out array, or null.</param>
         /// <param name="name"><c>argmax</c> or <c>argmin</c> (the nan forms leak the plain name, as NumPy does).</param>
         /// <returns><paramref name="result"/> without an out; otherwise <paramref name="out"/>, the indices written.</returns>
@@ -32,9 +33,13 @@ namespace NumSharp.Backends
             if (@out is null)
                 return result;
 
-            ValidateArgOut(@out, result.Shape.dimensions, name);
-            // np.copyto(out, result, casting='unsafe'): the array object's assignment at that level.
-            UnmanagedStorage.Copyto(@out, result, NPY_CASTING.NPY_UNSAFE_CASTING);
+            using (result)
+            {
+                ValidateArgOut(@out, result.Shape.dimensions, name);
+                // np.copyto(out, result, casting='unsafe'): the array object's assignment at that level.
+                UnmanagedStorage.Copyto(@out, result, NPY_CASTING.NPY_UNSAFE_CASTING);
+            }
+
             return @out;
         }
 

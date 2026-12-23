@@ -101,6 +101,7 @@ namespace NumSharp.Backends.Iteration
         Select = 17,
         Function = 18,      // NDExpr.Functions.cs
         ArrayFunction = 19, // NDExpr.ArrayFunctions.cs
+        Tuple = 20,         // NDExpr.Tuple.cs
     }
 
     /// <summary>
