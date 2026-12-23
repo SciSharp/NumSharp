@@ -85,6 +85,80 @@ def campaign():
                 yield profile, op, dtype, "C", (65537,), 0
 
 
+    # Append these after the original IDs so prior measurements still
+    # refer to exactly the same fixtures. The einsum equation is 2-D,
+    # multi_dot requires matrices, and the constructors take no views.
+    for op in GROUP:
+        if op in ("arange", "indices", "meshgrid", "vander", "einsum", "linalg.multi_dot"):
+            continue
+        rows, cols = {
+            "linalg.matrix_power": (9, 9), "cross": (37, 3),
+            "outer": (3, 13), "inner": (3, 41), "kron": (3, 17),
+        }.get(op, (7, 129))
+        for dtype in CODES:
+            for layout in ("step", "reverse", "column", "T"):
+                # vecmat contracts its left vector with the penultimate
+                # dimension. The shared fixture uses shape[0] for it.
+                batch = rows if op == "vecmat" else 3
+                shape = (batch, rows, cols) if layout != "T" else (batch, 2, rows, cols)
+                yield "higher-rank", op, dtype, layout, shape, 0
+
+
+    for dtype in CODES:
+        for op in ("mod", "floor_divide", "multiply"):
+            for layout in ("C", "offset", "step", "reverse"):
+                for scalar in (0, 1, 2):
+                    n = 65536 + 17 if dtype in ("int8", "uint8") else 4099
+                    yield "division-edge", op, dtype, layout, (1 if scalar == 2 else n,), scalar
+
+
+def division_fixture(case, path):
+    _, op, dtype, layout, _, scalar = case
+    physical = np.dtype(dict(char="uint16", decimal="float64").get(dtype, dtype))
+    n = 65536 + 17 if dtype in ("int8", "uint8") else 4099
+    rng = np.random.default_rng(61457)
+    if dtype in ("int8", "uint8"):
+        # Odd increment modulo 65536 visits every byte pair.
+        ix = np.arange(n, dtype=np.uint32) * 40507
+        x, b = ix.astype(physical), (ix >> 8).astype(physical)
+    elif physical.kind in "iu":
+        x, b = (row.copy() for row in np.frombuffer(
+            rng.bytes(2 * n * physical.itemsize), physical).reshape(2, n))
+        limits = np.iinfo(physical)
+        x[-4:] = [limits.max, limits.min, limits.max, limits.min]
+        b[-4:] = [0, limits.max if not limits.min else -1, 1, 3]
+        x[:256] = np.arange(256)
+        b[:256] = np.arange(256) % 7
+        if physical.itemsize == 8:
+            x[128:256] = (1 << 50) - np.arange(128, 0, -1)
+            if physical.kind == "i":
+                x[128:256:2] *= -1
+                b[129:256:3] *= -1
+    elif dtype == "decimal":
+        x = rng.integers(-2048, 2048, n).astype(physical)
+        b = rng.integers(1, 9, n).astype(physical)
+    elif physical.kind == "f":
+        b = rng.uniform(-7, 7, n).astype(physical)
+        x = b * rng.integers(-256, 256, n).astype(physical)
+        x[1::3] = np.nextafter(x[1::3], physical.type(np.inf))
+        x[2::3] = np.nextafter(x[2::3], physical.type(-np.inf))
+        cuts = np.array([-0., 0., -1., 1., -np.inf, np.inf, np.nan,
+                         np.finfo(physical).max, np.finfo(physical).smallest_subnormal], dtype=physical)
+        x[-81:] = np.repeat(cuts, 9)
+        b[-81:] = np.tile(cuts, 9)
+    else:
+        x, b = values((n,), dtype, op), values((n,), dtype, op, seed=456)
+    if scalar == 2:
+        x = np.array([7], dtype=physical)
+    if scalar == 1:
+        b = np.array([.1 if physical.kind == "f" and dtype != "decimal" else 7], dtype=physical)
+    base, a = layout_pair(x, layout)
+    (path / "a.bin").write_bytes(base.tobytes())
+    (path / "b.bin").write_bytes(b.tobytes())
+    request = dict(Op=op, Dtype=CODES[dtype], Layout=layout, Shape=a.shape, K=0, Parent=base.shape, Right=b.shape)
+    return request, a, b, lambda: getattr(np, op)(a, b)
+
+
 def _ordered_data(case):
     profile, op, dtype, _, shape, _ = case
     stream = np.random.RandomState(42)
@@ -119,6 +193,8 @@ def _ordered_data(case):
 
 def fixture(case, path):
     profile, op, dtype, layout, shape, k = case
+    if profile == "division-edge":
+        return division_fixture(case, path)
     if op in MATH or op in ("matmul", "matvec", "vecmat", "einsum", "tensordot", "arange", "vander"):
         return prepare(case, path)
 
@@ -135,7 +211,7 @@ def fixture(case, path):
         if profile == "broadcast":
             dims = (shape[1],) if k == 1 else (shape[0], 1)
         elif op == "dot":
-            dims = (shape[1], 11)
+            dims = (shape[-1], 11)
         elif op == "kron":
             dims = (3, 4)
         elif op in GROUPS["Set algebra"] and not pair:
