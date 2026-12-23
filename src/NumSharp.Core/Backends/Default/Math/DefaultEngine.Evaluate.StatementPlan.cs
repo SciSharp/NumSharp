@@ -180,7 +180,7 @@ namespace NumSharp.Backends
                     buffer = made[own + 1];
                     made[own] = made[own + 1] = null;
                 }
-                else if (!keepsLayout && !ReferenceEquals(result, @out))
+                else if (statement.TakesOutAndWhere && !keepsLayout && !ReferenceEquals(result, @out))
                     result = AsNumPyUfuncResultLayout(result, args[0], args[1]);
                 return result;
             }

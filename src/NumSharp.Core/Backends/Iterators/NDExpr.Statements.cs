@@ -25,6 +25,7 @@ using NumSharp.Backends.Kernels;
 //     statement: it is kept in a local (NDExpr.SharedNodes.cs).
 //   • a value that calls a delegate and READS NO ARRAY: x + f(k) with a 0-d k. NumPy calls f once and adds one number to
 //     every element; the kernel would call it for each of them.
+//   • a function that needs its operands whole, np.isin for one (NDExpr.ArrayFunctions.cs). No kernel computes it.
 // =============================================================================
 
 namespace NumSharp.Backends.Iteration
@@ -56,7 +57,8 @@ namespace NumSharp.Backends.Iteration
         }
 
         /// <summary>Whether the statement is a ufunc call, which takes the evaluation's <c>out=</c> and <c>where=</c> itself when
-        /// it is the whole expression: NumPy's masked or <c>out=</c> call has inner-loop positions of its own.</summary>
+        /// it is the whole expression: NumPy's masked or <c>out=</c> call has inner-loop positions of its own. The layout of its
+        /// result is that of a ufunc over its two operands.</summary>
         internal virtual bool TakesOutAndWhere => false;
 
         /// <summary>Runs the statement for one call.</summary>
@@ -158,8 +160,8 @@ namespace NumSharp.Backends.Iteration
             => Remainder is InputNode leaf && RemainderInputs[leaf.Index] == InputCount + Statements.Length - 1;
 
         /// <summary>
-        /// Lowers a bound tree's float32 / float64 fmax / fmin nodes, and the delegate values that NumPy computes once, into
-        /// statements; null when it has neither.
+        /// Lowers a bound tree's float32 / float64 fmax / fmin nodes, the functions that need their operands whole, and the delegate
+        /// values that NumPy computes once, into statements; null when it has none of them.
         /// </summary>
         /// <param name="bound">The bound tree (positional leaves; a reduction, if any, at its root only).</param>
         /// <param name="inputTypes">The program's input dtypes.</param>
@@ -175,14 +177,22 @@ namespace NumSharp.Backends.Iteration
                     (fmax ??= new HashSet<NDExpr>(ReferenceEqualityComparer.Instance)).Add(node);
             // A float fmax over constants alone is counted here and stays fused below: a delegate's value it shares with the
             // rest is then stored where a local would do.
-            var once = NDExprSharedNodes.CallsReadByStatements(bound, node => fmax is not null && fmax.Contains(node));
+            var once = NDExprSharedNodes.CallsReadByStatements(bound, node => node is ArrayFunctionNode || fmax is not null && fmax.Contains(node));
             if (bound.Holds(NDExprContent.Call))
                 AddStillCalls(bound, isParam, ref once);
-            if (fmax is null && once is null)
+            if (fmax is null && once is null && !bound.Holds(NDExprContent.ArrayFunction))
                 return null;
 
             return Lower(bound, inputTypes.Length, (node, rebuilt) =>
             {
+                if (rebuilt is ArrayFunctionNode function)
+                {
+                    var operands = new NDExprStatementOperand[function.OperandCount];
+                    for (int i = 0; i < operands.Length; i++)
+                        operands[i] = NDExprStatementOperand.Of(function.OperandAt(i));
+                    return new NDExprArrayStatement(function.Function, nodeTypes[node], operands);
+                }
+
                 if (fmax is not null && fmax.Contains(node))
                 {
                     var left = rebuilt.OperandAt(0);

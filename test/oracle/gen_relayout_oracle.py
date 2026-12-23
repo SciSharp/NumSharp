@@ -101,7 +101,7 @@ GAP_DIR = os.path.join(CORPUS, "gaps")
 # same way, so neither derived tier sources the other and the order the two run in does not matter.
 SKIP_PREFIXES = ("index_", "ma_", "decimal_", "random_", "generator_", "relayout", "surface", "matrix")
 SKIP_FILES = {"view_flags.jsonl", "out_flags.jsonl", "shape_args.jsonl", "matmul_parity.jsonl",
-              "linalg_parity.jsonl", "polyalgebra_parity.jsonl", "polyroots_parity.jsonl", "evaluate.jsonl",
+              "linalg_parity.jsonl", "polyalgebra_parity.jsonl", "polyroots_parity.jsonl", "evaluate.jsonl", "evaluate_statements.jsonl",
               "iter.jsonl", "random_smoke.jsonl"}
 # Ops that are not a single NumPy call over ndarray operands: the random streams, np.evaluate trees, and
 # np.frombuffer, whose operand stands for a Python bytes object -- the replay hands NumSharp the operand's logical

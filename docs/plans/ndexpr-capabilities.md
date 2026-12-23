@@ -34,7 +34,7 @@ missing ufunc:
 | C4 | **Gather (`Take`) nodes** | lookup tables, embeddings, piecewise-linear interpolation | 3 d | P4 `Cast` (float index rejection text) |
 | C5 | **Vectorizable `Call` + partial vectorization** | a user special function no longer scalarizes the whole tree; integer `Mod`/`Power` subtrees stop forcing the scalar path | 3–4 d | — |
 | C6 | **Macro nodes** (activations) and **special-function hooks** | readable NN trees with parity by construction; `erf`/`gamma`/`i0` nodes once the Cephes ufuncs exist | 1–2 d (+ scipy-plan ports) | `docs/plans/scipy.md` §5 |
-| C7 | **Complex construction** `Complex(re, im)` | FFT pre/post-processing trees | 0.5 d | P4 `Real/Imag/Conj/Angle` |
+| C7 | **Complex construction** `Complex(re, im)` (built 2026-12-23) | FFT pre/post-processing trees | 0.5 d | P4 `Real/Imag/Conj/Angle` |
 | C8 | **Ergonomics**: `np.*` overloads over `NDExpr`, explicit `Eval()`; NO implicit `NDExpr→NDArray` (reason inside) | trees that read like NumPy code | 1–2 d | — |
 | C9 | **Fixed cost**: direct kernel dispatch (skip NDIter for identical contiguous operands), the same for all-0-d trees | every small-array call: prebuilt ~0.41 → ≤ 0.30 µs | 1–2 d | — |
 | C10 | **Kernel-cache management** (cap/LRU, clear, counters), bit-exact literal keys, analyzer rule NDW019 | no unbounded `DynamicMethod` growth from literal-varying loops; users steered to the parameter form | 2 d | analyzer project |
@@ -508,6 +508,10 @@ bits is a deliberate, tested decision, not a drift).
 ---
 
 ## 8. C7 — Complex construction
+
+Built (2026-12-23) with the other functions that lacked a node: `NDExpr.Functions.cs` holds `Complex`, `NanToNum`, `Sinc`, `I0`,
+`FloatPower`, `Ldexp`, `Fix`, `IsReal`, `IsComplex` and the pairs `Divmod`, `Modf`, `Frexp`; `NDExpr.ArrayFunctions.cs` holds
+`IsIn`, a statement of the program. The kernel of `Complex` is a method per element, without the vector emit below.
 
 `NDExpr.Complex(re, im)` builds `complex128` lanes from two real subtrees (FFT input assembly,
 polar-to-rectangular `Complex(r * Cos(θ), r * Sin(θ))`). It is a NumSharp extension: NumPy's

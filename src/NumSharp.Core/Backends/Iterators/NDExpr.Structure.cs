@@ -99,6 +99,8 @@ namespace NumSharp.Backends.Iteration
         MetBefore = 15, // a node the walk has entered already: the field is the position of that visit
         Clip = 16,
         Select = 17,
+        Function = 18,      // NDExpr.Functions.cs
+        ArrayFunction = 19, // NDExpr.ArrayFunctions.cs
     }
 
     /// <summary>

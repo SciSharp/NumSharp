@@ -25,7 +25,8 @@ NDArray s = np.evaluate(NDExpr.Sum((NDExpr)a * b), @out: x);        // one-pass 
 
 Sources: `Backends/Iterators/NDExpr.cs` (nodes and emission), `NDExpr.Nodes.cs` (what a node is to every pass),
 `NDExpr.SharedNodes.cs` (a node several others read), `NDExpr.Steps.cs` (power and clip over an operand that stands still),
-`NDExpr.Clip.cs` and `NDExpr.Select.cs` (np.clip's and np.select's node), `NDExpr.Layouts.cs` (how the results of NumPy's
+`NDExpr.Clip.cs` and `NDExpr.Select.cs` (np.clip's and np.select's node), `NDExpr.Functions.cs` (functions that other nodes
+compute), `NDExpr.ArrayFunctions.cs` (functions that need their operands whole), `NDExpr.Layouts.cs` (how the results of NumPy's
 statements lie in memory), `NDExpr.Blocks.cs` (a tree as several parts), `NDExpr.Routes.cs` (what computes each node),
 `NDExpr.Costs.cs` (whether that pays), `NDExpr.Formula.cs` (what a tree prints), `NDIter.Execution.Runs.cs` and `.MaskedRuns.cs` (short rows and masks as runs), `NDExpr.DeepTrees.cs` (stack for the passes), `NDExpr.Typing.cs` (the per-node
 result_type pass),
@@ -274,6 +275,33 @@ are pinned in `NDEvaluateTests.cs`.
 - `Cast`, `Where` and `Select` convert with `EmitAssignmentConversion`, the arrays' own cast. It differs from an operand's
   conversion (`EmitConvertTo`) beside decimal only: `Converts` wraps and gives 0 where the C# operators raise.
 - Gates: `NDEvaluateSelectTests`, corpus block C17.
+
+## Functions of NumPy: by other nodes, and over whole arrays
+
+- A function that other nodes compute (`NDExprFunction`: np.sinc, np.i0, np.nan_to_num, np.isreal, np.iscomplex, np.float_power,
+  np.ldexp, the parts of np.modf and np.frexp, `NDExpr.Complex`) is one class: its dtype (`TypeOf`, NumPy's refusals
+  included), the nodes that compute it once the dtypes are known (`Expand`), the memory order of its result, its class over a
+  matrix, itself over text (`OverText`), its text. Every pass sees ONE `FunctionNode`; a compile begins by replacing it
+  (`SelectNode.Expand`, as for np.select).
+- The nodes must have the function's dtype: `CheckExpansions` refuses a compile where they do not (a kernel would write 8-byte
+  numbers into 2-byte slots). A number that has nothing beside it to take a dtype from gets one (`Literal(value, type)`):
+  np.where of two Python floats is float64.
+- A step that no node has is a method of the library, `CallNode.OfLibrary`: it has no memory and no effect, so it holds no
+  `NDExprContent.Call` and keeps the element where a caller's delegate would need a statement or a run of its own.
+- `np.sinc` and `np.i0` themselves evaluate these nodes, so a test that compares the two proves nothing: their own tests and the
+  oracle do.
+- `Divmod`, `Modf` and `Frexp` give a named pair of expressions. Each is computed on its own: both parts of np.frexp in one
+  expression call it twice.
+- A function that needs its operands whole (`NDExprArrayFunction`: np.isin, np.nan_to_num with an array among its fills) says its
+  dtype, its shape and its call. `NDExprStatementPlan.TryLower` makes a statement of it: its operands are evaluated fused, the
+  engine's function runs, the rest is fused around its result. There is no kernel to compile for one (`Compile(inputTypes, ...)`
+  refuses). A text operand makes either kind a stage.
+- A node whose operands do not simply broadcast overrides `TryShapeOver`: the search for the statement that does not fit
+  (`DefaultEngine.Evaluate.Shapes.cs`) goes on with the shape it gives.
+- What stays apart from NumPy: `np.sinc` of complex numbers and `np.float_power` of complex ones are the C library's `csin` and
+  `cpow` there (F5); `Complex(re, im)` is NumSharp's own, since `re + 1j*im` makes a NaN of the real part beside an infinite
+  imaginary one.
+- Gates: `NDEvaluateFunctionTests`, corpus `evaluate_statements.jsonl`, block S1.
 
 ## The text of an expression
 
@@ -610,3 +638,7 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
 - Gates: `NDEvaluateProgramTests`, `NDEvaluateParamTests`, `NDEvaluateLiteralTests` (every value against its statement, random
   trees against themselves with the literals compiled in, exact kernel counts; corpus block C20), `NDExprCalleeTests`, `np.vectorize.Test.cs`, the `evaluate.jsonl`
   tier (its `pp_scalar_*` / `scalar_0d` layouts drive the parameter path bit-exact), `windows.jsonl`.
+- `evaluate.jsonl` is as large as a corpus file may be (48 MB). New blocks go into `evaluate_statements.jsonl`
+  (`gen_evaluate_statements`), which has the same grammar (`_ev_eval` in Python, `OpRegistry.Evaluate.cs` in C#) and is replayed in
+  the same ways: with embedded and with positional operands, with every repeated part evaluated first, with every node on the
+  way that is best for it, and element by element.

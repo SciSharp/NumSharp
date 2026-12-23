@@ -645,7 +645,7 @@ namespace NumSharp.Backends.Iteration
         {
             nodeTypes = new Dictionary<NDExpr, NPTypeCode>(ReferenceEqualityComparer.Instance);
             var rootInfo = InferType(inputTypes, nodeTypes);
-            if (Holds(NDExprContent.Select))
+            if (Holds(NDExprContent.Expands))
                 SelectNode.RefuseCasts(this, nodeTypes, isZeroD);
             if (rootInfo.IsWeak)
             {
@@ -725,8 +725,14 @@ namespace NumSharp.Backends.Iteration
 
             var resolved = ResolveNumPyTypes(inputTypes, out var nodeTypes, isParam);
             resolvedType = resolved;
-            if (Holds(NDExprContent.Select))
-                return SelectNode.Expand(this, nodeTypes).CompileNumPy(inputTypes, isParam, out _, out literals, cacheKey, divide);
+            if (Holds(NDExprContent.Expands))
+            {
+                var made = new List<(NDExpr, FunctionNode, NPTypeCode)>();
+                var expanded = SelectNode.Expand(this, nodeTypes, made: made);
+                expanded.ResolveNumPyTypes(inputTypes, out var again, isParam);
+                SelectNode.CheckExpansions(made, again);
+                return expanded.CompileNumPy(inputTypes, isParam, out _, out literals, cacheKey, divide);
+            }
 
             // Of the whole tree, before the formulas are taken out of it: the prologue that computes them reads their literals.
             literals = NDExprLiteralLocals.SlotsOf(nodeTypes);

@@ -721,7 +721,7 @@ namespace NumSharp.Backends.Iteration
             // result has its node's dtype, so the remainder's result has the tree's.
             // Which operands are 0-d words np.select's refusal of a literal.
             var zeroD = isParam;
-            if (overScalars && bound.Holds(NDExprContent.Select))
+            if (overScalars && bound.Holds(NDExprContent.Expands))
                 Array.Fill(zeroD = new bool[inputTypes.Length], true);
             var resolved = bound.ResolveNumPyTypes(inputTypes, out var nodeTypes, zeroD);
             var statementPlan = NDExprStatementPlan.TryLower(bound, inputTypes, isParam, nodeTypes);

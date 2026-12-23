@@ -109,7 +109,7 @@ namespace NumSharp
                 return Of(expr);
             foreach (var node in NDExprStack.WithRoom(() => NDExprSharedNodes.OperandsFirst(expr, out _)))
             {
-                if (!node.KeepsSubclass)
+                if (!node.KeepsSubclass(operands))
                     continue;
                 NDArray wrapper = null;
                 for (int k = 0; k < node.OperandCount; k++)

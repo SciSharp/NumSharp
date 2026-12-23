@@ -51,14 +51,14 @@ namespace NumSharp.Backends.Iteration
             _conditions = conditions;
             _choices = choices;
             _default = Reads(@default, "default");
-            Is(NDExprContent.Select);
+            Is(NDExprContent.Expands);
         }
 
         /// <inheritdoc/>
         internal override int OperandCount => 2 * _choices.Length + 1;
 
         /// <inheritdoc/>
-        internal override bool KeepsSubclass => false;
+        internal override bool KeepsSubclass(NDArray[] operands) => false;
 
         /// <inheritdoc/>
         /// <remarks>The conditions, the choices and the default: the order NumPy evaluates the arguments in.</remarks>
@@ -180,26 +180,55 @@ namespace NumSharp.Backends.Iteration
         // ---- the kernel ----------------------------------------------------------------------
 
         /// <summary>
-        ///     An expression with each select written as the wheres its kernel computes.
+        ///     An expression with each select written as the wheres its kernel computes, and each function that has no loop of its
+        ///     own as the nodes that compute it (<see cref="FunctionNode"/>).
         /// </summary>
         /// <param name="root">The expression, bound.</param>
         /// <param name="types">The typing pass's table of it, or null for a kernel that computes every node at one dtype
         ///     (<see cref="NDExpr.Compile(NPTypeCode[], NPTypeCode, string)"/>).</param>
-        /// <returns>An expression without selects. Typed again, every node has the dtype it had.</returns>
+        /// <param name="one">That dtype.</param>
+        /// <param name="made">Receives what took each function's place and the dtype the function has, or null.</param>
+        /// <returns>An expression without either. Typed again, every node has the dtype it had.</returns>
         /// <exception cref="InvalidOperationException">The expression still embeds arrays, which no kernel can read.</exception>
         /// <exception cref="InsufficientExecutionStackException">The tree is too deep for this thread
         /// (<see cref="NDExprStack"/>).</exception>
-        internal static NDExpr Expand(NDExpr root, IReadOnlyDictionary<NDExpr, NPTypeCode> types)
+        internal static NDExpr Expand(NDExpr root, IReadOnlyDictionary<NDExpr, NPTypeCode> types, NPTypeCode one = NPTypeCode.Empty,
+            List<(NDExpr Nodes, FunctionNode Function, NPTypeCode Dtype)> made = null)
         {
             // The rewriting below would number them as inputs that the caller of a compile never listed.
             if (root.Holds(NDExprContent.Array))
                 throw ArrayNode.NotBound();
             return root.BindArrays(new NDExprBindContext
             {
-                NodeRewrite = (node, rebuilt) => rebuilt is SelectNode select
-                    ? select.AsWheres(types is null ? NPTypeCode.Empty : types[node])
-                    : null,
+                NodeRewrite = (node, rebuilt) => rebuilt switch
+                {
+                    SelectNode select => select.AsWheres(types is null ? NPTypeCode.Empty : types[node]),
+                    FunctionNode function => Expanded(function, node),
+                    _ => null,
+                },
             });
+
+            NDExpr Expanded(FunctionNode function, NDExpr node)
+            {
+                var nodes = function.Expansion(i => types is null ? one : types[node.OperandAt(i)]);
+                if (types is not null)
+                    made?.Add((nodes, function, types[node]));
+                return nodes;
+            }
+        }
+
+        /// <summary>
+        ///     Refuses an expansion whose dtype is not its function's: the kernel would write elements of another size into the
+        ///     result.
+        /// </summary>
+        /// <param name="made">What <see cref="Expand"/> put in the functions' places.</param>
+        /// <param name="types">The expanded expression, typed.</param>
+        /// <exception cref="InvalidOperationException">There is one: a defect of the function.</exception>
+        internal static void CheckExpansions(List<(NDExpr Nodes, FunctionNode Function, NPTypeCode Dtype)> made, IReadOnlyDictionary<NDExpr, NPTypeCode> types)
+        {
+            foreach (var (nodes, function, dtype) in made)
+                if (types.TryGetValue(nodes, out var now) && now != dtype)
+                    throw new InvalidOperationException($"np.{function.Function.Name} is {dtype.AsNumpyDtypeName()} here, and the nodes that compute it give {now.AsNumpyDtypeName()}.");
         }
 
         /// <summary>The chain of wheres, the first condition outermost.</summary>

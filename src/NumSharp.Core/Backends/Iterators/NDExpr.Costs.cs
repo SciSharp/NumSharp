@@ -105,7 +105,7 @@ namespace NumSharp.Backends.Iteration
             bool real = NDExprVec.IsFloatLane(my == NPTypeCode.Boolean ? first : my);
             return node switch
             {
-                UnaryNode { IsFunction: true } or UnaryNode { Op: UnaryOp.Sign or UnaryOp.Spacing or UnaryOp.Angle } => Function,
+                UnaryNode { IsFunction: true } or UnaryNode { Op: UnaryOp.Sign or UnaryOp.Spacing or UnaryOp.Angle } or CallNode or FunctionNode => Function,
                 BinaryNode { Op: BinaryOp.Hypot or BinaryOp.Heaviside or BinaryOp.ATan2 or BinaryOp.Mod or BinaryOp.FloorDivide or BinaryOp.Fmod
                     or BinaryOp.LogAddExp or BinaryOp.LogAddExp2 or BinaryOp.Power } => Function,
                 ComparisonNode when first is NPTypeCode.Int64 or NPTypeCode.UInt64 && types.TryGetValue(node.OperandAt(1), out var other) && other != first

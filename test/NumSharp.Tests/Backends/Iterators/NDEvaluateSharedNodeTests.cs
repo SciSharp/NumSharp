@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using AwesomeAssertions.Execution;
@@ -395,8 +396,8 @@ namespace NumSharp.Tests.Backends.Iterators
         ///     times, <c>IsClose</c> four). The result is the factory's over the values the delegates gave.
         /// </summary>
         /// <exception cref="Exception">The assertion framework's failure exception naming the factory and the calls.</exception>
-        /// <remarks>By reflection, so that a new factory is held to it. The dtype each needs is found by trying float64, int64 and
-        ///     bool; a function of text refuses all three and is not counted.</remarks>
+        /// <remarks>By reflection, so that a new factory is held to it; of one that gives a pair, each part. The dtype each needs is
+        ///     found by trying float64, int64 and bool; a function of text refuses all three and is not counted.</remarks>
         [NDScoped]
         [TestMethod]
         public void EveryFactory_ReadsEachArgumentOnce()
@@ -443,21 +444,29 @@ namespace NumSharp.Tests.Backends.Iterators
                 return arguments;
             }
 
-            int factories = 0, several = 0;
+            // What a call of the factory gives, or that part of the pair.
+            NDExpr Made(MethodInfo factory, int part, Func<int, NDExpr> make, out int count)
+            {
+                object made = factory.Invoke(null, Arguments(factory, make, out count));
+                return made is ITuple pair ? (NDExpr)pair[part] : (NDExpr)made;
+            }
+
+            int factories = 0, several = 0, pairs = 0;
             using (new AssertionScope())
-                foreach (var factory in typeof(NDExpr).GetMethods(BindingFlags.Public | BindingFlags.Static)
-                             .Where(m => m.ReturnType == typeof(NDExpr) && !m.IsSpecialName && m.Name != "Call"
-                                         && m.GetParameters().Any(p => p.ParameterType == typeof(NDExpr) || p.ParameterType == typeof(NDExpr[]))))
+                foreach (var (factory, part) in typeof(NDExpr).GetMethods(BindingFlags.Public | BindingFlags.Static)
+                             .Where(m => (m.ReturnType == typeof(NDExpr) || m.ReturnType == typeof((NDExpr, NDExpr))) && !m.IsSpecialName && m.Name != "Call"
+                                         && m.GetParameters().Any(p => p.ParameterType == typeof(NDExpr) || p.ParameterType == typeof(NDExpr[])))
+                             .SelectMany(m => Enumerable.Range(0, m.ReturnType == typeof(NDExpr) ? 1 : 2).Select(i => (m, i))))
                     foreach (var dtype in new[] { NPTypeCode.Double, NPTypeCode.Int64, NPTypeCode.Boolean })
                     {
-                        string name = $"{factory.Name}({string.Join(", ", factory.GetParameters().Select(p => p.ParameterType.Name + " " + p.Name))}) of {dtype}";
+                        string name = $"{factory.Name}({string.Join(", ", factory.GetParameters().Select(p => p.ParameterType.Name + " " + p.Name))}) of {dtype}{(part > 0 ? ", the second" : "")}";
                         Array.Clear(calls);
                         Array.Clear(seen);
                         string got;
                         int count;
                         try
                         {
-                            var tree = (NDExpr)factory.Invoke(null, Arguments(factory, k => Argument(k, dtype), out count));
+                            var tree = Made(factory, part, k => Argument(k, dtype), out count);
                             got = Text(np.evaluate(tree));
                         }
                         catch (Exception e) when ((e is TargetInvocationException ? e.InnerException : e) is TypeError or NotSupportedException)
@@ -468,17 +477,19 @@ namespace NumSharp.Tests.Backends.Iterators
                         for (int k = 0; k < count; k++)
                             calls[k].Should().BeLessThanOrEqualTo(n, "{0} reads argument {1} once an element", name, k);
                         // Where reads a branch for the elements that take it; the imaginary part of a real value is 0 whatever the
-                        // value is, so nothing reads it. Every other argument is read everywhere.
-                        if (factory.Name != nameof(NDExpr.Imag))
+                        // value is, so nothing reads it, nor what is asked of that part. Every other argument is read everywhere.
+                        if (factory.Name is not (nameof(NDExpr.Imag) or nameof(NDExpr.IsReal) or nameof(NDExpr.IsComplex)))
                             calls.Take(count).Sum().Should().BeGreaterThan(0, name);
-                        var again = (NDExpr)factory.Invoke(null, Arguments(factory, k => Seen(k, dtype), out _));
+                        var again = Made(factory, part, k => Seen(k, dtype), out _);
                         got.Should().Be(Text(np.evaluate(again)), "{0} over the values the delegates gave", name);
                         factories++;
                         several += count > 1 ? 1 : 0;
+                        pairs += factory.ReturnType == typeof(NDExpr) ? 0 : 1;
                         break;
                     }
 
-            factories.Should().BeGreaterThan(150, "the factories of numbers");
+            factories.Should().BeGreaterThan(165, "the factories of numbers");
+            pairs.Should().Be(6, "both parts of divmod, modf and frexp");
             several.Should().BeGreaterThan(40, "those with several arguments");
         }
 

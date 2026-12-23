@@ -144,7 +144,7 @@ namespace NumSharp.Backends.Iteration
                 // The objects a tree calls get their numbers by binding, and the loop brings them itself.
                 var context = new NDExprBindContext();
                 var tree = Holds(NDExprContent.Callee) && !Holds(NDExprContent.Array) ? BindArrays(context) : this;
-                var loop = (Holds(NDExprContent.Select) ? SelectNode.Expand(tree, null) : tree).CompileAt(inputTypes, outputType, cacheKey, divide: true);
+                var loop = (Holds(NDExprContent.Expands) ? SelectNode.Expand(tree, null, outputType) : tree).CompileAt(inputTypes, outputType, cacheKey, divide: true);
                 return NDExprCalleeLoop.Over(loop, context.Callees);
             }
         }
@@ -3440,6 +3440,30 @@ namespace NumSharp.Backends.Iteration
         private readonly int _number;        // its number once bound, else -1
         private readonly NDExpr[] _args;
         private readonly Signature _signature;
+        private readonly bool _isOfLibrary;  // a function without memory or effect, not the caller's code
+
+        /// <summary>
+        ///     A node that calls a scalar function of the library, for a node that is one (NDExpr.Functions.cs).
+        /// </summary>
+        /// <param name="method">The method, static. It has no memory and no effect.</param>
+        /// <param name="args">One expression per parameter.</param>
+        /// <returns>The node. Unlike a caller's method it may be computed twice for an element, or for one that a mask or a where
+        ///     leaves out, so it holds no <see cref="NDExprContent.Call"/>.</returns>
+        /// <exception cref="ArgumentNullException">An argument is null.</exception>
+        internal static CallNode OfLibrary(System.Reflection.MethodInfo method, params NDExpr[] args) => new(method, args);
+
+        /// <summary>Builds what <see cref="OfLibrary"/> returns.</summary>
+        /// <param name="method">The method.</param>
+        /// <param name="args">Its arguments.</param>
+        private CallNode(System.Reflection.MethodInfo method, NDExpr[] args)
+        {
+            _isOfLibrary = true;
+            _kind = Kind.StaticMethod;
+            _method = method;
+            _number = -1;
+            _args = ReadsAll(args, holdsCallee: false);
+            _signature = SignatureFor(method, $"Method {method.Name}");
+        }
 
         /// <summary>
         ///     A node that calls <paramref name="func"/> once per element with <paramref name="args"/>' values, converted to
@@ -3544,6 +3568,7 @@ namespace NumSharp.Backends.Iteration
         /// <param name="number">The object's number, or -1 for a static method.</param>
         private CallNode(CallNode source, NDExpr[] args, int number)
         {
+            _isOfLibrary = source._isOfLibrary;
             _kind = source._kind;
             _method = source._method;
             _calleeType = source._calleeType;
@@ -3598,7 +3623,8 @@ namespace NumSharp.Backends.Iteration
             for (int i = 0; i < own.Length; i++)
                 own[i] = Reads(args[i], nameof(args));
             // Recorded with the operands, which every constructor takes: evaluating the tree runs the caller's code.
-            Is(NDExprContent.Call);
+            if (!_isOfLibrary)
+                Is(NDExprContent.Call);
             if (holdsCallee ?? _kind != Kind.StaticMethod)
                 Is(NDExprContent.Callee);
             return own;

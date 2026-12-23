@@ -19,9 +19,10 @@ namespace NumSharp.Tests
         //      take two calls and a named temporary.
         //    - FIXED 2026-12-22: reductions took one axis, and none of dtype, initial, where, mean and correction. Every factory
         //      has its function's whole signature now, less out= (NDExpr.Reductions.cs, NDEvaluateReductionKeywordTests).
-        //    - No node: float_power, ldexp, divmod, modf, frexp (the last three need several outputs, plan C1); nan_to_num,
-        //      isreal, iscomplex, isin, sinc, i0, fix; nanvar, nanstd, nanargmax / nanargmin, the median and quantile family;
-        //      cumsum, cumprod, diff and shifts (plan C3), take (C4), Complex(re, im) (C7).
+        //    - No node: nanvar, nanstd, nanargmax / nanargmin, the median and quantile family; cumsum, cumprod, diff and shifts
+        //      (plan C3), take (C4).
+        //    - FIXED 2026-12-23: nor had float_power, ldexp, divmod, modf, frexp, nan_to_num, isreal, iscomplex, isin, sinc, i0, fix
+        //      and the plan's Complex(re, im) (C7) (NDExpr.Functions.cs, NDExpr.ArrayFunctions.cs, NDEvaluateFunctionTests).
         //    - A tree cannot be written with np.* (plan C8).
         //    - FIXED 2026-12-22/23: there was no << and >>, ToString printed the class name (NDExpr.Formula.cs), and a compiled
         //      handle took no keyword but out.
@@ -144,17 +145,16 @@ namespace NumSharp.Tests
         }
 
         /// <summary>
-        ///     Every elementwise function NumSharp has can be a node. Missing today: float_power, ldexp, divmod, modf, frexp,
-        ///     nan_to_num, isreal, iscomplex, isin, sinc, i0 and fix.
+        ///     Regression pin (fixed 2026-12-23): every elementwise function NumSharp has can be a node. Missing were float_power,
+        ///     ldexp, divmod, modf, frexp, nan_to_num, isreal, iscomplex, isin, sinc, i0 and fix.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception listing the functions without a
-        ///     node.</exception>
         /// <remarks>
         ///     NumPy 2.5.4 has 106 ufuncs; the others without a node are the linear-algebra gufuncs and isnat. A factory counts
-        ///     when its name is the function's without underscores, whatever its case; the plan's name for divmod's pair of
-        ///     roots, <c>DivmodRoots</c>, counts too.
+        ///     when its name is the function's without underscores, whatever its case. What the nodes compute, against NumSharp's
+        ///     functions over every dtype and layout: <c>NDEvaluateFunctionTests</c>; against NumPy: the oracle's
+        ///     <c>evaluate_statements.jsonl</c>, block S1.
         /// </remarks>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-weakspots-2026-12-22-missing-elementwise-nodes")]
+        [TestMethod]
         public void EveryElementwiseFunction_HasANode()
             => FunctionsWithoutANode("exp2", "float_power", "ldexp", "divmod", "modf", "frexp", "nan_to_num", "isreal", "iscomplex", "isin",
                 "sinc", "i0", "fix").Should().BeEmpty("a formula that uses one of these cannot be fused");
@@ -232,8 +232,8 @@ namespace NumSharp.Tests
         }
 
         /// <summary>
-        ///     The nodes the plan designs beyond NumPy's vocabulary exist: <c>Complex(re, im)</c>, <c>Shift</c> (a neighbour
-        ///     element, for stencils) and <c>Scan</c> (a recurrence such as a running average).
+        ///     The nodes the plan designs beyond NumPy's vocabulary exist: <c>Complex(re, im)</c> (there since 2026-12-23),
+        ///     <c>Shift</c> (a neighbour element, for stencils) and <c>Scan</c> (a recurrence such as a running average).
         /// </summary>
         /// <exception cref="Exception">The assertion framework's failure exception listing the missing factories.</exception>
         /// <remarks>docs/plans/ndexpr-capabilities.md, items C7 and C3, which give their signatures and semantics. Asked by
@@ -299,8 +299,7 @@ namespace NumSharp.Tests
             {
                 // Whole names only: "isin" is not IsInf, and "median" is not Median3.
                 string name = function.Replace("_", "");
-                return factories.Any(f => f.Equals(name, StringComparison.OrdinalIgnoreCase)
-                                          || f.Equals(name + "Roots", StringComparison.OrdinalIgnoreCase));
+                return factories.Any(f => f.Equals(name, StringComparison.OrdinalIgnoreCase));
             }
 
             HasNode(control).Should().BeTrue("the control: np.{0} has a node", control);

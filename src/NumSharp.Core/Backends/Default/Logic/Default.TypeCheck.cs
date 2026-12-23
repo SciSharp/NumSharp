@@ -158,17 +158,17 @@ namespace NumSharp.Backends
             }
         }
 
-        // NumPy: copyto(d, nan, where=isnan(d)); copyto(d, maxf, where=isposinf(d)); copyto(d, minf,
-        // where=isneginf(d)). The three masks are disjoint, so evaluating each fresh is equivalent to
-        // NumPy pre-computing all three on the original values.
+        // NumPy finds the three masks first and then runs copyto(d, nan, where=idx_nan), copyto(d, maxf, where=idx_posinf) and
+        // copyto(d, minf, where=idx_neginf): a fill may be an infinity itself, which the next one must leave alone.
         private static void NanToNumReplaceInto(NDArray dest, NDArray nanArr, NDArray posArr, NDArray negArr)
         {
             // np.copyto at its default level (same_kind) and np.isnan / np.isposinf / np.isneginf as the operand's engine
             // members, with the arguments those facades pass (np.isposinf / np.isneginf ask for the bool loop).
             var engine = dest.TensorEngine;
-            UnmanagedStorage.Copyto(dest, nanArr, NPY_CASTING.NPY_SAME_KIND_CASTING, engine.IsNan(dest));
-            UnmanagedStorage.Copyto(dest, posArr, NPY_CASTING.NPY_SAME_KIND_CASTING, engine.IsPosInf(dest, typeof(bool), null, null));
-            UnmanagedStorage.Copyto(dest, negArr, NPY_CASTING.NPY_SAME_KIND_CASTING, engine.IsNegInf(dest, typeof(bool), null, null));
+            NDArray isNaN = engine.IsNan(dest), isPosInf = engine.IsPosInf(dest, typeof(bool), null, null), isNegInf = engine.IsNegInf(dest, typeof(bool), null, null);
+            UnmanagedStorage.Copyto(dest, nanArr, NPY_CASTING.NPY_SAME_KIND_CASTING, isNaN);
+            UnmanagedStorage.Copyto(dest, posArr, NPY_CASTING.NPY_SAME_KIND_CASTING, isPosInf);
+            UnmanagedStorage.Copyto(dest, negArr, NPY_CASTING.NPY_SAME_KIND_CASTING, isNegInf);
         }
 
         /// <summary>
@@ -221,8 +221,11 @@ namespace NumSharp.Backends
             if (a.GetTypeCode == NPTypeCode.String)
                 return NewArray(NPTypeCode.Boolean, new Shape(a.Shape.dimensions, copy: false), true);
 
+            // The zeros of imag(x) are laid out like x in one of two orders (PyArray_ISFORTRAN), and == keeps theirs.
             if (a.GetTypeCode != NPTypeCode.Complex)
-                return NDArray.ones(new Shape(a.Shape.dimensions, copy: false), NPTypeCode.Boolean);
+                return NDArray.ones(a.Shape.IsFContiguous && !a.Shape.IsContiguous
+                    ? new Shape(a.Shape.dimensions, 'F', copy: false)
+                    : new Shape(a.Shape.dimensions, copy: false), NPTypeCode.Boolean);
 
             // Complex: the imaginary lane (a strided float64 view via np.imag) compared to zero.
             // IEEE `==` gives NumPy's semantics exactly: -0.0 == 0 (real), NaN/Inf != 0 (not real).

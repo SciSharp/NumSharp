@@ -16109,6 +16109,14 @@ def _c_bucketize(*a):
     return acc
 
 
+def _ev_complex(re, im):
+    """complex128 numbers from two real parts, laid out as a ufunc of the two lays out its result."""
+    with np.errstate(all="ignore"):
+        z = np.empty_like(np.add(re, im), dtype="complex128")
+    z.real, z.imag = re, im
+    return z
+
+
 _EV_COMBINATOR = {
     # selection & masking
     "if": lambda c, t, f: np.where(c, t, f),
@@ -16164,6 +16172,14 @@ _EV_COMBINATOR = {
     "lerp": lambda a, b, t: a + (b - a) * t,
     # np.clip itself, a node of its own (block C16); either bound may be no:0
     "clip": lambda x, lo, hi: np.clip(x, lo, hi),
+    # Functions of NumPy that other nodes compute (evaluate_statements, block S1).
+    "sinc": np.sinc, "i0": np.i0, "fix": np.fix, "isreal": np.isreal, "iscomplex": np.iscomplex,
+    "modf0": lambda x: np.modf(x)[0], "modf1": lambda x: np.modf(x)[1], "frexp0": lambda x: np.frexp(x)[0], "frexp1": lambda x: np.frexp(x)[1],
+    "nantonum": lambda x, nan, posinf, neginf: np.nan_to_num(x, nan=0.0 if nan is None else nan, posinf=posinf, neginf=neginf),
+    "divmod0": lambda a, b: np.divmod(a, b)[0], "divmod1": lambda a, b: np.divmod(a, b)[1],
+    "floatpower": np.float_power, "ldexp": np.ldexp, "isin": np.isin, "isin_not": lambda x, keys: np.isin(x, keys, invert=True),
+    # NumSharp's own: the parts bit for bit, where re + 1j*im multiplies
+    "complex": lambda re, im: _ev_complex(re, im),
     # np.select itself (block C17): the conditions, as many choices, the default (no:0 leaves it to np.select, which says 0)
     "select": lambda *a: np.select(list(a[:len(a) // 2]), list(a[len(a) // 2:-1]), *([] if a[-1] is None else [a[-1]])),
 }
@@ -16329,21 +16345,25 @@ _EV_INT_DTYPES = {"int8", "uint8", "int16", "uint16", "int32", "uint32", "int64"
 _EV_INTBOOL = _EV_INT_DTYPES | {"bool"}
 
 
-def gen_evaluate():
-    cases = []
-    n = 0
-    skipped = 0
-    verbatim = _EV_VERBATIM_ERRORS          # a block that records more refusals adds their texts from there on
+class _EvCases:
+    """The cases of one evaluate corpus: NumPy's answer to an expression, statement by statement, or its refusal."""
 
-    def emit(expr, operands_bv, layout, params=None, out=None, where=None, cid_tag=""):
+    def __init__(self, prefix):
+        """prefix: what the ids of the corpus begin with."""
+        self.prefix = prefix
+        self.cases = []
+        self.n = 0
+        self.skipped = 0
+        self.verbatim = _EV_VERBATIM_ERRORS     # a block that records more refusals adds their texts from there on
+
+    def emit(self, expr, operands_bv, layout, params=None, out=None, where=None, cid_tag=""):
         """operands_bv: list of (base, view). out: (base, view) or None. where: (base, view) bool
         mask or None (plan P4.5, out= only — masked writes leave masked-off out slots at prior)."""
-        nonlocal n, skipped
         views = [v for (_, v) in operands_bv]
         params = dict(params or {})
         params["expr"] = expr
         ops_desc = [describe(b, v) for (b, v) in operands_bv]
-        cid = f"evaluate/{layout}/{cid_tag}/{n}"
+        cid = f"{self.prefix}/{layout}/{cid_tag}/{self.n}"
         try:
             named = {}
             r = _ev_eval(expr, views, named, params.get("order"))
@@ -16372,12 +16392,12 @@ def gen_evaluate():
             if params.get("dtype") is not None:
                 r = np.asarray(r).astype(np.dtype(params["dtype"]))
             if r.dtype.name == "complex64":
-                skipped += 1          # NumSharp has one complex width; skip the width-only cells
+                self.skipped += 1          # NumSharp has one complex width; skip the width-only cells
                 return
             if out is not None:
                 ob, ov = out
                 if ov.shape != r.shape:
-                    skipped += 1
+                    self.skipped += 1
                     return
                 ops_desc.append(describe(ob, ov))
                 params["out"] = True
@@ -16390,7 +16410,7 @@ def gen_evaluate():
                     try:
                         np.broadcast_shapes(wv.shape, r.shape)
                     except ValueError:
-                        skipped += 1
+                        self.skipped += 1
                         return
                     ops_desc.append(describe(wb, wv))
                     params["where"] = True
@@ -16398,21 +16418,32 @@ def gen_evaluate():
                 else:
                     # PRIOR out contents are what ops_desc recorded above; run the write now.
                     np.copyto(ov, r, casting="same_kind")
-                cases.append(_case("evaluate", params, ops_desc,
-                                   _tuple_expected([np.asarray(ov), ob.ravel()]), layout, "mixed", cid=cid))
+                self.cases.append(_case("evaluate", params, ops_desc,
+                                        _tuple_expected([np.asarray(ov), ob.ravel()]), layout, "mixed", cid=cid))
             elif params.get("strides"):
                 # block C18: where the result's elements lie, in elements; an axis of one element is never stepped along
                 strides = np.array([0 if d == 1 else s // r.itemsize for d, s in zip(r.shape, r.strides)], "int64")
-                cases.append(_case("evaluate", params, ops_desc, _tuple_expected([r, strides]), layout, "mixed", cid=cid))
+                self.cases.append(_case("evaluate", params, ops_desc, _tuple_expected([r, strides]), layout, "mixed", cid=cid))
             else:
-                cases.append(_case("evaluate", params, ops_desc, _arr_expected(r), layout, "mixed", cid=cid))
-            n += 1
+                self.cases.append(_case("evaluate", params, ops_desc, _arr_expected(r), layout, "mixed", cid=cid))
+            self.n += 1
         except Exception as e:
-            if any(s in str(e) for s in verbatim):
-                cases.append(_error_case("evaluate", params, ops_desc, e, layout, cid=cid))
-                n += 1
+            if any(s in str(e) for s in self.verbatim):
+                self.cases.append(_error_case("evaluate", params, ops_desc, e, layout, cid=cid))
+                self.n += 1
             else:
-                skipped += 1
+                self.skipped += 1
+
+    def finish(self):
+        """The cases, once the cells left out have been reported."""
+        if self.skipped:
+            print(f"  (skipped {self.skipped} evaluate cells: NumPy raised a non-verbatim error, or complex64 width)")
+        return self.cases
+
+
+def gen_evaluate():
+    rec = _EvCases("evaluate")
+    emit = rec.emit
 
     def ok_for(expr, *dts):
         """Per-op dtype filter: keep NumPy's no-loop / width-only cells out of the value tier."""
@@ -17816,7 +17847,7 @@ def gen_evaluate():
     # loop shows: signed zeros, infinities, and numbers whose square, root or reciprocal differs from pow's in the last bit.
     # A literal, a 0-d array and one element always stand still; a column or a row does when NpyIter walks it so, which the
     # layouts and a length past half its buffer decide.
-    verbatim = _EV_VERBATIM_ERRORS + ("Python integer",)      # a literal that does not fit the loop's dtype
+    rec.verbatim = _EV_VERBATIM_ERRORS + ("Python integer",)      # a literal that does not fit the loop's dtype
     c16_bases = [948.7720307338383, -0.0, -np.inf, 729.8301278994721, 0.0, -2.5, np.nan, 579.4075742763787, 1.0, 0.5, np.inf,
                  757.7617475757002, -1.0, 318.6221618652344, 211.95111083984375, 216.64300537109375, 3.0]
     c16_clipped = [-0.0, 0.0, 1.0, -2.0, np.nan, 0.5, 3.0, -1.0, np.inf, -np.inf, 2.5, 100.0, -100.0]
@@ -17903,7 +17934,7 @@ def gen_evaluate():
     # One dtype over all the choices and the default, which a chain of np.where does not always have (NEP 50's promotion is not
     # associative). A literal is cast to it, where np.where's has to fit: the default whatever it is, a choice only under
     # 'same_kind', which refuses an int beside unsigned integers. A condition has to be bool.
-    verbatim += ("should be boolean ndarray", "according to the rule 'same_kind'")
+    rec.verbatim += ("should be boolean ndarray", "according to the rule 'same_kind'")
     c17_literals = ["no:0", "li:300", "li:-1", "li:9007199254740993", "li:1152921573326323713", "lu:18446744073709551615",
                     "lf:0.1", "lf:nan", "lc:0;1", "lb:1"]
     two = "gt(in0,li:0),lt(in1,li:2)"
@@ -17999,7 +18030,7 @@ def gen_evaluate():
     # NumPy runs statement after statement, so its error lists the operands of the first one that fails, whatever else does not
     # fit. Random expressions over operands of random shapes, most of which do not go together; those that do are compared like
     # any other. float64 throughout: an operand without a loop is another error, whose place in the order is the typing's.
-    verbatim += ("could not be broadcast together", "objects cannot be broadcast to a single shape")
+    rec.verbatim += ("could not be broadcast together", "objects cannot be broadcast to a single shape")
     rng = np.random.default_rng(19)
 
     def _c19_operand():
@@ -18041,7 +18072,7 @@ def gen_evaluate():
     # of node, over every dtype, with numbers on both sides of every integer dtype's limits, where an int stops fitting, is
     # compared exactly and does not clip, and with floats that each float dtype rounds to another number. In no order, so that
     # nearly every cell finds what another number has built.
-    verbatim += ("out of bounds for ", "Python int too large to convert", "Integers to negative integer powers")
+    rec.verbatim += ("out of bounds for ", "Python int too large to convert", "Integers to negative integer powers")
     rng = np.random.default_rng(20)
     ints = [3, 7, 100, 126, 127, 128, 200, 255, 256, 1000, 32767, 32768, 65535, 65536, 100000, 2**31 - 1, -2, -5, -100, -128, -129, -32768, -32769, -100000, -2**31, 0, 1, -1, 2]
     floats = ["3.7", "-0.3", "0.1", "1e+300", "5e-324", "65504.0", "65520.0", "2049.5", "0.50000001", "1.99999999", "16777217.0", "inf", "-inf", "nan", "0.5", "2.0", "1.0", "0.0", "-0.0"]
@@ -18095,9 +18126,89 @@ def gen_evaluate():
         emit(expr, [_c21_operand(shape) for _ in range(leaves)], "order", params={"strides": True, "order": "ACAF"[made % 4]}, cid_tag="c21")
         made += 1
 
-    if skipped:
-        print(f"  (skipped {skipped} evaluate cells: NumPy raised a non-verbatim error, or complex64 width)")
-    return cases
+    return rec.finish()
+
+
+# ---- the second evaluate corpus ---------------------------------------------------------------------------------------
+# Functions and statements that an expression holds besides its elementwise loop. The same grammar, evaluator and replay; a file
+# of its own because the first is as large as one may be.
+
+def _ev2_values(dt):
+    """Numbers where the functions change their ways: zeros of both signs, whole numbers, halves, the edges of i0's two series,
+    subnormals, infinities and NaN, as far as the dtype holds them. A row-major matrix."""
+    v = [0, -0.0, 1, -1, 0.5, -2.5, 3.75, 1e-3, 100.25, -7, np.nan, np.inf, -np.inf, 5e-324, 1e-310, 9, 8, 8.0001, 0.1, -0.3, 1e30, 12345.678, 0.9999999, 2]
+    if dt == "complex128":
+        return np.array([complex(x, v[(i * 7 + 3) % 24]) for i, x in enumerate(v)] + [complex(x, 0) for x in v]).reshape(6, 8)
+    if dt[0] == "f":
+        with np.errstate(over="ignore"):
+            return np.array(v).astype(dt).reshape(4, 6)
+    whole = np.array([0, 1, 2, 3, 5, 8, 9, 60, 7, 4, 1, 0]).reshape(3, 4)
+    return (-whole if dt[0] == "i" else whole).astype(dt)
+
+
+def _ev2_f(a):
+    """The numbers of a in a column-major array: the row-major base of its transpose, and the view over it."""
+    base = np.array(a.T, order="C")
+    return base, base.T
+
+
+def _ev2_operand(rng, shape, dt, floats=(0, 1, 2, 3, 0.5, 2.5, -1, -1.75, 4, np.nan, np.inf, -np.inf), ints=(0, 1, 2, 3, 4, 5, 9)):
+    """An operand of a random tree over shape: some of its axes of one element, leading ones missing now and then, its axes in
+    memory in some order, some of them reversed."""
+    dims = [1 if rng.random() < 0.2 else d for d in shape]
+    if rng.random() < 0.15:
+        dims = dims[int(rng.integers(0, len(shape))):]
+    perm = [int(q) for q in rng.permutation(len(dims))] if rng.random() < 0.5 else list(range(len(dims)))
+    base = rng.choice(list(floats if dt[0] in "fc" else ints), [dims[q] for q in perm]).astype(dt)
+    return base, base.transpose([int(q) for q in np.argsort(perm)])[tuple(slice(None, None, -1) if rng.random() < 0.15 else slice(None) for _ in dims)]
+
+
+def gen_evaluate_statements():
+    rec = _EvCases("evaluate_statements")
+    emit = rec.emit
+    dtypes = ["bool", "int8", "uint8", "int16", "uint16", "int32", "uint32", "int64", "uint64", "float16", "float32", "float64", "complex128"]
+
+    # ---- S1. functions that other nodes compute, and np.isin (fix of 2026-12-23) -----------------------------------
+    # np.sinc is four statements with a constant of the dtype, np.i0 a method per float dtype, np.nan_to_num the limits of the
+    # dtype. Each function over every dtype in four layouts, then between other nodes. np.isin needs its operands whole.
+    rec.verbatim += ("i0 not supported for complex values", "according to the rule 'same_kind'")
+    functions = ["sinc(in0)", "i0(in0)", "fix(in0)", "isreal(in0)", "iscomplex(in0)", "modf0(in0)", "modf1(in0)", "frexp0(in0)", "frexp1(in0)", "nantonum(in0,no:0,no:0,no:0)", "nantonum(in0,lf:2.5,li:-3,no:0)",
+                 "nantonum(in0,no:0,lf:1e300,lf:-inf)", "nantonum(in0,lf:inf,no:0,li:7)", "floatpower(in0,li:2)", "floatpower(in0,lf:0.5)", "floatpower(li:2,in0)", "ldexp(in0,li:3)", "ldexp(in0,li:-1030)", "ldexp(lf:1.5,in0)"]
+    for dt in dtypes:
+        base = _ev2_values(dt)
+        layouts = {"c": (base, base), "f": _ev2_f(base), "reversed": (base, base[::-1, ::-1]), "step2": (base, base[:, ::2])}
+        for expr in functions:
+            if dt == "complex128" and re.match(r"sinc|floatpower\((in0,lf|li)", expr):
+                continue                            # the C library's csin and cpow, which are not NumSharp's (F5)
+            for ln, pair in layouts.items():
+                emit(expr, [pair], ln, params={"strides": True}, cid_tag=f"s1/{dt}")
+            emit(f"add({expr},li:1)", [layouts["c"]], "c", cid_tag=f"s1/{dt}")
+
+    for da in dtypes:
+        for db in dtypes:
+            a, b = _ev2_values(da).ravel()[:12], _ev2_values(db).ravel()[:12]
+            pair = [(a, a), (b, b)]
+            for expr in ("floatpower(in0,in1)", "ldexp(in0,in1)", "isin(in0,in1)", "isin_not(in0,in1)", "complex(in0,in1)", "divmod0(in0,in1)", "divmod1(in0,in1)"):
+                if "complex128" in (da, db) and expr[0] in "fcd":
+                    continue                        # F5; a part that is complex, and the ufunc a refusal names, are NumSharp's own
+                emit(expr, pair, "pairs", cid_tag=f"s1/{da},{db}")
+
+    composed = ["add(nantonum(div(in0,in1),no:0,no:0,no:0),in0)", "mul(nantonum(in0,li:1,no:0,no:0),in1)", "nantonum(mul(in0,in1),lf:0.25,no:0,no:0)", "add(modf0(mul(in0,lf:1.25)),in1)", "sub(modf1(in0),modf0(in0))",
+                "ldexp(frexp0(in0),frexp1(in0))", "where(isreal(in0),in0,in1)", "add(mul(divmod0(in0,in1),in1),divmod1(in0,in1))", "mul(sinc(in0),in1)", "add(i0(in0),in1)", "sub(in0,floatpower(in1,li:2))", "complex(add(in0,in1),mul(in0,lf:0.5))", "neg(imag(complex(in0,in1)))",
+                "where(isin(in0,in2),in0,in1)", "land(isin(in0,in2),gt(in1,li:1))", "isin(mul(in0,li:2),in2)", "isin_not(add(in0,in1),mul(in2,li:2))", "add(isin(in0,in2),isin(in1,in2))", "t=add(in0,in1)|add(where(isin(t,in2),t,li:0),nantonum(t,no:0,no:0,no:0))",
+                "fmax(nantonum(in0,no:0,no:0,no:0),in1)", "select(isin(in0,in2),gt(in1,li:2),in0,in1,li:-1)"]
+    rng = np.random.default_rng(22)
+    for i in range(700):
+        expr = composed[i % len(composed)]
+        dt = str(rng.choice(["float64", "float64", "float32", "float16", "int32", "int16", "uint8", "bool"]))
+        shape = [int(rng.integers(1, 5)) for _ in range(int(rng.integers(1, 4)))]
+
+        keys = rng.choice([0, 1, 2, 3, 5], int(rng.integers(0, 6))).astype(dt)
+        ops = [_ev2_operand(rng, shape, dt), _ev2_operand(rng, shape, dt), (keys, keys)][:3 if "in2" in expr else 2]
+        reduce = {"kind": str(rng.choice(["sum", "max", "count_nonzero"])), "axis": None if rng.random() < 0.5 else 0, "keepdims": bool(rng.random() < 0.3)} if i % 5 == 4 else None
+        emit(expr, ops, "composed", params={"reduce": reduce} if reduce else {"strides": True}, cid_tag=f"s1/{dt}")
+
+    return rec.finish()
 
 
 # T-real_if_close — np.real_if_close (real_if_close.jsonl). The complex-collapse decision:
@@ -26096,6 +26207,9 @@ def main():
     elif mode == "evaluate":
         cases = gen_evaluate()                                          # np.evaluate / NDExpr fused trees
         write_jsonl(os.path.join(corpus_dir, "evaluate.jsonl"), cases)
+    elif mode == "evaluate_statements":
+        # np.evaluate over functions and statements besides the elementwise loop: the second evaluate corpus.
+        write_jsonl(os.path.join(corpus_dir, "evaluate_statements.jsonl"), gen_evaluate_statements())
     elif mode == "instance":
         cases = gen_instance()                                          # ndarray.* instance surface (plan §D)
         cases += char_tier("instance")
@@ -26186,7 +26300,7 @@ def main():
         write_jsonl(os.path.join(corpus_dir, "polyclass_parity.jsonl"), host)
         write_jsonl(os.path.join(corpus_dir, "polyclass_parity.host.jsonl"), [blas_identity()])
     else:
-        print(f"unknown mode '{mode}' (expected: conversion | creation | multioutput | smoke | astype_full | cast_boundary | binary | divmod_power | comparison | unary | reduce | where | place | putmask | matmul | rounding | bitwise | unary_extra | sinc | i0 | nanreduce | scan | nanscan | stat | logic | modf | manip | sort | tail | params | aliasing | copyto | errors | groupa | numpy_f32 | nan_order | reduce_start | matmul_parity | linalg_parity | poly | einsum | specials | precision | random_parity | generator_parity | products | fft | windows | evaluate | real_if_close | instance | emath | polyeval | polyseries | polycalc | polyvander | polyalgebra | polyroots | polyweight | polypts | polygauss | polyinterp | polyfit | polyprint | polyclass | iter | dtype_text | errors_full | out_where | gcd | unwrap | half_minmax | clip_pyint | clip_ufunc | reduce_kwargs | sum_identity | varstd | nanvarstd | mean_loops | ndarray | nanmean)")
+        print(f"unknown mode '{mode}' (expected: conversion | creation | multioutput | smoke | astype_full | cast_boundary | binary | divmod_power | comparison | unary | reduce | where | place | putmask | matmul | rounding | bitwise | unary_extra | sinc | i0 | nanreduce | scan | nanscan | stat | logic | modf | manip | sort | tail | params | aliasing | copyto | errors | groupa | numpy_f32 | nan_order | reduce_start | matmul_parity | linalg_parity | poly | einsum | specials | precision | random_parity | generator_parity | products | fft | windows | evaluate | evaluate_statements | real_if_close | instance | emath | polyeval | polyseries | polycalc | polyvander | polyalgebra | polyroots | polyweight | polypts | polygauss | polyinterp | polyfit | polyprint | polyclass | iter | dtype_text | errors_full | out_where | gcd | unwrap | half_minmax | clip_pyint | clip_ufunc | reduce_kwargs | sum_identity | varstd | nanvarstd | mean_loops | ndarray | nanmean)")
         sys.exit(2)
 
 

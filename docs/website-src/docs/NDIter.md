@@ -1103,10 +1103,36 @@ iter.ExecuteExpression(expr,
 |---------|-----------|:----:|------------------|
 | `Floor(x)` | ⌊x⌋ | ✓ | `np.floor` |
 | `Ceil(x)` | ⌈x⌉ | ✓ | `np.ceil` |
-| `Round(x)` | Banker's rounding (half-to-even) | - | `np.rint` (matches NumPy's half-to-even default) |
-| `Truncate(x)` | Toward zero | - | `np.trunc` |
+| `Round(x)` | Banker's rounding (half-to-even) | ✓ | `np.rint` (matches NumPy's half-to-even default) |
+| `Truncate(x)` | Toward zero | ✓ | `np.trunc` |
 
-> `Round` and `Truncate` have a working SIMD path on .NET 9+, but NumSharp's library targets .NET 8 as well, where `Vector256.Round/Truncate` don't exist. NDExpr gates them to the scalar path unconditionally so the compiled kernel works on both frameworks. Other contiguous rounding ops autovectorize after tier-1 JIT promotion.
+> The vectors of `Round` and `Truncate` need .NET 9 or later, which has `Vector256.Round` and `Vector256.Truncate`. On .NET 8 both are computed element by element.
+
+**Functions of NumPy.** Each has the dtype, the values and the refusals of the function it is named after.
+
+| Factory | SIMD | NumPy equivalent | Notes |
+|---------|:----:|------------------|-------|
+| `NanToNum(x, nan, posinf, neginf)` | ✓ | `np.nan_to_num` | A fill that is left out is NumPy's: `0`, and the largest and smallest number of the dtype. A fill may be an array, which is then copied into the places it fills. |
+| `Sinc(x)` | - | `np.sinc` | `sin(πx) / (πx)`, and `1` at `0`. Vectors for `float32`. |
+| `I0(x)` | - | `np.i0` | The series in the operand's own float dtype. |
+| `FloatPower(a, b)` | - | `np.float_power` | `Power` in `float64` or `complex128`, whatever the operands are. |
+| `Ldexp(x, i)` | - | `np.ldexp` | `x * 2**i`, rounded once. |
+| `Fix(x)` | ✓ | `np.fix` | `Truncate` under its other name. |
+| `IsReal(x)`, `IsComplex(x)` | ✓ | `np.isreal`, `np.iscomplex` | Whether the imaginary part is `0`, or is not. |
+| `Divmod(a, b)` | - | `np.divmod` | Two expressions: `(Quotient, Remainder)`. |
+| `Modf(x)` | ✓ | `np.modf` | Two expressions: `(Fractional, Integral)`. Vectors where `Truncate` has them. |
+| `Frexp(x)` | - | `np.frexp` | Two expressions: `(Mantissa, Exponent)`. |
+| `Complex(re, im)` | - | - | `complex128` numbers from their two parts. `re + 1j*im` multiplies, which makes a `nan` of the real part beside an infinite imaginary one; this keeps both. |
+| `IsIn(x, keys, ...)` | - | `np.isin` | Looks every element up in the whole of `keys`, so it runs as a statement of its own inside `np.evaluate` and has no raw kernel. |
+
+```csharp
+// A ratio without its holes, over the rows whose code is wanted.
+NDArray ratio = np.evaluate(NDExpr.NanToNum((NDExpr)won / played) * NDExpr.IsIn(code, wanted));
+
+// The parts of a pair are expressions like any other.
+var (fraction, whole) = NDExpr.Modf(hours);
+NDArray minutes = np.evaluate(whole * 60 + NDExpr.Rint(fraction * 60));
+```
 
 **Unary - bitwise / logical / predicates.**
 

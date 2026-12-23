@@ -100,7 +100,7 @@ namespace NumSharp.Backends
         private static IncorrectShapeException FirstMisfit(NDExprProgram program, NDArray[] inputs, NDArray @out, NDArray where)
         {
             foreach (var (node, operands) in StatementsOf(program, inputs))
-                if (!TryBroadcast(operands, out _))
+                if (!node.TryShapeOver(operands, out _))
                     return node is ReduceNode or WeightedAverageNode ? null
                         : node.Misfit(operands, program) ?? OperandsDoNotBroadcast(
                             ReferenceEquals(node, program.Bound) ? WithKeywords(operands, @out, where) : operands);
@@ -128,7 +128,7 @@ namespace NumSharp.Backends
         /// <param name="program">The program of the expression.</param>
         /// <param name="inputs">Every input of the call.</param>
         /// <returns>Each node that computes something, with its operands' shapes: <c>()</c> for a number. The walk goes on only
-        /// past a statement whose operands broadcast.</returns>
+        /// past a statement whose operands fit together.</returns>
         private static IEnumerable<(NDExpr Node, Shape[] Operands)> StatementsOf(NDExprProgram program, NDArray[] inputs)
         {
             var results = new NDExprNodeMap<Shape>();
@@ -145,7 +145,7 @@ namespace NumSharp.Backends
                 }
 
                 yield return (node, operands);
-                if (!TryBroadcast(operands, out var result))
+                if (!node.TryShapeOver(operands, out var result))
                     yield break;
                 results.Set(node, result);
             }
@@ -155,7 +155,7 @@ namespace NumSharp.Backends
         /// <param name="shapes">The shapes.</param>
         /// <param name="result">Receives the joint shape when they fit.</param>
         /// <returns>False when two of them differ along an axis and neither has one element there.</returns>
-        private static bool TryBroadcast(Shape[] shapes, out Shape result)
+        internal static bool TryBroadcast(Shape[] shapes, out Shape result)
         {
             int nd = 0;
             foreach (var shape in shapes)

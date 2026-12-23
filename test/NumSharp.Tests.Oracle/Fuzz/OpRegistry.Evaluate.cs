@@ -11,7 +11,8 @@ using NumSharp.Backends.Iteration;
 namespace NumSharp.Tests.Fuzz
 {
     /// <summary>
-    ///     The C# half of the <c>evaluate.jsonl</c> tier (generator: <c>gen_oracle.gen_evaluate</c>).
+    ///     The C# half of the <c>evaluate.jsonl</c> and <c>evaluate_statements.jsonl</c> tiers (generators:
+    ///     <c>gen_oracle.gen_evaluate</c> and <c>gen_oracle.gen_evaluate_statements</c>).
     ///     Parses the corpus prefix grammar into an <see cref="NDExpr"/> over the reconstructed
     ///     operands and runs <c>np.evaluate</c>; NumPy's unfused node-by-node chain is the oracle.
     ///
@@ -462,6 +463,25 @@ namespace NumSharp.Tests.Fuzz
                         int n = a.Count / 2;
                         return NDExpr.Select(a.GetRange(0, n).ToArray(), a.GetRange(n, n).ToArray(), a[2 * n]);
                     }
+                    // Functions that other nodes compute, and np.isin (evaluate_statements, block S1). A pair's parts are nodes of
+                    // their own; a fill left out is no:0.
+                    case "sinc": return NDExpr.Sinc(a[0]);
+                    case "i0": return NDExpr.I0(a[0]);
+                    case "fix": return NDExpr.Fix(a[0]);
+                    case "isreal": return NDExpr.IsReal(a[0]);
+                    case "iscomplex": return NDExpr.IsComplex(a[0]);
+                    case "modf0": return NDExpr.Modf(a[0]).Fractional;
+                    case "modf1": return NDExpr.Modf(a[0]).Integral;
+                    case "frexp0": return NDExpr.Frexp(a[0]).Mantissa;
+                    case "frexp1": return NDExpr.Frexp(a[0]).Exponent;
+                    case "divmod0": return NDExpr.Divmod(a[0], a[1]).Quotient;
+                    case "divmod1": return NDExpr.Divmod(a[0], a[1]).Remainder;
+                    case "nantonum": return NDExpr.NanToNum(a[0], a[1], a[2], a[3]);
+                    case "floatpower": return NDExpr.FloatPower(a[0], a[1]);
+                    case "ldexp": return NDExpr.Ldexp(a[0], a[1]);
+                    case "isin": return NDExpr.IsIn(a[0], a[1]);
+                    case "isin_not": return NDExpr.IsIn(a[0], a[1], invert: true);
+                    case "complex": return NDExpr.Complex(a[0], a[1]);
                     // unary
                     case "neg": return NDExpr.Negate(a[0]);
                     case "abs": return NDExpr.Abs(a[0]);

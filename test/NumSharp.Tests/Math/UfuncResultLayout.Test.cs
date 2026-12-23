@@ -302,6 +302,45 @@ namespace NumSharp.Tests.Math
             Layout(nanToNumFF, false, true, 8, 16, 48);
         }
 
+        /// <summary>
+        ///     np.isreal is <c>imag(x) == 0</c> and np.iscomplex <c>imag(x) != 0</c>: of a real array the first compares fresh zeros,
+        ///     which are column-major only where the array is that and not row-major (<c>PyArray_ISFORTRAN</c>), and the second answers
+        ///     with zeros of its own, always row-major. A complex array has an imaginary part whose order both keep.
+        /// </summary>
+        /// <remarks>Strides printed by NumPy 2.5.4. np.isreal was row-major over every real array until 2026-12-23.</remarks>
+        [TestMethod]
+        public void IsRealAndIsComplex_HaveNumPysOrders()
+        {
+            using var plain = np.arange(12.0);
+            using var c = plain.reshape(3, 4);
+            using var turned = c.T;
+            using var fortran = np.asfortranarray(c);
+            using var step = fortran[":, ::2"];
+            using var flipped = np.flip(fortran);
+            using var row = plain["0:4"];
+            using var rows = np.broadcast_to(row, new Shape(3, 4));
+            using var p = P();
+            using var f = F();
+            using var complexF = f.astype(np.complex128);
+            using var complexP = p.astype(np.complex128);
+            using var ints = np.asfortranarray(np.arange(6).reshape(2, 3));
+
+            using var scope = new AssertionScope();
+            foreach (var (what, x, isreal, iscomplex) in new (string, NDArray, long[], long[])[]
+                     {
+                         ("row-major", c, new long[] { 4, 1 }, new long[] { 4, 1 }), ("transposed", turned, new long[] { 1, 4 }, new long[] { 3, 1 }), ("column-major", fortran, new long[] { 1, 3 }, new long[] { 4, 1 }),
+                         ("every other column", step, new long[] { 2, 1 }, new long[] { 2, 1 }), ("reversed", flipped, new long[] { 4, 1 }, new long[] { 4, 1 }), ("broadcast", rows, new long[] { 4, 1 }, new long[] { 4, 1 }),
+                         ("permuted", p, new long[] { 12, 4, 1 }, new long[] { 12, 4, 1 }), ("column-major, three axes", f, new long[] { 1, 2, 6 }, new long[] { 12, 4, 1 }), ("integers", ints, new long[] { 1, 2 }, new long[] { 3, 1 }),
+                         ("complex, column-major", complexF, new long[] { 1, 2, 6 }, new long[] { 1, 2, 6 }), ("complex, permuted", complexP, new long[] { 4, 8, 1 }, new long[] { 4, 8, 1 }),
+                     })
+            {
+                using var real = np.isreal(x);
+                using var complex = np.iscomplex(x);
+                real.strides.Should().Equal(isreal, "np.isreal, {0}", what);
+                complex.strides.Should().Equal(iscomplex, "np.iscomplex, {0}", what);
+            }
+        }
+
         /// <summary>The two-output ufuncs lay both fresh outputs out in the operands' K order.</summary>
         [TestMethod]
         public void TwoOutputUfuncs_KeepTheOperandsMemoryOrder()

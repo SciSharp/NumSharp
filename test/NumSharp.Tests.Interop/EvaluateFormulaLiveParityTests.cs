@@ -21,7 +21,7 @@ namespace NumSharp.Tests.Interop
     ///     whose function differs (<c>a ** 0.5</c> is np.sqrt, not np.power), a sum of two literals that Python adds itself. So
     ///     every text is compared twice: with the same statement written as calls of NumPy's functions, where neither brackets nor
     ///     operators exist, and with <c>np.evaluate</c>. The functions used have one correct answer on every machine (no
-    ///     transcendental ones), so the comparison is exact everywhere.
+    ///     transcendental ones but at zero), so the comparison is exact everywhere.
     /// </remarks>
     [TestClass]
     public class EvaluateFormulaLiveParityTests : InteropTestBase
@@ -134,6 +134,18 @@ namespace NumSharp.Tests.Interop
                 (NDExpr.Select(new[] { centered > 3, centered < 0 }, new[] { centered, B }, -1),
                     "np.select([np.greater(np.subtract(a0, a1), 3), np.less(np.subtract(a0, a1), 0)], [np.subtract(a0, a1), a1], -1)", new[] { a, b }),
                 (NDExpr.Clip(A, null, B) + NDExpr.Clip(A, 0, 2), "np.add(np.clip(a0, None, a1), np.clip(a0, 0, 2))", new[] { a, b }),
+                (NDExpr.NanToNum(G / 0, 2.5) + NDExpr.NanToNum(G, posinf: 7, neginf: -7), "np.add(np.nan_to_num(np.divide(a0, 0), nan=2.5), np.nan_to_num(a0, posinf=7, neginf=-7))", new[] { gaps }),
+                (NDExpr.NanToNum(G, B), "np.nan_to_num(a0, nan=a1)", new[] { gaps, b }),
+                (NDExpr.NanToNum(float.PositiveInfinity) * F, "np.multiply(np.nan_to_num(np.float32('inf')), a0)", new[] { f }),
+                (NDExpr.Modf(A * 1.25).Fractional - NDExpr.Modf(F).Integral, "np.subtract(np.modf(np.multiply(a0, 1.25))[0], np.modf(a1)[1])", new[] { a, f }),
+                (NDExpr.Ldexp(NDExpr.Frexp(A).Mantissa, NDExpr.Frexp(A).Exponent + 1), "np.ldexp(np.frexp(a0)[0], np.add(np.frexp(a0)[1], 1))", new[] { a }),
+                (NDExpr.Divmod(I, 4).Quotient * 10 + NDExpr.Divmod(I, 4).Remainder, "np.add(np.multiply(np.floor_divide(a0, 4), 10), np.remainder(a0, 4))", new[] { i }),
+                (NDExpr.FloatPower(I, 2) + NDExpr.Fix(A), "np.add(np.float_power(a0, 2), np.trunc(a1))", new[] { i, a }),
+                (NDExpr.Where(NDExpr.IsReal(A) & !NDExpr.IsComplex(I), A, 0), "np.where(np.bitwise_and(np.isreal(a0), np.logical_not(np.iscomplex(a1))), a0, 0)", new[] { a, i }),
+                (NDExpr.Where(NDExpr.IsIn(A * 2, B), A, NDExpr.IsIn(A, B, invert: true)), "np.where(np.isin(np.multiply(a0, 2), a1), a0, np.isin(a0, a1, invert=True))", new[] { a, b }),
+                (NDExpr.IsIn(I, I + 1, kind: "table"), "np.isin(a0, np.add(a0, 1), kind='table')", new[] { i }),
+                (NDExpr.Complex(A, B) * 2, "np.multiply(np.vectorize(complex, otypes=[complex])(a0, a1), 2)", new[] { a, b }),
+                (NDExpr.Sinc(NDExpr.Const(0.0)) + A * NDExpr.I0(0), "np.add(np.sinc(0.0), np.multiply(a0, np.i0(0)))", new[] { a }),
                 (NDExpr.Sum(I * 2, 1, np.int64, true, 5, I > 0), "np.sum(np.multiply(a0, 2), axis=1, dtype=np.int64, keepdims=True, initial=5, where=np.greater(a0, 0))", new[] { i }),
                 (NDExpr.Max(centered, new[] { 0, 1 }, initial: 100, where: centered > 0), "np.max(np.subtract(a0, a1), axis=(0, 1), initial=100, where=np.greater(np.subtract(a0, a1), 0))", new[] { a, b }),
                 (NDExpr.Var(I, 1, ddof: 1), "np.var(a0, axis=1, ddof=1)", new[] { i }),

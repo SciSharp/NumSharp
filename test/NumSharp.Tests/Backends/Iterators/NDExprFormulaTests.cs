@@ -71,6 +71,17 @@ namespace NumSharp.Tests.Backends.Iterators
             (nameof(NDExpr.Real), NDExpr.Real(x), "np.real(in0)"), (nameof(NDExpr.Imag), NDExpr.Imag(x), "np.imag(in0)"), (nameof(NDExpr.Angle), NDExpr.Angle(x), "np.angle(in0)"),
             (nameof(NDExpr.Conjugate), NDExpr.Conjugate(x), "np.conjugate(in0)"), (nameof(NDExpr.Conj), NDExpr.Conj(x), "np.conjugate(in0)"),
             (nameof(NDExpr.BitwiseCount), NDExpr.BitwiseCount(x), "np.bitwise_count(in0)"), (nameof(NDExpr.Cast), NDExpr.Cast(x, np.float32), "in0.astype(np.float32)"),
+            // functions that other nodes compute, and np.isin
+            (nameof(NDExpr.Sinc), NDExpr.Sinc(x), "np.sinc(in0)"), (nameof(NDExpr.I0), NDExpr.I0(x), "np.i0(in0)"), (nameof(NDExpr.Fix), NDExpr.Fix(x), "np.trunc(in0)"),
+            (nameof(NDExpr.IsReal), NDExpr.IsReal(x), "np.isreal(in0)"), (nameof(NDExpr.IsComplex), NDExpr.IsComplex(x), "np.iscomplex(in0)"),
+            (nameof(NDExpr.FloatPower), NDExpr.FloatPower(x, y), "np.float_power(in0, in1)"), (nameof(NDExpr.Ldexp), NDExpr.Ldexp(x, y), "np.ldexp(in0, in1)"),
+            (nameof(NDExpr.Divmod), NDExpr.Divmod(x, y).Quotient, "in0 // in1"), (nameof(NDExpr.Divmod), NDExpr.Divmod(x, y).Remainder, "in0 % in1"),
+            (nameof(NDExpr.Modf), NDExpr.Modf(x).Fractional, "np.modf(in0)[0]"), (nameof(NDExpr.Modf), NDExpr.Modf(x).Integral, "np.modf(in0)[1]"),
+            (nameof(NDExpr.Frexp), NDExpr.Frexp(x).Mantissa, "np.frexp(in0)[0]"), (nameof(NDExpr.Frexp), NDExpr.Frexp(x).Exponent, "np.frexp(in0)[1]"),
+            (nameof(NDExpr.NanToNum), NDExpr.NanToNum(x), "np.nan_to_num(in0)"), (nameof(NDExpr.NanToNum), NDExpr.NanToNum(x, y, z, w), "np.nan_to_num(in0, nan=in1, posinf=in2, neginf=in3)"),
+            (nameof(NDExpr.NanToNum), NDExpr.NanToNum(x, neginf: -1), "np.nan_to_num(in0, neginf=-1)"),
+            (nameof(NDExpr.Complex), NDExpr.Complex(x, y), "np.vectorize(complex, otypes=[complex])(in0, in1)"),
+            (nameof(NDExpr.IsIn), NDExpr.IsIn(x, y), "np.isin(in0, in1)"), (nameof(NDExpr.IsIn), NDExpr.IsIn(x, y, true, true, "sort"), "np.isin(in0, in1, assume_unique=True, invert=True, kind='sort')"),
             // choices
             (nameof(NDExpr.Where), NDExpr.Where(x, y, z), "np.where(in0, in1, in2)"), (nameof(NDExpr.Clip), NDExpr.Clip(x, y, z), "np.clip(in0, in1, in2)"),
             (nameof(NDExpr.Clip), NDExpr.Clip(x, null, z), "np.clip(in0, None, in2)"), (nameof(NDExpr.Clip), NDExpr.Clip(x), "np.clip(in0, None, None)"),
@@ -141,11 +152,15 @@ namespace NumSharp.Tests.Backends.Iterators
         [TestMethod]
         public void EveryFactory_PrintsNumPysStatement() => Prints(Factories);
 
-        /// <summary>The table above misses no factory: a new one says here what it is in NumPy.</summary>
+        /// <summary>The table above misses no factory, the ones that give several expressions included: a new one says here what it
+        ///     is in NumPy.</summary>
         [TestMethod]
         public void EveryFactory_IsInTheTable()
         {
-            var factories = typeof(NDExpr).GetMethods(BindingFlags.Public | BindingFlags.Static).Where(m => !m.IsSpecialName && typeof(NDExpr).IsAssignableFrom(m.ReturnType)).Select(m => m.Name).Distinct();
+            static bool MakesExpressions(Type type) => typeof(NDExpr).IsAssignableFrom(type) || type.IsGenericType && type.GetGenericArguments().Any(MakesExpressions);
+
+            var factories = typeof(NDExpr).GetMethods(BindingFlags.Public | BindingFlags.Static).Where(m => !m.IsSpecialName && MakesExpressions(m.ReturnType)).Select(m => m.Name).Distinct().ToArray();
+            factories.Should().Contain("Modf", "a pair of expressions counts");
             factories.Except(Factories.Select(row => row.Factory)).Should().BeEmpty();
         }
 

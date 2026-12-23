@@ -204,7 +204,21 @@ namespace NumSharp.Tests.Fuzz
         public void Evaluate() => RunHostLibmCorpus("evaluate.jsonl");
 
         /// <summary>
-        ///     The evaluate tier again with every tree written over positional operands: the case's operands from the last to the
+        ///     np.evaluate over what is not one ufunc's loop: the functions of NumPy that other nodes compute (np.sinc, np.i0,
+        ///     np.nan_to_num, np.isreal, np.modf's and np.frexp's parts, np.float_power, np.ldexp) and np.isin, which runs as a statement
+        ///     of its own, over every dtype, in four layouts and between other nodes.
+        /// </summary>
+        /// <remarks>
+        ///     A corpus of its own for its size only: the grammar, the evaluator and the four ways of replaying it are
+        ///     <see cref="Evaluate"/>'s. Complex np.sinc and complex np.float_power are left out: their bits are the C library's
+        ///     <c>csin</c> and <c>cpow</c>.
+        /// </remarks>
+        [TestMethod]
+        [TestCategory("FuzzMatrix")]
+        public void EvaluateStatements() => RunHostLibmCorpus("evaluate_statements.jsonl");
+
+        /// <summary>
+        ///     The evaluate tiers again with every tree written over positional operands: the case's operands from the last to the
         ///     first, behind one that no leaf names. The answers, their layouts and the texts of the refusals are the same
         ///     cells, because a leaf only says where its array comes from.
         /// </summary>
@@ -216,6 +230,7 @@ namespace NumSharp.Tests.Fuzz
             try
             {
                 RunHostLibmCorpus("evaluate.jsonl");
+                RunHostLibmCorpus("evaluate_statements.jsonl");
             }
             finally
             {
@@ -224,7 +239,7 @@ namespace NumSharp.Tests.Fuzz
         }
 
         /// <summary>
-        ///     The evaluate tier again with every part that a call repeats evaluated first (<c>NDExprRepeats</c>), which over the
+        ///     The evaluate tiers again with every part that a call repeats evaluated first (<c>NDExprRepeats</c>), which over the
         ///     corpus' small operands the engine finds cheaper to repeat. How an expression is divided never shows in its answer,
         ///     its layout or its refusals.
         /// </summary>
@@ -239,6 +254,7 @@ namespace NumSharp.Tests.Fuzz
             try
             {
                 RunHostLibmCorpus("evaluate.jsonl");
+                RunHostLibmCorpus("evaluate_statements.jsonl");
             }
             finally
             {
@@ -247,7 +263,7 @@ namespace NumSharp.Tests.Fuzz
         }
 
         /// <summary>
-        ///     The evaluate tier twice more: with every expression divided by the ways of its nodes (<c>NDExprRoutes</c>), the engine's
+        ///     The evaluate tiers twice more: with every expression divided by the ways of its nodes (<c>NDExprRoutes</c>), the engine's
         ///     loops beside vector and element kernels, and with every one computed element by element. The planner takes the first
         ///     for long loops where it pays and the second for short ones, which most of the corpus' operands are; neither may show
         ///     in an answer, its layout or its refusal.
@@ -263,6 +279,7 @@ namespace NumSharp.Tests.Fuzz
             try
             {
                 RunHostLibmCorpus("evaluate.jsonl");
+                RunHostLibmCorpus("evaluate_statements.jsonl");
             }
             finally
             {
@@ -1424,6 +1441,7 @@ namespace NumSharp.Tests.Fuzz
             ["errors.jsonl"] = 8,
             ["errors_full.jsonl"] = 720,   // +87: curated §B1 recipes (reshape/expand_dims/flip/take/put/partition/linalg/fft), 50 distinct messages
             ["evaluate.jsonl"] = 11800,   // np.evaluate fused-tree tier (14,742 at 2026-09-08)
+            ["evaluate_statements.jsonl"] = 2900,   // np.evaluate over functions other nodes compute, and np.isin (3,003 at delivery, 2026-12-23)
             ["fft.jsonl"] = 1700,
             ["groupa.jsonl"] = 590,   // 364 before the complex convolve / correlate section: infinities / NaNs (zdotu's C99 result) and one-element operands with their own strides (CDOUBLE_dot's plain loop) — 601
             ["iter.jsonl"] = 4400,

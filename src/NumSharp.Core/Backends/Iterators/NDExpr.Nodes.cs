@@ -33,9 +33,9 @@ using System.Threading;
 namespace NumSharp.Backends.Iteration
 {
     /// <summary>What an expression holds anywhere below or at a node, known from the moment the node is built.</summary>
-    /// <remarks>Eight bits at most: a node keeps them beside its serial number (<see cref="NDExpr.Serial"/>).</remarks>
+    /// <remarks>Nine bits at most: a node keeps them beside its serial number (<see cref="NDExpr.Serial"/>).</remarks>
     [Flags]
-    internal enum NDExprContent : byte
+    internal enum NDExprContent : ushort
     {
         /// <summary>Only literals and operations on them.</summary>
         Nothing = 0,
@@ -61,9 +61,9 @@ namespace NumSharp.Backends.Iteration
         ///     when no input is text, since such a node has no kernel.</summary>
         TextFunction = 1 << 4,
 
-        /// <summary>An np.select (<see cref="SelectNode"/>): a compile expands it first, and its literals are looked at once the
-        ///     dtypes are known.</summary>
-        Select = 1 << 5,
+        /// <summary>A node that other nodes compute, which it takes the dtypes to choose (<see cref="SelectNode"/>,
+        ///     <see cref="FunctionNode"/>): a compile expands it first.</summary>
+        Expands = 1 << 5,
 
         /// <summary>A delegate that is called through an object, itself or the one it is bound to: the evaluation has to bring it
         ///     (NDExpr.Callees.cs).</summary>
@@ -71,6 +71,10 @@ namespace NumSharp.Backends.Iteration
 
         /// <summary>An embedded matrix or chararray: the result may have its class (NDExpr.Subclass.cs).</summary>
         Subclass = 1 << 7,
+
+        /// <summary>A function that needs its operands whole (<see cref="ArrayFunctionNode"/>): the program runs it as a statement
+        ///     before the kernel.</summary>
+        ArrayFunction = 1 << 8,
     }
 
     /// <summary>
@@ -189,10 +193,10 @@ namespace NumSharp.Backends.Iteration
 
     public abstract partial class NDExpr
     {
-        // One word per node: the serial number above nine bits of facts, NDExprContent and the leaf mark.
-        private const int SerialShift = 9;
-        private const ulong ContentMask = 0xFF;
-        private const ulong LeafMark = 0x100;
+        // One word per node: the serial number above ten bits of facts, NDExprContent and the leaf mark.
+        private const int SerialShift = 10;
+        private const ulong ContentMask = 0x1FF;
+        private const ulong LeafMark = 0x200;
 
         /// <summary>The number of blocks of serial numbers handed to threads so far.</summary>
         private static long s_serialBlocks;
@@ -205,7 +209,7 @@ namespace NumSharp.Backends.Iteration
         /// <summary>Numbers a node that computes something.</summary>
         private protected NDExpr()
         {
-            // Threads take their numbers from blocks of 2^23 (the word's middle 23 bits), so that building trees on many threads
+            // Threads take their numbers from blocks of 2^22 (the word's middle 22 bits), so that building trees on many threads
             // never meets on one counter. A thread without a block, or at the end of one, gets the next.
             ulong word = t_lastSerial + (1UL << SerialShift);
             if (word <= uint.MaxValue || (uint)word == 0)
@@ -256,11 +260,23 @@ namespace NumSharp.Backends.Iteration
         internal virtual IncorrectShapeException Misfit(Shape[] operands, NDExprProgram program) => null;
 
         /// <summary>
+        ///     The shape of the result of NumPy's function for this node.
+        /// </summary>
+        /// <param name="operands">The operands' shapes, <c>()</c> for a number.</param>
+        /// <param name="result">Receives it.</param>
+        /// <returns>False when the function does not take operands of these shapes together: nearly every one broadcasts
+        ///     them.</returns>
+        internal virtual bool TryShapeOver(Shape[] operands, out Shape result) => DefaultEngine.TryBroadcast(operands, out result);
+
+        /// <summary>
         ///     Whether the result of NumPy's function for this node has the class of an operand that is a matrix or a chararray.
         ///     Ufuncs, <c>np.clip</c>, <c>np.vectorize</c> and <c>astype</c> keep it; <c>np.where</c> and <c>np.select</c> make a
         ///     plain array.
         /// </summary>
-        internal virtual bool KeepsSubclass => true;
+        /// <param name="operands">The operands of a positional expression, or null: for the one function whose answer depends on a
+        ///     dtype (np.iscomplex).</param>
+        /// <returns>True when it has.</returns>
+        internal virtual bool KeepsSubclass(NDArray[] operands) => true;
 
         /// <summary>
         ///     Takes <paramref name="operand"/> as an operand of the node being built, collecting what it holds. Every
@@ -377,7 +393,7 @@ namespace NumSharp.Backends.Iteration
     {
         /// <inheritdoc/>
         /// <remarks><c>ndarray.round</c> is the <c>rint</c> ufunc without decimals; with them it computes a plain array.</remarks>
-        internal override bool KeepsSubclass => _decimals == 0;
+        internal override bool KeepsSubclass(NDArray[] operands) => _decimals == 0;
 
         /// <inheritdoc/>
         internal override int OperandCount => 1;
@@ -425,7 +441,7 @@ namespace NumSharp.Backends.Iteration
             => index switch { 0 => _cond, 1 => _a, 2 => _b, _ => base.OperandAt(index) };
 
         /// <inheritdoc/>
-        internal override bool KeepsSubclass => false;
+        internal override bool KeepsSubclass(NDArray[] operands) => false;
     }
 
     public sealed partial class CallNode
