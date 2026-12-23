@@ -12,10 +12,10 @@ using NumSharp.Backends.Iteration;
 // np.max(child, axis) in NumPy reduces the array the child's ufunc chain materializes, with the per-element schedule
 // Default.Reduction.MinMax.Exact.cs ports (contiguous ROW simd_reduce_c / strided-row 8-accumulator unroll / SLAB
 // sequential fold): it decides which zero sign survives a ±0 tie, and whether a NaN comes back canonical or with its
-// payload. A computed child whose operands all share C or F order is STREAMED here: the child kernel evaluates rows or
-// slabs block by block into L1 scratch (NumPy's ufunc output would be C / F, so its reduce walks exactly these rows /
-// slabs), no temp. Everything else is the engine's np.max / np.min over the plain array, or over the child evaluated into
-// the layout NumPy's own ufunc allocates (MaterializeChildNumPyLayout below: NpyIter's K-order axis permutation).
+// payload. A computed child is STREAMED here: the child kernel evaluates rows or
+// slabs of the array NumPy's ufunc would leave, in its memory order, block by block into L1 scratch, no temp
+// (DefaultEngine.Evaluate.Stream.Child.cs). A plain array is the engine's np.max / np.min; so is a child the streams decline,
+// evaluated into the layout NumPy's own ufunc allocates (MaterializeChildNumPyLayout below: NpyIter's K-order axis permutation).
 // =============================================================================
 
 namespace NumSharp.Backends
@@ -28,105 +28,55 @@ namespace NumSharp.Backends
         /// </summary>
         /// <param name="child">The reduction's child elementwise program.</param>
         /// <param name="inputs">Every input of the call, in input order.</param>
-        /// <param name="axis">The already-normalized reduction axis (not empty).</param>
+        /// <param name="array">The child as NumPy's statements would leave it, not empty.</param>
+        /// <param name="axis">The already-normalized reduction axis.</param>
         /// <param name="op">The reduction op.</param>
-        /// <param name="reducedShape">The result shape (input shape with <paramref name="axis"/> removed; scalar for 1-D).</param>
-        /// <returns>The fresh reduced array at the child's dtype (the caller owns it), C-contiguous or, for operands walked in
-        /// F order, F-contiguous; or null, nothing allocated, when the hook <see cref="NDExpr.DisableExactMinMax"/> is set,
-        /// the dtype has no lane schedule, or the operands do not share C or F order.</returns>
-        private unsafe NDArray TryStreamAxisMinMax(NDExprProgram child, NDArray[] inputs, int axis, MinMaxOp op, Shape reducedShape)
+        /// <returns>The fresh reduced array at the child's dtype without the axis (the caller owns it), or null, nothing allocated,
+        /// when the hook <see cref="NDExpr.DisableExactMinMax"/> is set, the dtype has no lane schedule or the child is a part of
+        /// complex numbers (another schedule).</returns>
+        /// <exception cref="Exception">Whatever the child's kernel raises.</exception>
+        private NDArray TryStreamAxisMinMax(NDExprProgram child, NDArray[] inputs, in StreamedArray array, int axis, MinMaxOp op)
         {
             var t = child.ResultType;
-            if (NDExpr.DisableExactMinMax || !NumPyMinMaxReduce.Supports(t))
-                return null;
-            var ops = child.IteratorOperands(inputs);
-            if (!CanStreamChild(child, ops, allowF: true))
+            if (NDExpr.DisableExactMinMax || !NumPyMinMaxReduce.Supports(t) || child.Layouts.IsOfHalves)
                 return null;
 
-            var streamed = StreamExactAxisMinMax(child, inputs, ops, axis, op, t, reducedShape);
+            var streamed = StreamExactAxisMinMax(child, inputs, array, axis, op, t);
             NDExpr.StreamingReductions++;
             NDExpr.ExactMinMaxRuns++;
             return streamed;
         }
 
         /// <summary>
-        /// The streamed form of the exact axis reduction over a computed child whose operands all share C or F order:
-        /// binds the child for streaming and reduces it in its memory walk — the C order of its dims, or for an all-F
-        /// operand set the C order of its REVERSED dims — so that <c>outer · K · inner</c> is exactly the layout of the
-        /// C / F buffer NumPy's ufunc would materialize, and each output is folded in NumPy's schedule for that buffer.
+        /// The streamed form of the exact axis reduction over a computed child: walks the array NumPy's ufunc would materialize
+        /// as <c>outer · K · inner</c>, its axes as they lie in memory, and folds each output in NumPy's schedule for that buffer.
         /// </summary>
         /// <remarks>
-        /// The result is fresh and dense in the SAME walk: C-contiguous, or F-contiguous for an F walk of a
-        /// rank &gt;= 2 result, so output <c>(o, i)</c> sits at memory position <c>o · inner + i</c> either way. It is
-        /// disposed if a kernel throws, so a failing reduction never strands its buffer.
+        /// The result is fresh and dense in the SAME walk, so output <c>(o, i)</c> sits at memory position <c>o · inner + i</c>
+        /// whatever the order is. It is disposed if a kernel throws, so a failing reduction never strands its buffer.
         /// </remarks>
-        /// <param name="child">The child program (validated by <see cref="CanStreamChild"/> with F allowed).</param>
-        /// <param name="inputs">Every input of the call, in input order (for the parameter block).</param>
-        /// <param name="ops">The child's iterator operands.</param>
+        /// <param name="child">The child program.</param>
+        /// <param name="inputs">Every input of the call, in input order.</param>
+        /// <param name="array">The child as NumPy's statements would leave it, not empty.</param>
         /// <param name="axis">The already-normalized reduction axis.</param>
         /// <param name="op">The reduction op.</param>
         /// <param name="t">The child dtype (satisfies <see cref="NumPyMinMaxReduce.Supports"/>).</param>
-        /// <param name="reducedShape">The result shape.</param>
         /// <returns>The fresh reduced array.</returns>
         /// <exception cref="NotSupportedException"><paramref name="t"/> is not a supported dtype.</exception>
         [SkipLocalsInit]
-        private unsafe NDArray StreamExactAxisMinMax(NDExprProgram child, NDArray[] inputs, NDArray[] ops, int axis,
-            MinMaxOp op, NPTypeCode t, Shape reducedShape)
+        private unsafe NDArray StreamExactAxisMinMax(NDExprProgram child, NDArray[] inputs, in StreamedArray array, int axis,
+            MinMaxOp op, NPTypeCode t)
         {
-            var stream = new NDExprChildStream { Kernel = child.Kernel };
-            int nop = ops.Length;
-            byte** bases = stackalloc byte*[nop];
-            long* elemBytes = stackalloc long[nop];
-            void** ptrs = stackalloc void*[nop + 1];
-            long* strides = stackalloc long[nop + 1];
-            BindChildStream(ref stream, ops, t, bases, elemBytes, ptrs, strides);
-
-            if (child.AuxSlots > 0)
-            {
-                // Elementwise aux layout (slot 0 onward); stackalloc lives until the method returns.
-                byte* paramBlock = stackalloc byte[NDExprParamPlan.SlotBytes * child.AuxSlots];
-                child.PackParams(inputs, paramBlock);
-                stream.Aux = paramBlock;
-            }
-
-            byte* scratchBytes = stackalloc byte[EvaluateStreamScratchAllocation];
-            byte* scratch = OnCacheLine(scratchBytes);
-            stream.Scratch = scratch;
-            stream.Block = EvaluateStreamScratchBytes / t.SizeOf();
-
-            // CanStreamChild accepted all-C or all-F; an operand that is not C-contiguous means the shared order is F
-            // (an operand contiguous in BOTH orders fits either, so it never decides).
-            bool fOrder = false;
-            for (int j = 0; j < ops.Length; j++)
-            {
-                if (!ops[j].Shape.IsContiguous)
-                {
-                    fOrder = true;
-                    break;
-                }
-            }
-
-            var dims = ops[0].Shape.dimensions;
-            int nd = dims.Length;
-            long K = dims[axis];
-            long outer = 1, inner = 1;
-            if (!fOrder)
-            {
-                for (int d = 0; d < axis; d++) outer *= dims[d];
-                for (int d = axis + 1; d < nd; d++) inner *= dims[d];
-            }
-            else
-            {
-                // Memory is the C order of the reversed dims: the axes AFTER `axis` are the slow (outer) ones.
-                for (int d = axis + 1; d < nd; d++) outer *= dims[d];
-                for (int d = 0; d < axis; d++) inner *= dims[d];
-            }
-
-            var result = fOrder && reducedShape.NDim > 1
-                ? NewArray(t, new Shape(reducedShape.dimensions, 'F', copy: false), false)
-                : NewArray(t, reducedShape, false);
+            var ops = child.IteratorOperands(inputs);
+            int bytes = NDExprChildStream.StackBytes(child, ops, array);
+            byte* memory = stackalloc byte[bytes];
+            var stream = new NDExprChildStream(child, inputs, ops, array, memory, bytes);
+            var (outer, K, inner) = array.Around(axis);
+            byte* scratch = stream.Scratch;
+            NDArray result = null;
             try
             {
+                result = NewArray(t, array.Reduced(axis, keepdims: false), false);
                 byte* dst = (byte*)result.Address;
                 // Integer lanes serve FMax / FMin through the max / min lanes (identical results, see MinMaxOp); only the
                 // float P rules read the buffer size (their SLAB calls follow NumPy's call tiling).
@@ -169,8 +119,12 @@ namespace NumSharp.Backends
             }
             catch
             {
-                result.Dispose();
+                result?.Dispose();
                 throw;
+            }
+            finally
+            {
+                stream.Dispose();
             }
         }
 

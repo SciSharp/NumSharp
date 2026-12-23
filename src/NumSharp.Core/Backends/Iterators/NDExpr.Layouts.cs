@@ -15,7 +15,7 @@ using NumSharp.Backends.Kernels;
 // therefore depends on the statements and not on the arrays the expression reads. Of a broadcast row r and a column-major b,
 // r + b is column-major, because r has no say; r * 2 + b is row-major, because r * 2 is an array of its own, in row-major order.
 //
-// Four functions have another rule (NDExprLayout). The engine follows the statements only when the operands of a call leave the
+// Five functions have another rule (NDExprLayout). The engine follows the statements only when the operands of a call leave the
 // answer open (DefaultEngine.Evaluate.Layouts.cs): for most calls they all agree, and then every statement does.
 // =============================================================================
 
@@ -30,8 +30,8 @@ namespace NumSharp.Backends.Iteration
         /// <summary>Row-major whatever the operands are: np.select, which fills a new array and copies into it.</summary>
         RowMajor,
 
-        /// <summary>By the operand's strides alone (astype). An axis the operand repeats along has stride 0 and comes out
-        ///     innermost, where a ufunc would leave it in its place.</summary>
+        /// <summary>By the operand's strides alone (astype and other copies). An axis the operand repeats along has stride 0 and
+        ///     comes out innermost, where a ufunc would leave it in its place.</summary>
         SortedStrides,
 
         /// <summary>A view of the operand: np.real of real numbers.</summary>
@@ -40,7 +40,8 @@ namespace NumSharp.Backends.Iteration
         /// <summary>A view of every second number of the operand: np.real and np.imag of complex numbers.</summary>
         ViewOfHalves,
 
-        /// <summary>Column-major when the operand is, else row-major: np.imag of real numbers, a new array of zeros.</summary>
+        /// <summary>Column-major when the operand is, else row-major: np.imag of real numbers, a new array of zeros, and np.round
+        ///     to some decimals.</summary>
         RowMajorUnlessFortran,
     }
 
@@ -62,10 +63,17 @@ namespace NumSharp.Backends.Iteration
     {
         /// <inheritdoc/>
         internal override NDExprLayout ResultLayout(IReadOnlyDictionary<NDExpr, NPTypeCode> types)
-            => _op is not (UnaryOp.Real or UnaryOp.Imag) ? NDExprLayout.LikeTheOperands
+            => _op == UnaryOp.Round ? NDExprLayouts.OfRound(types[_child], 0)
+                : _op is not (UnaryOp.Real or UnaryOp.Imag) ? NDExprLayout.LikeTheOperands
                 : types[_child] == NPTypeCode.Complex ? NDExprLayout.ViewOfHalves
                 : _op == UnaryOp.Real ? NDExprLayout.View
                 : NDExprLayout.RowMajorUnlessFortran;
+    }
+
+    public sealed partial class RoundNode
+    {
+        /// <inheritdoc/>
+        internal override NDExprLayout ResultLayout(IReadOnlyDictionary<NDExpr, NPTypeCode> types) => NDExprLayouts.OfRound(types[_child], _decimals);
     }
 
     /// <summary>
@@ -86,13 +94,25 @@ namespace NumSharp.Backends.Iteration
 
         /// <summary>
         ///     Whether operands that all lie in one order give a result in that order. It is so when every statement goes by its
-        ///     operands; np.select and np.imag do not.
+        ///     operands; np.select, np.imag and np.round to some decimals do not.
         /// </summary>
         internal readonly bool KeepOneOrder;
 
         /// <summary>Whether a statement looks at the strides of an operand that repeats itself (astype), which the others
         ///     ignore.</summary>
         internal readonly bool SortStrides;
+
+        /// <summary>Whether the expression's value is a view: np.real, or np.imag of complex numbers. Any other expression with a
+        ///     statement is an array of its own.</summary>
+        internal bool IsView => Statements.Length > 0 && Statements[^1].Rule is NDExprLayout.View or NDExprLayout.ViewOfHalves;
+
+        /// <summary>Whether NumPy makes no array on the way to the value: it is an input of the program, or a view of one, and lies
+        ///     as the caller's array does.</summary>
+        internal readonly bool LiesInAnInput;
+
+        /// <summary>Whether the value is every second number of an array of complex ones, over which NumPy's loops go in steps of
+        ///     two.</summary>
+        internal readonly bool IsOfHalves;
 
         private readonly NDExprNodeMap<int> _positions;
 
@@ -109,7 +129,24 @@ namespace NumSharp.Backends.Iteration
                 KeepOneOrder &= statement.Rule is not (NDExprLayout.RowMajor or NDExprLayout.RowMajorUnlessFortran);
                 SortStrides |= statement.Rule == NDExprLayout.SortedStrides;
             }
+
+            // Through the views to what they view: a statement's result, or an input.
+            int at = statements.Length - 1;
+            for (; at >= 0 && statements[at].Rule is NDExprLayout.View or NDExprLayout.ViewOfHalves; at = -1 - statements[at].Operands[0])
+                IsOfHalves |= statements[at].Rule == NDExprLayout.ViewOfHalves;
+            LiesInAnInput = at < 0;
         }
+
+        /// <summary>How the result of np.round lies: <c>PyArray_Round</c> copies complex numbers, and integers that keep all their
+        ///     digits; without decimals it is the rint ufunc; otherwise it computes into <c>PyArray_Empty(...,
+        ///     PyArray_ISFORTRAN(a))</c>.</summary>
+        /// <param name="type">The dtype of the rounded array.</param>
+        /// <param name="decimals">The decimals.</param>
+        /// <returns>The rule.</returns>
+        internal static NDExprLayout OfRound(NPTypeCode type, int decimals)
+            => type == NPTypeCode.Complex || decimals >= 0 && (type.IsInteger() || type == NPTypeCode.Char) ? NDExprLayout.SortedStrides
+                : decimals == 0 ? NDExprLayout.LikeTheOperands
+                : NDExprLayout.RowMajorUnlessFortran;
 
         /// <summary>The position of the statement that makes a node's value.</summary>
         /// <param name="node">A node of the expression that reads an array.</param>

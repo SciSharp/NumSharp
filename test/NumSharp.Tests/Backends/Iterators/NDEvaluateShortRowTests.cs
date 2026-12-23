@@ -157,6 +157,14 @@ namespace NumSharp.Tests.Backends.Iterators
         public void AResultOfAnotherDtype()
         {
             using var scope = new AssertionScope();
+            // Rows that lie apart: up to 1 KB they are copied together, a longer one is read where it lies and ends the run.
+            foreach (var (width, runs) in new[] { (100L, 4L), (127L, 5L), (128L, 40L), (200L, 40L), (1500L, 80L) })
+            {
+                NDArray part = Numbers(NPTypeCode.Double, 4, 40, width + 1)[":, 1:"], single = null;
+                RunsOf(() => single = np.evaluate((NDExpr)part * 2.0 + part, dtype: np.float32)).Should().Be(runs, "40 rows of {0}, cut from longer ones", width);
+                Text(single).Should().Be(Text(np.add(np.multiply(part, 2.0), part).astype(np.float32)), "40 rows of {0}", width);
+            }
+
             foreach (var (from, to) in new[]
                      {
                          (NPTypeCode.Double, NPTypeCode.Single), (NPTypeCode.Single, NPTypeCode.Double), (NPTypeCode.Double, NPTypeCode.Int32), (NPTypeCode.Int32, NPTypeCode.Half), (NPTypeCode.Half, NPTypeCode.Complex),
@@ -183,7 +191,7 @@ namespace NumSharp.Tests.Backends.Iterators
                 }
 
             NDArray wide = Numbers(NPTypeCode.Double, 1, 3, 1500), longRow = Numbers(NPTypeCode.Double, 2, 1500);
-            RunsOf(() => np.evaluate((NDExpr)wide * longRow + 1.0, dtype: np.float32)).Should().Be(5, "4,500 elements by 1,024, whatever a row is");
+            RunsOf(() => np.evaluate((NDExpr)wide * longRow + 1.0, dtype: np.float32)).Should().Be(6, "a row of 1,500 is cut in two");
             RunsOf(() => np.evaluate((NDExpr)wide * longRow + 1.0)).Should().Be(0, "no conversion: a call per long row");
         }
 
@@ -260,6 +268,89 @@ namespace NumSharp.Tests.Backends.Iterators
         }
 
         /// <summary>
+        ///     Operands that lie in columns beside one that lies in rows, a matrix and its transpose among them: the values are the
+        ///     statements', for every dtype, for whole arrays and for parts, from last to first, over two and three axes, and for a
+        ///     result that lies in columns itself.
+        /// </summary>
+        /// <param name="dtype">The dtype of the operands and the result.</param>
+        /// <exception cref="Exception">The assertion framework's failure exception for a wrong value, or for an element beside the
+        ///     result that was written.</exception>
+        /// <remarks>Such an operand's rows are fetched a few at a time, transposed. The shapes are on both sides of what decides that:
+        ///     4 rows, 256 columns, 8 KB a row (32 rows up to there, 16 beyond), a row in one run or in pieces.</remarks>
+        [NDScoped]
+        [TestMethod]
+        [DynamicData(nameof(EveryDtype))]
+        public void OperandsThatLieInColumns(NPTypeCode dtype)
+        {
+            using var scope = new AssertionScope();
+            foreach (long[] dims in new[]
+                     {
+                         new long[] { 3, 300 }, new long[] { 4, 256 }, new long[] { 40, 255 }, new long[] { 40, 300 }, new long[] { 70, 513 }, new long[] { 17, 1100 }, new long[] { 9, 2600 },
+                         new long[] { 5, 36, 90 }, new long[] { 6, 5, 300 }, new long[] { 3, 300, 7 },
+                     })
+            {
+                int nd = dims.Length;
+                long[] back = Enumerable.Reverse(dims).ToArray();
+                NDArray inRows = Numbers(dtype, 1, dims), rows = np.ascontiguousarray(inRows);
+                NDArray Columns(int seed, Func<long, long> extent, string part) => Numbers(dtype, seed, back.Select(extent).ToArray())[string.Join(", ", back.Select(_ => part))].T;
+                var ways = new List<(string, NDArray)>
+                {
+                    ("transposed", Numbers(dtype, 7, back).T), ("transposed, a part", Columns(8, d => d + 2, "1:-1")), ("transposed, from last to first", Columns(9, d => d, "::-1")),
+                    ("transposed, every second", Columns(10, d => 2 * d, "::2")), ("transposed, its last axis from last to first", Numbers(dtype, 11, back)["::-1"].T),
+                };
+                if (nd == 3)
+                    ways.Add(("its axes in the order 1, 2, 0", Numbers(dtype, 12, dims[1], dims[2], dims[0]).transpose(new[] { 2, 0, 1 })));
+                foreach (var (how, x) in ways)
+                {
+                    NDArray columns = np.ascontiguousarray(x), expected = np.add(np.multiply(rows, columns), columns);
+                    Text(np.evaluate((NDExpr)inRows * x + x)).Should().Be(Text(expected), "{0} ({1}): {2}", dtype, string.Join(",", dims), how);
+
+                    // The result in columns, as every second element of an array: what lies between them stays.
+                    NDArray owner = Numbers(dtype, 60, back.Select((d, k) => k == nd - 1 ? 2 * d : d).ToArray()), untouched = owner.copy();
+                    NDArray target = owner["..., ::2"].T;
+                    np.evaluate((NDExpr)inRows * x + x, @out: target);
+                    Text(target).Should().Be(Text(expected), "{0} ({1}): {2}, into columns", dtype, string.Join(",", dims), how);
+                    Text(owner["..., 1::2"]).Should().Be(Text(untouched["..., 1::2"]), "{0} ({1}): {2}, beside the result", dtype, string.Join(",", dims), how);
+                }
+            }
+
+            // The result's columns are adjacent inside another axis: a run goes on into the next four rows.
+            long columnsOfOne = System.Math.Max(4, 1200 / dtype.SizeOf());
+            NDArray a = Numbers(dtype, 1, 6, 4, columnsOfOne), row = Numbers(dtype, 2, columnsOfOne);
+            NDArray into = np.zeros(new Shape(6, columnsOfOne, 4), DType.From(dtype)).transpose(new[] { 0, 2, 1 });
+            np.evaluate((NDExpr)a * row + a, @out: into);
+            Text(into).Should().Be(Text(np.add(np.multiply(a, row), a)), "{0}: into columns inside an axis", dtype);
+        }
+
+        /// <summary>
+        ///     A row beside a column is one call of the kernel over up to 8 KB, whole rows if they fit and even pieces of one if not, and
+        ///     a call ends where the fetched rows do: 32 of them up to 8 KB a row, 16 beyond.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception for another number of calls.</exception>
+        /// <remarks>Without that the kernel read a column's elements one by one, each from a cache line of its own: 2,000 x 2,000
+        ///     float64 took 45 ms, now 8, and their two statements 26. Fewer than 4 rows, or 256 columns, are left as they are.</remarks>
+        [NDScoped]
+        [TestMethod]
+        public void AMatrixBesideItsTranspose_IsReadInPieces()
+        {
+            using var scope = new AssertionScope();
+            foreach (var (rows, width, dtype, runs) in new (long, long, NPTypeCode, long)[]
+                     {
+                         (3, 400, NPTypeCode.Double, 0), (4, 255, NPTypeCode.Double, 0), (4, 256, NPTypeCode.Double, 1), (12, 257, NPTypeCode.Double, 4),
+                         // Three rows of 300 are a run; 32 rows are eleven of them, the last with two; the other eight three.
+                         (40, 300, NPTypeCode.Double, 14), (32, 300, NPTypeCode.Double, 11), (40, 600, NPTypeCode.Single, 14),
+                         // 1,024 doubles are the longest piece: 3,000 are three, and 16 rows of 1,100 two each.
+                         (40, 3000, NPTypeCode.Double, 120), (20, 1100, NPTypeCode.Double, 40), (4, 1024, NPTypeCode.Double, 4),
+                         (40, 300, NPTypeCode.Complex, 40), (40, 300, NPTypeCode.Byte, 3),
+                     })
+            {
+                NDArray x = Numbers(dtype, 1, rows, width), y = Numbers(dtype, 9, width, rows).T, result = null;
+                RunsOf(() => result = np.evaluate((NDExpr)x + y + x)).Should().Be(runs, "{0} rows of {1} {2}", rows, width, dtype);
+                Text(result).Should().Be(Text(np.add(np.add(x, np.ascontiguousarray(y)), x)), "{0} rows of {1} {2}", rows, width, dtype);
+            }
+        }
+
+        /// <summary>
         ///     Operands that form one run together stay one kernel call, in either order of memory, and so does an expression of a
         ///     single long axis.
         /// </summary>
@@ -319,6 +410,12 @@ namespace NumSharp.Tests.Backends.Iterators
             seen.Should().Equal(np.add(x, row).ToArray<double>(), "every element once, one after another");
             result.ToArray<double>().Should().Equal(seen);
 
+            // Fetched by columns, called by rows.
+            NDArray wide = np.arange(12000.0).reshape(40, 300), columns = np.arange(12000.0).reshape(300, 40).T;
+            seen.Clear();
+            RunsOf(() => result = np.evaluate(NDExpr.Call(note, (NDExpr)wide * columns))).Should().Be(14, "a matrix beside its transpose");
+            seen.Should().Equal(np.multiply(wide, columns).ToArray<double>(), "every element once, one after another");
+
             Func<double, double> refuse = v => v > 1100 ? throw new InvalidOperationException("too large") : v;
             var act = () => np.evaluate(NDExpr.Call(refuse, (NDExpr)x + row));
             act.Should().Throw<InvalidOperationException>().WithMessage("too large");
@@ -354,7 +451,8 @@ namespace NumSharp.Tests.Backends.Iterators
             Text(np.evaluate(Sum())).Should().Be(Text(expected), "after 200 that failed");
         }
 
-        /// <summary>The blocks that come from the pool go back to it, whether the kernel returns or throws.</summary>
+        /// <summary>The blocks that come from the pool go back to it, whether the kernel returns or throws, and whether its values are
+        ///     kept or reduced.</summary>
         /// <exception cref="Exception">The assertion framework's failure exception when a call keeps one.</exception>
         /// <exception cref="InvalidOperationException">What the delegate throws; the test catches it.</exception>
         /// <remarks>The pool's counters are the process's, so the test runs alone; arrays that other tests left to the finalizer can
@@ -374,6 +472,10 @@ namespace NumSharp.Tests.Backends.Iterators
                      {
                          ("returns", () => np.evaluate(sum, @out: result)),
                          ("throws", () => ((Action)(() => np.evaluate(refused, @out: result))).Should().Throw<InvalidOperationException>()),
+                         ("returns, reduced along the rows", () => np.evaluate(NDExpr.Sum(sum, 1)).Dispose()), ("returns, reduced along the columns", () => np.evaluate(NDExpr.Max(sum, 0)).Dispose()),
+                         ("throws, reduced", () => ((Action)(() => np.evaluate(NDExpr.Sum(refused)))).Should().Throw<InvalidOperationException>()),
+                         ("throws, its rows reduced", () => ((Action)(() => np.evaluate(NDExpr.ArgMax(refused, 1)))).Should().Throw<InvalidOperationException>()),
+                         ("throws, its columns counted", () => ((Action)(() => np.evaluate(NDExpr.CountNonzero(refused, 0)))).Should().Throw<InvalidOperationException>()),
                      })
             {
                 call();

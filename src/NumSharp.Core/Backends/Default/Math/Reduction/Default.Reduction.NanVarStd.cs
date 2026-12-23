@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 using NumSharp.Backends.Iteration;
 using NumSharp.Backends.Kernels;
 
@@ -134,7 +135,13 @@ namespace NumSharp.Backends
         ///     (whose <c>np.evaluate</c> arithmetic is scalar) and hosts without dynamic code take NumPy's own eager
         ///     statements instead — the same HALF loops, so the same bits.
         ///     </para>
+        ///     <para>
+        ///     Not to be inlined, which it is too large for: the runtime makes no tail call out of a method marked so. np.var's
+        ///     <c>int? ddof</c> lies where <paramref name="ddof"/> comes in, and .NET 10.0.0 and 10.0.1 overwrite a parameter there
+        ///     before they read it (dotnet/runtime #122138).
+        ///     </para>
         /// </remarks>
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal NDArray NanVarStdNumPy(NDArray a, NDAxis? axisArgument, bool keepdims, int ddof, DType dtype, bool takeSqrt,
             NDArray @out = null, NDArray @where = null, NDArray mean = null, int? correction = null)
         {

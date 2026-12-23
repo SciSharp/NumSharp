@@ -58,7 +58,7 @@ using NumSharp.Backends.Kernels;
 //   * the engine's np.max / np.min / np.nanmax / np.nanmin (Default.Reduction.MinMax.Exact.cs): a dense array in place,
 //     any other layout through NumPy's iterator schedule. np.evaluate's reduction of a plain array, and of a child that
 //     does not stream, is that call (DefaultEngine.Evaluate.Reduce.cs);
-//   * a computed child whose operands stream (TryStreamFlatMinMax; CanStreamChild, dense permutations included): the child
+//   * a computed child (TryStreamFlatMinMax, over any operands): the child
 //     kernel evaluates 8 KB blocks into L1 scratch in memory order (a whole number of 8-vector groups per block, so only
 //     the LAST block is partial and the schedule is unbroken), no temp.
 // =============================================================================
@@ -1530,24 +1530,22 @@ namespace NumSharp.Backends
         /// </summary>
         /// <param name="child">The reduction's child elementwise program (<see cref="NDExprProgram.ChildElementwiseProgram"/>).</param>
         /// <param name="inputs">Every input of the call, in input order.</param>
-        /// <param name="n">The child's element count (&gt; 0).</param>
+        /// <param name="array">The child as NumPy's statements would leave it, not empty.</param>
         /// <param name="op">The reduction op (<see cref="MinMaxOp.FMax"/> / <see cref="MinMaxOp.FMin"/> for np.evaluate's
         /// <c>NanMax</c> / <c>NanMin</c>).</param>
         /// <param name="slot">Receives the result at the child's dtype (at least 8 bytes).</param>
         /// <returns>False, <paramref name="slot"/> untouched, when the hook <see cref="NDExpr.DisableExactMinMax"/> is set, the
-        /// dtype has no lane schedule (bool, float16, complex128, decimal, char), or the operands do not form one dense run:
-        /// the engine's <c>np.max</c> then runs over the evaluated child.</returns>
-        private static unsafe bool TryStreamFlatMinMax(NDExprProgram child, NDArray[] inputs, long n, MinMaxOp op, byte* slot)
+        /// dtype has no lane schedule (bool, float16, complex128, decimal, char) or the child is a part of complex numbers, over
+        /// which NumPy's loop steps by two and has another schedule: the engine's <c>np.max</c> then runs over the evaluated
+        /// child.</returns>
+        /// <exception cref="Exception">Whatever the child's kernel raises.</exception>
+        private static unsafe bool TryStreamFlatMinMax(NDExprProgram child, NDArray[] inputs, in StreamedArray array, MinMaxOp op, byte* slot)
         {
             var t = child.ResultType;
-            if (NDExpr.DisableExactMinMax || !NumPyMinMaxReduce.Supports(t))
+            if (NDExpr.DisableExactMinMax || !NumPyMinMaxReduce.Supports(t) || child.Layouts.IsOfHalves)
                 return false;
 
-            var ops = child.IteratorOperands(inputs);
-            if (!CanStreamChild(child, ops, allowF: true, allowPermuted: true))
-                return false;
-
-            StreamExactMinMax(child, inputs, ops, n, op, t, slot);
+            StreamExactMinMax(child, inputs, array, op, t, slot);
             NDExpr.StreamingReductions++;
             NDExpr.ExactMinMaxRuns++;
             return true;
@@ -1560,39 +1558,42 @@ namespace NumSharp.Backends
         /// multiple of 8 × 32 bytes for every lane width), so the groups never straddle a block and the fold order is
         /// the single-buffer schedule's exactly.
         /// </summary>
-        /// <param name="child">The child program (validated by <see cref="CanStreamChild"/>).</param>
-        /// <param name="inputs">Every input of the call, in input order (for the parameter block).</param>
-        /// <param name="ops">The child's iterator operands.</param>
-        /// <param name="n">The child's element count (&gt; 0).</param>
+        /// <param name="child">The child program.</param>
+        /// <param name="inputs">Every input of the call, in input order.</param>
+        /// <param name="array">The child as NumPy's statements would leave it, not empty.</param>
         /// <param name="op">The reduction op.</param>
         /// <param name="t">The child dtype (satisfies <see cref="NumPyMinMaxReduce.Supports"/>).</param>
         /// <param name="slot">Receives the result at dtype <paramref name="t"/>.</param>
         /// <exception cref="NotSupportedException"><paramref name="t"/> is not a supported dtype.</exception>
         [SkipLocalsInit]
-        private static unsafe void StreamExactMinMax(NDExprProgram child, NDArray[] inputs, NDArray[] ops, long n,
+        private static unsafe void StreamExactMinMax(NDExprProgram child, NDArray[] inputs, in StreamedArray array,
             MinMaxOp op, NPTypeCode t, byte* slot)
         {
-            var stream = new NDExprChildStream { Kernel = child.Kernel };
-            int nop = ops.Length;
-            byte** bases = stackalloc byte*[nop];
-            long* elemBytes = stackalloc long[nop];
-            void** ptrs = stackalloc void*[nop + 1];
-            long* strides = stackalloc long[nop + 1];
-            BindChildStream(ref stream, ops, t, bases, elemBytes, ptrs, strides);
-
-            if (child.AuxSlots > 0)
+            var ops = child.IteratorOperands(inputs);
+            int bytes = NDExprChildStream.StackBytes(child, ops, array);
+            byte* memory = stackalloc byte[bytes];
+            var stream = new NDExprChildStream(child, inputs, ops, array, memory, bytes);
+            try
             {
-                // Elementwise aux layout (slot 0 onward); stackalloc lives until the method returns.
-                byte* paramBlock = stackalloc byte[NDExprParamPlan.SlotBytes * child.AuxSlots];
-                child.PackParams(inputs, paramBlock);
-                stream.Aux = paramBlock;
+                StreamExactMinMax(ref stream, array.Size, op, t, slot);
             }
+            finally
+            {
+                stream.Dispose();
+            }
+        }
 
-            byte* scratchBytes = stackalloc byte[EvaluateStreamScratchAllocation];
-            byte* scratch = OnCacheLine(scratchBytes);
-            stream.Scratch = scratch;
-            stream.Block = EvaluateStreamScratchBytes / t.SizeOf();
-
+        /// <summary><see cref="StreamExactMinMax(NDExprProgram, NDArray[], in StreamedArray, MinMaxOp, NPTypeCode, byte*)"/> over a
+        ///     stream that is bound: the lane rule of the op and the dtype.</summary>
+        /// <param name="stream">The stream.</param>
+        /// <param name="n">The child's elements, at least 1.</param>
+        /// <param name="op">The reduction op.</param>
+        /// <param name="t">The child dtype.</param>
+        /// <param name="slot">Receives the result.</param>
+        /// <exception cref="NotSupportedException"><paramref name="t"/> is not a supported dtype.</exception>
+        private static unsafe void StreamExactMinMax(ref NDExprChildStream stream, long n, MinMaxOp op, NPTypeCode t, byte* slot)
+        {
+            byte* scratch = stream.Scratch;
             // Integer lanes serve FMax / FMin through the max / min lanes (identical results, see MinMaxOp).
             bool isMax = NumPyMinMaxReduce.IsMaxLike(op);
             switch (t)

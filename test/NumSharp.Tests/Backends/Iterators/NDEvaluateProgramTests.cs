@@ -29,6 +29,7 @@ namespace NumSharp.Tests.Backends.Iterators
         // =====================================================================
 
         [TestMethod]
+        [DoNotParallelize] // reads the process-wide NDExpr program cache, which another test may clear when it fills
         public void Program_Embedded_IsCachedPerRoot_AndSharedStructurallyAcrossRoots()
         {
             var a = Vec(1, 2, 3, 4);
@@ -90,6 +91,7 @@ namespace NumSharp.Tests.Backends.Iterators
         }
 
         [TestMethod]
+        [DoNotParallelize] // reads the process-wide NDExpr program cache, which another test may clear when it fills
         public void StructuralCache_DistinguishesWhatChangesTheKernel()
         {
             var a = Vec(1, 2, 3, 4);
@@ -131,6 +133,7 @@ namespace NumSharp.Tests.Backends.Iterators
         }
 
         [TestMethod]
+        [DoNotParallelize] // reads the process-wide NDExpr program cache, which another test may clear when it fills
         public void StructuralCache_EmbeddedAndPositionalSpellings_ShareOneProgram()
         {
             var a = Vec(1, 2, 3, 4);
@@ -298,6 +301,7 @@ namespace NumSharp.Tests.Backends.Iterators
         }
 
         [TestMethod]
+        [DoNotParallelize] // reads the process-wide NDExpr program cache, which another test may clear when it fills
         public void Program_Positional_RecompilesOnDtypeSignatureChange_AndReusesOtherwise()
         {
             var root = NDExpr.Input(0) * NDExpr.Input(1);
@@ -328,6 +332,7 @@ namespace NumSharp.Tests.Backends.Iterators
         }
 
         [TestMethod]
+        [DoNotParallelize] // reads the process-wide NDExpr program cache, which another test may clear when it fills
         public void Program_NotReused_AcrossTheForceScalarHook()
         {
             var a = Vec(1, 2, 3, 4, 5, 6, 7, 8, 9);

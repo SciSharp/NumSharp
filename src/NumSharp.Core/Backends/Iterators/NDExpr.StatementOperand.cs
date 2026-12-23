@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using NumSharp.Backends.Kernels;
 
 // =============================================================================
 // NDExpr.StatementOperand.cs — one operand of a NumPy statement that np.evaluate runs on its own
@@ -14,6 +15,7 @@ using System.Collections.Generic;
 // Such a call takes its operands as NumPy holds them at that point: a leaf array as it is, a literal as the Python scalar,
 // a computed sub-tree as the array its own statements make. That last one is evaluated over exactly the inputs the
 // sub-tree reads, so it has its own shape, and in the layout NumPy's ufunc allocates (DefaultEngine.StatementOperand).
+// np.real and np.imag of complex numbers make no array: the call gets the view of what they are taken from.
 // =============================================================================
 
 namespace NumSharp.Backends.Iteration
@@ -39,6 +41,13 @@ namespace NumSharp.Backends.Iteration
         /// leaf order; empty for a sub-tree of literals only. Null for a leaf or a literal.</summary>
         internal readonly int[] Inputs;
 
+        /// <summary>For a <see cref="Tree"/> that is np.real or np.imag of something: that something, an operand of its own, which
+        /// NumPy's sequence has as an array and the function reads through a view. Null for any other operand.</summary>
+        internal readonly NDExprStatementOperand Viewed;
+
+        /// <summary>Whether <see cref="Viewed"/> is read by its imaginary parts.</summary>
+        internal readonly bool ViewsImaginaryParts;
+
         /// <summary>
         /// Whether the sub-tree runs the caller's own code (<see cref="NDExprContent.Call"/>): a route that reads the operand
         /// more than once must then hold it in an array.
@@ -50,12 +59,16 @@ namespace NumSharp.Backends.Iteration
         /// <param name="literal">The literal, or null.</param>
         /// <param name="tree">The renumbered sub-tree, or null.</param>
         /// <param name="inputs">The sub-tree's input map, or null.</param>
-        private NDExprStatementOperand(int input, ConstNode literal, NDExpr tree, int[] inputs)
+        /// <param name="viewed">What the sub-tree is a part of, or null.</param>
+        /// <param name="imaginary">Whether the imaginary part.</param>
+        private NDExprStatementOperand(int input, ConstNode literal, NDExpr tree, int[] inputs, NDExprStatementOperand viewed = null, bool imaginary = false)
         {
             Input = input;
             Literal = literal;
             Tree = tree;
             Inputs = inputs;
+            Viewed = viewed;
+            ViewsImaginaryParts = imaginary;
         }
 
         /// <summary>
@@ -98,7 +111,15 @@ namespace NumSharp.Backends.Iteration
                 renumbered = NDExprStack.OnLargeStack(() => tree.BindArrays(renumber));
             }
 
-            return new NDExprStatementOperand(-1, null, renumbered, map.ToArray());
+            // The real part of a real array is the array: only the innermost part of a part has something to view.
+            var part = tree as UnaryNode;
+            while (part is { Op: UnaryOp.Real } && part.OperandAt(0) is UnaryNode { Op: UnaryOp.Real or UnaryOp.Imag } inner)
+                part = inner;
+            // (np.imag of a real or an imaginary part is an array of zeros, and a number has no memory to view)
+            NDExprStatementOperand viewed = part is { Op: UnaryOp.Real or UnaryOp.Imag } && part.OperandAt(0) is not (ConstNode or UnaryNode { Op: UnaryOp.Real or UnaryOp.Imag })
+                ? Of(part.OperandAt(0))
+                : null;
+            return new NDExprStatementOperand(-1, null, renumbered, map.ToArray(), viewed, viewed is not null && part.Op == UnaryOp.Imag);
         }
 
         /// <summary>

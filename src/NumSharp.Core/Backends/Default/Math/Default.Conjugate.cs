@@ -17,10 +17,10 @@ namespace NumSharp.Backends
         {
             // NumPy's `conjugate` ufunc has NO bool loop: a plain bool input resolves to the smallest
             // matching loop — int8 — so the result is int8 (values 0/1), NOT bool (probed against
-            // NumPy 2.4.2). Promote here to match. An explicit dtype= selects the loop instead, exactly
-            // as NumPy does (e.g. conjugate(bool, dtype: Double) -> float64).
-            if (dtype is null && nd.typecode == NPTypeCode.Boolean)
-                nd = nd.astype(NPTypeCode.SByte);
+            // NumPy 2.4.2). The loop casts its operand, so the bools' own strides lay the result out. An explicit dtype=
+            // selects the loop instead, exactly as NumPy does (e.g. conjugate(bool, dtype: Double) -> float64).
+            if (nd.typecode == NPTypeCode.Boolean)
+                dtype ??= np.int8;
             NPTypeCode? typeCode = UfuncLoopCode(dtype, "conjugate", nd, null, @out, where);
             // Every other dtype has a loop (unlike negative, which rejects bool), so there is no dtype
             // rejection here. dtype= (when given) selects the loop and preserves that dtype.

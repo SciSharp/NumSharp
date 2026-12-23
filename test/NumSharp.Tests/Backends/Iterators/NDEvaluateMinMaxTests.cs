@@ -346,8 +346,7 @@ namespace NumSharp.Tests.Backends.Iterators
         /// the flat walker (<c>NumPyMinMaxReduce.ReduceFlat</c>, the same one the engine's <c>np.max</c> runs) reproduces
         /// that in place. What declines the lane schedules, value still right: a bare BROADCAST leaf (NumPy's stride-0
         /// reduce path is not ported) and every dtype outside the served set (Complex, Boolean, Half), whose functions have
-        /// loops of their own. A computed child that does not stream is evaluated (NumPy materializes it too) and handed to
-        /// np.max / np.min, integers included, which take the exact schedule.
+        /// loops of their own. A computed child streams through the lane schedule however its operands lie.
         /// </summary>
         /// <remarks>
         /// The counter is reset before every evaluate it checks: the engine's own <c>np.amax</c> / <c>np.amin</c> —
@@ -373,21 +372,21 @@ namespace NumSharp.Tests.Backends.Iterators
             NDExpr.ExactMinMaxRuns = 0;
             NDExpr.StreamingReductions = 0;
             var sc = np.evaluate(NDExpr.Max((NDExpr)strided * 2.0));
-            Assert.AreEqual(1, NDExpr.ExactMinMaxRuns, "a strided float computed child is materialized, then exact");
-            Assert.AreEqual(0, NDExpr.StreamingReductions);
+            Assert.AreEqual(1, NDExpr.ExactMinMaxRuns, "a computed child of a strided array is exact");
+            Assert.AreEqual(1, NDExpr.StreamingReductions, "and streamed");
             Assert.AreEqual((double)np.amax(strided * 2.0), sc.GetAtIndex<double>(0));
 
             var istrided = (np.arange(4000).astype(NPTypeCode.Int32) % 97)["::3"];
             NDExpr.ExactMinMaxRuns = 0;
             var ic = np.evaluate(NDExpr.Min((NDExpr)istrided * 2));
-            Assert.AreEqual(1, NDExpr.ExactMinMaxRuns, "a non-streamable integer child is np.min of the evaluated tree");
+            Assert.AreEqual(1, NDExpr.ExactMinMaxRuns, "integers too");
             Assert.AreEqual((int)np.amin(istrided * 2), ic.GetAtIndex<int>(0));
 
             var row = np.arange(50).astype(NPTypeCode.Double);
             var col = np.arange(40).astype(NPTypeCode.Double).reshape(40, 1);
             NDExpr.ExactMinMaxRuns = 0;
             var bc = np.evaluate(NDExpr.Max((NDExpr)col * (NDExpr)row));
-            Assert.AreEqual(1, NDExpr.ExactMinMaxRuns, "a broadcast float product is materialized, then exact");
+            Assert.AreEqual(1, NDExpr.ExactMinMaxRuns, "a product of a column and a row as well");
             Assert.AreEqual(39.0 * 49.0, bc.GetAtIndex<double>(0));
 
             foreach (var tc in new[] { NPTypeCode.Complex, NPTypeCode.Boolean })

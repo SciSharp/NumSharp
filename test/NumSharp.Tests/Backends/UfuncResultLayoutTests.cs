@@ -1,4 +1,5 @@
 using System;
+using NumSharp.Backends.Iteration;
 using NumSharp.Tests.Utilities;
 
 namespace NumSharp.Tests.Backends
@@ -284,6 +285,94 @@ namespace NumSharp.Tests.Backends
             i0.strides.Should().Equal(32L, 64L, 8L);
             np.array_equal(sinc, sincC).Should().BeTrue("relabelling moves no value");
             np.array_equal(i0, i0C).Should().BeTrue();
+        }
+
+        /// <summary>
+        ///     np.abs, np.floor, np.ceil, np.trunc and np.conjugate are ufuncs for every dtype, those they change nothing in included,
+        ///     so an operand that is repeated along an axis leaves that axis in its place: (3, 4) repeated along the first has the
+        ///     strides (4, 1), in elements. np.round has three ways of its own: a copy of complex numbers, and of integers that keep
+        ///     their digits, whose repeated axis comes out innermost, (1, 3); the rint ufunc without decimals; and row-major order
+        ///     (column-major for such an operand) with some. Alone and inside an expression np.evaluate fuses.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception for other strides, another dtype or another
+        ///     value.</exception>
+        /// <remarks>
+        ///     Every line printed by NumPy 2.5.4: the operands are (3, 4) repeated along the first axis, (3, 2, 4) repeated along the
+        ///     middle one, a column-major (3, 4) and the axes 1, 0, 2 of a (3, 2, 4). The integers' copies were made in the order of
+        ///     their strides, as astype makes them, until 2026-12-23: np.floor of repeated integers was (1, 3).
+        /// </remarks>
+        [TestMethod]
+        public void RoundingAndItsNeighbours_LayTheirResultsOutAsNumPyDoes()
+        {
+            const string ufunc = "4,1|8,4,1|1,3|4,8,1", copy = "1,3|8,1,2|1,3|4,8,1", empty = "4,1|8,4,1|1,3|12,4,1";
+            const NPTypeCode b1 = NPTypeCode.Boolean, u1 = NPTypeCode.Byte, i4 = NPTypeCode.Int32, f8 = NPTypeCode.Double, c16 = NPTypeCode.Complex;
+            var operands = new (string Name, Func<NPTypeCode, NDArray> Make)[]
+            {
+                ("repeated along the first axis", t => np.broadcast_to(np.arange(4).astype(t), new Shape(3, 4))),
+                ("repeated along the middle axis", t => np.broadcast_to(np.arange(12).astype(t).reshape(3, 1, 4), new Shape(3, 2, 4))),
+                ("column-major", t => np.asfortranarray(np.arange(12).astype(t).reshape(3, 4))),
+                ("axes 1, 0, 2", t => np.arange(24).astype(t).reshape(3, 2, 4).transpose(new[] { 1, 0, 2 })),
+            };
+            using (new AwesomeAssertions.Execution.AssertionScope())
+                foreach (var (name, eager, fused, layouts) in new (string, Func<NDArray, NDArray>, Func<NDExpr, NDExpr>, (NPTypeCode, string)[])[]
+                         {
+                             ("abs", x => np.abs(x), x => NDExpr.Abs(x), new[] { (b1, ufunc), (u1, ufunc), (i4, ufunc), (f8, ufunc), (c16, ufunc) }),
+                             ("floor", x => np.floor(x), x => NDExpr.Floor(x), new[] { (b1, ufunc), (u1, ufunc), (i4, ufunc), (f8, ufunc) }),
+                             ("ceil", x => np.ceil(x), x => NDExpr.Ceil(x), new[] { (b1, ufunc), (u1, ufunc), (i4, ufunc), (f8, ufunc) }),
+                             ("trunc", x => np.trunc(x), x => NDExpr.Truncate(x), new[] { (b1, ufunc), (u1, ufunc), (i4, ufunc), (f8, ufunc) }),
+                             ("conjugate", x => np.conjugate(x), x => NDExpr.Conjugate(x), new[] { (b1, ufunc), (u1, ufunc), (i4, ufunc), (f8, ufunc), (c16, ufunc) }),
+                             ("rint", x => np.rint(x), x => NDExpr.Rint(x), new[] { (b1, ufunc), (u1, ufunc), (i4, ufunc), (f8, ufunc), (c16, ufunc) }),
+                             ("round", x => np.round(x), x => NDExpr.Round(x), new[] { (b1, ufunc), (u1, copy), (i4, copy), (f8, ufunc), (c16, copy) }),
+                             ("round to 1", x => np.round(x, 1), x => NDExpr.Round(x, 1), new[] { (u1, copy), (i4, copy), (f8, empty), (c16, copy) }),
+                             ("round to -1", x => np.round(x, -1), x => NDExpr.Round(x, -1), new[] { (u1, empty), (i4, empty), (f8, empty), (c16, copy) }),
+                         })
+                    foreach (var (dtype, strides) in layouts)
+                        for (int k = 0; k < operands.Length; k++)
+                        {
+                            using var x = operands[k].Make(dtype);
+                            using var alone = eager(x);
+                            using var dense = np.ascontiguousarray(x);
+                            using var values = eager(dense);
+                            string Of(NDArray r) => string.Join(",", System.Array.ConvertAll(r.strides, step => step / r.dtypesize));
+                            string expected = strides.Split('|')[k], what = $"{name} of {dtype}, {operands[k].Name}";
+                            Of(alone).Should().Be(expected, "np.{0}", what);
+                            np.array_equal(alone, values).Should().BeTrue("np.{0}: the values", what);
+
+                            // The sum of two such arrays lies as they do.
+                            using var tree = np.evaluate(fused(x) + fused(x));
+                            using var statements = np.add(alone, alone);
+                            Of(tree).Should().Be(expected, "np.evaluate, {0}", what);
+                            tree.typecode.Should().Be(statements.typecode, "np.evaluate, {0}", what);
+                            np.array_equal(tree, statements).Should().BeTrue("np.evaluate, {0}: the values", what);
+                        }
+        }
+
+        /// <summary>
+        ///     A shift casts its operands to the loop's dtype on the way, and the caller's operands lay the result out: values that are
+        ///     repeated along leading axes give a row-major result, whatever dtype they have.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception for other strides or another value.</exception>
+        /// <remarks>Printed by NumPy 2.5.4: (240, 3, 1) and (4, 1), in elements. The cast copy of such an operand has its repeated axes
+        ///     innermost, and it decided until 2026-12-23: (1, 1, 80).</remarks>
+        [TestMethod]
+        public void Shifts_AreLaidOutByTheCallersOperands()
+        {
+            using (new AwesomeAssertions.Execution.AssertionScope())
+                foreach (var (values, count) in new[] { (NPTypeCode.UInt16, NPTypeCode.UInt64), (NPTypeCode.Byte, NPTypeCode.Int32), (NPTypeCode.Int32, NPTypeCode.Int32), (NPTypeCode.Boolean, NPTypeCode.Int64) })
+                {
+                    using var pages = np.broadcast_to(np.arange(3).astype(values).reshape(1, 1, 3), new Shape(1, 80, 3));
+                    using var rows = np.broadcast_to(np.arange(4).astype(values), new Shape(3, 4));
+                    using var two = NDArray.Scalar(2).astype(count);
+                    foreach (var (name, shift) in new (string, Func<NDArray, NDArray, NDArray>)[] { ("left_shift", (x, n) => np.left_shift(x, n)), ("right_shift", (x, n) => np.right_shift(x, n)) })
+                    {
+                        using var a = shift(pages, two);
+                        using var b = shift(rows, two);
+                        System.Array.ConvertAll(a.strides, step => step / a.dtypesize).Should().Equal(new long[] { 240, 3, 1 }, "np.{0} of {1} by {2}", name, values, count);
+                        System.Array.ConvertAll(b.strides, step => step / b.dtypesize).Should().Equal(new long[] { 4, 1 }, "np.{0} of {1} by {2}", name, values, count);
+                        using var dense = shift(np.ascontiguousarray(rows), two);
+                        np.array_equal(b, dense).Should().BeTrue("np.{0} of {1} by {2}: the values", name, values, count);
+                    }
+                }
         }
 
         /// <summary>

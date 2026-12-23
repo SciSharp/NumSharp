@@ -49,16 +49,17 @@ namespace NumSharp.Tests.Backends.Iterators
 
         /// <summary>
         ///     Draws an operand: a block in a random order of its axes, each of them as it is, repeated, with gaps, cut from a longer
-        ///     one, or from last to first.
+        ///     one, or from last to first. One in five has few rows, long ones, and is transposed.
         /// </summary>
         /// <param name="rng">Where it comes from.</param>
         /// <param name="repeats">Whether axes may be repeated.</param>
         /// <returns>The operand.</returns>
         private static Axes Draw(System.Random rng, bool repeats)
         {
-            var extents = new long[rng.Next(1, 6)];
+            bool columns = rng.Next(5) == 0;
+            var extents = columns ? new long[] { rng.Next(2, 40), rng.Next(1, 4), rng.Next(60, 400) } : new long[rng.Next(1, 6)];
             long total = 1;
-            for (int d = 0; d < extents.Length; d++)
+            for (int d = 0; d < extents.Length && !columns; d++)
             {
                 long most = System.Math.Max(1, 3000 / total);
                 extents[d] = System.Math.Min(most, new long[] { 1, 2, 3, 4, 5, 7, 16, 40, 300 }[rng.Next(9)]);
@@ -66,7 +67,9 @@ namespace NumSharp.Tests.Backends.Iterators
             }
 
             var order = Enumerable.Range(0, extents.Length).ToArray();
-            if (rng.Next(3) == 0)
+            if (columns)
+                Array.Reverse(order);
+            else if (rng.Next(3) == 0)
                 rng.Shuffle(order);
             var steps = new long[extents.Length];
             long step = 1, first = 0;
@@ -95,9 +98,10 @@ namespace NumSharp.Tests.Backends.Iterators
         /// <summary>Makes the operand of a draw over real memory and hands it to a check, prepared for runs of a length.</summary>
         /// <param name="axes">The draw.</param>
         /// <param name="size">An element's bytes.</param>
-        /// <param name="longest">The longest run.</param>
+        /// <param name="longest">The longest run. The memory for it ends at a fence as well.</param>
+        /// <param name="written">Whether the operand is written.</param>
         /// <param name="check">Receives the operand and the first byte of its memory, which holds random bytes.</param>
-        private static void With(Axes axes, int size, long longest, Check check)
+        private static void With(Axes axes, int size, long longest, bool written, Check check)
         {
             int nd = axes.Extents.Length;
             // Fenced memory shows a read past either end on Windows; the operand ends at the upper fence.
@@ -108,9 +112,10 @@ namespace NumSharp.Tests.Backends.Iterators
             long* shape = stackalloc long[nd], steps = stackalloc long[nd], extents = stackalloc long[nd];
             for (int d = 0; d < nd; d++)
                 (shape[d], steps[d]) = (axes.Extents[d], axes.Steps[d] * size);
-            var operand = new RunOperand(memory + axes.First * size, size, nd, shape, steps, extents);
+            var operand = new RunOperand(memory + axes.First * size, size, nd, shape, steps, extents, written);
             long bytes = operand.BlockBytes(longest);
-            byte* block = (byte*)NativeMemory.Alloc((nuint)bytes);
+            using var blockFence = FencedMemory.IsSupported ? new FencedMemory((int)(bytes / FencedMemory.PageBytes) + 1) : null;
+            byte* plainBlock = blockFence is null ? (byte*)NativeMemory.Alloc((nuint)bytes) : null, block = blockFence is null ? plainBlock : blockFence.Place(bytes, atEnd: true);
             try
             {
                 if (bytes > 0)
@@ -119,7 +124,7 @@ namespace NumSharp.Tests.Backends.Iterators
             }
             finally
             {
-                NativeMemory.Free(block);
+                NativeMemory.Free(plainBlock);
                 NativeMemory.Free(plain);
             }
         }
@@ -136,28 +141,33 @@ namespace NumSharp.Tests.Backends.Iterators
         /// <param name="size">An element's bytes.</param>
         /// <exception cref="Exception">The assertion framework's failure exception for another element, or for an operand taken for
         ///     another kind than it is.</exception>
-        /// <remarks>800 draws. Each is read in the consecutive blocks an iteration asks for, and in runs that begin and end
-        ///     anywhere, as a reduction does.</remarks>
+        /// <remarks>800 draws. Each is read in the consecutive blocks an iteration asks for, in runs that begin and end anywhere, and
+        ///     a few columns of one row after the other, as a reduction along the rows does.</remarks>
         [TestMethod]
         [DataRow(1), DataRow(2), DataRow(4), DataRow(8), DataRow(16)]
         public void AnyRun_IsTheElementsInOrder(int size)
         {
             var rng = new System.Random(size);
             var kinds = new Dictionary<RunKind, int>();
+            int panels = 0;
             for (int draw = 0; draw < 800; draw++)
             {
                 Axes axes = Draw(rng, repeats: true);
                 long[] places = axes.Places();
                 long longest = rng.Next(1, 700);
-                With(axes, size, longest, (ref RunOperand operand, byte* memory) =>
+                With(axes, size, longest, false, (ref RunOperand operand, byte* memory) =>
                 {
                     kinds[operand.Kind] = kinds.GetValueOrDefault(operand.Kind) + 1;
+                    panels += operand.UsesPanel(longest) ? 1 : 0;
                     bool adjacent = places.Select((p, i) => p - i).Distinct().Count() == 1, one = places.Distinct().Count() == 1;
                     (operand.Kind == RunKind.Adjacent).Should().Be(adjacent, "{0} of {1} bytes", axes, size);
                     (operand.Kind == RunKind.OneValue).Should().Be(one && !adjacent, "{0} of {1} bytes", axes, size);
                     (operand.BlockBytes(longest) == 0).Should().Be(adjacent || one, "{0}: memory is for what has to be copied", axes);
 
-                    for (int probe = 0; probe < 40; probe++)
+                    // The columns of the third part: a window of the elements inside some axis.
+                    int along = rng.Next(axes.Extents.Length);
+                    long inside = axes.Extents.Skip(along + 1).Aggregate(1L, (a, b) => a * b), column = rng.NextInt64(inside);
+                    for (int probe = 0; probe < 80; probe++)
                     {
                         long start, count;
                         if (probe < 20)
@@ -167,12 +177,23 @@ namespace NumSharp.Tests.Backends.Iterators
                             if (count <= 0)
                                 continue;
                         }
+                        else if (probe >= 40)
+                        {
+                            start = (probe - 40) * inside + column;
+                            count = System.Math.Min(longest, inside - column);
+                            if (start >= places.Length)
+                                break;
+                        }
                         else
                         {
                             start = rng.NextInt64(places.Length);
                             count = rng.NextInt64(1, System.Math.Min(longest, places.Length - start) + 1);
                         }
 
+                        // A panel ends, and a long row that is read where it lies.
+                        long reach = operand.Reach(start);
+                        reach.Should().BePositive();
+                        count = System.Math.Min(count, reach);
                         byte* run = operand.Run(start, count, out long step);
                         if (step != size && step != 0)
                             Assert.Fail($"{axes} of {size} bytes: a run with the step {step}");
@@ -183,6 +204,7 @@ namespace NumSharp.Tests.Backends.Iterators
                 });
             }
 
+            panels.Should().BeGreaterThan(40, "and operands that lie in columns");
             foreach (var kind in Enum.GetValues<RunKind>())
                 kinds.GetValueOrDefault(kind).Should().BeGreaterThan(20, "the draws reach every kind of operand: {0}", kind);
         }
@@ -202,7 +224,7 @@ namespace NumSharp.Tests.Backends.Iterators
                 Axes axes = Draw(rng, repeats: false);
                 long[] places = axes.Places();
                 long longest = rng.Next(1, 700);
-                With(axes, size, longest, (ref RunOperand operand, byte* memory) =>
+                With(axes, size, longest, true, (ref RunOperand operand, byte* memory) =>
                 {
                     var expected = new ReadOnlySpan<byte>(memory, (int)(axes.Span * size)).ToArray();
                     var values = new byte[places.Length * size];
@@ -237,7 +259,7 @@ namespace NumSharp.Tests.Backends.Iterators
                          ("three columns of six", new long[] { 6, 1 }, 24), ("a column", new long[] { 1, 0 }, 24), ("from last to first", new long[] { 3, -1 }, 24),
                          ("every second of eight", new long[] { 8, 2 }, 0), ("a transposed matrix", new long[] { 1, 40 }, 0),
                      })
-                With(new Axes(new long[] { 40, 3 }, steps, steps[1] < 0 ? 2 : 0, 500), 8, 120, (ref RunOperand operand, byte* _) =>
+                With(new Axes(new long[] { 40, 3 }, steps, steps[1] < 0 ? 2 : 0, 500), 8, 120, false, (ref RunOperand operand, byte* _) =>
                     operand.CopiedBytes(3).Should().Be(bytes, "{0}", what));
         }
     }

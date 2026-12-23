@@ -500,6 +500,7 @@ namespace NumSharp.Tests.Backends.Iterators
         ///     numbers.</exception>
         [NDScoped]
         [TestMethod]
+        [DoNotParallelize] // reads the process-wide NDExpr program cache, which another test may clear when it fills
         public void EachExpression_KeepsItsNumbers()
         {
             NDArray x = np.arange(6.0) + 1, y = np.arange(6.0) * 2;

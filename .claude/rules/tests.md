@@ -63,7 +63,8 @@ Analyzer) run serially.
   replay that visits each case once enumerates `FuzzCorpus.Open(file)` (count up front, one parsed case alive at a time):
   a materialized whole-tier `List<Case>` is promoted through the GC generations, which costs more than the parse.
 - Test hosts run with `TieredPGO=false` (a short JIT-bound run never pays back PGO's instrumented tier; set in the three
-  test csprojs) and opt out of EcoQoS: `TestHostQualityOfService` (a `[ModuleInitializer]`, Windows-only) disables
+  test csprojs), so what only the profiled tier gets wrong never shows in them: run a new dispatch some thousand times in a
+  probe of its own, with the default settings and with `DOTNET_TieredCompilation=0`. They opt out of EcoQoS: `TestHostQualityOfService` (a `[ModuleInitializer]`, Windows-only) disables
   execution-speed power throttling, because Windows parks a windowless `testhost` on a hybrid CPU's E-cores. A/B
   single-threaded suites pinned to the P-cores (affinity `0xFFFF` on the dev box); unpinned runs mix two populations.
 - A test that can never return must FAIL, not hang. NumPy's rejection samplers never accept a draw at some values their
@@ -214,15 +215,14 @@ mapped memory ends. Two tools make it fail:
   `FixedReview_EdgeCases_AreNumPys` holds those fixes' corners.
   `OpenBugs.NDExpr.*.cs` (one partial class, `OpenBugsNDExprTests`) holds the 2026-12-22 review of the same
   engine, one file per finding; each header tells how the neighbourhood was searched and what the fix is. The wrong answers
-  and crashes are fixed. Cost: `Reductions` (a reduction of a broadcast, strided or mixed-order operand writes a temporary),
-  `Masks` (`where=` per run), `Threads` (an array is two finalizable objects). `MissingFeatures` compares the factories with
-  np.*'s functions by reflection.
+  and crashes are fixed. Cost: `Masks` (`where=` per run), `Threads` (an array is two finalizable objects). `MissingFeatures`
+  compares the factories with np.*'s functions by reflection.
   A cost pin counts something exact where it can (stack bytes, kernels, buffers, delegate calls) and otherwise times two
   routes in one process (`BestOfAlternatingBatches`), alone. The two warnings the build does not give are `NDExprOpenBugsTests`
   in `NumSharp.Tests.Build.Analyzer`. Regression pins since their fixes, a fixed cost held by an exact count (buffers,
   streams) instead of a clock: `Average`'s weights along the axis and its shape errors (the wider coverage:
-  `NDEvaluateAverageTests`), the reductions as NumPy's functions (`NDEvaluateReductionTests`) with their whole signature
-  (`NDEvaluateReductionKeywordTests`), `SharedNodes` (a node used twice was processed once per use, so a 25-node
+  `NDEvaluateAverageTests`), `Reductions` (they are NumPy's functions, and stream whatever the operands' layouts are;
+  `NDEvaluateReductionTests`) with their whole signature (`NDEvaluateReductionKeywordTests`), `SharedNodes` (a node used twice was processed once per use, so a 25-node
   recurrence ended the process and a factory that reads its argument twice called a delegate twice;
   `NDEvaluateSharedNodeTests`), `KernelSize` (a formula of 7 arrays or 14 nodes ran out of the JIT's 1,024 tracked variables;
   `NDEvaluateLargeTreeTests`), `ScalarOperands` (`Power` and `Clip` ran NumPy's array loop where NumPy runs its scalar-operand

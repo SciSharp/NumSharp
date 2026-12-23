@@ -196,6 +196,7 @@ namespace NumSharp.Tests.Backends.Iterators
         }
 
         [TestMethod]
+        [DoNotParallelize] // reads the process-wide NDExpr program cache, which another test may clear when it fills
         public void ParameterResizedInPlace_IsReResolved_AndACompiledHandleRefuses()
         {
             var a = Vec(1, 2, 3, 4, 5, 6, 7, 8);

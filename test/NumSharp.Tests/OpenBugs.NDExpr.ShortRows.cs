@@ -106,11 +106,11 @@ namespace NumSharp.Tests
 
         /// <summary>
         ///     Regression pin (fixed 2026-12-23): the squared distances that a sum adds up, over everything, per point or per
-        ///     coordinate, are computed in runs of 320 points. They were computed point by point, and the full sum took seven times as
-        ///     long as its statements, the two axis sums twice.
+        ///     coordinate, are added while they are in the cache and never written. They were computed point by point into an array
+        ///     first, and the full sum took seven times as long as its statements, the two axis sums twice.
         /// </summary>
-        /// <exception cref="System.Exception">The assertion framework's failure exception when the points are computed one by one, or
-        ///     for a wrong value.</exception>
+        /// <exception cref="System.Exception">The assertion framework's failure exception when the squares are written, or for a wrong
+        ///     value.</exception>
         [NDScoped]
         [TestMethod]
         public void DistancesOfPoints_AreNotSlowerFusedThanAsStatements()
@@ -119,9 +119,17 @@ namespace NumSharp.Tests
             NDExpr squares = NDExpr.Square((NDExpr)points - center);
             using (new AssertionScope())
             {
-                ShouldTakeRuns(5, "sum((p - c)^2)", NDExpr.Sum(squares), () => np.sum(np.square(np.subtract(points, center))));
-                ShouldTakeRuns(5, "sum((p - c)^2, axis=1)", NDExpr.Sum(squares, 1), () => np.sum(np.square(np.subtract(points, center)), 1));
-                ShouldTakeRuns(5, "sum((p - c)^2, axis=0)", NDExpr.Sum(squares, 0), () => np.sum(np.square(np.subtract(points, center)), 0));
+                foreach (var (formula, tree, statements) in new (string, NDExpr, System.Func<NDArray>)[]
+                         {
+                             ("sum((p - c)^2)", NDExpr.Sum(squares), () => np.sum(np.square(np.subtract(points, center)))),
+                             ("sum((p - c)^2, axis=1)", NDExpr.Sum(squares, 1), () => np.sum(np.square(np.subtract(points, center)), 1)),
+                             ("sum((p - c)^2, axis=0)", NDExpr.Sum(squares, 0), () => np.sum(np.square(np.subtract(points, center)), 0)),
+                         })
+                {
+                    int streams = NDExpr.StreamingReductions;
+                    ShouldTakeRuns(0, formula, tree, statements);
+                    NDExpr.StreamingReductions.Should().Be(streams + 1, "{0} is streamed", formula);
+                }
             }
         }
     }

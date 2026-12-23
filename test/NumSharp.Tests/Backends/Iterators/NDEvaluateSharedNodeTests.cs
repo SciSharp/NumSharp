@@ -495,6 +495,7 @@ namespace NumSharp.Tests.Backends.Iterators
         ///     compiled again for the same.</exception>
         [NDScoped]
         [TestMethod]
+        [DoNotParallelize] // reads the process-wide NDExpr program cache, which another test may clear when it fills
         public void Programs_TellSharedNodesApart()
         {
             var x = np.array(new[] { 1.0, 2.0, 3.0 });

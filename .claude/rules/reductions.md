@@ -357,15 +357,14 @@ result struct).
   axis route), every axis their flat route, any other set (two axes or more, or the empty tuple) ONE reduction over the
   set: `DefaultEngine.ReduceAddOverAxes` / `MeanOverAxes` (`Default.Reduction.Add.Axes.cs`) run `NumPyReduceIterator`
   with `NumPyAddLoops`, the result owning its data in the iterator's layout.
-- The products' sum streams where that is exact: with the same dimensions and one memory order (both C- or both
-  F-contiguous), a float32 / float64 / complex128 result and one axis or every axis, `np.evaluate(Sum(Cast(a) * Cast(w),
-  axis))` replaces the product buffer (the same products rounded in the result dtype, added in np.sum's order).
-  Everything else forms the product in NumPy's ufunc layout (`Shape.NpyIterOutputShape`) and sums it. The fused
+- The products' sum streams for a float32 / float64 / complex128 result over one axis or every axis, whatever the layouts
+  are, one weight per row or column included: `np.evaluate(Sum(Cast(a) * Cast(w), axis))` replaces the product buffer (the
+  same products rounded in the result dtype, added in the order in which NumPy's product would lie in memory). Everything
+  else forms the product in NumPy's ufunc layout (`Shape.NpyIterOutputShape`) and sums it. The fused
   weighted-sum kernel (`DirectILKernelGenerator.WeightedSum.cs`, public API shipped in 0.70.0) is no longer called: it
   added both sums in its own SIMD order, a few ULP off NumPy's pairwise sums.
 - Residuals: a decimal operand with NaN weights raises np.sum's `OverflowException` (NaN into decimal); an unweighted
-  complex128 mean over several NaNs keeps np.sum's NaN per part, not NumPy's (group 8); broadcast weights form the
-  product.
+  complex128 mean over several NaNs keeps np.sum's NaN per part, not NumPy's (group 8).
 - Gates: `Statistics/np.average.NumPyPort.Test.cs`, `Statistics/np.average.TupleAxes.Test.cs`,
   `Backends/Iterators/NDIterEmptyIterationTests.cs` (an empty iteration runs no inner loop); the oracle holds average
   strict (`ByteExactArithmeticUnaryOps`, `Average_NoDivergenceIsExcused`).

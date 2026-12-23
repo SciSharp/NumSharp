@@ -20,6 +20,8 @@ namespace NumSharp.Backends
         /// sees (a Python scalar), or a computed sub-tree evaluated over exactly the operands it reads into the fresh array
         /// NumPy's own ufunc would allocate for it (<see cref="MaterializeChildNumPyLayout"/>: the K-order layout of its
         /// operands), so the statement sees NumPy's temporary — its shape, and the layout that decides a later loop's order.
+        /// np.real and np.imag of complex numbers are views in NumPy, and the statement gets that view: of the caller's array, or of
+        /// the temporary they are taken from.
         /// </summary>
         /// <param name="operand">The operand's description.</param>
         /// <param name="inputs">The evaluation's inputs (for a staged program, its original inputs, then the results of the
@@ -28,7 +30,7 @@ namespace NumSharp.Backends
         /// null.</param>
         /// <param name="owned2">Receives the buffer behind a view in <paramref name="owned1"/>, or null: dispose it after
         /// the view.</param>
-        /// <returns>The operand: one of <paramref name="inputs"/> (the caller's array), or the array in
+        /// <returns>The operand: for a positional input the caller's own array, for anything else the array in
         /// <paramref name="owned1"/>. Always a plain array: the engine's functions compute with NumPy's ndarray rules, and a
         /// numpy.matrix operand answers with its class's own only where the caller's call was np.sum(matrix) itself.</returns>
         /// <exception cref="IncorrectShapeException">A computed sub-tree's operands do not broadcast.</exception>
@@ -54,6 +56,21 @@ namespace NumSharp.Backends
             var program = operand.Tree.GetProgram(given, out var ops);
             if (program.IsReduction || ops.Length == 0)
                 return owned1 = EvaluateCore(program, ops, null);
+            if (operand.Viewed is { } viewed && program.Layouts.IsView)
+            {
+                var whole = StatementOperand(viewed, inputs, out owned1, out owned2);
+                // The real part of real numbers is the array itself. A call releases what it computed, so the caller's array becomes a
+                // view here; anything else is this call's own already.
+                if (whole.GetTypeCode != NPTypeCode.Complex)
+                    return owned1 ??= new NDArray(whole.Storage.Alias()) { TensorEngine = whole.TensorEngine };
+                var part = operand.ViewsImaginaryParts ? whole.imag : whole.real;
+                // The view keeps the memory. What it was taken from can go.
+                owned1?.Dispose();
+                owned2?.Dispose();
+                owned2 = null;
+                return owned1 = part;
+            }
+
             var view = MaterializeChildNumPyLayout(program, ops, program.IteratorOperands(ops), out var buffer);
             owned1 = view;
             if (!ReferenceEquals(view, buffer))

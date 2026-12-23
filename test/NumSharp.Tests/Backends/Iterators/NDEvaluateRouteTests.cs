@@ -588,6 +588,7 @@ namespace NumSharp.Tests.Backends.Iterators
         /// <exception cref="Exception">The assertion framework's failure exception for a wrong value or a second kernel.</exception>
         [NDScoped]
         [TestMethod]
+        [DoNotParallelize] // reads the process-wide NDExpr program cache, which another test may clear when it fills
         public void NumbersAmongTheOperands()
         {
             var rng = new System.Random(9);

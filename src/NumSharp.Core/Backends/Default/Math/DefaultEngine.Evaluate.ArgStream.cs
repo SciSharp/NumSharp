@@ -8,8 +8,8 @@ using NumSharp.Backends.Iteration;
 // (plan docs/plans/ndexpr-evaluate.md, perf review lever "ArgMax/ArgMin")
 // =============================================================================
 //
-// np.argmax over a COMPUTED child without writing the child: over all-C-contiguous operands it is produced block by block
-// into L1 scratch through its own fused kernel (the M3 NDExprChildStream) and folded as it arrives:
+// np.argmax over a COMPUTED child without writing the child: it is produced block by block
+// into L1 scratch through its own fused kernel (NDExprChildStream) and folded as it arrives:
 //   - flat, or the reduced axis innermost (ROWS): each row folds with the flat SIMD argmax kernel of its dtype; a row
 //     longer than the scratch folds chunk by chunk, the chunk winners combined in increasing order with the SAME strict
 //     "replace only when better" rule, stopping once the answer can no longer change (a NaN, an integer extreme, a Boolean
@@ -20,10 +20,10 @@ using NumSharp.Backends.Iteration;
 //
 // Exact by construction: an argmax is an index chosen by NumPy's first-occurrence rule, and every path applies that
 // rule to the child's elements in logical C order — the order NumPy's argmax visits the C-contiguous array its own
-// PyArray_ArgMax builds. Declines (null, nothing allocated) run np.argmax over the evaluated child: F / strided / broadcast /
-// mixed-order operands (the result is C-contiguous and NumPy's index order is logical C, so a memory-order walk of anything
+// PyArray_ArgMax builds. Declines (null, nothing allocated) run np.argmax over the evaluated child: a child that would not lie in
+// C order (the result is C-contiguous and NumPy's index order is logical C, so a memory-order walk of anything
 // but C would visit elements out of order), Half / Decimal / Complex children, empty children, and an out-of-range axis
-// (np.argmax raises NumPy's error).
+// (np.argmax raises NumPy's error). How the operands lie does not matter.
 // =============================================================================
 
 namespace NumSharp.Backends
@@ -36,7 +36,8 @@ namespace NumSharp.Backends
         /// </summary>
         /// <param name="program">The reduction program (its <c>Reduce</c> is an ArgMax / ArgMin).</param>
         /// <param name="inputs">Every input of the call, in input order (iterator operands and hoisted parameters).</param>
-        /// <param name="axis">The normalized reduced axis, or null for the flattened child.</param>
+        /// <param name="array">The child as NumPy's statements would leave it, not empty.</param>
+        /// <param name="axis">The normalized reduced axis, or -1 for the flattened child.</param>
         /// <returns>
         /// A fresh writeable int64 array of the reduced shape (0-d for a flat reduction), C-contiguous, without the reduced
         /// axis: the dispatch re-inserts it under keepdims. Null when declined.
@@ -46,101 +47,57 @@ namespace NumSharp.Backends
         /// partially written result is disposed; every decline is decided before the first element is produced, so an
         /// exception never means "fall back".
         /// </exception>
+        /// <remarks>
+        /// The axis is an <c>int</c> with a value for "all", not an <c>int?</c>: it is the fifth argument, so it lies on the stack,
+        /// where <see cref="TryStreamAxisReduction"/>, whose own axis has the same place, hands it over in a tail call. There
+        /// .NET 10.0.0 and 10.0.1 store the <c>int?</c>'s <c>HasValue</c> over the axis before they read it (dotnet/runtime #122138,
+        /// fixed in 10.0.2): once the method was optimized, the index along axis 0 became the index along axis 1.
+        /// </remarks>
         [SkipLocalsInit]
-        private unsafe NDArray TryStreamArgReduce(NDExprProgram program, NDArray[] inputs, int? axis)
+        private unsafe NDArray TryStreamArgReduce(NDExprProgram program, NDArray[] inputs, in StreamedArray array, int axis)
         {
             bool isMax = program.Reduce.Kind == NDExprReduceKind.ArgMax;
             var child = program.ChildElementwiseProgram;
-            // Test hook: DisableStreamingReduce forces np.argmax's statement, so a test can compare the two.
-            if (child is null || NDExpr.DisableStreamingReduce || !IsArgStreamType(child.ResultType))
+            // Only where the child would lie in C order is its flat memory index k the logical C index k, the order NumPy's
+            // argmax visits.
+            if (!IsArgStreamType(child.ResultType) || array.Order is not null)
                 return null;
+
             var ops = child.IteratorOperands(inputs);
-            if (ops.Length == 0)
-                return null;   // every input a hoisted 0-d parameter: a 0-d child, np.argmax's statement
-
-            // A computed child streams over all-C-contiguous operands only: there, flat memory index k IS logical C
-            // index k — the order NumPy's argmax visits — and the reduced axis splits memory as [outer, axis, inner].
-            if (!CanStreamChild(child, ops, allowF: false))
-                return null;
-
-            var dims = ops[0].Shape.dimensions;
-            int nd = dims.Length;
-            long n = ops[0].size;
-            if (n == 0)
-                return null;   // np.argmax raises NumPy's empty-sequence error
-
-            long outer, rowLen, inner;
-            Shape resultShape;
-            if (axis is int a)
-            {
-                outer = 1;
-                inner = 1;
-                for (int d = 0; d < a; d++) outer *= dims[d];
-                for (int d = a + 1; d < nd; d++) inner *= dims[d];
-                rowLen = dims[a];
-                var reducedDims = new long[nd - 1];
-                for (int d = 0, rd = 0; d < nd; d++)
-                    if (d != a)
-                        reducedDims[rd++] = dims[d];
-                resultShape = reducedDims.Length > 0 ? new Shape(reducedDims, copy: false) : Shape.NewScalar();
-            }
-            else
-            {
-                // Flat: the whole C-contiguous child is ONE row in logical order.
-                outer = 1;
-                rowLen = n;
-                inner = 1;
-                resultShape = Shape.NewScalar();
-            }
-
-            var stream = new NDExprChildStream { Kernel = child.Kernel };
-            int nop = ops.Length;
-            byte** bases = stackalloc byte*[nop];
-            long* elemBytes = stackalloc long[nop];
-            void** ptrs = stackalloc void*[nop + 1];
-            long* strides = stackalloc long[nop + 1];
-            BindChildStream(ref stream, ops, child.ResultType, bases, elemBytes, ptrs, strides);
-            if (child.AuxSlots > 0)
-            {
-                // The child is an ELEMENTWISE program: its hoisted parameters live in the elementwise aux layout (slot 0
-                // onward). stackalloc memory lives until the METHOD returns, so this block-scoped buffer stays valid for
-                // every Produce below.
-                byte* paramBlock = stackalloc byte[NDExprParamPlan.SlotBytes * child.AuxSlots];
-                child.PackParams(inputs, paramBlock);
-                stream.Aux = paramBlock;
-            }
-
-            // Two L1 blocks: the produce target, and (slabs only) the lanes' running best values — the fold compares a
-            // produced row against the best, so they cannot share one buffer.
-            byte* scratchBytes = stackalloc byte[EvaluateStreamScratchAllocation];
-            byte* scratch = OnCacheLine(scratchBytes);
-            byte* best = stackalloc byte[AxisArgScratchBytes];
-            stream.Scratch = scratch;
-            stream.Block = EvaluateStreamScratchBytes / child.ResultType.SizeOf();
-
-            NDExpr.StreamingReductions++;
-            if (axis is null)
-            {
-                // Flat: one row, one index.
-                long index;
-                StreamArgDispatch(child.ResultType, isMax, ref stream, 1, rowLen, 1, &index, scratch, best);
-                return NewScalar(index);
-            }
-
-            // Every output is written by the fold (rows write each output, slabs seed each lane), so the result is
-            // allocated uninitialized; disposed on an exception so a failing child kernel does not strand its buffer.
-            var result = NewArray(NPTypeCode.Int64, resultShape, false);
+            int bytes = NDExprChildStream.StackBytes(child, ops, array);
+            byte* memory = stackalloc byte[bytes];
+            // The lanes' running best values (slabs only): the fold compares a produced row against them, so they cannot share
+            // the scratch. On a cache line like it: half of the vectors of a block at 16 mod 32 cross one.
+            byte* running = stackalloc byte[AxisArgScratchBytes + 63], best = OnCacheLine(running);
+            var stream = new NDExprChildStream(child, inputs, ops, array, memory, bytes);
+            NDArray result = null;
             try
             {
-                StreamArgDispatch(child.ResultType, isMax, ref stream, outer, rowLen, inner, (long*)result.Address, scratch, best);
+                NDExpr.StreamingReductions++;
+                if (axis < 0)
+                {
+                    // Flat: the whole child is one row, one index.
+                    long index;
+                    StreamArgDispatch(child.ResultType, isMax, ref stream, 1, array.Size, 1, &index, stream.Scratch, best);
+                    return NewScalar(index);
+                }
+
+                // Every output is written by the fold (rows write each output, slabs seed each lane), so the result is
+                // allocated uninitialized; disposed on an exception so a failing child kernel does not strand its buffer.
+                var (outer, rowLen, inner) = array.Around(axis);
+                result = NewArray(NPTypeCode.Int64, array.Reduced(axis, keepdims: false), false);
+                StreamArgDispatch(child.ResultType, isMax, ref stream, outer, rowLen, inner, (long*)result.Address, stream.Scratch, best);
+                return result;
             }
             catch
             {
-                result.Dispose();
+                result?.Dispose();
                 throw;
             }
-
-            return result;
+            finally
+            {
+                stream.Dispose();
+            }
         }
 
         /// <summary>Whether the argmax stream serves <paramref name="t"/>: the dtypes the fast fold's rules cover.</summary>

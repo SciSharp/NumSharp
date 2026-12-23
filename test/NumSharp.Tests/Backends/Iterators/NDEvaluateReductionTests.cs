@@ -4,6 +4,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using AwesomeAssertions.Execution;
 using NumSharp.Backends.Iteration;
+using NumSharp.Backends.Unmanaged.Pooling;
 
 namespace NumSharp.Tests.Backends.Iterators
 {
@@ -161,6 +162,125 @@ namespace NumSharp.Tests.Backends.Iterators
         }
 
         /// <summary>
+        ///     An operand of a product in one of the layouts arrays come in: dense in some order of its axes, a part of a longer one,
+        ///     every second element, from last to first along any axis, repeated along any axis, of fewer axes, or a single element.
+        /// </summary>
+        /// <param name="shape">The shape of the product.</param>
+        /// <param name="dtype">The dtype.</param>
+        /// <param name="rng">Where the layout and the values come from.</param>
+        /// <param name="whole">Whether it must have the product's shape itself (the other operand then may have less).</param>
+        /// <returns>The layout in words and the array, left to the caller's scope.</returns>
+        private static (string Layout, NDArray Array) Spelling(int[] shape, NPTypeCode dtype, System.Random rng, bool whole)
+        {
+            int nd = shape.Length;
+            NDArray Made(params int[] s) => Values(s, dtype, rng.Next());
+            int[] With(int axis, int extent)
+            {
+                var s = (int[])shape.Clone();
+                s[axis] = extent;
+                return s;
+            }
+
+            int at = rng.Next(nd);
+            string Along(string index) => string.Join(", ", Enumerable.Range(0, nd).Select(d => d == at ? index : ":"));
+            switch (rng.Next(whole ? 7 : 11))
+            {
+                case 0: return ("C", Made(shape));
+                case 1: return ("F", Made(shape).copy('F'));
+                case 2:
+                {
+                    // Dense, its axes in any order.
+                    var order = Enumerable.Range(0, nd).ToArray();
+                    rng.Shuffle(order);
+                    return ($"axes {string.Join("", order)}", Made(order.Select(d => shape[d]).ToArray()).transpose(order.Select((_, d) => Array.IndexOf(order, d)).ToArray()));
+                }
+                case 3: return ($"a part along {at}", Made(With(at, shape[at] + 3))[Along($"1:{shape[at] + 1}")]);
+                case 4: return ($"every second along {at}", Made(With(at, 2 * shape[at]))[Along("::2")]);
+                case 5: return ($"reversed along {at}", Made(shape)[Along("::-1")]);
+                case 6: return ($"F, reversed along {at}", Made(shape).copy('F')[Along("::-1")]);
+                case 7: return ($"repeated along {at}", Made(With(at, 1)));
+                case 8: return ("the last axis", Made(shape[^1]));
+                case 9: return ("a view repeated along the first", np.broadcast_to(Made(shape.Skip(1).ToArray()), new Shape(shape.Select(d => (long)d).ToArray())));
+                default: return ("one element", Made(Enumerable.Repeat(1, nd).ToArray()));
+            }
+        }
+
+        /// <summary>
+        ///     The reduction of a product is NumPy's function over the product, dtype, shape, strides and bits, in whatever two layouts
+        ///     its factors lie; and it never writes the product where it would not for two row-major factors.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception for another result, or for a written
+        ///     product.</exception>
+        /// <remarks>
+        ///     <para>
+        ///     3,000 random cells over ten dtypes and fourteen shapes: short rows and long ones, blocks that end inside a row, columns
+        ///     that are fetched 32 rows at a time and blocks that go on into the next 32, three axes, axes of one element, whose place
+        ///     in the result NumPy decides without asking them. Only an index has a condition: np.argmax counts in row-major order, so it streams where the product
+        ///     lies so.
+        ///     </para>
+        ///     <para>
+        ///     Until 2026-12-23 a product streamed when its factors were dense in one common order; the others were written out first and
+        ///     then took 0.8 to 1.5 times as long as the two statements.
+        ///     </para>
+        /// </remarks>
+        [NDScoped]
+        [TestMethod]
+        public void AnyTwoLayouts_AreReducedAsTheirProduct_WithoutWritingIt()
+        {
+            var shapes = new[]
+            {
+                new[] { 40, 3 }, new[] { 3, 40 }, new[] { 33, 90 }, new[] { 2, 2100 }, new[] { 2100, 2 }, new[] { 5, 4, 60 }, new[] { 60, 3, 5 }, new[] { 1500 },
+                new[] { 50, 300 }, new[] { 300, 50 }, new[] { 1, 12, 30 }, new[] { 12, 1, 30 }, new[] { 30, 12, 1 }, new[] { 1, 40 },
+            };
+            var dtypes = new[]
+            {
+                NPTypeCode.Double, NPTypeCode.Single, NPTypeCode.Complex, NPTypeCode.Int32, NPTypeCode.Int64, NPTypeCode.Int16, NPTypeCode.Byte, NPTypeCode.UInt32,
+                NPTypeCode.Boolean, NPTypeCode.Half,
+            };
+            var rng = new System.Random(17);
+            var streams = new Dictionary<(string, NPTypeCode, int[], int), bool>();
+            int streamed = 0, cells = 0;
+            using (new AssertionScope())
+                for (int cell = 0; cell < 3000; cell++)
+                {
+                    int[] shape = shapes[rng.Next(shapes.Length)];
+                    NPTypeCode dtype = dtypes[rng.Next(dtypes.Length)];
+                    var reduction = Reductions[rng.Next(Reductions.Length)];
+                    int axis = rng.Next(-1, shape.Length);
+                    int? ax = axis < 0 ? null : axis;
+                    bool keepdims = rng.Next(2) == 0;
+
+                    // Whether this reduction of this dtype streams at all, from the plainest case.
+                    if (!streams.TryGetValue((reduction.Name, dtype, shape, axis), out bool expected))
+                    {
+                        var plain = Values(shape, dtype, 1);
+                        int streamedBefore = NDExpr.StreamingReductions;
+                        Outcome(() => np.evaluate(reduction.Node((NDExpr)plain * plain, ax, false)));
+                        streams[(reduction.Name, dtype, shape, axis)] = expected = NDExpr.StreamingReductions != streamedBefore;
+                    }
+
+                    bool first = rng.Next(2) == 0;
+                    var (la, a) = Spelling(shape, dtype, rng, whole: first);
+                    var (lb, b) = Spelling(shape, dtype, rng, whole: !first);
+                    var product = np.multiply(a, b);
+                    string statements = Outcome(() => reduction.Function(product, ax, keepdims, null));
+                    int before = NDExpr.StreamingReductions;
+                    string fused = Outcome(() => np.evaluate(reduction.Node((NDExpr)a * b, ax, keepdims)));
+                    string what = $"{reduction.Name}(axis={(ax is int given ? given.ToString() : "None")}, keepdims={keepdims}) of {dtype} ({string.Join(",", shape)}): {la} * {lb}";
+                    fused.Should().Be(statements, "{0}", what);
+                    cells++;
+                    // What streams inside a function that got the written product (np.var's count over a dense mask, np.sum of the mask that
+                    // np.nansum hands on, np.count_nonzero of float16) is not the product.
+                    if (reduction.Name is "var" or "std" or "ptp" or "nanmean" || dtype == NPTypeCode.Half || dtype == NPTypeCode.Boolean && reduction.Name.StartsWith("nan"))
+                        continue;
+                    expected &= !reduction.Name.StartsWith("arg") || product.Shape.IsContiguous;
+                    (NDExpr.StreamingReductions != before).Should().Be(expected, "{0} streams like two row-major factors", what);
+                    streamed += expected ? 1 : 0;
+                }
+            streamed.Should().BeGreaterThan(cells / 3, "the sweep is about the streamed forms");
+        }
+
+        /// <summary>
         ///     The mean of integers along an axis adds in NumPy's order. Under cancellation another order gives any other answer:
         ///     the row [2**63 - 1, -(2**63 - 1), 1, …, 7] has the mean 28 / 9 in NumPy 2.5.4, and had 14 / 9 here.
         /// </summary>
@@ -306,8 +426,128 @@ namespace NumSharp.Tests.Backends.Iterators
                 np.evaluate(NDExpr.Sum(NDExpr.Input(0) * 3), new[] { k, same }).ToArray<double>().Should().Equal(
                     new[] { 6.0 }, "the tree is 0-d: six streamed elements beside it are not its elements");
                 np.evaluate(NDExpr.Mean(NDExpr.Input(1)), new[] { other, x }).ToArray<double>().Should().Equal(2.5);
+                // Beside one of these the six elements would be 24, or another six in two rows.
+                foreach (var beside in new[] { np.zeros(new Shape(4, 2, 3)), np.zeros(new Shape(2, 1)), np.zeros(new Shape(3)), np.zeros(new Shape(1, 1)) })
+                {
+                    string what = $"beside an operand of shape ({string.Join(", ", beside.shape)})";
+                    np.evaluate(NDExpr.Sum(NDExpr.Input(0) * 1), new[] { x, beside }).ToArray<double>().Should().Equal(new[] { 15.0 }, what);
+                    np.evaluate(NDExpr.Sum(NDExpr.Input(1) * 1, 0), new[] { beside, x }).ToArray<double>().Should().Equal(new[] { 3.0, 5, 7 }, what);
+                    np.evaluate(NDExpr.ArgMax(NDExpr.Input(0) * 1, 1), new[] { x, beside }).ToArray<long>().Should().Equal(new[] { 2L, 2 }, what);
+                    np.evaluate(NDExpr.CountNonzero(NDExpr.Input(0) * 1, 1), new[] { x, beside }).ToArray<long>().Should().Equal(new[] { 2L, 3 }, what);
+                }
                 np.evaluate(NDExpr.Sum(NDExpr.Const(5)), new[] { same }).ToArray<long>().Should().Equal(new[] { 5L }, "np.sum(5)");
             }
+        }
+
+        /// <summary>
+        ///     np.real of real numbers is the array itself, and np.real and np.imag of complex ones are views of every second number.
+        ///     NumPy reduces a view where it lies, row by row where its rows are apart, and so does np.evaluate: a dense array of the
+        ///     same numbers is added up in another order.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception for another result than the function's over the
+        ///     view, or for data that do not tell the two orders apart.</exception>
+        /// <remarks>Until 2026-12-23 the parts were written into an array of their own first: the sum of 28,000 real parts whose rows
+        ///     lie apart differed from NumPy's in the last bit for every other array.</remarks>
+        [NDScoped]
+        [TestMethod]
+        public void AViewOfAnOperand_IsReducedWhereItLies()
+        {
+            // Wider than what is read of them: rows of exactly twice the elements would be one run of every second number.
+            NDArray wide = Values(new[] { 40, 1403 }, NPTypeCode.Double, 5), part = wide[":, :1400:2"], z = np.multiply(wide[":, ::2"], new System.Numerics.Complex(0.3, 1))[":, 1:"];
+            using (new AssertionScope())
+                foreach (var (name, tree, view) in new[]
+                         {
+                             ("the real part of every second column", NDExpr.Real(part), np.real(part)), ("the real part of complex numbers", NDExpr.Real(z), np.real(z)),
+                             ("the imaginary part", NDExpr.Imag(z), np.imag(z)), ("the real part of the imaginary part", NDExpr.Real(NDExpr.Imag(z)), np.imag(z)),
+                             ("the imaginary part of the real part", NDExpr.Imag(NDExpr.Real(z)), np.imag(np.real(z))),
+                         })
+                {
+                    if (!name.StartsWith("the imaginary part of the"))   // zeros
+                        using (NDArray dense = view.copy())
+                            Outcome(() => np.sum(dense)).Should().NotBe(Outcome(() => np.sum(view)), "the control: {0}, copied, has another sum", name);
+                    foreach (var r in Reductions)
+                        foreach (int? axis in new int?[] { null, 0, 1 })
+                            Outcome(() => np.evaluate(r.Node(tree, axis, false))).Should().Be(Outcome(() => r.Function(view, axis, false, null)), "{0} of {1}, axis {2}", r.Name, name, axis?.ToString() ?? "None");
+                }
+        }
+
+        /// <summary>
+        ///     A part of a computed array is a view of something nobody else sees, so the array need not be written: its real parts are
+        ///     streamed whatever the layouts of the operands are. What does not stream gets the view, and the array behind it goes back
+        ///     to the pool.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception for another value, for a sum that wrote the array, or
+        ///     for memory that a call keeps.</exception>
+        /// <remarks>The pool's counters are the process's, so the test runs alone.</remarks>
+        [NDScoped]
+        [TestMethod, DoNotParallelize]
+        public void APartOfAComputedArray_IsAViewOfNothingThatStays()
+        {
+            NDArray z = np.multiply(Values(new[] { 60, 70 }, NPTypeCode.Double, 3), new System.Numerics.Complex(0.3, 1)), row = z["1"].copy(), turned = np.ascontiguousarray(z.T).T;
+            NDExpr product = (NDExpr)z * row + turned;
+            NDArray parts = np.imag(np.add(np.multiply(z, row), turned));
+            foreach (int? axis in new int?[] { null, 0, 1 })
+            {
+                int before = NDExpr.StreamingReductions;
+                Outcome(() => np.evaluate(axis is int a ? NDExpr.Sum(NDExpr.Imag(product), a) : NDExpr.Sum(NDExpr.Imag(product)))).Should().Be(Outcome(() => np.sum(parts, NDAxis.FromNullable(axis))));
+                NDExpr.StreamingReductions.Should().Be(before + 1, "axis {0}", axis?.ToString() ?? "None");
+            }
+
+            long Held() => SizeBucketedBufferPool.Hits + SizeBucketedBufferPool.Misses + SizeBucketedBufferPool.ZeroedAllocs - SizeBucketedBufferPool.Returns - SizeBucketedBufferPool.ReturnsFreed;
+            NDExpr spread = NDExpr.Var(NDExpr.Imag(product), 0);
+            Outcome(() => np.evaluate(spread)).Should().Be(Outcome(() => np.var(parts, 0)));
+            long held = Held();
+            for (int i = 0; i < 100; i++)
+                np.evaluate(spread).Dispose();
+            (Held() - held).Should().BeLessThan(50, "100 calls hold nothing");
+        }
+
+        /// <summary>
+        ///     Over the parts of complex numbers NumPy's loops go in steps of two numbers, and which of several NaN np.max gives, or
+        ///     which of two zeros np.nanmax and np.fmax, depends on that. The parts of an operand and of a computed array give the
+        ///     statement's choice.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception for another choice, or for data that do not show
+        ///     it.</exception>
+        /// <remarks>NumPy 2.5.4 over random arrays of these two kinds: np.max of the real parts and of their copy differ in 9 of 10,
+        ///     np.nanmax in 2 of 10.</remarks>
+        [NDScoped]
+        [TestMethod]
+        public void PartsOfComplexNumbers_AreComparedInNumPysOrder()
+        {
+            var rng = new System.Random(11);
+            double Zero() => rng.Next(2) == 0 ? 0.0 : -0.0;
+            double NaNs() => rng.Next(8) != 0 ? rng.NextDouble() : BitConverter.Int64BitsToDouble(0x7FF8000000000000L | (long)rng.Next(1, 1000) << 20);
+            string[] names = { "min", "max", "nanmin", "nanmax", "ptp", "argmax", "argmin", "sum", "nansum", "mean" };
+            int differ = 0;
+            using (new AssertionScope())
+                foreach (var (kind, value) in new (string, Func<double>)[] { ("zeros", Zero), ("NaN", NaNs) })
+                    foreach (int[] shape in new[] { new[] { 40 }, new[] { 3, 50 }, new[] { 50, 3 }, new[] { 20, 40 }, new[] { 4, 5, 30 } })
+                        for (int rep = 0; rep < 6; rep++)
+                        {
+                            NDArray z = np.array(Enumerable.Range(0, shape.Aggregate(1, (x, y) => x * y)).Select(_ => new System.Numerics.Complex(value(), value())).ToArray()).reshape(shape);
+                            NDArray f = z.copy('F'), other = np.imag(z).copy();
+                            foreach (var (name, tree, view) in new[]
+                                     {
+                                         ("np.real(z)", NDExpr.Real(z), np.real(z)), ("np.imag(f)", NDExpr.Imag(f), np.imag(f)),
+                                         ("np.real(np.conj(z))", NDExpr.Real(NDExpr.Conj(NDExpr.Conj(z))), np.real(np.conj(np.conj(z)))),
+                                     })
+                            {
+                                // (which NaN a sum over every second number keeps is up to np.sum's own loop, and there to the compiler)
+                                foreach (var r in Reductions.Where(r => names.Contains(r.Name) && !(kind == "NaN" && r.Name is "sum" or "mean")))
+                                    for (int axis = -1; axis < shape.Length; axis++)
+                                    {
+                                        int? ax = axis < 0 ? null : axis;
+                                        string expected = Outcome(() => r.Function(view, ax, false, null));
+                                        Outcome(() => np.evaluate(r.Node(tree, ax, false))).Should().Be(expected, "{0} of {1}, {2}, ({3}), axis {4}", r.Name, name, kind, string.Join(",", shape), ax?.ToString() ?? "None");
+                                        differ += Outcome(() => r.Function(view.copy(), ax, false, null)) == expected ? 0 : 1;
+                                    }
+
+                                Outcome(() => np.evaluate(NDExpr.FMax(tree, other))).Should().Be(Outcome(() => np.fmax(view, other)), "np.fmax({0}, y), {1}", name, kind);
+                                Outcome(() => np.evaluate(NDExpr.FMin(other, tree))).Should().Be(Outcome(() => np.fmin(other, view)), "np.fmin(y, {0}), {1}", name, kind);
+                            }
+                        }
+            differ.Should().BeGreaterThan(200, "the data show the difference");
         }
 
         /// <summary>

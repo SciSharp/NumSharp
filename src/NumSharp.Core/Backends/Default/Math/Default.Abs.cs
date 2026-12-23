@@ -75,7 +75,7 @@ namespace NumSharp.Backends
             // way, but routing it through the kernel keeps one code path.)
             if (inputType.IsUnsigned() && resultType == inputType && @out is null && where is null)
             {
-                return Cast(nd, resultType, copy: true);
+                return IdentityLoopResult(nd, resultType, inputCast: false).PyArray_Return();   // in the ufunc's layout
             }
 
             return ExecuteUnaryOp(nd, UnaryOp.Abs, resultType, @out, where);

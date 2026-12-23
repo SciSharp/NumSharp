@@ -1636,7 +1636,26 @@ NDArray normalized = np.evaluate(((NDExpr)image - mean) / std);
 NDArray input = np.evaluate(((NDExpr)bytes / 255.0 - mean) / std, dtype: np.float32);
 ```
 
-Elementwise fusion supports broadcasting, strided operands and an `out=` that overlaps an operand. A root `Sum`, `Prod`, `Min`, `Max`, or `Mean` fuses element evaluation with the reduction; reductions nested inside a larger elementwise expression are intentionally rejected and require two calls.
+An operand that lies in columns beside one that lies in rows is fetched a few rows at a time, transposed, so that each cache line is read once and not once per row:
+
+```csharp
+// 2,000 x 2,000 float64: 8 ms. The two statements take 26.
+NDArray mixed = np.evaluate((NDExpr)a * b.T + c.T);
+```
+
+A reduction at the root of an expression does not write the array it reduces. Its elements are computed a block at a time, in the order they would have in memory, and are reduced while they are in the first-level cache. The operands may lie in any way:
+
+```csharp
+// The squared distances of 16,000 points to a center: 24 us. The three statements take 144.
+NDArray distances = np.evaluate(NDExpr.Sum(NDExpr.Square((NDExpr)points - center), axis: 1));
+
+// One pass, no temporary, for a matrix beside a transposed one as well.
+NDArray trace = np.evaluate(NDExpr.Sum((NDExpr)a * b.T));
+```
+
+That holds for `Sum`, `Mean` and `Prod` of floating-point numbers, `Min`, `Max`, `ArgMax`, `ArgMin`, `Any`, `All`, `CountNonzero` and the mean of a mask. `Var`, `Std`, `Ptp` and the sums of integers are NumPy's functions over the computed array, one temporary. Either way the result has the bits of the statements, because each block is reduced in the order in which NumPy adds, multiplies or compares.
+
+Elementwise fusion supports broadcasting, strided operands and an `out=` that overlaps an operand. Reductions nested inside a larger elementwise expression are intentionally rejected and require two calls.
 
 Text operands (`S`, `U` and `StringDType` arrays, and a C# `string`, which is NumPy's `str`) take every node, as NumPy's own functions do: the six comparisons, the truth value (the logical nodes, `Where`'s condition, `Any` / `All` / `CountNonzero`), `IsNaN`, `Cast` to and from text, the `np.strings` functions (`NDExpr.StrLen`, `NDExpr.IsAlpha` … `NDExpr.IsNumeric`, `NDExpr.Find`, `NDExpr.RFind`, `NDExpr.Count`, `NDExpr.Index`, `NDExpr.RIndex`, `NDExpr.StartsWith`, `NDExpr.EndsWith`), the concatenation (`+`), the `StringDType` repeat (`*`), `Maximum` / `Minimum` over `StringDType`, `Where` with text branches (NumPy's promotion of the branches) and the root reductions (`ArgMax` / `ArgMin` over every class, `Sum` / `Max` / `Min` over `StringDType`). When the program is built, each node over text is cut out of the tree: per call it runs first as NumPy's own function over whole arrays (its kernels, its `StringDType` NA rules and its errors; a computed argument such as a search's `start` is evaluated first, into the temporary NumPy would hold). A numeric result is one more operand of the fused numeric pass; a text result is read by the later text nodes or is the answer itself, which `out=`, `where=`, `dtype=` and `order=` then shape. A text value is an input, not IL, so one compiled program serves every literal and every width:
 
@@ -1672,17 +1691,17 @@ The current [fusion benchmark report](https://scisharp.github.io/NumSharp/docs/r
 
 The allocating comparisons above are the fair fusion ratios. The separate `a*b+c, out=` case is a one-pass write into a preallocated result and measures **3.26 ms**; the report deliberately gives it no unfused ratio because an `out=` spelling of the unfused chain is still two passes.
 
-Fusion is not automatically faster for every layout. The same benchmark applies `a*b+c` to three operands with the same 2-D layout:
+Fusion pays on every layout, but not equally. The same `a*b+c` over three operands with the same 2-D layout, 2,000 x 2,000 `float64`:
 
 | Operand layout | Fused | Unfused | Fusion speedup |
 |----------------|------:|--------:|---------------:|
-| C-contiguous | 3.38 ms | 5.75 ms | **1.70×** |
-| F-contiguous | 11.74 ms | 17.66 ms | **1.50×** |
-| Transposed | 11.71 ms | 17.48 ms | **1.49×** |
-| Strided (`[:, ::2]`) | 11.64 ms | 4.76 ms | **0.41×** |
-| Broadcast (stride 0) | 2.02 ms | 7.72 ms | **3.81×** |
+| C-contiguous | 3.80 ms | 6.02 ms | **1.58×** |
+| F-contiguous | 3.67 ms | 6.25 ms | **1.70×** |
+| Transposed | 3.61 ms | 6.08 ms | **1.68×** |
+| Strided (`[:, ::2]`) | 3.21 ms | 4.54 ms | **1.41×** |
+| Broadcast (stride 0) | 1.05 ms | 4.03 ms | **3.84×** |
 
-The broadcast case is the largest win because the fused kernel repeatedly consumes a stride-0 value without writing intermediates. The strided case is the important counterexample: the current fused scalar-strided route is about **2.44× slower** than the unfused chain (`1 / 0.41`). Treat fusion as a memory-traffic opportunity, not a guarantee; benchmark the exact dtype and layout, and keep this regression visible when changing the general stride path.
+The broadcast case is the largest win: the repeated row is written out once and read from the first-level cache, and there are no intermediates. The strided one is the smallest, because both routes read the elements one by one from cache lines they use half of. Treat fusion as a memory-traffic opportunity, and benchmark the exact dtype, layout and size you have.
 
 The canonical NDIter benchmark also contains `fuse7`, a lower-level eight-operand inner loop that adds seven `float64` arrays in one pass and compares it with six chained `np.add(..., out=...)` calls. Its current NumPy÷NumSharp dividend is **1.41× at 100K, 1.69× at 1M, and 2.02× at 10M**. That case validates the iterator/kernel mechanism directly; the `np.evaluate` table above is the user-facing production evidence.
 
@@ -1697,7 +1716,7 @@ Several APIs use focused kernels because their loop shape is more specific than 
 
 The last column uses the [unified benchmark report](https://scisharp.github.io/NumSharp/docs/benchmark-matrix.html), where the ratio is **NumPy ÷ NumSharp**. Do not compare those ratios directly with the dedicated fusion table's unfused-NumSharp baseline.
 
-Weighted `np.average` used a fused weighted-sum kernel (`DirectILKernelGenerator.WeightedSum.cs`, both sums in one four-operand pass) until 2026-10-27. Its several SIMD partial sums are not NumPy's pairwise order, so its results were a few ULP off NumPy's; np.average now runs NumPy's composition (the weight sum, then `np.multiply(a, w, dtype=result_dtype).sum(axis)`), and where both operands share their dimensions and memory order it streams the products into that sum through `np.evaluate`, the general expression fusion above. The kernel remains public API.
+Weighted `np.average` used a fused weighted-sum kernel (`DirectILKernelGenerator.WeightedSum.cs`, both sums in one four-operand pass) until 2026-10-27. Its several SIMD partial sums are not NumPy's pairwise order, so its results were a few ULP off NumPy's; np.average now runs NumPy's composition (the weight sum, then `np.multiply(a, w, dtype=result_dtype).sum(axis)`), and for `float32`, `float64` and `complex128` it streams the products into that sum through `np.evaluate`, the general expression fusion above, one weight per row or column included. The kernel remains public API.
 
 ---
 

@@ -9,11 +9,14 @@ namespace NumSharp.Tests
         // ============================================================================
         //  FINDING 13: fused reductions kept two promises for one layout and two dtypes only.
         //
-        //  STILL OPEN: "one pass, no temporary" (evaluate.md, the class docs) holds when every operand is dense in ONE memory
-        //  order (CanStreamChild). A row or column broadcast over a matrix, some columns of a wider array, a stride, a
-        //  reversed axis, a C array beside an F one: the child is written out, a temporary of the operands' size, and the call
-        //  gains nothing over its statements (0.8 to 1.5 times their time, reversed axes the slowest). The fix: feed the
-        //  stream from the 2-D block driver when the operands do not form one run.
+        //  FIXED 2026-12-23 (DefaultEngine.Evaluate.Stream.Child.cs): "one pass, no temporary" held when every operand was
+        //  dense in ONE memory order. A row or column broadcast over a matrix, some columns of a wider array, a stride, a
+        //  reversed axis, a C array beside an F one: the child was written out, a temporary of the operands' size, and the call
+        //  gained nothing over its statements (0.8 to 1.5 times their time, reversed axes the slowest). What a reduction adds
+        //  to what follows from the array NumPy's statements would leave, its dimensions and the order of its axes in memory,
+        //  and not from where the operands lie: so that array is described and computed run by run in its own order, each
+        //  operand handing out its elements in it (the runs of NDIter.Execution.Runs.cs). The squared distances of 16,000
+        //  points to a center take 24 us (140 before, 144 for the statements).
         //
         //  FIXED 2026-12-22 (DefaultEngine.Evaluate.Reduce.cs): what does not stream is NumPy's function over the reduced
         //  array, and a plain array is that function itself. Before, 15 reductions over a computed child (flat / axis 0 /
@@ -25,16 +28,18 @@ namespace NumSharp.Tests
         // ============================================================================
 
         /// <summary>
-        ///     A flat <c>Sum</c> of a computed expression takes no buffer of the operands' size, whatever their layout. Today
-        ///     only operands dense in one common order are streamed; the others allocate a temporary, as the statements do.
+        ///     Regression pin (fixed 2026-12-23): a reduction of a computed expression takes no buffer of the operands' size,
+        ///     whatever their layout. Only operands dense in one common order were streamed; for the others the call allocated a
+        ///     temporary, as the statements do.
         /// </summary>
         /// <exception cref="Exception">The assertion framework's failure exception while a layout allocates more buffers
         ///     than the dense case.</exception>
         /// <remarks>
         ///     Counted exactly: the pool's buffer takes of one warmed-up call, compared with the dense call's (the result's own
-        ///     buffer). The counters are process-wide, so the test runs alone.
+        ///     buffer). The counters are process-wide, so the test runs alone. The values, over every reduction, dtype and pair of
+        ///     layouts: <c>NDEvaluateReductionTests.AnyTwoLayouts_AreReducedAsTheirProduct_WithoutWritingIt</c>.
         /// </remarks>
-        [TestMethod, DoNotParallelize, OpenBugs(IssueUrl = "ndexpr-weakspots-2026-12-22-reduction-materializes")]
+        [TestMethod, DoNotParallelize]
         public void SumOfAnExpression_NeedsNoTemporary_OnAnyLayout()
         {
             using var m = Spread(4096, 0.1, 0.9, NPTypeCode.Double, 1).reshape(64, 64);
@@ -49,7 +54,11 @@ namespace NumSharp.Tests
 
             long Takes(NDExpr tree) => BuffersTakenBy(() => np.evaluate(tree).Dispose());
 
-            long dense = Takes(NDExpr.Sum((NDExpr)m * m2));
+            var reductions = new (string Name, Func<NDExpr, NDExpr> Of)[]
+            {
+                ("sum", e => NDExpr.Sum(e)), ("sum of each row", e => NDExpr.Sum(e, -1)), ("sum of each column", e => NDExpr.Sum(e, 0)), ("mean", e => NDExpr.Mean(e)),
+                ("largest", e => NDExpr.Max(e)), ("largest of each column", e => NDExpr.Max(e, 0)), ("count", e => NDExpr.CountNonzero(e)),
+            };
             using (new AssertionScope())
             {
                 foreach (var (layout, child) in new (string, NDExpr)[]
@@ -61,8 +70,11 @@ namespace NumSharp.Tests
                              ("a C matrix and a transposed one", (NDExpr)m * transposed),
                          })
                 {
-                    long takes = Takes(NDExpr.Sum(child));
-                    takes.Should().BeLessThanOrEqualTo(dense, "the sum of {0} is one pass too, with no buffer but the result's", layout);
+                    foreach (var (name, of) in reductions)
+                    {
+                        long dense = Takes(of((NDExpr)m * m2)), takes = Takes(of(child));
+                        takes.Should().BeLessThanOrEqualTo(dense, "the {0} of {1} is one pass too, with no buffer but the result's", name, layout);
+                    }
                 }
             }
         }

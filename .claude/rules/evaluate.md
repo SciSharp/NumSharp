@@ -34,8 +34,9 @@ factories, arguments, `ReduceNode`, `WeightedAverageNode`), `NDExpr.Statements.c
 parts that run as NumPy statements), `NDExpr.{Program,Structure,Params}.cs` (programs, the structural cache, parameters),
 and the host `Backends/Default/Math/DefaultEngine.Evaluate*.cs` (`.cs` the entry, the elementwise pass and the weighted
 average; `.Reduce.cs` the reductions' two routes; `.StatementPlan.cs` the statements before the kernel; `.Statements.cs` a
-statement's operand; `.Steps.cs` which loop NumPy runs; `.Layouts.cs` the memory order of a result; `.Stream.cs`, `.Stream.Product.cs`, `.ArgStream.cs`, `.MinMax.cs`, `.MinMaxAxis.cs` the streams;
-`.Trivial.cs`; `.Text.cs`). The kernels' loops: `Backends/Kernels/Direct/DirectILKernelGenerator.FusedLoop.cs`; the engine's
+statement's operand; `.Steps.cs` which loop NumPy runs; `.Layouts.cs` the memory order of a result; `.Stream.Child.cs` the array a
+reduction streams, described, and any run of it; `.Stream.cs`, `.Stream.Product.cs`, `.ArgStream.cs`, `.MinMax.cs`,
+`.MinMaxAxis.cs` the streams' schedules; `.Trivial.cs`; `.Text.cs`). The kernels' loops: `Backends/Kernels/Direct/DirectILKernelGenerator.FusedLoop.cs`; the engine's
 functions as inner loops: `DefaultEngine.InnerLoops.cs`, over any strides through `Backends/Kernels/StagedLoop.cs`. What hands
 short rows to them: `Backends/Iterators/NDIter.Execution.Runs.cs`, `Backends/Kernels/RowCopy.cs`. Semantics
 are pinned in `NDEvaluateTests.cs`.
@@ -163,17 +164,25 @@ are pinned in `NDEvaluateTests.cs`.
   the iterator hands out a row at a time. `NDIterRef.ForEachRun` hands them to the kernel as a few long runs instead. In the
   order of the iteration each operand is, for itself, ADJACENT (used where it lies), ONE VALUE (step 0), REPEATING (its few
   elements written out over and over once, up to 4 KB) or APART (copied into a block by `RowCopy`, many rows per call; in place
-  when the run lies within one row). `RunOperand` answers for any axes and any run.
+  when the run lies within one row). `RunOperand` answers for any axes and any run, for the streamed reductions too.
+- An operand that lies in COLUMNS (a matrix beside its transpose: its elements are adjacent along an outer axis) is apart in
+  the worst way, one element of each cache line per row. A few of its rows are fetched together, transposed
+  (`DirectILKernelGenerator.TransposeTile`), into a PANEL, column by column as they are asked for (`UsesPanel`: at least 4 rows
+  and 256 columns; 32 rows, 16 from 8 KB a row on). The order of the iteration stays: a delegate still sees the elements one
+  after another. `Reach(start)` says how far a run may go, which is to a panel's end and to the end of a long row that is read
+  in place: ask it before `Run`. Only an operand that is APART gets a panel; a repeating one has a pattern for its memory.
 - So a kernel sees runs, never rows: an element must get the same bits wherever in a run it lies. No kernel needs a second loop.
 - The limits are measured (the constants of `NDIterRef`): 12 rows and more, of 2 KB at most, of which 768 bytes are copied at
-  most; an operand in steps does not count, for a kernel reads it one by one as well. Beyond them there is a call per row.
+  most; an operand in steps does not count, for a kernel reads it one by one as well. Beyond them there is a call per row. An
+  operand with a panel lifts all three: a row of any length is then cut into even pieces of up to 8 KB that end with it.
 - A result of another dtype (`dtype=`, `out=`) is converted run by run on its way out, for every shape. The buffered iterator is
   left for `where=` with a cast.
 - An output that is repeated along an axis keeps a call per row: somebody's own reduction. An iterator without
   `COPY_IF_OVERLAP` asks `OutputSharesMemory` first (`ExecuteExpression`): a row computed from the row before it is an
   accumulation. `np.where` runs its kernel this way too.
 - `NDIterRef.RunCalls` counts the calls on this thread, for tests.
-- Gates: `NDEvaluateShortRowTests` (every pair of eleven layouts, the limits, casts, results into slices, aliases, failures),
+- Gates: `NDEvaluateShortRowTests` (every pair of eleven layouts, operands in columns, the limits, casts, results into slices,
+  aliases, failures),
   `NDIterRunsTests`, `RowCopyTests` (against inaccessible pages), `OpenBugs.NDExpr.ShortRows.cs`.
 
 ## Operands that stand still (`np.power`, `np.clip`)
@@ -215,9 +224,12 @@ are pinned in `NDEvaluateTests.cs`.
   (`MaterializeChildNumPyLayout`) and a described operand (`NumPyResultLayout`) all ask it. Never take an order over the leaves.
 - `NDExpr.ResultLayout` names the functions with a rule of their own (`NDExprLayout`): `np.select` is row-major, `astype`
   sorts the strides (a repeated axis, stride 0, comes out innermost), `np.real` / `np.imag` are views, `np.imag` of real
-  numbers is row-major unless the operand is column-major. A new node that is not a ufunc states its rule there.
-- `where=` is an operand of the last statement and votes with it. A reduction streams over a shared column-major or permuted
-  order only when every statement keeps it (`KeepOneOrder`).
+  numbers is row-major unless the operand is column-major, and `np.round` has three ways (`OfRound`): a copy like astype's for
+  complex numbers and for integers that keep their digits, the rint ufunc without decimals, row-major unless column-major with
+  some. A new node that is not a ufunc states its rule there.
+- `where=` is an operand of the last statement and votes with it. The array a reduction streams lies in the order this gives
+  (`TryDescribe`); operands that are dense in one common order leave nothing to ask when every statement keeps it
+  (`KeepOneOrder`).
 - Gates: `NDEvaluateStatementLayoutTests`, `NDEvaluateLayoutTests`, corpus block C18 (random expressions with their strides and sums).
 
 ## `np.select`
@@ -351,9 +363,13 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
   (`DefaultEngine.Evaluate.Reduce.cs`). Two routes, and nothing else computes a reduction:
   - the STATEMENT (`ReduceStatement`): the engine's function over `t`. A plain leaf is handed over as it is, every layout,
     no copy; a computed tree is evaluated over exactly the inputs it reads, in the layout NumPy's ufunc allocates
-    (`StatementOperand`), so an operand of a positional list the tree does not read takes no part;
-  - STREAMED (`TryStreamReduction`): `t` is never written. The tree's kernel produces it block by block into L1 scratch
-    (8 KB, on a cache line: `OnCacheLine`), and each block is folded in the schedule NumPy's function runs over `t`.
+    (`StatementOperand`), so an operand of a positional list the tree does not read takes no part; `np.real` / `np.imag` of
+    complex numbers reach the function as the view NumPy holds, of the caller's array or of a temporary;
+  - STREAMED (`TryStreamReduction`): `t` is described and never written. Which element NumPy's function adds to which follows
+    from `t`'s dimensions and the order of its axes in memory (`StreamedArray`), and from nothing about the operands. The
+    tree's kernel computes `t` block by block in that order into L1 scratch (`NDExprChildStream`, 8 KB, on a cache line:
+    `OnCacheLine`), each operand handing out its elements in it as for a run (above), and each block is folded in the schedule
+    the function runs over `t`. A stream owns pool memory when many operands lie apart: `Dispose` it in a `finally`.
 - A factory has its np.* function's signature without `out=`: NumPy's names, order and defaults, as np.*'s overload trio
   (`NDAxis? axis = null`, `int axis`, `int[] axis`; argmax / argmin `int?`), held by reflection in
   `NDEvaluateReductionKeywordTests`. What is an array in NumPy is an expression here (`where:`, `initial:`, `mean:`,
@@ -367,17 +383,19 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
 - The engine's OWN functions reach the streams through `TryStream(tree)` (np.sum / np.any / np.all of masks), never through
   np.evaluate: it answers a reduction of a plain array by calling them, and the two would recurse until the stack ends.
 - What streams: a call in the function's default loop (no `initial` / `where` / `mean`, no other `dtype`) over one axis or
-  every axis, a tuple that names one or all of them included, of operands of ONE shape the tree reads, dense in one shared
-  memory order (C or F, an F walk being the C walk
-  of the reversed dims; any axis permutation for a flat reduction, which NumPy's K order coalesces into one run). Then:
-  `Sum` / `Mean` of float32 / float64 / complex128 (the host drives the pairwise recursion, a leaf at most a block), `Prod`
-  of float32 / float64, `Min` / `Max` / `NanMin` / `NanMax` of the numeric dtypes with a lane schedule
-  (`NumPyMinMaxReduce`), `Any` / `All` / `CountNonzero` and the sum and mean of a mask (byte scans), the flat `Mean` of
-  integers, `ArgMax` / `ArgMin` over C-ordered operands. Everything else (float16, decimal, integer sums, `Ptp`, `Var`,
-  `Std`, a float `NanMean`, a broadcast, strided or mixed-order operand) is the statement.
+  every axis, a tuple that names one or all of them included, whatever the layouts of the operands: dense in one order or in
+  several, strided, reversed, broadcast. Then: `Sum` / `Mean` of float32 / float64 / complex128 (the host drives the pairwise
+  recursion, a leaf at most a block), `Prod` of float32 / float64, `Min` / `Max` / `NanMin` / `NanMax` of the numeric dtypes
+  with a lane schedule (`NumPyMinMaxReduce`), `Any` / `All` / `CountNonzero` and the sum and mean of a mask (byte scans), the
+  flat `Mean` of integers, `ArgMax` / `ArgMin` where `t` is row-major (they count in that order). Everything else (float16,
+  decimal, integer sums, `Ptp`, `Var`, `Std`, a float `NanMean`) is the statement, and so is `t` itself being an operand or a
+  view of one that is not dense (`NDExprLayouts.LiesInAnInput`): NumPy reduces that where it lies, in loops that follow its
+  strides. `Min` / `Max` over the parts of complex numbers never stream (`IsOfHalves`): NumPy's loop steps over two numbers
+  there and gives another one of several NaN or zeros.
 - A stream keeps the function's NaN, payload and sign, not only its value, which the oracle cannot see: a commutative
   operation written plainly leaves the choice to RyuJIT. Products run np.prod's own kernels over each block
-  (`NumPyMultiplyLoops`; rows eight chains at a time). Gate:
+  (`NumPyMultiplyLoops`; rows eight chains at a time); where a pairwise sum is split, the right half's NaN survives for
+  float32 / float64 and the left one's for complex128, as in np.sum's folds. Gate:
   `NDEvaluateReductionTests.StreamedReductions_KeepTheirFunctionsNaN`.
 - The flat `Mean` of integers produces the child at its OWN dtype (a cast inside the tree would be a loop of its own) and
   sums it as integers while no partial sum can pass 2^53 (every order is exact), else as NumPy does: one pairwise sum per
@@ -402,14 +420,15 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
   reduced shape, and a zero total weight (an empty input included) raises `ZeroDivisionError`. Gates:
   `NDEvaluateAverageTests`, corpus blocks C8 and C11.
 - Results: an array of the caller's own, writeable, 0-d included (NumPy's scalar stand-ins are read-only;
-  `AsOwnWriteableResult`), in the layout NumPy's reduction allocates. A stream writes in the operands' K order, so
-  `InReductionLayout` only relabels it.
+  `AsOwnWriteableResult`), in the layout NumPy's reduction allocates (`StreamedArray.Reduced`). A stream writes in the
+  array's memory order, so `InReductionLayout` only relabels it for `keepdims`.
 - `out=` follows the FUNCTION's rule: np.sum picks its loop from it and stores unsafely (`np.sum(float32, out=float64)` adds
   in float64), np.argmax takes a safe cast to intp. An explicit `casting=`, which NumPy's reductions do not have, is
   np.evaluate's own promise instead: the natural result written under that rule, the dtype and the shape checked before
   anything is computed (`ValidateReduceOut`, NumPy's texts). np.count_nonzero has no `out=`: a count is written under
   `same_kind`.
-- Gates: `NDEvaluateReductionTests` (every reduction x 15 dtypes x layouts x axes against its function),
+- Gates: `NDEvaluateReductionTests` (every reduction x 15 dtypes x layouts x axes against its function; over products of any two
+  layouts, which must stream wherever two row-major factors do),
   `NDEvaluateReductionKeywordTests` (every keyword and kind of axis), `NDEvaluateMinMaxTests`, `NDEvaluateStreamingTests`,
   corpus blocks C9 (signed zeros kept), C12 (2,130 cells against NumPy) and C13 (3,104: the keywords, tuple axes). `MisalignedRegistry` excuses no evaluate reduction. Hooks: `NDExpr.DisableStreamingReduce`,
   `DisableExactMinMax`, `StreamingReductions`.
@@ -432,9 +451,9 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
   `NDEvaluateVectorTests` (vector == scalar byte for byte, the plan verdicts).
 - Result layout is NumPy's. A fresh elementwise result of the caller's `order='K'` (the default) lies as the last of
   NumPy's statements leaves it (see "How the results lie in memory"); `'A'` is F only when every input is strictly F, `'C'` /
-  `'F'` force. A streamed reduction finishes in NumPy's reduce layout (`NumPyReduceLayout`: the child's K order with the axis
-  removed, or kept at extent 1 at its memory position — `np.sum(t, axis=0, keepdims=True)` of a (3,4,2) transpose has
-  strides (32,8,32); C for `ArgMax` / `ArgMin`).
+  `'F'` force. A streamed reduction finishes in NumPy's reduce layout (`StreamedArray.Reduced`: the order of the reduced array
+  with the axis removed, or kept at extent 1 at its memory position — `np.sum(t, axis=0, keepdims=True)` of a (3,4,2)
+  transpose has strides (32,8,32); C for `ArgMax` / `ArgMin`).
 - Trivially iterable calls skip NDIter (`DefaultEngine.Evaluate.Trivial.cs`, a port of NumPy's
   `try_trivial_single_output_loop`): identical dims on every non-0-d operand, each 1-D (any stride) or contiguous in one
   shared C/F order, no cast / `dtype=` / `where=`, and a provided `out` overlapping an input only exactly → the fused

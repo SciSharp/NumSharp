@@ -133,21 +133,26 @@ namespace NumSharp.Tests.Backends.Iterators
             }
         }
 
+        /// <summary>
+        ///     The sum of a product is streamed however its operands lie: column-major, contiguous parts of a longer array, beside a
+        ///     0-d array, one of each order, every second element. It gives the bytes of the sum over the written product.
+        /// </summary>
+        /// <exception cref="Exception">The assertion failure when a product is written, or for another sum.</exception>
         [TestMethod]
-        public void Flat_FContiguousOffsetSliceAndParameter_Stream_MixedAndStrided_FallBack()
+        public void Flat_FContiguousOffsetSliceParameterMixedAndStrided_Stream()
         {
             var c = Pool(new long[] { 37, 129 }, NPTypeCode.Double, 11);
             var f = np.asfortranarray(Pool(new long[] { 37, 129 }, NPTypeCode.Double, 12));
             var f2 = np.asfortranarray(Pool(new long[] { 37, 129 }, NPTypeCode.Double, 13));
             AssertSameBothWays(() => NDExpr.Sum((NDExpr)f * f2), expectStream: true);    // all-F: memory order
-            AssertSameBothWays(() => NDExpr.Sum((NDExpr)c * f), expectStream: false);    // mixed order → materialize
+            AssertSameBothWays(() => NDExpr.Sum((NDExpr)c * f), expectStream: true);     // mixed order: the product would be C
 
             var big = Pool(new long[] { 6000 }, NPTypeCode.Double, 14);
             var s1 = big["17:4017"];
             var s2 = big["900:4900"];
             AssertSameBothWays(() => NDExpr.Sum((NDExpr)s1 * s2), expectStream: true);  // contiguous views at offsets
             var st = big["::2"];
-            AssertSameBothWays(() => NDExpr.Sum((NDExpr)st * st), expectStream: false);  // strided → materialize
+            AssertSameBothWays(() => NDExpr.Sum((NDExpr)st * st), expectStream: true);   // strided: the product would be dense
 
             var k = NDArray.Scalar(1.25);                                                  // 0-d → hoisted parameter
             AssertSameBothWays(() => NDExpr.Mean((NDExpr)c * k), expectStream: true);
@@ -218,14 +223,17 @@ namespace NumSharp.Tests.Backends.Iterators
             }
         }
 
+        /// <summary>The sums along either axis of a product of a row-major and a column-major matrix are streamed, with the bytes of
+        ///     the sums over the written product.</summary>
+        /// <exception cref="Exception">The assertion failure when the product is written, or for another sum.</exception>
         [TestMethod]
-        public void Axis_MixedOrderInputs_FallBack()
+        public void Axis_MixedOrderInputs_Stream()
         {
-            // One C and one F operand share no memory order, so neither stream applies: the materialize route runs.
+            // One C and one F operand share no memory order. Their product would be C-ordered, and is walked so.
             var c = Pool(new long[] { 30, 40 }, NPTypeCode.Double, 21);
             var f = np.asfortranarray(Pool(new long[] { 30, 40 }, NPTypeCode.Double, 22));
-            AssertSameBothWays(() => NDExpr.Sum((NDExpr)c * f, 0), expectStream: false);
-            AssertSameBothWays(() => NDExpr.Sum((NDExpr)c * f, 1), expectStream: false);
+            AssertSameBothWays(() => NDExpr.Sum((NDExpr)c * f, 0), expectStream: true);
+            AssertSameBothWays(() => NDExpr.Sum((NDExpr)c * f, 1), expectStream: true);
         }
 
         [TestMethod]

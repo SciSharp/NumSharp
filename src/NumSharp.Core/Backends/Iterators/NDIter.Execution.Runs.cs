@@ -23,6 +23,11 @@ using NumSharp.Backends.Unmanaged.Pooling;
 //     APART       anything else: three of six columns, a column beside a matrix, a reversed axis. Each run is copied into a block
 //                 first (RowCopy.cs), unless it lies within one row, and a result that lies so is copied out of one
 //
+// A matrix beside its transpose is apart in the worst way: the elements of one row lie a row's length from each other, each in a
+// cache line of its own and, in a large matrix, on a page of its own, while the next element of that line is needed only a whole row
+// later. It is the ROWS that are adjacent there, so a few of them are fetched at a time, transposed, into a PANEL, and the runs are
+// read from that.
+//
 // The kernel then runs over a few hundred adjacent elements at a time, at the speed of a contiguous call. What a row is does not
 // matter to it: the value of an element depends on the elements of its operands and on nothing else.
 //
@@ -59,14 +64,34 @@ namespace NumSharp.Backends.Iteration
     internal unsafe struct RunOperand
     {
         /// <summary>The bytes of a repeating operand's elements for which a pattern is written.</summary>
-        private const int LargestPattern = 4096;
+        internal const int LargestPattern = 4096;
+
+        /// <summary>From this length on, a row is read where it lies, and a run that would go on into the next one is cut.</summary>
+        private const int LongRowBytes = 1024;
+
+        /// <summary>The rows a run has to span for the lines of an operand that lies in columns to be used up while it is copied
+        ///     together. Where it spans fewer, more rows than that are fetched into a panel.</summary>
+        private const int RowsOfALine = 8;
+
+        /// <summary>The columns from which on a panel pays: the lines of fewer are still in the cache when the next row needs
+        ///     them.</summary>
+        private const int ColumnsOfAPanel = 256;
+
+        /// <summary>The elements of the smallest iteration in which an operand can have a panel.</summary>
+        internal const int LeastPanel = RowsOfALine / 2 * ColumnsOfAPanel;
 
         private readonly byte* _first;      // the iteration's first element
         private readonly long* _extents;    // its own axes, outermost first: two along which it steps as along one are one
         private readonly long* _steps;      // in bytes
         private readonly int _axes;
         private readonly long _period;      // the elements after which it begins again, when it repeats
-        private byte* _block;               // the pattern, or room for one run; null while there is none
+        private readonly int _along;        // the axis along which its elements are adjacent, when that is not the innermost; else -1
+        private readonly long _inside;      // the elements of the iteration for one step along that axis
+        private byte* _block;               // the pattern, the panel, or room for one run; null while there is none
+        private long _panelRows;            // the rows of a panel; 0 for none
+        private long _from, _until;         // the elements of the rows the panel is for,
+        private byte* _corner;              // where the first of them lies,
+        private long _low, _high;           // and the columns of theirs it holds
 
         /// <summary>An element's bytes.</summary>
         internal readonly int Size;
@@ -85,13 +110,15 @@ namespace NumSharp.Backends.Iteration
         /// <param name="steps">The operand's step along each, in bytes. Overwritten with its own axes, like
         ///     <paramref name="extents"/>: both must live as long as the operand is used.</param>
         /// <param name="extents">Room for <paramref name="ndim"/> numbers.</param>
-        internal RunOperand(byte* first, int size, int ndim, long* shape, long* steps, long* extents)
+        /// <param name="written">Whether its elements are written, from <see cref="Room"/>. Others are read, by <see cref="Run"/>.</param>
+        internal RunOperand(byte* first, int size, int ndim, long* shape, long* steps, long* extents, bool written = false)
         {
             _first = first;
             _extents = extents;
             _steps = steps;
-            _block = null;
-            _period = 0;
+            _block = _corner = null;
+            _period = _inside = _panelRows = _from = _until = _low = _high = 0;
+            _along = -1;
             Size = size;
             RepeatsItself = false;
             int axes = 0;
@@ -116,15 +143,25 @@ namespace NumSharp.Backends.Iteration
             else
             {
                 Kind = RunKind.Apart;
-                if (steps[0] != 0)
+                if (steps[0] == 0)
+                {
+                    long period = 1;
+                    for (int d = 1; d < axes; d++)
+                        period *= extents[d];
+                    if (period <= LargestPattern / size)
+                    {
+                        _period = period;
+                        Kind = RunKind.Repeating;
+                        return;
+                    }
+                }
+
+                if (written || Math.Abs(steps[axes - 1]) <= size)
                     return;
-                long period = 1;
-                for (int d = 1; d < axes; d++)
-                    period *= extents[d];
-                if (period > LargestPattern / size)
-                    return;
-                _period = period;
-                Kind = RunKind.Repeating;
+                long inside = extents[axes - 1];
+                for (int d = axes - 2; d >= 0 && _along < 0; inside *= extents[d--])
+                    if (Math.Abs(steps[d]) == size)
+                        (_along, _inside) = (d, inside);
             }
         }
 
@@ -137,6 +174,18 @@ namespace NumSharp.Backends.Iteration
         internal readonly long CopiedBytes(long width)
             => Kind == RunKind.Apart && (_steps[_axes - 1] == 0 || Math.Abs(_steps[_axes - 1]) == Size) ? width * Size : 0;
 
+        /// <summary>
+        ///     Whether it lies in columns and runs of a length are too short for that: they would leave most of each cache line for
+        ///     later. Its rows are then fetched together, for which some of them have to be there.
+        /// </summary>
+        /// <param name="longest">The elements of the longest run.</param>
+        /// <returns>True for an operand that <see cref="Prepare"/> gives a panel, and <see cref="Reach"/> an end.</returns>
+        internal readonly bool UsesPanel(long longest)
+            => _along >= 0 && _extents[_along] >= RowsOfALine / 2 && _inside >= ColumnsOfAPanel && _inside * RowsOfALine > longest;
+
+        /// <summary>The rows of a panel: as many as leave it within a quarter of a megabyte, of 32 and 16.</summary>
+        private readonly long RowsOfAPanel => Math.Min(_extents[_along], _inside * Size <= 8192 ? 32 : 16);
+
         /// <summary>The memory its runs need, in bytes.</summary>
         /// <param name="longest">The elements of the longest run.</param>
         /// <returns>0 for one that is used where it lies, else a multiple of 32, the space <see cref="RowCopy"/> writes past a
@@ -145,6 +194,8 @@ namespace NumSharp.Backends.Iteration
         {
             if (Kind is RunKind.Adjacent or RunKind.OneValue)
                 return 0;
+            if (UsesPanel(longest))
+                return (RowsOfAPanel * _inside * Size + 63) & -64;
             // A run may begin at any element of the pattern.
             long elements = Kind == RunKind.Repeating ? (longest / _period + 2) * _period : longest;
             return (elements * Size + RowCopy.Slack + 31) & -32;
@@ -156,20 +207,48 @@ namespace NumSharp.Backends.Iteration
         internal void Prepare(byte* memory, long longest)
         {
             _block = memory;
+            _panelRows = UsesPanel(longest) ? RowsOfAPanel : 0;
+            _from = _until = _low = _high = 0;
             if (Kind != RunKind.Repeating)
                 return;
             Move(0, _period, memory, outwards: false);   // once through, from the first element on
             RowCopy.Repeat(memory, _period * Size, longest / _period + 2);
         }
 
+        /// <summary>
+        ///     How far a run should go: to the end of a row that is long enough to be read where it lies, and to the end of the rows
+        ///     that are in the panel, where it must.
+        /// </summary>
+        /// <param name="start">The first element's place in the iteration.</param>
+        /// <returns>The elements up to there; as many as there can be for any other operand.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal long Reach(long start) => Kind != RunKind.Apart ? long.MaxValue : ReachApart(start);
+
+        /// <summary><see cref="Reach"/> of an operand whose elements lie apart.</summary>
+        /// <param name="start">The first element's place in the iteration.</param>
+        /// <returns>The elements up to there.</returns>
+        private long ReachApart(long start)
+        {
+            if (_panelRows > 0)
+            {
+                if (start < _from || start >= _until)
+                    Turn(start);
+                return _until - start;
+            }
+
+            long width = _extents[_axes - 1], step = _steps[_axes - 1];
+            return (step == Size || step == 0) && width >= LongRowBytes / Size ? width - start % width : long.MaxValue;
+        }
+
         /// <summary>A run of its elements.</summary>
         /// <param name="start">The first element's place in the iteration.</param>
-        /// <param name="count">The elements, at least 1 and at most the longest run <see cref="Prepare"/> was told of.</param>
+        /// <param name="count">The elements, at least 1, at most the longest run <see cref="Prepare"/> was told of and at most what
+        ///     <see cref="Reach"/> says.</param>
         /// <param name="step">Receives the bytes from one to the next: an element's, or 0 for one value.</param>
         /// <returns>The address of the first. The elements are only to be read, and those in the block stay until the next run is
         ///     asked for.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal readonly byte* Run(long start, long count, out long step)
+        internal byte* Run(long start, long count, out long step)
         {
             step = Size;
             if (Kind == RunKind.Adjacent)
@@ -187,8 +266,14 @@ namespace NumSharp.Backends.Iteration
         /// <param name="count">The number of elements.</param>
         /// <param name="step">Receives the bytes from one to the next.</param>
         /// <returns>The address of the first.</returns>
-        private readonly byte* Together(long start, long count, out long step)
+        private byte* Together(long start, long count, out long step)
         {
+            if (_panelRows > 0)
+            {
+                step = Size;
+                return FromPanel(start, count);
+            }
+
             int inner = _axes - 1;
             long width = _extents[inner], at = start % width;
             step = _steps[inner];
@@ -209,6 +294,82 @@ namespace NumSharp.Backends.Iteration
             step = Size;
             Move(start, count, _block, outwards: false);
             return _block;
+        }
+
+        /// <summary>Turns the panel to the rows around an element. None of them is fetched yet.</summary>
+        /// <param name="start">The element's place in the iteration.</param>
+        private void Turn(long start)
+        {
+            long all = _extents[_along] * _inside, outside = start / all, row = (start - outside * all) / _inside / _panelRows * _panelRows;
+            _from = outside * all + row * _inside;
+            _until = _from + Math.Min(_panelRows, _extents[_along] - row) * _inside;
+            _low = _high = 0;
+            _corner = _first + row * _steps[_along];
+            for (int d = _along - 1; d >= 0; d--)
+            {
+                long next = outside / _extents[d];
+                _corner += (outside - next * _extents[d]) * _steps[d];
+                outside = next;
+            }
+        }
+
+        /// <summary>A run of the panel's rows.</summary>
+        /// <param name="start">The first element's place in the iteration.</param>
+        /// <param name="count">The number of elements, none behind the panel's rows.</param>
+        /// <returns>The address of the first in the panel.</returns>
+        /// <remarks>Fetched is what is asked for, and what has been fetched stays: a reader may go along the rows, or take a few
+        ///     columns of one after the other and then the next few.</remarks>
+        private byte* FromPanel(long start, long count)
+        {
+            if (start < _from || start >= _until)
+                Turn(start);
+            long column = (start - _from) % _inside, low = column & -64, high = Math.Min(_inside, (column + count + 63) & -64);
+            if (column + count > _inside)
+                (low, high) = (0, _inside);   // into the next row
+            if (_low == _high || high < _low || low > _high)
+            {
+                Fetch(low, high);
+                (_low, _high) = (low, high);
+            }
+            else
+            {
+                if (low < _low)
+                {
+                    Fetch(low, _low);
+                    _low = low;
+                }
+
+                if (high > _high)
+                {
+                    Fetch(_high, high);
+                    _high = high;
+                }
+            }
+
+            return _block + (start - _from) * Size;
+        }
+
+        /// <summary>Fetches some columns of the panel's rows.</summary>
+        /// <param name="low">The first column, counted over all axes inside the one the rows follow each other along.</param>
+        /// <param name="high">The one behind the last.</param>
+        private readonly void Fetch(long low, long high)
+        {
+            int inner = _axes - 1;
+            long columns = _extents[inner], rows = (_until - _from) / _inside;
+            while (low < high)
+            {
+                long outside = low / columns, column = low - outside * columns, some = Math.Min(high - low, columns - column);
+                byte* first = _corner + column * _steps[inner];
+                for (int d = inner - 1; d > _along; d--)
+                {
+                    long next = outside / _extents[d];
+                    first += (outside - next * _extents[d]) * _steps[d];
+                    outside = next;
+                }
+
+                RowCopy.FromColumns(_block + low * Size, _inside * Size, first, Size, some, _steps[inner], rows, _steps[_along]);
+                low += some;
+            }
         }
 
         /// <summary>Where the elements of a run are to be written: where they belong, or into the block that
@@ -290,7 +451,8 @@ namespace NumSharp.Backends.Iteration
         ///     price of one limit for all kernels.</summary>
         private const int MostCopiedPerRow = 768;
 
-        /// <summary>The rows that are worth the blocks and the patterns, which take some 80 ns to set up.</summary>
+        /// <summary>The rows that are worth the blocks and the patterns, which take some 80 ns to set up. A panel is worth it for
+        ///     fewer: eight rows of 100,000 float32 beside eight columns take 270 us with one and 470 without.</summary>
         private const int FewestRows = 12;
 
         /// <summary>Blocks up to this size together are taken from the stack.</summary>
@@ -402,7 +564,8 @@ namespace NumSharp.Backends.Iteration
             long* shape = _state->Shape;
             long total = _state->IterSize, width = ndim > 0 ? shape[ndim - 1] : 1;
             bool converts = computed != NPTypeCode.Empty;
-            if (!converts && (ndim < 2 || total / width < FewestRows))
+            bool few = total / width < FewestRows;
+            if (!converts && (ndim < 2 || few && total < RunOperand.LeastPanel))
                 return false;
 
             // The data pointers walk source memory, so element strides scale by the source element sizes, as in ForEachRows.
@@ -418,19 +581,24 @@ namespace NumSharp.Backends.Iteration
                     return false;   // a string: RowCopy has no element of its width
                 for (int d = 0; d < ndim; d++)
                     tables[d] = _state->GetStride(d, op) * sizes[op];
-                operands[op] = new RunOperand((byte*)first[op], sizes[op], ndim, shape, tables, tables + ndim);
+                operands[op] = new RunOperand((byte*)first[op], sizes[op], ndim, shape, tables, tables + ndim, written: op == nop - 1);
                 copied += operands[op].CopiedBytes(width);
                 largest = Math.Max(largest, sizes[op]);
             }
 
-            if (operands[nop - 1].RepeatsItself || !converts && (copied > MostCopiedPerRow || width > LongestRowBytes / largest))
-                return false;
-
-            // Whole rows, and if there is room for it whole turns of an unrolled vector loop.
-            long block = RunBlockBytes / largest, turn = Turn(width);
+            // Whole rows, and if there is room for it whole turns of an unrolled vector loop. A longer row is cut into even pieces.
+            long block = RunBlockBytes / largest, turn = WholeTurns(width);
             if (width <= block)
                 block -= block % (turn <= block ? turn : width);
+            else
+                block = Math.Min(block, (width / ((width + block - 1) / block) + 63) & -64);
             block = Math.Min(block, total);
+
+            bool panels = false;
+            for (int op = 0; op < nop - 1; op++)
+                panels |= operands[op].UsesPanel(block);
+            if (operands[nop - 1].RepeatsItself || !converts && !panels && (few || copied > MostCopiedPerRow || width > LongestRowBytes / largest))
+                return false;
 
             // What the kernel computes before it is converted, on cache lines of its own like every operand's block.
             long values = converts ? (block * computed.SizeOf() + 63) & -64 : 0, bytes = values + 63;
@@ -439,14 +607,14 @@ namespace NumSharp.Backends.Iteration
             if (bytes <= RunStackBytes)
             {
                 byte* memory = stackalloc byte[(int)bytes];
-                Runs(kernel, auxdata, computed, operands, nop, total, block, memory, values);
+                Runs(kernel, auxdata, computed, operands, nop, total, block, width > block ? width : total, memory, values);
                 return true;
             }
 
             var pooled = SizeBucketedBufferPool.Take(bytes);
             try
             {
-                Runs(kernel, auxdata, computed, operands, nop, total, block, (byte*)pooled, values);
+                Runs(kernel, auxdata, computed, operands, nop, total, block, width > block ? width : total, (byte*)pooled, values);
             }
             finally
             {
@@ -459,7 +627,7 @@ namespace NumSharp.Backends.Iteration
         /// <summary>The least common multiple of a row and 64 elements, the turn of a vector loop over the smallest ones.</summary>
         /// <param name="width">A row's elements.</param>
         /// <returns>The multiple.</returns>
-        private static long Turn(long width)
+        private static long WholeTurns(long width)
         {
             long turn = 64;
             // 64 has no prime factor but 2.
@@ -475,11 +643,12 @@ namespace NumSharp.Backends.Iteration
         /// <param name="operands">The operands, the output last.</param>
         /// <param name="nop">Their number.</param>
         /// <param name="total">The elements of the iteration.</param>
-        /// <param name="block">The elements of a run.</param>
+        /// <param name="block">The elements of the longest run.</param>
+        /// <param name="ends">The elements after which a run ends in any case, so that it lies within one long row.</param>
         /// <param name="memory">Room for the values to convert, the operands' blocks and 63 bytes more.</param>
         /// <param name="values">The bytes of the values to convert, a multiple of 64; 0 for none.</param>
         [SkipLocalsInit]
-        private void Runs(NDInnerLoopFunc kernel, void* auxdata, NPTypeCode computed, RunOperand* operands, int nop, long total, long block, byte* memory, long values)
+        private void Runs(NDInnerLoopFunc kernel, void* auxdata, NPTypeCode computed, RunOperand* operands, int nop, long total, long block, long ends, byte* memory, long values)
         {
             void** at = stackalloc void*[nop];
             long* steps = stackalloc long[nop];
@@ -495,11 +664,14 @@ namespace NumSharp.Backends.Iteration
             ref var output = ref operands[nop - 1];
             steps[nop - 1] = unconverted is null ? output.Size : computed.SizeOf();
             NPTypeCode stored = _state->GetOpDType(nop - 1);
+            long calls = 0;
             try
             {
-                for (long done = 0; done < total; done += block)
+                for (long done = 0, count; done < total; done += count, calls++)
                 {
-                    long count = Math.Min(block, total - done);
+                    count = Math.Min(block, ends - done % ends);
+                    for (int op = 0; op < nop - 1; op++)
+                        count = Math.Min(count, operands[op].Reach(done));
                     for (int op = 0; op < nop - 1; op++)
                         at[op] = operands[op].Run(done, count, out steps[op]);
                     at[nop - 1] = unconverted is null ? output.Room(done) : unconverted;
@@ -509,7 +681,7 @@ namespace NumSharp.Backends.Iteration
                     output.Store(done, count);
                 }
 
-                RunCalls += (total + block - 1) / block;
+                RunCalls += calls;
             }
             catch (Exception) when (MarkFailed())   // never entered: the filter only records the failure
             {

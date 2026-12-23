@@ -20,8 +20,9 @@ namespace NumSharp.Tests.Backends.Kernels
         /// <summary>The elements of a row: every length around a half, a whole and two vectors of each width.</summary>
         private static readonly int[] Counts = { 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 33, 65 };
 
-        /// <summary>The steps along a row, in elements: adjacent, from last to first, one value, and three that no vector reads.</summary>
-        private static readonly int[] Steps = { 1, -1, 0, 2, -2, 5 };
+        /// <summary>The steps along a row, in elements: adjacent, from last to first, one value, three that no vector reads, and two
+        ///     that leave room for the other rows between its elements, as in a transposed matrix.</summary>
+        private static readonly int[] Steps = { 1, -1, 0, 2, -2, 5, 41, -41 };
 
         /// <summary>Memory for the two sides of a copy: fenced where the platform can, plain elsewhere.</summary>
         private sealed class Room : IDisposable

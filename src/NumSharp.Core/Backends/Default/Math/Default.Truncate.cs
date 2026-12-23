@@ -41,7 +41,7 @@ namespace NumSharp.Backends
             // char is NumSharp's 16-bit unsigned integer: uint16's identity loop, with its own dtype kept.
             bool intLike = inputType is NPTypeCode.Boolean or NPTypeCode.Char || inputType.IsInteger();
             if (!typeCode.HasValue && intLike && @out is null && where is null)
-                return Cast(nd, inputType, copy: true); // fast identity memcpy
+                return IdentityLoopResult(nd, inputType, inputCast: false).PyArray_Return();   // the identity loop, a copy in the ufunc's layout
 
             var loopType = typeCode ?? (intLike ? inputType : ResolveUnaryReturnType(nd, null));
             return ExecuteUnaryOp(nd, UnaryOp.Truncate, loopType, @out, where);

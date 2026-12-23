@@ -150,7 +150,7 @@ namespace NumSharp.Tests.Backends.Iterators
             int cells = 0;
             using (new AssertionScope())
             {
-                foreach (var shape in new[] { new[] { 150 }, new[] { 4, 5 }, new[] { 3, 3 }, new[] { 2, 140 }, new[] { 140, 2 }, new[] { 3, 4, 5 } })
+                foreach (var shape in new[] { new[] { 150 }, new[] { 4, 5 }, new[] { 3, 3 }, new[] { 2, 140 }, new[] { 140, 2 }, new[] { 140, 30 }, new[] { 3, 4, 5 } })
                 {
                     var a = Wide(shape);
                     var same = np.abs(Wide(shape)) + 0.25;
@@ -182,6 +182,45 @@ namespace NumSharp.Tests.Backends.Iterators
                 }
             }
             cells.Should().BeGreaterThan(700, "the sweep must have run");
+        }
+
+        /// <summary>
+        ///     The products of values and weights in different memory orders are streamed, and each of the two sums keeps the order of
+        ///     its own array: the products lie row-major then, the weights as they are, or as their own statement leaves them.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception for another average than np.average's, for
+        ///     products that were written, or for weights whose order does not show.</exception>
+        [NDScoped]
+        [TestMethod]
+        public void ValuesAndWeightsInDifferentOrders()
+        {
+            var rng = new System.Random(12);
+            NDArray Wide(params int[] shape) => np.array(Enumerable.Range(0, shape.Aggregate(1, (x, y) => x * y)).Select(_ => System.Math.ScaleB(rng.NextDouble() - 0.4, rng.Next(-20, 20))).ToArray()).reshape(shape);
+            using (new AssertionScope())
+                foreach (var shape in new[] { new[] { 140, 30 }, new[] { 30, 140 }, new[] { 20, 30, 40 } })
+                {
+                    NDArray v = Wide(shape), w = np.abs(Wide(shape)) + 0.25, turned = w.copy('F'), part = np.repeat(w, 2, axis: 0)["::2"];
+                    NDArray cast = np.abs(Wide(shape)).astype(np.float32).copy('F');
+                    for (int axis = -1; axis < shape.Length; axis++)
+                    {
+                        NDAxis? ax = axis < 0 ? null : axis;
+                        foreach (var (name, tree, weights) in new[]
+                                 {
+                                     ("column-major weights", (NDExpr)turned, turned), ("computed column-major weights", (NDExpr)turned * 1.5, np.multiply(turned, 1.5)),
+                                     ("weights with gaps", part, part), ("column-major float32 weights", cast, cast),
+                                 })
+                        {
+                            int before = NDExpr.StreamingReductions;
+                            string fused = Outcome(() => np.evaluate(NDExpr.Average((NDExpr)v * 2.0, ax, tree)));
+                            (NDExpr.StreamingReductions - before).Should().BeGreaterThan(0, "({0}), {1}, axis {2}: the products are not written", string.Join(",", shape), name, axis);
+                            fused.Should().Be(Outcome(() => np.average(np.multiply(v, 2.0), ax, weights)), "({0}), {1}, axis {2}", string.Join(",", shape), name, axis);
+                        }
+
+                        // (the average over everything is one number, and the sums along the middle axis go row by row either way)
+                        if (axis >= 0 && (axis != 1 || shape.Length == 2))
+                            Outcome(() => np.average(v, ax, turned)).Should().NotBe(Outcome(() => np.average(v, ax, w)), "the control: the weights' order shows, ({0}), axis {1}", string.Join(",", shape), axis);
+                    }
+                }
         }
 
         /// <summary>

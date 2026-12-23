@@ -250,8 +250,9 @@ namespace NumSharp.Backends
                 if (cleanShape.dimensions[i] > int.MaxValue)
                     return null;
 
-            // Mirror the unified path's NumPy-aligned F-order preservation.
-            bool allStrictFContig = AreAllOperandsStrictFContig(value, count, cleanShape);
+            // Mirror the unified path's NumPy-aligned F-order preservation. The caller's operands decide, as in NumPy, whose loop
+            // casts on its way: the cast copy of an operand that is repeated along an axis has that axis innermost.
+            bool allStrictFContig = AreAllOperandsStrictFContig(lhs, rhs, cleanShape);
             Shape resultShape = allStrictFContig
                 ? new Shape(cleanShape.dimensions, 'F', copy: false)
                 : cleanShape;

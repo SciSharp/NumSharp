@@ -16,6 +16,8 @@ using System.Runtime.Intrinsics.X86;
 //                           belongs to the rows behind; the few rows for which it would not are copied exactly
 //     from last to first    the same, the lanes reversed
 //     one value             a vector of the value
+//     columns of a matrix   a transposition, a tile at a time (DirectILKernelGenerator.TransposeTile): the elements of each column
+//                           are adjacent, so a cache line gives as many rows as it has elements
 //     any other step        element by element
 //
 // Elements are bits here, so there is one form per width of 1, 2, 4, 8 and 16 bytes and none per dtype.
@@ -59,6 +61,12 @@ namespace NumSharp.Backends.Kernels
                 return;
             }
 
+            if (Math.Abs(outer) == size && Math.Abs(step) > size)
+            {
+                FromColumns(dst, count * size, src, size, count, step, rows, outer);
+                return;
+            }
+
             switch (size)
             {
                 case 1: Gather<byte>(dst, src, count, step, rows, outer); return;
@@ -88,6 +96,17 @@ namespace NumSharp.Backends.Kernels
                 return;
             }
 
+            // Columns that reach into each other are written one row after another: the later one is there in the end.
+            if (Math.Abs(outer) == size && Math.Abs(step) > size && Math.Abs(step) >= rows * size)
+            {
+                // The rows of the block are the columns of what is written. Going down, the last one has the lowest address.
+                if (outer > 0)
+                    DirectILKernelGenerator.TransposeTile(src, bytes, dst, step, count, rows, size);
+                else
+                    DirectILKernelGenerator.TransposeTile(src + (rows - 1) * bytes, -bytes, dst + (rows - 1) * outer, step, count, rows, size);
+                return;
+            }
+
             if (count >= LongRow && DirectILKernelGenerator.GetStridedMoveKernel(size) is { } move)
             {
                 for (; rows > 0; rows--, src += bytes, dst += outer)
@@ -103,6 +122,72 @@ namespace NumSharp.Backends.Kernels
                 case 8: Elements<ulong>(dst, step, outer, src, size, bytes, count, rows); return;
                 case 16: Elements<Vector128<byte>>(dst, step, outer, src, size, bytes, count, rows); return;
                 default: throw new NotSupportedException("elements have 1, 2, 4, 8 or 16 bytes.");
+            }
+        }
+
+        /// <summary>
+        ///     Copies rows whose elements lie in columns, those of one column adjacent, into rows of adjacent elements: a transposed
+        ///     matrix.
+        /// </summary>
+        /// <param name="dst">The first element of the first row to write.</param>
+        /// <param name="rowBytes">The bytes from it to the next one's, at least a row's.</param>
+        /// <param name="src">The first element of the first row to read.</param>
+        /// <param name="size">An element's bytes: 1, 2, 4, 8 or 16.</param>
+        /// <param name="count">The elements of a row, at least 1.</param>
+        /// <param name="step">The bytes from one of them to the next, more than an element's.</param>
+        /// <param name="rows">The number of rows, at least 1.</param>
+        /// <param name="outer">The bytes from one row to the next: an element's, up or down.</param>
+        /// <remarks>Nothing beside the rows is read or written.</remarks>
+        internal static void FromColumns(byte* dst, long rowBytes, byte* src, int size, long count, long step, long rows, long outer)
+        {
+            if (size == 16)
+            {
+                PairsFromColumns(dst, rowBytes, src, count, step, rows, outer);
+                return;
+            }
+
+            // Going down, the last row has the lowest address: read from there, written from the block's last row upwards.
+            if (outer > 0)
+                DirectILKernelGenerator.TransposeTile(src, step, dst, rowBytes, rows, count, size);
+            else
+                DirectILKernelGenerator.TransposeTile(src + (rows - 1) * outer, step, dst + (rows - 1) * rowBytes, -rowBytes, rows, count, size);
+        }
+
+        /// <summary><see cref="FromColumns"/> for elements of 16 bytes, of which a vector holds two: two columns at a time, each from
+        ///     its first row to its last. (The transposition has no vector form for them and goes along the rows, through as many
+        ///     cache lines as there are columns.)</summary>
+        /// <param name="dst">The first element of the first row to write.</param>
+        /// <param name="rowBytes">The bytes from it to the next one's.</param>
+        /// <param name="src">The first element of the first row to read.</param>
+        /// <param name="count">The elements of a row.</param>
+        /// <param name="step">The bytes from one of them to the next.</param>
+        /// <param name="rows">The number of rows.</param>
+        /// <param name="outer">The bytes from one row to the next, 16 or -16.</param>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static void PairsFromColumns(byte* dst, long rowBytes, byte* src, long count, long step, long rows, long outer)
+        {
+            long i = 0;
+            if (Avx2.IsSupported && outer > 0)
+                for (; i + 2 <= count; i += 2, dst += 32)
+                {
+                    byte* one = src + i * step, two = one + step, to = dst;
+                    long r = 0;
+                    for (; r + 2 <= rows; r += 2, one += 32, two += 32, to += 2 * rowBytes)
+                    {
+                        Vector256<ulong> a = Vector256.Load((ulong*)one), b = Vector256.Load((ulong*)two);
+                        Avx2.Permute2x128(a, b, 0x20).Store((ulong*)to);
+                        Avx2.Permute2x128(a, b, 0x31).Store((ulong*)(to + rowBytes));
+                    }
+
+                    if (r < rows)
+                        Vector256.Create(Vector128.Load((ulong*)one), Vector128.Load((ulong*)two)).Store((ulong*)to);
+                }
+
+            for (; i < count; i++, dst += 16)
+            {
+                byte* from = src + i * step, to = dst;
+                for (long r = 0; r < rows; r++, from += outer, to += rowBytes)
+                    Vector128.Load(from).Store(to);
             }
         }
 

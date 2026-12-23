@@ -13,8 +13,8 @@ namespace NumSharp.Backends
         // np.evaluate(NDExpr.Sum(tree)) is np.sum(t), t being the array NumPy's sequence holds for the tree. Two routes give
         // that answer, and nothing else computes a reduction here:
         //   • STREAMED (TryStreamReduction): t is never written. The tree's kernel produces it block by block into L1
-        //     scratch, and each block is folded in the schedule NumPy's reduction runs over t. Only for operands that form
-        //     one dense run in one shared memory order, where that schedule is known;
+        //     scratch, in the order in which t would lie in memory, and each block is folded in the schedule NumPy's reduction
+        //     runs over t, which follows from t's dimensions and that order;
         //   • the STATEMENT (ReduceStatement): the engine's np.sum / np.mean / np.var / ... over t itself: the array as it is
         //     for a plain leaf (nothing to compute, nothing to copy), otherwise the tree evaluated over exactly the inputs it
         //     reads into the layout NumPy's ufunc allocates (StatementOperand).
@@ -272,14 +272,16 @@ namespace NumSharp.Backends
         {
             var reduce = program.Reduce;
 
-            // One shape for every streamed input, and an operand that has it: with a 0-d array or an operand the tree does
-            // not read beside it, a program streams inputs the reduced tree never sees, whose count is not the tree's.
-            var ops = program.IteratorOperands(inputs);
-            if (ops.Length == 0 || !AllSameDims(ops) || !program.ReduceOperand.ReadsStreamedInput(program.IsParam))
+            // The reduced array has the shape its own operands broadcast to. The program has no others: a positional operand nobody reads
+            // is not among its inputs, and one that only an argument reads (where:, initial:, mean:) makes the call another loop's.
+            var child = program.ChildElementwiseProgram;
+            if (!program.ReduceOperand.ReadsStreamedInput(program.IsParam) || !reduce.RunsTheDefaultLoop(child.ResultType))
                 return null;
-            long[] dims = ops[0].Shape.dimensions;
-            long n = ops[0].size;
-            if (n == 0 || dims.Length == 0 || !reduce.RunsTheDefaultLoop(program.ChildElementwiseProgram.ResultType))
+            var ops = program.IteratorOperands(inputs);
+            if (!TryDescribe(child, inputs, ops, out var array))
+                return null;
+            long[] dims = array.Dims;
+            if (dims.Length == 0 || array.Size == 0)
                 return null;
 
             // One axis or every axis, spelled as a tuple too; a set between the two is the function's own schedule, and an axis
@@ -304,10 +306,9 @@ namespace NumSharp.Backends
                 ValidateReduceOut(@out, dims, arguments.Axis, arguments.Keepdims, reduce.Kind);
 
             NDArray result = axis is int reduced
-                ? TryStreamAxisReduction(program, inputs, dims, reduced)
-                : TryStreamFlatReduction(program, inputs, n);
-            // np.argmax streams over C-ordered operands only, whose K order is the C order its result has.
-            return result is null ? null : InReductionLayout(result, ops, axis, arguments.Keepdims);
+                ? TryStreamAxisReduction(program, inputs, array, reduced)
+                : TryStreamFlatReduction(program, inputs, array);
+            return result is null ? null : InReductionLayout(result, array, axis, arguments.Keepdims);
         }
 
         /// <summary>
@@ -317,21 +318,23 @@ namespace NumSharp.Backends
         /// </summary>
         /// <param name="reduction">A reduction tree over embedded arrays (<c>NDExpr.CountNonzero(NDExpr.Arr(mask),
         ///     axis)</c>).</param>
-        /// <returns>The fresh writeable result in NumPy's layout, or null (nothing computed).</returns>
+        /// <returns>The fresh writeable result in NumPy's layout, or null (nothing computed) for an array that is not dense: the
+        ///     functions have kernels of their own for its strides.</returns>
         private NDArray TryStream(NDExpr reduction)
         {
             var program = reduction.GetProgram(null, out var inputs);
-            return TryStreamReduction(program, inputs, null);
+            return IsSharedDensePermutation(inputs) ? TryStreamReduction(program, inputs, null) : null;
         }
 
         /// <summary>The streamed reductions over every element, each in the schedule its NumPy function runs over the reduced
         ///     array's memory.</summary>
         /// <param name="program">The reduction program.</param>
-        /// <param name="inputs">The call's operand arrays (the streamed ones of one shape).</param>
-        /// <param name="n">The element count (&gt; 0).</param>
-        /// <returns>A fresh writeable 0-d result, or null when this kind or these operands do not stream.</returns>
-        private unsafe NDArray TryStreamFlatReduction(NDExprProgram program, NDArray[] inputs, long n)
+        /// <param name="inputs">The call's operand arrays.</param>
+        /// <param name="array">The reduced array, not empty.</param>
+        /// <returns>A fresh writeable 0-d result, or null when this kind or dtype does not stream.</returns>
+        private unsafe NDArray TryStreamFlatReduction(NDExprProgram program, NDArray[] inputs, in StreamedArray array)
         {
+            long n = array.Size;
             var reduce = program.Reduce;
             var child = program.ChildElementwiseProgram;
             NPTypeCode childType = child.ResultType;
@@ -345,24 +348,24 @@ namespace NumSharp.Backends
             {
                 case NDExprReduceKind.ArgMax:
                 case NDExprReduceKind.ArgMin:
-                    return TryStreamArgReduce(program, inputs, null);
+                    return TryStreamArgReduce(program, inputs, array, -1);
 
                 case NDExprReduceKind.Any:
                 case NDExprReduceKind.All:
                     *slot = reduce.Kind == NDExprReduceKind.All ? (byte)1 : (byte)0;   // the identities of AND and OR
-                    return TryStreamBoolFold(program, inputs, n, reduce.Kind, NPTypeCode.Boolean, slot)
+                    return TryStreamBoolFold(program, inputs, array, reduce.Kind, NPTypeCode.Boolean, slot)
                         ? ScalarFromSlot(slot, NPTypeCode.Boolean)
                         : null;
 
                 case NDExprReduceKind.Sum:
                     if (childType == NPTypeCode.Boolean)
-                        return TryStreamBoolFold(program, inputs, n, reduce.Kind, NPTypeCode.Int64, slot)
+                        return TryStreamBoolFold(program, inputs, array, reduce.Kind, NPTypeCode.Int64, slot)
                             ? ScalarFromSlot(slot, NPTypeCode.Int64)
                             : null;
-                    return TryStreamFlatReduce(child, inputs, n, sequentialProd: false, slot) ? ScalarFromSlot(slot, childType) : null;
+                    return TryStreamFlatReduce(child, inputs, array, sequentialProd: false, slot) ? ScalarFromSlot(slot, childType) : null;
 
                 case NDExprReduceKind.Prod:
-                    return TryStreamFlatReduce(child, inputs, n, sequentialProd: true, slot) ? ScalarFromSlot(slot, childType) : null;
+                    return TryStreamFlatReduce(child, inputs, array, sequentialProd: true, slot) ? ScalarFromSlot(slot, childType) : null;
 
                 case NDExprReduceKind.NanMean when childType == NPTypeCode.Boolean || IsIntegerMeanChild(childType):
                     // A dtype without a NaN: np.nanmean hands the array to np.mean.
@@ -373,16 +376,18 @@ namespace NumSharp.Backends
                     // count. The sum of a mask is the number of its true elements, exactly.
                     if (childType == NPTypeCode.Boolean)
                     {
-                        if (!TryStreamBoolFold(program, inputs, n, NDExprReduceKind.Sum, NPTypeCode.Int64, slot))
+                        if (!TryStreamBoolFold(program, inputs, array, NDExprReduceKind.Sum, NPTypeCode.Int64, slot))
                             return null;
                         *(double*)slot = *(long*)slot;
                         return AsOwnWriteableResult(FinishMeanLikeNumPy(ScalarFromSlot(slot, NPTypeCode.Double), n, NPTypeCode.Double, float16Result: false));
                     }
                     if (IsIntegerMeanChild(childType))
-                        return TryStreamIntegerMeanSum(child, inputs, n, slot)
-                            ? AsOwnWriteableResult(FinishMeanLikeNumPy(ScalarFromSlot(slot, NPTypeCode.Double), n, NPTypeCode.Double, float16Result: false))
-                            : null;
-                    return TryStreamFlatReduce(child, inputs, n, sequentialProd: false, slot)
+                    {
+                        StreamIntegerMeanSum(child, inputs, array, slot);
+                        return AsOwnWriteableResult(FinishMeanLikeNumPy(ScalarFromSlot(slot, NPTypeCode.Double), n, NPTypeCode.Double, float16Result: false));
+                    }
+
+                    return TryStreamFlatReduce(child, inputs, array, sequentialProd: false, slot)
                         ? AsOwnWriteableResult(FinishMeanLikeNumPy(ScalarFromSlot(slot, childType), n, childType, float16Result: false))
                         : null;
 
@@ -390,7 +395,7 @@ namespace NumSharp.Backends
                 case NDExprReduceKind.Max:
                 case NDExprReduceKind.NanMin:
                 case NDExprReduceKind.NanMax:
-                    return TryStreamFlatMinMax(child, inputs, n, MinMaxOpOf(reduce.Kind), slot) ? ScalarFromSlot(slot, childType) : null;
+                    return TryStreamFlatMinMax(child, inputs, array, MinMaxOpOf(reduce.Kind), slot) ? ScalarFromSlot(slot, childType) : null;
 
                 default:
                     // Ptp reads its operand twice, Var / Std / NanMean need the mean or the count first: their functions
@@ -402,40 +407,34 @@ namespace NumSharp.Backends
         /// <summary>The streamed reductions along one axis, each in the schedule its NumPy function runs over the reduced
         ///     array's memory.</summary>
         /// <param name="program">The reduction program.</param>
-        /// <param name="inputs">The call's operand arrays (the streamed ones of one shape).</param>
-        /// <param name="dims">That shape (rank 1 or more, no extent of 0).</param>
+        /// <param name="inputs">The call's operand arrays.</param>
+        /// <param name="array">The reduced array, of rank 1 or more and not empty.</param>
         /// <param name="axis">The reduced axis, normalized.</param>
-        /// <returns>A fresh writeable, dense result without the reduced axis (C-contiguous, or F-contiguous for operands
-        ///     walked in F order), or null when this kind or these operands do not stream.</returns>
-        private NDArray TryStreamAxisReduction(NDExprProgram program, NDArray[] inputs, long[] dims, int axis)
+        /// <returns>A fresh writeable result without the reduced axis, dense in the array's memory order, or null when this kind or
+        ///     dtype does not stream.</returns>
+        private NDArray TryStreamAxisReduction(NDExprProgram program, NDArray[] inputs, in StreamedArray array, int axis)
         {
             var reduce = program.Reduce;
             var child = program.ChildElementwiseProgram;
             NPTypeCode childType = child.ResultType;
 
-            var reducedDims = new long[dims.Length - 1];
-            for (int d = 0, rd = 0; d < dims.Length; d++)
-                if (d != axis)
-                    reducedDims[rd++] = dims[d];
-            Shape reducedShape = reducedDims.Length > 0 ? new Shape(reducedDims, copy: false) : Shape.NewScalar();
-
             switch (reduce.Kind)
             {
                 case NDExprReduceKind.ArgMax:
                 case NDExprReduceKind.ArgMin:
-                    return TryStreamArgReduce(program, inputs, axis);
+                    return TryStreamArgReduce(program, inputs, array, axis);
 
                 case NDExprReduceKind.Any:
                 case NDExprReduceKind.All:
-                    return TryStreamAxisBoolFold(program, inputs, axis, reduce.Kind, NPTypeCode.Boolean, reducedShape);
+                    return TryStreamAxisBoolFold(program, inputs, array, axis, reduce.Kind, NPTypeCode.Boolean);
 
                 case NDExprReduceKind.Sum:
                     return childType == NPTypeCode.Boolean
-                        ? TryStreamAxisBoolFold(program, inputs, axis, reduce.Kind, NPTypeCode.Int64, reducedShape)
-                        : TryStreamAxisReduce(child, inputs, axis, sequentialProd: false, reducedShape);
+                        ? TryStreamAxisBoolFold(program, inputs, array, axis, reduce.Kind, NPTypeCode.Int64)
+                        : TryStreamAxisReduce(child, inputs, array, axis, sequentialProd: false);
 
                 case NDExprReduceKind.Prod:
-                    return TryStreamAxisReduce(child, inputs, axis, sequentialProd: true, reducedShape);
+                    return TryStreamAxisReduce(child, inputs, array, axis, sequentialProd: true);
 
                 case NDExprReduceKind.Mean:
                 case NDExprReduceKind.NanMean when childType == NPTypeCode.Boolean:   // no NaN in the dtype: np.mean
@@ -443,21 +442,21 @@ namespace NumSharp.Backends
                     if (childType == NPTypeCode.Boolean)
                     {
                         // The float64 sum of a mask is the number of its true elements, exactly.
-                        using var counts = TryStreamAxisBoolFold(program, inputs, axis, NDExprReduceKind.Sum, NPTypeCode.Int64, reducedShape);
+                        using var counts = TryStreamAxisBoolFold(program, inputs, array, axis, NDExprReduceKind.Sum, NPTypeCode.Int64);
                         return counts is null
                             ? null
-                            : AsOwnWriteableResult(FinishMeanLikeNumPy(counts.astype(np.float64, copy: true), dims[axis], NPTypeCode.Double, float16Result: false));
+                            : AsOwnWriteableResult(FinishMeanLikeNumPy(counts.astype(np.float64, copy: true), array.Dims[axis], NPTypeCode.Double, float16Result: false));
                     }
 
-                    var sum = TryStreamAxisReduce(child, inputs, axis, sequentialProd: false, reducedShape);
-                    return sum is null ? null : AsOwnWriteableResult(FinishMeanLikeNumPy(sum, dims[axis], childType, float16Result: false));
+                    var sum = TryStreamAxisReduce(child, inputs, array, axis, sequentialProd: false);
+                    return sum is null ? null : AsOwnWriteableResult(FinishMeanLikeNumPy(sum, array.Dims[axis], childType, float16Result: false));
                 }
 
                 case NDExprReduceKind.Min:
                 case NDExprReduceKind.Max:
                 case NDExprReduceKind.NanMin:
                 case NDExprReduceKind.NanMax:
-                    return TryStreamAxisMinMax(child, inputs, axis, MinMaxOpOf(reduce.Kind), reducedShape);
+                    return TryStreamAxisMinMax(child, inputs, array, axis, MinMaxOpOf(reduce.Kind));
 
                 default:
                     return null;

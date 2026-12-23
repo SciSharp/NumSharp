@@ -440,6 +440,35 @@ namespace NumSharp.Tests.Backends.Iterators
         }
 
         /// <summary>
+        ///     np.real of real numbers is the operand itself. Where the operand is repeated, that part is evaluated first, and its value
+        ///     is the caller's array: the evaluation reads it and leaves it alone.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception for another value than the statements', or for an
+        ///     operand that was released.</exception>
+        [NDScoped]
+        [TestMethod]
+        public void APartThatIsAnOperand_StaysTheCallers()
+        {
+            var big = (np.arange(7 * 1041) % 11 - 5).astype(np.float64).reshape(7, 1041);
+            using (new AssertionScope())
+                foreach (var dtype in new[] { NPTypeCode.Boolean, NPTypeCode.Half, NPTypeCode.Double, NPTypeCode.Complex })
+                    foreach (var shape in new[] { new Shape(1, 1), new Shape(1), new Shape(7, 1), new Shape(1041) })
+                    {
+                        NDArray small = (np.arange(shape.size) % 3).astype(dtype).reshape(shape);
+                        var part = NDExpr.Real(small);
+                        for (int round = 0; round < 3; round++)
+                        {
+                            np.array_equal(np.evaluate(NDExpr.Where((NDExpr)big > 0, part, NDExpr.Exp(part) * 2.0)), np.where(np.greater(big, 0), np.real(small), np.multiply(np.exp(np.real(small)), 2.0)))
+                                .Should().BeTrue("{0} {1}, a branch, round {2}", dtype, shape, round);
+                            np.array_equal(np.evaluate(NDExpr.Sum((NDExpr)big * part, 1)), np.sum(np.multiply(big, np.real(small)), 1)).Should().BeTrue("{0} {1}, a factor, round {2}", dtype, shape, round);
+                            np.array_equal(np.evaluate(NDExpr.FMax(part, big)), np.fmax(np.real(small), big)).Should().BeTrue("{0} {1}, np.fmax, round {2}", dtype, shape, round);
+                            np.array_equal(np.evaluate(NDExpr.Var(part)), np.var(np.real(small))).Should().BeTrue("{0} {1}, np.var, round {2}", dtype, shape, round);
+                            small.IsDisposed.Should().BeFalse("{0} {1} is the caller's", dtype, shape);
+                        }
+                    }
+        }
+
+        /// <summary>
         ///     Random expressions over a block, a page, rows, columns and numbers have one answer, divided or not: the statements'
         ///     values, dtype and memory order, also with <c>out=</c> over an operand, <c>where=</c>, a requested order, and in
         ///     reductions along any axis.

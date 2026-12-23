@@ -173,20 +173,16 @@ namespace NumSharp.Backends
         /// <returns>The weighted sum, a fresh array (0-d for a reduction over every axis without keepdims).</returns>
         /// <remarks>
         ///     <para>
-        ///     Where the operands have the same dimensions and one memory order (both C- or both F-contiguous), the result
-        ///     dtype is float32, float64 or complex128 and one axis or every axis is reduced, np.evaluate streams the products
-        ///     into np.sum's pairwise schedule without the product buffer (<c>Sum(Cast(a) * Cast(w), axis)</c>): the same
-        ///     products, rounded in the result dtype, added in the same order, so the same bits. Checked over 11,520
-        ///     operand pairs (every input dtype pair with such a result, 8 shapes, C and F order, every axis, NaN payloads
-        ///     of both signs, infinities and -0.0): all identical, once np.evaluate's short streamed rows kept the running
-        ///     sum's NaN as np.sum's fold does (ff8a2fcf). It is 1.3x-3.3x faster than forming the product (one read of
-        ///     each operand instead of a write and a read of the product), measured at (100, 1000) and (1000, 1000).
+        ///     Where the result dtype is float32, float64 or complex128 and one axis or every axis is reduced, np.evaluate
+        ///     streams the products into np.sum's pairwise schedule without the product buffer (<c>Sum(Cast(a) * Cast(w),
+        ///     axis)</c>): the same products, rounded in the result dtype, added in the order in which NumPy's product would
+        ///     lie in memory, so the same bits. The operands may lie in any way; one weight per row or column is a broadcast
+        ///     operand like any other. It takes a third to two thirds of the time of forming the product (one read of each
+        ///     operand instead of a write and a read of the product), measured at (100, 1000) and (1000, 1000).
         ///     </para>
         ///     <para>
-        ///     Everything else forms the product: a broadcast weight vector (1-D weights along the axis, a stride-0 operand
-        ///     np.evaluate would materialize anyway), operands in different orders (the product's layout then follows
-        ///     NumPy's vote), float16 (np.evaluate's float16 sum is not NumPy's HALF loop), an axis tuple of two axes or
-        ///     more, a 0-d operand, and hosts without dynamic code.
+        ///     Everything else forms the product: float16 (np.evaluate's float16 sum is not NumPy's HALF loop), decimal, an axis
+        ///     tuple of two axes or more, a 0-d operand, and hosts without dynamic code.
         ///     </para>
         /// </remarks>
         private NDArray SumOfProducts(NDArray a, NDArray wgt, NPTypeCode resultDtype, int[] axes, bool keepdims)
@@ -194,9 +190,7 @@ namespace NumSharp.Backends
             bool flat = axes is null || axes.Length == a.ndim;
             if (DirectILKernelGenerator.Enabled && a.ndim > 0
                 && (resultDtype == NPTypeCode.Single || resultDtype == NPTypeCode.Double || resultDtype == NPTypeCode.Complex)
-                && (flat || axes.Length == 1)
-                && a.Shape.dimensions.SequenceEqual(wgt.Shape.dimensions)
-                && ((a.Shape.IsContiguous && wgt.Shape.IsContiguous) || (a.Shape.IsFContiguous && wgt.Shape.IsFContiguous)))
+                && (flat || axes.Length == 1))
             {
                 // A Cast node only where an operand is not of the result dtype: np.multiply(dtype=) casts each input into
                 // the loop first, exactly what the node does element by element.

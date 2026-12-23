@@ -304,6 +304,13 @@ namespace NumSharp.Backends
         /// <returns>The joint dimensions, a new array.</returns>
         /// <exception cref="IncorrectShapeException">They do not broadcast.</exception>
         internal static long[] BroadcastInputDims(NDArray[] ops)
+            => TryBroadcastInputDims(ops, out var dims) ? dims : throw OperandsDoNotBroadcast(Array.ConvertAll(ops, op => op.Shape));
+
+        /// <summary><see cref="BroadcastInputDims"/> for a caller that has another way when they do not broadcast.</summary>
+        /// <param name="ops">The operands, at least one.</param>
+        /// <param name="dims">Receives the joint dimensions, a new array; unspecified when they do not broadcast.</param>
+        /// <returns>Whether they broadcast.</returns>
+        private static bool TryBroadcastInputDims(NDArray[] ops, out long[] dims)
         {
             int nd = 0;
             for (int i = 0; i < ops.Length; i++)
@@ -313,7 +320,7 @@ namespace NumSharp.Backends
                     nd = n;
             }
 
-            var dims = new long[nd];
+            dims = new long[nd];
             for (int d = 0; d < nd; d++)
                 dims[d] = 1;
 
@@ -330,11 +337,11 @@ namespace NumSharp.Backends
                     if (cur == 1)
                         cur = v;
                     else if (cur != v)
-                        throw OperandsDoNotBroadcast(Array.ConvertAll(ops, op => op.Shape));
+                        return false;
                 }
             }
 
-            return dims;
+            return true;
         }
 
         /// <summary>
@@ -805,90 +812,22 @@ namespace NumSharp.Backends
         };
 
         /// <summary>
-        /// Gives a STREAMED reduction's result the shape and strides NumPy's reduction allocates: along an axis the operands'
-        /// K order (<see cref="NumPyReduceLayout"/>), the kept axis at its memory position under <paramref name="keepdims"/>;
-        /// for a flat reduction 0-d, or <c>(1,)*ndim</c>.
+        /// Gives a STREAMED reduction's result the shape and strides NumPy's reduction allocates
+        /// (<see cref="StreamedArray.Reduced"/>), the kept axes under <paramref name="keepdims"/> included.
         /// </summary>
         /// <param name="streamed">The stream's own fresh result, without the reduced axes. Relabelled in place, so it stays the
         ///     owner of its buffer, as NumPy's result is.</param>
-        /// <param name="ops">The streamed operands (non-empty, of one shape).</param>
+        /// <param name="array">The reduced array.</param>
         /// <param name="axis">The normalized reduced axis, or null for a flat reduction.</param>
         /// <param name="keepdims">Whether the reduced axes stay with extent 1.</param>
         /// <returns><paramref name="streamed"/>.</returns>
-        /// <remarks>
-        /// Nothing moves: a stream writes its outputs in the memory order it walks (C, or F for operands in F order), and that
-        /// order is the operands' K order, so NumPy's strides name the same elements. Only a stream's result qualifies; np.sum
-        /// and its siblings lay their own results out.
-        /// </remarks>
-        private static NDArray InReductionLayout(NDArray streamed, NDArray[] ops, int? axis, bool keepdims)
+        /// <remarks>Nothing moves: a stream writes its outputs in the array's memory order, which is the order NumPy's reduction
+        /// gives them. Only a stream's result qualifies; np.sum and its siblings lay their own results out.</remarks>
+        private static NDArray InReductionLayout(NDArray streamed, in StreamedArray array, int? axis, bool keepdims)
         {
-            Shape want;
-            if (axis is int reduced)
-                want = NumPyReduceLayout(ops, reduced, keepdims);
-            else if (keepdims)
-            {
-                var ones = new long[ops[0].ndim];
-                Array.Fill(ones, 1);
-                want = new Shape(ones, copy: false);
-            }
-            else
-                want = Shape.NewScalar();
-            streamed.Storage.SetShapeUnsafe(want);
+            if (keepdims)
+                streamed.Storage.SetShapeUnsafe(array.Reduced(axis, keepdims: true));
             return streamed;
-        }
-
-        /// <summary>
-        /// NumPy's layout for an axis reduction of a child whose leaf operands are <paramref name="childOps"/>: the
-        /// child's K order (<see cref="NumPyIteratorAxisOrder"/> over the leaves — the temporary NumPy reduces is laid out
-        /// that way), dense, with the reduced axis removed, or kept at extent 1 at its memory position under
-        /// <paramref name="keepdims"/> (so its stride is the product of the extents inside it). Probed (NumPy 2.4.2):
-        /// <c>np.sum(t, axis=0, keepdims=True)</c> of a <c>(3,4,2)</c> transpose with element strides <c>(4,1,12)</c> has
-        /// strides <c>(32,8,32)</c> bytes; a C <c>(3,4)</c> along axis 1 <c>(8,8)</c>; an F one along axis 1 <c>(8,24)</c>.
-        /// </summary>
-        /// <param name="childOps">The child's leaf operands (non-empty).</param>
-        /// <param name="axis">The reduced axis (negative counts from the end of the child's rank).</param>
-        /// <param name="keepdims">Whether the reduced axis is kept as size 1.</param>
-        /// <returns>The result layout (element strides).</returns>
-        private static Shape NumPyReduceLayout(NDArray[] childOps, int axis, bool keepdims)
-        {
-            Shape iter = ResolveInputShape(childOps);
-            int nd = iter.NDim;
-            if (nd == 0)
-                return Shape.NewScalar();
-            int ax = axis < 0 ? axis + nd : axis;
-            int[] mem = NumPyIteratorAxisOrder(childOps, iter);   // logical axes, OUTERMOST first
-            long[] cdims = iter.dimensions;
-
-            int ond = keepdims ? nd : nd - 1;
-            var dims = new long[ond];
-            var strides = new long[ond];
-            for (int a = 0, o = 0; a < nd; a++)
-            {
-                if (a == ax)
-                {
-                    if (keepdims)
-                        dims[o++] = 1;
-                    continue;
-                }
-                dims[o++] = cdims[a];
-            }
-
-            // Innermost memory axis first: each axis's stride is the product of the extents inside it; the kept axis
-            // (extent 1) takes the running product and leaves it unchanged, the dropped one is skipped.
-            long acc = 1;
-            for (int i = nd - 1; i >= 0; i--)
-            {
-                int a = mem[i];
-                if (a == ax)
-                {
-                    if (keepdims)
-                        strides[a] = acc;
-                    continue;
-                }
-                strides[keepdims || a < ax ? a : a - 1] = acc;
-                acc *= cdims[a];
-            }
-            return new Shape(dims, strides, copy: false);
         }
 
         // =====================================================================================
@@ -911,7 +850,7 @@ namespace NumSharp.Backends
         // =====================================================================================
         /// <summary>
         ///     The weighted average's route (see the block above): NumPy's <c>np.average(values, axis, weights,
-        ///     keepdims=...)</c> over the two sub-trees, streamed when they have one shape and one memory order, otherwise
+        ///     keepdims=...)</c> over the two sub-trees, streamed when they have one shape, otherwise
         ///     through this engine's <see cref="Average"/>.
         /// </summary>
         /// <param name="program">The weighted-average program (its <c>Average</c> carries the axis and keepdims).</param>
@@ -993,12 +932,12 @@ namespace NumSharp.Backends
         ///     (the caller then runs np.average's statement).</returns>
         /// <exception cref="AxisError">The axis is out of range for the values' rank.</exception>
         /// <exception cref="ZeroDivisionError">A total weight is exactly zero.</exception>
-        /// <remarks>Both sums get their reduction's shape before the division, keepdims included, because the division chooses its
+        /// <remarks>Both sums have their reduction's shape before the division, keepdims included, because the division chooses its
         ///     own layout: over (5, 1) sums it is C-ordered whatever order the operands had, which laying the quotient out as a
         ///     sum missed.</remarks>
         private NDArray StreamedWeightedAverage(NDExprProgram program, NDArray[] inputs, WeightedAverageNode avg)
         {
-            if (!TryStreamWeightedAverage(program, inputs, avg, program.ResultType, out var num, out var den, out int? axis))
+            if (!TryStreamWeightedAverage(program, inputs, avg, program.ResultType, out var num, out var den))
                 return null;
 
             try
@@ -1006,9 +945,6 @@ namespace NumSharp.Backends
                 // NumPy raises BEFORE dividing when any (per-slab) total weight is exactly zero.
                 if (AverageDenominatorHasZero(den, program.ResultType))
                     throw new ZeroDivisionError("Weights sum to zero, can't be normalized");
-                var ops = program.IteratorOperands(inputs);
-                InReductionLayout(num, ops, axis, avg.Keepdims);
-                InReductionLayout(den, ops, axis, avg.Keepdims);
                 return num / den;                      // rt/rt → rt (complex divide is bit-exact)
             }
             finally

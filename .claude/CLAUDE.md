@@ -325,6 +325,11 @@ Create issues on `SciSharp/NumSharp` with `gh issue create` (`GH_TOKEN` through 
   `object[]` arm and an `NDArray` arm is typed `NDArray`; a switch expression takes its arms' natural type (cast arms to
   `object`). A lone `object[]` passed to `params object[]` IS the params array.
 - `stackalloc` is zero-filled unless the method carries `[SkipLocalsInit]`.
+- .NET 10.0.0 and 10.0.1 lose an argument (dotnet/runtime #122138, fixed in 10.0.2): when a method's last act is a call that
+  takes the method's own `int` parameter as an `int?` in the same place on the stack (the fifth argument and later on Windows
+  x64, `this` and a returned structure's place counted), the optimized code stores `HasValue` over the value first, and axis 0
+  arrives as axis 1. Hand it over as an `int`, or mark the caller `NoInlining` (the runtime then makes no tail call). Gate:
+  `TailCallArgumentTests`, which reads the IL.
 - Normalize an axis with `Shape.check_and_adjust_axis` / `Shape.normalize_axis_tuple` (test as given, then wrap): a
   `while (axis < 0) axis += ndim` loop never ends on a 0-d input (`axis-arguments.md`).
 - A DynamicMethod whose JIT inline budget is spent inlines nothing more, `AggressiveInlining` included: split large
