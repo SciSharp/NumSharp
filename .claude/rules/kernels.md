@@ -285,6 +285,8 @@ scalar and vector emit bodies, so results are byte-identical.
   block. The tail word is assembled from exactly `tail` bytes, so the mask array is never over-read.
 - Not covered: copy-class ops at w = 2/3 have no half-vector store; buffered cast routes run per chunk; a strided inner
   row that does not coalesce stays on the per-chunk gather path.
+- A kernel without a loop over rows of its own (a fused expression, `np.where`) takes short rows as long runs instead:
+  `NDIterRef.ForEachRun` (`evaluate.md`).
 - Stationary-out variant (`DirectILKernelGenerator.InnerLoop2D.Stationary.cs`, `Compile2DStationaryOutKernel`, cached in
   `_innerLoop2DStationaryCache`): a reduction's rows `{o, x, o}` (operand 0 IS the output, both contiguous along the row
   at outer stride 0; operand 1 a contiguous, broadcast or reversed row) hold the out row in registers across the rows:

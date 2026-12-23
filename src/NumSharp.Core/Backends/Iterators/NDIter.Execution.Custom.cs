@@ -821,7 +821,12 @@ namespace NumSharp.Backends.Iteration
                     "Add EXTERNAL_LOOP to the construction flags (np.evaluate configures this automatically).");
 
             var kernel = expression.Compile(inputTypes, outputType, cacheKey);
-            ForEach(kernel);
+            // Rows of a few elements are handed over as long runs, as np.evaluate does. Not when a row may be computed from the
+            // rows before it: an accumulation written by hand, a[1:] = a[:-1] + x, over an iterator that does not copy.
+            if (CanRun && !OutputSharesMemory())
+                ForEachRun(kernel);
+            else
+                ForEach(kernel);
         }
     }
 }

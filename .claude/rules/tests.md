@@ -214,12 +214,11 @@ mapped memory ends. Two tools make it fail:
   `FixedReview_EdgeCases_AreNumPys` holds those fixes' corners.
   `OpenBugs.NDExpr.*.cs` (one partial class, `OpenBugsNDExprTests`) holds the 2026-12-22 review of the same
   engine, one file per finding; each header tells how the neighbourhood was searched and what the fix is. The wrong answers
-  and crashes are fixed. Cost: `ShortRows` (one kernel call per row: a channel-last image
-  is 6 times slower fused), `Reductions` (a reduction of a broadcast, strided or mixed-order operand writes a temporary),
+  and crashes are fixed. Cost: `Reductions` (a reduction of a broadcast, strided or mixed-order operand writes a temporary),
   `Masks` (`where=` per run), `Threads` (an array is two finalizable objects). `MissingFeatures` compares the factories with
   np.*'s functions by reflection.
   A cost pin counts something exact where it can (stack bytes, kernels, buffers, delegate calls) and otherwise times two
-  routes in one process (`ShouldCostAtMost`), alone. The two warnings the build does not give are `NDExprOpenBugsTests`
+  routes in one process (`BestOfAlternatingBatches`), alone. The two warnings the build does not give are `NDExprOpenBugsTests`
   in `NumSharp.Tests.Build.Analyzer`. Regression pins since their fixes, a fixed cost held by an exact count (buffers,
   streams) instead of a clock: `Average`'s weights along the axis and its shape errors (the wider coverage:
   `NDEvaluateAverageTests`), the reductions as NumPy's functions (`NDEvaluateReductionTests`) with their whole signature
@@ -236,7 +235,9 @@ mapped memory ends. Two tools make it fail:
   once per output; `NDExprCalleeTests`, `np.vectorize.Test.cs`), `Operators` (`exprA == exprB` was the constant false, 188 of
   658 operator forms did not compile, a matrix gave a plain array; `NDExprOperatorTests`, `NDEvaluateMatrixTests`),
   `EngineKernels` and `ScalarTrees` (a function, a dtype edge or a cast without a vector body made the whole tree compute one
-  element after another; held by the letters of `NDEvaluateRouteTests.WaysOf`, what computes each part). A clock pin over the
+  element after another; held by the letters of `NDEvaluateRouteTests.WaysOf`, what computes each part), `ShortRows` (a kernel
+  call per row of three made a channel-last image 6 times slower fused; held by the number of calls,
+  `NDEvaluateShortRowTests`). A clock pin over the
   engine's own C# loops measures tier-0 code for a process's first 200 ms, however often it warms up in between. A garbage collection on the measuring thread writes deeper than the call, so a stack pin with
   a tight bound takes the smallest of a few measurements.
 - The LIFETIME OpenBugs (lost GC anchors) live in the Oracle project, because the bug exists only in optimized code and

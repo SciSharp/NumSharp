@@ -1725,7 +1725,8 @@ namespace NumSharp
                     NDIterPerOpFlags.WRITEONLY,
                 });
 
-            iter.ForEach(Backends.Kernels.ILKernelGenerator.GetWhereInnerLoop(dtype));
+            // A column beside rows of a few elements, a row over and over: handed over as long runs (NDIter.Execution.Runs.cs).
+            iter.ForEachRun(Backends.Kernels.ILKernelGenerator.GetWhereInnerLoop(dtype));
         }
 
         /// <summary>

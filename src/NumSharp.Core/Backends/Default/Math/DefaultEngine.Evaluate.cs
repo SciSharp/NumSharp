@@ -501,7 +501,7 @@ namespace NumSharp.Backends
             var globalFlags = NDIterGlobalFlags.EXTERNAL_LOOP | NDIterGlobalFlags.COPY_IF_OVERLAP;
             var casting = NPY_CASTING.NPY_SAFE_CASTING;
             NPTypeCode[] opDtypes = null;
-            if (outNeedsCast)
+            if (outNeedsCast && (masked || target.Shape.IsBroadcasted))
             {
                 // The kernel writes the resolved dtype into the out operand's
                 // buffer; the buffer write-back casts (same_kind was validated, so
@@ -549,7 +549,12 @@ namespace NumSharp.Backends
                 aux = buf;
             }
 
-            iter.ForEach(kernel, aux);
+            // Rows of a few elements (a mean per channel, three of six columns) are handed over as long runs, and a result that
+            // is cast is converted run by run.
+            if (iter.CanRun)
+                iter.ForEachRun(kernel, aux, outNeedsCast ? resolvedType : NPTypeCode.Empty);
+            else
+                iter.ForEach(kernel, aux);
             return target;
         }
 

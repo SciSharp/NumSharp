@@ -36,7 +36,8 @@ and the host `Backends/Default/Math/DefaultEngine.Evaluate*.cs` (`.cs` the entry
 average; `.Reduce.cs` the reductions' two routes; `.StatementPlan.cs` the statements before the kernel; `.Statements.cs` a
 statement's operand; `.Steps.cs` which loop NumPy runs; `.Layouts.cs` the memory order of a result; `.Stream.cs`, `.Stream.Product.cs`, `.ArgStream.cs`, `.MinMax.cs`, `.MinMaxAxis.cs` the streams;
 `.Trivial.cs`; `.Text.cs`). The kernels' loops: `Backends/Kernels/Direct/DirectILKernelGenerator.FusedLoop.cs`; the engine's
-functions as inner loops: `DefaultEngine.InnerLoops.cs`, over any strides through `Backends/Kernels/StagedLoop.cs`. Semantics
+functions as inner loops: `DefaultEngine.InnerLoops.cs`, over any strides through `Backends/Kernels/StagedLoop.cs`. What hands
+short rows to them: `Backends/Iterators/NDIter.Execution.Runs.cs`, `Backends/Kernels/RowCopy.cs`. Semantics
 are pinned in `NDEvaluateTests.cs`.
 
 ## Nodes: one value, however many read it
@@ -155,6 +156,25 @@ are pinned in `NDEvaluateTests.cs`.
 - Gates: `NDEvaluateRouteTests` (the ways, every function over every dtype, random expressions, every length around the loops'
   limits, `out=` as an operand, numbers, threads), `StagedLoopTests`, `OpenBugs.NDExpr.ScalarTrees.cs` / `.EngineKernels.cs` (the
   division of the measured formulas).
+
+## Rows of a few elements: runs
+
+- A mean per channel, three of six columns, a column beside a matrix, a reversed axis: operands that do not form one run, which
+  the iterator hands out a row at a time. `NDIterRef.ForEachRun` hands them to the kernel as a few long runs instead. In the
+  order of the iteration each operand is, for itself, ADJACENT (used where it lies), ONE VALUE (step 0), REPEATING (its few
+  elements written out over and over once, up to 4 KB) or APART (copied into a block by `RowCopy`, many rows per call; in place
+  when the run lies within one row). `RunOperand` answers for any axes and any run.
+- So a kernel sees runs, never rows: an element must get the same bits wherever in a run it lies. No kernel needs a second loop.
+- The limits are measured (the constants of `NDIterRef`): 12 rows and more, of 2 KB at most, of which 768 bytes are copied at
+  most; an operand in steps does not count, for a kernel reads it one by one as well. Beyond them there is a call per row.
+- A result of another dtype (`dtype=`, `out=`) is converted run by run on its way out, for every shape. The buffered iterator is
+  left for `where=` with a cast.
+- An output that is repeated along an axis keeps a call per row: somebody's own reduction. An iterator without
+  `COPY_IF_OVERLAP` asks `OutputSharesMemory` first (`ExecuteExpression`): a row computed from the row before it is an
+  accumulation. `np.where` runs its kernel this way too.
+- `NDIterRef.RunCalls` counts the calls on this thread, for tests.
+- Gates: `NDEvaluateShortRowTests` (every pair of eleven layouts, the limits, casts, results into slices, aliases, failures),
+  `NDIterRunsTests`, `RowCopyTests` (against inaccessible pages), `OpenBugs.NDExpr.ShortRows.cs`.
 
 ## Operands that stand still (`np.power`, `np.clip`)
 
@@ -397,8 +417,7 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
 ## Execution
 
 - Known limits, each pinned with its cause and a direction for the fix in `test/NumSharp.Tests/OpenBugs.NDExpr*.cs` (the
-  list: `tests.md`). The one that decides how a new node or kernel should be written: the kernel is called once per innermost
-  row (no 2-D block form).
+  list: `tests.md`).
 - Repeated NDArray references deduplicate to one iterator operand; `out=` follows the ufunc rules; `ExecuteExpression`
   (Tier 3C) throws without EXTERNAL_LOOP (a per-element walk would be about 40× slower); `np.evaluate` configures the
   iterator itself.

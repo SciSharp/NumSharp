@@ -76,25 +76,6 @@ namespace NumSharp.Tests
         }
 
         /// <summary>
-        ///     Checks that a fused expression costs at most <paramref name="limit"/> times the statements it stands for, timed
-        ///     in one process with the batches of the two routes alternating. Fusing exists to be faster, so a limit of 1 is
-        ///     generous.
-        /// </summary>
-        /// <param name="limit">The largest accepted ratio of the fused time to the statements' time.</param>
-        /// <param name="formula">The expression, spelled for the failure message.</param>
-        /// <param name="tree">The expression, built once: rebuilding it is not what is measured.</param>
-        /// <param name="statements">The same computation through np.*, disposing every temporary.</param>
-        /// <remarks>Only the ratio means anything on a busy machine; a caller runs under <c>[DoNotParallelize]</c> and is
-        ///     calibrated in Release (<see cref="OpenBugsOptunaSharpConsumerTests.BestOfAlternatingBatches"/>).</remarks>
-        private static void ShouldCostAtMost(double limit, string formula, NDExpr tree, Action statements)
-        {
-            var (fused, unfused) = OpenBugsOptunaSharpConsumerTests.BestOfAlternatingBatches(
-                () => np.evaluate(tree).Dispose(), statements);
-            (fused / unfused).Should().BeLessThan(limit,
-                "{0} took {1:F1} us fused and {2:F1} us as statements", formula, fused * 1000, unfused * 1000);
-        }
-
-        /// <summary>
         ///     The buffers a warmed-up call takes from the pool (its results and its temporaries): an exact cost that no other
         ///     load of the machine moves. Buffers below the pool's smallest size are not counted.
         /// </summary>

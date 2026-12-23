@@ -26,7 +26,8 @@ buffering, casting, masks, reductions, and synchronized traversal for copy and e
   interpolating a string per call.
 - The unbuffered EXTERNAL_LOOP drivers (`ForEach`/`ExecuteGenericMulti`/`ExecuteReducing`) call `ExternalLoopNext`
   directly, inlined with the state's array pointers hoisted into locals, not through the cached advance delegate. A
-  narrow inner loop is a kernel-selection matter (the 2-D block kernel, `kernels.md`), not iterator overhead.
+  narrow inner loop is a kernel-selection matter (the 2-D block kernel, `kernels.md`; rows handed over as runs,
+  `evaluate.md`), not iterator overhead.
 - The three `*UfuncInto` routes skip `Broadcast` + `ResolveUfuncIterationShape` when every operand has identical dims,
   and `ResolveWritebacks` disposes the COPY_IF_OVERLAP temp eagerly and reverts the operand slot to the original.
 - The `where=` masked driver scans mask runs with SIMD (`NDIter.Execution.cs` `InvokeInner`): one movemask per 32-byte

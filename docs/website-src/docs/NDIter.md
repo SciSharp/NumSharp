@@ -202,6 +202,7 @@ The handle is cheap to pass, but construction performs unmanaged allocation: one
 | `NDIter.State.cs` | `NDIterState`, the two dynamic blocks, accessors, `Advance`, `Reset`, `GotoIterIndex`, `BufferedReduceAdvance` |
 | `NDIter.Detach.cs` | Ownership transfer/borrow bridge used by the managed `np.NDIterator` wrapper |
 | `NDIter.Execution.cs` | Chunk drivers plus the separate whole-array DirectIL helper family (~970 lines) |
+| `NDIter.Execution.Runs.cs` | `ForEachRun` - many short rows handed to an elementwise kernel as a few long runs, results converted on their way out |
 | `NDIterFlags.cs` | `NDIterFlags`, `NDIterOpFlags`, `NDIterGlobalFlags`, `NDIterPerOpFlags`, casting/order enums |
 | `NDIterCoalescing.cs` | `CoalesceAxes`, `ReorderAxesForCoalescing`, `FlipNegativeStrides` |
 | `NDIterCasting.cs` | Safe/same-kind/unsafe cast rules, `ConvertValue`, `FindCommonDtype` |
@@ -1586,7 +1587,7 @@ NDExpr tree
   → infer every node's NumPy dtype
   → compile/cache one NDInnerLoopFunc
   → NDIterRef.MultiNew(EXTERNAL_LOOP | COPY_IF_OVERLAP, ...)
-  → iter.ForEach(kernel)
+  → iter.ForEachRun(kernel)
 ```
 
 The result is laid out the way NumPy lays out its own statement's result. With the default `order='K'` a fresh elementwise result follows NpyIter's K order over the operands: C for C operands, F for F operands (a broadcast or 0-d operand beside them abstains), the shared permutation of a transposed operand set, C on a conflict. An axis reduction keeps its child's memory order for the remaining axes, and with `keepdims` its result owns its data, as `np.sum` does. `argmax` / `argmin` results are C-ordered.
@@ -1625,7 +1626,17 @@ NDArray pixels = np.evaluate(NDExpr.Cast(NDExpr.Clip((NDExpr)image * 255f, 0, 25
 NDArray masked = np.evaluate(NDExpr.Where((NDExpr)count >= 0, price, 0));
 ```
 
-Elementwise fusion supports broadcasting, strided operands, overlap-safe `out=`, and buffered write-back when `out` needs a cast. A root `Sum`, `Prod`, `Min`, `Max`, or `Mean` fuses element evaluation with the reduction; reductions nested inside a larger elementwise expression are intentionally rejected and require two calls.
+Rows of a few values are the usual shape of images and points, and the operands beside them rarely line up: one mean per channel, three of six columns, a weight per point. The kernel still runs over long stretches. A row that repeats is written out once and read over and over, rows that lie apart are gathered a block at a time, and a result of another dtype is converted block by block, all of it in the first-level cache:
+
+```csharp
+// (224, 224, 3) pixels with one mean and one deviation per channel: 79 kernel calls, not 50,176.
+NDArray normalized = np.evaluate(((NDExpr)image - mean) / std);
+
+// The same for uint8 pixels, computed in float64 as the statements would and stored as float32.
+NDArray input = np.evaluate(((NDExpr)bytes / 255.0 - mean) / std, dtype: np.float32);
+```
+
+Elementwise fusion supports broadcasting, strided operands and an `out=` that overlaps an operand. A root `Sum`, `Prod`, `Min`, `Max`, or `Mean` fuses element evaluation with the reduction; reductions nested inside a larger elementwise expression are intentionally rejected and require two calls.
 
 Text operands (`S`, `U` and `StringDType` arrays, and a C# `string`, which is NumPy's `str`) take every node, as NumPy's own functions do: the six comparisons, the truth value (the logical nodes, `Where`'s condition, `Any` / `All` / `CountNonzero`), `IsNaN`, `Cast` to and from text, the `np.strings` functions (`NDExpr.StrLen`, `NDExpr.IsAlpha` … `NDExpr.IsNumeric`, `NDExpr.Find`, `NDExpr.RFind`, `NDExpr.Count`, `NDExpr.Index`, `NDExpr.RIndex`, `NDExpr.StartsWith`, `NDExpr.EndsWith`), the concatenation (`+`), the `StringDType` repeat (`*`), `Maximum` / `Minimum` over `StringDType`, `Where` with text branches (NumPy's promotion of the branches) and the root reductions (`ArgMax` / `ArgMin` over every class, `Sum` / `Max` / `Min` over `StringDType`). When the program is built, each node over text is cut out of the tree: per call it runs first as NumPy's own function over whole arrays (its kernels, its `StringDType` NA rules and its errors; a computed argument such as a search's `start` is evaluated first, into the temporary NumPy would hold). A numeric result is one more operand of the fused numeric pass; a text result is read by the later text nodes or is the answer itself, which `out=`, `where=`, `dtype=` and `order=` then shape. A text value is an input, not IL, so one compiled program serves every literal and every width:
 

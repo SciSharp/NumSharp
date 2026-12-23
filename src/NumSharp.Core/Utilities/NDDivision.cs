@@ -169,10 +169,29 @@ namespace NumSharp.Utilities
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
         public static double RemDouble(double a, double b)
         {
-            if (b == 0.0) return a % b; // fmod -> nan
+            if (b == 0.0) return FmodNaN(a, b);
             DivmodDouble(a, b, out double mod);
-            return mod;
+            return mod == mod ? mod : FmodNaN(a, b);
         }
+
+        /// <summary>
+        /// The C library's <c>fmod(a, b)</c> where it is a NaN: a zero divisor, an infinite dividend, a NaN operand. Which sign
+        /// that NaN has is up to the platform's library, which NumPy asks as well.
+        /// </summary>
+        /// <param name="a">The dividend.</param>
+        /// <param name="b">The divisor.</param>
+        /// <returns>The remainder.</returns>
+        /// <remarks>Never inlined: <c>a % b</c> over two values the JIT knows (<c>np.isnan</c> of integers is one) is folded
+        /// while it compiles, by a library of its own whose NaN has the other sign on Windows.</remarks>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static double FmodNaN(double a, double b) => a % b;
+
+        /// <summary>The float32 form of <see cref="FmodNaN(double, double)"/>.</summary>
+        /// <param name="a">The dividend.</param>
+        /// <param name="b">The divisor.</param>
+        /// <returns>The remainder.</returns>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static float FmodNaN(float a, float b) => a % b;
 
         /// <summary>
         /// Fused floating divmod (CPython <c>npy_divmod</c> port): returns the floored quotient and
@@ -239,9 +258,9 @@ namespace NumSharp.Utilities
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
         public static float RemSingle(float a, float b)
         {
-            if (b == 0f) return a % b; // fmodf -> nan
+            if (b == 0f) return FmodNaN(a, b);
             DivmodSingle(a, b, out float mod);
-            return mod;
+            return mod == mod ? mod : FmodNaN(a, b);
         }
 
         /// <summary>
