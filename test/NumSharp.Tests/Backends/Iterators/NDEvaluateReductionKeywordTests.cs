@@ -172,7 +172,8 @@ namespace NumSharp.Tests.Backends.Iterators
                         .Where(m => m.Name == name && (function == "ediff1d" || m.GetParameters().Any(p => p.Name == "axis"))).ToArray();
                     string AxisType(MethodInfo m) => m.GetParameters().SingleOrDefault(p => p.Name == "axis")?.ParameterType.ToString() ?? "no axis";
 
-                    MethodInfo[] functions = Of(typeof(np), function), factories = Of(typeof(NDExpr), factory);
+                    // (np.* over an expression is made from the factory: NDExprNpFunctionTests)
+                    MethodInfo[] functions = Of(typeof(np), function).Where(m => m.ReturnType != typeof(NDExpr)).ToArray(), factories = Of(typeof(NDExpr), factory);
                     factories.Select(AxisType).Should().BeEquivalentTo(functions.Select(AxisType), "NDExpr.{0} takes the axes np.{1} takes", factory, function);
                     foreach (var node in factories)
                         Signature(node).Should().Be(Signature(functions.Single(f => AxisType(f) == AxisType(node))), "NDExpr.{0} with {1}", factory, AxisType(node));

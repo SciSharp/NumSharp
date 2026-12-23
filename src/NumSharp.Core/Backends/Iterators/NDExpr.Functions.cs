@@ -442,6 +442,23 @@ namespace NumSharp.Backends.Iteration
         ///     imaginary part makes the real one NaN there, and is kept here. Text or a complex part is refused when the expression is
         ///     evaluated.</remarks>
         public static NDExpr Complex(NDExpr re, NDExpr im) => new FunctionNode(NDExprComplex.Instance, re, im);
+
+        /// <summary>
+        ///     Whether two values are equal within a tolerance, <c>np.isclose</c>: <c>|a - b| &lt;= atol + rtol * |b|</c>. The relative
+        ///     tolerance is a part of <paramref name="b"/>, the reference, so the two are not interchangeable.
+        /// </summary>
+        /// <param name="a">What is compared.</param>
+        /// <param name="b">What it is compared with. An integer or a bool becomes a float64 first, so the difference of two unsigned
+        ///     ones does not wrap.</param>
+        /// <param name="rtol">The relative tolerance; null for NumPy's 1e-05.</param>
+        /// <param name="atol">The absolute tolerance; null for NumPy's 1e-08, which is too much for numbers far below 1.</param>
+        /// <param name="equal_nan">Whether two NaNs are close.</param>
+        /// <returns>The node, a bool.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="a"/> or <paramref name="b"/> is null.</exception>
+        /// <remarks>An infinity is close to itself alone. Compare float32 numbers with a literal, not with a 0-d float64 array: beside
+        ///     that one the formula is computed in float64, where <c>0.1f</c> and <c>0.1</c> are 1.5e-9 apart.</remarks>
+        public static NDExpr IsClose(NDExpr a, NDExpr b, NDExpr rtol = null, NDExpr atol = null, bool equal_nan = false)
+            => NDExprIsClose.Of(a, b, rtol ?? NDExprIsClose.DefaultRtol, atol ?? NDExprIsClose.DefaultAtol, equal_nan);
     }
 
     // ---- the functions --------------------------------------------------------------------------------------------------------
@@ -750,6 +767,157 @@ namespace NumSharp.Backends.Iteration
         /// <inheritdoc/>
         /// <remarks>NumPy has no such function. Python's own, element by element, gives the same numbers.</remarks>
         internal override void Write(NDExprFormula formula, NDExpr[] operands) => formula.Call("np.vectorize(complex, otypes=[complex])", operands);
+    }
+
+    /// <summary><c>np.isclose</c>: NumPy's formula, whose dtypes depend on which of its operands are numbers.</summary>
+    internal sealed class NDExprIsClose : NDExprFunction
+    {
+        /// <summary>np.isclose's own relative tolerance.</summary>
+        internal const double DefaultRtol = 1e-5;
+
+        /// <summary>np.isclose's own absolute tolerance.</summary>
+        internal const double DefaultAtol = 1e-8;
+
+        /// <summary>The settings, a bit each: whether two NaNs are close, and which operands are numbers in the formula.</summary>
+        private const int EqualNaN = 1, NumberB = 2, NumberRtol = 4, NumberAtol = 8;
+
+        /// <summary>The function for every combination of settings.</summary>
+        private static readonly NDExprIsClose[] s_all = CreateAll();
+
+        private readonly int _settings;
+
+        /// <summary>Stores the settings.</summary>
+        /// <param name="settings">A bit for each.</param>
+        private NDExprIsClose(int settings) : base("isclose", FormattableString.Invariant($"isclose{settings}")) => _settings = settings;
+
+        /// <summary>Makes the function for every combination of settings.</summary>
+        /// <returns>The functions, by their settings.</returns>
+        private static NDExprIsClose[] CreateAll()
+        {
+            var all = new NDExprIsClose[(EqualNaN | NumberB | NumberRtol | NumberAtol) + 1];
+            for (int i = 0; i < all.Length; i++)
+                all[i] = new NDExprIsClose(i);
+            return all;
+        }
+
+        /// <summary>The call.</summary>
+        /// <param name="a">What is compared.</param>
+        /// <param name="b">The reference.</param>
+        /// <param name="rtol">The relative tolerance.</param>
+        /// <param name="atol">The absolute tolerance.</param>
+        /// <param name="equalNaN">Whether two NaNs are close.</param>
+        /// <returns>The node.</returns>
+        /// <exception cref="ArgumentNullException">An operand is null.</exception>
+        internal static NDExpr Of(NDExpr a, NDExpr b, NDExpr rtol, NDExpr atol, bool equalNaN)
+        {
+            return new FunctionNode(s_all[(equalNaN ? EqualNaN : 0) | Bit(b, NumberB) | Bit(rtol, NumberRtol) | Bit(atol, NumberAtol)], a, b, rtol, atol);
+
+            static int Bit(NDExpr operand, int bit) => operand is ConstNode { IsStrong: false } ? bit : 0;
+        }
+
+        /// <summary>A value on the way, with its dtype.</summary>
+        /// <param name="Node">What computes it.</param>
+        /// <param name="Type">Its dtype.</param>
+        /// <param name="IsNumber">Whether it is a Python number, made of numbers alone: it takes the dtype of what stands beside
+        ///     it.</param>
+        private readonly record struct Term(NDExpr Node, NPTypeCode Type, bool IsNumber)
+        {
+            /// <summary>This value and another one in an operation of two.</summary>
+            /// <param name="other">The other one, on the right.</param>
+            /// <param name="operation">Makes the node.</param>
+            /// <returns>The result, whose dtype is the one the operation computes in.</returns>
+            internal Term With(Term other, Func<NDExpr, NDExpr, NDExpr> operation)
+            {
+                var type = IsNumber == other.IsNumber ? NDExprTypeRules.PromoteStrong(Type, other.Type)
+                    : (IsNumber ? this : other).Type == NPTypeCode.Complex ? NPTypeCode.Complex
+                    : Inexact((IsNumber ? other : this).Type);
+                return new Term(operation(In(type), other.In(type)), type, IsNumber && other.IsNumber);
+            }
+
+            /// <summary>What an operation at a dtype reads: a number is cast to it, anything else is the node's own business.</summary>
+            /// <param name="type">The dtype.</param>
+            /// <returns>The operand.</returns>
+            private NDExpr In(NPTypeCode type) => IsNumber ? At(Node, Type, type) : Node;
+
+            /// <summary>Its absolute value.</summary>
+            /// <returns>The value, whose dtype is float64 for a complex one.</returns>
+            internal Term Magnitude() => new(NDExpr.Abs(Node), Type == NPTypeCode.Complex ? NPTypeCode.Double : Type, IsNumber);
+        }
+
+        /// <summary>The dtype of <c>result_type(y, 1.)</c>.</summary>
+        /// <param name="type">The dtype of y.</param>
+        /// <returns>A float or complex dtype as it is; float64 for any other. (np.isclose takes a decimal for a float64.)</returns>
+        private static NPTypeCode Inexact(NPTypeCode type)
+            => type is NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Double or NPTypeCode.Complex ? type : NPTypeCode.Double;
+
+        /// <summary>Whether an operand is a number of the formula.</summary>
+        /// <param name="bit">The operand's bit.</param>
+        /// <returns>True for a C# number that takes the dtype of what stands beside it.</returns>
+        private bool Is(int bit) => (_settings & bit) != 0;
+
+        /// <inheritdoc/>
+        /// <remarks>Numbers are float64 here, Python's float, until they meet an array. A number that is compared has the reference's
+        ///     dtype.</remarks>
+        internal override NPTypeCode TypeOf(NDExprTypeInfo[] operands, NPTypeCode[] literals)
+        {
+            var reference = operands[1].Own;
+            for (int i = 1; i < literals.Length; i++)
+                literals[i] = operands[i].Own == NPTypeCode.Complex ? NPTypeCode.Complex : NPTypeCode.Double;
+            literals[0] = operands[0].Own == NPTypeCode.Complex ? NPTypeCode.Complex : Is(NumberB) ? literals[1] : Inexact(reference);
+            return NPTypeCode.Boolean;
+        }
+
+        /// <inheritdoc/>
+        /// <remarks>
+        ///     NumPy's statements: <c>y = asanyarray(b, dtype=result_type(b, 1.))</c>, where a number stays one, then
+        ///     <c>less_equal(abs(x - y), atol + rtol * abs(y)) &amp; isfinite(y) | (x == y)</c>. With a number for a reference the
+        ///     tolerance is Python's arithmetic, and so is the question whether the reference is finite: 1e300 is, beside float32
+        ///     numbers too.
+        /// </remarks>
+        internal override NDExpr Expand(NDExpr[] operands, NPTypeCode[] types)
+        {
+            Term Operand(int i, int bit) => new(operands[i], types[i], Is(bit));
+            var x = types[0] == NPTypeCode.Decimal ? new Term(NDExpr.Cast(operands[0], NPTypeCode.Double), NPTypeCode.Double, false) : new Term(operands[0], types[0], false);
+            var y = Is(NumberB) ? Operand(1, NumberB) : new Term(At(operands[1], types[1], Inexact(types[1])), Inexact(types[1]), false);
+
+            var tolerance = Operand(3, NumberAtol).With(Operand(2, NumberRtol).With(y.Magnitude(), NDExpr.Multiply), NDExpr.Add);
+            var within = x.With(y, NDExpr.Subtract).Magnitude().With(tolerance, NDExpr.LessEqual).Node;
+            var close = within & NDExpr.IsFinite(y.Node) | x.With(y, NDExpr.Equal).Node;
+            return Is(EqualNaN) ? close | NDExpr.IsNaN(x.Node) & NDExpr.IsNaN(y.Node) : close;
+        }
+
+        /// <inheritdoc/>
+        /// <remarks>np.isclose refuses text wherever it stands: the reference first, then a tolerance, then what is compared.</remarks>
+        /// <exception cref="TypeError">A tolerance is text and the reference is not: NumPy's text.</exception>
+        internal override NDArray OverText(DefaultEngine engine, NDArray[] operands)
+        {
+            if (operands[1].typecode != NPTypeCode.String && (operands[2].typecode == NPTypeCode.String || operands[3].typecode == NPTypeCode.String))
+                throw NoLoop("isfinite");
+            return engine.IsClose(operands[0], operands[1], equal_nan: Is(EqualNaN));
+        }
+
+        /// <inheritdoc/>
+        internal override NPTypeCode TextResult => NPTypeCode.Boolean;
+
+        /// <inheritdoc/>
+        /// <remarks>The tolerances that are np.isclose's own are left out.</remarks>
+        internal override void Write(NDExprFormula formula, NDExpr[] operands)
+        {
+            formula.Write("np.isclose(");
+            formula.Argument(operands[0]);
+            formula.Write(", ");
+            formula.Argument(operands[1]);
+            if (!IsNumber(operands[2], DefaultRtol))
+                formula.Keyword("rtol", operands[2]);
+            if (!IsNumber(operands[3], DefaultAtol))
+                formula.Keyword("atol", operands[3]);
+            if (Is(EqualNaN))
+                formula.Keyword("equal_nan", "True");
+            formula.Write(")");
+
+            static bool IsNumber(NDExpr operand, double value)
+                => operand is ConstNode { IsStrong: false } literal && literal.Text(NDExprLiteralText.Number) == new ConstNode(value).Text(NDExprLiteralText.Number);
+        }
     }
 
     /// <summary><c>np.nan_to_num</c> with numbers to fill in: each NaN and infinity becomes a number.</summary>

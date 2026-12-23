@@ -285,19 +285,6 @@ namespace NumSharp.Backends.Iteration
         public static NDExpr IsInteger(NDExpr x) => Equal(Floor(x), x);
 
         /// <summary>
-        /// Approximate equality, the np.isclose relation with <c>equal_nan=False</c>:
-        /// <c>|a-b| &lt;= atol + rtol·|b|</c> for finite operands, and exact equality otherwise (so
-        /// <c>inf</c> is close to <c>inf</c>, NaN is close to nothing). Asymmetric in <paramref name="b"/>, like NumPy.
-        /// </summary>
-        /// <param name="a">First value.</param><param name="b">Reference value (the rtol scale).</param>
-        /// <param name="rtol">Relative tolerance.</param><param name="atol">Absolute tolerance.</param>
-        /// <returns>A fused bool node.</returns>
-        public static NDExpr IsClose(NDExpr a, NDExpr b, NDExpr rtol, NDExpr atol)
-            => Where(IsFinite(a) & IsFinite(b),
-                     LessEqual(Abs(a - b), atol + rtol * Abs(b)),
-                     Equal(a, b));
-
-        /// <summary>
         /// Same sign: both negative, or both non-negative. Uses <c>(a&lt;0) == (b&lt;0)</c>, so +0 groups
         /// with the positives and signed-zero sign is NOT distinguished (document for -0.0-sensitive use).
         /// </summary>

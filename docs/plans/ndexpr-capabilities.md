@@ -35,7 +35,7 @@ missing ufunc:
 | C5 | **Vectorizable `Call` + partial vectorization** | a user special function no longer scalarizes the whole tree; integer `Mod`/`Power` subtrees stop forcing the scalar path | 3–4 d | — |
 | C6 | **Macro nodes** (activations) and **special-function hooks** | readable NN trees with parity by construction; `erf`/`gamma`/`i0` nodes once the Cephes ufuncs exist | 1–2 d (+ scipy-plan ports) | `docs/plans/scipy.md` §5 |
 | C7 | **Complex construction** `Complex(re, im)` (built 2026-12-23) | FFT pre/post-processing trees | 0.5 d | P4 `Real/Imag/Conj/Angle` |
-| C8 | **Ergonomics**: `np.*` overloads over `NDExpr`, explicit `Eval()`; NO implicit `NDExpr→NDArray` (reason inside) | trees that read like NumPy code | 1–2 d | — |
+| C8 | **Ergonomics**: `np.*` overloads over `NDExpr` (built 2026-12-23), explicit `Eval()`; NO implicit `NDExpr→NDArray` (reason inside) | trees that read like NumPy code | 1–2 d | — |
 | C9 | **Fixed cost**: direct kernel dispatch (skip NDIter for identical contiguous operands), the same for all-0-d trees | every small-array call: prebuilt ~0.41 → ≤ 0.30 µs | 1–2 d | — |
 | C10 | **Kernel-cache management** (cap/LRU, clear, counters), bit-exact literal keys, analyzer rule NDW019 | no unbounded `DynamicMethod` growth from literal-varying loops; users steered to the parameter form | 2 d | analyzer project |
 | C11 | **Broadcast-pattern-specialized SIMD loops** + running pointers in the strided scalar fallback | genuinely broadcast operands (a `(N,1)` column) stop paying the per-load branch (8–10 %); strided scalar +10–15 % | 2–3 d | — |
@@ -546,6 +546,11 @@ Complex(double, double)` (`ConstNode` already emits it).
 ---
 
 ## 9. C8 — Ergonomics: `np.*` over `NDExpr`, explicit `Eval`, and why NOT an implicit conversion
+
+The overloads are built (2026-12-23): 265 of them, for every function of `np` and `np.strings` with a node, reductions and functions over
+whole arrays included, written by `tools/gen_np_expressions.py` (rule `evaluate.md`, "NumPy's names"). "No overload-resolution hazard"
+below is wrong where the overload over arrays has an `object` parameter or `out=` in the middle of its parameters; the rule says what
+those need. `Eval` is not built: `np.evaluate` is the one entry, and `Compile()` gives the handle.
 
 ### `np.*` overloads returning `NDExpr`
 

@@ -754,6 +754,7 @@ namespace NumSharp.Tests.Fuzz
                     case "isnegative": return NDExpr.IsNegative(a[0]);
                     case "isinteger": return NDExpr.IsInteger(a[0]);
                     case "isclose": return NDExpr.IsClose(a[0], a[1], a[2], a[3]);
+                    case "isclose_nan": return NDExpr.IsClose(a[0], a[1], a[2], a[3], equal_nan: true);
                     case "samesign": return NDExpr.SameSign(a[0], a[1]);
                     case "between": return NDExpr.Between(a[0], a[1], a[2]);
                     case "cmp": return NDExpr.Cmp(a[0], a[1]);

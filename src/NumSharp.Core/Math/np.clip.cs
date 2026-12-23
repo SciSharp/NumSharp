@@ -1,5 +1,6 @@
 using System;
 using NumSharp.Backends;
+using NumSharp.Backends.Iteration;
 
 namespace NumSharp
 {
@@ -83,24 +84,9 @@ namespace NumSharp
             NDArray max = null,
             NDArray where = null)
         {
-            // ---- numpy/_core/fromnumeric.py::clip, the argument rule. NumPy runs it in Python before the
-            //      ufunc sees any argument, so its TypeError / ValueError win over every ufunc error (the
-            //      read-only out included). A keyword alias makes a null positional "omitted" (see remarks).
-            NDArray lo = a_min, hi = a_max;
-            if (min is not null || max is not null)
-            {
-                if (a_min is null && a_max is null)
-                {
-                    lo = min;
-                    hi = max;
-                }
-                else if (a_min is null)
-                    throw new TypeError("clip() missing 1 required positional argument: 'a_min'");
-                else if (a_max is null)
-                    throw new TypeError("clip() missing 1 required positional argument: 'a_max'");
-                else
-                    throw new ValueError("Passing `min` or `max` keyword argument when `a_min` and `a_max` are provided is forbidden.");
-            }
+            // NumPy runs its rule for the arguments in Python before the ufunc sees any of them, so its TypeError /
+            // ValueError win over every ufunc error (the read-only out included).
+            var (lo, hi) = ClipBounds(a_min, a_max, min, max);
 
             // A read-only out refuses FIRST among the ufunc's arguments — probed 2.4.2: NumPy's clip ufunc
             // reports "output array is read-only" ahead of the where= mask, the Python-int OverflowError and
@@ -112,6 +98,45 @@ namespace NumSharp
             // is np.float64(1.0)); out= comes back as given.
             var clipped = a.TensorEngine.ClipNDArray(a, lo, hi, dtype, @out, where);
             return @out is null ? clipped.PyArray_Return() : clipped;
+        }
+
+        /// <summary>np.clip's rule for its bounds, each of which has two names (<c>numpy/_core/fromnumeric.py::clip</c>): a keyword
+        ///     makes a positional bound that is null an omitted one.</summary>
+        /// <typeparam name="T">What a bound is: an array, or an expression.</typeparam>
+        /// <param name="a_min">The lower bound.</param>
+        /// <param name="a_max">The upper bound.</param>
+        /// <param name="min">The lower bound by its other name.</param>
+        /// <param name="max">The upper bound by its other name.</param>
+        /// <returns>The two bounds, null for none.</returns>
+        /// <exception cref="TypeError">A keyword is given and one of the positional bounds.</exception>
+        /// <exception cref="ValueError">A keyword is given and both positional bounds.</exception>
+        private static (T Low, T High) ClipBounds<T>(T a_min, T a_max, T min, T max) where T : class
+        {
+            if (min is null && max is null)
+                return (a_min, a_max);
+            if (a_min is null && a_max is null)
+                return (min, max);
+            if (a_min is null)
+                throw new TypeError("clip() missing 1 required positional argument: 'a_min'");
+            if (a_max is null)
+                throw new TypeError("clip() missing 1 required positional argument: 'a_max'");
+            throw new ValueError("Passing `min` or `max` keyword argument when `a_min` and `a_max` are provided is forbidden.");
+        }
+
+        /// <summary>The node of np.clip over an expression, whose bounds follow the function's rule (<see cref="ClipBounds"/>).</summary>
+        /// <param name="a">The expression.</param>
+        /// <param name="a_min">The lower bound, or null.</param>
+        /// <param name="a_max">The upper bound, or null.</param>
+        /// <param name="min">The lower bound by its other name, or null.</param>
+        /// <param name="max">The upper bound by its other name, or null.</param>
+        /// <returns>The node.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="a"/> is null.</exception>
+        /// <exception cref="TypeError">A keyword is given and one of the positional bounds.</exception>
+        /// <exception cref="ValueError">A keyword is given and both positional bounds.</exception>
+        private static NDExpr ClipOfExpression(NDExpr a, NDExpr a_min, NDExpr a_max, NDExpr min, NDExpr max)
+        {
+            var (low, high) = ClipBounds(a_min, a_max, min, max);
+            return NDExpr.Clip(a, low, high);
         }
     }
 }

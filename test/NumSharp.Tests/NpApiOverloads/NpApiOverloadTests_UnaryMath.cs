@@ -1,4 +1,5 @@
 using System.Linq;
+using NumSharp.Tests.APIs;
 
 namespace NumSharp.Tests.NpApiOverloads;
 
@@ -276,7 +277,7 @@ public class NpApiOverloadTests_UnaryMath
     public void Round_HasNumPysOneSignature()
     {
         var forms = typeof(np).GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
-            .Where(m => m.Name == "round").ToArray();
+            .Where(m => m.Name == "round").OverArrays();
         Assert.AreEqual(1, forms.Length);
         CollectionAssert.AreEqual(new[] { "a", "decimals", "out" }, forms[0].GetParameters().Select(p => p.Name).ToArray());
     }
@@ -314,7 +315,7 @@ public class NpApiOverloadTests_UnaryMath
     public void Around_HasNumPysOneSignature()
     {
         var forms = typeof(np).GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
-            .Where(m => m.Name == "around").ToArray();
+            .Where(m => m.Name == "around").OverArrays();
         Assert.AreEqual(1, forms.Length);
         CollectionAssert.AreEqual(new[] { "a", "decimals", "out" }, forms[0].GetParameters().Select(p => p.Name).ToArray());
     }

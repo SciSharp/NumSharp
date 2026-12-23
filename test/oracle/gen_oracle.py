@@ -16188,9 +16188,7 @@ _EV_COMBINATOR = {
     "ispositive": lambda x: np.greater(x, 0.0),
     "isnegative": lambda x: np.less(x, 0.0),
     "isinteger": lambda x: np.equal(np.floor(x), x),
-    "isclose": lambda a, b, rt, at: np.where(np.bitwise_and(np.isfinite(a), np.isfinite(b)),
-                                             np.less_equal(np.abs(a - b), at + rt * np.abs(b)),
-                                             np.equal(a, b)),
+    "isclose": lambda a, b, rt, at: np.isclose(a, b, rtol=rt, atol=at), "isclose_nan": lambda a, b, rt, at: np.isclose(a, b, rtol=rt, atol=at, equal_nan=True),
     "samesign": lambda a, b: np.equal(np.less(a, 0.0), np.less(b, 0.0)),
     "between": lambda x, lo, hi: np.bitwise_and(np.greater_equal(x, lo), np.less_equal(x, hi)),
     # directional / sign
@@ -18753,6 +18751,37 @@ def gen_evaluate_statements():
                   ["mul(in0,in1)", "t=add(in0,in2)|t", "mul(t,li:2)"], ["red_sum_a0(add(in0,in2))", "red_sum_a1(mul(in0,in2))"], ["mul(in0,in1)", "add(in0,in1)", "red_max(mul(in0,in2))"], ["mul(in2,in2)", "add(in0,in1)", "sub(red_sum_a0(in0),in2)"],
                   ["red_argmax_a7(in0)", "red_argmax_a8(in0)"], ["mul(in0,in1)", "clip(in0,in2,no:0)"], ["where(in3,in0,in2)", "add(in0,in2)"]):
         rec.emit_several(exprs, [(grid, grid), (more, more), (row, row), (flags, flags)], "refused", cid_tag="s4")
+
+    # ---- S5. np.isclose (fix of 2026-12-23) ------------------------------------------------------------------------
+    # The dtypes of its formula depend on which operands are numbers: a reference that is one stays Python's, its tolerance too, so
+    # 1e300 is finite beside float32. Every pair of dtypes, at distances on both sides of the tolerances; numbers for either operand;
+    # tolerances that are arrays; and inside other expressions.
+    rng = np.random.default_rng(26)
+
+    def _s5_pair(da, db):
+        """Two arrays of 24 elements, apart by less than the usual tolerances, by more, and by nothing."""
+        a = rng.choice([0, 1, 2, 3, 7, 100, 0.5, 2.5, -3, 60, 1000, 3.3e4], 24)
+        b = a + rng.choice([0, 0, 1e-9, 1e-8, 1.0000001e-8, 9.99999e-6, 1e-5, 1.0001e-5, 1e-3, 0.25, 1, 2], 24) * rng.choice([1, -1], 24) * np.maximum(abs(a), 1)
+        a[rng.integers(0, 24, 4)] = [np.nan, np.inf, -np.inf, np.nan]
+        b[rng.integers(0, 24, 4)] = [np.nan, np.inf, np.inf, 1.0]
+        a, b = (v.astype(t) if t[0] in "fc" else np.where(np.isfinite(v), v, 5).astype(t) for v, t in ((a, da), (b, db)))
+        return [(a, a), (b, b)]
+
+    for da in dtypes:
+        for db in dtypes:
+            for expr in ("isclose(in0,in1,lf:1e-05,lf:1e-08)", "isclose_nan(in0,in1,lf:0.25,lf:0.0)", "isclose(in0,in1,li:0,li:1)"):
+                emit(expr, _s5_pair(da, db), "pairs", cid_tag=f"s5/{da},{db}")
+        for number in ("li:3", "li:0", "lf:0.1", "lf:2.5", "lf:33000.0", "lf:1e300", "lf:nan", "lf:-inf"):
+            pair = _s5_pair(da, da)[:1]
+            for expr in (f"isclose(in0,{number},lf:1e-05,lf:1e-08)", f"isclose({number},in0,lf:0.25,lf:0.5)", f"isclose_nan(in0,{number},lf:0.0,lf:0.0)"):
+                emit(expr, pair, "number", cid_tag=f"s5/{da}")
+        for dt in ("float64", "float16", "int32"):
+            tolerance = rng.choice([0, 1, 0.25, 1e-3], 24).astype(dt)
+            for expr in ("isclose(in0,in1,in2,lf:0.0)", "isclose(in0,in1,lf:1e-05,in2)", "isclose(in0,li:3,in2,in2)"):
+                emit(expr, _s5_pair(da, da) + [(tolerance, tolerance)], "tolerances", cid_tag=f"s5/{da}")
+        for expr in ("land(isclose(in0,in1,lf:0.25,lf:0.0),gt(in0,li:0))", "where(isclose(in0,in1,lf:1e-05,lf:1e-08),li:0,sub(in0,in1))" if da != "bool" else "lnot(isclose(in0,in1,lf:0.0,lf:0.0))", "red_all(isclose(in0,in1,lf:2.0,lf:5.0))",
+                     "red_count_nonzero(isclose_nan(in0,in1,lf:1e-05,lf:1e-08))"):
+            emit(expr, _s5_pair(da, da), "composed", cid_tag=f"s5/{da}")
 
     return rec.finish()
 

@@ -360,6 +360,56 @@ namespace NumSharp.Backends.Iteration
         /// <inheritdoc cref="implicit operator NDExpr(double)"/>
         public static implicit operator NDExpr(System.Numerics.Complex value) => Const(value);
 
+        /// <summary>A C# array is an array operand: its elements are copied into one when the expression is built.</summary>
+        /// <param name="values">The array, of any rank or jagged. Text becomes NumPy's fixed-width text.</param>
+        /// <returns>A leaf over the new array.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="values"/> is null.</exception>
+        /// <exception cref="NotSupportedException">Its elements are of no dtype.</exception>
+        /// <exception cref="ValueError">Its rows have different lengths.</exception>
+        /// <remarks>What is written into the C# array afterwards does not reach the expression, while an <see cref="NDArray"/> is read when
+        ///     the expression runs. <c>np.asarray(values)</c> is one over the same memory.</remarks>
+        public static implicit operator NDExpr(Array values) => (NDArray)values;
+
+        /// <summary>An argument that C# has made an array of, though it may have been written as a number.</summary>
+        /// <param name="value">The argument.</param>
+        /// <returns>The literal for a number, of the type it was written with; a leaf over the array for anything else, a string among
+        ///     it.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="value"/> is null.</exception>
+        /// <exception cref="ObjectDisposedException">It is an array that was disposed.</exception>
+        /// <remarks>Some of np.* over an expression have an array parameter, for a reason of C#'s overload resolution
+        ///     (np.expressions.cs). A number is converted to it on the way, and only the mark on that 0-d array says that it is a literal,
+        ///     which adapts to the operand beside it, and no array of the caller's.</remarks>
+        internal static NDExpr OfArgument(NDArray value)
+        {
+            if (value is null || !value.WasScalarArgument)
+                return value;   // (the conversion refuses null and a disposed array)
+            return value.GetAtIndex(0) switch
+            {
+                bool v => Const(v),
+                sbyte v => Const(v),
+                byte v => Const(v),
+                short v => Const(v),
+                ushort v => Const(v),
+                int v => Const(v),
+                uint v => Const(v),
+                long v => Const(v),
+                ulong v => Const(v),
+                char v => Const(v),
+                Half v => Const(v),
+                float v => Const(v),
+                double v => Const(v),
+                System.Numerics.Complex v => Const(v),
+                _ => value,
+            };
+        }
+
+        /// <summary><see cref="OfArgument"/> of each of some arguments.</summary>
+        /// <param name="values">The arguments.</param>
+        /// <returns>The expressions.</returns>
+        /// <exception cref="ArgumentNullException">The list or an entry is null.</exception>
+        /// <exception cref="ObjectDisposedException">One is an array that was disposed.</exception>
+        internal static NDExpr[] OfArguments(NDArray[] values) => Array.ConvertAll(values, OfArgument);
+
         // ===================================================================
         // Binding
         // ===================================================================

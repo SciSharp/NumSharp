@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using NumSharp.Backends.Iteration;
 
 namespace NumSharp.Tests.APIs
 {
@@ -55,9 +56,29 @@ namespace NumSharp.Tests.APIs
 
         /// <summary>The overloads without the kept integer forwards: the NumPy-signature forms (and any S8 / NumSharp form).</summary>
         /// <param name="forms">Overloads of one name.</param>
-        /// <returns>The forms a one-NumPy-signature test counts.</returns>
+        /// <returns>The forms a one-NumPy-signature test counts: those over arrays. An overload over an expression repeats the signature
+        ///     of one of them (<c>NDExprNpFunctionTests</c> compares the two).</returns>
         internal static MethodInfo[] WithoutKeptIntegerForms(this IEnumerable<MethodInfo> forms)
-            => forms.Where(m => !IsKeptIntegerForm(m)).ToArray();
+            => forms.OverArrays().Where(m => !IsKeptIntegerForm(m)).ToArray();
+
+        /// <summary>The overloads that compute: np.* over an expression repeats the signature of one of them, and is made by a script
+        ///     (<c>APIs/np.expressions.cs</c>).</summary>
+        /// <param name="forms">Overloads.</param>
+        /// <returns>Those over arrays.</returns>
+        internal static MethodInfo[] OverArrays(this IEnumerable<MethodInfo> forms) => forms.Where(m => !BuildsAnExpression(m)).ToArray();
+
+        /// <summary>The overloads, those over an expression as they are when they are called.</summary>
+        /// <param name="forms">Overloads.</param>
+        /// <returns>All of them; for a type parameter that has to be an expression stands <see cref="NDExpr"/>, so that two
+        ///     overloads can be compared parameter by parameter.</returns>
+        internal static MethodInfo[] AsTheyAreCalled(this IEnumerable<MethodInfo> forms)
+            => forms.Select(m => m.IsGenericMethodDefinition && BuildsAnExpression(m) ? m.MakeGenericMethod(typeof(NDExpr)) : m).ToArray();
+
+        /// <summary>Whether a function builds an <see cref="NDExpr"/> instead of computing.</summary>
+        /// <param name="method">The function.</param>
+        /// <returns>True for an overload that returns one, or a pair of them.</returns>
+        private static bool BuildsAnExpression(MethodInfo method)
+            => method.ReturnType == typeof(NDExpr) || method.ReturnType.IsGenericType && method.ReturnType.GetGenericArguments().Contains(typeof(NDExpr));
 
         /// <summary>Whether a parameter type is one of the kept integer axis types.</summary>
         /// <param name="type">The parameter type.</param>

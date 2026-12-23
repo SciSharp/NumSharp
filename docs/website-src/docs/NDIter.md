@@ -1115,6 +1115,7 @@ iter.ExecuteExpression(expr,
 | Factory | SIMD | NumPy equivalent | Notes |
 |---------|:----:|------------------|-------|
 | `NanToNum(x, nan, posinf, neginf)` | ✓ | `np.nan_to_num` | A fill that is left out is NumPy's: `0`, and the largest and smallest number of the dtype. A fill may be an array, which is then copied into the places it fills. |
+| `IsClose(a, b, rtol, atol, equal_nan)` | ✓ | `np.isclose` | Whether two values are equal within a tolerance. `rtol` is a part of `b`, the reference. |
 | `Sinc(x)` | - | `np.sinc` | `sin(πx) / (πx)`, and `1` at `0`. Vectors for `float32`. |
 | `I0(x)` | - | `np.i0` | The series in the operand's own float dtype. |
 | `FloatPower(a, b)` | - | `np.float_power` | `Power` in `float64` or `complex128`, whatever the operands are. |
@@ -1667,6 +1668,18 @@ NDArray mixed = np.evaluate((NDExpr)ai * 2 + c);
 NDArray output = np.empty_like(c);
 np.evaluate((NDExpr)a * b + c, @out: output);
 ```
+
+NumPy's functions build expressions as well. Convert an array once, at the head, and the formula reads as it does in NumPy:
+
+```csharp
+NDExpr x = a, y = b;
+NDArray length = np.evaluate(np.sqrt(np.square(x) + np.square(y)));
+NDArray scores = np.evaluate((x - np.mean(x, axis: 0)) / np.std(x, axis: 0));
+NDArray logs = np.evaluate(np.where(x > 0, np.log(x), 0));
+NDArray colors = np.evaluate(np.take(palette, np.astype(np.clip(x, 0, 255), np.uint8), axis: 0) * 0.5);
+```
+
+Every function of `np` and `np.strings` that has a node takes an expression, with the parameters it has over arrays. What belongs to a whole evaluation is left to `np.evaluate`: `out`, and the `where` and `dtype` of a ufunc. A call without an expression computes an array, as ever, and one expression anywhere among the operands makes an expression: `np.maximum(0, x)`, `np.where(mask, x, 7)`. What a reduction or a running total works on has to be the expression itself, so the mean of an array under a mask that is an expression is `np.mean((NDExpr)a, where: x > 0)`.
 
 `np.evaluate` compiles an expression on its first call and finds the compiled code again for every expression of the same form, so writing the formula inside a loop is cheap. A loop that keeps its arrays can also keep the compiled handle. It reads what the arrays hold at each call and takes the same keywords:
 

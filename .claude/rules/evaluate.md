@@ -22,6 +22,7 @@ NDArray r = np.evaluate((NDExpr)a * b + 2);                          // fused a*
 NDArray d = np.evaluate((NDExpr.Arr(a) - b) / (NDExpr.Arr(a) + b)); // a, b dedup → 3 operand streams
 NDArray s = np.evaluate(NDExpr.Sum((NDExpr)a * b), @out: x);        // one-pass sum(a*b), no temp
 var (q, m) = np.evaluate(((NDExpr)a - b, (NDExpr)a + b));           // two results, one pass ("Several expressions in one call")
+NDExpr x = a; np.evaluate(np.sqrt(np.square(x) + np.square(b)));    // np.* over an expression builds it ("NumPy's names")
 ```
 
 Sources: `Backends/Iterators/NDExpr.cs` (nodes and emission), `NDExpr.Nodes.cs` (what a node is to every pass),
@@ -305,7 +306,9 @@ are pinned in `NDEvaluateTests.cs`.
     is NaN);
   - an engine function runs INSIDE a program build there, and np.trapezoid's evaluates an expression itself. What a build reads must therefore
     belong to it: `NDExpr.TakeScratch` takes the thread's scratch away until the program is built;
-  - `Run` calls the engine, never np.* (`NoEngineFileGainsAnNpCall` counts). Over a matrix np.* is called instead, whose class it
+  - `Run` calls the engine, never np.* (`NoEngineFileGainsAnNpCall` counts). An engine's member leaves its temporaries to the scope
+    of its np.* function, so the statement that calls it is `[NDScoped]`: over positional operands and in a handle there is no other
+    scope (`Corpus_EvaluateOverPositionalOperands_LeavesNoUndisposedIntermediates`). Over a matrix np.* is called instead, whose class it
     follows: an arm of `NDExprOverSubclass.CallOver`, above the engine;
   - at the root it gets the evaluation's `out=` when np.*'s function has one (`HasOut`), under that function's rule; any other
     keyword makes its result an operand of the last step. The caller's own array coming back (`np.diff(x, 0)`) is copied;
@@ -318,6 +321,26 @@ are pinned in `NDEvaluateTests.cs`.
 - np.median has `overwrite_input=`; no factory has it: an expression never writes into its operands.
 - Gates: `NDEvaluateFunctionTests` and corpus `evaluate_statements.jsonl`, block S1; `NDEvaluateArrayFunctionTests` (random calls
   over every dtype against np.*) and block S3 (every function over every dtype, the formulas, random trees, `out=`, refusals).
+
+## NumPy's names: np.* over an expression
+
+- `np.sqrt(x)`, `np.where(x > 0, x, 0)`, `np.mean(x, axis: 0)` over an `NDExpr` build the node. The overloads (`APIs/np.expressions.cs`)
+  are written by `tools/gen_np_expressions.py`: a NEW NODE that is a function of NumPy gets its line there, then run the script
+  (`--check` compares). `NDExprNpFunctionTests` asks the assembly: a factory without its function fails it, and so does an overload
+  whose parameters are not its function's (less `out`, a ufunc's `where` and `dtype`, and what one call decides: `overwrite_input`,
+  `returned`, `copy`).
+- A call without an expression must mean what it did before there were two overloads. An array converts to an expression and not the
+  other way round, so C# prefers the array, for a number or a string too. That is not enough in two cases:
+  - over arrays the parameter is an `object` (the comparisons, `np.where`, `np.fmod`): an overload for each place an array may stand in,
+    `NDExpr.OfArgument` makes a number of one again;
+  - the parameters over arrays are no beginning of the overload's (`out` in their middle, an `object` among them): the operand is a
+    `TExpr where TExpr : NDExpr`. C# infers `NDArray` for an array, finds that it breaks the constraint and drops the overload. An
+    interface does the same for an array and makes `np.sum(null)` ambiguous.
+- `NpExpressionResolutionTests` (NumSharp.Tests.Build.Analyzer) compiles 44,000 calls made from the signatures, as C# 12: every number of
+  arguments by position, every one by name, every kind of value. It is what finds an ambiguity like `np.all(a, 0, true)`; the
+  project's own tests have too few such calls.
+- `np.isclose` is a function node with NumPy's dtype rules (`NDExprIsClose`): a number for the reference stays Python's, tolerance
+  included, so `np.isclose(float32, 1e300)` is True there and here.
 
 ## The text of an expression
 

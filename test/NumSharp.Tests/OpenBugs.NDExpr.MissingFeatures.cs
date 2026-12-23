@@ -26,7 +26,8 @@ namespace NumSharp.Tests
         //      and the plan's Complex(re, im) (C7) (NDExpr.Functions.cs, NDExpr.ArrayFunctions.cs, NDEvaluateFunctionTests).
         //    - FIXED 2026-12-23: one call took one expression (plan C1), so an optimizer step was three passes over its arrays
         //      (NDExpr.Tuple.cs, NDEvaluateTupleTests).
-        //    - A tree cannot be written with np.* (plan C8).
+        //    - FIXED 2026-12-23: a tree could not be written with np.* (plan C8). Every function that has a node takes an expression
+        //      (APIs/np.expressions.cs, NDExprNpFunctionTests).
         //    - FIXED 2026-12-22/23: there was no << and >>, ToString printed the class name (NDExpr.Formula.cs), and a compiled
         //      handle took no keyword but out.
         //  Every function named here exists eagerly in NumSharp, which each test checks first: the gap is the node.
@@ -199,14 +200,15 @@ namespace NumSharp.Tests
         }
 
         /// <summary>
-        ///     A tree can be written with NumPy's names: <c>np.sqrt(np.square(x) + np.square(y))</c> over an expression
-        ///     builds the expression. Today np.* take arrays only, and a formula has to be respelled with the factories.
+        ///     Regression pin (fixed 2026-12-23): a tree can be written with NumPy's names: <c>np.sqrt(np.square(x) + np.square(y))</c>
+        ///     over an expression builds the expression. np.* took arrays only, and a formula had to be respelled with the factories.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception while np.* do not take an
+        /// <exception cref="Exception">The assertion framework's failure exception when np.* do not take an
         ///     expression.</exception>
-        /// <remarks>Plan item C8. The operand is <c>dynamic</c>, so the test compiles today; the runtime binder reports the
-        ///     missing overload. The hypotenuses of (3, 4) and (6, 8) are 5 and 10.</remarks>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-weakspots-2026-12-22-np-functions-over-expressions")]
+        /// <remarks>Plan item C8. The operand is <c>dynamic</c>, so the runtime binder chooses the overload here; what the compiler
+        ///     chooses is in <c>NDExprNpFunctionTests</c> and <c>NpExpressionResolutionTests</c>. The hypotenuses of (3, 4) and (6, 8)
+        ///     are 5 and 10.</remarks>
+        [TestMethod]
         public void NpFunctions_BuildATreeFromAnExpression()
         {
             using var a = np.array(new double[] { 3, 6 });
