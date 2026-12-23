@@ -409,7 +409,8 @@ plain statements would not apply.
   refcheck=true)` works in place: it grows with zeros, shrinks by truncation, and operates on the raw contiguous buffer
   (an F-contiguous resize relabels memory column-major). It mirrors NumPy's guards (`IncorrectShapeException`): single
   segment only; when the byte size changes it must own its data and, under `refcheck`, not be shared
-  (`IArraySlice.IsUniquelyReferenced`, the ARC refcount); `refcheck: false` bypasses. A same-size resize is a pure
+  (`IArraySlice.IsUniquelyReferenced`, the ARC refcount, which counts a view that was dropped undisposed where NumPy's
+  is gone); `refcheck: false` bypasses. A same-size resize is a pure
   in-place reshape. `Manipulation/np.resize.cs` and `Manipulation/NDArray.resize.cs` are the facades over
   `UnmanagedStorage.ResizeRepeating` (`Backends/Unmanaged/UnmanagedStorage.ItemSelection.cs`) and
   `UnmanagedStorage.Resize` (`Backends/Unmanaged/UnmanagedStorage.Reshaping.cs`, NumPy's `PyArray_Resize`).

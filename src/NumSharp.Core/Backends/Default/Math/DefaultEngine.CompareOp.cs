@@ -54,9 +54,9 @@ namespace NumSharp.Backends
             // class-named UFuncTypeError).
             if (Strings.NDStringUfuncs.BinaryGuard(UfuncName(op), lhs, rhs) is { } textResult)
             {
-                // A 0-d comparison is NumPy's np.True_ / np.False_ scalar (PyArray_Return); the typed wrapper keeps its own
-                // reference while the seam returns the same object.
-                var typed = textResult.AsGeneric<bool>();
+                // A 0-d comparison is NumPy's np.True_ / np.False_ scalar (PyArray_Return); the seam returns the same object.
+                // The comparison's own array is handed over, so the result alone holds the buffer.
+                var typed = textResult.IntoGeneric<bool>();
                 typed.PyArray_Return();
                 return typed;
             }
@@ -90,7 +90,7 @@ namespace NumSharp.Backends
                     {
                         var adopted = NDArray.AdoptLayout(ExecuteComparisonOp(lt ?? lhs, rt ?? rhs, op, kOrderResolved: true), kLayout);
                         // The relabel returns the comparison's own NDArray<bool>; the copy fallback a fresh untyped array.
-                        return adopted as NDArray<bool> ?? adopted.AsGeneric<bool>()
+                        return adopted as NDArray<bool> ?? adopted.IntoGeneric<bool>()
                                ?? throw new InvalidOperationException("comparison result is not a bool array");
                     }
                     finally
@@ -357,6 +357,14 @@ namespace NumSharp.Backends
         /// <summary>
         /// Continue comparison scalar dispatch with typed LHS value.
         /// </summary>
+        /// <typeparam name="TLhs">The left operand's element type.</typeparam>
+        /// <param name="func">The pair's comparison, a <c>Func&lt;TLhs, TRhs, bool&gt;</c>.</param>
+        /// <param name="lhsVal">The left operand's value.</param>
+        /// <param name="rhs">The right operand (0-d).</param>
+        /// <param name="rhsType">Its dtype, which picks the delegate's second type.</param>
+        /// <returns>A new writeable 0-d bool array, the buffer's only holder.</returns>
+        /// <exception cref="NotSupportedException"><paramref name="rhsType"/> has no comparison (never for an array NumSharp can
+        ///     hold and compare).</exception>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
         private NDArray<bool> InvokeComparisonScalarLhs<TLhs>(
             Delegate func, TLhs lhsVal, NDArray rhs, NPTypeCode rhsType)
@@ -364,21 +372,21 @@ namespace NumSharp.Backends
             // Dispatch based on rhs type
             return rhsType switch
             {
-                NPTypeCode.Boolean => NewScalar(((Func<TLhs, bool, bool>)func)(lhsVal, rhs.GetBoolean(Array.Empty<long>()))).AsGeneric<bool>() ?? throw new InvalidOperationException("Comparison scalar dispatch expected a Boolean result."),
-                NPTypeCode.SByte => NewScalar(((Func<TLhs, sbyte, bool>)func)(lhsVal, rhs.GetSByte(Array.Empty<long>()))).AsGeneric<bool>() ?? throw new InvalidOperationException("Comparison scalar dispatch expected a Boolean result."),
-                NPTypeCode.Byte => NewScalar(((Func<TLhs, byte, bool>)func)(lhsVal, rhs.GetByte(Array.Empty<long>()))).AsGeneric<bool>() ?? throw new InvalidOperationException("Comparison scalar dispatch expected a Boolean result."),
-                NPTypeCode.Int16 => NewScalar(((Func<TLhs, short, bool>)func)(lhsVal, rhs.GetInt16(Array.Empty<long>()))).AsGeneric<bool>() ?? throw new InvalidOperationException("Comparison scalar dispatch expected a Boolean result."),
-                NPTypeCode.UInt16 => NewScalar(((Func<TLhs, ushort, bool>)func)(lhsVal, rhs.GetUInt16(Array.Empty<long>()))).AsGeneric<bool>() ?? throw new InvalidOperationException("Comparison scalar dispatch expected a Boolean result."),
-                NPTypeCode.Int32 => NewScalar(((Func<TLhs, int, bool>)func)(lhsVal, rhs.GetInt32(Array.Empty<long>()))).AsGeneric<bool>() ?? throw new InvalidOperationException("Comparison scalar dispatch expected a Boolean result."),
-                NPTypeCode.UInt32 => NewScalar(((Func<TLhs, uint, bool>)func)(lhsVal, rhs.GetUInt32(Array.Empty<long>()))).AsGeneric<bool>() ?? throw new InvalidOperationException("Comparison scalar dispatch expected a Boolean result."),
-                NPTypeCode.Int64 => NewScalar(((Func<TLhs, long, bool>)func)(lhsVal, rhs.GetInt64(Array.Empty<long>()))).AsGeneric<bool>() ?? throw new InvalidOperationException("Comparison scalar dispatch expected a Boolean result."),
-                NPTypeCode.UInt64 => NewScalar(((Func<TLhs, ulong, bool>)func)(lhsVal, rhs.GetUInt64(Array.Empty<long>()))).AsGeneric<bool>() ?? throw new InvalidOperationException("Comparison scalar dispatch expected a Boolean result."),
-                NPTypeCode.Char => NewScalar(((Func<TLhs, char, bool>)func)(lhsVal, rhs.GetChar(Array.Empty<long>()))).AsGeneric<bool>() ?? throw new InvalidOperationException("Comparison scalar dispatch expected a Boolean result."),
-                NPTypeCode.Half => NewScalar(((Func<TLhs, Half, bool>)func)(lhsVal, rhs.GetHalf(Array.Empty<long>()))).AsGeneric<bool>() ?? throw new InvalidOperationException("Comparison scalar dispatch expected a Boolean result."),
-                NPTypeCode.Single => NewScalar(((Func<TLhs, float, bool>)func)(lhsVal, rhs.GetSingle(Array.Empty<long>()))).AsGeneric<bool>() ?? throw new InvalidOperationException("Comparison scalar dispatch expected a Boolean result."),
-                NPTypeCode.Double => NewScalar(((Func<TLhs, double, bool>)func)(lhsVal, rhs.GetDouble(Array.Empty<long>()))).AsGeneric<bool>() ?? throw new InvalidOperationException("Comparison scalar dispatch expected a Boolean result."),
-                NPTypeCode.Decimal => NewScalar(((Func<TLhs, decimal, bool>)func)(lhsVal, rhs.GetDecimal(Array.Empty<long>()))).AsGeneric<bool>() ?? throw new InvalidOperationException("Comparison scalar dispatch expected a Boolean result."),
-                NPTypeCode.Complex => NewScalar(((Func<TLhs, System.Numerics.Complex, bool>)func)(lhsVal, rhs.GetComplex(Array.Empty<long>()))).AsGeneric<bool>() ?? throw new InvalidOperationException("Comparison scalar dispatch expected a Boolean result."),
+                NPTypeCode.Boolean => NewTypedScalar(((Func<TLhs, bool, bool>)func)(lhsVal, rhs.GetBoolean(Array.Empty<long>()))),
+                NPTypeCode.SByte => NewTypedScalar(((Func<TLhs, sbyte, bool>)func)(lhsVal, rhs.GetSByte(Array.Empty<long>()))),
+                NPTypeCode.Byte => NewTypedScalar(((Func<TLhs, byte, bool>)func)(lhsVal, rhs.GetByte(Array.Empty<long>()))),
+                NPTypeCode.Int16 => NewTypedScalar(((Func<TLhs, short, bool>)func)(lhsVal, rhs.GetInt16(Array.Empty<long>()))),
+                NPTypeCode.UInt16 => NewTypedScalar(((Func<TLhs, ushort, bool>)func)(lhsVal, rhs.GetUInt16(Array.Empty<long>()))),
+                NPTypeCode.Int32 => NewTypedScalar(((Func<TLhs, int, bool>)func)(lhsVal, rhs.GetInt32(Array.Empty<long>()))),
+                NPTypeCode.UInt32 => NewTypedScalar(((Func<TLhs, uint, bool>)func)(lhsVal, rhs.GetUInt32(Array.Empty<long>()))),
+                NPTypeCode.Int64 => NewTypedScalar(((Func<TLhs, long, bool>)func)(lhsVal, rhs.GetInt64(Array.Empty<long>()))),
+                NPTypeCode.UInt64 => NewTypedScalar(((Func<TLhs, ulong, bool>)func)(lhsVal, rhs.GetUInt64(Array.Empty<long>()))),
+                NPTypeCode.Char => NewTypedScalar(((Func<TLhs, char, bool>)func)(lhsVal, rhs.GetChar(Array.Empty<long>()))),
+                NPTypeCode.Half => NewTypedScalar(((Func<TLhs, Half, bool>)func)(lhsVal, rhs.GetHalf(Array.Empty<long>()))),
+                NPTypeCode.Single => NewTypedScalar(((Func<TLhs, float, bool>)func)(lhsVal, rhs.GetSingle(Array.Empty<long>()))),
+                NPTypeCode.Double => NewTypedScalar(((Func<TLhs, double, bool>)func)(lhsVal, rhs.GetDouble(Array.Empty<long>()))),
+                NPTypeCode.Decimal => NewTypedScalar(((Func<TLhs, decimal, bool>)func)(lhsVal, rhs.GetDecimal(Array.Empty<long>()))),
+                NPTypeCode.Complex => NewTypedScalar(((Func<TLhs, System.Numerics.Complex, bool>)func)(lhsVal, rhs.GetComplex(Array.Empty<long>()))),
                 _ => throw new NotSupportedException($"RHS type {rhsType} not supported")
             };
         }

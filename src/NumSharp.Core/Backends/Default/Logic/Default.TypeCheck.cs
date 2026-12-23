@@ -121,6 +121,23 @@ namespace NumSharp.Backends
         }
 
         // ---- Composition path (array-valued fills, or non-contiguous in-place targets) ----
+
+        /// <summary>
+        ///     NumPy's three <c>copyto</c> statements over <paramref name="work"/>, for a fill the fused kernel cannot hold (an array,
+        ///     text, a complex number) or a target it cannot walk (copy=False over a view).
+        /// </summary>
+        /// <param name="work">The array written in place.</param>
+        /// <param name="tc">Its dtype.</param>
+        /// <param name="realTc">The dtype of the values replaced (float64 for complex128).</param>
+        /// <param name="nan">The fill of NaN, or null for 0.0.</param>
+        /// <param name="posinf">The fill of +inf, or null for the dtype's largest value.</param>
+        /// <param name="neginf">The fill of -inf, or null for the dtype's smallest value.</param>
+        /// <exception cref="InvalidCastException">A fill that <c>copyto</c> does not cast same_kind into the target, or a scalar of a
+        ///     type that does not convert to a number.</exception>
+        /// <exception cref="IncorrectShapeException">An array fill that does not broadcast into the target.</exception>
+        /// <remarks>Scoped by <c>[NDScoped]</c>: the fills' arrays, the masks and a complex target's parts are released on return,
+        ///     exceptions included; a fill array of the caller's is never disposed.</remarks>
+        [NDScoped]
         private void RunNanToNumComposition(NDArray work, NPTypeCode tc, NPTypeCode realTc,
             object nan, object posinf, object neginf)
         {

@@ -19,7 +19,7 @@ namespace NumSharp
             if (lhs.Shape.IsEmpty)
                 return np.empty(lhs.Shape, NPTypeCode.Boolean).MakeGeneric<bool>();
 
-            return lhs.TensorEngine.Greater(lhs, rhs).AsGeneric<bool>();
+            return lhs.TensorEngine.Greater(lhs, rhs).IntoGeneric<bool>();
         }
 
         /// <summary>
@@ -64,7 +64,7 @@ namespace NumSharp
             if (lhs.Shape.IsEmpty)
                 return np.empty(lhs.Shape, NPTypeCode.Boolean).MakeGeneric<bool>();
 
-            return lhs.TensorEngine.GreaterEqual(lhs, rhs).AsGeneric<bool>();
+            return lhs.TensorEngine.GreaterEqual(lhs, rhs).IntoGeneric<bool>();
         }
 
         /// <summary>

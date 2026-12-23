@@ -5291,8 +5291,8 @@ namespace NumSharp.Backends.Iteration
                 // never InitializeArc'd — a bare UnmanagedStorage carries no counted reference — so its
                 // block sits at refcount 0 and a lone Release() is a no-op stray. Take the one owning
                 // reference the clone implicitly holds, then release it: the 0 → 1 → 0 transition frees
-                // the buffer straight back to SizeBucketedBufferPool (the finalizer would eventually do
-                // the same via Abandon, but eagerly here reclaims the pool slot for warm reuse).
+                // the buffer straight back to SizeBucketedBufferPool (the block's finalizer would do the
+                // same eventually, but eagerly here reclaims the pool slot for warm reuse).
                 var overlapBlock = overlapTemp?.InternalArray;
                 if (overlapBlock is not null)
                 {

@@ -105,6 +105,18 @@ namespace NumSharp
             => Bind(NDArray.WritableScalar(value));
 
         /// <summary>
+        ///     The typed form of <see cref="NewScalar{T}(T)"/>: a comparison's or a logical reduction's one value as the
+        ///     <see cref="NDArray{T}"/> such a member returns, made in one object (typing an untyped scalar takes a second
+        ///     one, which would keep a reference of its own on the buffer).
+        /// </summary>
+        /// <typeparam name="T">The element type; its <see cref="NPTypeCode"/> is the dtype.</typeparam>
+        /// <param name="value">The value.</param>
+        /// <returns>A new writeable 0-d array holding <paramref name="value"/>, bound to this engine; an engine exit that hands
+        ///     it out as NumPy's scalar calls <see cref="NDArray.PyArray_Return"/>.</returns>
+        internal NDArray<T> NewTypedScalar<T>(T value) where T : unmanaged
+            => new NDArray<T>(UnmanagedStorage.Scalar(value)) { TensorEngine = this };
+
+        /// <summary>
         ///     <see cref="NDArray.WritableScalar{T}(object)"/> bound to this engine: <paramref name="value"/> converted to
         ///     <typeparamref name="T"/> first.
         /// </summary>

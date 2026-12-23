@@ -72,6 +72,7 @@ namespace NumSharp.Tests.Fuzz
             }
             finally
             {
+                DisposeMade(ops, null, @out);   // the view it wrote through: the case's result is the whole buffer behind it
                 np.setbufsize(previous);
             }
         }

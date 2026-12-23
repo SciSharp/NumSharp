@@ -205,9 +205,10 @@ fires in both directions, so a counters-accounting bug cannot read as "everythin
 19 buffers per call), `np.empty` itself, ufunc `out=` paths, and the NEP50 scalar-operand binary
 cells (the engine's `Cast(rhs, resultType, copy: true)` parameter-reassign drop). They were
 documented in `KnownEscapes` — surfaced green with a per-op **ceiling** (an op leaking more than
-its recorded worst still failed) — and worked down to **zero** across four fix waves. The registry
-is now EMPTY and its `KnownEscapeFamilies_AreFixed` tracking pin is RETIRED: every op is gated at
-zero. The mechanism pin `BinaryScalarCastTemp_IsDisposed` stays. A regression is fixed, not
+its recorded worst still failed) — and worked down to **zero** across four fix waves, and again on
+2026-12-23 for what the later tiers had added (the view-flags, relayout and surface tiers, the
+backend's operand copies). The registry is EMPTY and its `KnownEscapeFamilies_AreFixed` tracking pin
+is RETIRED: every op is gated at zero. The mechanism pin `BinaryScalarCastTemp_IsDisposed` stays. A regression is fixed, not
 registered — `KnownEscapes` exists only as the documented escape hatch for a leak that must land
 before its fix.
 
@@ -287,19 +288,21 @@ after the call:
 | `ReferenceDropped` | its counted references fell below the snapshot (freed early when the caller drops its own) |
 | `StorageReplaced` | the array now refers to other memory |
 | `PooledWhileHeld` | the buffer pool parks a buffer inside the caller's memory (`PoolScan`: the most recent 64 buffers of the caller memory's bucket sizes, once per case) |
-| `ReferenceRetained` | a counted reference to the caller's memory outlived the call (the opposite direction; printed, not judged) |
+| `ReferenceRetained` | a counted reference to the caller's memory outlived the call (the opposite direction: the caller's own `Dispose` then frees nothing) |
 
 `ArcProbe` reads each memory block's ARC state (kind, counted references, freed flag) through
 compiled accessors on the private `Disposer`; a renamed field fails loudly. `SharedArrays` watches
 the process-wide arrays (only over-disposals count, and the snapshot is re-taken after a finding).
-The checks run in every runner, after every region of every case, outside the measured windows:
+A collection changes no count, as an array has no finalizer (since 2026-12-23): a count below the
+snapshot is always the call's doing, so every finding is reported at the first check. The checks run
+in every runner, after every region of every case, outside the measured windows:
 
-| Gate | Checked (2026-10-09) |
+| Gate | Checked (2026-12-23) |
 |------|-----------------------|
-| `Corpus_AllOps_LeaveTheCallersArraysIntact` (`SharedSweep`: ordinary, masked and index tiers, success and error paths) | 669,232 cases |
-| `Corpus_BackendOps_LeaveTheCallersArraysIntact` (`SharedBackendSweep`, OpenBLAS installed; Inconclusive without a library) | 547,010 cases |
-| `Catalogue_EveryEntry_LeavesTheFixturesIntact` (`SharedCatalogue`; a damaged fixture is rebuilt before the next entry) | 438 entries |
-| `EveryPropertyAndField_Read_LeavesTheFixturesIntact` (`SharedPropertyReads`) | 614 reads |
+| `Corpus_AllOps_LeaveTheCallersArraysIntact` (`SharedSweep`: ordinary, masked and index tiers, success and error paths) | 852,868 cases |
+| `Corpus_BackendOps_LeaveTheCallersArraysIntact` (`SharedBackendSweep`, OpenBLAS installed; Inconclusive without a library) | 547,010 cases (2026-10-09) |
+| `Catalogue_EveryEntry_LeavesTheFixturesIntact` (`SharedCatalogue`; a damaged fixture is rebuilt before the next entry) | 815 entries |
+| `EveryPropertyAndField_Read_LeavesTheFixturesIntact` (`SharedPropertyReads`) | 881 reads |
 
 The corpus sweep takes 46–49 s with the checks and 48 s without them (run-to-run noise).
 
@@ -327,10 +330,18 @@ the caller's unmanaged memory (a parked caller buffer is leaked rather than free
 ordinary sweep's result disposer disposed the numpy.polynomial module constants that
 `polynomial.polydomain` and its 23 siblings return (results are now never disposed when they are
 shared arrays), and the masked `axis_arg` replay released its result's parts with an empty keep set,
-disposing the case's own operand 0 (`ma.mask_rowcols` returns its input). Retentions (not judged,
-35 families in the corpus, 24 in the catalogue): for example `array_str` / `array_repr` leave 8
-undisposed views of their operand, char `min` / `max` / `argmax` an undisposed `uint16` alias, `split`
-two views — each delays the release of the caller's memory to the GC.
+disposing the case's own operand 0 (`ma.mask_rowcols` returns its input).
+
+**Retentions** are judged since 2026-12-23, when the arrays' finalizer went and with it the one thing
+that gave a forgotten view's reference back. `KnownRetentions` lists the functions that leave one by
+contract, because they hand views of an operand to the caller's own delegate, which may keep them:
+`np.apply_along_axis`, `np.apply_over_axes` (and np.ma's), `np.vectorize` with a signature. The 41
+corpus and 20 catalogue families that had one before were half the library's (`np.stack`, `np.vstack`,
+`np.hstack`, `np.dstack`, `np.meshgrid`, `np.inner`, `np.block`, `np.save` of an F array, a flat
+reduction over a broadcast array, an assignment that broadcasts its value, char reductions and
+printing) and half the harness's own views of a case's operand, which its vehicles dispose now
+(`OpRegistry.DisposeMade`, `PickAndDisposeRest`). `Ownership_Verdict_FailsAForgottenView` proves the
+verdict.
 
 **Planted-bug check** (2026-10-09, clean worktree): `square` disposing its input, `flip` releasing a
 reference it never took, `ma.getdata` disposing the masked operand's data, and the object indexer
@@ -1913,10 +1924,9 @@ regenerated; `OpenBugs.ViewFlags.cs`'s two searchsorted pins are untagged.
   (VO01); `np.stack` of 0-d arrays has an extra axis (VF25).
 - *Leaks* (the scope gate replays these tiers too): `ndarray.astype` with an order the input lacks,
   `np.ascontiguousarray` / `np.asfortranarray` with a dtype change, `np.eye(order='F')`, `np.nan_to_num(copy=False)` of a
-  non-C input, `np.argpartition` of a non-C input, `np.pad` / `np.roll` of an empty array (fixed with the strings
-  rebase of 2026-10-12, gated at zero since), and — with the OpenBLAS backend — `np.inner` / `ndarray.dot` with an
-  operand BLAS cannot read in place. Recorded in the sweep's `KnownEscapes` with per-family ceilings (the vehicle
-  keys' families are labelled `op:fn`).
+  non-C input, `np.argpartition` of a non-C input, `np.pad` / `np.roll` of an empty array, and — with the OpenBLAS
+  backend — `np.inner` / `ndarray.dot` with an operand BLAS cannot read in place. All fixed (the last on 2026-12-23) and
+  gated at zero; the vehicle keys' families are labelled `op:fn`.
 
 `NumSharp.Tests/OpenBugs.ViewFlags.cs` reproduces the value, read-only and order findings through public calls (18
 tests, NumPy 2.4.2 literals; 5 of them are untagged regression pins since the strings rebase fixed their gaps).
@@ -2025,8 +2035,8 @@ way; `gaps/relayout_gaps.jsonl` is empty, no relayout gap is open, and `OpenBugs
   operand (no broadcast error, the left operand's shape, and a leaked wrapper); RL07 np.logaddexp / np.logaddexp2
   return a clone of an empty operand (no broadcast error, no float promotion). Both carved by emulating the early return.
 - *Leaks* (the scope sweep replays these tiers): the comparison operators' empty-left early return (1 pooled buffer per
-  call, 12 families); with the OpenBLAS backend, np.inner / ndarray.dot with a stepped or reversed operand (the known
-  backend-copy leak, 16 families). Recorded in `KnownEscapes`.
+  call, 12 families); with the OpenBLAS backend, np.inner / ndarray.dot with a stepped or reversed operand (the
+  backend's copy of it, 16 families). Both fixed and gated at zero.
 - *Validated clean*: F, permuted, stepped and broadcast views at an offset, one-element broadcasts at an offset, and
   empty views inside a buffer showed no misread in any op; every misread is the C-contiguous offset fast path.
 
@@ -2132,8 +2142,8 @@ scalar of its width), the operand ARRAY itself (`as_array`) or a `BigInteger` (`
   input without axis (SU36, SU37; `coverage/overrides.json` now marks both rows partial).
 - *Leaks* (the scope sweep replays the tier): np.MemoryView.tobytes / hex of a non-contiguous array never dispose their
   copy (1 pooled buffer per call, every dtype); np.array_equiv with an empty operand reaches the comparison operators'
-  empty-left leak (gone with the strings rebase of 2026-10-12). Recorded in `KnownEscapes`. The harness's own view
-  recipes are disposed (an empty slice owns a buffer).
+  empty-left leak. Both fixed and gated at zero. The harness's own view recipes are disposed (an empty slice owns a
+  buffer).
 - *Validated clean*: tolist (incl. 0-d views at an offset), tofile, shares_memory / may_share_memory, broadcast_shapes,
   bmat, array2string, base_repr, binary_repr, typename, datetime_data, the ndarray.flags attributes, poly1d, np.linalg
   diagonal / outer / trace, histogram2d / histogramdd, frompyfunc and getbufsize / setbufsize match NumPy on every case.

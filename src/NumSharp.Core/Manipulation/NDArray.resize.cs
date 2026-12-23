@@ -68,7 +68,8 @@ namespace NumSharp
         /// <param name="refcheck">
         ///     If <c>true</c> (default), reference counting is used to check that this array's buffer
         ///     is not shared with another array before resizing (when the total size changes).
-        ///     Set to <c>false</c> to skip that check.
+        ///     Set to <c>false</c> to skip that check. A view that was dropped without <see cref="NDArray.Dispose"/>
+        ///     still counts, where NumPy's would be gone: dispose it, or skip the check when nothing uses the buffer.
         /// </param>
         /// <remarks>https://numpy.org/doc/stable/reference/generated/numpy.ndarray.resize.html</remarks>
         /// <exception cref="IncorrectShapeException">

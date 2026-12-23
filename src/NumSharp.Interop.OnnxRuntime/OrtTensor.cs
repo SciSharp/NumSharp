@@ -288,12 +288,11 @@ namespace NumSharp.Interop.OnnxRuntime
         ///     of the buffer that hold no counted reference (a bare <c>IArraySlice</c> or <c>UnmanagedStorage</c> taken from
         ///     the array): releasing the last reference here freed the buffer under such an alias, which then read whatever
         ///     the pool handed out next. <see cref="IArraySlice.Abandon"/> drops the count without freeing; the memory
-        ///     block's own finalizer frees the buffer once nothing can reach it (the rule NumSharp's own <c>~NDArray</c>
-        ///     follows).</para>
+        ///     block's own finalizer frees the buffer once nothing can reach it.</para>
         ///     <para><b>Nothing else is touched.</b> The <see cref="OrtValue"/> is unreachable whenever this runs (it keeps the
         ///     handle reachable through <c>ValueOwners</c>), so ORT's own finalizer releases it; and the owned conversion
-        ///     temporary, which a caller may still hold through <see cref="Source"/>, is released by its own finalizer if it
-        ///     is unreachable too. Disposing either from here disposed objects a caller could still be using.</para>
+        ///     temporary, which a caller may still hold through <see cref="Source"/>, is freed by its own memory block's finalizer
+        ///     if it is unreachable too. Disposing either from here disposed objects a caller could still be using.</para>
         ///     <para><b>Any finalization order is safe:</b> this only decrements a count (an abandon after the block was freed
         ///     is a no-op on memory) and a counter.</para>
         /// </remarks>
@@ -468,10 +467,11 @@ namespace NumSharp.Interop.OnnxRuntime
     /// <summary>
     ///     One NumSharp-side lease on foreign memory (an ORT output buffer, or a pinned managed
     ///     <see cref="Memory{T}"/> behind a <see cref="DenseTensor{T}"/>), wired as the
-    ///     <see cref="UnmanagedMemoryBlock{T}"/> dispose hook so it fires exactly once when the LAST NumSharp
-    ///     view over the memory (derived slices included) drops its ARC reference — via <see cref="NDArray.Dispose"/>,
-    ///     the NDArray finalizer, or the memory-block Disposer finalizer. Lock-free and safe from finalizer
-    ///     threads: it only touches CLR state and ORT's (idempotent) <c>Dispose</c>.
+    ///     <see cref="UnmanagedMemoryBlock{T}"/> dispose hook so it fires exactly once: when the LAST NumSharp
+    ///     view over the memory (derived slices included) gives its ARC reference back through
+    ///     <see cref="NDArray.Dispose"/>, or, when a view was dropped instead, by the memory block's finalizer once no view
+    ///     is reachable. Lock-free and safe from finalizer threads: it only touches CLR state and ORT's (idempotent)
+    ///     <c>Dispose</c>.
     /// </summary>
     internal sealed class ImportLease
     {

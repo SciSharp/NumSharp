@@ -760,9 +760,9 @@ namespace NumSharp.Interop.PythonNet
         /// <summary>
         ///     <c>true</c> when <see cref="Source"/> is a temporary the export created (the float64
         ///     conversion of a <see cref="NPTypeCode.Decimal"/> array): nobody else holds it, so
-        ///     <see cref="Release"/> disposes it — its own ARC reference would otherwise only be
-        ///     ABANDONED by <c>~NDArray</c>, which does not free at zero, leaving the buffer to a
-        ///     later collection's finalizer pass instead of freeing it when Python lets go.
+        ///     <see cref="Release"/> disposes it — its own ARC reference would otherwise stay counted,
+        ///     leaving the buffer to a later collection's finalizer pass instead of freeing it when
+        ///     Python lets go.
         /// </summary>
         internal bool OwnsSource => _ownsSource;
 
@@ -792,10 +792,10 @@ namespace NumSharp.Interop.PythonNet
     ///     offers no buffer lock but numpy's own <c>resize</c> refcheck refuses while references exist).
     ///
     ///     <para><see cref="Release"/> is wired as the <see cref="UnmanagedMemoryBlock{T}"/> dispose
-    ///     hook, so it runs exactly once when the LAST NumSharp view over the memory drops its ARC
-    ///     reference — via <see cref="NDArray.Dispose"/>, the NDArray finalizer, or the memory-block
-    ///     Disposer finalizer. Derived views (slices of the imported view) share the same block and
-    ///     therefore extend the lease automatically.</para>
+    ///     hook, so it runs exactly once: when the LAST NumSharp view over the memory gives its ARC
+    ///     reference back through <see cref="NDArray.Dispose"/>, or, when a view was dropped instead, by
+    ///     the memory block's finalizer once no view is reachable. Derived views (slices of the imported
+    ///     view) share the same block and therefore extend the lease automatically.</para>
     ///
     ///     <para>Release never touches Python directly (see the lock-ordering note on
     ///     <see cref="PythonRuntimeInterop"/>); actual disposal is deferred to

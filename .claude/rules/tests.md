@@ -223,7 +223,7 @@ mapped memory ends. Two tools make it fail:
   `FixedReview_EdgeCases_AreNumPys` holds those fixes' corners.
   `OpenBugs.NDExpr.*.cs` (one partial class, `OpenBugsNDExprTests`) holds the 2026-12-22 review of the same
   engine, one file per finding; each header tells how the neighbourhood was searched and what the fix is. The wrong answers
-  and crashes are fixed. Cost: `Threads` (an array is two finalizable objects). `MissingFeatures`
+  and crashes are fixed, and so are the costs. `MissingFeatures`
   compares the factories with np.*'s functions by reflection.
   A cost pin counts something exact where it can (stack bytes, kernels, buffers, delegate calls) and otherwise times two
   routes in one process (`BestOfAlternatingBatches`), alone. The two warnings the build does not give are `NDExprOpenBugsTests`

@@ -89,11 +89,10 @@ namespace NumSharp.Tests.Interop
         {
             // ToNumpy(Decimal) builds the numpy view over a float64 TEMPORARY (source.astype(Double))
             // that no caller can ever dispose. The keeper must OWN it: when the last Python view dies,
-            // the temporary's buffer is freed right there — not left to ~NDArray, which only ABANDONS
-            // its reference (no free at zero; the block is reclaimed a collection after the finalizer
-            // runs), i.e. one float64 buffer per Decimal export lingering for two GC cycles' worth of
-            // finalizer latency. Observed through the keeper seam: the temporary's slice is released
-            // synchronously inside Python's `del`, with no CLR collection in between.
+            // the temporary's buffer is freed right there — not left to a collection, i.e. one float64
+            // buffer per Decimal export lingering until the block's finalizer runs. Observed through the
+            // keeper seam: the temporary's slice is released synchronously inside Python's `del`, with
+            // no CLR collection in between.
             int e0 = NDArrayPythonInterop.LiveExports;
             var dec = np.arange(4).astype(NPTypeCode.Decimal);
             ExportTo("own_dec", dec);

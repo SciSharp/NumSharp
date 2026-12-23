@@ -56,7 +56,8 @@ namespace NumSharp.Tests.Fuzz.Ownership
         /// </summary>
         private static readonly ConcurrentDictionary<Type, (FieldInfo block, FieldInfo disposer)> SliceFields = new();
 
-        /// <summary>Per <c>Disposer</c> type (one per element type), its compiled state accessors.</summary>
+        /// <summary>Per concrete disposer type (two per element type: one that owns its memory and one that does not), its compiled
+        ///     state accessors.</summary>
         private static readonly ConcurrentDictionary<Type, DisposerAccess> DisposerAccessors = new();
 
         /// <summary>The compiled accessors of one <c>Disposer</c> type.</summary>
@@ -146,8 +147,15 @@ namespace NumSharp.Tests.Fuzz.Ownership
         private static DisposerAccess AccessorsOf(object disposer)
             => DisposerAccessors.GetOrAdd(disposer.GetType(), static t =>
             {
-                FieldInfo Field(string name) => t.GetField(name, AnyInstance)
-                                                ?? throw new InvalidOperationException($"{t} has no {name} field: update ArcProbe");
+                // The state is declared by the base type: an owning block's disposer is a subclass of it, and a type does not list
+                // its base's private fields.
+                FieldInfo Field(string name)
+                {
+                    for (var type = t; type is not null; type = type.BaseType)
+                        if (type.GetField(name, AnyInstance) is { } field)
+                            return field;
+                    throw new InvalidOperationException($"{t} has no {name} field: update ArcProbe");
+                }
 
                 // Compiled lambdas over the private fields: expression trees compile into dynamic methods that skip
                 // visibility checks, so a check reads a counter as a field load instead of a reflective, boxing GetValue.

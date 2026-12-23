@@ -179,7 +179,10 @@ test/NumSharp.Tests.Oracle/Fuzz/      C# replay harness (no Python)
   recent buffers of the caller memory's bucket sizes. `Corpus_ForeignOperands_StayTheCallers` replays one case per (op,
   layout, dtype) with every operand rebuilt over six `ForeignKind`s (pooled, a pinned caller `T[]`, `np.ndarray(buffer:
   byte[])`, `np.frombuffer`, a non-owning raw pointer, caller memory with a release action). `ReferenceRetained` (a
-  reference to the caller's memory outlived the call) is printed, not judged.
+  reference to the caller's memory outlived the call, so the caller's `Dispose` frees nothing) is judged too: every family
+  at zero but `KnownRetentions`, the functions that hand views to the caller's delegate. A view the HARNESS makes for a
+  case reads the same way: dispose it in the vehicle (`OpRegistry.DisposeMade`, `PickAndDisposeRest`). Compare arrays by
+  reference there: `Array.IndexOf` calls `NDArray.Equals`, which compares contents.
 - Lifetime, lost GC anchors (`Fuzz/Lifetime/`, `test/oracle/gen_lifetime_oracle.py`; README "Lifetime gate" and "Scaled
   lifetime tier"): a method that reads an operand's raw pointer and runs its kernel with no later use of the operand lets
   optimized code drop the operand at the pointer read; when the caller passed a temporary, a collection during the kernel
@@ -223,7 +226,10 @@ test/NumSharp.Tests.Oracle/Fuzz/      C# replay harness (no Python)
   start (silent wrong values); fixed in `np.where`, `np.ldexp`, the flat `np.nansum` / `np.nanprod`, `np.repeat`,
   `np.unique`, the set routines and `np.searchsorted`; `a[:, idx]` on such a view still throws. Coverage join:
   `oracle_map.json` `viewflags` / `outflags` / `shapearg` param keys (`params.fn`); the leak sweep labels these keys'
-  families `op:fn`, and the leaks they found sit in `KnownEscapes` with ceilings. Portability: libm-backed `out=` rows
+  families `op:fn` (`KnownEscapes`, the registry of leaks found and not fixed, is empty). The backend sweeps need a native
+  library: a worktree without `src/NumSharp.Interop.OpenBLAS/runtimes` sets `OPENBLAS_HOME` to a folder that has one, or
+  they are Inconclusive. Take the `numpy.libs` folder of a NumPy 2.5.4 install: the byte pins of the backend's LAPACK
+  results hold against that build, and an older OpenBLAS fails four of them. Portability: libm-backed `out=` rows
   take zeros; FFT lengths stay in {2, 3, 4, 6}.
 - The relayout tiers (`test/oracle/gen_relayout_oracle.py`; README "The relayout tiers"; run it AFTER every other
   generator, its sources are their files): every (op key, operand position, dtype class) cell is surveyed for 19 ndarray

@@ -37,11 +37,12 @@ namespace NumSharp
         ///     (when <c>a.ndim >= 1</c> and <c>b.ndim >= 2</c>) and hands the pair to the very same
         ///     <c>PyArray_MatrixProduct2</c> that backs <c>np.dot</c> — which is why an unaligned
         ///     <c>inner</c> reports <paramref name="b"/>'s shape ALREADY TRANSPOSED.
-        ///     <para><see cref="NDAnchoredAttribute"/>: the managed product reads both operands' raw addresses in
-        ///     <c>Dot</c>, an engine method that opens no scope, so the weaver roots <paramref name="a"/> and
-        ///     <paramref name="b"/> here until the product returns — a caller's temporary operand
-        ///     (<c>np.inner(a, np.arange(n))</c>) cannot be collected under the kernel. An override does not inherit
-        ///     the mark.</para>
+        ///     <para><see cref="NDScopedAttribute"/>: the swapped view of <paramref name="b"/> is released on return, so
+        ///     <paramref name="b"/>'s buffer is freed by its own <c>Dispose</c>. The managed product reads both operands'
+        ///     raw addresses in <c>Dot</c>, an engine method that opens no scope, and the same weave roots
+        ///     <paramref name="a"/> and <paramref name="b"/> here until the product returns — a caller's temporary operand
+        ///     (<c>np.inner(a, np.arange(n))</c>) cannot be collected under the kernel. An override inherits the
+        ///     scope.</para>
         /// </remarks>
         /// <param name="a">The first operand.</param>
         /// <param name="b">The second operand; its last two axes are swapped (a view) before the product.</param>
@@ -54,7 +55,7 @@ namespace NumSharp
         ///     <c>multiply</c> it computes.</exception>
         /// <exception cref="ValueError">A text operand otherwise: "dot not available for this type" (the
         ///     string product has no item size to allocate).</exception>
-        [NDAnchored]
+        [NDScoped]
         [ArrayWrap("a", "b")]
         public virtual NDArray Inner(NDArray a, NDArray b)
         {

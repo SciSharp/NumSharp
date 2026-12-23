@@ -50,8 +50,19 @@ namespace NumSharp
         // Every NDArray ctor holds exactly one logical reference on the
         // underlying MemoryBlock (taken in InitializeArc, called from
         // every concrete ctor). Dispose drops it. Multiple Disposes are
-        // idempotent. A finalizer is the safety net for the "user forgot"
-        // case — same effect as Dispose, just non-deterministic timing.
+        // idempotent.
+        //
+        // An array has NO finalizer. The safety net for the "user forgot"
+        // case is the memory block's own: it frees the buffer once nothing
+        // reaches it, whatever the count says. A finalizer here had nothing
+        // to free (it only gave the count back), and it was the dearest part
+        // of a view: .NET registers a finalizable object under a lock, one
+        // per process, so eight threads making views made half as many in
+        // all as one, and a dropped view cost five times as much as now.
+        // What it means: the reference of an array that was dropped without
+        // Dispose stays counted. The buffer is then freed by a collection,
+        // not by the Dispose of the last array that is still in use, and
+        // resize(refcheck) counts the dropped one (see Dispose).
         //
         // _disposed is int (not byte) because Interlocked.Exchange's
         // narrowest overload is int. Disposal is gated by a single CAS
@@ -104,31 +115,20 @@ namespace NumSharp
         ///     Safe to call multiple times — second and subsequent calls
         ///     are no-ops.
         /// </summary>
+        /// <remarks>
+        ///     Optional: the buffer of arrays that are simply dropped is freed by a garbage collection, once neither an array nor a
+        ///     view nor anything else reaches it. Two things need the views disposed too, because a dropped array's reference stays
+        ///     counted: the buffer is freed here and now only when no view of it was dropped before, and
+        ///     <see cref="resize(Shape, bool)"/> refuses, as NumPy does while another array uses the buffer, unless it is told
+        ///     <c>refcheck: false</c>.
+        /// </remarks>
         public void Dispose()
         {
             // Idempotent: only the first call performs the Release.
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
             Storage?.InternalArray?.Release();
+            // For a subclass that has a finalizer: this class has none.
             GC.SuppressFinalize(this);
-        }
-
-        /// <summary>
-        ///     Finalizer safety net: runs only when the user never called
-        ///     <see cref="Dispose"/>. Drops this NDArray's reference via
-        ///     <see cref="IArraySlice.Abandon"/> — decrement WITHOUT the eager
-        ///     free-at-zero that <see cref="Dispose"/> performs. This NDArray
-        ///     being unreachable proves nothing about OTHER reachable aliases
-        ///     of the same buffer (a bare <see cref="UnmanagedStorage"/> /
-        ///     <see cref="IArraySlice"/> obtained via <see cref="GetData()"/>
-        ///     holds no counted reference), so freeing here read as a
-        ///     use-after-free through such aliases. The memory block's own
-        ///     finalizer frees (and pools) the buffer in the GC cycle after
-        ///     the last alias dies.
-        /// </summary>
-        ~NDArray()
-        {
-            if (Volatile.Read(ref _disposed) == 0)
-                Storage?.InternalArray?.Abandon();
         }
 
         /// <summary>
@@ -984,7 +984,11 @@ namespace NumSharp
             if (order == 'K' || order == 'k')
                 return casted;
             char physical = OrderResolver.Resolve(order, this.Shape);
-            return RelayoutAstype(casted, physical);
+            var laidOut = RelayoutAstype(casted, physical);
+            // Laid out again: the cast's result was this call's own and is dead. Never this array, which copy=False hands back.
+            if (!ReferenceEquals(laidOut, casted) && !ReferenceEquals(casted, this))
+                casted.Dispose();
+            return laidOut;
         }
 
         /// <summary>
@@ -996,6 +1000,10 @@ namespace NumSharp
         ///     re-imposed here — previously only the 'F' half existed, so <c>F.astype(t, order:'C')</c>
         ///     silently kept F. Both orders coincide for ndim ≤ 1, so no re-layout is needed there.
         /// </summary>
+        /// <param name="casted">The cast's result.</param>
+        /// <param name="physical">The order asked for, resolved to <c>'C'</c> or <c>'F'</c>.</param>
+        /// <returns><paramref name="casted"/> itself when it already has that order, else a new copy that has it; the caller
+        ///     disposes the one it does not hand out.</returns>
         private static NDArray RelayoutAstype(NDArray casted, char physical)
         {
             // Guard the empty sentinel (`new NDArray(typecode)`, null dimensions) and 0-/1-D shapes

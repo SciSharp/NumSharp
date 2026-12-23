@@ -890,6 +890,21 @@ namespace NumSharp
         }
 
         /// <summary>
+        ///     A 0-d answer raised to one dimension (<c>ndmin=1</c>): the <c>(1,)</c> view of it.
+        /// </summary>
+        /// <param name="a">The operand of the function that answers, never disposed.</param>
+        /// <param name="result">The 0-d answer: <paramref name="a"/> itself, or an array the function made.</param>
+        /// <returns>The view. It holds the buffer alone when <paramref name="result"/> was made for this answer: that array is
+        ///     released here, or disposing the view would not free the buffer.</returns>
+        private static NDArray RaiseZeroDim(NDArray a, NDArray result)
+        {
+            var raised = result.reshape(1);
+            if (!ReferenceEquals(result, a))
+                result.Dispose();
+            return raised;
+        }
+
+        /// <summary>
         ///     NumPy's <c>array_ascontiguousarray</c> (<c>multiarraymodule.c</c>) for an array operand, the body of
         ///     <see cref="np.ascontiguousarray(NDArray, DType)"/> once its class boundaries and null check ran:
         ///     <c>_array_fromobject_generic(op, dtype, copy-if-needed, NPY_CORDER, ndmin=1)</c>, the array itself
@@ -914,7 +929,7 @@ namespace NumSharp
             var result = asarray(a, dtype, 'C', null);
             // NumPy guarantees ndim >= 1: a 0-D input becomes a length-one VIEW sharing the
             // scalar's storage (shape (1,), owndata=false), even when no dtype/layout copy is needed.
-            return result.ndim == 0 ? result.reshape(1) : result;
+            return result.ndim == 0 ? RaiseZeroDim(a, result) : result;
         }
 
         /// <summary>
@@ -943,7 +958,7 @@ namespace NumSharp
             var result = asarray(a, dtype, 'F', null);
             // Same ndim>=1 contract as ascontiguousarray. A 0-D scalar is both C/F contiguous,
             // so NumPy returns a length-one view rather than materializing it.
-            return result.ndim == 0 ? result.reshape(1) : result;
+            return result.ndim == 0 ? RaiseZeroDim(a, result) : result;
         }
 
         /// <summary>

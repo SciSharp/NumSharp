@@ -778,7 +778,7 @@ namespace NumSharp
                 PyCompareOp.Gt => np.greater(array, items),
                 _ => np.greater_equal(array, items),
             };
-            return result.AsGeneric<bool>();
+            return result.IntoGeneric<bool>();
         }
 
         /// <summary>A list array ordered against Python's None (the C# null): CPython's TypeError for the first element, an

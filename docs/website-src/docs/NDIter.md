@@ -2174,6 +2174,15 @@ Separate iterator-state allocation from execution-call allocation:
 | Tier 3C (`ExecuteExpression`) | Expression tree is allocated by the caller; auto-key walks the tree | Compiled inner loop cached by structural/explicit key |
 | Tier 3C with `Call` | same as Tier 3C, plus the list of the objects it calls | same as Tier 3C; see [Memory model and lifetime](#memory-model-and-lifetime) |
 
+**On several threads**, `np.evaluate` with `out:` scales with the cores, and without it hardly at all: a fresh result takes a buffer from a pool that all threads share and registers it with the garbage collector, which has one lock for that. Calls per millisecond of `x * x + 1` over 1,024 `float64`, each thread with its own arrays:
+
+| | 1 thread | 8 threads |
+|---|---|---|
+| fresh result, disposed | 3,450 | 3,750 |
+| `out:` | 7,590 | 45,870 |
+
+The larger the arrays, the less it matters. Views (`a[2:5]`, `a.T`, `a.reshape(...)`) take neither the pool nor the lock.
+
 ---
 
 ## Summary

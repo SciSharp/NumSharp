@@ -139,11 +139,6 @@ namespace NumSharp.Tests.Casting
         /// <param name="nd">An array (its storage's internal block is read).</param>
         /// <returns>The count; -1 once released.</returns>
         internal static long BufferReferences(NDArray nd)
-        {
-            IArraySlice slice = nd.Storage.InternalArray;
-            object block = slice.MemoryBlock;
-            object disposer = block.GetType().GetField("_disposer", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(block)!;
-            return (long)disposer.GetType().GetField("_refCount", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(disposer)!;
-        }
+            => Backends.Unmanaged.ArcLifecycleTests.GetRefCount(nd.Storage.InternalArray);
     }
 }

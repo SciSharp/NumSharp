@@ -461,74 +461,23 @@ namespace NumSharp.Tests.Fuzz
                 //
                 // The registry was then EMPTY: every op was gated at zero by Corpus_AllOps.
                 //
-                // FOUND BY THE ARRAY-OBJECT ORACLE (2026-10-07, gen_viewflags_oracle.py): its tiers call APIs in
-                // layouts and parameter combinations no earlier tier reached, and the sweep found these
-                // undisposed intermediates in them. They are recorded, NOT fixed (the change that added the tiers
-                // only adds coverage). The vehicle keys' families are labelled op:fn (FamilyOp), so each entry
-                // names one API; "op [layout]" entries name one family. Probed through public calls
-                // (escaped = pooled buffers left out of the pool after the result is disposed):
-                //   * ndarray.astype(dtype, order, copy: copy) with an order that differs from the input's layout (a C
-                //     input with order='F', an F / transposed input with order='C', a permuted input with 'C' or
-                //     'F'), and the 0-d / broadcast inputs: 1 per call.
-                ["viewflags:ndarray.astype"] = 1,
-                //   * np.ascontiguousarray(x, dtype) / np.asfortranarray(x, dtype) when the dtype changes AND the
-                //     layout must too (an F / transposed / permuted input to C, a C input to F; a 0-d input): 1.
-                ["viewflags:ascontiguousarray"] = 1,
-                ["viewflags:asfortranarray"] = 1,
-                //   * np.eye(N, M, k, order='F'): 1 (order='C' is clean).
-                ["viewflags:eye"] = 1,
-                //   * np.nan_to_num(x, copy=False) of a non-C-contiguous input (F, transposed, permuted, stepped,
-                //     reversed) or of a C-contiguous view at a non-zero offset: 3.
-                ["viewflags:nan_to_num"] = 3,
-                //   * np.argpartition / ndarray.argpartition of a non-C-contiguous input (F, transposed, permuted,
-                //     stepped, reversed, broadcast): 1.
-                ["viewflags:argpartition"] = 1,
-                ["viewflags:ndarray.argpartition"] = 1,
-                //   * (np.pad of an empty (0, 3) array, 1, and np.roll of it along axis 1, 2, were listed here until
-                //     2026-10-12: the rebase of branch strings onto journey4 brought their fixes, and the sweep found
-                //     both families clean, so they are gated at zero.)
-                //   * With NumSharp.Interop.OpenBLAS installed (the backend sweep): np.inner / ndarray.dot with an
-                //     operand BLAS cannot read in place (stepped, reversed, broadcast) leave the backend's copy of
-                //     it undisposed — 1 per copy, so 2 when both operands need one. The managed path is clean.
-                ["inner [b=step]"] = 1,
-                ["inner [b=rev]"] = 1,
-                ["viewflags:inner"] = 2,
-                ["viewflags:ndarray.dot"] = 1,
+                // FIFTH fix wave (2026-12-23): what the array-object, relayout and surface oracles had found since (their
+                // tiers call APIs in layouts and parameter combinations no earlier tier reached) cleared with the arrays'
+                // finalizer, which left these to a collection:
+                //   * ndarray.astype(dtype, order) laid out in another order than the cast's, and through it
+                //     np.ascontiguousarray / np.asfortranarray(x, dtype): the cast's own result is disposed once it is
+                //     copied into the order asked for; the 0-d answers raised to one dimension release the array they view.
+                //   * np.nan_to_num(x, copy=False) of a layout the fused kernel cannot walk: the composition's fills and
+                //     masks are scoped.
+                //   * ndarray.data.tobytes() / .hex() of an array in another order: the ordered copy is disposed.
+                //   * With NumSharp.Interop.OpenBLAS installed, np.inner / ndarray.dot of an operand BLAS cannot read in
+                //     place: the backend releases the copy after the native call (it was referenced by a dead local
+                //     DURING the call, so a collection could free it under BLAS).
+                //   * np.eye(order='F') and np.argpartition of a non-contiguous input were clean already.
                 //
-                // FOUND BY THE RELAYOUT TIERS (2026-10-07, gen_relayout_oracle.py), recorded, NOT fixed:
-                //   * (The NDArray comparison operators with an EMPTY left operand left an untyped wrapper to the
-                //     finalizer, 1 per call, in 12 families "<op> [relayout:empty@0 / empty_view@0]", listed here
-                //     until 2026-10-12: the rebase of branch strings onto journey4 brought the operators that
-                //     broadcast an empty operand like the ufuncs (relayout gap RL06 closed with them), and the sweep
-                //     found the families clean, so they are gated at zero.)
-                //   * the backend sweep's np.inner / ndarray.dot copy leak above (an operand BLAS cannot read in place
-                //     leaves the backend's copy undisposed), reached through the relayout tier's stepped and reversed
-                //     operands at either position: 1 per call.
-                ["inner [relayout:reversed@0]"] = 1,
-                ["inner [relayout:reversed@1]"] = 1,
-                ["inner [relayout:strided@0]"] = 1,
-                ["inner [relayout:strided@1]"] = 1,
-                ["inner [relayout:strided_offset@0]"] = 1,
-                ["inner [relayout:strided_offset@1]"] = 1,
-                ["inner [relayout:strided_neg@0]"] = 1,
-                ["inner [relayout:strided_neg@1]"] = 1,
-                ["ndarray.dot [relayout:reversed@0]"] = 1,
-                ["ndarray.dot [relayout:reversed@1]"] = 1,
-                ["ndarray.dot [relayout:strided@0]"] = 1,
-                ["ndarray.dot [relayout:strided@1]"] = 1,
-                ["ndarray.dot [relayout:strided_offset@0]"] = 1,
-                ["ndarray.dot [relayout:strided_offset@1]"] = 1,
-                ["ndarray.dot [relayout:strided_neg@0]"] = 1,
-                ["ndarray.dot [relayout:strided_neg@1]"] = 1,
-                //
-                // FOUND BY THE SURFACE TIER (2026-10-08, gen_surface_oracle.py), recorded, NOT fixed:
-                //   * ndarray.data.tobytes() / .hex() of an array that is not contiguous in the requested order (F,
-                //     reversed, stepped or broadcast for order 'C'): np.MemoryView.tobytes materializes
-                //     `_arr.copy(order)` to read it and never disposes the copy: 1 per call. Every dtype.
-                ["ndarray.data"] = 1,
-                //   * (np.array_equiv with an empty operand and np.ma.fromfunction's gt2 callback over an empty grid
-                //     reached the comparison operators' empty-left early return, 1 per call each, and were listed here
-                //     until 2026-10-12, when that early return went with the strings rebase.)
+                // The registry is EMPTY: every op is gated at zero. An entry records a leak found and not fixed yet: the
+                // op's key ("op", or "op [layout]" for one family; the array-object oracle's vehicle keys are labelled
+                // op:fn, FamilyOp) and the buffers it leaves per call, with a comment naming the call that does it.
             };
 
             public static bool Contains(string op) => CeilingByOp.ContainsKey(op);
@@ -637,10 +586,8 @@ namespace NumSharp.Tests.Fuzz
         /// <param name="OverDisposals">Over-disposal families keyed (op, kind): the call disposed, released, under-counted
         /// or swapped an array it does not own (see <see cref="OwnershipLedger"/>); null for a runner that checks none.</param>
         /// <param name="Retentions">Retention families keyed by op: a counted reference to a caller's memory outlived the
-        /// call (not an over-disposal; reported apart); null for a runner that checks none.</param>
+        /// call (not an over-disposal; judged by a list of its own); null for a runner that checks none.</param>
         /// <param name="OwnershipCases">Cases (or entries) whose caller arrays were checked.</param>
-        /// <param name="OwnershipRebases">Ownership checks whose dropped references could have been a finalizer's (a
-        /// collection ran since the baseline): the ledger was drained and rebased, and the case's next check judged it.</param>
         internal sealed record SweepResult(
             long OrdinaryMeasured, long MaskedMeasured, long IndexMeasured, long ErrorPathsMeasured,
             long GcInconclusive, long ThrewSkipped, int Files,
@@ -654,8 +601,7 @@ namespace NumSharp.Tests.Fuzz
             long DirectMeasured = 0,
             Dictionary<(string op, OwnershipViolation kind), (long count, string sampleId, string file, string detail)> OverDisposals = null,
             Dictionary<string, (long count, string sampleId, string file, string detail)> Retentions = null,
-            long OwnershipCases = 0,
-            long OwnershipRebases = 0)
+            long OwnershipCases = 0)
         {
             /// <summary>All success-path cases measured, across every family and the direct runners.</summary>
             public long Measured => OrdinaryMeasured + MaskedMeasured + IndexMeasured + DirectMeasured;
@@ -715,11 +661,6 @@ namespace NumSharp.Tests.Fuzz
             /// <summary>Distinct cases whose caller arrays were checked.</summary>
             public long OwnershipCases;
 
-            /// <summary>Checks whose only findings were dropped references while a collection had run since the baseline:
-            ///     the ledger was drained and rebased instead of reporting them (see
-            ///     <see cref="OwnershipLedger.DropMayBeFinalization"/>). Printed with the verdict, never judged.</summary>
-            public long OwnershipRebases;
-
             /// <summary>The case the last ownership check belonged to (one case is checked after several regions).</summary>
             private string _ownershipCase;
 
@@ -758,31 +699,12 @@ namespace NumSharp.Tests.Fuzz
                 // The pool scan walks every bucket, so it runs once per case: on its first check, right after the warm run
                 // (a call that parked a caller's memory in the pool has done so by then).
                 OwnershipFinding overDisposal = null, retained = null;
-                bool onlyDroppedReferences = true;
                 foreach (var f in ledger.Check(scanPool: firstCheckOfCase))
                 {
                     if (f.IsOverDisposal)
-                    {
                         overDisposal ??= f;
-                        onlyDroppedReferences &= f.Kind == OwnershipViolation.ReferenceDropped;
-                    }
                     else
-                    {
                         retained ??= f;
-                    }
-                }
-
-                // A dropped reference is the one finding a FINALIZER can fake: an undisposed view an earlier case left of
-                // the same memory (a shared fixture's) abandons its reference when a collection finalizes it, possibly
-                // inside this case's region. When a collection ran since the baseline, drain everything and judge the
-                // case's next check against the drained baseline instead: a real under-count recurs on every execution.
-                // Disposed / released / swapped / pooled memory is never a finalizer's doing, so those stay findings.
-                if (overDisposal is not null && onlyDroppedReferences && ledger.DropMayBeFinalization)
-                {
-                    ledger.DrainAndRebase();
-                    OwnershipRebases++;
-                    overDisposal = null;
-                    retained = null;   // judged against the old baseline; the next check judges retention afresh
                 }
 
                 // The shared arrays: only their over-disposals count (a transient extra reference to one, an op's view of
@@ -846,8 +768,7 @@ namespace NumSharp.Tests.Fuzz
             public SweepResult ToResult(int files)
                 => new(Ordinary, Masked, Index, ErrorPaths, GcInconclusive, ThrewSkipped, files,
                        Groups, Bypasses, MeasuredByOp, ErrorMeasuredByOp, ThrewByOp,
-                       InconclusiveIds, ErrorInconclusiveIds, Direct, OverDisposals, Retentions, OwnershipCases,
-                       OwnershipRebases);
+                       InconclusiveIds, ErrorInconclusiveIds, Direct, OverDisposals, Retentions, OwnershipCases);
 
             /// <summary>
             ///     Records a confirmed measurement and classifies it: a non-zero balance joins an

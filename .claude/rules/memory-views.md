@@ -84,8 +84,16 @@ A view keeps its source's engine (`UnmanagedStorage.Engine`: `Alias`, the new-st
   `Selection/NDArray.Indexing*.cs` (`selection-indexing.md`).
 
 A view keeps its owner's buffer alive, and so does a byte-reinterpreting alias:
-- Every NDArray holds one counted reference on its storage's slice (`TryAddRef` at construction, `Release` on `Dispose`,
-  `Abandon` from the finalizer), and an ordinary view shares the owner's slice.
+- Every NDArray holds one counted reference on its storage's slice (`TryAddRef` at construction, `Release` on `Dispose`),
+  and an ordinary view shares the owner's slice.
+- An array costs the garbage collector ONE finalizable object, the `OwningDisposer` of its buffer, and a view none:
+  `NDArray` has no finalizer. .NET registers a finalizable object under a lock of its heap, so a second one per array (or
+  one per view) made eight threads slower in all than one. So the reference of a DROPPED array stays counted: the buffer
+  goes with the last `Dispose` when every array over it was disposed, else with the collection that finds the `Disposer`
+  unreachable, and the count is an upper bound of the arrays alive (`resize(refcheck: true)` refuses because of a dropped
+  view). Never add a finalizer to `NDArray` or a view-like class; a holder that is no array and takes a reference of its own
+  (a bridge's lease) gives it back with `IArraySlice.Abandon` in its finalizer, never `Release`. Gates:
+  `Backends/Unmanaged/DroppedArrayTests.cs`, `ArcLifecycleTests.cs`.
 - A view that reinterprets the bytes as another element type (a complex array's real/imaginary lane through
   `np.real`/`np.imag`/`.real`/`.imag`, `view(dtype)`, `getfield`) gets a slice of its own from `ArraySlice.WrapShared`,
   with an `AllocationType.Forward` disposer that forwards `TryAddRef`/`Release`/`Abandon`/`IsReleased`/
@@ -97,8 +105,11 @@ A view keeps its owner's buffer alive, and so does a byte-reinterpreting alias:
   rooted, or optimized code lets a temporary operand's block be finalized under the kernel: an `[NDScoped]` method gets
   its operands rooted by the weaver (`ScopeWeaver.InjectParameterAnchors`), an unscoped entry point carries
   `[NDAnchored]`; never a hand-placed `GC.KeepAlive` (the lifetime gate: `oracle.md`).
-- An internal alias must be disposed, or created inside an `[NDScoped]` member: an undisposed one holds the owner's
-  buffer out of the pool until the finalizer runs. The `real`/`imag` setters and `setfield` are `[NDScoped]`;
+- An internal alias must be disposed, or created inside an `[NDScoped]` member: with an undisposed one the CALLER's own
+  `Dispose` frees nothing, for good (the ownership gate of `oracle.md` fails on it). The same goes for a result returned
+  through a second object: `a.reshape(...).T` and `fresh.AsGeneric<T>()` leave the first one counted on the result's
+  buffer (scope the method, or hand a fresh array over with `IntoGeneric<T>()` / make a 0-d one with
+  `TensorEngine.NewTypedScalar`). The `real`/`imag` setters and `setfield` are `[NDScoped]`;
   `view<T>()` and `getfield<T>()` construct the typed array directly (an untyped NDArray followed by `AsGeneric<T>()`
   would build a second NDArray).
 

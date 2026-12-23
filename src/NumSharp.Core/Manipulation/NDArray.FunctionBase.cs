@@ -2718,8 +2718,11 @@ namespace NumSharp
         ///     for `indexing` are 'xy' and 'ij'.</c>), checked before the vectors.</exception>
         /// <exception cref="ArgumentNullException">A null vector (the parameter is named <c>xi[i]</c>).</exception>
         /// <remarks>It sees plain arrays only: the woven public function hands it the plain view of a subclass operand
-        ///     and answers for the class itself (NDSubclass). The reshapes and broadcast views a copy replaces are not
-        ///     released here (they share the inputs' buffers until collected).</remarks>
+        ///     and answers for the class itself (NDSubclass). Scoped by <c>[NDScoped]</c>: the reshapes and broadcast views
+        ///     that a broadcast or a copy replaces are released on return, exceptions included, and the grids are the
+        ///     caller's. With <paramref name="copy"/> the inputs' buffers are therefore held by nothing here; without it
+        ///     each grid holds its own vector's.</remarks>
+        [NDScoped]
         internal static NDArray[] meshgrid(NDArray[] xi, string indexing, bool sparse, bool copy)
         {
             if (indexing != "xy" && indexing != "ij")

@@ -264,8 +264,9 @@ by ULPs, verified against catastrophic cancellation).
   the timed kernel/native call and are mis-attributed to it (128² gemm 0.090 → 0.059 ms). Never where
   an untouched slot must read 0 (bincount, a min-norm lstsq path).
 - **Bare `UnmanagedStorage`/`IArraySlice` from `GetData()` hold NO counted ARC ref** — a kernel that
-  keeps one past the owning NDArray's lifetime reads a pooled buffer. `~NDArray` ABANDONS its ref (never
-  frees at zero); only deterministic `Dispose`/NDScope frees eagerly (`ndarray-finalizer-abandon`).
+  keeps one past the owning NDArray's `Dispose` reads a pooled buffer. Only deterministic `Dispose`/NDScope
+  frees eagerly; an NDArray has no finalizer, so a view nobody disposed keeps the owner's `Dispose` from
+  freeing anything (the block's finalizer does, once nothing reaches it).
 - **Scratch that a native routine writes**: retain it (thread-local pool, `OpenBlasEngine.Alloc<T>`),
   don't malloc per call — under heap churn the CRT stops keeping fresh blocks resident and the first
   native write faults every page mid-timing.

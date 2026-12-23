@@ -86,7 +86,7 @@ namespace NumSharp.Backends
             if (nd.ndim == 0)
             {
                 if (axis == 0 || axis == -1)
-                    return NewScalar(reduceAll ? All(nd) : Any(nd)).AsGeneric<bool>() ?? throw new InvalidOperationException("np.all/np.any expected a Boolean result.");
+                    return NewTypedScalar(reduceAll ? All(nd) : Any(nd));
 
                 throw new AxisError(axis, 0);
             }
@@ -197,7 +197,7 @@ namespace NumSharp.Backends
                 return null;
             if (keepdims)
                 ExpandReducedAxis(result, nd.Shape, axis);
-            return result.AsGeneric<bool>() ?? throw new InvalidOperationException("np.all/np.any expected a Boolean result.");
+            return result.IntoGeneric<bool>() ?? throw new InvalidOperationException("np.all/np.any expected a Boolean result.");
         }
 
         /// <summary>
@@ -260,7 +260,7 @@ namespace NumSharp.Backends
                 if (axis.Length != 1 || (axis[0] != 0 && axis[0] != -1))
                     throw new AxisError(axis.Length > 0 ? axis[0] : 0, 0);
 
-                return NewScalar(reduceAll ? All(nd) : Any(nd)).AsGeneric<bool>() ?? throw new InvalidOperationException("np.all/np.any expected a Boolean result.");
+                return NewTypedScalar(reduceAll ? All(nd) : Any(nd));
             }
 
             int ndim = nd.ndim;
@@ -272,7 +272,7 @@ namespace NumSharp.Backends
             if (normalized.Length == ndim)
             {
                 bool scalar = reduceAll ? All(nd) : Any(nd);
-                var result = NewScalar(scalar).AsGeneric<bool>() ?? throw new InvalidOperationException("np.all/np.any expected a Boolean result.");
+                var result = NewTypedScalar(scalar);
                 if (keepdims)
                 {
                     var dims = new long[ndim];
@@ -388,7 +388,7 @@ namespace NumSharp.Backends
             if (nd.GetTypeCode == NPTypeCode.Boolean)
             {
                 // Already bool — return a copy so callers can't mutate the input.
-                return nd.copy().AsGeneric<bool>() ?? throw new InvalidOperationException("np.all/np.any expected a Boolean result.");
+                return nd.copy().IntoGeneric<bool>() ?? throw new InvalidOperationException("np.all/np.any expected a Boolean result.");
             }
 
             // (nd != 0) returns an NDArray<bool> with element-wise non-zero check,
@@ -428,7 +428,7 @@ namespace NumSharp.Backends
                 ? NDArray.ones(resultShape, NPTypeCode.Boolean)
                 : NewArray(NPTypeCode.Boolean, resultShape, true);
 
-            return result.AsGeneric<bool>() ?? throw new InvalidOperationException("np.all/np.any expected a Boolean result.");
+            return result.IntoGeneric<bool>() ?? throw new InvalidOperationException("np.all/np.any expected a Boolean result.");
         }
 
         private static void ExecuteLogicalAxis<T>(NDArray nd, NDArray<bool> result, int axis, bool reduceAll)

@@ -33,8 +33,9 @@ A buffer is an `UnmanagedMemoryBlock<T>`, and its `Disposer` holds the count (`_
 
 Two kinds of reference reach a buffer:
 
-- **Counted**, holding one count: an `NDArray` takes one in its constructor, releases it in `Dispose`, and abandons it in
-  its finalizer. Every bridge object of section 2 is counted.
+- **Counted**, holding one count: an `NDArray` takes one in its constructor and releases it in `Dispose`; one that is
+  dropped leaves its count behind, as it has no finalizer (since 2026-12-23: until then it abandoned the count in one).
+  Every bridge object of section 2 is counted, and those with a finalizer abandon theirs.
 - **Uncounted**: a bare `IArraySlice` or `UnmanagedStorage` (`GetData()`, `Storage.InternalArray`). It keeps the
   `Disposer` reachable, so `~Disposer` cannot free the buffer under it. It holds no count, though, so a deterministic
   `Release` to zero does free under it.
@@ -99,7 +100,7 @@ Probed at ORT 1.16.0 and 1.29.0, ML.NET DataView 2.0.1 and 4.0.2, and read in `r
 | `OrtTensor<T>` (`AsDenseTensor`) | 1 | the same | `Dispose`: disposes the manager (new spans and pins refused), `Release`s, disposes an owned conversion | `~OrtTensor`: `Abandon` | the caller, or the manager's back-reference while the `Tensor`/`Memory` is reachable |
 | `UnmanagedMemoryManager<T>` | none | — | refuses new access once its handle is disposed | — | the `Memory<T>` and the `DenseTensor` |
 | `PinToken`, one per `Memory.Pin()` | 1 | `Pin` (`TryAddRef`) | `Unpin`, once: `Release` when a live holder disposed the pin, `Abandon` when finalization did | `~PinToken`: `Abandon` | the `MemoryHandle` copies, ORT's `_memHandle` included |
-| view of a NumSharp-backed tensor (`h.Tensor.AsNDArray()`) | 1, forwarded to the buffer | `TryAddRef` (the liveness check), then the view's own | `Dispose` → `Release` | `~NDArray` → `Abandon` | an ordinary NumSharp view |
+| view of a NumSharp-backed tensor (`h.Tensor.AsNDArray()`) | 1, forwarded to the buffer | `TryAddRef` (the liveness check), then the view's own | `Dispose` → `Release` | nothing: the count stays, `~Disposer` frees the buffer | an ordinary NumSharp view |
 | import of an `OrtValue` (`value.AsNDArray(ownsValue)`) | the view's external block | — | last `Release` → lease: disposes the value (when owning) | `~Disposer` → the same lease | the view; the lease roots the `OrtValue` |
 | view of a foreign tensor (`AsNDArray(DenseTensor)`) | external block plus the tensor's pin | `tensor.Buffer.Pin()` | lease: unpin, then `KeepAlive(tensor)` | `~Disposer` → the same lease | the lease roots the tensor |
 | `ToNDArray(OrtValue)`, `ToNDArray<T>(DenseTensor)` | none (copies), or the pin's | — | — | — | the call keeps its source reachable until the copy completes (`GC.KeepAlive`) |
@@ -134,7 +135,7 @@ So the only frees left are a deterministic `Release` to zero (the caller's asser
 `~Disposer` of an unreachable block. Every finalizer body only decrements a count: an `Abandon` after a free is a no-op on
 memory, and `_freed` makes the free single-shot. Therefore every order has the same outcome.
 
-**Tested:** every finalization order of 8 ONNX scenarios (212 staged real collections) and 6 ML.NET scenarios (42); see
+**Tested:** every finalization order of 8 ONNX scenarios (21 staged real collections) and 6 ML.NET scenarios (8); see
 §6.1.
 
 ### P2. Every counted reference is given back exactly once
@@ -148,20 +149,21 @@ memory, and `_freed` makes the free single-shot. Therefore every order has the s
   give back the reference that the caller's cleanup also gives back. `UnmanagedMemoryManager<T>.Pin` releases the
   reference itself when no token could take it.
 
-**Tested:** after every staged order, the count must be exactly 0 (−1 means it was freed under the alias, more than 0
-means a reference was never given back). Also `TwoCopiesOfOnePin_Disposed_GiveOneReferenceBack`.
+**Tested:** after every staged order, the count must be exactly that of the arrays that were dropped (−1 means it was freed
+under the alias, more means a bridge object never gave its reference back). Also
+`TwoCopiesOfOnePin_Disposed_GiveOneReferenceBack`.
 
 ### P3. Nothing leaks
 
-- **Dropped objects.** A dropped handle, view, cursor or pin abandons its reference in its finalizer, the count can reach
-  0, and `~Disposer` frees the buffer once it is unreachable.
+- **Dropped objects.** A dropped handle, view, cursor or pin abandons its reference in its finalizer; `~Disposer` frees the
+  buffer once it is unreachable, whatever the count says.
 - **Pins ORT skips.** ORT's finalizer skips the pin of an undisposed value; the pin's own token gives the reference back.
 - **Cycles.** The `ConditionalWeakTable` cycle is ephemeral, and the manager ↔ handle cycle is collected as a whole.
 
 **Tested:**
 - `DroppedPins_GiveTheirReferenceBack_WhenCollected`;
 - the final collection of each held-object test;
-- the count-0 check after every staged order.
+- the check of the count after every staged order.
 
 ### P4. Reachable means valid
 
@@ -249,32 +251,35 @@ on the current runtime (§7, M12).
 4. The conductor's finalizer runs the participants' finalizers on the finalizer thread in the chosen order.
 
 The test then takes the freed buffers back out of the pool and fills them with a sentinel. It reads the alias, then checks
-three things: that the buffer was not freed, that the count is exactly 0, and that the export and import counters are back
-where they started.
+three things: that the buffer was not freed, that the count is exactly the number of arrays that were dropped, and that the
+export and import counters are back where they started.
 
 An earlier version ran the finalizers by hand on the test thread while every participant was still reachable. That cannot
 see behavior that depends on reachability, and V10 depends on exactly that: under the hand-run harness, the fixed token
 saw its handle alive and released.
 
-| Suite | Scenario | Participants | Orders |
-|---|---|---|---|
-| ONNX | `AsOrtValue` | source, handle, `OrtValue` | 6 |
-| ONNX | `AsOrtValue` of Decimal | Decimal source, conversion, handle, `OrtValue` | 24 |
-| ONNX | `AsDenseTensor` | source, handle | 2 |
-| ONNX | `AsDenseTensor` of Decimal | Decimal source, conversion, handle | 6 |
-| ONNX | `Tensor.AsNDArray()` view | source, handle, view, the view's `Disposer` | 24 |
-| ONNX | undisposed `OrtValue` over the `Memory` | source, handle, value, its pin token | 24 |
-| ONNX | dropped `Memory.Pin()` | source, handle, token | 6 |
-| ONNX | owning import of that `OrtValue` (V10) | source, import view, its `Disposer`, value, token | 120 |
-| ML.NET | vector-column view | source, view | 2 |
-| ML.NET | scalar-column view | source, view | 2 |
-| ML.NET | Decimal view | Decimal source, conversion, view | 6 |
-| ML.NET | `ToDataView` snapshot | snapshot, view | 2 |
-| ML.NET | view with a cursor | source, view, cursor | 6 |
-| ML.NET | Decimal view with a cursor | Decimal source, conversion, view, cursor | 24 |
+The arrays of a scenario (its source, a conversion, a view) are collected with it but have no finalizer to order; the table
+lists the objects that have one.
 
-That is 212 orders for ONNX and 42 for ML.NET. Both suites run their permutation test in under a second, because the
-collections are young-generation ones.
+| Suite | Scenario | Objects with a finalizer | Orders |
+|---|---|---|---|
+| ONNX | `AsOrtValue` | handle, `OrtValue` | 2 |
+| ONNX | `AsOrtValue` of Decimal | handle, `OrtValue` | 2 |
+| ONNX | `AsDenseTensor` | handle | 1 |
+| ONNX | `AsDenseTensor` of Decimal | handle | 1 |
+| ONNX | `Tensor.AsNDArray()` view | handle | 1 |
+| ONNX | undisposed `OrtValue` over the `Memory` | handle, value, its pin token | 6 |
+| ONNX | dropped `Memory.Pin()` | handle, token | 2 |
+| ONNX | owning import of that `OrtValue` (V10) | the import view's `Disposer`, value, token | 6 |
+| ML.NET | vector-column view | view | 1 |
+| ML.NET | scalar-column view | view | 1 |
+| ML.NET | Decimal view | view | 1 |
+| ML.NET | `ToDataView` snapshot | view | 1 |
+| ML.NET | view with a cursor | view, cursor | 2 |
+| ML.NET | Decimal view with a cursor | view, cursor | 2 |
+
+That is 21 orders for ONNX and 8 for ML.NET (212 and 42 while the arrays had a finalizer). Both suites run their
+permutation test in under a second, because the collections are young-generation ones.
 
 ### 6.2 In-flight probes
 

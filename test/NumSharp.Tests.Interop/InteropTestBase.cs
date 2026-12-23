@@ -490,8 +490,8 @@ namespace NumSharp.Tests.Interop
         // ---- GC / drain pumping -------------------------------------------------------------------
 
         /// <summary>
-        ///     One full release turn: CLR GC + finalizers (NDArray finalizers release ARC refs and
-        ///     enqueue lease disposals), pythonnet's deferred-decref flush, a Python GC pass, and one
+        ///     One full release turn: CLR GC + finalizers (a dropped array's memory block runs its lease,
+        ///     which enqueues the disposal), pythonnet's deferred-decref flush, a Python GC pass, and one
         ///     trivial conversion to run the interop's inline drain.
         /// </summary>
         protected static void Pump()

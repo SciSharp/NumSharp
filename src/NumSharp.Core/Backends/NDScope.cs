@@ -278,12 +278,12 @@ namespace NumSharp
         //
         // The scope's reclamation unit is the NDArray, which owns the ONE counted ARC reference on its
         // buffer; a bare IArraySlice / UnmanagedStorage (e.g. from GetData(), or an intermediate NDArray's
-        // Storage) is an UNCOUNTED alias (see the ARC contract: ~NDArray ABANDONS, only deterministic
-        // Dispose/NDScope Release eagerly frees at refcount 0, "asserting no alias outlives"). So a boundary
+        // Storage) is an UNCOUNTED alias (see the ARC contract: only deterministic Dispose/NDScope Release
+        // eagerly frees at refcount 0, "asserting no alias outlives"). So a boundary
         // method that RETURNS a bare buffer would have it freed out from under the caller the moment the
         // scope Releases the intermediate NDArray that shares it. Yielding it here takes a counted reference
         // (TryAddRef) so the scope's Release can no longer reach 0 — the buffer survives — and that reference
-        // is deliberately abandoned (never Released), so the block's finalizer reclaims it on unreachability,
+        // is deliberately never Released, so the block's finalizer reclaims it on unreachability,
         // the same non-deterministic backstop a bare buffer already relies on. A null buffer is a no-op.
 
         /// <summary>Protects a returned bare <see cref="IArraySlice"/> from this scope's reclamation of an NDArray that shares its buffer.</summary>

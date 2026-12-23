@@ -843,6 +843,10 @@ namespace NumSharp.IO
         ///     missing-data object has no pickle form NumSharp writes (see <see cref="NpyPickle"/>).</exception>
         /// <exception cref="ValueError"><c>Object arrays cannot be saved when allow_pickle=False</c>: a <c>StringDType</c>
         ///     array with <paramref name="allowPickle"/> false (the header is already in <paramref name="stream"/>).</exception>
+        /// <exception cref="ArgumentNullException"><paramref name="stream"/> or <paramref name="array"/> is null.</exception>
+        /// <remarks>Scoped by <c>[NDScoped]</c>: the transpose of a Fortran-ordered array and the C-ordered copy of a strided one
+        ///     are released on return, exceptions included.</remarks>
+        [NDScoped]
         public static void WriteArray(Stream stream, NDArray array, FormatVersion? version = null, bool allowPickle = true)
         {
             if (stream == null) throw new ArgumentNullException(nameof(stream));
@@ -952,6 +956,7 @@ namespace NumSharp.IO
         /// <exception cref="UnicodeError">A pickled text that is not UTF-8: NumPy's <c>Unpickling a python object failed:
         ///     UnicodeDecodeError('utf-8', b'\xff', 0, 1, 'invalid start byte')</c> text (and its line about
         ///     <c>encoding=</c>), with the <see cref="UnicodeDecodeError"/> as the inner exception.</exception>
+        [NDScoped] // releases the flat array and its reshape once the transpose of a Fortran-ordered file holds the buffer
         public static NDArray ReadArray(Stream stream, bool allowPickle = false, long maxHeaderSize = MaxHeaderSize)
         {
             if (stream == null) throw new ArgumentNullException(nameof(stream));
@@ -1228,8 +1233,23 @@ namespace NumSharp.IO
             }
         }
 
-        // Acquire the view pointer, wrap it in an NDArray whose free-callback releases the whole mapping,
-        // and apply fortran-order / read-only exactly as ReadArray does.
+        /// <summary>
+        ///     Acquires the mapping's pointer, wraps it in an array whose release closes the whole mapping, and applies the
+        ///     Fortran order and read-only state exactly as <see cref="ReadArray"/> does.
+        /// </summary>
+        /// <param name="header">The file's header.</param>
+        /// <param name="view">The mapping's view, closed with the array.</param>
+        /// <param name="mmf">The mapping, closed with the array (and the file with it).</param>
+        /// <param name="dataOffset">The first data byte, from the view's start.</param>
+        /// <param name="count">The element count.</param>
+        /// <param name="writeable">False for a read-only mode.</param>
+        /// <returns>The mapped array: the mapping's only holder, so disposing it closes the file, and dropping it leaves that to a
+        ///     garbage collection.</returns>
+        /// <exception cref="NotSupportedException">A dtype that cannot be mapped.</exception>
+        /// <remarks>Scoped by <c>[NDScoped]</c>: a Fortran-ordered file is mapped flat, reshaped and transposed, and the first two
+        ///     arrays are released on return; left alone they would hold the file open past the caller's
+        ///     <c>Dispose</c>.</remarks>
+        [NDScoped]
         private static unsafe NDArray MapAndWrap(HeaderData header, MemoryMappedViewAccessor view,
                                                  MemoryMappedFile mmf, long dataOffset, long count, bool writeable)
         {
@@ -1237,9 +1257,9 @@ namespace NumSharp.IO
             view.SafeMemoryMappedViewHandle.AcquirePointer(ref basePtr);
             byte* dataPtr = basePtr + view.PointerOffset + dataOffset;
 
-            // The External-allocation block calls this back exactly once — when the last reference to the
-            // array is released (NDArray.Dispose or the finalizer) — the same point a normal owned block is
-            // freed. That is why the map, view and file outlive OpenMemmap and die with the array.
+            // The External-allocation block calls this back exactly once — when the last array over it is
+            // disposed, or by the block's own finalizer once none is reachable — the same point a normal owned
+            // block is freed. That is why the map, view and file outlive OpenMemmap and die with the array.
             MemoryMappedViewAccessor capturedView = view;
             MemoryMappedFile capturedMmf = mmf;
             Action free = () =>
