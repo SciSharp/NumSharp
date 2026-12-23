@@ -108,8 +108,8 @@ namespace NumSharp.Backends.Iteration
     /// evaluates against: an embedded array, or a position in the caller's operand list — collected
     /// during the structural walk with no per-call allocation: one
     /// instance is kept per thread and reset after every use, so it never retains a caller's array
-    /// past the call that collected it. Not safe to share across threads; not re-entrant within a
-    /// walk (the walk invokes no user code, so it cannot be).
+    /// past the call that collected it. Not safe to share across threads. An evaluation that runs while
+    /// another builds its program has an instance of its own (<c>NDExpr.TakeScratch</c>).
     /// </summary>
     [NDBorrowed] // transient references to the caller's arrays; cleared by Reset before the call returns
     internal sealed class NDExprOperandScratch

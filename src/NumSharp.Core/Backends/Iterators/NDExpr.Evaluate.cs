@@ -120,6 +120,27 @@ namespace NumSharp.Backends.Iteration
         /// result dtypes / ddof / NaN-propagation / empty→NaN semantics).
         /// </summary>
         Std,
+
+        /// <summary><c>np.nanvar</c>: <see cref="Var"/> of the elements that are not NaN; NaN where <c>ddof</c> leaves none.</summary>
+        NanVar,
+
+        /// <summary><c>np.nanstd</c>: the square root of <see cref="NanVar"/>.</summary>
+        NanStd,
+
+        /// <summary><c>np.nanargmax</c>: the index of the largest element that is not NaN, an int64. A row of nothing but NaN
+        /// raises.</summary>
+        NanArgMax,
+
+        /// <summary><c>np.nanargmin</c>: the index of the smallest element that is not NaN (the <see cref="NanArgMax"/>
+        /// twin).</summary>
+        NanArgMin,
+
+        /// <summary><c>np.median</c>: float64 for integers and bool, the child's dtype otherwise. A NaN is the answer of its row, NaN
+        /// that of an empty one. The child is evaluated into an array first, which is partitioned.</summary>
+        Median,
+
+        /// <summary><c>np.nanmedian</c>: <see cref="Median"/> of the elements that are not NaN.</summary>
+        NanMedian,
     }
 
     /// <summary>

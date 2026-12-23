@@ -65,6 +65,10 @@ namespace NumSharp.Backends.Iteration
         /// result is that of a ufunc over its two operands.</summary>
         internal virtual bool TakesOutAndWhere => false;
 
+        /// <summary>Whether NumPy's function has an <c>out=</c> of its own rules, which it gets when it is the whole
+        /// expression and there is no <c>where=</c>, no cast and no other casting rule.</summary>
+        internal virtual bool TakesOut => TakesOutAndWhere;
+
         /// <summary>Runs the statement for one call.</summary>
         /// <param name="engine">The engine evaluating the call.</param>
         /// <param name="args">The operands' arrays, parallel to <see cref="Operands"/>.</param>

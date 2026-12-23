@@ -17,7 +17,9 @@ using NumSharp.Backends.Iteration;
 //   • a reduction: NumPy's function calls the matrix's METHOD, which keeps two dimensions (np.sum(m, 0) is 1 x N) and refuses the
 //     keywords it does not have. The function is called here, on the reduced operand as an array of its class. One inside the
 //     expression is evaluated first, for its shape decides the rest: m - mean(m, 1) of a square matrix takes the mean of each row
-//     from that row, where over a plain array the means line up with the columns.
+//     from that row, where over a plain array the means line up with the columns;
+//   • a function over whole arrays (np.cumsum, np.take: NDExpr.ArrayFunctions.cs): the same. The engine calls its own member for plain
+//     arrays; np.* is called here, on arrays of their class.
 //
 // It lies above the engine because the functions' class rules are woven into np.* (Backends/Subclass). Plain operands pay a flag
 // of the expression and an exact type test per positional operand.
@@ -79,15 +81,16 @@ namespace NumSharp
         [NDScoped]
         private static NDArray WithClass(NDExpr expr, NDArray[] operands, NDArray @out, NDArray where, DType dtype, string casting, char order)
         {
-            if (NDExprStatementPlan.ReducesInside(expr))
+            bool hasKeywords = where is not null || dtype is not null || order is not ('K' or 'k');
+            if (NDExprStatementPlan.ReducesInside(expr) || expr.Holds(NDExprContent.ArrayFunction) && (expr is not ArrayFunctionNode || hasKeywords))
             {
                 _ = expr.GetProgram(operands);   // the refusals of the expression itself come before any part of it is computed
-                expr = OverItsReductions(expr, operands);
+                expr = OverItsStatements(expr, operands, withRoot: hasKeywords);
                 operands = null;
             }
 
             // where=, dtype= and order= are refused for a reduction, by the engine.
-            if (expr.Holds(NDExprContent.Reduction) && where is null && dtype is null && order is 'K' or 'k')
+            if ((expr.Holds(NDExprContent.Reduction) || expr is ArrayFunctionNode) && !hasKeywords)
             {
                 var reduced = Reduce(expr, operands, casting is null ? @out : null);
                 if (reduced is not null)
@@ -105,18 +108,20 @@ namespace NumSharp
         }
 
         /// <summary>
-        ///     Evaluates the reductions inside an expression, each as np.evaluate would (<see cref="Evaluate"/>), and puts their
-        ///     answers in their places.
+        ///     Evaluates the reductions and the functions over whole arrays inside an expression, each as np.evaluate would
+        ///     (<see cref="Evaluate"/>), and puts their answers in their places.
         /// </summary>
         /// <param name="expr">The expression.</param>
         /// <param name="operands">The operands of a positional expression, or null.</param>
+        /// <param name="withRoot">Whether a function over whole arrays at the root is one of them: its answer is still to be cast, masked or
+        ///     laid out.</param>
         /// <returns>The rest of the expression. It embeds its arrays, the answers among them.</returns>
-        /// <exception cref="Exception">Whatever a reduction raises.</exception>
+        /// <exception cref="Exception">Whatever a function raises.</exception>
         /// <remarks>A value that calls a delegate and has several readers is evaluated here as well, so that they all read one
         ///     array.</remarks>
-        private static NDExpr OverItsReductions(NDExpr expr, NDArray[] operands)
+        private static NDExpr OverItsStatements(NDExpr expr, NDArray[] operands, bool withRoot)
         {
-            var once = NDExprStack.WithRoom(() => NDExprSharedNodes.CallsReadByStatements(expr, static _ => false));
+            var once = NDExprStack.WithRoom(() => NDExprSharedNodes.CallsReadByStatements(expr, static node => node is ArrayFunctionNode));
             var context = new NDExprBindContext { KeepsLeaves = true };
             if (operands is not null)
                 context.InputRewrite = leaf => NDExpr.Arr(operands[leaf.Index]);
@@ -124,7 +129,8 @@ namespace NumSharp
             // The rebuilding may start over on a larger stack; an evaluation runs once.
             foreach (var node in NDExprStack.WithRoom(() => NDExprSharedNodes.OperandsFirst(expr, out _)))
             {
-                if (ReferenceEquals(node, expr) || !(node is ReduceNode or WeightedAverageNode || once is not null && once.Contains(node)))
+                if (ReferenceEquals(node, expr) && !(withRoot && node is ArrayFunctionNode)
+                    || !(node is ReduceNode or WeightedAverageNode or ArrayFunctionNode || once is not null && once.Contains(node)))
                     continue;
                 var over = NDExprStack.WithRoom(() => node.BindArrays(context));
                 context.Rebuilt.Set(node, NDExpr.Arr(Evaluate(over, null)));
@@ -173,9 +179,9 @@ namespace NumSharp
                 : null;
 
         /// <summary>
-        ///     Runs the function of a reduction over a subclass operand.
+        ///     Runs the function of a reduction, or one over whole arrays, on operands of a class.
         /// </summary>
-        /// <param name="expr">The expression, a reduction at its root.</param>
+        /// <param name="expr">The expression, such a function at its root.</param>
         /// <param name="operands">The operands of a positional expression, or null.</param>
         /// <param name="out">NumPy's <c>out=</c>, or null.</param>
         /// <returns>The function's answer; null when its operands are plain (<c>Sum(Where(m > 0, m, 0))</c>), which the engine
@@ -189,6 +195,28 @@ namespace NumSharp
         private static NDArray Reduce(NDExpr expr, NDArray[] operands, NDArray @out)
         {
             // The statements before the reduction, the arguments' ones included, decide.
+            if (expr is ArrayFunctionNode call)
+            {
+                var given = new NDArray[call.OperandCount];
+                bool any = false;
+                for (int i = 0; i < given.Length; i++)
+                    any |= WrapperOf(call.OperandAt(i), operands) is not null;
+                if (!any)
+                    return null;
+                for (int i = 0; i < given.Length; i++)
+                    given[i] = ValueOf(call.OperandAt(i), operands);
+                var answer = CallOver(call.Function, given, @out);
+                if (@out is not null)
+                    return ReferenceEquals(answer, @out) ? answer : Into(@out, answer);
+
+                // np.diff without a difference to take gives its operand back, which is not the caller's to write into. (Any other
+                // answer with a class is a view too, of a buffer that nothing else holds.)
+                foreach (var operand in given)
+                    if (NDMemOverlap.SolveMayShareMemory(answer, operand, maxWork: 0) != MemOverlap.No)
+                        return np.copy(answer, 'K', subok: true);
+                return DefaultEngine.AsOwnWriteableResult(answer);
+            }
+
             var node = expr as ReduceNode;
             var average = expr as WeightedAverageNode;
             var arguments = node?.Arguments;
@@ -229,9 +257,54 @@ namespace NumSharp
                 NDExprReduceKind.All => np.all(x, axis, @out, keepdims, where),
                 NDExprReduceKind.ArgMax => np.argmax(x, axis, @out, keepdims),
                 NDExprReduceKind.ArgMin => np.argmin(x, axis, @out, keepdims),
+                NDExprReduceKind.NanVar => np.nanvar(x, axis, dtype, @out, arguments.Ddof, keepdims, where, mean, arguments.Correction),
+                NDExprReduceKind.NanStd => np.nanstd(x, axis, dtype, @out, arguments.Ddof, keepdims, where, mean, arguments.Correction),
+                NDExprReduceKind.NanArgMax => np.nanargmax(x, axis, @out, keepdims),
+                NDExprReduceKind.NanArgMin => np.nanargmin(x, axis, @out, keepdims),
+                NDExprReduceKind.Median => np.median(x, axis, @out, keepdims: keepdims),
+                NDExprReduceKind.NanMedian => np.nanmedian(x, axis, @out, keepdims: keepdims),
                 _ => throw new NotSupportedException($"np.evaluate has no function for the reduction {node.Kind} of a matrix."),
             };
             return ReferenceEquals(result, @out) ? result : DefaultEngine.AsOwnWriteableResult(result);
+        }
+
+        /// <summary>
+        ///     Calls the np.* function of a function over whole arrays, which follows the class of what it is given.
+        /// </summary>
+        /// <param name="function">The function.</param>
+        /// <param name="given">Its operands, a matrix among them.</param>
+        /// <param name="out">NumPy's <c>out=</c>, or null; a function that has none leaves it to the caller.</param>
+        /// <returns>The function's answer.</returns>
+        /// <exception cref="NotSupportedException">A function without its call here (a new one's missing arm).</exception>
+        /// <exception cref="Exception">Whatever the function raises.</exception>
+        /// <remarks>Subclass-aware, with a stack frame of its own, like <see cref="Reduce"/>.</remarks>
+        [SubclassAware]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static NDArray CallOver(NDExprArrayFunction function, NDArray[] given, NDArray @out)
+        {
+            var x = given[0];
+            return function switch
+            {
+                NDExprIsIn f => np.isin(x, given[1], f.IsUnique, f.IsInverted, f.Kind),
+                NDExprArrayNanToNum f => np.nan_to_num(x, nan: f.Fill(given, 0), posinf: f.Fill(given, 1), neginf: f.Fill(given, 2)),
+                NDExprTake f => np.take(x, given[1], f.Axis, @out, f.Mode),
+                NDExprScan { SkipsNaN: false } f => f.Total == NDExprReduceKind.Sum ? np.cumsum(x, f.Axis, f.Dtype, @out) : np.cumprod(x, f.Axis, f.Dtype, @out),
+                NDExprScan f => f.Total == NDExprReduceKind.Sum ? np.nancumsum(x, f.Axis, f.Dtype, @out) : np.nancumprod(x, f.Axis, f.Dtype, @out),
+                NDExprCumulative f => f.Total == NDExprReduceKind.Sum
+                    ? np.cumulative_sum(x, f.Axis, f.Dtype, @out, f.HasInitial)
+                    : np.cumulative_prod(x, f.Axis, f.Dtype, @out, f.HasInitial),
+                NDExprDiff f => np.diff(x, f.N, f.Axis, f.HasPrepend ? given[1] : null, f.HasAppend ? given[^1] : null),
+                NDExprEdiff1d f => np.ediff1d(x, f.HasEnd ? given[1] : null, f.HasBegin ? given[^1] : null),
+                NDExprTrapezoid f => np.trapezoid(x, f.HasX ? given[1] : null, f.Dx, f.Axis),
+                NDExprUnwrap f => np.unwrap(x, f.Discont, f.Axis, f.HasPeriod ? given[1] : null),
+                NDExprQuantile { SkipsNaN: false } f => f.IsPercentile
+                    ? np.percentile(x, given[1], f.Axis, @out, false, f.Method, f.Keepdims, given.Length > 2 ? given[2] : null)
+                    : np.quantile(x, given[1], f.Axis, @out, false, f.Method, f.Keepdims, given.Length > 2 ? given[2] : null),
+                NDExprQuantile f => f.IsPercentile
+                    ? np.nanpercentile(x, given[1], f.Axis, @out, false, f.Method, f.Keepdims, given.Length > 2 ? given[2] : null)
+                    : np.nanquantile(x, given[1], f.Axis, @out, false, f.Method, f.Keepdims, given.Length > 2 ? given[2] : null),
+                _ => throw new NotSupportedException($"np.evaluate has no function for np.{function.Name} of a matrix."),
+            };
         }
 
         /// <summary>The value of a statement's operand.</summary>

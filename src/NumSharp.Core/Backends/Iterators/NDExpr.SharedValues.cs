@@ -280,8 +280,10 @@ namespace NumSharp.Backends.Iteration
 
     public sealed partial class ReduceNode
     {
-        /// <summary>Whether the reduction usually runs without an array of its operand (DefaultEngine.Evaluate.Reduce.cs): np.var, np.std,
-        ///     np.ptp and np.nanmean, and any with a start value, a mask or a dtype, are given one.</summary>
-        internal bool IsStreamed => _kind is not (NDExprReduceKind.Var or NDExprReduceKind.Std or NDExprReduceKind.Ptp or NDExprReduceKind.NanMean) && !_args.HasOperands && _args.Dtype is null;
+        /// <summary>Whether the reduction usually runs without an array of its operand (DefaultEngine.Evaluate.Reduce.cs). The spreads, the
+        ///     medians and np.nanmean, and any with a start value, a mask or a dtype, are given one.</summary>
+        internal bool IsStreamed => !_args.HasOperands && _args.Dtype is null
+            && _kind is NDExprReduceKind.Sum or NDExprReduceKind.Prod or NDExprReduceKind.Mean or NDExprReduceKind.Min or NDExprReduceKind.Max or NDExprReduceKind.NanMin or NDExprReduceKind.NanMax
+                or NDExprReduceKind.Any or NDExprReduceKind.All or NDExprReduceKind.ArgMax or NDExprReduceKind.ArgMin;
     }
 }

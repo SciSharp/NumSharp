@@ -166,6 +166,8 @@ namespace NumSharp.Backends
             int? single = tuple is null ? ReductionArguments.IntegerAxis(axis) : null;
             if (tuple is not null && kind is NDExprReduceKind.ArgMax or NDExprReduceKind.ArgMin)
                 throw new TypeError("'tuple' object cannot be interpreted as an integer");   // np.argmax's argument parser
+            if (tuple is not null && kind is NDExprReduceKind.NanArgMax or NDExprReduceKind.NanArgMin)
+                throw NanArgTupleRefusal(x, axis!.Value);
 
             NDArray result = kind switch
             {
@@ -188,6 +190,12 @@ namespace NumSharp.Backends
                 NDExprReduceKind.All => tuple is null ? All(x, single, @out, keepdims, @where) : All(x, tuple, @out, keepdims, @where),
                 NDExprReduceKind.ArgMax => ReduceArgMax(x, single, keepdims, @out),
                 NDExprReduceKind.ArgMin => ReduceArgMin(x, single, keepdims, @out),
+                NDExprReduceKind.NanVar => NanVar(x, axis, dtype, arguments.Ddof, keepdims, @out, @where, mean, arguments.Correction),
+                NDExprReduceKind.NanStd => NanStd(x, axis, dtype, arguments.Ddof, keepdims, @out, @where, mean, arguments.Correction),
+                NDExprReduceKind.NanArgMax => NanArgMax(x, single, @out, keepdims),
+                NDExprReduceKind.NanArgMin => NanArgMin(x, single, @out, keepdims),
+                NDExprReduceKind.Median => Median(x, axis?.ToArray(), @out, keepdims: keepdims),
+                NDExprReduceKind.NanMedian => NanMedian(x, axis?.ToArray(), @out, keepdims: keepdims),
                 _ => throw new NotSupportedException($"np.evaluate has no statement for the reduction {kind}."),
             };
             return ReferenceEquals(result, @out) ? result : AsOwnWriteableResult(result);
@@ -245,7 +253,7 @@ namespace NumSharp.Backends
                     reduced[ax] = true;
                 }
 
-            if (kind is not (NDExprReduceKind.ArgMax or NDExprReduceKind.ArgMin))
+            if (kind is not (NDExprReduceKind.ArgMax or NDExprReduceKind.ArgMin or NDExprReduceKind.NanArgMax or NDExprReduceKind.NanArgMin))
             {
                 ReductionArguments.ValidateOperands(operandDims, reduced, keepdims, @out, null,
                     kind is { } ufunc ? ReduceOutUfuncName(ufunc) : "average");
@@ -262,7 +270,7 @@ namespace NumSharp.Backends
                 else if (keepdims)
                     resultDims[k++] = 1;
             }
-            ValidateArgOutShape(@out, resultDims, kind == NDExprReduceKind.ArgMax ? "argmax" : "argmin");
+            ValidateArgOutShape(@out, resultDims, kind is NDExprReduceKind.ArgMax or NDExprReduceKind.NanArgMax ? "argmax" : "argmin");
         }
 
         /// <summary>

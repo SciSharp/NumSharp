@@ -363,7 +363,7 @@ namespace NumSharp.Backends.Iteration
             NDExprReduceKind.NanMean => "nanmean",
             NDExprReduceKind.Var => "var",
             NDExprReduceKind.Std => "std",
-            _ => kind.ToString().ToLowerInvariant(),
+            _ => kind.ToString().ToLowerInvariant(),   // the others are written like their functions
         };
 
         /// <summary>
@@ -375,7 +375,7 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The result dtype.</returns>
         private static NPTypeCode ResultTypeOf(NDExprReduceKind kind) => kind switch
         {
-            NDExprReduceKind.ArgMax or NDExprReduceKind.ArgMin => NPTypeCode.Int64,
+            NDExprReduceKind.ArgMax or NDExprReduceKind.ArgMin or NDExprReduceKind.NanArgMax or NDExprReduceKind.NanArgMin => NPTypeCode.Int64,
             NDExprReduceKind.Mean or NDExprReduceKind.NanMean => NPTypeCode.Double,
             _ => NPTypeCode.String,
         };
@@ -384,13 +384,13 @@ namespace NumSharp.Backends.Iteration
         internal string ReduceUfunc => Kind switch
         {
             NDExprReduceKind.Sum or NDExprReduceKind.Mean or NDExprReduceKind.NanMean
-                or NDExprReduceKind.Var or NDExprReduceKind.Std => "add",
+                or NDExprReduceKind.Var or NDExprReduceKind.Std or NDExprReduceKind.NanVar or NDExprReduceKind.NanStd or NDExprReduceKind.Median or NDExprReduceKind.NanMedian => "add",
             NDExprReduceKind.Prod => "multiply",
             NDExprReduceKind.Min => "minimum",
             NDExprReduceKind.NanMin => "fmin",
             NDExprReduceKind.NanMax => "fmax",
-            NDExprReduceKind.ArgMax => "argmax",
-            NDExprReduceKind.ArgMin => "argmin",
+            NDExprReduceKind.ArgMax or NDExprReduceKind.NanArgMax => "argmax",
+            NDExprReduceKind.ArgMin or NDExprReduceKind.NanArgMin => "argmin",
             _ => "maximum",
         };
 

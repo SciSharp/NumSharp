@@ -274,6 +274,10 @@ applies inside trees too — do not widen it, delete it with P2).
 
 ## 4. C3 — Scan, recurrence and shift nodes
 
+`CumSum`, `CumProd`, their NaN-skipping and Array-API forms, `Diff`, `Ediff1d`, `Trapezoid` and `Unwrap` are built (2026-12-23) as functions
+over whole arrays (`NDExpr.Scans.cs`): np.*'s own call over the computed operand, one temporary. A fused running total, the
+recurrence `Scan` and `Shift` are open.
+
 ### Why
 
 Nothing in NDExpr carries state along an axis, so `cumsum(a*b)` materializes `a*b`, a running
@@ -360,6 +364,9 @@ var central = np.evaluate((NDExpr.Shift(x, +1) - NDExpr.Shift(x, -1)) / (2 * h))
 ---
 
 ## 5. C4 — Gather (`Take`) nodes
+
+`NDExpr.Take(a, indices, axis, mode)` is built (2026-12-23) with np.take's signature, as a function over whole arrays
+(`NDExpr.ArrayFunctions.cs`): the indices are computed into an array first. A gather inside the kernel is open.
 
 ### Why
 

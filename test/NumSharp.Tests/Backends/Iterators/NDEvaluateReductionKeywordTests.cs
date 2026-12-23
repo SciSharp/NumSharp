@@ -46,7 +46,8 @@ namespace NumSharp.Tests.Backends.Iterators
             ("min", "Min", "initial where"), ("max", "Max", "initial where"), ("ptp", "Ptp", ""), ("any", "Any", "where"), ("all", "All", "where"),
             ("count_nonzero", "CountNonzero", ""), ("nansum", "NanSum", "dtype initial where"), ("nanprod", "NanProd", "dtype initial where"),
             ("nanmean", "NanMean", "dtype where"), ("nanmin", "NanMin", "initial where"), ("nanmax", "NanMax", "initial where"),
-            ("argmax", "ArgMax", ""), ("argmin", "ArgMin", ""),
+            ("argmax", "ArgMax", ""), ("argmin", "ArgMin", ""), ("nanvar", "NanVar", "dtype where mean ddof correction"), ("nanstd", "NanStd", "dtype where mean ddof correction"),
+            ("nanargmax", "NanArgMax", ""), ("nanargmin", "NanArgMin", ""), ("median", "Median", ""), ("nanmedian", "NanMedian", ""),
         };
 
         /// <summary>The reduction node of a call.</summary>
@@ -78,6 +79,12 @@ namespace NumSharp.Tests.Backends.Iterators
                 "nanmax" => NDExpr.NanMax(x, k.Axis, k.Keepdims, initial, where),
                 "argmax" => NDExpr.ArgMax(x, k.Axis, k.Keepdims),
                 "argmin" => NDExpr.ArgMin(x, k.Axis, k.Keepdims),
+                "nanvar" => NDExpr.NanVar(x, k.Axis, k.Dtype, k.Ddof, k.Keepdims, where, mean, k.Correction),
+                "nanstd" => NDExpr.NanStd(x, k.Axis, k.Dtype, k.Ddof, k.Keepdims, where, mean, k.Correction),
+                "nanargmax" => NDExpr.NanArgMax(x, k.Axis, k.Keepdims),
+                "nanargmin" => NDExpr.NanArgMin(x, k.Axis, k.Keepdims),
+                "median" => NDExpr.Median(x, k.Axis, k.Keepdims),
+                "nanmedian" => NDExpr.NanMedian(x, k.Axis, k.Keepdims),
                 _ => throw new ArgumentOutOfRangeException(nameof(function), function, null),
             };
         }
@@ -107,6 +114,12 @@ namespace NumSharp.Tests.Backends.Iterators
             "nanmax" => np.nanmax(x, k.Axis, null, k.Keepdims, k.Initial, k.Where),
             "argmax" => np.argmax(x, k.Axis, null, k.Keepdims),
             "argmin" => np.argmin(x, k.Axis, null, k.Keepdims),
+            "nanvar" => np.nanvar(x, k.Axis, k.Dtype, null, k.Ddof, k.Keepdims, k.Where, k.Mean, k.Correction),
+            "nanstd" => np.nanstd(x, k.Axis, k.Dtype, null, k.Ddof, k.Keepdims, k.Where, k.Mean, k.Correction),
+            "nanargmax" => np.nanargmax(x, k.Axis, null, k.Keepdims),
+            "nanargmin" => np.nanargmin(x, k.Axis, null, k.Keepdims),
+            "median" => np.median(x, k.Axis, null, false, k.Keepdims),
+            "nanmedian" => np.nanmedian(x, k.Axis, null, false, k.Keepdims),
             _ => throw new ArgumentOutOfRangeException(nameof(function), function, null),
         };
 
@@ -135,22 +148,29 @@ namespace NumSharp.Tests.Backends.Iterators
 
         /// <summary>
         ///     Every factory has its function's signature: the same names in the same order with the same defaults, <c>out</c>
-        ///     (np.evaluate's own argument) and np.average's <c>returned</c> (a second result) apart; and beside it the two
+        ///     (np.evaluate's own argument), np.average's <c>returned</c> (a second result) and np.median's <c>overwrite_input</c> (an
+        ///     expression never writes into its operands) apart; and beside it the two
         ///     integer forms every np.* function with an axis has, <c>int</c> and <c>int[]</c>, or <c>int?</c> alone for an
-        ///     index.
+        ///     index and for a function along one axis.
         /// </summary>
         [TestMethod]
         public void EveryFactory_HasItsFunctionsSignature()
         {
-            static string Signature(MethodBase m) => string.Join(", ", m.GetParameters().Where(p => p.Name is not ("out" or "returned"))
+            static string Signature(MethodBase m) => string.Join(", ", m.GetParameters().Where(p => p.Name is not ("out" or "returned" or "overwrite_input"))
                 .Select(p => p.Name + (p.HasDefaultValue ? "=" + (p.DefaultValue ?? "None") : "")));
 
             using (new AssertionScope())
-                foreach (var (function, factory) in Functions.Select(f => (f.Function, f.Factory)).Append(("average", "Average")))
+                foreach (var (function, factory) in Functions.Select(f => (f.Function, f.Factory)).Concat(new[]
+                         {
+                             ("average", "Average"), ("percentile", "Percentile"), ("quantile", "Quantile"), ("nanpercentile", "NanPercentile"), ("nanquantile", "NanQuantile"),
+                             ("cumsum", "CumSum"), ("cumprod", "CumProd"), ("nancumsum", "NanCumSum"), ("nancumprod", "NanCumProd"), ("diff", "Diff"), ("take", "Take"),
+                             ("cumulative_sum", "CumulativeSum"), ("cumulative_prod", "CumulativeProd"), ("ediff1d", "Ediff1d"), ("trapezoid", "Trapezoid"), ("unwrap", "Unwrap"),
+                         }))
                 {
+                    // (np.ediff1d alone has no axis.)
                     MethodInfo[] Of(Type type, string name) => type.GetMethods(BindingFlags.Public | BindingFlags.Static)
-                        .Where(m => m.Name == name && m.GetParameters().Any(p => p.Name == "axis")).ToArray();
-                    string AxisType(MethodInfo m) => m.GetParameters().Single(p => p.Name == "axis").ParameterType.ToString();
+                        .Where(m => m.Name == name && (function == "ediff1d" || m.GetParameters().Any(p => p.Name == "axis"))).ToArray();
+                    string AxisType(MethodInfo m) => m.GetParameters().SingleOrDefault(p => p.Name == "axis")?.ParameterType.ToString() ?? "no axis";
 
                     MethodInfo[] functions = Of(typeof(np), function), factories = Of(typeof(NDExpr), factory);
                     factories.Select(AxisType).Should().BeEquivalentTo(functions.Select(AxisType), "NDExpr.{0} takes the axes np.{1} takes", factory, function);
@@ -227,7 +247,7 @@ namespace NumSharp.Tests.Backends.Iterators
                                 }
                     }
                 }
-            cells.Should().Be(10 * 3 * 18 * 10 * 2);
+            cells.Should().Be(10 * 3 * 24 * 10 * 2);
             computed.Should().BeGreaterThan(cells / 2, "most calls are legal ones");
         }
 

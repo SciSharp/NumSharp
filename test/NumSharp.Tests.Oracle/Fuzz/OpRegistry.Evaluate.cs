@@ -273,6 +273,12 @@ namespace NumSharp.Tests.Fuzz
                 "nanmax" => NDExpr.NanMax(tree, axis, keepdims, initial, where),
                 "argmax" => NDExpr.ArgMax(tree, axis, keepdims),
                 "argmin" => NDExpr.ArgMin(tree, axis, keepdims),
+                "nanvar" => NDExpr.NanVar(tree, axis, dtype, ddof, keepdims, where, mean, correction),
+                "nanstd" => NDExpr.NanStd(tree, axis, dtype, ddof, keepdims, where, mean, correction),
+                "nanargmax" => NDExpr.NanArgMax(tree, axis, keepdims),
+                "nanargmin" => NDExpr.NanArgMin(tree, axis, keepdims),
+                "median" => NDExpr.Median(tree, axis, keepdims),
+                "nanmedian" => NDExpr.NanMedian(tree, axis, keepdims),
                 // The weighted average reduces over TWO trees; both bind against the SAME operand list (in0/in1/...).
                 "average" => NDExpr.Average(tree, axis, weights, keepdims),
                 _ => throw new NotSupportedException($"evaluate reduce kind '{kind}'"),
@@ -299,10 +305,7 @@ namespace NumSharp.Tests.Fuzz
             foreach (string option in options)
                 switch (option[0])
                 {
-                    case 'a':
-                        var axes = option.Substring(1).Split('x', StringSplitOptions.RemoveEmptyEntries).Select(a => int.Parse(a.Replace('m', '-'), CultureInfo.InvariantCulture)).ToArray();
-                        axis = axes.Length == 1 && !option.EndsWith('x') ? new NDAxis(axes[0]) : new NDAxis(axes);
-                        break;
+                    case 'a': axis = AxisOption(option); break;
                     case 'd': ddof = int.Parse(option.AsSpan(1), NumberStyles.Integer, CultureInfo.InvariantCulture); break;
                     case 't': dtype = EvaluateDtype(option.Substring(1)); break;
                     case 'k' or 'w' or 'i' or 'm' when option.Length == 1: break;
@@ -313,6 +316,88 @@ namespace NumSharp.Tests.Fuzz
             NDExpr Argument(string option) => options.Contains(option) ? args[at++] : null;
             NDExpr where = Argument("w"), initial = Argument("i"), mean = Argument("m");
             return Reduction(kind, args[0], axis, dtype, ddof, null, options.Contains("k"), where, initial, mean, kind == "average" && at < args.Count ? args[at] : null);
+        }
+
+        /// <summary>The <c>axis</c> of a token's option.</summary>
+        /// <param name="option"><c>a</c> and the axes: <c>a1</c>, <c>am1</c> for -1, <c>a0x2</c> for a tuple, <c>a0x</c> for a tuple of
+        ///     one.</param>
+        /// <returns>The argument.</returns>
+        /// <exception cref="FormatException">An axis is no number.</exception>
+        private static NDAxis AxisOption(string option)
+        {
+            var axes = option.Substring(1).Split('x', StringSplitOptions.RemoveEmptyEntries).Select(a => int.Parse(a.Replace('m', '-'), CultureInfo.InvariantCulture)).ToArray();
+            return axes.Length == 1 && !option.EndsWith('x') ? new NDAxis(axes[0]) : new NDAxis(axes);
+        }
+
+        /// <summary>
+        ///     A function over whole arrays inside a tree: <c>arr_&lt;function&gt;</c> and its keywords, <c>_a&lt;axes&gt;</c>, <c>_k</c> and
+        ///     <c>_t&lt;dtype&gt;</c> as in <see cref="BuildInnerReduction"/>, <c>_n&lt;n&gt;</c> of np.diff, <c>_m&lt;mode&gt;</c> of np.take,
+        ///     <c>_q&lt;method&gt;</c> of a quantile (its name without the underscores), <c>_s&lt;dx&gt;</c> of np.trapezoid in quarters,
+        ///     <c>_j&lt;discont&gt;</c> of np.unwrap, <c>_i</c> (include_initial); those that are arguments of the token stand behind the
+        ///     function's own, in the order they are named: <c>_p</c> (prepend), <c>_e</c> (append, np.ediff1d's to_end), <c>_b</c> (its
+        ///     to_begin), <c>_w</c> (weights), <c>_x</c> (np.trapezoid's x), <c>_r</c> (np.unwrap's period).
+        /// </summary>
+        /// <param name="token">The token.</param>
+        /// <param name="args">Its arguments.</param>
+        /// <returns>The node.</returns>
+        /// <exception cref="NotSupportedException">A function without a factory here.</exception>
+        /// <exception cref="FormatException">An option that is not of the grammar.</exception>
+        private static NDExpr BuildArrayFunction(string token, List<NDExpr> args)
+        {
+            var parts = token.Split('_');   // arr, the function, its options
+            string function = parts[1], method = "linear", mode = "raise";
+            int at = function == "take" || function.EndsWith("ile", StringComparison.Ordinal) ? 2 : 1, n = 1;
+            NDAxis? axis = null;
+            int? along = null;
+            DType dtype = null;
+            bool keepdims = false, initial = false;
+            double dx = 1;
+            double? discont = null;
+            NDExpr prepend = null, append = null, weights = null, begin = null, positions = null, period = null;
+            foreach (string option in parts.Skip(2))
+                switch (option[0])
+                {
+                    case 'a':
+                        axis = AxisOption(option);
+                        if (!option.Contains('x'))
+                            along = int.Parse(option.Substring(1).Replace('m', '-'), CultureInfo.InvariantCulture);
+                        break;
+                    case 'k': keepdims = true; break;
+                    case 't': dtype = EvaluateDtype(option.Substring(1)); break;
+                    case 'n': n = int.Parse(option.Substring(1).Replace('m', '-'), CultureInfo.InvariantCulture); break;
+                    case 'm': mode = option.Substring(1); break;
+                    case 'q': method = option.Substring(1) switch { "invertedcdf" => "inverted_cdf", "nosuch" => "no_such", var name => name }; break;
+                    case 's': dx = int.Parse(option.AsSpan(1), NumberStyles.Integer, CultureInfo.InvariantCulture) / 4.0; break;
+                    case 'j': discont = double.Parse(option.AsSpan(1), NumberStyles.Float, CultureInfo.InvariantCulture); break;
+                    case 'i': initial = true; break;
+                    case 'p': prepend = args[at++]; break;
+                    case 'e': append = args[at++]; break;
+                    case 'b': begin = args[at++]; break;
+                    case 'w': weights = args[at++]; break;
+                    case 'x': positions = args[at++]; break;
+                    case 'r': period = args[at++]; break;
+                    default: throw new FormatException($"'{option}' in {token}");
+                }
+
+            return function switch
+            {
+                "cumsum" => NDExpr.CumSum(args[0], along, dtype),
+                "cumprod" => NDExpr.CumProd(args[0], along, dtype),
+                "nancumsum" => NDExpr.NanCumSum(args[0], along, dtype),
+                "nancumprod" => NDExpr.NanCumProd(args[0], along, dtype),
+                "cumulativesum" => NDExpr.CumulativeSum(args[0], along, dtype, initial),
+                "cumulativeprod" => NDExpr.CumulativeProd(args[0], along, dtype, initial),
+                "diff" => NDExpr.Diff(args[0], n, along ?? -1, prepend, append),
+                "ediff1d" => NDExpr.Ediff1d(args[0], append, begin),
+                "trapezoid" => NDExpr.Trapezoid(args[0], positions, dx, along ?? -1),
+                "unwrap" => NDExpr.Unwrap(args[0], discont, along ?? -1, period),
+                "take" => NDExpr.Take(args[0], args[1], along, mode),
+                "percentile" => NDExpr.Percentile(args[0], args[1], axis, method, keepdims, weights),
+                "quantile" => NDExpr.Quantile(args[0], args[1], axis, method, keepdims, weights),
+                "nanpercentile" => NDExpr.NanPercentile(args[0], args[1], axis, method, keepdims, weights),
+                "nanquantile" => NDExpr.NanQuantile(args[0], args[1], axis, method, keepdims, weights),
+                _ => throw new NotSupportedException($"evaluate array function '{function}'"),
+            };
         }
 
         /// <summary>Recursive-descent parser over the prefix grammar; one instance per expression.</summary>
@@ -469,6 +554,8 @@ namespace NumSharp.Tests.Fuzz
                 }
                 if (name.StartsWith("red_", StringComparison.Ordinal))
                     return BuildInnerReduction(name, a);
+                if (name.StartsWith("arr_", StringComparison.Ordinal))
+                    return BuildArrayFunction(name, a);
                 switch (name)
                 {
                     // binary

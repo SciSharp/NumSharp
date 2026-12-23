@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Reflection.Emit;
 using System.Text;
 
@@ -10,12 +11,15 @@ using System.Text;
 // np.isin looks an element up in all the others, and its second operand has a shape of its own that does not broadcast. No loop
 // over elements computes such a function, and none has to: np.evaluate stands for a sequence of NumPy statements, so this is one
 // of them. Its operands are evaluated as NumPy would have them, fused and in the layout NumPy gives them (NDExpr.Statements.cs),
-// the engine's own function runs over them, and its result is an input of the rest, which stays fused around it.
+// np.isin runs over them, and its result is an input of the rest, which stays fused around it.
 //
 //     (IsIn(x * 2, keys) & (y > 0))        one pass for x * 2, np.isin, one pass for the rest
 //
-// Such a function says what it is in an NDExprArrayFunction: its dtype, its shape (for the error of a statement behind it) and the
-// call. Everything else, the temporaries included, is the statement plan's.
+// So are the running totals, the differences and the area under a curve (NDExpr.Scans.cs) and the quantiles (NDExpr.Quantiles.cs). Such a function says what it
+// is in an NDExprArrayFunction: its dtype, its shape (for the error of a statement behind it) and the call. Everything else, the
+// temporaries included, is the statement plan's. The call is the engine's member that np.* calls, so everything its function does it
+// does here: refuse, lay out its result, write into out= where it takes one. Over a matrix np.* itself is called, from above the
+// engine (np.evaluate.Subclass.cs): the class is its to follow.
 // =============================================================================
 
 namespace NumSharp.Backends.Iteration
@@ -53,18 +57,61 @@ namespace NumSharp.Backends.Iteration
         ///     The shape of the function's result, for the error of a later statement that does not fit it.
         /// </summary>
         /// <param name="operands">The operands' shapes.</param>
-        /// <returns>The dimensions.</returns>
-        internal abstract Shape ShapeOf(Shape[] operands);
+        /// <param name="result">Receives it.</param>
+        /// <returns>False when the function refuses operands of these shapes, which it says itself when it runs.</returns>
+        internal abstract bool TryShapeOver(Shape[] operands, out Shape result);
 
-        /// <summary>Runs the function.</summary>
-        /// <param name="engine">The engine that evaluates the call.</param>
-        /// <param name="operands">The operands: the caller's arrays, or temporaries of the evaluation.</param>
-        /// <returns>A fresh array, or a view of an operand.</returns>
+        /// <summary>Whether NumPy's function has an <c>out=</c>. At the root of an expression it gets the evaluation's, with its own rules
+        ///     about it; the result of any other is copied into it, as an elementwise one is.</summary>
+        internal virtual bool HasOut => false;
+
+        /// <summary>Calls the function.</summary>
+        /// <param name="engine">The engine that evaluates the expression.</param>
+        /// <param name="operands">The operands, plain arrays: the caller's, or temporaries of the evaluation.</param>
+        /// <param name="out">The evaluation's <c>out=</c> for a function that takes it (<see cref="HasOut"/>), or null.</param>
+        /// <returns><paramref name="out"/>, a fresh array, a view of an operand, or the operand itself.</returns>
         /// <exception cref="Exception">NumPy's refusal.</exception>
-        internal abstract NDArray Run(DefaultEngine engine, NDArray[] operands);
+        internal abstract NDArray Run(TensorEngine engine, NDArray[] operands, NDArray @out);
 
-        /// <summary>Whether the result has the class of an operand that is a matrix or a chararray.</summary>
-        internal virtual bool KeepsSubclass => false;
+        /// <summary>
+        ///     The dtype that a call over a few ones gives, for a function whose rules are long: what it does is what the node says.
+        /// </summary>
+        /// <param name="function">The function, or this one with an axis that a row has.</param>
+        /// <param name="operands">The operands' dtypes. A literal is one of its kind.</param>
+        /// <returns>The dtype. For text, text: such a call is a stage, whose result says what it is. float64 for operands that the
+        ///     function refuses.</returns>
+        /// <remarks>np.percentile of bools looks at the percentages and the axis before it comes to subtract two bools. Refused here, its
+        ///     first complaint would be its last; so the call itself refuses.</remarks>
+        private protected static NPTypeCode DtypeOverOnes(NDExprArrayFunction function, NDExprTypeInfo[] operands)
+        {
+            var ones = new NDArray[operands.Length];
+            try
+            {
+                using var number = NDArray.Scalar(1);
+                for (int i = 0; i < ones.Length; i++)
+                {
+                    if (operands[i].Own == NPTypeCode.String)
+                        return NPTypeCode.String;
+                    ones[i] = number.astype(operands[i].Own);
+                    if (operands[i].IsWeak)
+                        NDArray.MarkAsCSharpLiteral(ones[i]);
+                    else
+                        ones[i].Storage.SetShapeUnsafe(new Shape(1));   // a row of one: a 0-d operand has rules of its own
+                }
+
+                using var result = function.Run(TensorEngine.Default, ones, null);
+                return result.typecode;
+            }
+            catch (Exception)
+            {
+                return NPTypeCode.Double;
+            }
+            finally
+            {
+                foreach (var one in ones)
+                    one?.Dispose();
+            }
+        }
 
         /// <summary>Writes the call.</summary>
         /// <param name="formula">Receives the text.</param>
@@ -103,15 +150,7 @@ namespace NumSharp.Backends.Iteration
         internal override NDExpr OperandAt(int index) => (uint)index < (uint)_operands.Length ? _operands[index] : base.OperandAt(index);
 
         /// <inheritdoc/>
-        internal override bool KeepsSubclass(NDArray[] operands) => Function.KeepsSubclass;
-
-        /// <inheritdoc/>
-        /// <remarks>What the function refuses it refuses itself, when it runs.</remarks>
-        internal override bool TryShapeOver(Shape[] operands, out Shape result)
-        {
-            result = Function.ShapeOf(operands);
-            return true;
-        }
+        internal override bool TryShapeOver(Shape[] operands, out Shape result) => Function.TryShapeOver(operands, out result);
 
         /// <summary>The same call over other operands.</summary>
         /// <param name="operands">What takes the place of each, by position.</param>
@@ -231,8 +270,16 @@ namespace NumSharp.Backends.Iteration
         internal NDExprArrayStatement(NDExprArrayFunction function, NPTypeCode dtype, NDExprStatementOperand[] operands) : base(dtype, operands) => _function = function;
 
         /// <inheritdoc/>
+        internal override bool TakesOut => _function.HasOut;
+
+        /// <inheritdoc/>
         /// <exception cref="Exception">NumPy's refusal.</exception>
-        internal override NDArray Run(DefaultEngine engine, NDArray[] args, NDArray @out, NDArray where) => _function.Run(engine, args);
+        internal override NDArray Run(DefaultEngine engine, NDArray[] args, NDArray @out, NDArray where)
+        {
+            var result = _function.Run(engine, args, @out);
+            // An evaluation answers with an array, where the function may have given NumPy's scalar.
+            return ReferenceEquals(result, @out) ? result : DefaultEngine.AsOwnWriteableResult(result);
+        }
     }
 
     /// <summary>An <see cref="NDExprArrayFunction"/> with a text operand.</summary>
@@ -248,7 +295,12 @@ namespace NumSharp.Backends.Iteration
 
         /// <inheritdoc/>
         /// <exception cref="Exception">NumPy's refusal.</exception>
-        internal override NDArray Execute(DefaultEngine engine, NDArray[] args) => _function.Run(engine, args);
+        internal override NDArray Execute(DefaultEngine engine, NDArray[] args)
+        {
+            var result = _function.Run(engine, args, null);
+            // A stage's result is the call's own, whatever the function hands back.
+            return Array.Exists(args, arg => ReferenceEquals(arg, result)) ? result.copy('K') : DefaultEngine.AsOwnWriteableResult(result);
+        }
     }
 
     // ---- the functions --------------------------------------------------------------------------------------------------------
@@ -256,9 +308,14 @@ namespace NumSharp.Backends.Iteration
     /// <summary><c>np.isin</c>: whether each element of one array is among those of another.</summary>
     internal sealed class NDExprIsIn : NDExprArrayFunction
     {
-        private readonly bool _isUnique;
-        private readonly bool _isInverted;
-        private readonly string _kind;
+        /// <summary>Whether neither array has an element twice.</summary>
+        internal readonly bool IsUnique;
+
+        /// <summary>Whether an element that is not there gives True.</summary>
+        internal readonly bool IsInverted;
+
+        /// <summary>The algorithm, or null.</summary>
+        internal readonly string Kind;
 
         /// <summary>Stores the settings.</summary>
         /// <param name="assume_unique">Whether neither array has an element twice.</param>
@@ -266,19 +323,23 @@ namespace NumSharp.Backends.Iteration
         /// <param name="kind">The algorithm: <c>"sort"</c>, <c>"table"</c>, or null for np.isin's choice.</param>
         internal NDExprIsIn(bool assume_unique, bool invert, string kind) : base("isin", $"{assume_unique},{invert},{kind}")
         {
-            _isUnique = assume_unique;
-            _isInverted = invert;
-            _kind = kind;
+            IsUnique = assume_unique;
+            IsInverted = invert;
+            Kind = kind;
         }
 
         /// <inheritdoc/>
         internal override NPTypeCode TypeOf(NDExprTypeInfo[] operands) => NPTypeCode.Boolean;
 
         /// <inheritdoc/>
-        internal override Shape ShapeOf(Shape[] operands) => operands[0];
+        internal override bool TryShapeOver(Shape[] operands, out Shape result)
+        {
+            result = operands[0];
+            return true;
+        }
 
         /// <inheritdoc/>
-        internal override NDArray Run(DefaultEngine engine, NDArray[] operands) => engine.Isin(operands[0], operands[1], _isUnique, _isInverted, _kind);
+        internal override NDArray Run(TensorEngine engine, NDArray[] operands, NDArray @out) => engine.Isin(operands[0], operands[1], IsUnique, IsInverted, Kind);
 
         /// <inheritdoc/>
         internal override void Write(NDExprFormula formula, NDExpr[] operands)
@@ -287,12 +348,12 @@ namespace NumSharp.Backends.Iteration
             formula.Alone(operands[0]);
             formula.Write(", ");
             formula.Alone(operands[1]);
-            if (_isUnique)
+            if (IsUnique)
                 formula.Keyword("assume_unique", "True");
-            if (_isInverted)
+            if (IsInverted)
                 formula.Keyword("invert", "True");
-            if (_kind is not null)
-                formula.Keyword("kind", Backends.Printing.PyRepr.Str(_kind));
+            if (Kind is not null)
+                formula.Keyword("kind", Backends.Printing.PyRepr.Str(Kind));
             formula.Write(")");
         }
     }
@@ -312,7 +373,7 @@ namespace NumSharp.Backends.Iteration
         /// <param name="operands">The operands of the call.</param>
         /// <param name="which">0, 1 or 2: for a NaN, +inf or -inf.</param>
         /// <returns>The fill, or null when it was left out.</returns>
-        private T Fill<T>(T[] operands, int which) where T : class
+        internal T Fill<T>(T[] operands, int which) where T : class
         {
             int at = 1;
             for (int i = 0; i < which; i++)
@@ -324,13 +385,18 @@ namespace NumSharp.Backends.Iteration
         internal override NPTypeCode TypeOf(NDExprTypeInfo[] operands) => operands[0].Own;
 
         /// <inheritdoc/>
-        internal override Shape ShapeOf(Shape[] operands) => operands[0];
+        internal override bool TryShapeOver(Shape[] operands, out Shape result)
+        {
+            result = operands[0];
+            for (int i = 1; i < operands.Length; i++)
+                if (!DefaultEngine.TryBroadcast(new[] { result, operands[i] }, out var joint) || !joint.dimensions.AsSpan().SequenceEqual(result.dimensions))
+                    return false;   // it does not go into x
+            return true;
+        }
 
         /// <inheritdoc/>
-        internal override bool KeepsSubclass => true;
-
-        /// <inheritdoc/>
-        internal override NDArray Run(DefaultEngine engine, NDArray[] operands) => engine.NanToNum(operands[0], true, Fill(operands, 0), Fill(operands, 1), Fill(operands, 2));
+        internal override NDArray Run(TensorEngine engine, NDArray[] operands, NDArray @out)
+            => engine.NanToNum(operands[0], true, Fill(operands, 0), Fill(operands, 1), Fill(operands, 2));
 
         /// <inheritdoc/>
         internal override void Write(NDExprFormula formula, NDExpr[] operands)
@@ -344,8 +410,86 @@ namespace NumSharp.Backends.Iteration
         }
     }
 
+    /// <summary><c>np.take</c>: the elements of an array at given positions along an axis.</summary>
+    internal sealed class NDExprTake : NDExprArrayFunction
+    {
+        /// <summary>The axis, or null.</summary>
+        internal readonly int? Axis;
+
+        /// <summary>What an index out of range is.</summary>
+        internal readonly string Mode;
+
+        /// <summary>Stores the settings.</summary>
+        /// <param name="axis">The axis, or null for the elements in row-major order.</param>
+        /// <param name="mode">What an index out of range is: <c>"raise"</c>, <c>"wrap"</c> or <c>"clip"</c>.</param>
+        internal NDExprTake(int? axis, string mode) : base("take", $"{axis},{mode}")
+        {
+            Axis = axis;
+            Mode = mode;
+        }
+
+        /// <inheritdoc/>
+        internal override bool HasOut => true;
+
+        /// <inheritdoc/>
+        internal override NPTypeCode TypeOf(NDExprTypeInfo[] operands) => operands[0].Own;
+
+        /// <inheritdoc/>
+        internal override bool TryShapeOver(Shape[] operands, out Shape result)
+        {
+            result = operands[1];
+            if (Axis is not { } axis)
+                return true;
+            var dims = operands[0].dimensions;
+            int nd = Math.Max(dims.Length, 1);   // a number counts as a row of one
+            if (axis < -nd || axis >= nd)
+                return false;
+            int at = axis < 0 ? axis + nd : axis;
+            var taken = new List<long>(dims.AsSpan(0, at).ToArray());
+            taken.AddRange(result.dimensions);
+            if (at + 1 < dims.Length)
+                taken.AddRange(dims.AsSpan(at + 1).ToArray());
+            result = new Shape(taken.ToArray(), copy: false);
+            return true;
+        }
+
+        /// <inheritdoc/>
+        /// <remarks>np.take converts its mode before it looks at anything else.</remarks>
+        internal override NDArray Run(TensorEngine engine, NDArray[] operands, NDArray @out)
+            => UnmanagedStorage.TakeFrom(operands[0], operands[1], Axis, @out, ClipModes.ClipmodeConverter(Mode));
+
+        /// <inheritdoc/>
+        internal override void Write(NDExprFormula formula, NDExpr[] operands)
+        {
+            formula.Write("np.take(");
+            formula.Alone(operands[0]);
+            formula.Write(", ");
+            formula.Alone(operands[1]);
+            if (Axis is { } axis)
+                formula.Keyword("axis", axis.ToString(CultureInfo.InvariantCulture));
+            if (Mode != "raise")
+                formula.Keyword("mode", Mode is null ? "None" : Backends.Printing.PyRepr.Str(Mode));
+            formula.Write(")");
+        }
+    }
+
     public abstract partial class NDExpr
     {
+        /// <summary>
+        ///     The elements of an expression at given positions, <c>np.take</c>: a table looked up, <c>Take(palette, pixels, 0) * gain</c>,
+        ///     or rows chosen by number.
+        /// </summary>
+        /// <param name="a">Where to take from.</param>
+        /// <param name="indices">The positions, integers of any shape, or an expression of them. It takes no part in a broadcast.</param>
+        /// <param name="axis">The axis they count along; null to count the elements in row-major order.</param>
+        /// <param name="mode">What an index out of range is: <c>"raise"</c> an <see cref="IndexError"/>, <c>"wrap"</c> around, or
+        ///     <c>"clip"</c> to the ends, which then has no negative ones.</param>
+        /// <returns>The node. Its shape is that of <paramref name="indices"/>, put in the place of the axis.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="a"/> or <paramref name="indices"/> is null.</exception>
+        /// <remarks>A statement of its own: both operands are computed into arrays first. What np.take refuses (a mode it does not have,
+        ///     indices that are no integers, an axis that is not there) the evaluation refuses.</remarks>
+        public static NDExpr Take(NDExpr a, NDExpr indices, int? axis = null, string mode = "raise") => new ArrayFunctionNode(new NDExprTake(axis, mode), a, indices);
+
         /// <summary>
         ///     Whether each element of an expression is among those of another, <c>np.isin</c>: a bool for each. It replaces a chain of
         ///     comparisons, <c>IsIn(code, keys) &amp; (price &gt; 0)</c>.

@@ -19,8 +19,9 @@ namespace NumSharp.Tests
         //      `where(x > mean(x), ...)` took two calls and a named temporary (NDExpr.Statements.cs, NDEvaluateInnerReductionTests).
         //    - FIXED 2026-12-22: reductions took one axis, and none of dtype, initial, where, mean and correction. Every factory
         //      has its function's whole signature now, less out= (NDExpr.Reductions.cs, NDEvaluateReductionKeywordTests).
-        //    - No node: nanvar, nanstd, nanargmax / nanargmin, the median and quantile family; cumsum, cumprod, diff and shifts
-        //      (plan C3), take (C4).
+        //    - FIXED 2026-12-23: no node had nanvar, nanstd, nanargmax / nanargmin, the median and quantile family, cumsum, cumprod,
+        //      diff and take (NDExpr.Reductions.cs, NDExpr.Scans.cs, NDExpr.Quantiles.cs, NDExpr.ArrayFunctions.cs,
+        //      NDEvaluateArrayFunctionTests). A fused running total and a shift (plan C3) are still missing.
         //    - FIXED 2026-12-23: nor had float_power, ldexp, divmod, modf, frexp, nan_to_num, isreal, iscomplex, isin, sinc, i0, fix
         //      and the plan's Complex(re, im) (C7) (NDExpr.Functions.cs, NDExpr.ArrayFunctions.cs, NDEvaluateFunctionTests).
         //    - A tree cannot be written with np.* (plan C8).
@@ -159,18 +160,19 @@ namespace NumSharp.Tests
                 "sinc", "i0", "fix").Should().BeEmpty("a formula that uses one of these cannot be fused");
 
         /// <summary>
-        ///     Every reduction and running total NumSharp has can be a node. Missing today: nanvar, nanstd, nanargmax,
-        ///     nanargmin, the median and quantile family, cumsum, cumprod, diff and take.
+        ///     Regression pin (fixed 2026-12-23): every reduction, running total and difference NumSharp has can be a node, and np.take.
+        ///     Missing were nanvar, nanstd, nanargmax, nanargmin, the median and quantile family, cumsum, cumprod, diff and take; with
+        ///     them came nancumsum, nancumprod, cumulative_sum, cumulative_prod, ediff1d, trapezoid and unwrap.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception listing the functions without a
-        ///     node.</exception>
-        /// <remarks><c>nansum</c> is the control. The running totals carry state along an axis (plan C3) and take gathers from a
-        ///     table (C4): each needs an engine part of its own, not only a factory.</remarks>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-weakspots-2026-12-22-missing-reduction-nodes")]
+        /// <remarks><c>nansum</c> is the control. Each is NumPy's function over the computed operand, a statement of the expression:
+        ///     what they give, against np.* over every dtype, is held by <c>NDEvaluateArrayFunctionTests</c> and
+        ///     <c>NDEvaluateReductionKeywordTests</c>, and against NumPy by the oracle's <c>evaluate_statements.jsonl</c>, block
+        ///     S3.</remarks>
+        [TestMethod]
         public void EveryReductionAndScan_HasANode()
             => FunctionsWithoutANode("nansum", "nanvar", "nanstd", "nanargmax", "nanargmin", "median", "nanmedian", "percentile",
-                "nanpercentile", "quantile", "nanquantile", "cumsum", "cumprod", "diff", "take").Should().BeEmpty(
-                "the expression under one of these is computed into a temporary first");
+                "nanpercentile", "quantile", "nanquantile", "cumsum", "cumprod", "nancumsum", "nancumprod", "cumulative_sum", "cumulative_prod",
+                "diff", "ediff1d", "trapezoid", "unwrap", "take").Should().BeEmpty("a formula that uses one of these is one expression");
 
         /// <summary>
         ///     One call can evaluate several expressions in one pass: <c>np.evaluate(NDExpr[] roots, NDArray[] outs)</c>, the

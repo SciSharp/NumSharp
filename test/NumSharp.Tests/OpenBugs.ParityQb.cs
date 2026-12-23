@@ -544,17 +544,14 @@ namespace NumSharp.Tests
         }
 
         // ------------------------------------------------------------------
-        // QB-18 — signalling NaNs through the quantile family, one-element products and scans: the quiet bit differs
+        // QB-18 — signalling NaNs through one-element products, scans and float16's cube root: the quiet bit differs
         // ------------------------------------------------------------------
 
         /// <summary>
         ///     Three places where NumPy 2.4.2 and NumSharp disagree only on a signalling NaN's quiet bit (sign and payload
-        ///     survive):
+        ///     survive). A fourth, the quantile family over float32 and float16, was fixed 2026-12-23
+        ///     (<c>np_quantile_family_QKinds_Tests.NaNOfTheData_KeepsItsBits</c>):
         ///     <list type="bullet">
-        ///         <item>float32 / float16 <c>np.median</c>, <c>np.percentile</c> and <c>np.quantile</c> (every method, the
-        ///         selecting <c>lower</c> / <c>nearest</c> included, flat and per axis) return a slice's NaN quieted; NumPy
-        ///         returns it untouched (<c>_median_nancheck</c>'s <c>data.take(-1)</c>, <c>_quantile</c>'s <c>arr[-1]</c>).
-        ///         float64 already keeps it.</item>
         ///         <item><c>np.prod</c> of one element (flat, or along a length-1 axis) copies a signalling NaN; NumPy's
         ///         reduction multiplies it by the identity 1, which quiets it (the real-dtype face of
         ///         <c>OpenBugsReductionTests.Prod_OneComplexElement_IsTheIdentityTimesTheElement</c>, fixed for complex128
@@ -563,21 +560,19 @@ namespace NumSharp.Tests
         ///         copies the first element (the root cause of
         ///         <c>OpenBugsReductionTests.CumSum_Flat_KeepsFirstNegativeZero_LikeNumPysAccumulate</c> and
         ///         <c>CumProd_Complex_CopiesTheFirstElement</c>, visible for real cumprod only through a signalling NaN).</item>
+        ///         <item>float16 <c>np.cbrt</c>, <c>np.arcsinh</c>, <c>np.arccosh</c> and <c>np.arctanh</c> quiet it.</item>
         ///     </list>
         /// </summary>
         [TestMethod, OpenBugs(IssueUrl = "parity-qa-QB18")]
-        public void ParityQb_QB18_SignallingNaN_ThroughQuantilesProductsAndScans()
+        public void ParityQb_QB18_SignallingNaN_ThroughProductsAndScans()
         {
-            using var f32 = np.array(new[] { unchecked((int)0xff800789) }).view(np.float32);
             using var f64 = np.array(new[] { unchecked((long)0xfff0000000000789UL) }).view(np.float64);
             using var lead = np.array(new[] { unchecked((long)0xfff0000000000789UL), 0x3ff0000000000000L, 0x4000000000000000L }).view(np.float64);
 
-            using var median = np.median(f32).view(np.int32);
             using var prod = np.prod(f64).view(np.int64);
             using var cumsum = np.cumsum(lead).view(np.int64);
 
-            // NumPy 2.4.2: the median keeps it signalling, the product quiets it, cumsum's first element is a copy
-            median.GetInt32().Should().Be(unchecked((int)0xff800789));
+            // NumPy 2.4.2: the product quiets it, cumsum's first element is a copy
             prod.GetInt64().Should().Be(unchecked((long)0xfff8000000000789UL));
             cumsum.GetInt64(0).Should().Be(unchecked((long)0xfff0000000000789UL));
 

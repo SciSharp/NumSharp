@@ -1807,6 +1807,9 @@ breaks a subclass or a direct caller for a layering reason alone.
 
 ## 9. State log
 
+- **2026-12-23, `np.cumulative_sum` / `np.cumulative_prod` are engine members** (`TensorEngine.CumulativeSum` / `CumulativeProd`,
+  `Math/Default.Cumulative.cs`): NumPy's `_cumulative_func`, which was a composition beside the facade. np.evaluate has nodes for
+  them, and R2 counts what an engine file calls on np.*. Nothing they answer changed; the class rule moved with them.
 - **2026-11-07, the subclass redesign merged into `strings`.** Branch `subclass/woven-rules` (on `106b67fa`: `bcd3d9f4`,
   `910be4c0`, `9a0ff362`, `abbafef6`) landed as the merge `e8a6c3cd` on `c2c6ee88`, followed by `d475a425` and
   `d8e23271`, and `29c3e033` took `af191705` in. NumPy's array-subclass mechanisms are declared on the computations and

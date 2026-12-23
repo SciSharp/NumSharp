@@ -41,11 +41,13 @@ namespace NumSharp.Backends
             var behind = new NDArray[count];
 
             // A root fmax / fmin takes out= and where= itself, NumPy's call with those keywords, when nothing else shapes
-            // the result: no dtype= (a result cast), no explicit order=, the default same_kind casting the ufunc applies.
+            // the result: no dtype= (a result cast), no explicit order=, the default same_kind casting the ufunc applies. np.cumsum
+            // takes out= under its own casting rule, and has no other of these keywords.
             bool rootIsLast = plan.RootIsLastStatement;
-            bool keywordsToRoot = rootIsLast && plan.Statements[count - 1].TakesOutAndWhere && (@out is not null || options.HasWhere)
-                                  && !options.HasDtype && !options.HasExplicitOrder
-                                  && options.Casting == NPY_CASTING.NPY_SAME_KIND_CASTING;
+            var root = plan.Statements[count - 1];
+            bool keywordsToRoot = rootIsLast && !options.HasDtype && !options.HasExplicitOrder
+                                  && (root.TakesOutAndWhere && (@out is not null || options.HasWhere) && options.Casting == NPY_CASTING.NPY_SAME_KIND_CASTING
+                                      || root.TakesOut && @out is not null && !options.HasWhere && !options.HasExplicitCasting);
 
             // A root statement with no keyword is the answer in the layout NumPy gives it, unless an internal evaluation wants
             // the fused one's (C, or F over F operands).
@@ -79,8 +81,8 @@ namespace NumSharp.Backends
                     return returned = all[n + count - 1];
 
                 // Otherwise it is the answer when it has the layout asked for; if not, and for every other plan, the remainder
-                // runs with the call's keywords. A view of a buffer that this call releases is copied by it too.
-                if (behind[count - 1] is null && (isAnswer || rootIsLast && @out is null && !options.HasWhere && !options.HasDtype
+                // runs with the call's keywords. A view is copied by it too: of a buffer that this call releases, or of an operand.
+                if (behind[count - 1] is null && all[n + count - 1].Shape.OwnsData && (isAnswer || rootIsLast && @out is null && !options.HasWhere && !options.HasDtype
                     && !options.HasExplicitOrder && HasEvaluateLayout(all[n + count - 1], program.IteratorOperands(inputs))))
                     return returned = all[n + count - 1];
 
@@ -201,6 +203,9 @@ namespace NumSharp.Backends
                     buffer = made[own + 1];
                     made[own] = made[own + 1] = null;
                 }
+                else if (Array.Exists(args, a => ReferenceEquals(a, result)))
+                    // np.diff(x, 0) is x: the caller's array, which this call must not release.
+                    result = new NDArray(result.Storage.Alias()) { TensorEngine = result.TensorEngine };
                 else if (statement.TakesOutAndWhere && !keepsLayout && !ReferenceEquals(result, @out))
                     result = AsNumPyUfuncResultLayout(result, args[0], args[1]);
                 return result;

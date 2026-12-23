@@ -984,18 +984,28 @@ namespace NumSharp.Backends.Iteration
 
         private NDExprResolution _resolved;
 
-        // One scratch per thread: the walks run no user code, so a walk can never re-enter another on
-        // the same thread, and Reset() runs before the call returns, so no caller array is retained.
+        // One scratch per thread, there while nobody uses it. A walk runs no user code, but what it found is read until the program
+        // is built, and a build may run a function of np.* to learn its dtype (NDExprArrayFunction.DtypeOverOnes). np.trapezoid
+        // evaluates an expression itself; that one finds no scratch here and makes its own.
         [ThreadStatic] private static NDExprOperandScratch t_scratch;
 
-        private static NDExprOperandScratch Scratch
+        /// <summary>Takes the thread's scratch, or a new one when an evaluation further out has it.</summary>
+        /// <returns>An empty scratch, the caller's until <see cref="ReturnScratch"/>.</returns>
+        private static NDExprOperandScratch TakeScratch()
         {
-            get
-            {
-                var s = t_scratch ??= new NDExprOperandScratch();
-                s.Reset();                                  // a throwing walk may have left entries behind
-                return s;
-            }
+            var scratch = t_scratch;
+            if (scratch is null)
+                return new NDExprOperandScratch();
+            t_scratch = null;
+            return scratch;
+        }
+
+        /// <summary>Gives a scratch back to the thread, without anything of the caller's in it.</summary>
+        /// <param name="scratch">What <see cref="TakeScratch"/> returned.</param>
+        private static void ReturnScratch(NDExprOperandScratch scratch)
+        {
+            scratch.Reset();
+            t_scratch = scratch;
         }
 
         /// <summary>
@@ -1109,7 +1119,7 @@ namespace NumSharp.Backends.Iteration
         /// (<see cref="NDExprStack"/>).</exception>
         private NDExprResolution ResolveSlow(NDArray[] positional, NDExprKernels kernels, out NDArray[] inputs)
         {
-            var scratch = Scratch;
+            var scratch = TakeScratch();
             try
             {
                 var h = NDExprStructureHasher.Create();
@@ -1162,7 +1172,7 @@ namespace NumSharp.Backends.Iteration
             }
             finally
             {
-                scratch.Reset();
+                ReturnScratch(scratch);
             }
         }
 
@@ -1324,7 +1334,7 @@ namespace NumSharp.Backends.Iteration
         /// (<see cref="NDExprStack"/>).</exception>
         private NDExprResolution ProgramFor(NPTypeCode[] operands, NDExprKernels kernels)
         {
-            var scratch = Scratch;
+            var scratch = TakeScratch();
             try
             {
                 var h = NDExprStructureHasher.Create();
@@ -1349,7 +1359,7 @@ namespace NumSharp.Backends.Iteration
             }
             finally
             {
-                scratch.Reset();
+                ReturnScratch(scratch);
             }
         }
     }

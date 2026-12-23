@@ -743,7 +743,8 @@ namespace NumSharp.Backends
             NDExprReduceKind.NanMean => "nanmean",
             NDExprReduceKind.Var => "var",
             NDExprReduceKind.Std => "std",
-            _ => "mean",
+            NDExprReduceKind.Mean => "mean",
+            _ => NDExprReduceStage.FunctionName(kind),
         };
 
         /// <summary>
@@ -791,7 +792,7 @@ namespace NumSharp.Backends
         private static string ReduceOutUfuncName(NDExprReduceKind kind) => kind switch
         {
             NDExprReduceKind.Sum or NDExprReduceKind.Mean or NDExprReduceKind.NanMean
-                or NDExprReduceKind.Var or NDExprReduceKind.Std => "add",
+                or NDExprReduceKind.Var or NDExprReduceKind.Std or NDExprReduceKind.NanVar or NDExprReduceKind.NanStd or NDExprReduceKind.Median or NDExprReduceKind.NanMedian => "add",
             NDExprReduceKind.Prod => "multiply",
             NDExprReduceKind.Min => "minimum",
             NDExprReduceKind.Max or NDExprReduceKind.Ptp => "maximum",

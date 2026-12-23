@@ -532,21 +532,14 @@ namespace NumSharp.Backends.Kernels
             else if (typeof(T) == typeof(float)) nanAt = FirstNaN((float*)scratch, n, out mixedZeros);
             else if (typeof(T) == typeof(Half))  nanAt = FirstNaN((Half*)scratch, n, out mixedZeros);
             bool hasNaN = nanAt >= 0;
-            // The row's NaN as a double (a float32 / float16 NaN widens with its sign and payload), read before the
-            // partition moves it. NumPy answers `arr[-1, ...]` AFTER its partition: when the row's NaNs differ in sign or
-            // payload, which one ends the line is decided by the partition's swaps, so the row is partitioned as NumPy
-            // does (its NaN-aware introselect_ over the call's kth list) and the last element read; NaNs that all share
-            // their bits need no partition (any of them is the answer).
-            double rowNaN = 0;
-            if (hasNaN)
+            // NumPy answers `arr[-1, ...]` AFTER its partition: when the row's NaNs differ in sign or payload, which one
+            // ends the line is decided by the partition's swaps, so the row is partitioned as NumPy does (its NaN-aware
+            // introselect_ over the call's kth list) and the last element read; NaNs that all share their bits need no
+            // partition (any of them is the answer).
+            if (hasNaN && NaNBitsDiffer(scratch, nanAt, n))
             {
-                if (NaNBitsDiffer(scratch, nanAt, n))
-                {
-                    QuickSelect.PartitionAtManyNaN(scratch, n, kExact, nKExact);
-                    rowNaN = ToDouble(scratch[n - 1]);
-                }
-                else
-                    rowNaN = ToDouble(scratch[nanAt]);
+                QuickSelect.PartitionAtManyNaN(scratch, n, kExact, nKExact);
+                nanAt = n - 1;
             }
 
             // 3. Partition unless NaN-tainted (saves work — the answer will be NaN).
@@ -568,7 +561,17 @@ namespace NumSharp.Backends.Kernels
             for (int j = 0; j < nQs; j++)
             {
                 TOut* outCell = dst + (long)j * dstOuterStride;
-                if (hasNaN) { WriteNaNCell(outCell, rowNaN); continue; }
+                if (hasNaN)
+                {
+                    // In the data's dtype the element itself: a conversion, there and back too, quiets a signalling NaN.
+                    // In another its value, which widens with its sign and payload.
+                    if (typeof(TOut) == typeof(T))
+                        *(T*)outCell = scratch[nanAt];
+                    else
+                        WriteNaNCell(outCell, ToDouble(scratch[nanAt]));
+                    continue;
+                }
+
                 WriteCell<T, TOut, TM>(scratch, cellIndex[2 * j], cellIndex[2 * j + 1], cellWeight[2 * j],
                     cellWeight[2 * j + 1], method, medianMeanB, outCell);
             }

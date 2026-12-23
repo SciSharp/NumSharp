@@ -97,8 +97,8 @@ namespace NumSharp.Backends
         /// <param name="where">The call's <c>where=</c>, or null.</param>
         /// <param name="before">Asks about the statements that NumPy runs before this node only; null for all of them.</param>
         /// <returns>The exception, for the caller to throw; null when every statement's operands fit (an operand that the
-        /// expression does not read was the cause) and when the first that does not fit is a reduction, whose arguments NumPy
-        /// words in its own way.</returns>
+        /// expression does not read was the cause) and when the first that does not fit is a reduction or a function over whole
+        /// arrays, which NumPy words in its own way, and which does so when it runs.</returns>
         private static IncorrectShapeException FirstMisfit(NDExprProgram program, NDArray[] inputs, NDArray @out, NDArray where, NDExpr before = null)
         {
             foreach (var (node, operands) in StatementsOf(program, inputs))
@@ -106,7 +106,7 @@ namespace NumSharp.Backends
                 if (ReferenceEquals(node, before))
                     return null;
                 if (!node.TryShapeOver(operands, out _))
-                    return node is ReduceNode or WeightedAverageNode ? null
+                    return node is ReduceNode or WeightedAverageNode or ArrayFunctionNode ? null
                         : node.Misfit(operands, program) ?? OperandsDoNotBroadcast(
                             ReferenceEquals(node, program.Bound) ? WithKeywords(operands, @out, where) : operands);
             }

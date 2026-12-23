@@ -1123,9 +1123,31 @@ iter.ExecuteExpression(expr,
 | `Modf(x)` | ✓ | `np.modf` | Two expressions: `(Fractional, Integral)`. Vectors where `Truncate` has them. |
 | `Frexp(x)` | - | `np.frexp` | Two expressions: `(Mantissa, Exponent)`. |
 | `Complex(re, im)` | - | - | `complex128` numbers from their two parts. `re + 1j*im` multiplies, which makes a `nan` of the real part beside an infinite imaginary one; this keeps both. |
-| `IsIn(x, keys, ...)` | - | `np.isin` | Looks every element up in the whole of `keys`, so it runs as a statement of its own inside `np.evaluate` and has no raw kernel. |
+
+**Functions over whole arrays.** What an element of these is depends on others, so each runs as a statement of its own inside `np.evaluate`: its operands are computed into arrays, NumPy's function runs over them, and what is written around it is fused again. They have the signature, the dtypes and the refusals of their functions, and no raw kernel.
+
+| Factory | NumPy equivalent | Notes |
+|---------|------------------|-------|
+| `IsIn(x, keys, ...)` | `np.isin` | Looks every element up in the whole of `keys`, which take no part in the broadcast. |
+| `Take(x, indices, axis, mode)` | `np.take` | A table looked up, `Take(palette, pixels, 0) * gain`, or rows chosen by number. |
+| `CumSum(x, axis)`, `CumProd(x, axis)` | `np.cumsum`, `np.cumprod` | The total so far. `NanCumSum` and `NanCumProd` skip `nan`; `CumulativeSum` and `CumulativeProd` can start from `0` or `1`. |
+| `Diff(x, n, axis, prepend, append)` | `np.diff` | Each element less the one before it. `Ediff1d` takes them over all elements in order. |
+| `Trapezoid(y, x, dx, axis)` | `np.trapezoid` | The area under a curve. |
+| `Unwrap(p, discont, axis, period)` | `np.unwrap` | An angle without its jumps. |
+| `Percentile(x, q, axis, ...)`, `Quantile(x, q, axis, ...)` | `np.percentile`, `np.quantile` | `q` may be an array, whose axis is then the first of the result. `NanPercentile` and `NanQuantile` skip `nan`. |
 
 ```csharp
+// The share of every trade in its day's volume so far.
+NDArray share = np.evaluate((NDExpr)volume / NDExpr.CumSum(volume, axis: 1));
+
+// A signal stretched between its 2nd and its 98th percentile.
+NDExpr s = signal;
+NDArray stretched = np.evaluate(NDExpr.Clip((s - NDExpr.Percentile(s, 2)) / (NDExpr.Percentile(s, 98) - NDExpr.Percentile(s, 2)), 0, 1));
+
+// A robust score: how many median deviations from the median.
+var off = NDExpr.Abs(s - NDExpr.Median(s));
+NDArray score = np.evaluate(off / NDExpr.Median(off));
+
 // A ratio without its holes, over the rows whose code is wanted.
 NDArray ratio = np.evaluate(NDExpr.NanToNum((NDExpr)won / played) * NDExpr.IsIn(code, wanted));
 
@@ -1715,7 +1737,7 @@ NDArray distances = np.evaluate(NDExpr.Sum(NDExpr.Square((NDExpr)points - center
 NDArray trace = np.evaluate(NDExpr.Sum((NDExpr)a * b.T));
 ```
 
-That holds for `Sum`, `Mean` and `Prod` of floating-point numbers, `Min`, `Max`, `ArgMax`, `ArgMin`, `Any`, `All`, `CountNonzero` and the mean of a mask. `Var`, `Std`, `Ptp` and the sums of integers are NumPy's functions over the computed array, one temporary. Either way the result has the bits of the statements, because each block is reduced in the order in which NumPy adds, multiplies or compares.
+That holds for `Sum`, `Mean` and `Prod` of floating-point numbers, `Min`, `Max`, `ArgMax`, `ArgMin`, `Any`, `All`, `CountNonzero` and the mean of a mask. `Var`, `Std`, `Ptp`, `Median`, their `Nan` forms and the sums of integers are NumPy's functions over the computed array, one temporary. Either way the result has the bits of the statements, because each block is reduced in the order in which NumPy adds, multiplies or compares.
 
 A reduction can stand anywhere in an expression. It is computed before the pass that reads it, as the statement it is in NumPy, and its result broadcasts like any array:
 

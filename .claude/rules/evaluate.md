@@ -26,9 +26,9 @@ NDArray s = np.evaluate(NDExpr.Sum((NDExpr)a * b), @out: x);        // one-pass 
 Sources: `Backends/Iterators/NDExpr.cs` (nodes and emission), `NDExpr.Nodes.cs` (what a node is to every pass),
 `NDExpr.SharedNodes.cs` (a node several others read), `NDExpr.Steps.cs` (power and clip over an operand that stands still),
 `NDExpr.Clip.cs` and `NDExpr.Select.cs` (np.clip's and np.select's node), `NDExpr.Functions.cs` (functions that other nodes
-compute), `NDExpr.ArrayFunctions.cs` (functions that need their operands whole), `NDExpr.SharedValues.cs` (a value that several statements
-read), `NDExpr.Layouts.cs` (how the results of NumPy's
-statements lie in memory), `NDExpr.Blocks.cs` (a tree as several parts), `NDExpr.Routes.cs` (what computes each node),
+compute), `NDExpr.ArrayFunctions.cs` (functions that need their operands whole: np.isin, np.take), `NDExpr.Scans.cs` (the running
+totals, the differences, np.trapezoid, np.unwrap), `NDExpr.Quantiles.cs` (the quantiles and the medians), `NDExpr.SharedValues.cs`
+(a value that several statements read), `NDExpr.Layouts.cs` (how the results of NumPy's statements lie in memory), `NDExpr.Blocks.cs` (a tree as several parts), `NDExpr.Routes.cs` (what computes each node),
 `NDExpr.Costs.cs` (whether that pays), `NDExpr.Formula.cs` (what a tree prints), `NDIter.Execution.Runs.cs` and `.MaskedRuns.cs` (short rows and masks as runs), `NDExpr.DeepTrees.cs` (stack for the passes), `NDExpr.Typing.cs` (the per-node
 result_type pass),
 `NDExpr.Evaluate.cs` (array leaves, binding, operators, `NDExprReduceKind`), `NDExpr.Reductions.cs` (the reductions:
@@ -293,16 +293,30 @@ are pinned in `NDEvaluateTests.cs`.
   oracle do.
 - `Divmod`, `Modf` and `Frexp` give a named pair of expressions. Each is computed on its own: both parts of np.frexp in one
   expression call it twice.
-- A function that needs its operands whole (`NDExprArrayFunction`: np.isin, np.nan_to_num with an array among its fills) says its
-  dtype, its shape and its call. `NDExprStatementPlan.TryLower` makes a statement of it: its operands are evaluated fused, the
-  engine's function runs, the rest is fused around its result. There is no kernel to compile for one (`Compile(inputTypes, ...)`
-  refuses). A text operand makes either kind a stage.
+- A function that needs its operands whole (`NDExprArrayFunction`: np.isin, np.nan_to_num with an array among its fills, np.take,
+  the running totals, np.diff, np.ediff1d, np.trapezoid, np.unwrap, the quantiles) is one small class: a key of its settings, its
+  dtype, its shape and the call of the engine's member. `NDExprStatementPlan.TryLower` makes a statement of it: its operands are evaluated
+  fused, the function runs over them, the rest is fused around the result. There is no kernel to compile for one (`Compile(inputTypes, ...)`
+  refuses). A text operand makes either kind a stage. For a new one:
+  - a function whose dtype rules are long is asked for it, over ones (`DtypeOverOnes`). What it refuses there it refuses again when
+    it runs, among its other refusals in NumPy's order, so the typing says float64 and no more. The dtype is only announced: the rest
+    is typed by the array that came (`np.quantile` of float32 numbers is float64 with a float64 `q`, and a float32 NaN if one of them
+    is NaN);
+  - an engine function runs INSIDE a program build there, and np.trapezoid's evaluates an expression itself. What a build reads must therefore
+    belong to it: `NDExpr.TakeScratch` takes the thread's scratch away until the program is built;
+  - `Run` calls the engine, never np.* (`NoEngineFileGainsAnNpCall` counts). Over a matrix np.* is called instead, whose class it
+    follows: an arm of `NDExprOverSubclass.CallOver`, above the engine;
+  - at the root it gets the evaluation's `out=` when np.*'s function has one (`HasOut`), under that function's rule; any other
+    keyword makes its result an operand of the last step. The caller's own array coming back (`np.diff(x, 0)`) is copied;
+  - `TryShapeOver` returning false means that np.* refuses these shapes, in its own words.
 - A node whose operands do not simply broadcast overrides `TryShapeOver`: the search for the statement that does not fit
   (`DefaultEngine.Evaluate.Shapes.cs`) goes on with the shape it gives.
 - What stays apart from NumPy: `np.sinc` of complex numbers and `np.float_power` of complex ones are the C library's `csin` and
   `cpow` there (F5); `Complex(re, im)` is NumSharp's own, since `re + 1j*im` makes a NaN of the real part beside an infinite
   imaginary one.
-- Gates: `NDEvaluateFunctionTests`, corpus `evaluate_statements.jsonl`, block S1.
+- np.median has `overwrite_input=`; no factory has it: an expression never writes into its operands.
+- Gates: `NDEvaluateFunctionTests` and corpus `evaluate_statements.jsonl`, block S1; `NDEvaluateArrayFunctionTests` (random calls
+  over every dtype against np.*) and block S3 (every function over every dtype, the formulas, random trees, `out=`, refusals).
 
 ## The text of an expression
 
@@ -447,7 +461,7 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
 - A statement that is refused asks whether NumPy would have got to it: `FirstMisfit(before: node)`. The elementwise statements
   before it belong to the remainder, which has not run yet.
 - Over a matrix a reduction's result has the shape of the matrix's method, which decides what the rest computes, so the
-  reductions inside are evaluated by class first (`NDExprOverSubclass.OverItsReductions`), delegates that several nodes read
+  reductions inside are evaluated by class first (`NDExprOverSubclass.OverItsStatements`), delegates that several nodes read
   as well. `NDExprBindContext.KeepsLeaves` rebuilds an expression that stays one: binding would number its arrays and delegates.
 - A root reduction IS NumPy's function over the array NumPy's sequence holds for the reduced tree:
   `np.evaluate(NDExpr.Var(tree, axis))` is `np.var(t, axis)`, in bits, dtype, layout, errors and `out=` rule
@@ -468,6 +482,8 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
   tree's broadcast or promotion, reductions in it included (`Sum(x, where: x > Mean(x))`). All
   of it is one bundle on the node (`NDExprReduceArguments`) and part of the program's identity. np.evaluate's own
   `dtype=` / `where=` / `order=` shape elementwise results and are refused for a reduction, naming the node's argument.
+- `NanVar`, `NanStd`, `NanArgMax`, `NanArgMin`, `Median` and `NanMedian` are statements in every call: NumPy partitions, or
+  replaces the NaNs of, the whole array.
 - A new reduction is a new arm of `ReduceStatement`. It gets a stream only with NumPy's own schedule for it, and never an
   algorithm of its own beside np.evaluate: the copies of `_var` / `nanmean` / a four-accumulator fold that once lived here
   missed NumPy's bits, refused float16 and decimal, and were slower than the functions they copied.

@@ -16215,6 +16215,52 @@ def _ev_red(tok, args):
     return getattr(np, function)(args[0], **kw)
 
 
+# A function over whole arrays inside a tree (evaluate_statements, block S3): arr_<function> and its keywords, _a<axes>, _k and
+# _t<dtype> as above, _n<n> of np.diff, _m<mode> of np.take, _q<method> of a quantile (its name without the underscores), _s<dx> of
+# np.trapezoid in quarters, _j<discont> of np.unwrap, _i (include_initial); and the ones that are arguments of the token behind the
+# function's own, in the order they are named: _p (prepend), _e (append, np.ediff1d's to_end), _b (its to_begin), _w (weights), _x
+# (np.trapezoid's x), _r (np.unwrap's period).
+_EV_ARR = re.compile(r"arr_([a-z0-9]+)((?:_[a-z][A-Za-z0-9]*)*)$")
+_EV_ARR_NAMES = {"cumulativesum": "cumulative_sum", "cumulativeprod": "cumulative_prod"}
+_EV_ARR_OPERANDS = {"p": "prepend", "e": "append", "b": "to_begin", "w": "weights", "x": "x", "r": "period"}
+_EV_METHODS = {m.replace("_", ""): m for m in ("inverted_cdf", "averaged_inverted_cdf", "closest_observation", "interpolated_inverted_cdf", "hazen", "weibull", "linear",
+                                               "median_unbiased", "normal_unbiased", "lower", "higher", "midpoint", "nearest", "no_such")}
+
+
+def _ev_arr(tok, args, out=None):
+    """The np.* call of an arr_ token. out: the function's own out=, or None."""
+    function, options = _EV_ARR.match(tok).groups()
+    function = _EV_ARR_NAMES.get(function, function)
+    own = 2 if function == "take" or function.endswith("ile") else 1
+    rest, kw = list(args[own:]), {} if out is None else {"out": out}
+    for o in options.split("_")[1:]:
+        if o[0] == "a":
+            axes = [int(a.replace("m", "-")) for a in o[1:].split("x") if a]
+            kw["axis"] = axes[0] if len(axes) == 1 and not o.endswith("x") else tuple(axes)
+        elif o == "k":
+            kw["keepdims"] = True
+        elif o[0] == "t":
+            kw["dtype"] = np.dtype(o[1:])
+        elif o[0] == "n":
+            kw["n"] = int(o[1:].replace("m", "-"))
+        elif o[0] == "m":
+            kw["mode"] = o[1:]
+        elif o[0] == "q":
+            kw["method"] = _EV_METHODS[o[1:]]
+        elif o[0] == "s":
+            kw["dx"] = int(o[1:]) / 4
+        elif o[0] == "j":
+            kw["discont"] = float(o[1:])
+        elif o == "i":
+            kw["include_initial"] = True
+        else:
+            kw["to_end" if o == "e" and function == "ediff1d" else _EV_ARR_OPERANDS[o]] = rest.pop(0)
+    assert not rest, f"{tok} has arguments to spare"
+    if kw.get("mode") == "wrap" and np.size(args[0]) == 0:
+        raise RuntimeError("np.take adds the length of the axis until the index fits: over an empty one NumPy never returns")
+    return getattr(np, function)(*args[:own], **kw)
+
+
 def _ev_tokens(expr):
     pos, out = 0, []
     while pos < len(expr):
@@ -16249,22 +16295,23 @@ def _ev_literal(tok):
     raise ValueError(f"unknown literal {tok!r}")
 
 
-def _ev_eval(expr, operands, named=None, order=None):
+def _ev_eval(expr, operands, named=None, order=None, out=None):
     """Evaluate a prefix-grammar expression with NumPy, node by node (the unfused chain).
 
     named: the values of the parts named so far, by name; the expression's own named parts are evaluated once each, in
-    order, and added to it. order: NumPy's order= for the last statement (block C21), or None.
+    order, and added to it. order: NumPy's order= for the last statement (block C21), or None. out: its out=, for one that is a
+    function over whole arrays (block S3), or None.
     """
     named = {} if named is None else named
     for name, part in _ev_parts(expr):
-        r = _ev_eval_tree(part, operands, named, order if name is None else None)
+        r = _ev_eval_tree(part, operands, named, order if name is None else None, out if name is None else None)
         if name is not None:
             named[name] = r
     return r
 
 
-def _ev_eval_tree(expr, operands, named, order=None):
-    """Evaluate one prefix tree; named: the parts it may name; order: the order= of its last statement, or None."""
+def _ev_eval_tree(expr, operands, named, order=None, out=None):
+    """Evaluate one prefix tree; named: the parts it may name; order, out: the keywords of its last statement, or None."""
     toks = _ev_tokens(expr)
     pos = [0]
 
@@ -16305,6 +16352,8 @@ def _ev_eval_tree(expr, operands, named, order=None):
             return np.round(np.asarray(args[0]), d)
         if tok.startswith("red_"):
             return _ev_red(tok, args)
+        if tok.startswith("arr_"):
+            return _ev_arr(tok, args, out if last else None)
         if tok in _EV_BINARY:
             return _EV_BINARY[tok](*args)
         if tok in _EV_UNARY:
@@ -16396,7 +16445,10 @@ class _EvCases:
         cid = f"{self.prefix}/{layout}/{cid_tag}/{self.n}"
         try:
             named = {}
-            r = _ev_eval(expr, views, named, params.get("order"))
+            # np.cumsum takes out= itself, under its own rules, and writes: what is there before is described first.
+            into = out is not None and where is None and _ev_parts(expr)[-1][1].startswith("arr_")
+            prior = describe(*out) if into else None
+            r = _ev_eval(expr, views, named, params.get("order"), out[1] if into else None)
             red = params.get("reduce")
             if red:
                 rk = red["kind"]
@@ -16429,9 +16481,11 @@ class _EvCases:
                 if ov.shape != r.shape:
                     self.skipped += 1
                     return
-                ops_desc.append(describe(ob, ov))
+                ops_desc.append(prior if into else describe(ob, ov))
                 params["out"] = True
-                if where is not None:
+                if into:
+                    pass
+                elif where is not None:
                     # Plan P4.5 where=: the mask rides as the LAST operand (after out), and the write is
                     # masked so masked-off slots keep the PRIOR out contents (recorded by describe above).
                     # Skip a mask that does not broadcast to the result — NumPy would raise, and this tier
@@ -18342,6 +18396,123 @@ def gen_evaluate_statements():
                     prior = np.full((3, 4), 9, odt)
                     mask = np.arange(12).reshape(3, 4) % 3 == 0
                     emit(expr, [(a, a)], "out", out=(prior, prior), where=(mask, mask) if masked else None, cid_tag=f"s2/{dt}/{odt}")
+
+    # ---- S3. running totals, differences, quantiles and np.take inside an expression, and the last reductions ------
+    # (fix of 2026-12-23) Each needs its operand whole and is NumPy's own call over it. Every function over every dtype in four
+    # layouts, then the formulas they are for, NaN and infinities, random trees whose shapes these functions change, their own
+    # refusals, and out=, which they take themselves.
+    rec.verbatim += ("All-NaN slice encountered", "must be in the range [0, 1", "is out of bounds for axis", "diff requires input that is at least one dimensional", "order must be non-negative but got",
+                     "a must be an array of real numbers", "is not a valid method", "supports weights", "clipmode must be one of", "cannot do a non-empty take from an empty axes",
+                     "Weights included NaN, inf or were all zero", "repeated axis", "list assignment index out of range", "``axis`` argument is required", "must be compatible with input `ary`")
+    functions = ["arr_cumsum(in0)", "arr_cumsum_a0(in0)", "arr_cumsum_am1(mul(in0,in0))", "arr_cumsum_a1_tfloat32(in0)", "arr_cumprod_a1(in0)", "arr_cumprod_a0_tfloat64(in0)", "arr_nancumsum_a0(in0)", "arr_nancumprod(in0)",
+                 "arr_diff(in0)", "arr_diff_a0_n2(in0)", "arr_diff_p(in0,li:0)", "arr_diff_a0_e(in0,lf:0.5)", "arr_diff_a0_n2_p_e(in0,red_min_a0_k(in0),li:1)", "arr_diff_n9(in0)",
+                 "arr_take(in0,li:3)", "arr_take_a1(in0,red_argmax_a1(in0))", "arr_take_a0_mwrap(in0,sub(red_argmax_a0(in0),li:7))", "arr_take_mclip(in0,mul(red_argmin_a0_k(in0),li:9))",
+                 "arr_percentile(in0,li:50)", "arr_percentile_a0(in0,lf:30.5)", "arr_quantile_a1_k(in0,lf:0.25)", "arr_quantile_am1(in0,li:1)", "arr_quantile_a0x1(in0,lh:0.75)", "arr_nanpercentile_a0_qlower(in0,lf:60)",
+                 "arr_nanquantile_a1_qhazen(in0,lf:0.9)", "arr_quantile_a0_qinvertedcdf_w(in0,lf:0.5,add(square(in0),li:1))", "red_median(in0)", "red_median_a1(in0)", "red_nanmedian_a0_k(in0)", "red_nanvar_a1(in0)", "red_nanstd_a0_d1(in0)",
+                 "red_nanargmax_a1(in0)", "red_nanargmin(in0)", "arr_cumulativesum_a1(in0)", "arr_cumulativesum_am2_i(in0)", "arr_cumulativeprod_a1_i(in0)", "arr_ediff1d(in0)", "arr_ediff1d_e_b(in0,li:3,lb:1)", "arr_trapezoid(in0)",
+                 "arr_trapezoid_a0_s2(in0)", "arr_trapezoid_a1_x(in0,add(square(in0),in0))", "arr_trapezoid_a0_x(in0,red_max_a1(in0))", "arr_unwrap(in0)", "arr_unwrap_a0_r(in0,li:4)", "arr_unwrap_j3_r(in0,lf:2.5)"]
+    formulas = ["div(sub(in0,red_median(in0)),red_median(abs(sub(in0,red_median(in0)))))", "sub(in0,red_median_a1_k(in0))", "clip(in0,arr_percentile(in0,li:25),arr_percentile(in0,li:75))", "div(arr_cumsum_a1(in0),red_sum_a1_k(in0))",
+                "sub(arr_cumsum_a0(in0),in0)", "mul(arr_diff_am1_p(in0,li:0),in0)", "red_max_a1(arr_cumsum_a1(in0))", "arr_diff(arr_cumsum(in0))", "div(sub(in0,red_nanmean_a0(in0)),red_nanstd_a0_d1(in0))", "add(red_nanargmax_a0(in0),red_nanargmin_a0(in0))",
+                "sub(red_nanmedian_a0(in0),arr_nanquantile_a0(in0,lf:0.5))", "t=arr_cumsum_a1(in0)|sub(red_max_a1(t),red_min_a1(t))", "add(mul(arr_take_a0(in0,red_argmax_a0(in0)),lf:0.5),li:1)", "gt(arr_diff_a0_p(in0,lf:0.0),li:0)", "mul(arr_trapezoid_a1_k(in0),li:2)".replace("_k", ""), "sub(arr_unwrap(mul(in0,lf:0.5)),in0)", "add(arr_cumulativesum_a0(in0),in0)", "red_max(arr_ediff1d_b(in0,li:0))"]
+    for dt in dtypes:
+        raw = _ev2_values(dt)
+        base = np.where(np.isfinite(raw), raw, 3).astype(dt) if dt[0] in "fc" else raw
+        layouts = {"c": (base, base), "f": _ev2_f(base), "reversed": (base, base[::-1, ::-1]), "step2": (base, base[:, ::2])}
+        for expr in functions + formulas:
+            if dt == "complex128" and re.search(r"div|square|var|std", expr) and "red_sum" not in expr:
+                continue                            # complex division and spreads differ by libm's hypot (F5)
+            for ln, pair in layouts.items():
+                emit(expr, [pair], ln, params={} if expr.startswith("red_") else {"strides": True}, cid_tag=f"s3/{dt}")
+            if dt in ("float16", "float32", "float64"):
+                emit(expr, [(raw, raw)], "special", cid_tag=f"s3/{dt}")
+        # several quantiles of an array of fractions, and what is taken by an array of positions
+        for q in (np.array([0.0, 0.25, 0.5, 1.0]), np.array([[0.1, 0.9]], "float32"), np.array([1, 0]), np.array([], "float64"), np.array(0.5)):
+            for expr in ("arr_quantile_a0(in0,in1)", "arr_quantile_a1_k(mul(in0,li:2),in1)", "sub(arr_nanquantile_a1_k(in0,in1),li:1)", "arr_percentile(in0,mul(in1,li:100))"):
+                emit(expr, [(base, base), (q, q)], "fractions", cid_tag=f"s3/{dt}/{q.dtype}{q.shape}".replace(" ", ""))
+        for at in (np.array([1, 0, -1]), np.array([[2, 0], [1, 1]], "uint8"), np.array([], "int64"), np.array(1, "int16"), np.array([3, 1]), np.array([0.0])):
+            for expr in ("arr_take_a0(in0,in1)", "arr_take(mul(in0,li:2),in1)", "add(arr_take_a1(in0,in1),li:1)", "arr_take_a0_mclip(in0,in1)"):
+                emit(expr, [(base, base), (at, at)], "positions", cid_tag=f"s3/{dt}/{at.dtype}{at.shape}".replace(" ", ""))
+
+    # the functions' own refusals, alone and behind and before an elementwise statement that does not fit
+    nothing, row, hole = np.zeros((3, 0)), np.arange(5.0), np.array([[1.0, np.nan], [np.nan, np.nan]])
+    m34 = np.arange(12.0).reshape(3, 4)
+    for expr in ("arr_cumsum_a2(in0)", "arr_cumprod_am3(in0)", "arr_diff_a2(in0)", "arr_diff_nm1(in0)", "arr_take_a2(in0,li:0)", "arr_take(in0,li:12)", "arr_take_a1(in0,li:m5)".replace("m5", "-5"), "arr_percentile(in0,li:101)",
+                 "arr_quantile(in0,lf:-0.1)", "arr_quantile_a2(in0,lf:0.5)", "arr_quantile_a0x0(in0,lf:0.5)", "arr_quantile_qnosuch(in0,lf:0.5)", "arr_quantile_w(in0,lf:0.5,in0)", "red_median_a2(in0)", "red_nanstd_a2(in0)", "red_nanargmax_a2(in0)",
+                 "arr_cumulativesum(in0)", "arr_cumulativesum_a2_i(in0)", "arr_ediff1d_e(cast_int32(in0),lf:1.5)", "arr_trapezoid_a2(in0)", "arr_trapezoid_x(in0,in1)", "arr_unwrap_a2(in0)"):
+        for tree in (expr, f"add({expr},mul(in0,in1))", f"add(mul(in0,in1),{expr})", f"mul({expr},li:2)"):
+            emit(tree, [(m34, m34), (row, row)], "refused", cid_tag="s3")
+    for expr in ("red_nanargmax(in0)", "red_nanargmax_a1(in0)", "red_nanargmin_a0(in0)", "red_median_a1(in0)", "arr_percentile(in0,li:50)", "arr_percentile_a1(in0,li:50)", "arr_cumsum(in0)", "arr_cumsum_a1(in0)", "arr_diff(in0)", "arr_diff_a0(in0)",
+                 "arr_take(in0,li:0)", "red_nanvar_a1(in0)", "arr_nanquantile_a1(in0,lf:0.5)", "arr_cumulativesum_a1_i(in0)", "arr_cumulativeprod_i(in0)", "arr_ediff1d(in0)", "arr_ediff1d_e(in0,li:1)", "arr_trapezoid(in0)", "arr_trapezoid_a0(in0)", "arr_unwrap(in0)"):
+        for name, a in (("empty", nothing), ("hole", hole), ("number", np.array(2.5))):
+            emit(expr, [(a, a)], name, cid_tag="s3")
+            emit(f"add({expr},li:1)", [(a, a)], name, cid_tag="s3")
+
+    # random trees. No statement of one lacks a loop: no bools between the nodes, no complex numbers, no integers from floats.
+    # (np.nanmedian along an axis has another layout in NumSharp, the array-object tier's VF08: such a tree is compared by value.)
+    rng = np.random.default_rng(24)
+
+    def _s3_tree(size, nd):
+        """A random tree with size operations over in0 and in1 of at most nd axes, positions in2 and fractions in3."""
+        if size == 0:
+            return f"in{int(rng.integers(0, 2))}"
+        k = int(rng.integers(0, size))
+        sub = lambda n: _s3_tree(n, nd)
+        axis = "" if rng.random() < 0.2 else "_a" + str(int(rng.integers(-nd, nd + (rng.random() < 0.04)))).replace("-", "m")
+        keep = "_k" if rng.random() < 0.6 else ""
+        pick = rng.random()
+        if pick < 0.04:
+            return f"arr_trapezoid{axis}({sub(size - 1)})" if rng.random() < 0.6 else f"arr_trapezoid{axis}_x({sub(k)},{sub(size - 1 - k)})"
+        if pick < 0.07:
+            return f"arr_unwrap{axis}_r({sub(size - 1)},{rng.choice(['lf:4.0', 'lf:2.5'])})"
+        if pick < 0.1:
+            return f"arr_cumulative{rng.choice(['sum', 'prod'])}{axis}{rng.choice(['', '_i'])}({sub(size - 1)})" if rng.random() < 0.7 else f"arr_ediff1d_b({sub(size - 1)},li:0)"
+        if pick < 0.2:
+            return f"arr_{rng.choice(['cumsum', 'cumprod', 'nancumsum', 'nancumprod'])}{axis}({sub(size - 1)})"
+        if pick < 0.26:
+            n, ends = str(rng.choice(["", "", "_n2", "_n0"])), rng.random()
+            tail = "_p({},li:0)" if ends < 0.35 else "_p_e({0},lf:0.5,li:1)" if ends < 0.45 else "({})"
+            return f"arr_diff{axis}{n}{tail.format(sub(size - 1))}"
+        if pick < 0.34:
+            return f"arr_take{axis}{rng.choice(['', '_mwrap', '_mclip'])}({sub(size - 1)},in2)"
+        if pick < 0.46:
+            q = str(rng.choice(["lf:0.5", "li:1", "lf:0.3", "in3"]))
+            return f"arr_{rng.choice(['quantile', 'nanquantile'])}{axis}{keep}{rng.choice(['', '', '_qlower', '_qweibull'])}({sub(size - 1)},{q})"
+        if pick < 0.6:
+            return f"red_{rng.choice(['median', 'nanmedian', 'nanvar', 'nanstd', 'nanargmax', 'sum', 'max', 'mean'])}{axis}{keep}({sub(size - 1)})"
+        op = str(rng.choice(["add", "mul", "sub", "max", "where", "abs", "square", "cast", "lit"]))
+        if op in ("abs", "square"):
+            return f"{op}({sub(size - 1)})"
+        if op == "cast":
+            return f"cast_{rng.choice(['float32', 'float64'])}({sub(size - 1)})"
+        if op == "lit":
+            return f"mul({sub(size - 1)},{rng.choice(['li:2', 'lf:0.5'])})"
+        if op == "where":
+            return f"where(gt({sub(0)},li:1),{sub(k)},{sub(size - 1 - k)})"
+        return f"{op}({sub(k)},{sub(size - 1 - k)})"
+
+    made = 0
+    while made < 1800:
+        shape = [int(rng.choice([1, 2, 3, 4, 5])) for _ in range(int(rng.integers(1, 4)))]
+        if rng.random() < 0.04:
+            shape[int(rng.integers(0, len(shape)))] = 0
+        expr = _s3_tree(int(rng.integers(2, 7)), len(shape))
+        if not re.search("arr_|median|nan", expr):
+            continue
+        dt = str(rng.choice(["float64", "float64", "float32", "float16", "int32", "int8", "uint8"]))
+        at, q = rng.integers(-1, 3, [int(d) for d in rng.integers(1, 4, int(rng.integers(0, 3)))]), rng.choice([0, 0.25, 0.5, 0.9, 1], [int(d) for d in rng.integers(1, 3, int(rng.integers(0, 2)))])
+        ops = [_ev2_operand(rng, shape if rng.random() < 0.9 else [int(d) + 1 for d in shape], dt, floats=(0.5, 1, 2, 3.25, -1, -1.75, 4, 100.5, 0.1, np.nan), ints=(0, 1, 2, 3, 4, 5, 9)) for _ in range(2)]
+        emit(expr, ops + [(np.asarray(at), np.asarray(at)), (np.asarray(q), np.asarray(q))], "random", params={} if expr.startswith("red_") or "nanmedian_a" in expr else {"strides": True}, cid_tag=f"s3/{dt}")
+        made += 1
+
+    # out= is the function's own; order= lays out a copy of what it gives
+    for expr in ("arr_cumsum_a1(in0)", "arr_cumulativesum_a0(in0)", "arr_cumprod_a0(mul(in0,lf:0.5))", "arr_nancumsum_a0(in0)", "arr_take_a1(in0,li:1)", "arr_take_a0_mclip(in0,red_argmax_a0(in0))", "arr_percentile_a0(in0,li:40)", "arr_nanquantile_a1_k(in0,lf:0.4)"):
+        for dt in ("float64", "float32", "int32", "uint8"):
+            a = (np.arange(16).reshape(4, 4) * 7 % 5).astype(dt)
+            for odt in ("float64", "float32", "int64", "int16"):
+                for shape in ((4, 4), (4,), (4, 1)):
+                    for f in (False, True):
+                        prior = _ev2_f(np.full(shape, 9, odt)) if f else (np.full(shape, 9, odt),) * 2
+                        emit(expr, [(a, a)], "out", out=prior, cid_tag=f"s3/{dt}/{odt}")
 
     return rec.finish()
 

@@ -428,11 +428,11 @@ namespace NumSharp.Tests.Backends.Iterators
                 var arguments = factory.GetParameters().Select(p =>
                 {
                     var type = p.ParameterType;
-                    // An omitted argument, except the ones that decide what is computed.
-                    if (p.HasDefaultValue && p.Name is not "weights")
-                        return p.DefaultValue;
+                    // An omitted argument, except the ones that decide what is computed. Weights go with one method.
+                    if (p.HasDefaultValue && p.Name is not ("weights" or "prepend" or "append"))
+                        return p.Name == "method" ? "inverted_cdf" : p.DefaultValue;
                     if (type == typeof(NDExpr))
-                        return make(k++);
+                        return p.Name == "q" ? make(k++) / 4 : make(k++);   // a fraction is 1 at most
                     if (type == typeof(NDExpr[]))
                         return new[] { make(k++), make(k++) };
                     if (type == typeof((NDExpr, NDExpr)[]))
@@ -488,7 +488,7 @@ namespace NumSharp.Tests.Backends.Iterators
                         break;
                     }
 
-            factories.Should().BeGreaterThan(165, "the factories of numbers");
+            factories.Should().BeGreaterThan(195, "the factories of numbers");
             pairs.Should().Be(6, "both parts of divmod, modf and frexp");
             several.Should().BeGreaterThan(40, "those with several arguments");
         }

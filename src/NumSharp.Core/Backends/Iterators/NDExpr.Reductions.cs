@@ -296,8 +296,7 @@ namespace NumSharp.Backends.Iteration
         ///     <c>where=</c>), broadcast against <paramref name="a"/>; null for all of them. Not np.evaluate's own
         ///     <c>where:</c>, which masks the writes of an elementwise result.</param>
         /// <param name="mean">The mean over the same axes, shaped as <c>Mean(a, axis, keepdims: true)</c> gives
-        ///     it, when it is known already; null to compute it. The one argument that may be a reduction
-        ///     itself.</param>
+        ///     it, when it is known already; null to compute it.</param>
         /// <param name="correction">The array API's name for <paramref name="ddof"/>; null to use that one. Both
         ///     at once is NumPy's <see cref="ValueError"/>.</param>
         /// <returns>A reduction node, an expression for <c>np.evaluate</c> or <see cref="Compile()"/>, or a part of one
@@ -353,8 +352,7 @@ namespace NumSharp.Backends.Iteration
         ///     <c>where=</c>), broadcast against <paramref name="a"/>; null for all of them. Not np.evaluate's own
         ///     <c>where:</c>, which masks the writes of an elementwise result.</param>
         /// <param name="mean">The mean over the same axes, shaped as <c>Mean(a, axis, keepdims: true)</c> gives
-        ///     it, when it is known already; null to compute it. The one argument that may be a reduction
-        ///     itself.</param>
+        ///     it, when it is known already; null to compute it.</param>
         /// <param name="correction">The array API's name for <paramref name="ddof"/>; null to use that one. Both
         ///     at once is NumPy's <see cref="ValueError"/>.</param>
         /// <returns>A reduction node, an expression for <c>np.evaluate</c> or <see cref="Compile()"/>, or a part of one
@@ -916,6 +914,120 @@ namespace NumSharp.Backends.Iteration
         public static NDExpr Average(NDExpr a, int[] axis, NDExpr weights = null, bool keepdims = false)
             => Average(a, (NDAxis?)axis, weights, keepdims);
 
+        /// <summary>
+        ///     <c>np.nanvar</c> of an expression: the variance of its elements that are not NaN. Its rows may miss different elements;
+        ///     each is divided by the number it has.
+        /// </summary>
+        /// <param name="a">The expression to reduce. A plain array converts to one.</param>
+        /// <param name="axis">The axis to reduce (negative counts from the end), a tuple of axes reduced together (<c>(0, 2)</c>), or null
+        ///     for every axis.</param>
+        /// <param name="dtype">The dtype the elements are summed in, and the result's, a float one; null for NumPy's own: float64 for bool
+        ///     and the integers, the expression's dtype otherwise.</param>
+        /// <param name="ddof">Delta degrees of freedom: the divisor is the number of elements that are not NaN minus this.</param>
+        /// <param name="keepdims">Keep the reduced axes with length 1, so the result broadcasts against the expression.</param>
+        /// <param name="where">A bool array or expression that selects the elements to include, broadcast against <paramref name="a"/>;
+        ///     null for all of them.</param>
+        /// <param name="mean">The mean over the same axes, shaped as <c>NanMean(a, axis, keepdims: true)</c> gives it, when it is known
+        ///     already; null to compute it.</param>
+        /// <param name="correction">The array API's name for <paramref name="ddof"/>; null to use that one. Both at once is NumPy's
+        ///     <see cref="ValueError"/>.</param>
+        /// <returns>A reduction node, an expression for <c>np.evaluate</c> or <see cref="Compile()"/>, or a part of one; it computes nothing
+        ///     itself.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="a"/> is null.</exception>
+        /// <remarks>The expression is evaluated once into a temporary, as NumPy's statement does. A row without enough elements gives
+        ///     NaN. Evaluating it raises what <c>np.nanvar</c> raises.</remarks>
+        public static NDExpr NanVar(NDExpr a, NDAxis? axis = null, DType dtype = null, int ddof = 0, bool keepdims = false,
+            NDExpr @where = null, NDExpr mean = null, int? correction = null)
+            => new ReduceNode(NDExprReduceKind.NanVar, NotNull(a),
+                new NDExprReduceArguments(axis, dtype: dtype, ddof: ddof, keepdims: keepdims, @where: @where, mean: mean, correction: correction));
+
+        /// <summary><see cref="NanVar(NDExpr, NDAxis?, DType, int, bool, NDExpr, NDExpr, int?)"/> with the axis as one <c>int</c>: what a C#
+        ///     integer binds, forwarding to the NDAxis form.</summary>
+        /// <param name="axis">The axis; a negative value counts from the end.</param>
+        /// <inheritdoc cref="NanVar(NDExpr, NDAxis?, DType, int, bool, NDExpr, NDExpr, int?)"/>
+        public static NDExpr NanVar(NDExpr a, int axis, DType dtype = null, int ddof = 0, bool keepdims = false,
+            NDExpr @where = null, NDExpr mean = null, int? correction = null)
+            => NanVar(a, (NDAxis?)axis, dtype, ddof, keepdims, @where, mean, correction);
+
+        /// <summary><see cref="NanVar(NDExpr, NDAxis?, DType, int, bool, NDExpr, NDExpr, int?)"/> with the axes as an <c>int[]</c>: what an
+        ///     <c>int[]</c> and a bare <c>null</c> bind, forwarding to the NDAxis form.</summary>
+        /// <param name="axis">The axes as NumPy's tuple (an empty array reduces none), or null for every axis.</param>
+        /// <inheritdoc cref="NanVar(NDExpr, NDAxis?, DType, int, bool, NDExpr, NDExpr, int?)"/>
+        public static NDExpr NanVar(NDExpr a, int[] axis, DType dtype = null, int ddof = 0, bool keepdims = false,
+            NDExpr @where = null, NDExpr mean = null, int? correction = null)
+            => NanVar(a, (NDAxis?)axis, dtype, ddof, keepdims, @where, mean, correction);
+
+        /// <summary><c>np.nanstd</c> of an expression: the square root of its
+        ///     <see cref="NanVar(NDExpr, NDAxis?, DType, int, bool, NDExpr, NDExpr, int?)"/>.</summary>
+        /// <param name="a">The expression to reduce. A plain array converts to one.</param>
+        /// <param name="axis">The axis to reduce (negative counts from the end), a tuple of axes reduced together, or null for every
+        ///     axis.</param>
+        /// <param name="dtype">The dtype the elements are summed in, and the result's, a float one; null for NumPy's own.</param>
+        /// <param name="ddof">Delta degrees of freedom: the divisor is the number of elements that are not NaN minus this.</param>
+        /// <param name="keepdims">Keep the reduced axes with length 1, so the result broadcasts against the expression.</param>
+        /// <param name="where">A bool array or expression that selects the elements to include; null for all of them.</param>
+        /// <param name="mean">The mean over the same axes, shaped as <c>NanMean(a, axis, keepdims: true)</c> gives it; null to compute
+        ///     it.</param>
+        /// <param name="correction">The array API's name for <paramref name="ddof"/>; null to use that one.</param>
+        /// <returns>A reduction node, an expression for <c>np.evaluate</c> or <see cref="Compile()"/>, or a part of one; it computes nothing
+        ///     itself.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="a"/> is null.</exception>
+        public static NDExpr NanStd(NDExpr a, NDAxis? axis = null, DType dtype = null, int ddof = 0, bool keepdims = false,
+            NDExpr @where = null, NDExpr mean = null, int? correction = null)
+            => new ReduceNode(NDExprReduceKind.NanStd, NotNull(a),
+                new NDExprReduceArguments(axis, dtype: dtype, ddof: ddof, keepdims: keepdims, @where: @where, mean: mean, correction: correction));
+
+        /// <summary><see cref="NanStd(NDExpr, NDAxis?, DType, int, bool, NDExpr, NDExpr, int?)"/> with the axis as one <c>int</c>: what a C#
+        ///     integer binds, forwarding to the NDAxis form.</summary>
+        /// <param name="axis">The axis; a negative value counts from the end.</param>
+        /// <inheritdoc cref="NanStd(NDExpr, NDAxis?, DType, int, bool, NDExpr, NDExpr, int?)"/>
+        public static NDExpr NanStd(NDExpr a, int axis, DType dtype = null, int ddof = 0, bool keepdims = false,
+            NDExpr @where = null, NDExpr mean = null, int? correction = null)
+            => NanStd(a, (NDAxis?)axis, dtype, ddof, keepdims, @where, mean, correction);
+
+        /// <summary><see cref="NanStd(NDExpr, NDAxis?, DType, int, bool, NDExpr, NDExpr, int?)"/> with the axes as an <c>int[]</c>: what an
+        ///     <c>int[]</c> and a bare <c>null</c> bind, forwarding to the NDAxis form.</summary>
+        /// <param name="axis">The axes as NumPy's tuple (an empty array reduces none), or null for every axis.</param>
+        /// <inheritdoc cref="NanStd(NDExpr, NDAxis?, DType, int, bool, NDExpr, NDExpr, int?)"/>
+        public static NDExpr NanStd(NDExpr a, int[] axis, DType dtype = null, int ddof = 0, bool keepdims = false,
+            NDExpr @where = null, NDExpr mean = null, int? correction = null)
+            => NanStd(a, (NDAxis?)axis, dtype, ddof, keepdims, @where, mean, correction);
+
+        /// <summary><c>np.nanargmax</c> of an expression: where its largest element is, of those that are not NaN. A row of nothing but NaN
+        ///     raises, where <see cref="ArgMax(NDExpr, NDAxis?, bool)"/> gives the first NaN.</summary>
+        /// <param name="a">The expression to reduce. A plain array converts to one.</param>
+        /// <param name="axis">The axis (negative counts from the end), or null to count all elements in row-major order. One integer: a
+        ///     tuple is NumPy's <see cref="TypeError"/>.</param>
+        /// <param name="keepdims">Keep the reduced axis with length 1.</param>
+        /// <returns>A reduction node, an expression for <c>np.evaluate</c> or <see cref="Compile()"/>, or a part of one, int64; it computes
+        ///     nothing itself.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="a"/> is null.</exception>
+        public static NDExpr NanArgMax(NDExpr a, NDAxis? axis = null, bool keepdims = false)
+            => new ReduceNode(NDExprReduceKind.NanArgMax, NotNull(a), new NDExprReduceArguments(axis, keepdims: keepdims));
+
+        /// <summary><see cref="NanArgMax(NDExpr, NDAxis?, bool)"/> with the axis as an <c>int?</c>: what a C# integer and a bare <c>null</c>
+        ///     bind, forwarding to the NDAxis form.</summary>
+        /// <param name="axis">The axis, or null for all elements.</param>
+        /// <inheritdoc cref="NanArgMax(NDExpr, NDAxis?, bool)"/>
+        public static NDExpr NanArgMax(NDExpr a, int? axis, bool keepdims = false) => NanArgMax(a, NDAxis.FromNullable(axis), keepdims);
+
+        /// <summary><c>np.nanargmin</c> of an expression: where its smallest element is, of those that are not NaN (the
+        ///     <see cref="NanArgMax(NDExpr, NDAxis?, bool)"/> twin).</summary>
+        /// <param name="a">The expression to reduce. A plain array converts to one.</param>
+        /// <param name="axis">The axis (negative counts from the end), or null to count all elements in row-major order.</param>
+        /// <param name="keepdims">Keep the reduced axis with length 1.</param>
+        /// <returns>A reduction node, an expression for <c>np.evaluate</c> or <see cref="Compile()"/>, or a part of one, int64; it computes
+        ///     nothing itself.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="a"/> is null.</exception>
+        public static NDExpr NanArgMin(NDExpr a, NDAxis? axis = null, bool keepdims = false)
+            => new ReduceNode(NDExprReduceKind.NanArgMin, NotNull(a), new NDExprReduceArguments(axis, keepdims: keepdims));
+
+        /// <summary><see cref="NanArgMin(NDExpr, NDAxis?, bool)"/> with the axis as an <c>int?</c>: what a C# integer and a bare <c>null</c>
+        ///     bind, forwarding to the NDAxis form.</summary>
+        /// <param name="axis">The axis, or null for all elements.</param>
+        /// <inheritdoc cref="NanArgMin(NDExpr, NDAxis?, bool)"/>
+        public static NDExpr NanArgMin(NDExpr a, int? axis, bool keepdims = false) => NanArgMin(a, NDAxis.FromNullable(axis), keepdims);
+
         /// <summary>The check every factory makes before it builds its rewrite around the expression, so that a null names the
         ///     caller's parameter and not a node's.</summary>
         /// <param name="a">The caller's expression.</param>
@@ -1358,11 +1470,15 @@ namespace NumSharp.Backends.Iteration
 
                 case NDExprReduceKind.ArgMax:
                 case NDExprReduceKind.ArgMin:
+                case NDExprReduceKind.NanArgMax:
+                case NDExprReduceKind.NanArgMin:
                     // an INDEX, not a value — always int64 (NumPy's intp), regardless of the child dtype.
                     return NPTypeCode.Int64;
 
                 case NDExprReduceKind.Mean:
                 case NDExprReduceKind.NanMean:
+                case NDExprReduceKind.Median:
+                case NDExprReduceKind.NanMedian:
                     // The float widths are preserved (float16 via a float32 intermediate), complex128 stays complex (its mean is
                     // complex), and every integer/bool/char widens to float64.
                     return child switch
@@ -1374,6 +1490,8 @@ namespace NumSharp.Backends.Iteration
 
                 case NDExprReduceKind.Var:
                 case NDExprReduceKind.Std:
+                case NDExprReduceKind.NanVar:
+                case NDExprReduceKind.NanStd:
                     // var/std preserve the float widths, but — like NumPy — a complex128 child yields a REAL float64 result (the
                     // variance of complex data is the mean squared |deviation|). Integer/bool/char widen to float64.
                     return child switch
