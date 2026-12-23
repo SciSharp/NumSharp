@@ -57,13 +57,14 @@ namespace NumSharp.Tests
         ///     refill of the buffer pool on the measuring thread writes deeper, never less deep, so the smallest of a few
         ///     measurements is the call's own and does not depend on what other tests do meanwhile. Each formula is compared
         ///     with a small tree of its own form, since a streamed reduction stacks its block buffers too, and the numbers of its
-        ///     literals, 16 bytes each and written once, are not the kernel's.
+        ///     literals, 16 bytes each and written once, are not the kernel's. The arrays are long enough for the blocks of a divided
+        ///     formula to come from the buffer pool: those of short rows are on the stack on purpose.
         /// </remarks>
         [TestMethod]
         public void EverydayFormula_KeepsItsVectorsInRegisters()
         {
             const int Slack = 1536;   // the buffer pool's calls among it: spilled vectors take 5 KB and more
-            var arrays = Enumerable.Range(0, 200).Select(i => Spread(64, 0.5, 0.9, NPTypeCode.Double, i)).ToArray();
+            var arrays = Enumerable.Range(0, 200).Select(i => Spread(640, 0.5, 0.9, NPTypeCode.Double, i)).ToArray();
             var singles = arrays.Take(2).Select(a => a.astype(NPTypeCode.Single)).ToArray();
             try
             {

@@ -304,9 +304,7 @@ namespace NumSharp.Backends
             var key = new UnaryKernelKey(inputType, outputType, op, true);
             // Wide integer tables contain exact results of the promoted double
             // operation. Most calls can finish before compiling any IL.
-            if (outputType == NPTypeCode.Double && DirectILKernelGenerator.Enabled &&
-                inputType is NPTypeCode.Int32 or NPTypeCode.UInt32 or NPTypeCode.Int64 or NPTypeCode.UInt64 &&
-                DenseUnaryLookup.For(op) is { } wide && wide.CanUseWide(s.size))
+            if (WideTableFor(op, inputType, outputType, s.size) is { } wide)
             {
                 var dense = NewUnaryResult(op, outputType, CanonicalResultShape(s, isF));
                 wide.ApplyWide(key, (byte*)nd.Address + s.offset * nd.dtypesize, (double*)dense.Address, s.size);
@@ -316,12 +314,7 @@ namespace NumSharp.Backends
             UnaryKernel kernel;
             try
             {
-                kernel = outputType switch
-                {
-                    NPTypeCode.Boolean => DirectILKernelGenerator.GetPredicateContiguousKernel(op, inputType),
-                    NPTypeCode.Half when inputType == NPTypeCode.Half => HalfUnaryLookup.For(op)?.GetKernel(s.size),
-                    _ => null
-                } ?? DirectILKernelGenerator.GetUnaryKernel(key);
+                kernel = DenseUnaryKernel(key, s.size, s.size);
             }
             catch (NotSupportedException)
             {
@@ -338,37 +331,8 @@ namespace NumSharp.Backends
             if (result.size == 0)
                 return result;
 
-            if (inputType != NPTypeCode.Half && DenseUnaryLookup.For(op) is { } lookup &&
-                lookup.TryApply(inputType, outputType,
-                    (byte*)nd.Address + s.offset * nd.dtypesize, (byte*)result.Address, result.size, kernel))
-            {
-                GC.KeepAlive(nd);
-                return result;
-            }
-
-            if (inputType == outputType && result.size >= 512 && Logarithms.Supported(op, inputType))
-            {
-                bool success = inputType == NPTypeCode.Single
-                    ? Logarithms.TryContiguous((float*)nd.Address + s.offset, (float*)result.Address, result.size, op)
-                    : Logarithms.TryContiguous((double*)nd.Address + s.offset, (double*)result.Address, result.size, op);
-                if (success)
-                {
-                    GC.KeepAlive(nd);
-                    return result;
-                }
-            }
-
-            // Keep the compact and repeated-input lookup above intact. Only a
-            // fresh binary64 destination can safely retry ambiguous lanes.
-            if (op == UnaryOp.ASin && inputType == NPTypeCode.Double && outputType == inputType &&
-                result.size >= 512 && DoubleAsin.Supported &&
-                DoubleAsin.TryApply((double*)nd.Address + s.offset, (double*)result.Address, result.size))
-            {
-                GC.KeepAlive(nd);
-                return result;
-            }
-
-            ExecuteUnaryKernel(kernel, nd, result);
+            RunDenseUnary(key, kernel, (byte*)nd.Address + s.offset * nd.dtypesize, (byte*)result.Address, result.size, result.size);
+            GC.KeepAlive(nd);
             return result;
         }
 

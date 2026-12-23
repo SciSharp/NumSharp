@@ -82,11 +82,21 @@ namespace NumSharp.Backends.Kernels
         internal static long WritePrefix(NDArray y, NDArray x, NDArray result)
         {
             System.Diagnostics.Debug.Assert(result.size > 0 && y.size == result.size && x.size == result.size);
-            byte* a = (byte*)y.Address + y.Shape.offset * y.itemsize;
-            byte* b = (byte*)x.Address + x.Shape.offset * x.itemsize;
-            void* dst = result.Address;
-            long n = result.size;
-            return y.typecode switch
+            return WritePrefix(y.typecode, (byte*)y.Address + y.Shape.offset * y.itemsize, (byte*)x.Address + x.Shape.offset * x.itemsize,
+                result.Address, result.size);
+        }
+
+        /// <summary>Reads the angles of a dense run of small coordinates from the table.</summary>
+        /// <param name="type">The coordinates' integer dtype; the angles have the dtype of its default loop.</param>
+        /// <param name="a">The first ordinate.</param>
+        /// <param name="b">The first abscissa.</param>
+        /// <param name="dst">The first angle.</param>
+        /// <param name="n">The number of pairs, at least 1.</param>
+        /// <returns>The pairs before the first with a coordinate outside the table, 0 for a dtype without one: the ordinary loop
+        ///     goes on from there.</returns>
+        internal static long WritePrefix(NPTypeCode type, byte* a, byte* b, void* dst, long n)
+        {
+            return type switch
             {
                 NPTypeCode.Boolean => Lookup(a, b, (Half*)dst, n, Halves, 1),
                 NPTypeCode.Byte => Lookup(a, b, (Half*)dst, n, Halves),

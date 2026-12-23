@@ -198,23 +198,34 @@ namespace NumSharp.Backends.Kernels
             return table;
         }
 
+        /// <summary>Computes a dense run from a table, from the values it repeats, or with a vector function that has a domain.</summary>
+        /// <param name="input">The input's dtype.</param>
+        /// <param name="output">The output's dtype.</param>
+        /// <param name="src">The first input element.</param>
+        /// <param name="dst">The first output element; a miss may leave a part of the run written, so nothing may still have to
+        ///     read it.</param>
+        /// <param name="n">The elements of the run: 16 at least when the call has 512, for the probes of its first ones.</param>
+        /// <param name="total">The elements of the call the run is a piece of, or <paramref name="n"/>. They decide whether a table
+        ///     is worth building, so that a call cut into cache-sized pieces decides as the whole one does.</param>
+        /// <param name="kernel">The ordinary loop, for what the tables leave.</param>
+        /// <returns>False when the ordinary loop has to compute the whole run.</returns>
         internal bool TryApply(NPTypeCode input, NPTypeCode output,
-            byte* src, byte* dst, long n, UnaryKernel kernel)
+            byte* src, byte* dst, long n, long total, UnaryKernel kernel)
         {
             if (_op == UnaryOp.Sign && input is not (NPTypeCode.Decimal or NPTypeCode.Complex))
                 return false;
-            if (n < 512) return false;
+            if (total < 512) return false;
             if (_op == UnaryOp.Cbrt && input == output && CubeRoots.Supported(input))
             {
                 if (input == NPTypeCode.Single)
                 {
-                    if (n >= 4096 && n <= int.MaxValue && Runs((uint*)src, (uint*)dst, (int)n, kernel))
+                    if (total >= 4096 && n <= int.MaxValue && Runs((uint*)src, (uint*)dst, (int)n, kernel))
                         return true;
                     CubeRoots.Run((float*)src, (float*)dst, n);
                 }
                 else
                 {
-                    if (n >= 4096 && n <= int.MaxValue && Runs((ulong*)src, (ulong*)dst, (int)n, kernel))
+                    if (total >= 4096 && n <= int.MaxValue && Runs((ulong*)src, (ulong*)dst, (int)n, kernel))
                         return true;
                     CubeRoots.Run((double*)src, (double*)dst, n);
                 }
@@ -222,7 +233,7 @@ namespace NumSharp.Backends.Kernels
             }
             if (input == output && Exponentials.Supported(_op, input))
             {
-                if (n <= int.MaxValue && (n >= 4096 || _op == UnaryOp.Expm1) &&
+                if (n <= int.MaxValue && (total >= 4096 || _op == UnaryOp.Expm1) &&
                     (input == NPTypeCode.Single ? Runs((uint*)src, (uint*)dst, (int)n, kernel)
                                                : Runs((ulong*)src, (ulong*)dst, (int)n, kernel)))
                     return true;
@@ -239,7 +250,7 @@ namespace NumSharp.Backends.Kernels
             // Only extend the new operations to promoting integer loops. Keep
             // the existing thresholds and dispatch for floating-point inputs.
             if (input == output && (_op is UnaryOp.Cos or UnaryOp.Log ||
-                (n < 4096 && !(HasConstantTails || UseSmallDomain)))) return false;
+                (total < 4096 && !(HasConstantTails || UseSmallDomain)))) return false;
             if (output == NPTypeCode.Half && input is NPTypeCode.Boolean or NPTypeCode.Byte or NPTypeCode.SByte)
             {
                 var lookup = _bytes;
@@ -292,7 +303,7 @@ namespace NumSharp.Backends.Kernels
                 // Select the full table by the original call size. A short
                 // in-range prefix must not postpone construction on every call.
                 const int fullThreshold = 262144;
-                if (!table.IsValueCreated && (n < fullThreshold || UseSmallDomain))
+                if (!table.IsValueCreated && (total < fullThreshold || UseSmallDomain))
                 {
                     // A signed word plus 128 wraps into [0, 255] exactly
                     // for [-128, 127]. UInt16 and Char must fit [0, 127].
@@ -309,14 +320,14 @@ namespace NumSharp.Backends.Kernels
                                 ((float*)dst)[i] = p[128 + unchecked((short)x)];
                             }
                         if (i == n) return true;
-                        if (n < fullThreshold)
+                        if (total < fullThreshold)
                         {
                             Finish(kernel, (ushort*)src + i, (float*)dst + i, n - i);
                             return true;
                         }
                     }
                 }
-                if (n < fullThreshold && !table.IsValueCreated) return false;
+                if (total < fullThreshold && !table.IsValueCreated) return false;
                 fixed (float* values = table.Value)
                     for (long i = 0; i < n; i++) ((float*)dst)[i] = values[((ushort*)src)[i]];
                 return true;
@@ -470,8 +481,11 @@ namespace NumSharp.Backends.Kernels
             kernel(src, dst, &stride, &n, 1, n);
         }
 
-        internal bool CanUseWide(long n) => _op != UnaryOp.Sign && n >= 512 &&
-            (n >= 4096 || _wide.IsValueCreated ||
+        /// <summary>Whether a call over 32- or 64-bit integers reads a table of the function (<see cref="ApplyWide"/>).</summary>
+        /// <param name="total">The elements of the whole call.</param>
+        /// <returns>False when building the table would cost more than the call.</returns>
+        internal bool CanUseWide(long total) => _op != UnaryOp.Sign && total >= 512 &&
+            (total >= 4096 || _wide.IsValueCreated ||
              (Avx2.IsSupported && (_op is UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Tanh ||
                                    _op == UnaryOp.Cbrt || Logarithms.IsLog(_op) || Exponentials.IsExp(_op))));
 

@@ -32,13 +32,16 @@ using NumSharp.Backends.Kernels;
 // W; the scalar body is unchanged, so the vector path can only differ from it by a bug — which
 // the metamorphic sweep (NDEvaluateVectorTests) and the evaluate.jsonl tier catch.
 //
+// A tree that the plan refuses is not computed element by element for it: NDExpr.Routes.cs divides it by what computes each
+// node best, and asks this plan again about every part that goes in vectors. "Scalar" below is what THIS kernel would be.
+//
 // SAME-WIDTH trees (P5.3): when the non-bool dtypes differ but share ONE element size — an int64
 // comparison choosing between float64 branches, `np.where(f >= 0, price, 0)` — every node computes
 // at its OWN dtype in a full-width vector, and the masks cross dtypes by reinterpretation: an
 // all-ones / zero lane is the same bits as a Vector<long> or a Vector<double> mask, so the
 // crossing costs nothing (EmitReinterpret). Masks travel as Vector<W> (W = the root dtype, or a
 // non-bool input's when the root is bool), and only VALUE edges between two different dtypes are
-// refused (int64 → float64 rounds and has no AVX2 vector form): such a tree stays scalar. Before
+// refused (int64 → float64 rounds and has no AVX2 vector form). Before
 // this plan the tree ran the scalar body, whose `where` BRANCHES per element — 0.46x of the
 // unfused np.where on a random mask. Every same-width rule reduces to the uniform rule when the
 // node's dtype IS the lane, so the uniform plan's kernels are emitted exactly as before.
@@ -336,7 +339,7 @@ namespace NumSharp.Backends.Iteration
     internal static class NDExprVectorPlan
     {
         /// <summary>
-        /// Plan the v2 vector kernel for <paramref name="root"/>, or report that it must stay scalar.
+        /// Plan the v2 vector kernel for <paramref name="root"/>, or report that one such kernel cannot hold it.
         /// </summary>
         /// <param name="root">The typed expression tree.</param>
         /// <param name="inputTypes">Every input's dtype, hoisted parameters included, in input order.</param>
@@ -359,7 +362,7 @@ namespace NumSharp.Backends.Iteration
         /// constant lane mask via portable <c>Zero</c>/<c>AllBitsSet</c> in the prologue, so unlike a
         /// STREAMED bool operand it never needs the x86 byte→lane expansion.
         /// </param>
-        /// <returns>True when the tree vectorizes on THIS host; false sends it to the scalar shell.</returns>
+        /// <returns>True when one vector kernel holds the tree on THIS host; false leaves it to <see cref="NDExprRoutes"/>.</returns>
         internal static bool TryPlan(
             NDExpr root, NPTypeCode[] inputTypes, IReadOnlyDictionary<NDExpr, NPTypeCode> nodeTypes,
             out NPTypeCode lane, out bool mixedWidth, out bool sameWidth, bool[]? isParam = null)
@@ -629,7 +632,7 @@ namespace NumSharp.Backends.Iteration
         }
 
         /// <summary>
-        /// Whether every node of the tree has a v2 vector emit: one that has not makes the whole tree scalar. The typing pass
+        /// Whether every node of the tree has a v2 vector emit: one that has not cannot be in a vector kernel. The typing pass
         /// met every node once, so its table is the list of them, and a node that several others read is asked once.
         /// </summary>
         /// <param name="lane">The kernel's lane dtype W.</param>
@@ -644,14 +647,34 @@ namespace NumSharp.Backends.Iteration
         }
     }
 
+    /// <summary>How an expression's kernels are chosen. Everything but the first is for tests.</summary>
+    internal enum NDExprKernels : byte
+    {
+        /// <summary>As the vector plan, the plan of ways and its estimate decide.</summary>
+        Planned = 0,
+
+        /// <summary>One element after another, whatever better way there is.</summary>
+        ByElement,
+
+        /// <summary>Divided wherever some node has a better way than one element after another, also where the estimate finds that
+        /// it does not pay, and for inner loops of any length.</summary>
+        Divided,
+    }
+
     public abstract partial class NDExpr
     {
-        /// <summary>
-        /// Test / diagnostics hook: when set on the current thread, <see cref="CompileNumPy"/> compiles
-        /// scalar-only kernels (distinct cache key), so a vector-path result can be compared byte for
-        /// byte against the scalar body it must reproduce.
-        /// </summary>
-        [ThreadStatic] internal static bool ForceScalar;
+        /// <summary>Test hook of the calling thread: how the expressions it evaluates are compiled. Part of every cache's key, so a
+        /// test's kernels serve no other test.</summary>
+        [ThreadStatic] internal static NDExprKernels Kernels;
+
+        /// <summary>Whether the calling thread's expressions compute one element after another (<see cref="Kernels"/>), so that what
+        /// the vectors and the engine's loops give can be compared byte for byte with the scalar body. Setting it to false goes back
+        /// to the plan.</summary>
+        internal static bool ForceScalar
+        {
+            get => Kernels == NDExprKernels.ByElement;
+            set => Kernels = value ? NDExprKernels.ByElement : NDExprKernels.Planned;
+        }
 
         /// <summary>
         /// Whether this node, given its operands' vectors, has a v2 vector emit when the kernel's lane dtype is
@@ -661,7 +684,7 @@ namespace NumSharp.Backends.Iteration
         /// </summary>
         /// <param name="lane">The kernel's lane dtype W.</param>
         /// <param name="types">The typing pass's node→dtype table.</param>
-        /// <returns>False sends the whole tree to the scalar body.</returns>
+        /// <returns>False when no vector kernel holds the node; <see cref="WayOf"/> says what computes it then.</returns>
         internal abstract bool CanEmitVectorV2(NPTypeCode lane, IReadOnlyDictionary<NDExpr, NPTypeCode> types);
 
         /// <summary>
@@ -800,18 +823,49 @@ namespace NumSharp.Backends.Iteration
         {
             var my = types[this];
             if (my == NPTypeCode.Boolean)
-                return _op == BinaryOp.Add || _op == BinaryOp.Multiply ||
-                       _op == BinaryOp.BitwiseAnd || _op == BinaryOp.BitwiseOr || _op == BinaryOp.BitwiseXor;
-            // A Half tree vectorizes only the arithmetic four (widen-compute-narrow); a mixed op
-            // (power/mod/floor_divide/min-max/bitwise on Half) has no Vector256<ushort> body → scalar.
+                return LogicalOp is not null;
+            // A float16 tree is the arithmetic four and copysign over Vector256<ushort>; every other function of two float16s is a
+            // loop of the engine.
             if (lane == NPTypeCode.Half)
-                return my == NPTypeCode.Half && IsHalfVectorArith(_op);
+                return my == NPTypeCode.Half && HasVectorBodyAt(my);
             // Both children arrive at this node's dtype — the same dtype or a bool mask; a value edge
             // between two dtypes (int64 + float64) has no vector form (always true in the uniform plan).
             if (!NDExprVec.IsVectorEdge(types[_left], my) || !NDExprVec.IsVectorEdge(types[_right], my))
                 return false;
-            return IsSimdOp(_op) || IsVectorPower(my);
+            return HasVectorBodyAt(my);
         }
+
+        /// <summary>Whether this operation has a vector body over operands of its own dtype.</summary>
+        /// <param name="my">The node's dtype, not bool.</param>
+        /// <returns>False for an operation or a dtype that is computed one element after another, or by a loop of the
+        ///     engine.</returns>
+        private bool HasVectorBodyAt(NPTypeCode my)
+            => my == NPTypeCode.Half
+                ? (IsHalfVectorArith(_op) || _op == BinaryOp.CopySign) && DirectILKernelGenerator.FusedHalfArithAvailable
+                : DirectILKernelGenerator.CanUseSimd(my) && (IsSimdOp(_op) || IsVectorPower(my) || IsIntegerMaximum(my) || IsVectorShift(my)
+                                                              || _op == BinaryOp.CopySign && NDExprVec.IsFloatLane(my));
+
+        /// <summary>What the operation is between two truth values: NumPy's bool loops of add, fmax and bitwise_or are the logical or,
+        ///     those of multiply, fmin and bitwise_and the logical and.</summary>
+        private BinaryOp? LogicalOp => _op switch
+        {
+            BinaryOp.Add or BinaryOp.FMax or BinaryOp.BitwiseOr => BinaryOp.BitwiseOr,
+            BinaryOp.Multiply or BinaryOp.FMin or BinaryOp.BitwiseAnd => BinaryOp.BitwiseAnd,
+            BinaryOp.BitwiseXor => BinaryOp.BitwiseXor,
+            _ => null,
+        };
+
+        /// <summary>Whether this is fmax or fmin of integers, which have no NaN to ignore: the maximum or the minimum. (Those of
+        ///     float32 and float64 are statements of their own, NDExpr.Statements.cs.)</summary>
+        /// <param name="my">The node's dtype.</param>
+        /// <returns>True when they are.</returns>
+        private bool IsIntegerMaximum(NPTypeCode my) => _op is BinaryOp.FMax or BinaryOp.FMin && NDExprTypeRules.IsIntegerKind(my);
+
+        /// <summary>Whether this is a shift that this host has an instruction for, one count per lane.</summary>
+        /// <param name="my">The node's dtype.</param>
+        /// <returns>False for 8- and 16-bit integers, and for the arithmetic shift of an int64 without AVX-512.</returns>
+        private bool IsVectorShift(NPTypeCode my)
+            => _op is BinaryOp.LeftShift or BinaryOp.RightShift && DirectILKernelGenerator.ShiftVariableSupported(my, _op == BinaryOp.LeftShift);
 
         /// <summary>Whether this is a power with a vector body: any float32 / float64 one (pow itself runs lane by lane, but the
         /// rest of the tree stays in vectors around it), and an integer one that is a product or less.</summary>
@@ -862,15 +916,15 @@ namespace NumSharp.Backends.Iteration
         /// <inheritdoc/>
         internal override bool CanEmitVectorV2(NPTypeCode lane, IReadOnlyDictionary<NDExpr, NPTypeCode> types)
         {
-            // Phase 5 vectorizes only f16 ARITHMETIC (BinaryNode); a Half unary (abs/negate/square/
-            // rounding/transcendental) has no Vector256<ushort> body, so it keeps its whole tree scalar.
-            if (lane == NPTypeCode.Half)
-                return false;
             var my = types[this];
             var ct = types[_child];
+            // Of the float16 functions only those that leave their operand as it is have a body over Vector256<ushort>: the
+            // others are the engine's tables and bit kernels. A bool beside float16s is a mask like beside any other lanes.
+            if (my == NPTypeCode.Half || ct == NPTypeCode.Half)
+                return my == ct && IsIdentityAt(my);
             if (my == NPTypeCode.Boolean)
             {
-                if (_op == UnaryOp.LogicalNot || IsPredicateResult(_op))
+                if (_op == UnaryOp.LogicalNot || IsPredicateResult(_op) || IsSignPredicate(_op))
                     return true;
                 // invert / abs / floor / ceil / trunc on a bool are the identity (or logical not) on masks
                 return ct == NPTypeCode.Boolean && (_op == UnaryOp.BitwiseNot || _op == UnaryOp.Abs || IsRoundingOp(_op));
@@ -880,32 +934,52 @@ namespace NumSharp.Backends.Iteration
             // same-width one; the child arrives at that dtype (or as a bool mask), never converted.
             if (!NDExprVec.IsVectorEdge(ct, my))
                 return false;
-            // floor/ceil/round/trunc are the identity on integer lanes
-            if (IsRoundingOp(_op) && IsIntegerKind(my))
-                return true;
-            return IsSimdUnaryAt(_op, my);
+            return IsIdentityAt(my) || IsSimdUnaryAt(_op, my);
         }
+
+        /// <summary>Whether the function leaves values of a dtype as they are: floor, ceil, round and trunc of integers, the real part
+        ///     and the conjugate of a real number, np.positive. np.imag belongs to them although it is 0 there: neither computes
+        ///     anything from the operand.</summary>
+        /// <param name="my">The node's dtype.</param>
+        /// <returns>False for complex128, and for every function that computes something.</returns>
+        private bool IsIdentityAt(NPTypeCode my)
+            => _op == UnaryOp.Positive || my != NPTypeCode.Complex && _op is UnaryOp.Real or UnaryOp.Imag or UnaryOp.Conjugate
+               || IsRoundingOp(_op) && IsIntegerKind(my);
 
         // The float32 kernels ported from NumPy: a range reduction and a polynomial.
         /// <inheritdoc/>
         internal override int VectorWork(IReadOnlyDictionary<NDExpr, NPTypeCode> types)
-            => _op is UnaryOp.Exp or UnaryOp.Log or UnaryOp.Sin or UnaryOp.Cos or UnaryOp.Tanh ? NDExprParts.WorkOfAFunction : 1;
+            => _op is UnaryOp.Exp or UnaryOp.Exp2 or UnaryOp.Log or UnaryOp.Sin or UnaryOp.Cos or UnaryOp.Tanh ? NDExprParts.WorkOfAFunction : 1;
     }
 
     public sealed partial class CastNode
     {
-        // Scalar-only: the SIMD-widening cast lanes are Phase 5. Returning false forces the whole
-        // tree scalar (the plan needs every node).
+        // What a vector kernel does at every edge between a number and a mask: 1 and 0 of a bool, the truth of a number. Every
+        // other conversion changes the number of lanes or has no AVX2 form, and is the engine's loop.
         /// <inheritdoc/>
-        internal override bool CanEmitVectorV2(NPTypeCode lane, IReadOnlyDictionary<NDExpr, NPTypeCode> types) => false;
+        internal override bool CanEmitVectorV2(NPTypeCode lane, IReadOnlyDictionary<NDExpr, NPTypeCode> types)
+            => _target == types[_child]
+               || lane != NPTypeCode.Half && (_target == NPTypeCode.Boolean || types[_child] == NPTypeCode.Boolean);
     }
 
     public sealed partial class RoundNode
     {
-        // Scalar-only: the multi-step mul→rint→div composition (and the integer float64 round-trip /
-        // complex per-lane path) is not vectorized here. Forces the whole tree scalar.
         /// <inheritdoc/>
-        internal override bool CanEmitVectorV2(NPTypeCode lane, IReadOnlyDictionary<NDExpr, NPTypeCode> types) => false;
+        internal override bool CanEmitVectorV2(NPTypeCode lane, IReadOnlyDictionary<NDExpr, NPTypeCode> types)
+            => lane != NPTypeCode.Half && HasVectorBodyAt(types[this]);
+
+        // A multiplication, a rounding and a division.
+        /// <inheritdoc/>
+        internal override int VectorWork(IReadOnlyDictionary<NDExpr, NPTypeCode> types) => IsIntType(types[this]) ? 1 : 3;
+
+        /// <summary>Whether the node has a vector body: float32 and float64 where the runtime rounds a vector, and integers that no
+        ///     decimals are taken from. Integers rounded to tens go through float64 and back.</summary>
+        /// <param name="my">The node's dtype, which is its operand's.</param>
+        /// <returns>False for a node that is computed one element after another.</returns>
+        private bool HasVectorBodyAt(NPTypeCode my)
+            => NDExprVec.IsFloatLane(my)
+                ? DirectILKernelGenerator.RoundingVectorSimdAvailable(UnaryOp.Round, my)
+                : _decimals > 0 && IsIntType(my) && DirectILKernelGenerator.CanUseSimd(my);
     }
 
     public sealed partial class ComparisonNode

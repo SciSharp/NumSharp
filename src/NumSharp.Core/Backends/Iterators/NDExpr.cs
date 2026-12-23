@@ -1024,6 +1024,10 @@ namespace NumSharp.Backends.Iteration
 
         internal bool ByteMode => VectorLaneType == NPTypeCode.Boolean;
 
+        /// <summary>The element type of a mask's vector: the lane's, or the 16 bits of a float16 lane, which no vector type
+        /// takes. An operation between masks emitted for the lane's own CLR type fails there when the kernel runs.</summary>
+        internal Type MaskElement => DirectILKernelGenerator.GetSimdLaneType(VectorLaneType);
+
         /// <summary>
         /// P5.2 mixed-width vector mode (ndexpr-evaluate.md): nodes compute at their OWN dtype in a
         /// container of <c>elemCount·sizeof(dtype)</c> bytes — <c>Vector128</c> for a half-lane
@@ -1823,22 +1827,26 @@ namespace NumSharp.Backends.Iteration
                 // once the SIMD block ran); W-mode combines lane masks bitwise.
                 EmitVectorChildAs(il, ctx, _left, NPTypeCode.Boolean);
                 EmitVectorChildAs(il, ctx, _right, NPTypeCode.Boolean);
-                var logical = _op == BinaryOp.Add ? BinaryOp.BitwiseOr
-                            : _op == BinaryOp.Multiply ? BinaryOp.BitwiseAnd
-                            : _op;
+                var logical = LogicalOp!.Value;
                 if (ctx.ByteMode)
                 {
                     DirectILKernelGenerator.EmitVectorOperation(il, logical, NPTypeCode.Boolean);
                     return;
                 }
 
-                var clr = DirectILKernelGenerator.GetClrType(ctx.VectorLaneType);
+                var clr = ctx.MaskElement;
                 switch (logical)
                 {
                     case BinaryOp.BitwiseOr: NDExprVec.EmitOr(il, clr); return;
                     case BinaryOp.BitwiseAnd: NDExprVec.EmitAnd(il, clr); return;
                     default: NDExprVec.EmitXor(il, clr); return;
                 }
+            }
+
+            if (_op == BinaryOp.CopySign)
+            {
+                EmitVectorCopySign(il, ctx, my);
+                return;
             }
 
             if (my == NPTypeCode.Half)
@@ -1869,8 +1877,46 @@ namespace NumSharp.Backends.Iteration
                     EmitVectorChildAs(il, ctx, operand, my);
             }
 
+            if (IsVectorShift(my))
+            {
+                DirectILKernelGenerator.EmitShiftVectorBody(il, my, _op == BinaryOp.LeftShift);
+                return;
+            }
+
+            if (IsIntegerMaximum(my))
+            {
+                DirectILKernelGenerator.EmitVectorMinOrMax(il, isMax: _op == BinaryOp.FMax, my);
+                return;
+            }
+
             // Same NaN operand order as EmitScalar, so the vector body stays bit-for-bit the scalar body.
             DirectILKernelGenerator.EmitVectorOperationAt(il, _op, my, ctx.ContainerBits(my), NaNOrder(ctx));
+        }
+
+        /// <summary>Emits copysign: the first operand's bits but for the sign, which is the second's, a NaN's too.</summary>
+        /// <param name="il">The kernel's IL stream; one vector is left on its stack.</param>
+        /// <param name="ctx">The compile context.</param>
+        /// <param name="my">The node's dtype: float16, float32 or float64.</param>
+        private void EmitVectorCopySign(ILGenerator il, NDExprCompileContext ctx, NPTypeCode my)
+        {
+            var type = VectorMethodCache.V(DirectILKernelGenerator.VectorBits, DirectILKernelGenerator.GetSimdLaneType(my));
+            LocalBuilder magnitude = il.DeclareLocal(type), sign = il.DeclareLocal(type);
+            EmitVectorChildAs(il, ctx, _left, my);
+            il.Emit(OpCodes.Stloc, magnitude);
+            EmitVectorChildAs(il, ctx, _right, my);
+            il.Emit(OpCodes.Stloc, sign);
+            // -0.0 is the sign bit alone.
+            switch (my)
+            {
+                case NPTypeCode.Half: il.Emit(OpCodes.Ldc_I4, 0x8000); il.Emit(OpCodes.Conv_U2); break;
+                case NPTypeCode.Single: il.Emit(OpCodes.Ldc_R4, -0.0f); break;
+                default: il.Emit(OpCodes.Ldc_R8, -0.0); break;
+            }
+
+            DirectILKernelGenerator.EmitVectorCreate(il, my);
+            il.Emit(OpCodes.Ldloc, sign);
+            il.Emit(OpCodes.Ldloc, magnitude);
+            NDExprVec.EmitSelect(il, my);
         }
 
         /// <inheritdoc/>
@@ -1920,7 +1966,7 @@ namespace NumSharp.Backends.Iteration
         private static bool IsSimdUnaryAt(UnaryOp op, NPTypeCode t)
             => IsRoundingOp(op)
                 ? DirectILKernelGenerator.RoundingVectorSimdAvailable(op, t)
-                : (op == UnaryOp.Exp || op == UnaryOp.Log ||
+                : (op == UnaryOp.Exp || op == UnaryOp.Exp2 || op == UnaryOp.Log ||
                    op == UnaryOp.Sin || op == UnaryOp.Cos || op == UnaryOp.Tanh)
                     ? DirectILKernelGenerator.NumPyFloatKernelSimdAvailable(op, t)
                     // integer reciprocal is the sentinel'd C division (no vector integer divide);
@@ -1954,6 +2000,11 @@ namespace NumSharp.Backends.Iteration
         // below converts to outputType so the factory's Stind matches.
         private static bool IsPredicateResult(UnaryOp op)
             => op == UnaryOp.IsNan || op == UnaryOp.IsFinite || op == UnaryOp.IsInf;
+
+        /// <summary>The predicates that look at the sign too: np.signbit, np.isposinf, np.isneginf.</summary>
+        /// <param name="op">A function.</param>
+        /// <returns>True for one of the three.</returns>
+        private static bool IsSignPredicate(UnaryOp op) => op is UnaryOp.SignBit or UnaryOp.IsPosInf or UnaryOp.IsNegInf;
 
         // NumPy preserves integer dtypes through floor/ceil/round/trunc — the op
         // is an identity there (and Math.Floor has no integer overloads to call).
@@ -2152,10 +2203,16 @@ namespace NumSharp.Backends.Iteration
                 return;
             }
 
+            if (_op == UnaryOp.Imag)
+            {
+                NDExprVec.EmitZero(il, my);               // of a real number: zeros, whatever the operand is
+                return;
+            }
+
             // my == lane: the child arrives at the lane dtype (a bool child becomes exact 1/0 lanes).
             EmitVectorChildAs(il, ctx, _child, my);
-            if (IsRoundingOp(_op) && IsIntegerKind(my))
-                return;                                   // floor/ceil/round/trunc are the identity on integers
+            if (IsIdentityAt(my))
+                return;
             if (_op == UnaryOp.Negate && NDExprVec.IsFloatLane(my))
                 DirectILKernelGenerator.EmitFusedNegate(il, my, DirectILKernelGenerator.VectorBits);
             else
@@ -2177,6 +2234,9 @@ namespace NumSharp.Backends.Iteration
                         return;
                     case UnaryOp.IsNan:
                     case UnaryOp.IsInf:
+                    case UnaryOp.SignBit:
+                    case UnaryOp.IsPosInf:
+                    case UnaryOp.IsNegInf:
                         il.EmitCall(OpCodes.Call, VectorMethodCache.Zero(DirectILKernelGenerator.VectorBits, typeof(byte)), null);
                         return;
                     case UnaryOp.IsFinite:
@@ -2239,6 +2299,46 @@ namespace NumSharp.Backends.Iteration
                     NDExprVec.EmitReinterpret(il, childType, lane);
                     return;
 
+                case UnaryOp.IsPosInf:
+                case UnaryOp.IsNegInf:
+                    if (!NDExprVec.IsFloatLane(childType))
+                    {
+                        NDExprVec.EmitZero(il, lane);
+                        return;
+                    }
+                    ctx.EmitVector(il, _child);
+                    if (childType == NPTypeCode.Single)
+                        il.Emit(OpCodes.Ldc_R4, _op == UnaryOp.IsPosInf ? float.PositiveInfinity : float.NegativeInfinity);
+                    else
+                        il.Emit(OpCodes.Ldc_R8, _op == UnaryOp.IsPosInf ? double.PositiveInfinity : double.NegativeInfinity);
+                    DirectILKernelGenerator.EmitVectorCreate(il, childType);
+                    il.EmitCall(OpCodes.Call, VectorMethodCache.Equals(DirectILKernelGenerator.VectorBits, DirectILKernelGenerator.GetClrType(childType)), null);
+                    NDExprVec.EmitReinterpret(il, childType, lane);
+                    return;
+
+                case UnaryOp.SignBit:
+                {
+                    // The sign is the top bit of a signed integer and of a float alike, a NaN's and -0.0's too.
+                    var bits = childType switch
+                    {
+                        NPTypeCode.Single => NPTypeCode.Int32,
+                        NPTypeCode.Double => NPTypeCode.Int64,
+                        _ when NDExprTypeRules.IsSignedInteger(childType) => childType,
+                        _ => NPTypeCode.Empty,
+                    };
+                    if (bits == NPTypeCode.Empty)
+                    {
+                        NDExprVec.EmitZero(il, lane);      // a bool or an unsigned integer has none
+                        return;
+                    }
+                    ctx.EmitVector(il, _child);
+                    NDExprVec.EmitReinterpret(il, childType, bits);
+                    NDExprVec.EmitZero(il, bits);
+                    il.EmitCall(OpCodes.Call, VectorMethodCache.LessThan(DirectILKernelGenerator.VectorBits, DirectILKernelGenerator.GetClrType(bits)), null);
+                    NDExprVec.EmitReinterpret(il, bits, lane);
+                    return;
+                }
+
                 case UnaryOp.IsFinite:
                     if (!NDExprVec.IsFloatLane(childType) || childType == NPTypeCode.Boolean)
                     {
@@ -2274,8 +2374,8 @@ namespace NumSharp.Backends.Iteration
     /// computed at its own dtype and converted per element with <see cref="DirectILKernelGenerator.EmitConvertTo"/>
     /// — the exact conversion the engine's casts and every other node edge already use, which is why a
     /// <c>Cast</c> is byte-for-byte <c>np.evaluate(child).astype(target)</c> for in-range values.
-    /// SCALAR-ONLY for now (<see cref="CanEmitVectorV2"/> is false), deferring the widening cast lanes to
-    /// Phase 5; a tree containing a <c>Cast</c> therefore runs scalar end-to-end.
+    /// In a vector kernel it stands for a number's truth or a bool's 1 and 0; any other conversion runs in the engine's own
+    /// <c>astype</c> loop, block by block beside the kernels of the rest (NDExpr.Routes.cs).
     /// </summary>
     public sealed partial class CastNode : NDExpr
     {
@@ -2336,8 +2436,8 @@ namespace NumSharp.Backends.Iteration
             typeof(NumSharp.Utilities.NDComplexMath).GetMethod("RealPart", new[] { typeof(System.Numerics.Complex) })
             ?? throw new MissingMethodException(typeof(NumSharp.Utilities.NDComplexMath).FullName, "RealPart");
 
-        // Scalar-only: the SIMD-widening cast lanes are Phase 5. Keeping HasSimd false is
-        // consistent with CanEmitVectorV2 (the gate np.evaluate actually consults) returning false.
+        // The custom-op API's vector kernels have one dtype for every node, so nothing to convert; np.evaluate's ask
+        // CanEmitVectorV2.
         /// <inheritdoc/>
         internal override bool HasSimd => false;
 
@@ -2384,11 +2484,9 @@ namespace NumSharp.Backends.Iteration
             DirectILKernelGenerator.EmitAssignmentConversion(il, childType, _target);
         }
 
-        // Never invoked: CanEmitVectorV2 returns false, so no tree containing a CastNode takes the
-        // vector body. Kept as an explicit guard rather than a silent scalar fallback.
-        public override void EmitVector(ILGenerator il, NDExprCompileContext ctx)
-            => throw new InvalidOperationException(
-                "CastNode is scalar-only (Phase 5 adds the widening cast lanes); it must not reach the vector body.");
+        /// <inheritdoc/>
+        /// <remarks>To the same dtype, from a bool or to one: the plan admits no other cast.</remarks>
+        public override void EmitVector(ILGenerator il, NDExprCompileContext ctx) => EmitVectorChildAs(il, ctx, _child, _target);
 
         /// <summary>
         ///     Appends this cast to the legacy string key: the target's type code, and for a text target its whole descriptor
@@ -2416,8 +2514,8 @@ namespace NumSharp.Backends.Iteration
     /// <c>op2(rint(op1(x, f)), f)</c> with <c>f = 10^|decimals|</c> (mul→div for positive decimals,
     /// div→mul for negative), at the input's own float dtype for a float/complex child, at float64 (then
     /// cast back, wrapping) for an integer child with negative decimals, and as the identity for an
-    /// integer child with positive decimals. Scalar-only (<see cref="CanEmitVectorV2"/> false) — the
-    /// multi-step composition's SIMD form is deferred.
+    /// integer child with positive decimals. A <see cref="decimal"/>, which NumPy does not have, is rounded
+    /// in base ten as np.round does it, without losing a digit.
     /// </summary>
     public sealed partial class RoundNode : NDExpr
     {
@@ -2449,6 +2547,9 @@ namespace NumSharp.Backends.Iteration
         private static readonly System.Reflection.ConstructorInfo s_complexCtor =
             typeof(System.Numerics.Complex).GetConstructor(new[] { typeof(double), typeof(double) })
             ?? throw new MissingMethodException(typeof(System.Numerics.Complex).FullName, ".ctor(double,double)");
+        private static readonly System.Reflection.MethodInfo s_roundDecimal =
+            typeof(DefaultEngine).GetMethod(nameof(DefaultEngine.RoundDecimalScalar), System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)
+            ?? throw new MissingMethodException(typeof(DefaultEngine).FullName, nameof(DefaultEngine.RoundDecimalScalar));
         private static readonly System.Reflection.MethodInfo s_floatToHalf =
             typeof(Half).GetMethod("op_Explicit", new[] { typeof(float) })
             ?? throw new MissingMethodException(typeof(Half).FullName, "op_Explicit(float)");
@@ -2479,7 +2580,7 @@ namespace NumSharp.Backends.Iteration
                t == NPTypeCode.Int64 || t == NPTypeCode.UInt64;
 
         // Push the constant f (a double) onto the stack at working dtype w (Double / Single / Half only —
-        // integer/decimal children round via the Double bridge, so w is never those here).
+        // integer children round via the Double bridge and decimals in base ten, so w is never those here).
         private static void EmitPushConst(ILGenerator il, double f, NPTypeCode w)
         {
             switch (w)
@@ -2534,21 +2635,46 @@ namespace NumSharp.Backends.Iteration
                 return;
             }
 
+            if (ct == NPTypeCode.Decimal)
+            {
+                // Through a double, which has 15 to 17 of a decimal's 28 digits, 12345678901234567890.12 became
+                // 12345678901234600000.
+                ctx.EmitScalar(il, _child);
+                il.Emit(OpCodes.Ldc_I4, _decimals);
+                il.EmitCall(OpCodes.Call, s_roundDecimal, null);
+                return;
+            }
+
             // Everything else — float (at its own dtype), integer with negative decimals (float64 bridge
-            // then cast BACK, wrapping), decimal (float64 bridge). Working dtype w: a float child rounds
-            // at its own precision; an integer/decimal child rounds in float64.
+            // then cast BACK, wrapping). Working dtype w: a float child rounds at its own precision; an
+            // integer child rounds in float64.
             NPTypeCode w = (ct == NPTypeCode.Half || ct == NPTypeCode.Single || ct == NPTypeCode.Double)
                 ? ct : NPTypeCode.Double;
             ctx.EmitScalar(il, _child);
-            DirectILKernelGenerator.EmitConvertTo(il, ct, w);   // int/decimal -> double; float ct==w no-op
+            DirectILKernelGenerator.EmitConvertTo(il, ct, w);   // int -> double; float ct==w no-op
             EmitRoundSequence(il, w);
-            DirectILKernelGenerator.EmitConvertTo(il, w, my);   // double -> int (WRAP) / decimal; float w==my no-op
+            DirectILKernelGenerator.EmitConvertTo(il, w, my);   // double -> int (WRAP); float w==my no-op
         }
 
-        // Never invoked: CanEmitVectorV2 returns false, so no tree containing a RoundNode vectorizes.
+        /// <inheritdoc/>
+        /// <remarks>The same three operations as <see cref="EmitRoundSequence"/>, each correctly rounded in either form.</remarks>
         public override void EmitVector(ILGenerator il, NDExprCompileContext ctx)
-            => throw new InvalidOperationException(
-                "RoundNode is scalar-only; it must not reach the vector body.");
+        {
+            var my = ctx.TypeOf(this);
+            ctx.EmitVector(il, _child);
+            if (IsIntType(my))
+                return;   // no decimals to take
+            Scale(_decimals > 0 ? BinaryOp.Multiply : BinaryOp.Divide);
+            DirectILKernelGenerator.EmitUnaryVectorOperation(il, UnaryOp.Round, my);
+            Scale(_decimals > 0 ? BinaryOp.Divide : BinaryOp.Multiply);
+
+            void Scale(BinaryOp op)
+            {
+                EmitPushConst(il, PowerOfTen(System.Math.Abs(_decimals)), my);
+                DirectILKernelGenerator.EmitVectorCreate(il, my);
+                DirectILKernelGenerator.EmitVectorOperation(il, op, my);
+            }
+        }
 
         /// <inheritdoc/>
         internal override void WriteNode(StringBuilder sb, NDExprSignature nodes)
@@ -2771,7 +2897,7 @@ namespace NumSharp.Backends.Iteration
             {
                 // Two bool masks compared in W-mode: the truth table on lane masks.
                 //   eq: a == b  ne: a ^ b  lt: ~a & b  le: ~a | b  gt: a & ~b  ge: a | ~b
-                var clr = DirectILKernelGenerator.GetClrType(lane);
+                var clr = ctx.MaskElement;
                 var vecType = VectorMethodCache.V(DirectILKernelGenerator.VectorBits, clr);
                 var locA = il.DeclareLocal(vecType);
                 var locB = il.DeclareLocal(vecType);
@@ -2908,7 +3034,7 @@ namespace NumSharp.Backends.Iteration
                     DirectILKernelGenerator.EmitVectorOperation(il, _isMin ? BinaryOp.BitwiseAnd : BinaryOp.BitwiseOr, NPTypeCode.Boolean);
                     return;
                 }
-                var clr = DirectILKernelGenerator.GetClrType(ctx.VectorLaneType);
+                var clr = ctx.MaskElement;
                 if (_isMin) NDExprVec.EmitAnd(il, clr); else NDExprVec.EmitOr(il, clr);
                 return;
             }
@@ -3202,7 +3328,7 @@ namespace NumSharp.Backends.Iteration
                 return;
             }
 
-            var clr = DirectILKernelGenerator.GetClrType(ctx.VectorLaneType);
+            var clr = ctx.MaskElement;
             switch (_op)
             {
                 case LogicalOp.And: NDExprVec.EmitAnd(il, clr); break;

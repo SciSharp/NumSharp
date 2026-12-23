@@ -82,8 +82,11 @@ namespace NumSharp.Backends.Iteration
         /// parameters and the literals. 0 when the kernel needs no block.</summary>
         internal readonly int AuxSlots;
 
-        /// <summary>True when compiled under the <see cref="NDExpr.ForceScalar"/> test hook (its own cache entry).</summary>
-        internal readonly bool ForcedScalar;
+        /// <summary>How it was compiled: anything but <see cref="NDExprKernels.Planned"/> is a test's (its own cache entry).</summary>
+        internal readonly NDExprKernels Kernels;
+
+        /// <summary>True when compiled under the <see cref="NDExpr.ForceScalar"/> test hook.</summary>
+        internal bool ForcedScalar => Kernels == NDExprKernels.ByElement;
 
         /// <summary>The fused elementwise kernel over the ITERATOR operands; null when the root is a reduction.</summary>
         internal readonly NDInnerLoopFunc Kernel;
@@ -257,7 +260,21 @@ namespace NumSharp.Backends.Iteration
         private NPTypeCode _nonzeroOperandType;
         private bool _nonzeroBoolOperandResolved;
 
-        private NDExprProgram(NDExpr bound, NPTypeCode[] inputTypes, bool[] isParam, bool forcedScalar,
+        /// <summary>Stores a program; <see cref="Build"/> and the methods it calls make them.</summary>
+        /// <param name="bound">The tree over numbered inputs.</param>
+        /// <param name="inputTypes">Every input's dtype.</param>
+        /// <param name="isParam">Per input, whether it is hoisted; null for none.</param>
+        /// <param name="kernels">How it was compiled.</param>
+        /// <param name="kernel">The elementwise kernel, or null when something else computes it.</param>
+        /// <param name="resultType">The result's dtype.</param>
+        /// <param name="reduce">The reduction at the root, or null.</param>
+        /// <param name="average">The weighted average at the root, or null.</param>
+        /// <param name="directOp">The np.* function the whole tree is, or default.</param>
+        /// <param name="textPlan">The stages of a tree over text, or null.</param>
+        /// <param name="statementPlan">The nodes evaluated as statements of their own, or null.</param>
+        /// <param name="steps">The nodes whose loop depends on a call's steps, or null.</param>
+        /// <param name="literals">The places of the literals, or null for none.</param>
+        private NDExprProgram(NDExpr bound, NPTypeCode[] inputTypes, bool[] isParam, NDExprKernels kernels,
             NDInnerLoopFunc kernel, NPTypeCode resultType, ReduceNode reduce,
             WeightedAverageNode average = null, NDExprDirectOp directOp = default, NDExprTextPlan textPlan = null,
             NDExprStatementPlan statementPlan = null, NDExprStepNodes steps = null, NDExprLiteralSlot[] literals = null)
@@ -268,7 +285,7 @@ namespace NumSharp.Backends.Iteration
             InputTypes = inputTypes;
             IsParam = isParam;
             ParamCount = isParam is null ? 0 : CountTrue(isParam);
-            ForcedScalar = forcedScalar;
+            Kernels = kernels;
             Kernel = kernel;
             ResultType = resultType;
             Reduce = reduce;
@@ -661,7 +678,7 @@ namespace NumSharp.Backends.Iteration
             if (isParam is not null && isParam.Length != inputTypes.Length)
                 throw new ArgumentException("parameter mask length must equal the input count.", nameof(isParam));
 
-            bool forcedScalar = NDExpr.ForceScalar;
+            var kernels = NDExpr.Kernels;
 
             // A reduction is root-only, whatever the inputs: checked before the text lowering too, so a misplaced
             // reduction is reported the same way over text and over numbers.
@@ -677,7 +694,7 @@ namespace NumSharp.Backends.Iteration
             {
                 var plan = NDExprTextPlan.Lower(bound, inputTypes);
                 var textResult = plan.ResolveResultType();
-                return new NDExprProgram(bound, inputTypes, isParam, forcedScalar, null, textResult, reduce: null,
+                return new NDExprProgram(bound, inputTypes, isParam, kernels, null, textResult, reduce: null,
                     textPlan: plan);
             }
 
@@ -692,25 +709,25 @@ namespace NumSharp.Backends.Iteration
             var resolved = bound.ResolveNumPyTypes(inputTypes, out var nodeTypes, zeroD);
             var statementPlan = NDExprStatementPlan.TryLower(bound, inputTypes, isParam, nodeTypes);
             if (statementPlan is not null)
-                return new NDExprProgram(bound, inputTypes, isParam, forcedScalar, null, resolved, reduce: null,
+                return new NDExprProgram(bound, inputTypes, isParam, kernels, null, resolved, reduce: null,
                     statementPlan: statementPlan);
 
             var steps = NDExprStepNodes.Of(bound, nodeTypes, isParam);
             if (bound is ReduceNode reduce)
-                return new NDExprProgram(bound, inputTypes, isParam, forcedScalar, null, resolved, reduce, steps: steps);
+                return new NDExprProgram(bound, inputTypes, isParam, kernels, null, resolved, reduce, steps: steps);
 
             // The weighted average reduces over TWO sub-trees; like a ReduceNode it carries no kernel of
             // its own (the host runs np.average's statement over the operands AvgValues / AvgWeights, or streams
             // its two sums). Its children may not themselves reduce — a reduction is root-only.
             if (bound is WeightedAverageNode avg)
-                return new NDExprProgram(bound, inputTypes, isParam, forcedScalar, null, resolved,
+                return new NDExprProgram(bound, inputTypes, isParam, kernels, null, resolved,
                     reduce: null, average: avg, steps: steps);
 
             var kernel = bound.CompileNumPy(inputTypes, isParam, out _, out var slots);
             // Phase 6.3: recognise a single-op-over-array-leaves root ONCE, here, so a cached program
             // carries the delegation plan and the per-call hot path is a single Kind != None check.
             var directOp = bound.AsDirectSingleOp();
-            return new NDExprProgram(bound, inputTypes, isParam, forcedScalar, kernel, resolved, null,
+            return new NDExprProgram(bound, inputTypes, isParam, kernels, kernel, resolved, null,
                 average: null, directOp: directOp, steps: steps, literals: slots);
         }
 
@@ -882,12 +899,12 @@ namespace NumSharp.Backends.Iteration
         /// <param name="operands">The input list collected over <paramref name="root"/> by the hash walk.</param>
         /// <param name="types">The dtype signature of the call.</param>
         /// <param name="mask">The parameter mask of the call (empty = none).</param>
-        /// <param name="forceScalar">The <see cref="NDExpr.ForceScalar"/> mode of the call.</param>
+        /// <param name="kernels">How the call's kernels are compiled.</param>
         /// <returns>The verified program, or null.</returns>
         internal static NDExprProgram TryFind(ulong hash, NDExpr root, NDExprOperandScratch operands,
-            ReadOnlySpan<NPTypeCode> types, ReadOnlySpan<bool> mask, bool forceScalar)
+            ReadOnlySpan<NPTypeCode> types, ReadOnlySpan<bool> mask, NDExprKernels kernels)
         {
-            if (s_entries.TryGetValue(hash, out var program) && Serves(program, root, operands, types, mask, forceScalar))
+            if (s_entries.TryGetValue(hash, out var program) && Serves(program, root, operands, types, mask, kernels))
             {
                 Interlocked.Increment(ref s_hits);
                 return program;
@@ -903,14 +920,14 @@ namespace NumSharp.Backends.Iteration
         /// <param name="operands">The scratch of the hash walk over <paramref name="root"/>.</param>
         /// <param name="types">The dtype signature of the call.</param>
         /// <param name="mask">The parameter mask of the call (empty = none).</param>
-        /// <param name="forceScalar">The <see cref="NDExpr.ForceScalar"/> mode of the call.</param>
+        /// <param name="kernels">How the call's kernels are compiled.</param>
         /// <returns>True when the mode, the signature, the mask and every node agree.</returns>
         /// <exception cref="InsufficientExecutionStackException">The tree is too deep for this thread
         /// (<see cref="NDExprStack"/>).</exception>
         private static bool Serves(NDExprProgram program, NDExpr root, NDExprOperandScratch operands,
-            ReadOnlySpan<NPTypeCode> types, ReadOnlySpan<bool> mask, bool forceScalar)
+            ReadOnlySpan<NPTypeCode> types, ReadOnlySpan<bool> mask, NDExprKernels kernels)
         {
-            if (program.ForcedScalar != forceScalar || !program.SignatureEquals(types, mask)
+            if (program.Kernels != kernels || !program.SignatureEquals(types, mask)
                                                     || !operands.Revisits.SequenceEqual(program.Revisits))
                 return false;
             operands.BeginComparing();
@@ -938,7 +955,7 @@ namespace NumSharp.Backends.Iteration
             }
 
             var first = s_entries.GetOrAdd(hash, program);
-            if (ReferenceEquals(first, program) || Serves(first, root, operands, program.InputTypes, program.IsParam, program.ForcedScalar))
+            if (ReferenceEquals(first, program) || Serves(first, root, operands, program.InputTypes, program.IsParam, program.Kernels))
                 return first;
             // another structure with this hash: the two take turns
             s_entries[hash] = program;
@@ -1027,10 +1044,10 @@ namespace NumSharp.Backends.Iteration
         /// <exception cref="NotSupportedException">A reduction sits below the root, or nests another.</exception>
         internal NDExprProgram GetProgram(NDArray[] positional, out NDArray[] inputs, out NDExprSupply supply)
         {
-            bool forceScalar = ForceScalar;
+            var kernels = Kernels;
             var r = _resolved;
             supply = r?.OrNull;   // a tree's own: the same whatever it is evaluated over
-            if (r is not null && r.Program.ForcedScalar == forceScalar)
+            if (r is not null && r.Program.Kernels == kernels)
             {
                 if (positional is null)
                 {
@@ -1055,11 +1072,11 @@ namespace NumSharp.Backends.Iteration
             NDExprResolution resolved;
             try
             {
-                resolved = ResolveSlow(positional, forceScalar, out inputs);
+                resolved = ResolveSlow(positional, kernels, out inputs);
             }
             catch (InsufficientExecutionStackException)
             {
-                resolved = ResolveDeep(positional, forceScalar, out inputs);
+                resolved = ResolveDeep(positional, kernels, out inputs);
             }
 
             supply = resolved.OrNull;
@@ -1068,13 +1085,13 @@ namespace NumSharp.Backends.Iteration
 
         /// <summary><see cref="ResolveSlow"/> with a large stack, apart so that its closure costs no other call.</summary>
         /// <param name="positional">The positional operands, or null for the embedded-array form.</param>
-        /// <param name="forceScalar">Whether the <see cref="ForceScalar"/> test hook is on.</param>
+        /// <param name="kernels">How the kernels are compiled.</param>
         /// <param name="inputs">Receives the input list the program evaluates against.</param>
         /// <returns>The program serving this root for these inputs, and the objects it calls.</returns>
-        private NDExprResolution ResolveDeep(NDArray[] positional, bool forceScalar, out NDArray[] inputs)
+        private NDExprResolution ResolveDeep(NDArray[] positional, NDExprKernels kernels, out NDArray[] inputs)
         {
             NDArray[] found = null;
-            var program = NDExprStack.OnLargeStack(() => ResolveSlow(positional, forceScalar, out found));
+            var program = NDExprStack.OnLargeStack(() => ResolveSlow(positional, kernels, out found));
             inputs = found;
             return program;
         }
@@ -1085,7 +1102,7 @@ namespace NumSharp.Backends.Iteration
         /// a miss, and publish the resolution on the root.
         /// </summary>
         /// <param name="positional">The positional operands, or null for the embedded-array form.</param>
-        /// <param name="forceScalar">Whether the <see cref="ForceScalar"/> test hook is on (its own program).</param>
+        /// <param name="kernels">How the kernels are compiled: another way is another program.</param>
         /// <param name="inputs">Receives the input list the program evaluates against.</param>
         /// <returns>The program serving this root for these inputs, and the objects it calls.</returns>
         /// <exception cref="ArgumentException">The tree mixes binding styles: embedded arrays with an operand list, or
@@ -1094,7 +1111,7 @@ namespace NumSharp.Backends.Iteration
         /// <exception cref="NotSupportedException">A reduction sits below the root, or nests another.</exception>
         /// <exception cref="InsufficientExecutionStackException">The tree is too deep for this thread
         /// (<see cref="NDExprStack"/>).</exception>
-        private NDExprResolution ResolveSlow(NDArray[] positional, bool forceScalar, out NDArray[] inputs)
+        private NDExprResolution ResolveSlow(NDArray[] positional, NDExprKernels kernels, out NDArray[] inputs)
         {
             var scratch = Scratch;
             try
@@ -1135,8 +1152,8 @@ namespace NumSharp.Backends.Iteration
                 if (!anyParam || allParam)
                     mask = default;
 
-                ulong hash = FinishHash(ref h, types, mask, forceScalar);
-                var program = NDExprProgramCache.TryFind(hash, this, scratch, types, mask, forceScalar);
+                ulong hash = FinishHash(ref h, types, mask, kernels);
+                var program = NDExprProgramCache.TryFind(hash, this, scratch, types, mask, kernels);
                 if (program is null)
                 {
                     program = BuildFor(sources, embedded && inputs.Length != 0 ? null : types.ToArray(), mask.IsEmpty ? null : mask.ToArray(), allParam, scratch);
@@ -1221,14 +1238,19 @@ namespace NumSharp.Backends.Iteration
         /// <summary>
         /// Close the structural hash with what else selects a program: the dtype signature (same tree,
         /// other dtypes → other kernel), the parameter mask (a hoisted input changes the emitted loads)
-        /// and the scalar/vector mode.
+        /// and how the kernels are compiled.
         /// </summary>
-        private static ulong FinishHash(ref NDExprStructureHasher h, ReadOnlySpan<NPTypeCode> types, ReadOnlySpan<bool> mask, bool forceScalar)
+        /// <param name="h">The hash of the structure so far.</param>
+        /// <param name="types">The dtype signature.</param>
+        /// <param name="mask">The parameter mask; empty for none.</param>
+        /// <param name="kernels">How the kernels are compiled.</param>
+        /// <returns>The hash a program is found under.</returns>
+        private static ulong FinishHash(ref NDExprStructureHasher h, ReadOnlySpan<NPTypeCode> types, ReadOnlySpan<bool> mask, NDExprKernels kernels)
         {
             h.Add((ulong)types.Length);
             for (int i = 0; i < types.Length; i++)
                 h.Add((ulong)types[i] | (mask.IsEmpty || !mask[i] ? 0UL : 1UL << 32));
-            h.Add(forceScalar ? 1UL : 0UL);
+            h.Add((ulong)kernels);
             return h.Value;
         }
 
@@ -1292,22 +1314,22 @@ namespace NumSharp.Backends.Iteration
                     throw new ArgumentException(string.Create(CultureInfo.InvariantCulture, $"inputTypes[{i}] is not a storage dtype."), nameof(inputTypes));
 
             var types = (NPTypeCode[])inputTypes.Clone();
-            bool forceScalar = ForceScalar;
-            var resolved = NDExprStack.WithRoom(() => ProgramFor(types, forceScalar));
+            var kernels = Kernels;
+            var resolved = NDExprStack.WithRoom(() => ProgramFor(types, kernels));
             _resolved = resolved;
             return new CompiledExpression(this, resolved.Program, null, types, resolved.Sources, resolved.OrNull);
         }
 
         /// <summary>The program of a positional tree for one dtype signature, from the global cache or built now.</summary>
         /// <param name="operands">The dtype of each positional operand.</param>
-        /// <param name="forceScalar">Whether the <see cref="ForceScalar"/> test hook is on.</param>
+        /// <param name="kernels">How the kernels are compiled.</param>
         /// <returns>The program and where its inputs come from.</returns>
         /// <exception cref="ArgumentException">The tree embeds arrays.</exception>
         /// <exception cref="InvalidOperationException">A leaf names a position past the signature.</exception>
         /// <exception cref="NotSupportedException">A reduction sits below the root, or nests another.</exception>
         /// <exception cref="InsufficientExecutionStackException">The tree is too deep for this thread
         /// (<see cref="NDExprStack"/>).</exception>
-        private NDExprResolution ProgramFor(NPTypeCode[] operands, bool forceScalar)
+        private NDExprResolution ProgramFor(NPTypeCode[] operands, NDExprKernels kernels)
         {
             var scratch = Scratch;
             try
@@ -1320,10 +1342,10 @@ namespace NumSharp.Backends.Iteration
                 types[0] = NPTypeCode.Boolean;   // a tree of literals: see NDExprProgram.ReadsNothing
                 for (int i = 0; i < scratch.Count; i++)
                     types[i] = scratch.TypeOf(i, operands);
-                ulong hash = FinishHash(ref h, types, default, forceScalar);
+                ulong hash = FinishHash(ref h, types, default, kernels);
 
                 var sources = scratch.ToSources(operands.Length);
-                var program = NDExprProgramCache.TryFind(hash, this, scratch, types, default, forceScalar);
+                var program = NDExprProgramCache.TryFind(hash, this, scratch, types, default, kernels);
                 if (program is null)
                 {
                     program = BuildFor(sources, types, mask: null, overScalars: false, scratch);

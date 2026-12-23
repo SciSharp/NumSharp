@@ -167,6 +167,28 @@ namespace NumSharp.Backends.Iteration
         /// </summary>
         public Func<NDExpr, NDExpr> NodeInstead;
 
+        /// <summary>
+        /// Asked for every operand of an elementwise node (null in ordinary binding) with the node as it was, the operand's position
+        /// and the operand as the pass made it; the answer is what the node reads there. Unlike a rewrite of the operand itself it
+        /// can give two readers two things: the plan of a tree's parts writes out the conversions that only one of them makes
+        /// (NDExpr.Routes.cs). Null leaves the operand out, which only a bound of np.clip can be.
+        /// </summary>
+        public Func<NDExpr, int, NDExpr, NDExpr> OperandRewrite;
+
+        /// <summary>Binds one operand of a node.</summary>
+        /// <param name="reader">The node.</param>
+        /// <param name="index">The operand's position in it.</param>
+        /// <param name="operand">The operand, or null for one the node does without.</param>
+        /// <returns>What the bound node reads there; null for null, and for one that <see cref="OperandRewrite"/> leaves
+        /// out.</returns>
+        /// <exception cref="InsufficientExecutionStackException">The tree is too deep for this thread
+        /// (<see cref="NDExprStack"/>).</exception>
+        internal NDExpr Operand(NDExpr reader, int index, NDExpr operand)
+        {
+            var bound = operand?.BindArrays(this);
+            return bound is null || OperandRewrite is null ? bound : OperandRewrite(reader, index, bound);
+        }
+
         /// <summary>What this pass made of each node it has entered: the node itself, or the one that takes its place for
         /// everything that reads it.</summary>
         internal readonly NDExprNodeMap<NDExpr> Rebuilt = new();
@@ -381,7 +403,7 @@ namespace NumSharp.Backends.Iteration
     public sealed partial class BinaryNode
     {
         /// <inheritdoc/>
-        internal override NDExpr BindNode(NDExprBindContext ctx) => Over(_left.BindArrays(ctx), _right.BindArrays(ctx));
+        internal override NDExpr BindNode(NDExprBindContext ctx) => Over(ctx.Operand(this, 0, _left), ctx.Operand(this, 1, _right));
     }
 
     public sealed partial class UnaryNode
@@ -389,7 +411,7 @@ namespace NumSharp.Backends.Iteration
         /// <inheritdoc/>
         internal override NDExpr BindNode(NDExprBindContext ctx)
         {
-            var c = _child.BindArrays(ctx);
+            var c = ctx.Operand(this, 0, _child);
             return ReferenceEquals(c, _child) ? this : new UnaryNode(_op, c);
         }
     }
@@ -416,7 +438,7 @@ namespace NumSharp.Backends.Iteration
         /// <inheritdoc/>
         internal override NDExpr BindNode(NDExprBindContext ctx)
         {
-            var c = _child.BindArrays(ctx);
+            var c = ctx.Operand(this, 0, _child);
             return ReferenceEquals(c, _child) ? this : new RoundNode(c, _decimals);
         }
     }
@@ -426,8 +448,8 @@ namespace NumSharp.Backends.Iteration
         /// <inheritdoc/>
         internal override NDExpr BindNode(NDExprBindContext ctx)
         {
-            var l = _left.BindArrays(ctx);
-            var r = _right.BindArrays(ctx);
+            var l = ctx.Operand(this, 0, _left);
+            var r = ctx.Operand(this, 1, _right);
             // The rebuilt node keeps the form (dropping it would let a factory's Any / All / CountNonzero of text lower as a
             // plain comparison).
             return ReferenceEquals(l, _left) && ReferenceEquals(r, _right)
@@ -441,8 +463,8 @@ namespace NumSharp.Backends.Iteration
         /// <inheritdoc/>
         internal override NDExpr BindNode(NDExprBindContext ctx)
         {
-            var l = _left.BindArrays(ctx);
-            var r = _right.BindArrays(ctx);
+            var l = ctx.Operand(this, 0, _left);
+            var r = ctx.Operand(this, 1, _right);
             return ReferenceEquals(l, _left) && ReferenceEquals(r, _right)
                 ? this
                 : new MinMaxNode(_isMin, l, r);
@@ -454,9 +476,9 @@ namespace NumSharp.Backends.Iteration
         /// <inheritdoc/>
         internal override NDExpr BindNode(NDExprBindContext ctx)
         {
-            var c = _cond.BindArrays(ctx);
-            var a = _a.BindArrays(ctx);
-            var b = _b.BindArrays(ctx);
+            var c = ctx.Operand(this, 0, _cond);
+            var a = ctx.Operand(this, 1, _a);
+            var b = ctx.Operand(this, 2, _b);
             return ReferenceEquals(c, _cond) && ReferenceEquals(a, _a) && ReferenceEquals(b, _b)
                 ? this
                 : new WhereNode(c, a, b, _dtype);
@@ -468,8 +490,8 @@ namespace NumSharp.Backends.Iteration
         /// <inheritdoc/>
         internal override NDExpr BindNode(NDExprBindContext ctx)
         {
-            var l = _left.BindArrays(ctx);
-            var r = _right.BindArrays(ctx);
+            var l = ctx.Operand(this, 0, _left);
+            var r = ctx.Operand(this, 1, _right);
             return ReferenceEquals(l, _left) && ReferenceEquals(r, _right)
                 ? this
                 : new LogicalNode(_op, l, r);

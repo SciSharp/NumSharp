@@ -57,13 +57,22 @@ namespace NumSharp.Backends.Kernels
         // The strided driver indexes the same padded table by raw Half bits.
         internal ushort[]? GetTable(long count) => GetKernel(count) is null ? null : _table.Value;
 
-        internal UnaryKernel? GetKernel(long count)
+        /// <summary>The loop that reads the table, for a call computed in one piece.</summary>
+        /// <param name="count">The call's elements.</param>
+        /// <returns>The loop, or null: the ordinary one computes them.</returns>
+        internal UnaryKernel? GetKernel(long count) => GetKernel(count, count);
+
+        /// <summary>The loop that reads the table, once the table exists or has earned its construction.</summary>
+        /// <param name="count">The elements about to be computed.</param>
+        /// <param name="total">The elements of the call they are a piece of.</param>
+        /// <returns>The loop, or null: the ordinary one computes them.</returns>
+        internal UnaryKernel? GetKernel(long count, long total)
         {
-            if (_table.IsValueCreated || count >= BuildThreshold)
+            if (_table.IsValueCreated || total >= BuildThreshold)
                 return _kernel;
             // Count at most one domain per call. Two 100K calls or 132 calls of
             // 1K elements can warm a table even in a process with no large arrays.
-            if (Override == 0 && count >= 512 &&
+            if (Override == 0 && total >= 512 &&
                 Interlocked.Add(ref _seen, Math.Min(count, DomainSize)) >= 2 * DomainSize)
                 return _kernel;
             return null;

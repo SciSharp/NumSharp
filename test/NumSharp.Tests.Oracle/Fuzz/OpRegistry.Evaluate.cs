@@ -42,6 +42,33 @@ namespace NumSharp.Tests.Fuzz
         /// <remarks>Flows with the test that sets it, so a tier replaying at the same time keeps the embedded form.</remarks>
         internal static readonly AsyncLocal<bool> EvaluatesPositionally = new();
 
+        /// <summary>
+        ///     How the replay's expressions are compiled (<see cref="NDExpr.Kernels"/>). A tier runs again with every one divided by the
+        ///     ways of its nodes, and with every one computed element by element: neither shows in an answer.
+        /// </summary>
+        /// <remarks>Flows with the test that sets it, like <see cref="EvaluatesPositionally"/>.</remarks>
+        internal static readonly AsyncLocal<NDExprKernels> EvaluatesWith = new();
+
+        /// <summary>Runs one case under <see cref="EvaluatesWith"/>.</summary>
+        /// <typeparam name="T">The kind of answer.</typeparam>
+        /// <param name="p">The case's parameters.</param>
+        /// <param name="ops">Its operands.</param>
+        /// <param name="evaluate">What runs it.</param>
+        /// <returns>The answer.</returns>
+        private static T WithItsKernels<T>(IReadOnlyDictionary<string, JsonElement> p, NDArray[] ops, Func<IReadOnlyDictionary<string, JsonElement>, NDArray[], T> evaluate)
+        {
+            // The engine's hook is the thread's, and a test's cases do not stay on one.
+            NDExpr.Kernels = EvaluatesWith.Value;
+            try
+            {
+                return evaluate(p, ops);
+            }
+            finally
+            {
+                NDExpr.Kernels = NDExprKernels.Planned;
+            }
+        }
+
         /// <summary>What stands first in every positional operand list and is read by no tree: shapes that go with hardly any
         ///     other, a dtype that would win every promotion, and text, which has rules of its own.</summary>
         private static readonly NDArray[] UnreadOperands =
@@ -73,7 +100,18 @@ namespace NumSharp.Tests.Fuzz
         private static NDExpr EvaluateLeaf(NDArray[] ops, int k, int nInputs)
             => EvaluatesPositionally.Value ? NDExpr.Input(nInputs - k) : NDExpr.Arr(ops[k]);
 
-        internal static NDArray EvaluateFromCorpus(IReadOnlyDictionary<string, JsonElement> p, NDArray[] ops)
+        /// <summary>Evaluates one case whose answer is an array.</summary>
+        /// <param name="p">The case's parameters: the expression, and <c>out</c>, <c>dtype</c> or <c>order</c>.</param>
+        /// <param name="ops">Its operands, the output last when there is one.</param>
+        /// <returns>The answer.</returns>
+        /// <exception cref="Exception">Whatever np.evaluate raises, which an error case is compared by.</exception>
+        internal static NDArray EvaluateFromCorpus(IReadOnlyDictionary<string, JsonElement> p, NDArray[] ops) => WithItsKernels(p, ops, EvaluateArray);
+
+        /// <summary>The body of <see cref="EvaluateFromCorpus"/>, under the replay's kernels.</summary>
+        /// <param name="p">The case's parameters.</param>
+        /// <param name="ops">Its operands.</param>
+        /// <returns>The answer.</returns>
+        private static NDArray EvaluateArray(IReadOnlyDictionary<string, JsonElement> p, NDArray[] ops)
         {
             bool hasOut = p.TryGetValue("out", out var o) && o.ValueKind == JsonValueKind.True;
             int nInputs = hasOut ? ops.Length - 1 : ops.Length;
@@ -93,7 +131,19 @@ namespace NumSharp.Tests.Fuzz
             return np.evaluate(expr, operands, dtype: dtype, order: order);
         }
 
-        internal static NDArray[] EvaluateOutFromCorpus(IReadOnlyDictionary<string, JsonElement> p, NDArray[] ops)
+        /// <summary>Evaluates one case whose answer is several arrays: the output and its whole buffer, or a result and its
+        ///     strides.</summary>
+        /// <param name="p">The case's parameters.</param>
+        /// <param name="ops">Its operands, then the output and the mask where there are any.</param>
+        /// <returns>The answers.</returns>
+        /// <exception cref="Exception">Whatever np.evaluate raises, which an error case is compared by.</exception>
+        internal static NDArray[] EvaluateOutFromCorpus(IReadOnlyDictionary<string, JsonElement> p, NDArray[] ops) => WithItsKernels(p, ops, EvaluateArrays);
+
+        /// <summary>The body of <see cref="EvaluateOutFromCorpus"/>, under the replay's kernels.</summary>
+        /// <param name="p">The case's parameters.</param>
+        /// <param name="ops">Its operands.</param>
+        /// <returns>The answers.</returns>
+        private static NDArray[] EvaluateArrays(IReadOnlyDictionary<string, JsonElement> p, NDArray[] ops)
         {
             // params["strides"] = true (block C18): the result and its strides in elements, 0 along an axis of one element.
             if (p.TryGetValue("strides", out var strides) && strides.ValueKind == JsonValueKind.True)

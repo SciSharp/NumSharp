@@ -26,16 +26,18 @@ NDArray s = np.evaluate(NDExpr.Sum((NDExpr)a * b), @out: x);        // one-pass 
 Sources: `Backends/Iterators/NDExpr.cs` (nodes and emission), `NDExpr.Nodes.cs` (what a node is to every pass),
 `NDExpr.SharedNodes.cs` (a node several others read), `NDExpr.Steps.cs` (power and clip over an operand that stands still),
 `NDExpr.Clip.cs` and `NDExpr.Select.cs` (np.clip's and np.select's node), `NDExpr.Layouts.cs` (how the results of NumPy's
-statements lie in memory), `NDExpr.Blocks.cs` (a large tree as several kernels),
-`NDExpr.DeepTrees.cs` (stack for the passes), `NDExpr.Typing.cs` (the per-node result_type pass),
+statements lie in memory), `NDExpr.Blocks.cs` (a tree as several parts), `NDExpr.Routes.cs` (what computes each node),
+`NDExpr.Costs.cs` (whether that pays), `NDExpr.DeepTrees.cs` (stack for the passes), `NDExpr.Typing.cs` (the per-node
+result_type pass),
 `NDExpr.Evaluate.cs` (array leaves, binding, operators, `NDExprReduceKind`), `NDExpr.Reductions.cs` (the reductions:
 factories, arguments, `ReduceNode`, `WeightedAverageNode`), `NDExpr.Statements.cs` and `NDExpr.StatementOperand.cs` (the
 parts that run as NumPy statements), `NDExpr.{Program,Structure,Params}.cs` (programs, the structural cache, parameters),
 and the host `Backends/Default/Math/DefaultEngine.Evaluate*.cs` (`.cs` the entry, the elementwise pass and the weighted
 average; `.Reduce.cs` the reductions' two routes; `.StatementPlan.cs` the statements before the kernel; `.Statements.cs` a
 statement's operand; `.Steps.cs` which loop NumPy runs; `.Layouts.cs` the memory order of a result; `.Stream.cs`, `.Stream.Product.cs`, `.ArgStream.cs`, `.MinMax.cs`, `.MinMaxAxis.cs` the streams;
-`.Trivial.cs`; `.Text.cs`). The kernels' loops: `Backends/Kernels/Direct/DirectILKernelGenerator.FusedLoop.cs`. Semantics are
-pinned in `NDEvaluateTests.cs`.
+`.Trivial.cs`; `.Text.cs`). The kernels' loops: `Backends/Kernels/Direct/DirectILKernelGenerator.FusedLoop.cs`; the engine's
+functions as inner loops: `DefaultEngine.InnerLoops.cs`, over any strides through `Backends/Kernels/StagedLoop.cs`. Semantics
+are pinned in `NDEvaluateTests.cs`.
 
 ## Nodes: one value, however many read it
 
@@ -120,6 +122,39 @@ pinned in `NDEvaluateTests.cs`.
 - Gates: `NDEvaluateLargeTreeTests` (random trees of 300 nodes, every length around vectors and blocks, all 256 patterns of
   four inputs, 300 arrays, 60,000 levels, NaN bits, delegates and exceptions in branches, the number of kernels and of methods
   compiled), `OpenBugs.NDExpr.KernelSize.cs` (the stack a kernel writes), corpus block C15.
+
+## The way of a node: vectors, the engine's loop, one element after another
+
+- A tree that the vector plan refuses (a function without a vector body, an edge between two dtypes, float16 or complex128
+  beside anything but arithmetic) is divided by the way of each node. `NDExprRoutes.TryPlan` asks `node.WayOf`: VECTORS, with
+  the neighbours whose vectors have as many lanes; ENGINE, the loop that the np.* function itself runs (`UnaryInnerLoop`,
+  `BinaryInnerLoop`, `ComparisonInnerLoop`, `WhereInnerLoop`, `CastInnerLoop`, `RoundInnerLoop`, `HalfClipInnerLoop`);
+  ELEMENTS, for what has no better loop anywhere, a delegate, a decimal, a branch that calls or raises. The parts run over the
+  blocks of `NDExprBlockLoop`, like a large tree's.
+- A function that gets a fast route in the engine gets it as an inner loop too; the emitter never gets a second implementation.
+  A new node class overrides `WayOf`. `NDEvaluateRouteTests.EveryFunction_HasAWayOfItsOwn` lists, per dtype, the functions
+  computed one element after another: a new one there slows down every expression it is written into.
+- An engine loop reads each operand at one dtype, which `NDExprWay.Reads` names; the plan writes the conversion out as a
+  `CastNode` that two readers of a value share. It may change nothing else: the plan compares every node's dtype afterwards and
+  gives up on a difference, and it leaves out a bound that np.clip drops for the dtype of the values, which would clip values
+  that were converted first.
+- `StagedLoop` makes an inner loop over any strides of a loop over adjacent elements (`DenseLoop`): blocks of 4 KB for a stepped
+  operand, one value for a repeated one if the loop says it takes it, one computed element for a chunk that repeats
+  altogether, a copy for an input that is the output too (a loop may store a part of its output and begin again). The `aux`
+  pointer of these loops is null or the address of the elements of the WHOLE call, which decide whether building a table pays.
+- A number (a literal, a 0-d operand, a formula of these) reaches an engine loop as a CELL, 16 bytes that are filled once per
+  inner loop (`NDExprBlockLoop.Cell`).
+- An estimate decides (`NDExprCosts`, picoseconds per element): `int8 * int64 + int64` is faster in one element kernel than with
+  its conversions stored and loaded again. And an inner loop of fewer than `NDExprBlockLoop.Fewest` elements (8 to 64) goes to an
+  element kernel of the whole tree, compiled when the first one is met. So a node needs its scalar body besides, with the same
+  bytes.
+- Between two masks emit with `ctx.MaskElement`: a float16 lane has no vector type, and an operation emitted for `Half` ends the
+  process when it runs.
+- `NDExpr.Kernels` (`Planned`, `ByElement`, `Divided`) is the tests' hook and part of every cache key. A new way is tested with
+  both forced ones: the oracle replays the whole `evaluate.jsonl` with each (`FuzzCorpusTests.EvaluateWith`).
+- Gates: `NDEvaluateRouteTests` (the ways, every function over every dtype, random expressions, every length around the loops'
+  limits, `out=` as an operand, numbers, threads), `StagedLoopTests`, `OpenBugs.NDExpr.ScalarTrees.cs` / `.EngineKernels.cs` (the
+  division of the measured formulas).
 
 ## Operands that stand still (`np.power`, `np.clip`)
 
@@ -324,7 +359,7 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
   operation written plainly leaves the choice to RyuJIT. Products run np.prod's own kernels over each block
   (`NumPyMultiplyLoops`; rows eight chains at a time). Gate:
   `NDEvaluateReductionTests.StreamedReductions_KeepTheirFunctionsNaN`.
-- The flat `Mean` of integers produces the child at its OWN dtype (a cast inside the tree would make its kernel scalar) and
+- The flat `Mean` of integers produces the child at its OWN dtype (a cast inside the tree would be a loop of its own) and
   sums it as integers while no partial sum can pass 2^53 (every order is exact), else as NumPy does: one pairwise sum per
   `np.getbufsize()` fill of the float64 cast (`np.setbufsize` changes the last bits in NumPy too).
 - `Any` / `All` / `CountNonzero` test `x != 0`; over a Boolean `x` that is typed by NEP 50 as an int64 compare (a scalar
@@ -362,19 +397,18 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
 ## Execution
 
 - Known limits, each pinned with its cause and a direction for the fix in `test/NumSharp.Tests/OpenBugs.NDExpr*.cs` (the
-  list: `tests.md`). The ones that decide how a new node or kernel should be written: the kernel is called once per innermost
-  row (no 2-D block form); a node is computed once per element of the RESULT, a function of a broadcast row or a 0-d operand
-  included; and a node without a vector body scalarizes the tree, so a function the engine has a kernel for is better run as
-  a statement, as float `FMax` is, than emitted.
+  list: `tests.md`). The one that decides how a new node or kernel should be written: the kernel is called once per innermost
+  row (no 2-D block form).
 - Repeated NDArray references deduplicate to one iterator operand; `out=` follows the ufunc rules; `ExecuteExpression`
   (Tier 3C) throws without EXTERNAL_LOOP (a per-element walk would be about 40× slower); `np.evaluate` configures the
   iterator itself.
 - The fused kernel vectorizes under one of three plans (`NDExpr.Vector.cs`, `NDExprVectorPlan.TryPlan`): UNIFORM (one
   non-bool dtype W; a Boolean node rides as a `Vector<W>` lane mask), MIXED-WIDTH (no Boolean node; half-lane dtypes
   widen exactly into the root's lane; 256-bit AVX2) and SAME-WIDTH (every non-bool dtype of one element size: each node
-  computes at its own dtype, a mask crosses dtypes by reinterpretation — `Where(int64 >= 0, float64, 0)`). A value edge
-  between two dtypes (int64 → float64 rounds) keeps the tree scalar, and the scalar body's `Where` BRANCHES per element
-  (a random mask mispredicts half the time: 0.46× the unfused np.where before the same-width plan). Every same-width rule
+  computes at its own dtype, a mask crosses dtypes by reinterpretation — `Where(int64 >= 0, float64, 0)`). None of them has a
+  value edge between two dtypes of one size (int64 → float64 rounds): such a tree is divided by the way of its nodes, as one
+  with a function without a vector body is (above). An element kernel's `Where` BRANCHES (a random mask mispredicts half the
+  time: 0.46× the unfused np.where), which is why a selection is a vector's or the engine's whenever it may be. Every same-width rule
   reduces to the uniform one when the node's dtype is W, so uniform kernels are emitted unchanged. Gate:
   `NDEvaluateVectorTests` (vector == scalar byte for byte, the plan verdicts).
 - Result layout is NumPy's. A fresh elementwise result of the caller's `order='K'` (the default) lies as the last of

@@ -1332,7 +1332,7 @@ A node's `SupportsSimd` determines whether Tier 3C emits the vector body:
 
 **Predicate / LogicalNot result handling.** Predicates (`IsNaN`/`IsFinite`/`IsInf`) and `LogicalNot` emit an I4 0/1 on the stack, not a value of the output dtype. `UnaryNode` detects these ops and inserts a trailing `EmitConvertTo(Int32, outType)` so the factory's final `Stind` matches. `LogicalNot` in particular routes through `EmitComparisonOperation(Equal, outType)` with an output-dtype zero literal: the `Ldc_I4_0 + Ceq` sequence is correct only for I4-width values (bool/byte/int16/int32), so the typed-zero comparison is what makes the result correct for Int64, Single, Double, and Decimal too.
 
-A tree's `SupportsSimd` is true only if **every** node in it does. One unsupported node demotes the whole tree to scalar-only: the kernel then computes one element at a time.
+A tree's `SupportsSimd` is true only if **every** node in it does. One unsupported node demotes the whole tree to scalar-only: the kernel then computes one element at a time. `np.evaluate` decides node by node instead; see [General expression fusion](#general-expression-fusion---npevaluate).
 
 ##### Caching and auto-keys
 
@@ -1614,6 +1614,16 @@ np.evaluate((NDExpr)a * b + c, @out: output);
 ```
 
 The result has the class NumPy's functions would give it: a `np.matrix` among the operands makes it a matrix, a reduction along an axis keeps the matrix's two dimensions, and `np.where` and `np.select` make a plain array. An expression is also an array-like: `np.asanyarray(expr)` computes it, and `expr + maskedArray` is masked arithmetic with its value.
+
+Each part of an expression runs in the fastest loop there is for it. Arithmetic, comparisons and selections over dtypes of one width share a vector kernel. A function with a loop of its own in the library (`Sign`, `Log2`, `Hypot`, every `float16` function, `Sin` of integers, which reads a table), a `Cast`, or a comparison of two dtypes runs in that same loop, and a `Call` or a `decimal` one element at a time. Such parts take turns over blocks that stay in the first-level cache, so an expression is as fast as its functions are on their own and still allocates no temporary of the operands' size:
+
+```csharp
+// Three loops, 16,384 elements: the multiply and the clip in vectors, then the library's float32 -> uint8 conversion.
+NDArray pixels = np.evaluate(NDExpr.Cast(NDExpr.Clip((NDExpr)image * 255f, 0, 255), np.uint8));
+
+// The int32 comparison makes bools, and a float64 kernel selects by them.
+NDArray masked = np.evaluate(NDExpr.Where((NDExpr)count >= 0, price, 0));
+```
 
 Elementwise fusion supports broadcasting, strided operands, overlap-safe `out=`, and buffered write-back when `out` needs a cast. A root `Sum`, `Prod`, `Min`, `Max`, or `Mean` fuses element evaluation with the reduction; reductions nested inside a larger elementwise expression are intentionally rejected and require two calls.
 

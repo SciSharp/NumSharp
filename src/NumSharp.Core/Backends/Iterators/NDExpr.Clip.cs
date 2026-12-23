@@ -161,12 +161,26 @@ namespace NumSharp.Backends.Iteration
         {
             var x = ctx.TypeOf(_x);
             bool lower = HasLower(x), upper = HasUpper(x);
-            EmitOperandAs(il, ctx, _x, to);
+            Emit(_x);
             if (lower)
-                EmitOperandAs(il, ctx, _lo, to);
+                Emit(_lo);
             if (upper)
-                EmitOperandAs(il, ctx, _hi, to);
+                Emit(_hi);
             return ModeOf(lower, upper);
+
+            void Emit(NDExpr operand)
+            {
+                if (to != NPTypeCode.Decimal || !lower || !upper)
+                {
+                    EmitOperandAs(il, ctx, operand, to);
+                    return;
+                }
+
+                // Between two bounds np.clip casts its operands to a decimal as astype does, which makes 0 of a NaN. With one it is
+                // np.maximum or np.minimum, which raise.
+                ctx.EmitScalar(il, operand);
+                DirectILKernelGenerator.EmitAssignmentConversion(il, ctx.TypeOf(operand), to);
+            }
         }
 
         /// <inheritdoc/>
@@ -219,7 +233,7 @@ namespace NumSharp.Backends.Iteration
                 return;
             }
 
-            var lane = DirectILKernelGenerator.GetClrType(ctx.VectorLaneType);
+            var lane = ctx.MaskElement;
             if (or)
                 NDExprVec.EmitOr(il, lane);
             else
@@ -237,6 +251,27 @@ namespace NumSharp.Backends.Iteration
                    && NDExprVec.IsVectorEdge(x, my)
                    && (!HasLower(x) || NDExprVec.IsVectorEdge(types[_lo], my))
                    && (!HasUpper(x) || NDExprVec.IsVectorEdge(types[_hi], my));
+        }
+
+        /// <inheritdoc/>
+        internal override NDExprWay WayOf(NDExprRouting routing)
+        {
+            NPTypeCode my = routing[this], x = routing[_x];
+            if (my == NPTypeCode.Boolean)
+                return NDExprWay.InVectors(my);
+            var reads = new NPTypeCode[OperandCount];
+            bool lower = HasLower(x), upper = HasUpper(x);
+            reads[0] = my;
+            if (lower)
+                reads[1] = my;
+            if (upper)
+                reads[^1] = my;
+            if (HasVectors(my) && DirectILKernelGenerator.CanEmitClipInnerVector(my))
+                return NDExprWay.InVectors(my, reads);
+            // The engine's loop reads every bound there is.
+            return my == NPTypeCode.Half && (lower || upper) && lower == _lo is not null && upper == _hi is not null
+                ? NDExprWay.ByEngine(DefaultEngine.HalfClipInnerLoop(lower, upper), reads)
+                : NDExprWay.ByElement;
         }
 
         // A float bound looks for NaN on both sides and blends: two operations' worth each.
@@ -289,7 +324,8 @@ namespace NumSharp.Backends.Iteration
         // ---- rewriting -----------------------------------------------------------------------
 
         /// <inheritdoc/>
-        internal override NDExpr BindNode(NDExprBindContext ctx) => Over(_x.BindArrays(ctx), _lo?.BindArrays(ctx), _hi?.BindArrays(ctx));
+        internal override NDExpr BindNode(NDExprBindContext ctx)
+            => Over(ctx.Operand(this, 0, _x), ctx.Operand(this, 1, _lo), ctx.Operand(this, _lo is null ? 1 : 2, _hi));
 
         /// <summary>This clip over other operands.</summary>
         /// <param name="x">The values.</param>

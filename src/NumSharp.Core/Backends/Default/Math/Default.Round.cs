@@ -386,7 +386,8 @@ namespace NumSharp.Backends
         /// <returns>The rounded decimal.</returns>
         /// <exception cref="OverflowError">A negative-decimals rescale whose product exceeds
         /// <see cref="decimal.MaxValue"/> (an extreme with no NumPy analog).</exception>
-        private static decimal RoundDecimalScalar(decimal x, int decimals)
+        /// <remarks>The kernels of expressions call it too (<see cref="RoundNode"/>).</remarks>
+        internal static decimal RoundDecimalScalar(decimal x, int decimals)
         {
             if (decimals > 0)
             {

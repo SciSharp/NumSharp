@@ -177,15 +177,14 @@ namespace NumSharp.Backends.Kernels
                 return true;
             }
 
-            // A Half tree: every operand AND the output must be Half (the plan keeps any Half tree
-            // with a comparison / where / bool operand / transcendental scalar, so only pure f16
-            // arithmetic reaches the vector shell — no bool masks to widen here).
+            // A Half tree is f16 arithmetic alone (the plan has no vector body for a comparison, a where or a function
+            // there), so its result is Half; a bool input is 1 and 0 to it, a mask of 16-bit lanes.
             if (laneType == NPTypeCode.Half)
             {
-                if (!FusedHalfArithAvailable)
+                if (!FusedHalfArithAvailable || operandTypes[^1] != NPTypeCode.Half)
                     return false;
                 foreach (var t in operandTypes)
-                    if (t != NPTypeCode.Half)
+                    if (t != NPTypeCode.Half && (t != NPTypeCode.Boolean || !FusedBoolInputMasksAvailable(laneType)))
                         return false;
                 return true;
             }
@@ -299,8 +298,8 @@ namespace NumSharp.Backends.Kernels
 
             // A Half operand's lane is Vector256<ushort> of its raw f16 bits, so the broadcast reads the
             // 2 bytes AS ushort (Ldind_U2) — EmitLoadIndirect(Half) would leave a Half struct, which
-            // Vector256.Create(ushort) can't consume. (opType == Half is guaranteed by FusedSimdViable.)
-            if (laneType == NPTypeCode.Half)
+            // Vector256.Create(ushort) can't consume.
+            if (opType == NPTypeCode.Half && laneType == NPTypeCode.Half)
             {
                 il.Emit(OpCodes.Ldloc, ptr);
                 il.Emit(OpCodes.Ldind_U2);
@@ -317,7 +316,7 @@ namespace NumSharp.Backends.Kernels
             }
 
             // bool operand in W-mode: *ptr != 0 ? AllBitsSet : Zero (the mask of a broadcast bool)
-            var clr = GetClrType(laneType);
+            var clr = GetSimdLaneType(laneType);
             var lblTrue = il.DefineLabel();
             var lblDone = il.DefineLabel();
             il.Emit(OpCodes.Ldloc, ptr);
@@ -411,7 +410,7 @@ namespace NumSharp.Backends.Kernels
                 8 => typeof(ulong),
                 _ => throw new NotSupportedException(string.Create(CultureInfo.InvariantCulture, $"lane size {size} has no bool mask expansion")),
             };
-            var clr = GetClrType(laneType);
+            var clr = GetSimdLaneType(laneType);
             if (produced != clr)
                 il.EmitCall(OpCodes.Call, VectorMethodCache.As(VectorBits, produced, clr), null);
         }

@@ -246,6 +246,30 @@ namespace NumSharp.Tests.Fuzz
             }
         }
 
+        /// <summary>
+        ///     The evaluate tier twice more: with every expression divided by the ways of its nodes (<c>NDExprRoutes</c>), the engine's
+        ///     loops beside vector and element kernels, and with every one computed element by element. The planner takes the first
+        ///     for long loops where it pays and the second for short ones, which most of the corpus' operands are; neither may show
+        ///     in an answer, its layout or its refusal.
+        /// </summary>
+        /// <param name="kernels">The <see cref="NumSharp.Backends.Iteration.NDExprKernels"/>, by name.</param>
+        /// <exception cref="AssertFailedException">A case differs from NumPy's answer.</exception>
+        [TestMethod]
+        [TestCategory("FuzzMatrix")]
+        [DataRow("Divided"), DataRow("ByElement")]
+        public void EvaluateWith(string kernels)
+        {
+            OpRegistry.EvaluatesWith.Value = Enum.Parse<NumSharp.Backends.Iteration.NDExprKernels>(kernels);
+            try
+            {
+                RunHostLibmCorpus("evaluate.jsonl");
+            }
+            finally
+            {
+                OpRegistry.EvaluatesWith.Value = default;
+            }
+        }
+
         [TestMethod]
         [TestCategory("FuzzMatrix")]
         public void Where() => RunCorpus("where.jsonl");

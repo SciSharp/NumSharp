@@ -144,6 +144,9 @@ namespace NumSharp.Backends.Kernels
                 Emit(ref _contiguous, "Run", EmitContiguous);
             }
 
+            /// <summary>Whether the kernel computes in vectors on this host; false for one element after another.</summary>
+            internal bool IsVector => _vector;
+
             /// <summary>
             /// Runs the kernel over one inner loop, through the method of the call's memory pattern.
             /// </summary>

@@ -733,18 +733,18 @@ namespace NumSharp.Backends.Iteration
             int hoisted = isParam is null ? 0 : Array.FindAll(isParam, static p => p).Length;
 
             // Distinct cache namespace from legacy Compile — same signature, different emission
-            // contract. A forced-scalar kernel is its own entry, and so is each parameter mask.
+            // contract. A kernel compiled for a test is its own entry, and so is each parameter mask.
             // (The mixed-width and same-width choices need no key component: each is a pure function
             // of the tree structure + input dtypes — both already in the key — and the host.)
-            string key = (cacheKey ?? DeriveCacheKey(inputTypes, resolved)) + (ForceScalar ? "|np|s" : "|np")
+            string key = (cacheKey ?? DeriveCacheKey(inputTypes, resolved)) + (Kernels switch { NDExprKernels.Planned => "|np", NDExprKernels.ByElement => "|np|s", _ => "|np|d" })
                                                                             + NDExprParamPlan.Create(inputTypes, isParam).KeySuffix;
 
             // A formula of numbers is computed before the loop, which reads it like a 0-d operand (NDExpr.Numbers.cs).
             var numbers = NDExprNumbers.Of(this, inputTypes, isParam, nodeTypes);
             if (numbers is null)
-                return CompileLoop(inputTypes, isParam, nodeTypes, resolved, key, divide, null, literals, hoisted);
+                return CompileLoop(inputTypes, isParam, nodeTypes, resolved, key, divide, ForceScalar, null, literals, hoisted);
             numbers.Tree.ResolveNumPyTypes(numbers.Types, out nodeTypes, numbers.IsParam);
-            return numbers.Tree.CompileLoop(numbers.Types, numbers.IsParam, nodeTypes, resolved, key, divide, numbers, literals, hoisted);
+            return numbers.Tree.CompileLoop(numbers.Types, numbers.IsParam, nodeTypes, resolved, key, divide, ForceScalar, numbers, literals, hoisted);
         }
 
         /// <summary>The rest of <see cref="CompileNumPy(NPTypeCode[], bool[], out NPTypeCode, out NDExprLiteralSlot[], string, bool)"/>:
@@ -754,7 +754,8 @@ namespace NumSharp.Backends.Iteration
         /// <param name="nodeTypes">The typing pass's table of this tree.</param>
         /// <param name="resolved">The tree's NumPy result dtype.</param>
         /// <param name="key">The kernel's cache key.</param>
-        /// <param name="divide">Whether a tree too large for one kernel becomes several.</param>
+        /// <param name="divide">Whether a tree that one kernel does not suit becomes several.</param>
+        /// <param name="byElement">Whether to compute one element after another, whatever better way there is.</param>
         /// <param name="numbers">The formulas, or null.</param>
         /// <param name="literals">The numbered literals of the tree and of its formulas.</param>
         /// <param name="hoisted">How many slots of the aux block come before theirs: the hoisted 0-d operands.</param>
@@ -762,7 +763,7 @@ namespace NumSharp.Backends.Iteration
         /// <exception cref="InsufficientExecutionStackException">The tree is too deep for this thread
         /// (<see cref="NDExprStack"/>).</exception>
         private NDInnerLoopFunc CompileLoop(NPTypeCode[] inputTypes, bool[]? isParam, Dictionary<NDExpr, NPTypeCode> nodeTypes,
-            NPTypeCode resolved, string key, bool divide, NDExprNumbers? numbers, NDExprLiteralSlot[] literals, int hoisted)
+            NPTypeCode resolved, string key, bool divide, bool byElement, NDExprNumbers? numbers, NDExprLiteralSlot[] literals, int hoisted)
         {
             var plan = NDExprParamPlan.Create(inputTypes, isParam);
             int nOps = plan.OperandCount;
@@ -777,13 +778,12 @@ namespace NumSharp.Backends.Iteration
             // dtype of one size, each node at its own dtype, masks reinterpreted between them) —
             // sameWidth then types each non-bool operand and parameter at its own dtype, full width.
             // See NDExpr.Vector.cs.
-            bool forceScalar = ForceScalar;
             NPTypeCode lane = NPTypeCode.Empty;
             bool mixedWidth = false;
             bool sameWidth = false;
             // isParam lets the plan tell a hoisted bool parameter (portable constant mask) from a
             // streamed bool operand (host-dependent x86 byte→lane expansion).
-            bool wantSimd = !forceScalar && NDExprVectorPlan.TryPlan(this, inputTypes, nodeTypes, out lane, out mixedWidth, out sameWidth, isParam);
+            bool wantSimd = !byElement && NDExprVectorPlan.TryPlan(this, inputTypes, nodeTypes, out lane, out mixedWidth, out sameWidth, isParam);
 
             int work = 0;
             bool looksAtSteps = false;
@@ -795,7 +795,8 @@ namespace NumSharp.Backends.Iteration
 
             if (divide && NDExprParts.TryCompile(this, inputTypes, isParam, nodeTypes, wantSimd, work,
                     static (part, types, isParam) => new(part.CompileNumPy(types, isParam, out _, out var its, divide: false), its),
-                    numbers, literals, hoisted) is { } loop)
+                    numbers, literals, hoisted,
+                    byElement ? null : () => CompileLoop(inputTypes, isParam, nodeTypes, resolved, key + "|e", divide: true, byElement: true, numbers, literals, hoisted)) is { } loop)
                 return DirectILKernelGenerator.CachedFusedLoop(key, loop);
 
             // The nodes that several others read, each kept in a local once computed (NDExpr.SharedNodes.cs); null for the

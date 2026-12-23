@@ -75,38 +75,37 @@ namespace NumSharp.Backends
             var result = NewArray(nd.GetTypeCode == NPTypeCode.Boolean ? NPTypeCode.SByte : nd.GetTypeCode, shape, false);
             if (s.size == 0) return result;
 
-            // NumPy loops_autovec.dispatch.c.src casts 1.0 / in back to the
-            // integer dtype. Preserve our pinned Windows zero results, including
-            // uint64 (that out-of-range cast differs between NumPy wheels).
+            if (dense)
+            {
+                IntegerReciprocals(nd.GetTypeCode, (byte*)nd.Address + s.offset * nd.dtypesize, (byte*)result.Address, s.size);
+                GC.KeepAlive(nd);
+                return result;
+            }
+
             switch (nd.GetTypeCode)
             {
                 case NPTypeCode.Boolean:
-                    BooleanReciprocals((byte*)nd.Address + s.offset, (byte*)result.Address, s, dense);
+                    BooleanReciprocals((byte*)nd.Address + s.offset, (byte*)result.Address, s);
                     break;
-                case NPTypeCode.SByte: Run<sbyte>(0); break;
-                case NPTypeCode.Byte: Run<byte>(0); break;
-                case NPTypeCode.Int16: Run<short>(0); break;
+                case NPTypeCode.SByte: Run<sbyte>(); break;
+                case NPTypeCode.Byte: Run<byte>(); break;
+                case NPTypeCode.Int16: Run<short>(); break;
                 case NPTypeCode.Char:
-                case NPTypeCode.UInt16: Run<ushort>(0); break;
-                case NPTypeCode.Int32: Run(int.MinValue); break;
-                case NPTypeCode.UInt32: Run(0u); break;
-                case NPTypeCode.Int64: Run(long.MinValue); break;
-                case NPTypeCode.UInt64: Run(1UL << 63); break;
+                case NPTypeCode.UInt16: Run<ushort>(); break;
+                case NPTypeCode.Int32: Run<int>(); break;
+                case NPTypeCode.UInt32: Run<uint>(); break;
+                case NPTypeCode.Int64: Run<long>(); break;
+                case NPTypeCode.UInt64: Run<ulong>(); break;
                 default: throw new NotSupportedException($"Integer reciprocal not supported for {nd.GetTypeCode}");
             }
             GC.KeepAlive(nd);
             return result;
 
-            void Run<T>(T zeroResult) where T : unmanaged, IBinaryInteger<T>
+            void Run<T>() where T : unmanaged, IBinaryInteger<T>
             {
                 T* src = (T*)nd.Address + s.offset;
                 T* dst = (T*)result.Address;
-                if (dense)
-                {
-                    IntegerReciprocals(src, dst, s.size, zeroResult);
-                    return;
-                }
-
+                T zeroResult = ReciprocalOfZero<T>();
                 long cols = s.dimensions[^1], step = s.strides[^1];
                 for (long i = 0; i < s.size; i += cols)
                 {
@@ -125,13 +124,55 @@ namespace NumSharp.Backends
             }
         }
 
-        private static unsafe void BooleanReciprocals(byte* src, byte* dst, Shape shape, bool dense)
+        /// <summary>NumPy's integer 1 / 0.</summary>
+        /// <typeparam name="T">The integer type.</typeparam>
+        /// <returns>The bit pattern an out-of-range float64 converts to: the least int32 or int64 (and its bits as a uint64), 0 for
+        ///     every other dtype.</returns>
+        /// <remarks>loops_autovec.dispatch.c.src casts 1.0 / in back to the integer dtype. These are the pinned Windows results;
+        ///     that cast differs between NumPy's wheels for uint64.</remarks>
+        private static T ReciprocalOfZero<T>() where T : unmanaged, IBinaryInteger<T>
+            => typeof(T) == typeof(int) ? T.CreateTruncating(int.MinValue)
+                : typeof(T) == typeof(long) || typeof(T) == typeof(ulong) ? T.CreateTruncating(long.MinValue)
+                : T.Zero;
+
+        /// <summary>Computes the reciprocals of a dense run of integers.</summary>
+        /// <param name="type">Their dtype; the results have it too, but bool's are int8.</param>
+        /// <param name="src">The first integer.</param>
+        /// <param name="dst">The first result.</param>
+        /// <param name="count">The number of elements.</param>
+        /// <exception cref="NotSupportedException"><paramref name="type"/> is not bool, char or an integer dtype.</exception>
+        private static unsafe void IntegerReciprocals(NPTypeCode type, byte* src, byte* dst, long count)
         {
-            long cols = dense ? shape.size : shape.dimensions[^1];
-            long step = dense ? 1 : shape.strides[^1];
+            switch (type)
+            {
+                case NPTypeCode.Boolean: BooleanReciprocals(src, dst, count); break;
+                case NPTypeCode.SByte: Run<sbyte>(); break;
+                case NPTypeCode.Byte: Run<byte>(); break;
+                case NPTypeCode.Int16: Run<short>(); break;
+                case NPTypeCode.Char:
+                case NPTypeCode.UInt16: Run<ushort>(); break;
+                case NPTypeCode.Int32: Run<int>(); break;
+                case NPTypeCode.UInt32: Run<uint>(); break;
+                case NPTypeCode.Int64: Run<long>(); break;
+                case NPTypeCode.UInt64: Run<ulong>(); break;
+                default: throw new NotSupportedException($"Integer reciprocal not supported for {type}");
+            }
+
+            void Run<T>() where T : unmanaged, IBinaryInteger<T>
+                => IntegerReciprocals((T*)src, (T*)dst, count, ReciprocalOfZero<T>());
+        }
+
+        /// <summary>Computes the reciprocals of a strided view of bools, row by row.</summary>
+        /// <param name="src">The view's first element.</param>
+        /// <param name="dst">The first result; they are written in C order.</param>
+        /// <param name="shape">The view's shape.</param>
+        private static unsafe void BooleanReciprocals(byte* src, byte* dst, Shape shape)
+        {
+            long cols = shape.dimensions[^1];
+            long step = shape.strides[^1];
             for (long i = 0; i < shape.size; i += cols)
             {
-                byte* row = dense ? src : src + FlatStrideOffset(i, shape.dimensions, shape.strides, shape.NDim);
+                byte* row = src + FlatStrideOffset(i, shape.dimensions, shape.strides, shape.NDim);
                 byte* output = dst + i;
                 if (step == 0)
                 {
@@ -145,17 +186,26 @@ namespace NumSharp.Backends
                     NumPyMinMaxReduce.CopyRun(output, 1, row, step, cols);
                     row = output;
                 }
-                // Boolean views can contain any nonzero byte, even 0xff.
-                long j = 0;
-                if (Vector.IsHardwareAccelerated)
-                    for (; j <= cols - Vector<byte>.Count; j += Vector<byte>.Count)
-                    {
-                        var bytes = Unsafe.ReadUnaligned<Vector<byte>>(row + j);
-                        Unsafe.WriteUnaligned(output + j, Vector.Min(bytes, Vector<byte>.One));
-                    }
-                for (; j < cols; j++)
-                    output[j] = row[j] == 0 ? (byte)0 : (byte)1;
+
+                BooleanReciprocals(row, output, cols);
             }
+        }
+
+        /// <summary>Computes the int8 reciprocals of a dense run of bools: themselves.</summary>
+        /// <param name="src">The first bool. Boolean views can contain any nonzero byte, even 0xff.</param>
+        /// <param name="dst">The first result; may be <paramref name="src"/>.</param>
+        /// <param name="count">The number of elements.</param>
+        private static unsafe void BooleanReciprocals(byte* src, byte* dst, long count)
+        {
+            long j = 0;
+            if (Vector.IsHardwareAccelerated)
+                for (; j <= count - Vector<byte>.Count; j += Vector<byte>.Count)
+                {
+                    var bytes = Unsafe.ReadUnaligned<Vector<byte>>(src + j);
+                    Unsafe.WriteUnaligned(dst + j, Vector.Min(bytes, Vector<byte>.One));
+                }
+            for (; j < count; j++)
+                dst[j] = src[j] == 0 ? (byte)0 : (byte)1;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

@@ -569,7 +569,8 @@ namespace NumSharp.Tests.Backends.Iterators
 
         /// <summary>
         ///     How many kernels an expression becomes: one up to twenty operations, then one for every sixteen or fewer, one for each
-        ///     function computed by a polynomial, and larger parts for an expression that computes element by element.
+        ///     function computed by a polynomial, and larger parts for an expression that computes element by element. A function that
+        ///     the engine computes is a part of its own beside these.
         /// </summary>
         /// <exception cref="Exception">The assertion framework's failure exception for another division.</exception>
         /// <remarks>What the measured costs rest on: a chain in one piece takes up to eleven times as long. Kernels are counted
@@ -580,7 +581,7 @@ namespace NumSharp.Tests.Backends.Iterators
         {
             using var x = Values(16, NPTypeCode.Double, 21);
             using var f = Values(16, NPTypeCode.Single, 22);
-            using var i = Values(16, NPTypeCode.Int32, 23);
+            using var z = Values(16, NPTypeCode.Complex, 23);
             NDExpr Chain(NDExpr t, int turns, Func<NDExpr, NDExpr> turn)
             {
                 for (int k = 0; k < turns; k++)
@@ -595,8 +596,8 @@ namespace NumSharp.Tests.Backends.Iterators
                              ("32 operations", Chain(x, 16, t => t * x + 1), 2), ("48 operations", Chain(x, 24, t => t * x + 1), 3),
                              ("2,000 operations", Chain(x, 1000, t => t * x + 1), 125), ("one exp", NDExpr.Exp(-(NDExpr)f) * 2, 1),
                              ("four exp in a row", Chain(f, 4, t => NDExpr.Exp(-t)), DirectILKernelGenerator.NumPyFloatKernelSimdAvailable(UnaryOp.Exp, NPTypeCode.Single) ? 4 : 1),
-                             ("60 operations over int32 and float64, no vector body", Chain(NDExpr.ATan2(x, i), 30, t => t * x + 1), 1),
-                             ("200 of them", Chain(NDExpr.ATan2(x, i), 100, t => t * x + 1), 4),
+                             ("60 operations over complex128, which has no vectors", Chain(z, 30, t => t * z + 1), 1), ("200 of them", Chain(z, 100, t => t * z + 1), 4),
+                             ("a sign and 60 operations", Chain(NDExpr.Sign(x), 30, t => t * x + 1), 5), ("a sign in the middle of 60", Chain(NDExpr.Sign(Chain(x, 15, t => t * x + 1)), 15, t => t * x + 1), 5),
                          })
                     KernelsOf(tree).Should().Be(kernels, what);
         }

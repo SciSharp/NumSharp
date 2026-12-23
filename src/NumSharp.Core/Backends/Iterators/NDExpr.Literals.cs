@@ -552,6 +552,22 @@ namespace NumSharp.Backends.Iteration
 #pragma warning restore NDW012
     }
 
+    public sealed partial class ConstNode
+    {
+        /// <summary>The value of a literal that is compiled in, as memory holds it at a dtype.</summary>
+        /// <param name="type">The dtype it took.</param>
+        /// <returns>Its bytes, zeros behind them.</returns>
+        /// <exception cref="OverflowException">A float has to become a decimal and does not fit one.</exception>
+        /// <exception cref="NotSupportedException">The dtype is no number.</exception>
+        internal unsafe (ulong Low, ulong High) BytesAt(NPTypeCode type)
+        {
+            ulong* bytes = stackalloc ulong[2];
+            bytes[0] = bytes[1] = 0;
+            _value.Write(SlotAt(type), (byte*)bytes);
+            return (bytes[0], bytes[1]);
+        }
+    }
+
     /// <summary>
     ///     A literal's place in a kernel's parameter block, after the 0-d operands: one for each dtype that a number has in the
     ///     expression.

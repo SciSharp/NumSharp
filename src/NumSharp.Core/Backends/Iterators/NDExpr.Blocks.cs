@@ -5,7 +5,7 @@ using NumSharp.Backends.Kernels;
 using NumSharp.Backends.Unmanaged.Pooling;
 
 // =============================================================================
-// NDExpr.Blocks.cs — a tree too large for one kernel runs as several, block by block
+// NDExpr.Blocks.cs — a tree that one kernel does not suit runs as several, block by block
 // =============================================================================
 //
 // One kernel per tree is the point of fusing: no temporary, one pass over memory. Past some twenty operations it stops
@@ -33,6 +33,11 @@ using NumSharp.Backends.Unmanaged.Pooling;
 // gives: a cut moves a value, it never changes the dtype it was computed at.
 //
 // A tree without a vector body has no register limit; it is cut into larger parts, for the sake of the stack alone.
+//
+// OR WHERE THE WAY CHANGES (NDExpr.Routes.cs). One vector kernel has one number of lanes and a body for each of its nodes. An
+// expression that does not fit in one is cut between the nodes that go different ways, however few they are: those of a vector kernel,
+// those of an element kernel, and one part for each node that the engine has a loop for. Under a few dozen elements the blocks would
+// cost more than they save, so such an expression keeps its element kernel for short inner loops, compiled when the first one comes.
 // =============================================================================
 
 namespace NumSharp.Backends.Iteration
@@ -65,6 +70,10 @@ namespace NumSharp.Backends.Iteration
         /// <summary>The most inputs a part may have, so that its loops can tell each one's memory pattern.</summary>
         private const int MaxInputs = DirectILKernelGenerator.FusedLoop.PatternInputs;
 
+        /// <summary>What <see cref="LanesOf"/> says of float16, whose vectors no other 2-byte dtype may share: its arithmetic widens
+        ///     them.</summary>
+        private const int HalfLanes = -2;
+
         /// <summary>One part: a node whose value other parts read, or the expression's root, with what is computed for it
         ///     alone.</summary>
         private sealed class Part
@@ -72,12 +81,34 @@ namespace NumSharp.Backends.Iteration
             /// <summary>The node whose value the part computes.</summary>
             internal readonly NDExpr Root;
 
+            /// <summary>The way its nodes go; null in an expression whose nodes all go one.</summary>
+            internal readonly NDExprWay Way;
+
+            private int _lanes;        // of its vectors, as LanesOf counts; 0 while it holds masks alone
             private int _work;
             private int _inputs = 1;   // an upper bound: every operand of its nodes but those that are nodes of the part
 
             /// <summary>Begins a part.</summary>
             /// <param name="root">The node whose value it computes.</param>
-            internal Part(NDExpr root) => Root = root;
+            /// <param name="way">That node's way, or null.</param>
+            internal Part(NDExpr root, NDExprWay way)
+            {
+                Root = root;
+                Way = way;
+            }
+
+            /// <summary>Its inputs, at most, and its output.</summary>
+            internal int Streams => _inputs + 1;
+
+            /// <summary>The bytes of a lane of its vectors.</summary>
+            internal int LaneBytes => Math.Max(1, Math.Abs(_lanes));
+
+            /// <summary>Whether a node goes the part's way: another of the same kernel, with as many lanes.</summary>
+            /// <param name="way">The node's way.</param>
+            /// <returns>False for a node of another kind, and always in a part that is a loop of the engine.</returns>
+            internal bool IsFor(NDExprWay way)
+                => way is null || way.Route == Way.Route && way.Route != NDExprRoute.Engine
+                               && (_lanes == 0 && LanesOf(way) != HalfLanes || LanesOf(way) == 0 && _lanes != HalfLanes || LanesOf(way) == _lanes);
 
             /// <summary>Whether another node fits.</summary>
             /// <param name="node">The node.</param>
@@ -89,13 +120,26 @@ namespace NumSharp.Backends.Iteration
 
             /// <summary>Takes a node in.</summary>
             /// <param name="node">The node.</param>
+            /// <param name="way">Its way, or null.</param>
             /// <param name="work">Its operations.</param>
-            internal void Take(NDExpr node, int work)
+            internal void Take(NDExpr node, NDExprWay way, int work)
             {
+                if (way is not null && _lanes == 0)
+                    _lanes = LanesOf(way);
                 _work += work;
                 _inputs += node.OperandCount - 1;
             }
         }
+
+        /// <summary>What two vector nodes must have in common to share a kernel.</summary>
+        /// <param name="way">A node's way.</param>
+        /// <returns>The bytes of a lane; 0 for a node over truth values, which fits in with any but float16's.</returns>
+        private static int LanesOf(NDExprWay way) => way.Lane switch
+        {
+            NPTypeCode.Boolean or NPTypeCode.Empty => 0,
+            NPTypeCode.Half => HalfLanes,
+            var lane => DirectILKernelGenerator.GetTypeSize(lane),
+        };
 
         /// <summary>What is known of a node when its turn comes: all its readers have had theirs.</summary>
         /// <param name="Part">The part of its readers, or null when they are in several.</param>
@@ -104,11 +148,12 @@ namespace NumSharp.Backends.Iteration
         private readonly record struct Readers(Part Part, bool Always);
 
         /// <summary>A part as an expression of its own.</summary>
-        /// <param name="Tree">The expression, over inputs numbered from 0.</param>
+        /// <param name="Tree">The expression, over inputs numbered from 0; null for a loop of the engine.</param>
         /// <param name="Types">Per input, its dtype.</param>
         /// <param name="IsParam">Per input, whether it is a hoisted 0-d parameter; null for none.</param>
         /// <param name="From">Per input, which input of the whole expression it is, or -1 - the number of the part whose value
-        ///     it is. Every source once.</param>
+        ///     it is; every source once. Per operand of an engine loop the same, or the cell a number is in
+        ///     (<see cref="NDExprBlockLoop.FirstCell"/> and below).</param>
         private readonly record struct Piece(NDExpr Tree, NPTypeCode[] Types, bool[] IsParam, int[] From);
 
         /// <summary>A compiled part.</summary>
@@ -116,17 +161,21 @@ namespace NumSharp.Backends.Iteration
         /// <param name="Literals">The numbers the kernel reads behind its parameters (NDExpr.Literals.cs).</param>
         internal readonly record struct Compiled(NDInnerLoopFunc Kernel, NDExprLiteralSlot[] Literals);
 
-        private readonly NDExpr _root;
+        private NDExpr _root;
         private readonly NPTypeCode[] _inputTypes;
         private readonly bool[] _isParam;
-        private readonly Dictionary<NDExpr, NPTypeCode> _types;
+        private Dictionary<NDExpr, NPTypeCode> _types;
         private readonly bool _vector;
         private readonly NDExprNumbers _numbers;
         private readonly NDExprLiteralSlot[] _literals;
         private readonly int _firstLiteral;
+        private NDExprRoutes _routes;                              // null in an expression whose nodes all go one way
         private readonly NDExprNodeMap<long> _workBelow = new();   // per node a part computes: its operations and those of all it reads
         private readonly NDExprNodeMap<bool> _raises = new();      // the nodes that raise for some values, or read one that does
         private readonly NDExprNodeMap<Part> _partOf = new();
+
+        /// <summary>Diagnostics: the last estimate this thread made, in picoseconds per element.</summary>
+        [ThreadStatic] internal static long LastSaving;
 
         /// <summary>Prepares the division of one expression.</summary>
         /// <param name="root">The expression, bound.</param>
@@ -151,7 +200,7 @@ namespace NumSharp.Backends.Iteration
         }
 
         /// <summary>
-        ///     Compiles an expression as several kernels, when it is too large for one.
+        ///     Compiles an expression as several kernels, when one does not suit it: it is too large, or its nodes go different ways.
         /// </summary>
         /// <param name="root">The expression, bound and typed.</param>
         /// <param name="inputTypes">Every input's dtype, parameters included.</param>
@@ -166,18 +215,85 @@ namespace NumSharp.Backends.Iteration
         /// <param name="literals">The numbers of the expression's literals, as they lie in the caller's parameter block; null for a
         ///     raw compile, whose literals are constants.</param>
         /// <param name="firstLiteral">The slots of the block before them: the hoisted 0-d operands.</param>
+        /// <param name="byElement">Compiles the whole expression to compute one element after another, for the inner loops that are
+        ///     too short for blocks; null where the nodes may not go ways of their own.</param>
         /// <returns>The loop over the parts, or null when one kernel does better.</returns>
         internal static unsafe NDInnerLoopFunc TryCompile(NDExpr root, NPTypeCode[] inputTypes, bool[] isParam,
             Dictionary<NDExpr, NPTypeCode> types, bool vector, int work, Func<NDExpr, NPTypeCode[], bool[], Compiled> compile,
-            NDExprNumbers numbers = null, NDExprLiteralSlot[] literals = null, int firstLiteral = 0)
+            NDExprNumbers numbers = null, NDExprLiteralSlot[] literals = null, int firstLiteral = 0, Func<NDInnerLoopFunc> byElement = null)
         {
+            var division = new NDExprParts(root, inputTypes, isParam, types, vector, numbers, literals, firstLiteral);
+            if (!vector && byElement is not null && division.TryPlanRoutes())
+            {
+                var routed = division.Divide(0, 0);
+                long saving = LastSaving = division.Saving(routed);
+                bool forced = NDExpr.Kernels == NDExprKernels.Divided;
+                if (saving >= NDExprCosts.WorthDividing || forced)
+                    return division.Compile(routed, compile, byElement, forced ? 1 : NDExprCosts.FewestElements(routed.Count, saving)).Run;
+                division = new NDExprParts(root, inputTypes, isParam, types, vector, numbers, literals, firstLiteral);
+            }
+
             // A quarter more than a part holds is cheaper left whole than cut.
             int most = vector ? VectorOperations : ScalarOperations;
             if (work <= most + most / 4)
                 return null;
-            var division = new NDExprParts(root, inputTypes, isParam, types, vector, numbers, literals, firstLiteral);
             var parts = division.Divide(work, most);
-            return parts.Count < 2 ? null : division.Compile(parts, compile).Run;
+            return parts.Count < 2 ? null : division.Compile(parts, compile, null, 0).Run;
+        }
+
+        /// <summary>
+        ///     Plans the ways of the nodes, when some of them have a better one than a kernel that computes one element after another.
+        /// </summary>
+        /// <returns>False when the expression stays as it is.</returns>
+        private bool TryPlanRoutes()
+        {
+            Collect();
+            if (NDExprRoutes.TryPlan(_root, _inputTypes, _isParam, _types, _raises) is not { } routes)
+                return false;
+            _routes = routes;
+            _root = routes.Tree;
+            _types = routes.Types;
+            return true;
+        }
+
+        /// <summary>
+        ///     What a division saves per element of a long inner loop, against one kernel that computes element by element
+        ///     (<see cref="NDExprCosts"/>).
+        /// </summary>
+        /// <param name="parts">The parts.</param>
+        /// <returns>Picoseconds; negative when that kernel is the cheaper one.</returns>
+        private long Saving(List<Part> parts)
+        {
+            // The node a value passes through is counted by the part that stores it and by the one that loads it.
+            long divided = 0;
+            foreach (var part in parts)
+                divided += part.Way.Route switch
+                {
+                    NDExprRoute.Elements => NDExprCosts.ElementLoop(part.Streams),
+                    NDExprRoute.Vectors => NDExprCosts.VectorLoop(part.Streams, part.LaneBytes),
+                    _ => 0,
+                };
+            long whole = NDExprCosts.ElementLoop(1 + _inputTypes.Length);
+            foreach (var type in _inputTypes)
+                whole += NDExprCosts.Load(type);
+            foreach (var node in _types.Keys)
+            {
+                if (node.IsLeaf || !IsComputedOnce(node))
+                    continue;
+                int byElement = NDExprCosts.ByElement(node, _types);
+                whole += byElement;
+                var route = _routes.Of(node).Route;
+                divided += route switch
+                {
+                    NDExprRoute.Elements => byElement,
+                    NDExprRoute.Vectors => NDExprCosts.InVectors(node, _types),
+                    _ => NDExprCosts.ByEngine(node, _types),
+                };
+                for (int k = 0; k < node.OperandCount && route == NDExprRoute.Elements; k++)
+                    divided += NDExprCosts.Load(_types.TryGetValue(node.OperandAt(k), out var type) ? type : NPTypeCode.Empty);
+            }
+
+            return whole - divided;
         }
 
         /// <summary>
@@ -193,17 +309,18 @@ namespace NumSharp.Backends.Iteration
         /// <summary>A node's operations, in the measure of its kind of kernel.</summary>
         /// <param name="node">The node.</param>
         /// <returns>At least 1 for a node that computes.</returns>
-        private int WorkOf(NDExpr node) => _vector ? node.VectorWork(_types) : 1;
+        private int WorkOf(NDExpr node)
+            => (_routes is null ? _vector : _routes.Of(node).Route == NDExprRoute.Vectors) ? node.VectorWork(_types) : 1;
 
         /// <summary>
-        ///     Assigns every node to a part.
+        ///     Looks at every node once: what it and all below it cost, which values differ from element to element, and which raise.
         /// </summary>
-        /// <param name="work">The expression's operations.</param>
-        /// <param name="most">The operations a part may have.</param>
-        /// <returns>The parts, each before the parts it reads.</returns>
-        private List<Part> Divide(int work, int most)
+        /// <returns>The operations of the heaviest node.</returns>
+        private int Collect()
         {
             int heaviest = 0;
+            _workBelow.Clear();
+            _raises.Clear();
             foreach (var node in NDExprSharedNodes.OperandsFirst(_root, out _))
             {
                 int its = WorkOf(node);
@@ -228,10 +345,25 @@ namespace NumSharp.Backends.Iteration
                     _raises.Set(node, true);
             }
 
-            // Parts of equal size: 40 operations make parts of 14, not two of 16 and one of 8. A function that is most of a part
-            // would find no room in smaller ones for the arithmetic around it.
-            int equal = (int)Math.Ceiling(work / Math.Ceiling(work / (double)most));
-            int limit = heaviest > equal / 2 ? most : equal;
+            return heaviest;
+        }
+
+        /// <summary>
+        ///     Assigns every node to a part.
+        /// </summary>
+        /// <param name="work">The expression's operations; not looked at when its nodes go different ways, which decide.</param>
+        /// <param name="most">The operations a part may have, likewise.</param>
+        /// <returns>The parts, each before the parts it reads.</returns>
+        private List<Part> Divide(int work, int most)
+        {
+            int heaviest = Collect(), limit = 0;
+            if (_routes is null)
+            {
+                // Parts of equal size: 40 operations make parts of 14, not two of 16 and one of 8. A function that is most of a
+                // part would find no room in smaller ones for the arithmetic around it.
+                int equal = (int)Math.Ceiling(work / Math.Ceiling(work / (double)most));
+                limit = heaviest > equal / 2 ? most : equal;
+            }
 
             // Small operands join before large ones: a chain of a thousand products then takes each product along with its
             // addition and is cut once per part, where the other order would fill a part with additions alone.
@@ -244,22 +376,25 @@ namespace NumSharp.Backends.Iteration
                 if (!IsComputedOnce(node))
                     continue;
                 int its = WorkOf(node);
+                var way = _routes?.Of(node);
                 if (!readers.TryGet(node, out var by))
                     by = new Readers(null, Always: true);   // the root
 
                 // A mask costs more to store and to load than the comparison that made it, so it gets a little more room.
-                int room = _types[node] == NPTypeCode.Boolean ? limit + limit / 4 : limit;
+                int room = way is null ? limit : way.Route == NDExprRoute.Vectors ? VectorOperations : ScalarOperations;
+                if (_types[node] == NPTypeCode.Boolean)
+                    room += room / 4;
                 // A where of an element-by-element kernel computes the branch an element takes and not the other. In a part of
                 // its own a branch would be computed for every element: only a cost, unless a delegate or an exception shows it.
                 bool stays = !_vector && !by.Always && (node.Holds(NDExprContent.Call) || _raises.TryGet(node, out _));
                 var part = by.Part;
-                if (part is null || !(stays || part.HasRoomFor(node, its, room)))
+                if (part is null || !(stays || part.IsFor(way) && part.HasRoomFor(node, its, room)))
                 {
-                    parts.Add(part = new Part(node));
+                    parts.Add(part = new Part(node, way));
                     by = by with { Always = true };
                 }
 
-                part.Take(node, its);
+                part.Take(node, way, its);
                 _partOf.Set(node, part);
                 for (int k = 0; k < node.OperandCount; k++)
                 {
@@ -293,8 +428,10 @@ namespace NumSharp.Backends.Iteration
         /// <summary>Compiles the parts and gives the values that pass between them their buffers.</summary>
         /// <param name="parts">The parts, each before the parts it reads.</param>
         /// <param name="compile">Compiles one part.</param>
+        /// <param name="byElement">Compiles the expression for short inner loops, or null when the blocks serve those too.</param>
+        /// <param name="fewest">The elements an inner loop needs for the blocks.</param>
         /// <returns>The loop.</returns>
-        private NDExprBlockLoop Compile(List<Part> parts, Func<NDExpr, NPTypeCode[], bool[], Compiled> compile)
+        private unsafe NDExprBlockLoop Compile(List<Part> parts, Func<NDExpr, NPTypeCode[], bool[], Compiled> compile, Func<NDInnerLoopFunc> byElement, int fewest)
         {
             // They run in the opposite order: what a part reads has run before it.
             parts.Reverse();
@@ -303,13 +440,14 @@ namespace NumSharp.Backends.Iteration
             foreach (var part in parts)
                 number.Add(part, number.Count);
 
+            var cells = new List<NDExprBlockLoop.Cell>();   // the numbers that the engine's loops read
             var pieces = new Piece[parts.Count];
             var readLastBy = new int[parts.Count];
             for (int i = 0; i <= last; i++)
             {
-                pieces[i] = Extract(parts[i], number);
+                pieces[i] = parts[i].Way?.Route == NDExprRoute.Engine ? EngineOperands(parts[i], number, compile, cells) : Extract(parts[i], number);
                 foreach (int source in pieces[i].From)
-                    if (source < 0)
+                    if (source is < 0 and > NDExprBlockLoop.FirstCell)
                         readLastBy[-1 - source] = i;   // ascending, so the last one stays
             }
 
@@ -320,23 +458,19 @@ namespace NumSharp.Backends.Iteration
             var free = new List<int>();
             for (int i = 0; i <= last; i++)
             {
-                var (tree, types, isParam, from) = pieces[i];
-                var (kernel, literals) = compile(tree, types, isParam);
+                var (_, _, isParam, from) = pieces[i];
+                bool engine = pieces[i].Tree is null;
+                var (kernel, parameters) = engine ? (parts[i].Way.Loop, Array.Empty<int>()) : Assemble(pieces[i], plan, compile);
                 var operands = new List<int>();
-                var parameters = new List<int>();
                 for (int k = 0; k < from.Length; k++)
                 {
-                    if (from[k] < 0)
+                    if (from[k] <= NDExprBlockLoop.FirstCell)
+                        operands.Add(from[k]);
+                    else if (from[k] < 0)
                         operands.Add(-1 - bufferOf[-1 - from[k]]);
-                    else if (isParam is not null && isParam[k])
-                        parameters.Add(plan.ParamIndex![from[k]]);
-                    else
+                    else if (isParam is null || !isParam[k])
                         operands.Add(plan.Slots is null ? from[k] : plan.Slots[from[k]]);
                 }
-
-                // Behind them the part's literals, each of which is one of the expression's at the same dtype.
-                foreach (var slot in literals)
-                    parameters.Add(_firstLiteral + Array.IndexOf(_literals, slot));
 
                 if (i == last)
                     operands.Add(plan.OperandCount);
@@ -359,13 +493,99 @@ namespace NumSharp.Backends.Iteration
                     operands.Add(-1 - bufferOf[i]);
                 }
 
-                steps[i] = new NDExprBlockLoop.Step(kernel, operands.ToArray(), parameters.ToArray());
-                foreach (int source in from)
-                    if (source < 0 && readLastBy[-1 - source] == i)
-                        free.Add(bufferOf[-1 - source]);
+                steps[i] = new NDExprBlockLoop.Step(kernel, operands.ToArray(), parameters, engine);
+                for (int k = 0; k < from.Length; k++)
+                    // An engine loop may read one value twice; its buffer is given up once.
+                    if (from[k] is < 0 and > NDExprBlockLoop.FirstCell && readLastBy[-1 - from[k]] == i && Array.IndexOf(from, from[k]) == k)
+                        free.Add(bufferOf[-1 - from[k]]);
             }
 
-            return new NDExprBlockLoop(steps, bufferBytes.ToArray());
+            return new NDExprBlockLoop(steps, bufferBytes.ToArray(), cells.ToArray(), byElement, fewest);
+        }
+
+        /// <summary>Compiles a part, and finds what its prologue loads in the expression's parameter block.</summary>
+        /// <param name="piece">The part.</param>
+        /// <param name="plan">The parameter plan of the expression's inputs.</param>
+        /// <param name="compile">Compiles one part.</param>
+        /// <returns>The kernel, and the slots it reads in the order it reads them.</returns>
+        /// <exception cref="InvalidOperationException">The part has a literal at a dtype that the expression does not have it at: the
+        ///     two were typed differently, a defect of the plan.</exception>
+        private (NDInnerLoopFunc Kernel, int[] Parameters) Assemble(in Piece piece, NDExprParamPlan plan, Func<NDExpr, NPTypeCode[], bool[], Compiled> compile)
+        {
+            var (kernel, literals) = compile(piece.Tree, piece.Types, piece.IsParam);
+            var parameters = new List<int>();
+            for (int k = 0; k < piece.From.Length; k++)
+                if (piece.IsParam is not null && piece.IsParam[k])
+                    parameters.Add(plan.ParamIndex![piece.From[k]]);
+            // Behind them the part's literals, each of which is one of the expression's at the same dtype.
+            foreach (var slot in literals)
+                parameters.Add(SlotOf(slot));
+            return (kernel, parameters.ToArray());
+        }
+
+        /// <summary>The place of a literal in the expression's parameter block.</summary>
+        /// <param name="literal">The literal and the dtype it took.</param>
+        /// <returns>The slot.</returns>
+        /// <exception cref="InvalidOperationException">The expression has no such literal: a defect of the plan.</exception>
+        private int SlotOf(in NDExprLiteralSlot literal)
+        {
+            int at = _literals is null ? -1 : Array.IndexOf(_literals, literal);
+            return at >= 0 ? _firstLiteral + at : throw new InvalidOperationException("a part of the expression typed one of its literals differently.");
+        }
+
+        /// <summary>Finds the operands of a part that is a loop of the engine: arrays, the values of other parts, and numbers.</summary>
+        /// <param name="part">The part.</param>
+        /// <param name="number">Every part's number.</param>
+        /// <param name="compile">Compiles the formula of a number.</param>
+        /// <param name="cells">The numbers that the loops of the expression read; receives this one's.</param>
+        /// <returns>The operands' sources in the loop's order (<see cref="Piece.From"/>, a number as the cell that holds it), without
+        ///     a tree.</returns>
+        private Piece EngineOperands(Part part, Dictionary<Part, int> number, Func<NDExpr, NPTypeCode[], bool[], Compiled> compile, List<NDExprBlockLoop.Cell> cells)
+        {
+            var from = new int[part.Root.OperandCount];
+            for (int k = 0; k < from.Length; k++)
+            {
+                var operand = part.Root.OperandAt(k);
+                if (IsComputedOnce(operand))
+                {
+                    from[k] = operand is InputNode leaf ? leaf.Index : -1 - number[_partOf.TryGet(operand, out var its) ? its : null!];
+                    continue;
+                }
+
+                from[k] = NDExprBlockLoop.FirstCell - cells.Count;
+                cells.Add(CellOf(operand, number, compile));
+            }
+
+            return new Piece(null, null, null, from);
+        }
+
+        /// <summary>Where a number comes from that an engine loop reads.</summary>
+        /// <param name="value">A literal, a 0-d operand, or a formula of these.</param>
+        /// <param name="number">Every part's number.</param>
+        /// <param name="compile">Compiles the formula.</param>
+        /// <returns>The cell to fill before the blocks.</returns>
+        private NDExprBlockLoop.Cell CellOf(NDExpr value, Dictionary<Part, int> number, Func<NDExpr, NPTypeCode[], bool[], Compiled> compile)
+        {
+            if (value is ConstNode literal)
+            {
+                if (literal.IsNumbered)
+                    return new NDExprBlockLoop.Cell(null, null, new[] { SlotOf(literal.SlotAt(_types[literal])) }, 0, 0);
+                var (low, high) = literal.BytesAt(_types[literal]);
+                return new NDExprBlockLoop.Cell(null, null, Array.Empty<int>(), low, high);
+            }
+
+            var plan = NDExprParamPlan.Create(_inputTypes, _isParam);
+            if (value is InputNode leaf && _numbers?.FormulaOf(leaf.Index) is null)
+                return new NDExprBlockLoop.Cell(null, null, new[] { plan.ParamIndex![leaf.Index] }, 0, 0);
+
+            // A formula: a kernel of its own computes one element, which reads no array.
+            var piece = Extract(new Part(value, null), number);
+            var (kernel, parameters) = Assemble(piece, plan, compile);
+            var operands = new List<int>();
+            for (int k = 0; k < piece.From.Length; k++)
+                if (piece.IsParam is null || !piece.IsParam[k])
+                    operands.Add(plan.Slots is null ? piece.From[k] : plan.Slots[piece.From[k]]);
+            return new NDExprBlockLoop.Cell(kernel, operands.ToArray(), parameters, 0, 0);
         }
 
         /// <summary>Takes a part out of the expression.</summary>
@@ -419,10 +639,26 @@ namespace NumSharp.Backends.Iteration
     {
         /// <summary>One part's kernel and where its operands are.</summary>
         /// <param name="Kernel">The kernel.</param>
-        /// <param name="Operands">Its inputs and then its output: the iterator operand it is, or -1 - the buffer.</param>
+        /// <param name="Operands">Its inputs and then its output: the iterator operand it is, -1 - the buffer, or
+        ///     <see cref="FirstCell"/> - the cell.</param>
         /// <param name="Parameters">The slots of the expression's parameter block it reads, in the order its own prologue loads
         ///     them.</param>
-        internal readonly record struct Step(NDInnerLoopFunc Kernel, int[] Operands, int[] Parameters);
+        /// <param name="IsEngine">Whether it is a loop of the engine, which is told the elements of the whole call instead: they
+        ///     decide whether building a table pays.</param>
+        internal readonly record struct Step(NDInnerLoopFunc Kernel, int[] Operands, int[] Parameters, bool IsEngine);
+
+        /// <summary>A number that loops of the engine read: 16 bytes that are filled once, before the first block.</summary>
+        /// <param name="Kernel">Computes it as one element, or null.</param>
+        /// <param name="Operands">The iterator operands that kernel is handed and does not read.</param>
+        /// <param name="Parameters">The slots its prologue loads; without a kernel the one slot that holds the number, or none for
+        ///     the number that <paramref name="Low"/> and <paramref name="High"/> are.</param>
+        /// <param name="Low">The first 8 bytes of a number known when the expression was compiled.</param>
+        /// <param name="High">The other 8.</param>
+        internal readonly record struct Cell(NDInnerLoopFunc Kernel, int[] Operands, int[] Parameters, ulong Low, ulong High);
+
+        /// <summary>How an operand names a cell: this for cell 0, one less for each further one. No buffer has such a number.</summary>
+        internal const int FirstCell = -(1 << 24);
+
 
         /// <summary>What the buffers of one block may take together: half of the smallest first-level cache, which the arrays the
         ///     expression reads want too. Anything from 4 to 64 KB measured the same.</summary>
@@ -431,8 +667,9 @@ namespace NumSharp.Backends.Iteration
         /// <summary>The most elements of a block, however small they are.</summary>
         private const int MaxBlock = 2048;
 
-        /// <summary>Scratch up to this size is taken from the stack: over short rows the loop is entered once per row.</summary>
-        private const int StackBytes = 1024;
+        /// <summary>Scratch up to this size is taken from the stack: over short rows the loop is entered once per row, and the pool
+        ///     takes some 30 ns to give a buffer and to get it back.</summary>
+        private const int StackBytes = 4096;
 
         /// <summary>Blocks are a multiple of this many elements, so that every vector loop but the last block's ends without a
         ///     remainder.</summary>
@@ -443,28 +680,50 @@ namespace NumSharp.Backends.Iteration
         /// <summary>The number of kernels that run per block.</summary>
         internal int Parts => _steps.Length;
 
+        /// <summary>The parts in the order they run.</summary>
+        internal ReadOnlySpan<Step> Steps => _steps;
+
+        /// <summary>The elements an inner loop needs for the parts; a shorter one is computed one element after another, by a kernel
+        ///     compiled when the first is met. 0 where the parts serve every length.</summary>
+        internal int Fewest => _byElement is null ? 0 : _fewest;
+
         private readonly Step[] _steps;
+        private readonly Cell[] _cells;
+        private readonly Lazy<NDInnerLoopFunc> _byElement;   // for inner loops too short for blocks; null when there is no such kernel
+        private readonly int _fewest;          // the elements that are not too few
         private readonly int[] _bufferBytes;   // per buffer, the size of its elements
         private readonly long _block;
         private readonly int _operands;        // over all steps
-        private readonly int _parameters;
+        private readonly int _parameters;      // the most one step or cell has
 
         /// <summary>Lays the blocks out.</summary>
         /// <param name="steps">The parts in the order they run; the last one writes the iterator's output.</param>
-        /// <param name="bufferBytes">Per buffer, the size of its elements; at least one.</param>
-        internal NDExprBlockLoop(Step[] steps, int[] bufferBytes)
+        /// <param name="bufferBytes">Per buffer, the size of its elements.</param>
+        /// <param name="cells">The numbers that the engine's loops among the parts read.</param>
+        /// <param name="byElement">Compiles the kernel for short inner loops; null when the blocks serve those too.</param>
+        /// <param name="fewest">The elements an inner loop needs for the blocks; ignored without such a kernel.</param>
+        internal NDExprBlockLoop(Step[] steps, int[] bufferBytes, Cell[] cells, Func<NDInnerLoopFunc> byElement, int fewest)
         {
+            _fewest = fewest;
             _steps = steps;
             _bufferBytes = bufferBytes;
+            _cells = cells;
+            // It may be compiled on whichever thread meets the first short loop, with little stack left.
+            _byElement = byElement is null ? null : new Lazy<NDInnerLoopFunc>(() => NDExprStack.WithRoom(byElement));
             int together = 0;
             foreach (int size in bufferBytes)
                 together += size;
-            _block = Math.Clamp(ScratchBytes / together, ElementGranularity, MaxBlock) / ElementGranularity * ElementGranularity;
+            // One loop of the engine has nothing to keep in the cache for the next one: it takes everything at once.
+            _block = together == 0 ? long.MaxValue
+                : Math.Clamp(ScratchBytes / together, ElementGranularity, MaxBlock) / ElementGranularity * ElementGranularity;
             foreach (var step in steps)
             {
                 _operands += step.Operands.Length;
                 _parameters += step.Parameters.Length;
             }
+
+            foreach (var cell in cells)
+                _parameters = Math.Max(_parameters, cell.Parameters.Length);
         }
 
         /// <summary>
@@ -478,9 +737,15 @@ namespace NumSharp.Backends.Iteration
         {
             if (count <= 0)
                 return;
+            if (count < _fewest && _byElement is not null)
+            {
+                _byElement.Value(dataptrs, strides, count, aux);
+                return;
+            }
+
             long block = Math.Min(count, _block);
-            // Per operand of each part a pointer, a stride and what a block advances it by; then the parameters.
-            long tables = Align(_operands * 3L * sizeof(long) + _parameters * (long)NDExprParamPlan.SlotBytes);
+            // Per operand of each part a pointer, a stride and what a block advances it by; then the parameters and the cells.
+            long tables = Align(_operands * 3L * sizeof(long) + (_parameters + _cells.Length) * (long)NDExprParamPlan.SlotBytes);
             long bytes = tables;
             foreach (int size in _bufferBytes)
                 bytes += Align(block * size);
@@ -535,6 +800,9 @@ namespace NumSharp.Backends.Iteration
             long* steps = (long*)(at + _operands);
             long* advance = steps + _operands;
             byte* parameters = (byte*)(advance + _operands);
+            byte* cells = parameters + _parameters * (long)NDExprParamPlan.SlotBytes;
+            for (int c = 0; c < _cells.Length; c++)
+                Fill(_cells[c], cells + c * (long)NDExprParamPlan.SlotBytes, dataptrs, aux, parameters);
 
             int k = 0, p = 0;
             foreach (var step in _steps)
@@ -546,6 +814,11 @@ namespace NumSharp.Backends.Iteration
                         at[k] = dataptrs[operand];
                         steps[k] = strides[operand];
                         advance[k] = strides[operand] * block;
+                    }
+                    else if (operand <= FirstCell)
+                    {
+                        at[k] = cells + (FirstCell - operand) * (long)NDExprParamPlan.SlotBytes;
+                        steps[k] = advance[k] = 0;
                     }
                     else
                     {
@@ -572,7 +845,7 @@ namespace NumSharp.Backends.Iteration
                 k = p = 0;
                 foreach (var step in _steps)
                 {
-                    step.Kernel(at + k, steps + k, elements, parameters + (long)p * NDExprParamPlan.SlotBytes);
+                    step.Kernel(at + k, steps + k, elements, step.IsEngine ? &count : parameters + (long)p * NDExprParamPlan.SlotBytes);
                     k += step.Operands.Length;
                     p += step.Parameters.Length;
                 }
@@ -580,6 +853,43 @@ namespace NumSharp.Backends.Iteration
                 for (k = 0; k < _operands; k++)
                     at[k] = (byte*)at[k] + advance[k];
             }
+        }
+
+        /// <summary>Puts a number where the engine's loops read it.</summary>
+        /// <param name="cell">Where it comes from.</param>
+        /// <param name="to">Its 16 bytes.</param>
+        /// <param name="dataptrs">The operands' addresses.</param>
+        /// <param name="aux">The expression's parameter block, or null.</param>
+        /// <param name="parameters">Room for the parameters of a kernel, which the steps fill afterwards.</param>
+        private static void Fill(in Cell cell, byte* to, void** dataptrs, void* aux, byte* parameters)
+        {
+            const int slot = NDExprParamPlan.SlotBytes;
+            if (cell.Kernel is null)
+            {
+                if (cell.Parameters.Length == 0)
+                {
+                    ((ulong*)to)[0] = cell.Low;
+                    ((ulong*)to)[1] = cell.High;
+                }
+                else
+                    Unsafe.CopyBlockUnaligned(to, (byte*)aux + cell.Parameters[0] * (long)slot, slot);
+                return;
+            }
+
+            for (int p = 0; p < cell.Parameters.Length; p++)
+                Unsafe.CopyBlockUnaligned(parameters + p * (long)slot, (byte*)aux + cell.Parameters[p] * (long)slot, slot);
+            int inputs = cell.Operands.Length;
+            void** one = stackalloc void*[inputs + 1];
+            long* steps = stackalloc long[inputs + 1];
+            for (int k = 0; k < inputs; k++)
+            {
+                one[k] = dataptrs[cell.Operands[k]];
+                steps[k] = 0;
+            }
+
+            one[inputs] = to;
+            steps[inputs] = 0;
+            cell.Kernel(one, steps, 1, parameters);
         }
     }
 }

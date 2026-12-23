@@ -215,10 +215,9 @@ mapped memory ends. Two tools make it fail:
   `OpenBugs.NDExpr.*.cs` (one partial class, `OpenBugsNDExprTests`) holds the 2026-12-22 review of the same
   engine, one file per finding; each header tells how the neighbourhood was searched and what the fix is. The wrong answers
   and crashes are fixed. Cost: `ShortRows` (one kernel call per row: a channel-last image
-  is 6 times slower fused), `EngineKernels` and `ScalarTrees` (a function, a dtype edge or a cast without a vector body
-  makes the whole tree scalar), `Reductions`
-  (a reduction of a broadcast, strided or mixed-order operand writes a temporary), `Masks` (`where=` per run), `Threads` (an
-  array is two finalizable objects). `MissingFeatures` compares the factories with np.*'s functions by reflection.
+  is 6 times slower fused), `Reductions` (a reduction of a broadcast, strided or mixed-order operand writes a temporary),
+  `Masks` (`where=` per run), `Threads` (an array is two finalizable objects). `MissingFeatures` compares the factories with
+  np.*'s functions by reflection.
   A cost pin counts something exact where it can (stack bytes, kernels, buffers, delegate calls) and otherwise times two
   routes in one process (`ShouldCostAtMost`), alone. The two warnings the build does not give are `NDExprOpenBugsTests`
   in `NumSharp.Tests.Build.Analyzer`. Regression pins since their fixes, a fixed cost held by an exact count (buffers,
@@ -235,7 +234,10 @@ mapped memory ends. Two tools make it fail:
   broadcast row was computed for every element of the result, a delegate too; `NDEvaluateRepeatedWorkTests`), `Delegates` (a
   lambda cost ten static calls and was never collected, a multicast delegate lost its handlers, `np.vectorize` ran a function
   once per output; `NDExprCalleeTests`, `np.vectorize.Test.cs`), `Operators` (`exprA == exprB` was the constant false, 188 of
-  658 operator forms did not compile, a matrix gave a plain array; `NDExprOperatorTests`, `NDEvaluateMatrixTests`). A garbage collection on the measuring thread writes deeper than the call, so a stack pin with
+  658 operator forms did not compile, a matrix gave a plain array; `NDExprOperatorTests`, `NDEvaluateMatrixTests`),
+  `EngineKernels` and `ScalarTrees` (a function, a dtype edge or a cast without a vector body made the whole tree compute one
+  element after another; held by the letters of `NDEvaluateRouteTests.WaysOf`, what computes each part). A clock pin over the
+  engine's own C# loops measures tier-0 code for a process's first 200 ms, however often it warms up in between. A garbage collection on the measuring thread writes deeper than the call, so a stack pin with
   a tight bound takes the smallest of a few measurements.
 - The LIFETIME OpenBugs (lost GC anchors) live in the Oracle project, because the bug exists only in optimized code and
   needs the lifetime child process (`oracle.md`): none is open; a new open gap gets a `Lifetime_LT<nn>_*` test beside the
