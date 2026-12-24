@@ -63,7 +63,9 @@ namespace NumSharp.Backends.Kernels
         // exp2(-1024) is still nonzero and exp2(1023) is finite. Its
         // saturated endpoints must include -1075 and +1024. Likewise
         // the promoting float32 table needs -150 and +128.
-        private int SmallRadius => _op == UnaryOp.Exp2 && Avx2.IsSupported ? 256 : 128;
+        // Compact signed and unsigned domains use the same promoting loop.
+        private bool ExtendedRange => _op is UnaryOp.Cbrt or UnaryOp.Log10;
+        private int SmallRadius => ExtendedRange ? 2048 : _op == UnaryOp.Exp2 && Avx2.IsSupported ? 256 : 128;
         private readonly UnaryOp _op;
         private readonly Lazy<Half[]> _bytes;
         private readonly Lazy<float[]> _shorts;
@@ -91,7 +93,7 @@ namespace NumSharp.Backends.Kernels
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        private static void CopyCubeRoots<T>(T* src, ushort* dst, ushort* table, long n)
+        private static void CopyByteResults<T>(T* src, ushort* dst, ushort* table, long n)
             where T : unmanaged, IBinaryInteger<T>
         {
             long i = 0;
@@ -104,6 +106,39 @@ namespace NumSharp.Backends.Kernels
             }
             for (; i < n; ++i)
                 dst[i] = table[int.CreateTruncating(src[i])];
+        }
+
+        // Select the original binary16 result bits. NumPy treats every
+        // nonzero Boolean storage byte as true, including noncanonical bytes.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static void BooleanResults(byte* src, ushort* dst, ushort* table, long n)
+        {
+            long i = 0;
+            if (Vector256.IsHardwareAccelerated)
+            {
+                var zero = Vector256.Create(table[0]);
+                var one = Vector256.Create(table[1]);
+                for (; i <= n - 32; i += 32)
+                {
+                    var mask = Vector256.Equals(Vector256.Load(src + i), Vector256<byte>.Zero);
+                    var pair = Vector256.Widen(mask.AsSByte());
+                    Vector256.ConditionalSelect(pair.Lower.AsUInt16(), zero, one).Store(dst + i);
+                    Vector256.ConditionalSelect(pair.Upper.AsUInt16(), zero, one).Store(dst + i + 16);
+                }
+            }
+            else if (Vector128.IsHardwareAccelerated)
+            {
+                var zero = Vector128.Create(table[0]);
+                var one = Vector128.Create(table[1]);
+                for (; i <= n - 16; i += 16)
+                {
+                    var mask = Vector128.Equals(Vector128.Load(src + i), Vector128<byte>.Zero);
+                    var pair = Vector128.Widen(mask.AsSByte());
+                    Vector128.ConditionalSelect(pair.Lower.AsUInt16(), zero, one).Store(dst + i);
+                    Vector128.ConditionalSelect(pair.Upper.AsUInt16(), zero, one).Store(dst + i + 8);
+                }
+            }
+            for (; i < n; i++) dst[i] = table[src[i] != 0 ? 1 : 0];
         }
 
         private Half[] BuildBytes()
@@ -166,7 +201,7 @@ namespace NumSharp.Backends.Kernels
         private double[] BuildWide()
         {
             int radius = Radius + (_op == UnaryOp.Exp2 && Avx2.IsSupported ? 64 : 0);
-            var table = new double[2 * radius];
+            var table = new double[ExtendedRange ? 3 * radius : 2 * radius];
             // These are the double scalar calls in DirectILKernelGenerator.Unary.Math.
             // Each table index is exactly representable in double. Keep kernels
             // with their own numerical routines on the original generated path.
@@ -215,6 +250,17 @@ namespace NumSharp.Backends.Kernels
             if (_op == UnaryOp.Sign && input is not (NPTypeCode.Decimal or NPTypeCode.Complex))
                 return false;
             if (total < 512) return false;
+            if (input == output && n is >= 4096 and <= int.MaxValue && (ExtendedRange || _op == UnaryOp.Expm1))
+            {
+                bool done = input switch
+                {
+                    NPTypeCode.Double => TryRepeatedDoubles((ulong*)src, (ulong*)dst, (int)n, kernel),
+                    NPTypeCode.Single => TryQuantized((uint*)src, (uint*)dst, (int)n, kernel),
+                    NPTypeCode.Decimal => TryQuantized((Vector128<ulong>*)src, (Vector128<ulong>*)dst, (int)n, kernel),
+                    _ => false
+                };
+                if (done) return true;
+            }
             if (_op == UnaryOp.Cbrt && input == output && CubeRoots.Supported(input))
             {
                 if (input == NPTypeCode.Single)
@@ -264,17 +310,19 @@ namespace NumSharp.Backends.Kernels
                 fixed (Half* table = lookup.Value)
                 {
                     Half* values = table + 128;
-                    if (_op == UnaryOp.Cbrt && input != NPTypeCode.Boolean)
+                    if ((_op is UnaryOp.Cbrt or UnaryOp.Log10 or UnaryOp.Expm1) && input != NPTypeCode.Boolean)
                     {
                         // Read four independent indices per iteration. The
                         // table already contains the exact binary16 bits.
                         if (input == NPTypeCode.SByte)
-                            CopyCubeRoots((sbyte*)src, (ushort*)dst, (ushort*)values, n);
+                            CopyByteResults((sbyte*)src, (ushort*)dst, (ushort*)values, n);
                         else
-                            CopyCubeRoots(src, (ushort*)dst, (ushort*)values, n);
+                            CopyByteResults(src, (ushort*)dst, (ushort*)values, n);
                         return true;
                     }
-                    if (input == NPTypeCode.Boolean)
+                    if (input == NPTypeCode.Boolean && (ExtendedRange || _op == UnaryOp.Expm1))
+                        BooleanResults(src, (ushort*)dst, (ushort*)values, n);
+                    else if (input == NPTypeCode.Boolean)
                         for (long i = 0; i < n; i++) ((Half*)dst)[i] = values[src[i] != 0 ? 1 : 0];
                     else if (input == NPTypeCode.SByte)
                         for (long i = 0; i < n; i++) ((Half*)dst)[i] = values[((sbyte*)src)[i]];
@@ -312,19 +360,18 @@ namespace NumSharp.Backends.Kernels
                 const int fullThreshold = 262144;
                 if (!table.IsValueCreated && (total < fullThreshold || UseSmallDomain))
                 {
-                    // A signed word plus 128 wraps into [0, 255] exactly
-                    // for [-128, 127]. UInt16 and Char must fit [0, 127].
-                    // Avoid building either table for a short, full-range input.
-                    int bias = input == NPTypeCode.Int16 ? 128 : 0;
-                    if (unchecked((ushort)(*(ushort*)src + bias)) < 128 + bias)
+                    // Unsigned words must fit the positive half of the table.
+                    int radius = SmallRadius;
+                    int bias = input == NPTypeCode.Int16 ? radius : 0;
+                    if (unchecked((ushort)(*(ushort*)src + bias)) < radius + bias)
                     {
                         long i = 0;
                         fixed (float* p = _small.Value)
                             for (; i < n; i++)
                             {
                                 int x = ((ushort*)src)[i];
-                                if (unchecked((ushort)(x + bias)) >= 128 + bias) break;
-                                ((float*)dst)[i] = p[128 + unchecked((short)x)];
+                                if (unchecked((ushort)(x + bias)) >= radius + bias) break;
+                                ((float*)dst)[i] = p[radius + unchecked((short)x)];
                             }
                         if (i == n) return true;
                         if (total < fullThreshold)
@@ -461,7 +508,7 @@ namespace NumSharp.Backends.Kernels
             or UnaryOp.Tanh or UnaryOp.Atanh ||
             (Avx2.IsSupported && _op is UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Exp or UnaryOp.Exp2);
 
-        private bool UseSmallDomain => _op is UnaryOp.Asinh or UnaryOp.Acosh or UnaryOp.Log2 or UnaryOp.Log1p;
+        private bool UseSmallDomain => ExtendedRange || _op is UnaryOp.Asinh or UnaryOp.Acosh or UnaryOp.Log2 or UnaryOp.Log1p;
 
         // Signed words can hit either saturated tail with equal probability.
         // Clamp eight indices before the gather, without branching on the sign.
@@ -509,7 +556,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="total">The elements of the whole call.</param>
         /// <returns>False when building the table would cost more than the call.</returns>
         internal bool CanUseWide(long total) => _op != UnaryOp.Sign && total >= 512 &&
-            (total >= 4096 || _wide.IsValueCreated ||
+            (total >= 4096 || _wide.IsValueCreated || ExtendedRange || _op == UnaryOp.Expm1 ||
              (Avx2.IsSupported && (_op is UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Tanh ||
                                    AngleOrInverse || _op == UnaryOp.Cbrt || Logarithms.IsLog(_op) || Exponentials.IsExp(_op))));
 
@@ -553,13 +600,14 @@ namespace NumSharp.Backends.Kernels
                     var table = signed ? _shorts : _ushorts;
                     if (table.IsValueCreated)
                         return LookupView((ushort*)src, (float*)dst, s, table.Value, 0);
-                    if (Avx2.IsSupported && Exponentials.IsExp(_op))
+                    if (_op == UnaryOp.Expm1 || Avx2.IsSupported && Exponentials.IsExp(_op))
                         return signed
                             ? SaturatingView((short*)src, (float*)dst, s, _small.Value)
                             : SaturatingView((ushort*)src, (float*)dst, s, _small.Value);
+                    int radius = SmallRadius;
                     return signed
-                        ? LookupView((short*)src, (float*)dst, s, _small.Value, 128)
-                        : LookupView((ushort*)src, (float*)dst, s, _small.Value, 128);
+                        ? LookupView((short*)src, (float*)dst, s, _small.Value, radius)
+                        : LookupView((ushort*)src, (float*)dst, s, _small.Value, radius, radius * 2);
                 case NPTypeCode.Half:
                     return nd.typecode switch
                     {
@@ -575,9 +623,10 @@ namespace NumSharp.Backends.Kernels
 
         private bool WideView<T>(T* src, double* dst, Shape shape) where T : unmanaged, IBinaryInteger<T>
         {
-            if (Avx2.IsSupported && Exponentials.IsExp(_op))
+            if (_op == UnaryOp.Expm1 || Avx2.IsSupported && Exponentials.IsExp(_op))
                 return SaturatingView(src, dst, shape, _wide.Value);
-            if (unchecked((ulong)(long.CreateSaturating(*src) + Radius)) >= 2 * Radius) return false;
+            if (unchecked((ulong)(long.CreateSaturating(*src) + Radius)) >= (ExtendedRange ? 3UL : 2UL) * Radius)
+                return false;
             return LookupView(src, dst, shape, _wide.Value, Radius);
         }
 
@@ -684,7 +733,8 @@ namespace NumSharp.Backends.Kernels
         {
             if (_op != UnaryOp.Exp && !HasConstantTails)
             {
-                if (unchecked((ulong)(long.CreateSaturating(*src) + Radius)) >= 2 * Radius) return 0;
+                int length = (ExtendedRange ? 3 : 2) * Radius;
+                if (unchecked((ulong)(long.CreateSaturating(*src) + Radius)) >= (ulong)length) return 0;
                 fixed (double* values = _wide.Value)
                 {
                     long i = 0;
@@ -698,7 +748,7 @@ namespace NumSharp.Backends.Kernels
                             i = RegisterLookup(src, dst, n, center);
                         if (sizeof(T) == 4)
                         {
-                            var limit = Vector128.Create((uint)(Radius + bias - 1));
+                            var limit = Vector128.Create((uint)(length - Radius + bias - 1));
                             for (; i <= n - 4; i += 4)
                             {
                                 var index = Vector128.Load((int*)src + i);
@@ -709,7 +759,7 @@ namespace NumSharp.Backends.Kernels
                         }
                         else
                         {
-                            var limit = Vector256.Create((ulong)(Radius + bias - 1));
+                            var limit = Vector256.Create((ulong)(length - Radius + bias - 1));
                             for (; i <= n - 4; i += 4)
                             {
                                 var index = Vector256.Load((long*)src + i);
@@ -719,10 +769,27 @@ namespace NumSharp.Backends.Kernels
                             }
                         }
                     }
+                    // Four independent loads on processors without a gather.
+                    // Resume at the first unproven element on a range miss.
+                    if (!Avx2.IsSupported && ExtendedRange)
+                    {
+                        for (; i <= n - 4; i += 4)
+                        {
+                            ulong a = unchecked((ulong)(long.CreateSaturating(src[i]) + Radius));
+                            ulong b = unchecked((ulong)(long.CreateSaturating(src[i + 1]) + Radius));
+                            ulong c = unchecked((ulong)(long.CreateSaturating(src[i + 2]) + Radius));
+                            ulong d = unchecked((ulong)(long.CreateSaturating(src[i + 3]) + Radius));
+                            if ((a | b | c | d) >= 2 * Radius) break;
+                            dst[i] = values[a];
+                            dst[i + 1] = values[b];
+                            dst[i + 2] = values[c];
+                            dst[i + 3] = values[d];
+                        }
+                    }
                     for (; i < n; i++)
                     {
                         ulong at = unchecked((ulong)(long.CreateSaturating(src[i]) + Radius));
-                        if (at >= 2 * Radius) return i;
+                        if (at >= (ulong)length) return i;
                         dst[i] = values[at];
                     }
                 }
@@ -814,26 +881,42 @@ namespace NumSharp.Backends.Kernels
             return TrySmallDomain(src, dst, n, kernel);
         }
 
+        // A small, local cache is useful when nonadjacent values repeat.
+        // Sample for reuse before reserving any stack space. Long constant
+        // runs have their own cheaper path. Compare object representations,
+        // so Decimal scale, signed zeros and NaN payloads stay distinct.
+        private static bool TryQuantized<T>(T* src, T* dst, int n, UnaryKernel kernel)
+            where T : unmanaged, IEquatable<T>
+        {
+            if (src[0].Equals(src[1]) && src[0].Equals(src[15])) return false;
+            var probe = new ReadOnlySpan<T>(src + 2, 256);
+            if (!probe.Contains(src[0]) || !probe.Contains(src[1])) return false;
+            return TrySmallDomain(src, dst, n, kernel);
+        }
+
         // One direct-mapped table per call. A collision costs a fresh evaluation
         // of the original scalar kernel. Match the full bits, including NaN payloads.
         [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
-        private static bool TrySmallDomain(ulong* src, ulong* dst, int n, UnaryKernel kernel)
+        private static bool TrySmallDomain<T>(T* src, T* dst, int n, UnaryKernel kernel)
+            where T : unmanaged, IEquatable<T>
         {
-            ulong* keys = stackalloc ulong[256];
-            ulong* values = stackalloc ulong[256];
-            new Span<ulong>(keys, 256).Fill(src[0]);
+            T* keys = stackalloc T[256];
+            T* values = stackalloc T[256];
+            new Span<T>(keys, 256).Fill(src[0]);
             long stride = 1, one = 1;
             kernel(src, dst, &stride, &one, 1, 1);
-            new Span<ulong>(values, 256).Fill(dst[0]);
+            new Span<T>(values, 256).Fill(dst[0]);
             int misses = 0;
             for (int i = 0; i < n; i++)
             {
-                ulong bits = src[i];
+                T key = src[i];
+                ulong bits = sizeof(T) == 4 ? *(uint*)&key : *(ulong*)&key;
+                if (sizeof(T) == 16) bits ^= ((ulong*)&key)[1];
                 int slot = (int)(unchecked((bits ^ (bits >> 32)) * 0x9e3779b97f4a7c15UL) >> 56);
-                if (keys[slot] != bits)
+                if (!keys[slot].Equals(key))
                 {
                     kernel(src + i, dst + i, &stride, &one, 1, 1);
-                    keys[slot] = bits;
+                    keys[slot] = key;
                     values[slot] = dst[i];
                     misses++;
                 }

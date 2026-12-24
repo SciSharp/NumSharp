@@ -882,6 +882,10 @@ namespace NumSharp.Utilities
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
         public static Complex Log10(Complex z)
         {
+            // For a positive real away from one, hypot(x, 0) is x and
+            // atan2(±0, x) is ±0. Keep the near-unit correction in Log.
+            if (z.Imaginary == 0 && z.Real > 1.73 && z.Real <= DBL_MAX_4)
+                return new Complex(Math.Log(z.Real) * LOG10E, z.Imaginary);
             Complex l = Log(z);
             return new Complex(l.Real * LOG10E, l.Imaginary * LOG10E);
         }
@@ -1136,10 +1140,7 @@ namespace NumSharp.Utilities
         /// Complex <c>exp(z)-1</c> matching NumPy (<c>nc_expm1</c>):
         /// <c>real = expm1(x)*cos(y) - 2*sin^2(y/2)</c>, <c>imag = exp(x)*sin(y)</c>. This reproduces
         /// NumPy's structure (e.g. <c>expm1(+Inf+0i).imag = exp(+Inf)*sin(0) = NaN</c>) and signed
-        /// zeros. The BCL has no real <c>expm1</c>, so <see cref="RealExpm1"/> falls back to
-        /// <c>exp(x)-1</c> (with a signed-zero guard) — bit-identical to NumPy except for inputs
-        /// extremely close to the origin, where libm's <c>expm1</c> is more accurate (a documented
-        /// divergence, like <c>arctan</c>'s interior).
+        /// zeros. Use the same real expm1 reduction as the real-valued ufunc.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
         public static Complex Expm1(Complex z)
@@ -1158,25 +1159,27 @@ namespace NumSharp.Utilities
                 double n = double.IsNaN(x) ? x : y;     // first NaN (real priority); MSVC keeps its sign
                 return new Complex(n, n);
             }
+            // A single rounding error in expm1 can be amplified by
+            // cancellation in the real component. Keep the direct small
+            // reduction when exp(x) - 1 loses its leading bits.
+            if (y == 0 && x <= 709)
+                return new Complex(NDLog1pExpm1Math.Expm1(x), y);
+            double exp = Math.Exp(x);
+            double minus;
+            if (OperatingSystem.IsLinux())
+                minus = NDLog1pExpm1Math.Expm1Sun(x);
+            else if (x < NDLog1pExpm1Math.Expm1BandLow || x > NDLog1pExpm1Math.Expm1BandHigh)
+                minus = exp - 1.0;
+            else if (Math.Abs(x) < 0.125)
+                minus = NDLog1pExpm1Math.Expm1Sun(x);
+            else
+                // Preserve the Goldberg correction for the rest of the
+                // UCRT band. Sun's last bit can differ from the Windows
+                // result, e.g. for x = 0.1875 with y = 0.59375.
+                minus = (exp - 1.0) * (x / Math.Log(exp));
             double s = Math.Sin(y * 0.5);
-            double re = RealExpm1(x) * Math.Cos(y) - 2.0 * s * s;
-            double im = Math.Exp(x) * Math.Sin(y);
-            return new Complex(re, im);
-        }
-
-        /// <summary>Real <c>expm1</c> via the Goldberg identity <c>expm1(x) = (e^x-1)*x/log(e^x)</c>
-        /// (BCL has no <c>Math.Expm1</c>). The naive <c>exp(x)-1</c> loses ~10 digits for small <c>x</c>
-        /// (catastrophic cancellation) and underflows tiny <c>x</c> to 0; the correction factor
-        /// <c>x/log(u)</c> recovers the lost bits to ≤1 ULP, matching libm's <c>expm1</c>.</summary>
-        [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        private static double RealExpm1(double x)
-        {
-            double u = Math.Exp(x);
-            if (u == 1.0) return x;                               // |x| tiny: expm1(x) ~= x (no underflow)
-            if (double.IsPositiveInfinity(u)) return u;          // x huge: expm1 = +inf
-            double um1 = u - 1.0;
-            if (um1 == -1.0) return -1.0;                         // x very negative: expm1 = -1
-            return um1 * (x / Math.Log(u));                      // correct the cancellation
+            double re = minus * Math.Cos(y) - 2.0 * s * s;
+            return new Complex(re, exp * Math.Sin(y));
         }
 
         #endregion

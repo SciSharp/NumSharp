@@ -65,7 +65,11 @@ internal static unsafe class SingleLogarithm
         switch (op)
         {
             case UnaryOp.Log2: Run<Logarithms.Binary>(src, dst, n); break;
-            case UnaryOp.Log10: Run<Logarithms.Common>(src, dst, n); break;
+            case UnaryOp.Log10:
+                if (Avx512F.IsSupported) Run8<Logarithms.Common>(src, dst, n);
+                else if (Avx2.IsSupported && Fma.IsSupported) Run4<Logarithms.Common>(src, dst, n);
+                else FloatTranscendentals.Log10(src, dst, n);
+                break;
             case UnaryOp.Log1p: Run<Logarithms.OnePlus>(src, dst, n); break;
             default: throw new ArgumentOutOfRangeException(nameof(op));
         }

@@ -25,6 +25,9 @@ internal static unsafe class Logarithms
 
     internal static bool Supported(UnaryOp op, NPTypeCode type)
     {
+        if (op == UnaryOp.Log10 && type == NPTypeCode.Single && Avx.IsSupported &&
+            (Avx2.IsSupported && Fma.IsSupported || RuntimeInformation.RuntimeIdentifier == "linux-x64"))
+            return Host.Common;
         if (!Avx2.IsSupported || !Fma.IsSupported) return false;
         if (type == NPTypeCode.Single)
         {
@@ -50,8 +53,9 @@ internal static unsafe class Logarithms
         static Host()
         {
             if (RuntimeInformation.RuntimeIdentifier is not ("linux-x64" or "win-x64")) return;
-            Binary = CheckSingle(UnaryOp.Log2);
             Common = CheckSingle(UnaryOp.Log10);
+            if (!Avx2.IsSupported || !Fma.IsSupported) return;
+            Binary = CheckSingle(UnaryOp.Log2);
             OnePlus = CheckSingle(UnaryOp.Log1p);
             Double = OperatingSystem.IsLinux() && CheckDouble();
         }

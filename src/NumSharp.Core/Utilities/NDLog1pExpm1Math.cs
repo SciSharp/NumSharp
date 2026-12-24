@@ -270,7 +270,9 @@ namespace NumSharp.Utilities
             }
             if (k < 20)
             {
-                t = BitConverter.Int64BitsToDouble((long)(0x3ff - (0x200000 >> k)) << 32); /* t = 1 - 2^-k */
+                // The high word of 1.0 is 0x3ff00000. Use the exact power
+                // directly so the exponent cannot be confused with that word.
+                t = 1.0 - BitConverter.Int64BitsToDouble((0x3ffL - k) << 52);
                 y = t - (e - x);
                 y = y * twopk;
             }

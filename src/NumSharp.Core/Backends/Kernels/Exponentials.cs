@@ -20,6 +20,9 @@ internal static unsafe class Exponentials
 
     internal static bool Supported(UnaryOp op, NPTypeCode type)
     {
+        if (op == UnaryOp.Expm1 && Avx.IsSupported && !Avx512F.IsSupported && !Fma.IsSupported &&
+            RuntimeInformation.RuntimeIdentifier == "linux-x64")
+            return type == NPTypeCode.Single ? Host.Single : type == NPTypeCode.Double && Host.Double;
         if (!IsExp(op) || !Avx2.IsSupported || !Fma.IsSupported) return false;
         if (type == NPTypeCode.Single)
             return op != UnaryOp.Expm1 || Host.Single;
@@ -44,7 +47,7 @@ internal static unsafe class Exponentials
             double* output = stackalloc double[samples.Length];
             fixed (double* input = samples)
             {
-                foreach (var op in new[] { UnaryOp.Exp, UnaryOp.Exp2 })
+                foreach (var op in Fma.IsSupported ? new[] { UnaryOp.Exp, UnaryOp.Exp2 } : new[] { UnaryOp.Expm1 })
                 {
                     DoubleLoop(input, output, samples.Length, op);
                     for (int i = 0; i < samples.Length; i++)
@@ -363,7 +366,9 @@ internal static unsafe class Exponentials
             // exp and exp2 round to one below 2^-54. Avoid feeding
             // subnormals to the reduction. Minus-one lanes are repaired.
             var reduced = Vector256.AndNot(x, Vector256.LessThan(abs, D4(5.551115123125783e-17)));
-            var y = NDFloatMath.ExpReduced(reduced, binary);
+            var y = minus && !Fma.IsSupported
+                ? DoubleHyperbolic.ExpAvx(reduced)
+                : NDFloatMath.ExpReduced(reduced, binary);
             if (minus) y -= D4(1);
             y.Store(dst + i);
             uint retry = (uint)(~safe).ExtractMostSignificantBits();
@@ -413,6 +418,7 @@ internal static unsafe class Exponentials
             var safe = Vector256.LessThanOrEqual(a, D4(NDLog1pExpm1Math.Expm1BandLowF)) |
                        Vector256.GreaterThanOrEqual(a, D4(NDLog1pExpm1Math.Expm1BandHighF));
             Vector256<double> y;
+            uint margin = 0;
             if (OperatingSystem.IsWindows())
             {
                 // Windows expf may choose the other float at a midpoint.
@@ -423,6 +429,14 @@ internal static unsafe class Exponentials
                 safe &= Vector256.GreaterThan(distance, Vector256.Create(1L << 24)).AsDouble() &
                         Vector256.LessThan(abs, D4(16));
             }
+            else if (!Fma.IsSupported)
+            {
+                // AVX1 without FMA or gather. The 1/256-ulp margin
+                // includes both expf and polynomial rounding errors.
+                y = FloatTranscendentals.Exp(a);
+                margin = FloatTranscendentals.Midpoints(y, 1L << 21);
+                safe &= Vector256.LessThan(abs, D4(86));
+            }
             else
             {
                 y = ExpF(a);
@@ -431,7 +445,7 @@ internal static unsafe class Exponentials
             }
             // Round before subtracting one, just like MathF.Exp(x) - 1f.
             (Avx.ConvertToVector128Single(y) - Vector128.Create(1f)).Store(dst + i);
-            uint retry = (uint)(~safe).ExtractMostSignificantBits();
+            uint retry = (uint)(~safe).ExtractMostSignificantBits() | margin;
             if (retry != 0) Repair(src + i, dst + i, retry);
         }
         for (; i < n; i++) dst[i] = NDLog1pExpm1Math.Expm1F(src[i]);

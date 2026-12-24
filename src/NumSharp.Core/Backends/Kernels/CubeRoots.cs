@@ -14,7 +14,7 @@ namespace NumSharp.Backends.Kernels;
 internal static unsafe class CubeRoots
 {
     internal static bool Supported(NPTypeCode type)
-        => Avx2.IsSupported && (type == NPTypeCode.Double ? Host.Double : type == NPTypeCode.Single && Host.Single);
+        => Avx.IsSupported && (type == NPTypeCode.Double ? Host.Double : type == NPTypeCode.Single && Host.Single);
 
     private static class Host
     {
@@ -94,6 +94,11 @@ internal static unsafe class CubeRoots
         long i = 0;
         fixed (double* scales = ScaleTable.Values)
         {
+            if (typeof(T) == typeof(float) && !Avx2.IsSupported)
+            {
+                FloatTranscendentals.Cbrt((float*)src, (float*)dst, n, scales + (1023 - 127));
+                return;
+            }
             if (Avx512F.IsSupported)
             {
                 for (; i <= n - 8; i += 8)
@@ -140,7 +145,11 @@ internal static unsafe class CubeRoots
                     Repair(src + i, dst + i, 4);
                     continue;
                 }
-                var scale = Avx2.GatherVector256(scales, e, 8);
+                // AVX has four double lanes even without AVX2 gathers.
+                var scale = Avx2.IsSupported
+                    ? Avx2.GatherVector256(scales, e, 8)
+                    : Vector256.Create(scales[e.GetElement(0)], scales[e.GetElement(1)],
+                                       scales[e.GetElement(2)], scales[e.GetElement(3)]);
                 var m = ((x.AsUInt64() & Vector256.Create(Fraction)) | Vector256.Create(Center)).AsDouble();
                 var seed = Vector256.Create(C6) * m + Vector256.Create(C5);
                 seed = seed * m + Vector256.Create(C4);
@@ -156,10 +165,14 @@ internal static unsafe class CubeRoots
                 else
                 {
                     var distance = (y.AsUInt64() & Vector256.Create(Lost)) - Vector256.Create(Midpoint - Margin);
-                    if (Vector256.LessThanOrEqualAny(distance, Vector256.Create(2 * Margin)))
-                        Repair(src + i, dst + i, 4);
-                    else
-                        Avx.ConvertToVector128Single(y).Store((float*)dst + i);
+                    Avx.ConvertToVector128Single(y).Store((float*)dst + i);
+                    uint retry = Vector256.LessThanOrEqual(distance, Vector256.Create(2 * Margin)).ExtractMostSignificantBits();
+                    while (retry != 0)
+                    {
+                        int lane = System.Numerics.BitOperations.TrailingZeroCount(retry);
+                        ((float*)dst)[i + lane] = MathF.Cbrt(((float*)src)[i + lane]);
+                        retry &= retry - 1;
+                    }
                 }
             }
         }
