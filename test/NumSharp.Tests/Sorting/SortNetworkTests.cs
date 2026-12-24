@@ -65,6 +65,53 @@ public class SortNetworkTests
     }
 
     [TestMethod]
+    public void NarrowingChecksLastKeyOfBackwardSteppedViews()
+    {
+        static void CheckView<T>(T[] data, T sentinel) where T : unmanaged
+        {
+            var raw = Enumerable.Reverse(data).SelectMany(v => new[] { sentinel, v }).ToArray();
+            using var storage = np.array(raw);
+            using var view = storage["::-2"];
+            view.sort();
+            var expected = data.OrderByDescending(x => x).SelectMany(v => new[] { sentinel, v }).ToArray();
+            CollectionAssert.AreEqual(expected, storage.ToArray<T>());
+        }
+
+        foreach (int n in new[] { 9, 16, 31, 33, 63, 64 })
+        {
+            var distances = Enumerable.Range(0, n - 1).Select(i => i * 19 % 37);
+            CheckView(distances.Select(i => ulong.MaxValue - (ulong)i).Append(0UL).ToArray(), 1729UL);
+            CheckView(distances.Select(i => long.MaxValue - i).Append(long.MinValue).ToArray(), 1729L);
+            CheckView(distances.Select(i => long.MinValue + i).Append(long.MinValue).ToArray(), 1729L);
+        }
+    }
+
+    [TestMethod]
+    public void OrderedDecimalsKeepTheOriginalScaleAndZeroSignWithinTies()
+    {
+        // np.sort(np.repeat(values, 64), stable=True) with Decimal objects.
+        decimal[] values = [2.0m, 2.00m, 0.0m, new decimal(0, 0, 0, true, 0), -2.0m, -2.00m];
+        decimal[] expected = [values[4], values[5], values[2], values[3], values[0], values[1]];
+        static decimal[] Expand(decimal[] items) => items.SelectMany(v => Enumerable.Repeat(v, 64)).ToArray();
+        using var source = np.array(Expand(values));
+        source.sort(stable: true);
+        CollectionAssert.AreEqual(MemoryMarshal.AsBytes(Expand(expected).AsSpan()).ToArray(), source.tobytes());
+    }
+
+    [TestMethod]
+    public void RealOnlyComplexShortcutChecksTheLastImaginaryValue()
+    {
+        var first = new System.Numerics.Complex(1, -1);
+        var run = Enumerable.Repeat(System.Numerics.Complex.One, 256);
+        using var source = np.array(run.Append(first).ToArray());
+        foreach (bool stable in new[] { false, true })
+        {
+            using var sorted = np.sort(source, stable: stable);
+            CollectionAssert.AreEqual(run.Prepend(first).ToArray(), sorted.ToArray<System.Numerics.Complex>());
+        }
+    }
+
+    [TestMethod]
     public void RetryWithWideKeysAfterLateRangeMiss()
     {
         foreach (int n in new[] { 4095, 4096, 4097, 8192, 65537 })

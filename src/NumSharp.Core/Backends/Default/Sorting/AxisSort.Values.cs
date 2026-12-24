@@ -319,7 +319,10 @@ namespace NumSharp.Backends.Sorting
             // cost 13–23% more than one radix pass on worker2.
             if (sizeof(T) == 1 && c->inStride != 1 && c->n < StridedByteMin) return false;
             if (TryMonotone<T>(line, c, strict: false) || TryCountingSort<T>(line, c)) return true;
-            if (sizeof(T) > 1 && c->n >= 4096 && c->n <= int.MaxValue &&
+            // For a large unsigned 16-bit domain, the full histogram indexes
+            // by the value itself. Keep the range check off that hot loop.
+            if (sizeof(T) > 1 && c->n >= 128 && c->n <= int.MaxValue &&
+                !(sizeof(T) == 2 && T.MinValue == T.Zero && c->n >= Full16Min) &&
                 TryMediumRange<T>(line, c)) return true;
             if (sizeof(T) == 2 && c->n >= Full16Min && c->n <= int.MaxValue)
             {
@@ -402,7 +405,7 @@ namespace NumSharp.Backends.Sorting
             return true;
         }
 
-        // Retry a compact-range miss on long lines. A full-width input normally
+        // Retry a compact-range miss on longer lines. A full-width input normally
         // rejects at the second value, before clearing the larger histogram.
         [SkipLocalsInit]
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
@@ -416,6 +419,7 @@ namespace NumSharp.Backends.Sorting
             ulong min = first < bins / 2 ? 0 : Math.Min(first - bins / 2, ulong.MaxValue - (bins - 1));
             ulong origin = unchecked(min + bias);
             if (unchecked(ulong.CreateTruncating(*(T*)(line + step)) - origin) >= bins) return false;
+            if (c->n < bins) return TryTwoDigits<T>(line, step, (int)c->n, origin);
             int* counts = stackalloc int[bins];
             new Span<int>(counts, bins).Clear();
             int n = (int)c->n;
@@ -426,6 +430,50 @@ namespace NumSharp.Backends.Sorting
                 counts[(int)bucket]++;
             }
             WriteCounts<T>(line, c, new ReadOnlySpan<int>(counts, bins), origin);
+            return true;
+        }
+
+        // A 4096-bin scan costs more than two six-bit passes on a shorter
+        // line. Save the checked deltas so the scatter sees exactly the keys
+        // counted, even on a strided view. A miss leaves the whole line intact.
+        [SkipLocalsInit]
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static bool TryTwoDigits<T>(byte* line, long step, int n, ulong origin)
+            where T : unmanaged, IBinaryInteger<T>
+        {
+            const int bins = 64;
+            int* low = stackalloc int[2 * bins];
+            int* high = low + bins;
+            new Span<int>(low, 2 * bins).Clear();
+            ushort* keys = stackalloc ushort[2 * n]; // n < 4096
+            ushort* tmp = keys + n;
+            for (int i = 0; i < n; i++)
+            {
+                ulong delta = unchecked(ulong.CreateTruncating(*(T*)(line + i * step)) - origin);
+                if (delta >= bins * bins) return false;
+                int k = (int)delta;
+                keys[i] = (ushort)k;
+                low[k & 63]++;
+                high[k >> 6]++;
+            }
+
+            int a = 0, b = 0;
+            for (int i = 0; i < bins; i++)
+            {
+                int x = low[i], y = high[i];
+                low[i] = a;
+                high[i] = b;
+                a += x;
+                b += y;
+            }
+            for (int i = 0; i < n; i++)
+                tmp[low[keys[i] & 63]++] = keys[i];
+            for (int i = 0; i < n; i++)
+            {
+                uint k = tmp[i];
+                int index = high[k >> 6]++;
+                *(T*)(line + index * step) = T.CreateTruncating(unchecked(origin + k));
+            }
             return true;
         }
 
