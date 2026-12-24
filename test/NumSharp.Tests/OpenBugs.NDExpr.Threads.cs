@@ -1,7 +1,7 @@
 using System;
-using System.Runtime.CompilerServices;
 using AwesomeAssertions.Execution;
 using NumSharp.Backends.Iteration;
+using NumSharp.Tests.Backends.Unmanaged;
 
 namespace NumSharp.Tests
 {
@@ -46,10 +46,9 @@ namespace NumSharp.Tests
         /// <exception cref="Exception">The assertion framework's failure exception while an array registers more than one
         ///     finalizable object.</exception>
         /// <remarks>
-        ///     Counted by the runtime itself: <see cref="GCMemoryInfo.FinalizationPendingCount"/> of a full collection after a
-        ///     thousand arrays were dropped. The process is quiet (the test runs alone and collects first), and the slack of
-        ///     200 is for whatever else dies in between. The eager function is counted beside np.evaluate, since the cause
-        ///     is the array, not the expression.
+        ///     Counted by the runtime itself (<see cref="DroppedArrayTests.FinalizersOf"/>). The process is quiet (the test runs alone
+        ///     and collects first), and the slack of 200 is for whatever else dies in between. The eager function is counted beside
+        ///     np.evaluate, since the cause is the array, not the expression.
         /// </remarks>
         [TestMethod, DoNotParallelize]
         public void FreshArray_IsOneFinalizableObject()
@@ -65,28 +64,9 @@ namespace NumSharp.Tests
                          })
                 {
                     call().Dispose();
-                    for (int i = 0; i < 3; i++)
-                    {
-                        GC.Collect();
-                        GC.WaitForPendingFinalizers();
-                    }
-                    Drop(call, 1000);
-                    GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true);
-                    long pending = GC.GetGCMemoryInfo(GCKind.FullBlocking).FinalizationPendingCount;
-                    GC.WaitForPendingFinalizers();
-                    pending.Should().BeInRange(1, 1200, "a thousand results of {0} are a thousand arrays", route);
+                    DroppedArrayTests.FinalizersOf(call, 1000, 1200).Should().BeInRange(1, 1200, "a thousand results of {0} are a thousand arrays", route);
                 }
             }
-        }
-
-        /// <summary>Makes arrays and drops them undisposed, in a frame of its own so that no local keeps the last one.</summary>
-        /// <param name="call">Makes one array.</param>
-        /// <param name="count">How many.</param>
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        private static void Drop(Func<NDArray> call, int count)
-        {
-            for (int i = 0; i < count; i++)
-                _ = call();
         }
     }
 }

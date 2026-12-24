@@ -1,5 +1,4 @@
 using System;
-using System.Runtime.Intrinsics.X86;
 using AwesomeAssertions.Execution;
 using NumSharp.Backends.Iteration;
 using NumSharp.Tests.Backends.Iterators;
@@ -38,7 +37,7 @@ namespace NumSharp.Tests
         // ============================================================================
 
         /// <summary>
-        ///     Asserts how an expression is computed, on a host with AVX2, and that its values are the statements' on any.
+        ///     Asserts how an expression is computed, on a host with AVX2 and no AVX-512, and that its values are the statements' on any.
         /// </summary>
         /// <param name="ways">A letter per part in the order they run: <c>E</c> a loop of the engine, <c>V</c> a vector kernel
         ///     (<see cref="NDEvaluateRouteTests.WaysOf"/>). An <c>s</c>, a kernel that computes one element after another, is what the
@@ -49,7 +48,7 @@ namespace NumSharp.Tests
         /// <exception cref="Exception">The assertion framework's failure exception for another way or another value.</exception>
         private static void ShouldRunAs(string ways, string formula, NDExpr tree, Func<NDArray> statements)
         {
-            if (Avx2.IsSupported)
+            if (NDEvaluateRouteTests.HasTheseWays)
                 NDEvaluateRouteTests.WaysOf(tree).Should().Be(ways, "{0}", formula);
             NDEvaluateSharedNodeTests.Text(np.evaluate(tree), anyNaN: true).Should().Be(NDEvaluateSharedNodeTests.Text(statements(), anyNaN: true), "{0}", formula);
         }

@@ -37,8 +37,8 @@ namespace NumSharp.Tests.Backends.Unmanaged
         /// </summary>
         /// <exception cref="Exception">The assertion framework's failure exception for a kind that registers more, or an owner
         ///     that registers nothing (its buffer would leak when it is dropped).</exception>
-        /// <remarks>Counted by the runtime: <see cref="GCMemoryInfo.FinalizationPendingCount"/> of a full collection after 500
-        ///     arrays were dropped, within a tenth for whatever else dies in between.</remarks>
+        /// <remarks>Counted by the runtime after 500 arrays were dropped (<see cref="FinalizersOf"/>), within a tenth for whatever else dies in
+        ///     between.</remarks>
         [TestMethod]
         public void FinalizableObjects_AreOnePerOwner_AndNonePerView()
         {
@@ -82,14 +82,32 @@ namespace NumSharp.Tests.Backends.Unmanaged
                          })
                 {
                     make();   // the first call compiles kernels and fills caches, which can register objects of their own
-                    GcQuiescence.CollectFull();
-                    Drop(make, arrays);
-                    GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true);
-                    long pending = GC.GetGCMemoryInfo(GCKind.FullBlocking).FinalizationPendingCount;
-                    GC.WaitForPendingFinalizers();
-                    pending.Should().BeInRange(perCall * arrays, perCall * arrays + arrays / 10, "of {0} dropped {1}", arrays, kind);
+                    int most = perCall * arrays + arrays / 10;
+                    FinalizersOf(make, arrays, most).Should().BeInRange(perCall * arrays, most, "of {0} dropped {1}", arrays, kind);
                 }
             }
+        }
+
+        /// <summary>The finalizable objects that dropped arrays leave behind: <see cref="GCMemoryInfo.FinalizationPendingCount"/> of the full
+        ///     collection after them.</summary>
+        /// <param name="make">Makes one array.</param>
+        /// <param name="count">How many are made and dropped.</param>
+        /// <param name="most">The number that is good enough. A larger one is counted again, twice at most: what an earlier test left (a
+        ///     compiled kernel dies in several collections) can only add to it.</param>
+        /// <returns>The least number.</returns>
+        internal static long FinalizersOf(Func<NDArray> make, int count, long most)
+        {
+            long least = long.MaxValue;
+            for (int attempt = 0; attempt < 3 && least > most; attempt++)
+            {
+                GcQuiescence.CollectFull();
+                Drop(make, count);
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true);
+                least = System.Math.Min(least, GC.GetGCMemoryInfo(GCKind.FullBlocking).FinalizationPendingCount);
+                GC.WaitForPendingFinalizers();
+            }
+
+            return least;
         }
 
         /// <summary>Makes arrays and drops them, in a frame of its own so that no local keeps the last one.</summary>

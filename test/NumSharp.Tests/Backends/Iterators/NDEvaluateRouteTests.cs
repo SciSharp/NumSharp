@@ -111,6 +111,12 @@ namespace NumSharp.Tests.Backends.Iterators
         }
 
         /// <summary>
+        ///     Whether this host has the instructions that the ways in these tests were written down for: AVX2, and no AVX-512. With that more
+        ///     functions have vectors, and the kernels that read or write bools have none.
+        /// </summary>
+        internal static bool HasTheseWays => Avx2.IsSupported && !Avx512F.IsSupported;
+
+        /// <summary>
         ///     How an expression is computed, a letter per part in the order they run: <c>E</c> a loop of the engine, <c>V</c> a vector
         ///     kernel, <c>s</c> a kernel that computes one element after another. <c>=</c> alone is an expression that is evaluated as
         ///     statements (<c>NDExpr.Statements.cs</c>).
@@ -141,8 +147,8 @@ namespace NumSharp.Tests.Backends.Iterators
         [TestMethod]
         public void EveryFunction_HasAWayOfItsOwn()
         {
-            if (!Avx2.IsSupported || !OperatingSystem.IsWindows())
-                Assert.Inconclusive("which functions have vectors depends on the instructions and on the C library: the list is that of Windows with AVX2.");
+            if (!HasTheseWays || !OperatingSystem.IsWindows())
+                Assert.Inconclusive("which functions have vectors depends on the instructions and on the C library: the list is that of Windows with AVX2 and no AVX-512.");
             var rng = new System.Random(3);
             var alone = new Dictionary<NPTypeCode, List<string>>();
             var better = new Dictionary<NPTypeCode, List<string>>();
@@ -237,8 +243,8 @@ namespace NumSharp.Tests.Backends.Iterators
         [TestMethod]
         public void WhatPays_IsDivided()
         {
-            if (!Avx2.IsSupported)
-                Assert.Inconclusive("the parts are those of a host with AVX2.");
+            if (!HasTheseWays)
+                Assert.Inconclusive("the parts are those of a host with AVX2 and no AVX-512.");
             var rng = new System.Random(4);
             NDArray V(NPTypeCode dtype) => Values(dtype, rng, 100);
             NDArray i1 = V(NPTypeCode.SByte), u1 = V(NPTypeCode.Byte), i2 = V(NPTypeCode.Int16), i4 = V(NPTypeCode.Int32), i8 = V(NPTypeCode.Int64), f4 = V(NPTypeCode.Single), f8 = V(NPTypeCode.Double), z = V(NPTypeCode.Complex), m = V(NPTypeCode.Decimal);
@@ -490,7 +496,7 @@ namespace NumSharp.Tests.Backends.Iterators
             {
                 foreach (int width in new[] { 1, 2, 3, 7, 8, 9, 31, 63, 64, 65, 200 })
                     Text(np.evaluate(Tree(x[$":, :{width}"], y[$":, :{width}"]))).Should().Be(Text(Value(x[$":, :{width}"], y[$":, :{width}"])), "rows of {0}", width);
-                if (Avx2.IsSupported)
+                if (HasTheseWays)
                 {
                     var program = Tree(x, y).GetProgram(null).Kernel.Target;
                     program.Should().BeOfType<NDExprBlockLoop>().Which.Fewest.Should().BeInRange(8, 64);
