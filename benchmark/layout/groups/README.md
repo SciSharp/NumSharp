@@ -7,6 +7,33 @@ Use this probe to reproduce the **layout and edge cases** or compare a proposed 
 The separate broad screen is a snapshot of the paired benchmark. Its group mapping and timings are
 in [cross-host-screen.csv](../../../docs/plans/cross-host-screen.csv).
 
+## Dense float64 arcsin, arccos and tan
+
+The [angle study](../../../docs/plans/journey5-dense-angles.md) compares `385f09ab`
+with `77bf8d89`. Follow the paired setup immediately below in a separate run
+directory. Use `dense_angles.py` to create the four ID lists and replace
+`--dense-hyperbolic` with `--dense-angles` in the probe. Use the output prefix
+`a3-` in place of `h2-`. The recorded job order is check, controls, controls_b,
+dense, dense_b, layouts, layouts_b. Each reverse pass uses `--reverse`.
+Repeat every case with an initial best-time gain below 0.95 in both orders.
+Keep the same case IDs and use `--rounds 21 --ms 12`. Name the files
+`a3-repeat-$fx.jsonl` and `a3-repeat_b-$fx.jsonl`. The verifier adds repeat
+columns without replacing primary timings. Omit `--repeats` for a first summary.
+Use the same two pinned CPUs and priority for Python and both .NET processes.
+For this run all three Windows timing processes used AboveNormal priority.
+Run these commands to verify the two-version comparison and build the ledger.
+
+```powershell
+# On each host with NumPy 2.4.2 after the NumPy 2.5.4 runs
+python -B "$tools/replay_dense_hyperbolic.py" --angles "$outdir/a3-check-8.jsonl" "$outdir/a3-check-10.jsonl"
+# After collecting both hosts under $data
+python -B "$tools/summarize_dense_hyperbolic.py" --angles --tag a3 --repeats $data "$data/angles.csv"
+```
+
+Each framework should report 432 checks per host, of which 102 are timed in
+both orders. The public API measurements cover the three benchmark sizes,
+13 layouts and 18 controls per function.
+
 ## Continuous float64 hyperbolic inputs
 
 The [dense study](../../../docs/plans/journey5-dense-hyperbolic.md) uses
