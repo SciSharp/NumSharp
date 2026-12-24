@@ -182,12 +182,12 @@ namespace NumSharp.Tests.Backends.Iterators
                              (new[] { NPTypeCode.Int32, NPTypeCode.UInt32, NPTypeCode.UInt64 }, $"{byIntegers} {ofIntegers}"), (new[] { NPTypeCode.Int64 }, $"{byIntegers} {ofIntegers} right_shift"),
                              (new[] { NPTypeCode.Half }, "round(1) round(-1) isposinf isneginf signbit nextafter"),
                              (new[] { NPTypeCode.Single }, "cbrt arcsin arccos fmod arctan2 nextafter logaddexp logaddexp2"),
-                             (new[] { NPTypeCode.Double }, "cbrt exp expm1 log log2 log10 log1p sin cos arctan fmod nextafter logaddexp logaddexp2"),
+                             (new[] { NPTypeCode.Double }, "cbrt exp expm1 log log2 log10 log1p fmod nextafter logaddexp logaddexp2"),
                          })
                     foreach (var dtype in dtypes)
                         alone[dtype].Except(rounded).Should().BeEquivalentTo(expected.Split(' ').Except(rounded), "one element after another: {0}", dtype);
 
-                better[NPTypeCode.Double].Should().Contain("arcsin arccos tan sinh cosh arcsinh arccosh arctanh".Split(' '));
+                better[NPTypeCode.Double].Should().Contain("sin cos arctan arcsin arccos tan sinh cosh arcsinh arccosh arctanh".Split(' '));
 
                 // Neither has vectors, so for these two the exceptions are the functions with a loop of the engine.
                 better[NPTypeCode.Complex].Should().BeEquivalentTo("isnan isinf isfinite real imag add subtract multiply greater less_equal equal not_equal".Split(' '), "complex128");
@@ -205,6 +205,9 @@ namespace NumSharp.Tests.Backends.Iterators
             {
                 Func<double, double> scalar = name switch
                 {
+                    "sin" => System.Math.Sin,
+                    "cos" => System.Math.Cos,
+                    "arctan" => System.Math.Atan,
                     "arcsin" => System.Math.Asin,
                     "arccos" => System.Math.Acos,
                     "tan" => System.Math.Tan,
@@ -217,7 +220,7 @@ namespace NumSharp.Tests.Backends.Iterators
                 };
                 if (scalar is null) continue;
                 double[] input = Enumerable.Range(0, 8193)
-                    .Select(_ => name == "arccosh" ? 1 + 8 * rng.NextDouble() : (name == "tan" ? 8 : 1) * (2 * rng.NextDouble() - 1)).ToArray();
+                    .Select(_ => name == "arccosh" ? 1 + 8 * rng.NextDouble() : (name is "tan" or "sin" or "cos" or "arctan" ? 8 : 1) * (2 * rng.NextDouble() - 1)).ToArray();
                 input[513] = -0.0;
                 input[4087] = double.PositiveInfinity;
                 var expected = input.Select(scalar).Select(BitConverter.DoubleToInt64Bits).ToArray();

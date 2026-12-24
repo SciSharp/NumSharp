@@ -91,10 +91,6 @@ internal static unsafe partial class DoubleAngleFour
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static V Binade(V magnitude) => And((magnitude.AsInt64() - Vector256.Create(1L)).AsDouble(),
-        Vector256.Create(0x7ff0000000000000L).AsDouble());
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static V LinuxTangent(V x, out V valid)
     {
         valid = CompareLessThan(Abs(x), D(8));
@@ -149,5 +145,97 @@ internal static unsafe partial class DoubleAngleFour
         var low = Add(Subtract(quotient, y), tail);
         valid = And(valid, CompareLessThan(Abs(low), Multiply(Binade(Abs(y)), D(0.375 / (1L << 52)))));
         return y;
+    }
+
+    // The lookup tables are indexed by nonnegative grid coordinates. Inputs
+    // reaching the index conversion are finite and their range is bounded before
+    // loading. AVX1 has no gather instruction.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static V Fetch(double* table, Vector128<int> index) =>
+        Vector256.Create(table[index.GetElement(0)], table[index.GetElement(1)],
+                         table[index.GetElement(2)], table[index.GetElement(3)]);
+
+    // Keep a margin for libm's final rounding and the error in the small
+    // increment. Measure spacing on the smaller side of an exact power of two.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static V SafeIncrement(V y, V low, V delta, V fraction)
+    {
+        var scale = Binade(Abs(y));
+        var bound = Subtract(Multiply(scale, fraction), Multiply(Abs(delta), D(5e-16)));
+        return CompareLessThan(Abs(low), bound);
+    }
+
+    // sin(x) = (-1)^n sin(x - n*pi). For cosine shift n by half an
+    // interval. This leaves just one small sine grid for both functions.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static V LinuxCircular(V input, bool cosine, out V valid)
+    {
+        V magnitude = Abs(input);
+        valid = And(CompareLessThan(magnitude, D(8)), CompareGreaterThan(magnitude, D(1e-8)));
+        V a = Select(valid, input, D(.25));
+        V half = D(cosine ? .5 : 0);
+        V n = RoundToNearestInteger(M(D(1 / System.Math.PI), a, half));
+        V k = Subtract(n, half);
+        V head = Multiply(k, D(3.1415926534682512));
+        V low = Multiply(k, D(1.2154201013012384e-10));
+        V rounded = Subtract(a, head);
+        var index = ConvertToVector128Int32(Min(Multiply(Abs(rounded), D(128)), D(201)));
+        V sign = And(rounded, D(-0.0));
+        V center = Xor(sign, Multiply(ConvertToVector256Double(index), D(1d / 128)));
+        // head + center is exact. Subtract the low part after selecting
+        // the grid point so the small distance d retains its low bits.
+        V d = Subtract(Subtract(a, Add(head, center)), low);
+        V z = Multiply(d, d);
+        V sn = M(z, M(z, M(z, D(-1d / 5040), D(1d / 120)), D(-1d / 6)), D(1));
+        V cm = Multiply(z, M(z, M(z, D(-1d / 720), D(1d / 24)), D(-.5)));
+        V sin, cos, tail;
+        fixed (double* hi = SinTable, lo = SinTableLow, dc = CosTable)
+        {
+            sin = Xor(sign, Fetch(hi, index));
+            tail = Xor(sign, Fetch(lo, index));
+            cos = Fetch(dc, index);
+        }
+        // sin(center + d) = sin(center) + cos(center)*sin(d)
+        //                  + sin(center)*(cos(d) - 1).
+        V step = M(Multiply(sn, d), cos, M(cm, sin, tail));
+        V sum = Add(sin, step);
+        V rem = Add(Subtract(sin, sum), step);
+        valid = And(valid, SafeIncrement(sum, rem, d, D(.4375 / (1L << 52))));
+        V flip = (Add(n, D(6755399441055744d)).AsInt64() << 63).AsDouble();
+        return Xor(sum, flip);
+    }
+
+    // The unary reduction can choose the grid point directly. This saves
+    // the quotient and compensated numerator of the general atan2 loop.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static V LinuxAtan(V input, out V valid)
+    {
+        V a = Abs(input);
+        valid = And(CompareLessThan(a, D(8)), CompareGreaterThan(a, D(1e-8)));
+        a = Select(valid, a, D(.25));
+        var index = ConvertToVector128Int32(Multiply(a, D(32)));
+        V center = Multiply(ConvertToVector256Double(index), D(1d / 32));
+        V t = Divide(Subtract(a, center), M(center, a, D(1)));
+        // |t| <= 1/64 up to rounding. Add atan(t) to the split grid value.
+        V z = Multiply(t, t);
+        V p = M(z, D(-1d / 11), D(1d / 9));
+        p = M(z, p, D(-1d / 7));
+        p = M(z, p, D(1d / 5));
+        p = M(z, p, D(-1d / 3));
+        V hi, lo;
+        fixed (double* h = AtanTable, l = AtanTableLow)
+        {
+            hi = Fetch(h, index);
+            lo = Fetch(l, index);
+        }
+        V step = Add(t, M(Multiply(p, z), t, lo));
+        V sum = Add(hi, step);
+        V rem = Add(Subtract(hi, sum), step);
+        // glibc s_atan.c reports different last-bit errors on either
+        // side of 1. Reserve 1/16 ulp up to 1 and 1/64 on the upper
+        // interval, in addition to the error budget for the reduction.
+        V fraction = Select(CompareGreaterThan(a, D(1)), D(.484375 / (1L << 52)), D(.4375 / (1L << 52)));
+        valid = And(valid, SafeIncrement(sum, rem, t, fraction));
+        return Or(sum, And(input, D(-0.0)));
     }
 }

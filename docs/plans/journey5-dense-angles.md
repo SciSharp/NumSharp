@@ -1,6 +1,6 @@
 # Dense float64 arcsin, arccos and tan
 
-**2026-12-24.** The [hyperbolic changes](journey5-dense-hyperbolic.md) were integrated into journey5 at `385f09ab`. The angle work is on `perf/j5-f64-dense-angles` at engine commit `77bf8d89`. Both machines use the managed DefaultEngine.
+**2026-12-24.** The [hyperbolic changes](journey5-dense-hyperbolic.md) were integrated into journey5 at `385f09ab`. The angle work (engine `77bf8d89`, report `b408f59f`) merged into journey5 at `5391c60e`. The [sin, cos and arctan study](journey5-dense-trig.md) uses that integrated baseline. Both machines use the managed DefaultEngine.
 
 **All 36 dense measurements improved over the previous engine and beat the same host's NumPy.** At 10M elements, the inverse functions gained 1.57–1.68× on worker1 and 3.13–5.71× locally. Tangent gained 1.27–1.28× and 3.52–3.72× respectively.
 

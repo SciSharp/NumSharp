@@ -7,6 +7,27 @@ Use this probe to reproduce the **layout and edge cases** or compare a proposed 
 The separate broad screen is a snapshot of the paired benchmark. Its group mapping and timings are
 in [cross-host-screen.csv](../../../docs/plans/cross-host-screen.csv).
 
+## Dense float64 sin, cos and arctan
+
+The [trigonometric study](../../../docs/plans/journey5-dense-trig.md) compares
+`5391c60e` with `1b8575e6`. Use the setup for the preceding angle study below
+in a fresh directory. Generate the independent ID lists with
+`python -B "$tools/dense_angles.py" --trig`. Use `--dense-trig` for
+`confirm15.py` and the file prefix `s3-` for all check and timing jobs.
+Retain the same job order, core pair, warm-ups, repeats, and timer settings.
+
+```powershell
+# On each host with NumPy 2.4.2 following the NumPy 2.5.4 comparisons
+python -B "$tools/replay_dense_hyperbolic.py" --trig "$outdir/s3-check-8.jsonl" "$outdir/s3-check-10.jsonl"
+# With the two host directories under $data
+python -B "$tools/summarize_dense_hyperbolic.py" --trig --tag s3 --repeats $data "$data/trig.csv"
+```
+
+Each host and framework has 456 checks and 108 paired timings. The additional
+controls exercise neighbors of the table grid boundaries and wide inputs.
+The inherited `poles` profile covers multiples of π/2 for sin and cos and
+the large-input limit for arctan.
+
 ## Dense float64 arcsin, arccos and tan
 
 The [angle study](../../../docs/plans/journey5-dense-angles.md) compares `385f09ab`

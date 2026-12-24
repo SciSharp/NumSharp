@@ -50,10 +50,12 @@ def run(args):
     np.seterr(all="ignore")
     prepare_case, compare_result = prepare, None
     population = cases(survey=True)
-    focused = (args.float64 or args.dense_hyperbolic or args.dense_angles or args.asin or args.exponential or args.logarithms or args.hyperbolic or args.radix
+    focused = (args.float64 or args.dense_hyperbolic or args.dense_angles or args.dense_trig or args.asin or args.exponential or args.logarithms or args.hyperbolic or args.radix
                or args.atan2 or args.implementation or args.priorities or args.products or args.partitions or args.real_math or args.fresh15)
     if focused:
-        if args.dense_angles:
+        if args.dense_trig:
+            from dense_angles import trig_campaign as campaign, fixture
+        elif args.dense_angles:
             from dense_angles import campaign, fixture
         elif args.dense_hyperbolic:
             from dense_hyperbolic import campaign, fixture
@@ -114,7 +116,7 @@ def run(args):
                 tag, calls[name] = validate(case, paths[name], send, results[name], prepare_case,
                                             audit_output=(args.priorities or args.products or args.partitions or args.real_math
                                                           or args.fresh15 or args.float64 or args.atan2 or args.dense_hyperbolic
-                                                          or args.dense_angles),
+                                                          or args.dense_angles or args.dense_trig),
                                             compare_result=compare_result)
                 results[name]["check"] = tag
             record.update(results["cs"])
@@ -158,6 +160,7 @@ if __name__ == "__main__":
     parser.add_argument("--ms", type=float, default=15)
     parser.add_argument("--reverse", action="store_true")
     suites = parser.add_mutually_exclusive_group()
+    suites.add_argument("--dense-trig", action="store_true", help="Check float64 sin, cos and arctan kernels and views")
     suites.add_argument("--dense-angles", action="store_true", help="Check float64 arcsin, arccos and tan kernels and views")
     suites.add_argument("--dense-hyperbolic", action="store_true", help="Check dense double hyperbolic kernels and views")
     suites.add_argument("--float64", action="store_true", help="Run the float64 follow-up cases")
