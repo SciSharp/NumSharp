@@ -43,11 +43,12 @@ namespace NumSharp.Backends.Kernels
             unsafe
             {
                 if (dstType == NPTypeCode.Half) return BoolCastF16;
+                if (dstType is NPTypeCode.Byte or NPTypeCode.SByte && Vector128.IsHardwareAccelerated)
+                    return BoolCast1B;
                 if (!Vector256.IsHardwareAccelerated) return null;
 
                 return dstType switch
                 {
-                    NPTypeCode.Byte or NPTypeCode.SByte => BoolCast1B,
                     NPTypeCode.Int16 or NPTypeCode.UInt16 or NPTypeCode.Char => BoolCast2B,
                     NPTypeCode.Int32 or NPTypeCode.UInt32 => BoolCast4B,
                     NPTypeCode.Int64 or NPTypeCode.UInt64 => BoolCast8B,
@@ -64,10 +65,12 @@ namespace NumSharp.Backends.Kernels
         {
             byte* s = (byte*)src;
             byte* d = (byte*)dst;
-            var ones = Vector256.Create((byte)1);
             long i = 0;
-            for (long n = count - 32; i <= n; i += 32)
-                Vector256.Min(Vector256.Load(s + i), ones).Store(d + i);
+            if (Vector256.IsHardwareAccelerated)
+                for (; i <= count - 32; i += 32)
+                    Vector256.Min(Vector256.Load(s + i), Vector256.Create((byte)1)).Store(d + i);
+            for (; i <= count - 16; i += 16)
+                Vector128.Min(Vector128.Load(s + i), Vector128.Create((byte)1)).Store(d + i);
             for (; i < count; i++)
                 d[i] = (byte)(s[i] != 0 ? 1 : 0);
         }

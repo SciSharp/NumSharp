@@ -1016,7 +1016,8 @@ namespace NumSharp.Backends
             var key = new UnaryKernelKey(inputType, outputType, op, IsContiguous: true);
             bool simdViable = DirectILKernelGenerator.CanUseUnarySimd(key);
 
-            bool bufferedPromoting = inputType != outputType
+            // A promoted real conjugate has no arithmetic to amortize packing a strided input.
+            bool bufferedPromoting = inputType != outputType && op != UnaryOp.Conjugate
                 && !UnaryOpReadsInputType(op)
                 && !(op == UnaryOp.Abs && inputType == NPTypeCode.Complex)
                 && DirectILKernelGenerator.CanUseUnarySimd(

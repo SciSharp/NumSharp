@@ -372,13 +372,45 @@ namespace NumSharp.Backends.Kernels
         private static unsafe void CastDoubleToHalfContig(void* s, void* d, long n)
         { long i = BulkDoubleToHalf(s, d, n); double* p = (double*)s; ushort* o = (ushort*)d; for (; i < n; i++) o[i] = DoubleToHalfBits(p[i]); }
 
+        // Every byte or sbyte is exactly representable in binary16. Except for zero,
+        // the exponent is normal and the low 13 mantissa bits are zero. Remove the
+        // bias difference, clamp the zero encoding back to zero and restore the sign.
+        private static unsafe void BytesToHalf128<T>(void* source, void* output, long n) where T : unmanaged
+        {
+            byte* s = (byte*)source;
+            ushort* d = (ushort*)output;
+            long i = 0;
+            for (; i <= n - 8; i += 8)
+                Sse41.PackUnsignedSaturate(Four(s + i), Four(s + i + 4)).Store(d + i);
+            for (; i < n; i++)
+                d[i] = SingleToHalfBits(typeof(T) == typeof(byte) ? (float)s[i] : (sbyte)s[i]);
+
+            [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
+            static Vector128<int> Four(byte* p)
+            {
+                var integers = typeof(T) == typeof(byte)
+                    ? Sse41.ConvertToVector128Int32(p)
+                    : Sse41.ConvertToVector128Int32((sbyte*)p);
+                var bits = Vector128.ConvertToSingle(integers).AsInt32();
+                var magnitude = ((bits & Vector128.Create(int.MaxValue)) >> 13) - Vector128.Create(112 << 10);
+                var half = Sse41.Max(magnitude, Vector128<int>.Zero);
+                return typeof(T) == typeof(byte) ? half : half | ((bits >> 16) & Vector128.Create(0x8000));
+            }
+        }
+
         /// <summary>
         /// Contiguous <see cref="CastKernel"/> for numeric sources other than Boolean to Half,
         /// or null. Bit-exact with NumPy 2.4.2 (Giesen RTNE, sNaN-preserving).
         /// </summary>
         internal static unsafe CastKernel TryGetXToHalfKernel(NPTypeCode srcType, NPTypeCode dstType)
         {
-            if (dstType != NPTypeCode.Half || !Avx2.IsSupported) return null;
+            if (dstType != NPTypeCode.Half) return null;
+            if (!Avx2.IsSupported)
+            {
+                if (Sse41.IsSupported && srcType == NPTypeCode.Byte) return BytesToHalf128<byte>;
+                if (Sse41.IsSupported && srcType == NPTypeCode.SByte) return BytesToHalf128<sbyte>;
+                return null;
+            }
             switch (srcType)
             {
                 case NPTypeCode.Byte: return CastByteToHalfContig;

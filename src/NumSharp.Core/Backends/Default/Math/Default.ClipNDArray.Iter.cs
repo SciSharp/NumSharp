@@ -118,7 +118,14 @@ namespace NumSharp.Backends
             // ---- The kernel: one body per (mode, const, dtype), compiled once per packed key. The bodies and the
             //      operand-type list are built once per kernel too (ClipIterKernel.For): they are only read on a
             //      kernel-cache miss, but the per-call closure and delegates were a fixed cost of every call.
-            var kernel = ClipIterKernel.For(loop, mode, constSelect);
+            // Packing subword elements for a strided inner dimension costs more than the
+            // two comparisons. Use byte/ushort vectors for forward and repeated runs only.
+            var lane = loop;
+            if (loop is NPTypeCode.Boolean or NPTypeCode.Char && where is null && !needsCast &&
+                (lhs.ndim == 0 || lhs.Shape.strides[^1] is 0 or 1) &&
+                (target.ndim == 0 || target.Shape.strides[^1] == 1))
+                lane = DirectILKernelGenerator.ClipLane(loop, mode);
+            var kernel = ClipIterKernel.For(lane, mode, constSelect);
 
             using (var iter = NDIterRef.MultiNew(nop, ops, globalFlags, NPY_ORDER.NPY_KEEPORDER, casting, opFlags, opDtypes))
             {

@@ -776,7 +776,8 @@ namespace NumSharp.Backends
             // a buffering iterator, replacing the per-element convert scalar
             // body. Predicate ops (IsNan/IsInf/...) operate on the INPUT type
             // and Complex Abs has its own scalar special case — both excluded.
-            bool bufferedPromoting = inputType != outputType
+            // A promoted real conjugate has no arithmetic to amortize packing a strided input.
+            bool bufferedPromoting = inputType != outputType && op != UnaryOp.Conjugate
                 && !UnaryOpReadsInputType(op)
                 && !(op == UnaryOp.Abs && inputType == NPTypeCode.Complex)
                 && DirectILKernelGenerator.CanUseUnarySimd(

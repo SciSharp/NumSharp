@@ -53,7 +53,7 @@ using System.Runtime.CompilerServices;
 // The same kernel handles in-place (src == dst) and fused copy+clip
 // (src != dst) — the pointers are independent.
 //
-// Non-SIMD dtypes (Char, Decimal, Half, Complex) get a pure scalar IL loop.
+// Decimal and Complex use the scalar IL loop. Half has a dedicated bitwise kernel.
 // Complex / Half delegate the per-element clamp to small static helpers
 // that implement NaN-aware semantics; the loop itself is IL.
 // =============================================================================
@@ -98,6 +98,7 @@ namespace NumSharp.Backends.Kernels
             NPTypeCode dtype, ClipMode mode, ClipBoundsKind kind,
             void* src, void* dst, long size, void* lo, void* hi)
         {
+            dtype = ClipLane(dtype, mode);
             // Bit 24 = the streaming-store variant (Complex = 128 occupies bit 23 of the dtype field, so no collision).
             bool streaming = UseClipStreamingStores(dtype, src, dst, size);
             int key = (streaming ? 1 << 24 : 0) | ((int)dtype << 16) | ((int)mode << 8) | (int)kind;
@@ -279,10 +280,17 @@ namespace NumSharp.Backends.Kernels
             return (ClipKernel)dm.CreateDelegate(typeof(ClipKernel));
         }
 
-        // Vector<T>.Min/Max exist for: byte, sbyte, short, ushort, int, uint,
-        // long, ulong (since .NET 8), float, double. They don't exist for
-        // Char (unsigned 16-bit but no overload) — we route Char through the
-        // scalar IL loop.
+        // Char has the unsigned ordering and storage of a UInt16.
+        // NumPy's two-bound BOOL_clip compares raw unsigned bytes (including values
+        // other than 0 and 1). One-bound Boolean calls use the logical ufunc instead.
+        // Select the lane only after dtype resolution and any required buffering.
+        internal static NPTypeCode ClipLane(NPTypeCode type, ClipMode? mode) => type switch
+        {
+            NPTypeCode.Boolean when mode == ClipMode.BothBounds => NPTypeCode.Byte,
+            NPTypeCode.Char => NPTypeCode.UInt16,
+            _ => type
+        };
+
         private static bool SupportsVectorMinMax(NPTypeCode dtype) => dtype switch
         {
             NPTypeCode.Byte or NPTypeCode.SByte or

@@ -167,6 +167,47 @@ namespace NumSharp.Backends.Kernels
 
         private static unsafe UnaryKernel GenerateUnaryKernel(UnaryKernelKey key)
         {
+            if (key.IsContiguous)
+            {
+                // NumPy loops.c.src: real conjugation copies every bit, including signalling NaNs.
+                // Resolve the element width once when caching the delegate. Bool → int8 is a cast.
+                if (key.Op == UnaryOp.Conjugate && key.IsSameType && key.InputType != NPTypeCode.Complex)
+                {
+                    int size = GetTypeSize(key.InputType);
+                    return (src, dst, _, _, _, n) => Buffer.MemoryCopy(src, dst, n * size, n * size);
+                }
+
+                if (key.Op == UnaryOp.Negate && key.IsSameType && key.InputType == NPTypeCode.Char)
+                    return GetUnaryKernel(new UnaryKernelKey(NPTypeCode.UInt16, NPTypeCode.UInt16, key.Op, true));
+
+                // Complex128 holds consecutive real and imaginary doubles. Both components
+                // take exactly the same operation for negative and round-to-even.
+                if (key.IsSameType && key.InputType == NPTypeCode.Complex && VectorBits != 0)
+                {
+                    if (key.Op == UnaryOp.Conjugate)
+                        return ConjugateComplex;
+                    if (key.Op is UnaryOp.Negate or UnaryOp.Round)
+                    {
+                        var real = GetUnaryKernel(new UnaryKernelKey(NPTypeCode.Double, NPTypeCode.Double, key.Op, true));
+                        return (src, dst, _, _, _, n) => real(src, dst, null, null, 0, n * 2);
+                    }
+                }
+
+                // rint selects a floating loop. An integer converted to that loop's precision
+                // already has no fractional bits, even if the conversion rounded it.
+                // On hosts without AVX2 the ordinary uint64 cast is slower than the emitted loop.
+                // Conjugate also reduces to a cast for bool → int8, including noncanonical bytes.
+                bool integerRound = key.Op == UnaryOp.Round &&
+                    key.OutputType is NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Double &&
+                    (key.InputType.IsInteger() || key.InputType is NPTypeCode.Boolean or NPTypeCode.Char) &&
+                    (key.InputType != NPTypeCode.UInt64 || System.Runtime.Intrinsics.X86.Avx2.IsSupported);
+                bool boolConjugate = key.Op == UnaryOp.Conjugate &&
+                    key.InputType == NPTypeCode.Boolean && key.OutputType == NPTypeCode.SByte;
+                if ((integerRound || boolConjugate) &&
+                    TryGetCastKernel(key.InputType == NPTypeCode.Char ? NPTypeCode.UInt16 : key.InputType, key.OutputType) is { } cast)
+                    return (src, dst, _, _, _, n) => cast(src, dst, n);
+            }
+
             // UnaryKernel signature:
             // void(void* input, void* output, long* strides, long* shape, int ndim, long totalSize)
             var dm = new DynamicMethod(
@@ -281,12 +322,9 @@ namespace NumSharp.Backends.Kernels
             if (VectorBits == 0 || !key.IsSameType)
                 return false;
 
-            // 'positive' is identity — a pure load→store copy vectorizes for every SIMD-capable
-            // dtype (Int64/UInt64 included: there is no abs/negate emulation, just a copy). The
-            // vector body emits nothing (EmitUnaryVectorOperation Positive branch). This upgrades
-            // contiguous positive off the scalar fallback AND lets a strided narrow-row positive
-            // engage the 2-D block kernel.
-            if (key.Op == UnaryOp.Positive)
+            // Positive and real conjugate are identity loops. A vector load and store
+            // suffice for both the flat loop and the strided narrow-row kernel.
+            if (key.Op is UnaryOp.Positive or UnaryOp.Conjugate)
                 return CanUseSimd(key.InputType);
 
             // BitwiseNot works for integer types only (and bool). Char is excluded:
@@ -315,7 +353,11 @@ namespace NumSharp.Backends.Kernels
             // (matches np.abs(uint) returning the value unchanged). Square (x*x) also
             // works for integer SIMD via Vector.Multiply.
             //
-            // Excluded: Int64/UInt64. Vector256.Abs<long> has no x86 intrinsic; the JIT
+            // Packed 64-bit subtraction wraps at either signedness, just like scalar negation.
+            if (key.Op == UnaryOp.Negate && key.InputType is NPTypeCode.Int64 or NPTypeCode.UInt64)
+                return true;
+
+            // Other ops exclude Int64/UInt64. Vector256.Abs<long> has no x86 intrinsic; the JIT
             // emulates it via compare+xor+sub which is SLOWER than the scalar abs loop
             // (measured: 2222µs scalar → 2569µs SIMD on 1M int64). int32 and narrower
             // use PABSD/PABSW/PABSB which are single-cycle intrinsics.
