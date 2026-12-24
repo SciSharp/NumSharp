@@ -435,7 +435,9 @@ namespace NumSharp.Backends
                     var kernel = DirectILKernelGenerator.TryGetCumulativeKernel(key);
                     if (kernel != null)
                     {
-                        var ret = NewArray(retType, Shape.Vector(arr.size), true);
+                        // Each flat scan writes every prefix, including element zero. Its accumulator
+                        // is local, so the destination never needs a separate zeroing pass.
+                        var ret = NewArray(retType, Shape.Vector(arr.size), false);
                         // Strided / reversed / 2-D-sliced views keep their base in Shape.offset
                         // (simple contiguous slices bake it into Address, leaving offset==0); the
                         // kernel reads from a raw base, so fold the offset in here — same base

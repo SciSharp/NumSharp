@@ -8,64 +8,10 @@ namespace NumSharp
 {
     public partial class NDArray
     {
-        // A range always writes every element, so it can share the one
-        // bounded fill slot with full and square matrices. Keep byte-swapped
-        // or otherwise specialized descriptors on the ordinary allocator.
-        internal static NDArray NewRangeBuffer(DType dtype, long length)
+        // Only matrices need to distinguish demand-zero pages from a dirty exact-size hit.
+        private static NDArray RentFillBuffer<T>(DType dtype, Shape shape, out bool zeroed) where T : unmanaged
         {
-            var shape = Shape.Vector(length);
-            if (length >= SizeBucketedBufferPool.MaxPoolableBytes / sizeof(double) &&
-                length <= SizeBucketedBufferPool.MaxFilledBytes / sizeof(double) &&
-                !SizeBucketedBufferPool.GuardPagesEnabled)
-            {
-                if (ReferenceEquals(dtype, DType.Double)) return RentFillBuffer<double>(dtype, shape, out _);
-                if (ReferenceEquals(dtype, DType.Int64)) return RentFillBuffer<long>(dtype, shape, out _);
-                if (ReferenceEquals(dtype, DType.UInt64)) return RentFillBuffer<ulong>(dtype, shape, out _);
-            }
-            return new NDArray(dtype, shape, false);
-        }
-
-        // Share the existing one-entry cache with fully overwritten
-        // numeric results. There is still only one slot across all
-        // dtypes, subject to the same cap, pressure and ARC rules.
-        internal static NDArray NewNumericOverwriteBuffer(NPTypeCode type, Shape shape, TensorEngine engine)
-        {
-            int itemSize = type.SizeOf();
-            if (shape.size >= SizeBucketedBufferPool.MaxPoolableBytes / itemSize &&
-                shape.size <= SizeBucketedBufferPool.MaxFilledBytes / itemSize &&
-                shape.offset == 0 && (shape.IsContiguous || shape.IsFContiguous) &&
-                !SizeBucketedBufferPool.GuardPagesEnabled)
-            {
-                return type switch
-                {
-                    NPTypeCode.Boolean => RentFillBuffer<bool>(type, shape, out _, engine),
-                    NPTypeCode.Byte => RentFillBuffer<byte>(type, shape, out _, engine),
-                    NPTypeCode.SByte => RentFillBuffer<sbyte>(type, shape, out _, engine),
-                    NPTypeCode.Int16 => RentFillBuffer<short>(type, shape, out _, engine),
-                    NPTypeCode.UInt16 => RentFillBuffer<ushort>(type, shape, out _, engine),
-                    NPTypeCode.Char => RentFillBuffer<char>(type, shape, out _, engine),
-                    NPTypeCode.Int32 => RentFillBuffer<int>(type, shape, out _, engine),
-                    NPTypeCode.UInt32 => RentFillBuffer<uint>(type, shape, out _, engine),
-                    NPTypeCode.Int64 => RentFillBuffer<long>(type, shape, out _, engine),
-                    NPTypeCode.UInt64 => RentFillBuffer<ulong>(type, shape, out _, engine),
-                    NPTypeCode.Half => RentFillBuffer<Half>(type, shape, out _, engine),
-                    NPTypeCode.Single => RentFillBuffer<float>(type, shape, out _, engine),
-                    NPTypeCode.Double => RentFillBuffer<double>(type, shape, out _, engine),
-                    NPTypeCode.Decimal => RentFillBuffer<decimal>(type, shape, out _, engine),
-                    NPTypeCode.Complex => RentFillBuffer<Complex>(type, shape, out _, engine),
-                    _ => throw new NotSupportedException()
-                };
-            }
-            return new NDArray((DType)type, shape, false, engine);
-        }
-
-        // Preserve the typed slice, descriptor and ordinary ARC ownership. Only fresh
-        // dense outputs of a known, bounded size reach this allocator. Guard pages and
-        // unbounded shapes continue through the regular allocating constructor.
-        private static NDArray RentFillBuffer<T>(DType dtype, Shape shape, out bool zeroed,
-            TensorEngine engine = null) where T : unmanaged
-        {
-            var a = new NDArray(dtype, engine ?? TensorEngine.Default);
+            var a = new NDArray(dtype, TensorEngine.Default);
             try
             {
                 var block = new UnmanagedMemoryBlock<T>(shape.size, out zeroed);

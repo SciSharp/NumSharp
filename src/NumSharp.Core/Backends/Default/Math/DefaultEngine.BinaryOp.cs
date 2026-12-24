@@ -398,7 +398,7 @@ namespace NumSharp.Backends
                 : cleanShape;
 
             // Allocate result
-            var result = NewBinaryResult(op, resultType, resultShape);
+            var result = NewArray(resultType, resultShape, false);
 
             // Empty broadcast result: no elements to compute. The kernels below assume
             // >= 1 element and walk stride-0 broadcast dims as if non-empty, corrupting
@@ -574,7 +574,7 @@ namespace NumSharp.Backends
                 ? new Shape(cleanShape.dimensions, 'F', copy: false)
                 : cleanShape;
 
-            var result = NewBinaryResult(op, resultType, resultShape);
+            var result = NewArray(resultType, resultShape, false);
 
             // Empty broadcast result (a stride-0 broadcast dim alongside a zero-size
             // dim, e.g. (3,1,1) op (1,0,2) -> (3,0,2)): there is nothing to compute.
@@ -770,7 +770,7 @@ namespace NumSharp.Backends
             // instead of cloning dims + reconstructing strides/flags. bothF implies
             // strictly column-major ls (1-D would have satisfied bothC first).
             Shape resultShape = CanonicalResultShape(ls, bothF);
-            var result = NewBinaryResult(op, resultType, resultShape);
+            var result = NewArray(resultType, resultShape, false);
 
             // Empty result: nothing to compute (the kernel assumes >= 1 element).
             if (result.size == 0)
@@ -834,7 +834,7 @@ namespace NumSharp.Backends
             }
 
             Shape resultShape = CanonicalResultShape(arrShape, isF);
-            var result = NewBinaryResult(op, resultType, resultShape);
+            var result = NewArray(resultType, resultShape, false);
             if (result.size == 0)
                 return result;
 
@@ -858,16 +858,6 @@ namespace NumSharp.Backends
                 ExecuteKernel(kernel, lhs, rhs, result, lhs.Shape, rhs.Shape);
             return result;
         }
-
-        // The fresh arithmetic destinations above are fully overwritten.
-        // A supplied out or where goes through its own write-back path.
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private NDArray NewBinaryResult(BinaryOp op, NPTypeCode type, Shape shape)
-            => shape.size >= Unmanaged.Pooling.SizeBucketedBufferPool.MaxPoolableBytes / 16 &&
-               op is BinaryOp.Add or BinaryOp.Subtract or BinaryOp.Multiply or BinaryOp.Divide or
-                     BinaryOp.Mod or BinaryOp.FloorDivide or BinaryOp.ATan2
-                ? NDArray.NewNumericOverwriteBuffer(type, shape, this)
-                : NewArray(type, shape, false);
 
         /// <summary>
         ///     The trivial loop for a binary ufunc WITH a provided output: NumPy's ufunc runs

@@ -10,6 +10,93 @@ namespace NumSharp.Tests.Creation;
 public class NumericOverwriteTests
 {
     [TestMethod]
+    public unsafe void UnaryResultReusesDirtyPagesAtTheLimitAndKeepsFortranOrder()
+    {
+        const int n = (int)(Pool.MaxPoolableBytes / sizeof(double));
+        using var input = np.full((n / 1024, 1024), 3.25, order: 'F');
+        input.setflags(write: false);
+        GcQuiescence.CollectFull();
+        Pool.Clear();
+        try
+        {
+            // A different dtype primes the same byte size. The first return only records it.
+            using (var first = np.full(n, long.MaxValue)) { }
+            long returns = Pool.Returns;
+            nint address;
+            using (var dirty = np.full(n, long.MaxValue))
+                address = (nint)dirty.Address;
+            bool retained = Pool.Returns != returns;
+            long hits = Pool.Hits;
+            NDArray tail;
+            using (var result = np.negative(input))
+            {
+                if (retained)
+                {
+                    Assert.IsTrue(Pool.Hits > hits);
+                    Assert.AreEqual(address, (nint)result.Address);
+                }
+                Assert.IsTrue(result.flags.owndata && result.Shape.IsFContiguous && result.Shape.IsWriteable);
+                Assert.IsFalse(result.Shape.IsContiguous);
+                Assert.AreEqual(-1, new ReadOnlySpan<double>(result.Address, n).IndexOfAnyExcept(-3.25));
+                tail = result["-3:, -1"];
+            }
+            using (tail)
+            {
+                using (var other = np.positive(input))
+                    Assert.AreEqual(-1, new ReadOnlySpan<double>(other.Address, n).IndexOfAnyExcept(3.25));
+                using (var zero = np.zeros(n, np.int64)) AssertValue(zero, 0L);
+                CollectionAssert.AreEqual(new[] { -3.25, -3.25, -3.25 }, tail.ToArray<double>());
+            }
+            Assert.IsFalse(input.Shape.IsWriteable);
+        }
+        finally
+        {
+            Pool.Clear();
+        }
+    }
+
+    [TestMethod]
+    public unsafe void FlatScansOverwriteEveryDirtyElementIncludingTheOddTail()
+    {
+        const int n = (int)(Pool.MaxPoolableBytes / sizeof(double)) + 1;
+        using var ones = np.full(n, 1.0);
+        using var reverse = ones["::-1"];
+        using var minusOne = NDArray.Scalar(-1.0);
+        using var repeated = np.broadcast_to(minusOne, new Shape(n));
+        GcQuiescence.CollectFull();
+        Pool.Clear();
+        try
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                using var poison = np.full(n, double.NaN);
+            }
+            long zeroed = Pool.ZeroedAllocs;
+            using (var sum = np.cumsum(reverse))
+            {
+                Assert.AreEqual(n, sum.size);
+                Assert.AreEqual(NPTypeCode.Double, sum.typecode);
+                var p = (double*)sum.Address;
+                for (int i = 0; i < n; i++)
+                    if (p[i] != i + 1.0) Assert.Fail($"cumsum[{i}] = {p[i]}");
+            }
+            using (var prod = np.cumprod(repeated))
+            {
+                Assert.AreEqual(n, prod.size);
+                Assert.AreEqual(NPTypeCode.Double, prod.typecode);
+                var p = (double*)prod.Address;
+                for (int i = 0; i < n; i++)
+                    if (p[i] != ((i & 1) == 0 ? -1.0 : 1.0)) Assert.Fail($"cumprod[{i}] = {p[i]}");
+            }
+            Assert.AreEqual(zeroed, Pool.ZeroedAllocs);
+        }
+        finally
+        {
+            Pool.Clear();
+        }
+    }
+
+    [TestMethod]
     public unsafe void DirtyArithmeticSlotsAreSharedOnlyAfterTheLastViewIsGone()
     {
         const int n = (int)(Pool.MaxPoolableBytes / sizeof(long));
