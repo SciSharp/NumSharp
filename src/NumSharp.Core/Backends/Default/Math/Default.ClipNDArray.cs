@@ -396,7 +396,8 @@ namespace NumSharp.Backends
         /// array bound cover the whole iteration, and, with their axes put in the result's memory order, the array, the
         /// array bounds and <paramref name="out"/> are C-contiguous at offset 0. These are the calls NumPy runs through its
         /// trivial loop (one inner-loop call), so the bound kinds also give NumPy's float loop: two scalar bounds take the
-        /// const path, any full-size array bound the general one.
+        /// const path, any full-size array bound the general one. A pair of singleton array bounds can
+        /// also use the flat const loop after resolving NumPy's actual bound strides.
         /// </summary>
         /// <param name="lhs">The array being clipped (no broadcast allowed here).</param>
         /// <param name="min">The kept lower bound, or null.</param>
@@ -428,6 +429,18 @@ namespace NumSharp.Backends
                 return false;
             bool minArray = min is not null && min.ndim != 0;
             bool maxArray = max is not null && max.ndim != 0;
+            // Two one-element arrays broadcast the same bounds over every axis. Keep the original
+            // operands for promotion and output order, but read each value once in the flat kernel.
+            // With an explicit destination either bound might alias a write. For float32/64 the
+            // NumPy loop decision also controls NaN propagation and the sign of a zero tie.
+            if (minArray && maxArray && @out is null && min.size == 1 && max.size == 1 &&
+                lhs.size > 1 && (lhs.Shape.IsContiguous || lhs.Shape.IsFContiguous) &&
+                lhs.GetTypeCode == outType && min.GetTypeCode == outType && max.GetTypeCode == outType &&
+                (outType is not (NPTypeCode.Single or NPTypeCode.Double) ||
+                 NumPyClipRunsConstLoop(lhs, min, max, null, null, outType, dims)))
+            {
+                minArray = maxArray = false;
+            }
             if (minArray && (min.Shape.IsBroadcasted || !SameLongs(min.Shape.dimensions, dims)))
                 return false;
             if (maxArray && (max.Shape.IsBroadcasted || !SameLongs(max.Shape.dimensions, dims)))

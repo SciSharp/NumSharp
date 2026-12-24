@@ -72,6 +72,38 @@ public class UnaryResultTests
     }
 
     [TestMethod]
+    public void ClipSingletonArrayBoundsKeepFortranOrderAndOffsetValues()
+    {
+        // np.clip(a.T, lo[1:], hi[1:]) uses zero bound strides. The sign of -0.0
+        // distinguishes NumPy's const loop from max followed by min.
+        using var x = np.array(new double[,] {
+            { -0.0, 0.0, 2.5 }, { -1.0, double.NaN, 0.75 }, { double.PositiveInfinity, double.NegativeInfinity, 0.25 }
+        });
+        using var a = x.T;
+        using var left = np.array(new[] { 9.0, 0.0 });
+        using var right = np.array(new[] { 9.0, 1.0 });
+        using var lo = left["1:"];
+        using var hi = right["1:"];
+        using var result = np.clip(a, lo, hi);
+        Assert.IsTrue(result.flags.f_contiguous && result.flags.owndata);
+        CollectionAssert.AreEqual(new long[] { 8, 24 }, result.strides);
+        double[] expected = [-0.0, 0.0, 1.0, 0.0, double.NaN, 0.0, 1.0, 0.75, 0.25];
+        CollectionAssert.AreEqual(expected.Select(BitConverter.DoubleToInt64Bits).ToArray(),
+            result.ToArray<double>().Select(BitConverter.DoubleToInt64Bits).ToArray());
+
+        using var source = np.arange(-9, 9, dtype: np.int8);
+        using var matrix = source.reshape(3, 6);
+        using var view = matrix.T;
+        using var limits = np.array(new sbyte[] { 42, -3, 2 });
+        using var low = limits["1:2"];
+        using var high = limits["2:"];
+        using var clipped = np.clip(view, low, high);
+        CollectionAssert.AreEqual(new long[] { 1, 6 }, clipped.strides);
+        CollectionAssert.AreEqual(new sbyte[] { -3, -3, 2, -3, -2, 2, -3, -1, 2, -3, 0, 2, -3, 1, 2, -3, 2, 2 },
+            clipped.ToArray<sbyte>());
+    }
+
+    [TestMethod]
     public void CharUsesUnsignedLanesEvenAboveSignedMaximum()
     {
         char[] data = [char.MinValue, (char)1, (char)32767, (char)32768, (char)65534, char.MaxValue];
