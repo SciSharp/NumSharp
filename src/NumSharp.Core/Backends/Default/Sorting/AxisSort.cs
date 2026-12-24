@@ -674,13 +674,14 @@ namespace NumSharp.Backends.Sorting
             PrepareKeys(sizeof(T) == 4 ? line : null, c, 4);
             K k = default; long n = c->n; long s = c->inStride;
             for (long i = 0; i < n; i++) c->k32[i] = k.To(*(T*)(line + i * s));
-            uint* r = RadixSort.SortU32(c->k32, c->t32, n, k.Bytes, c->count);
+            uint* r = SortNetwork.SortOrRadix(c->k32, c->t32, n, k.Bytes, c->count);
             for (long i = 0; i < n; i++) *(T*)(line + i * s) = k.From(r[i]);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static void SortLine64<T, K>(byte* line, LineCtx* c) where T : unmanaged, IBinaryInteger<T>, IMinMaxValue<T> where K : struct, IKey64<T>
         {
+            if (SortNetwork.Enabled(c->n) && TryNarrowLine<T, K>(line, c)) return;
             if (TryIntegerLine<T>(line, c)) return;
             PrepareKeys(line, c, 8);
             K k = default; long n = c->n; long s = c->inStride;
@@ -819,7 +820,9 @@ namespace NumSharp.Backends.Sorting
             if (!keep && m < n)
                 SimdNaNTail32(line, s, n, n - m, c->k32 + m);
             // The radix reads and writes slots [0, m) of k32 and t32 only, so the NaN bits above stay put.
-            uint* r = RadixSort.SortU32(c->k32, c->t32, m, 4, c->count);
+            uint* r = m is >= 128 and <= 4096 && TryTwoPass(c->k32, c->t32, (int)m, (int*)c->count)
+                ? c->k32
+                : SortNetwork.SortOrRadix(c->k32, c->t32, m, 4, c->count);
             long restored = s == sizeof(float) ? FloatValues((int*)line, (int*)r, m) : 0;
             for (long i = restored; i < m; i++) *(float*)(line + i * s) = FVal32(r[i]);
             if (keep)
@@ -867,7 +870,21 @@ namespace NumSharp.Backends.Sorting
             // The default kind's NaN order, read from the untouched line before the write-back; slots [m, n) are free.
             if (!keep && m < n)
                 SimdNaNTail64(line, s, n, n - m, c->k64 + m);
-            ulong* r = RadixSort.SortValues64(c->k64, c->t64, m, c->count);
+            if (m == n && n is >= 8 and <= 64 && System.Runtime.Intrinsics.X86.Avx.IsSupported)
+            {
+                // After the key scan every lane compares numerically and no
+                // equal values have different bits. Reuse the free key column.
+                double* data = s == sizeof(double) ? (double*)line : (double*)c->t64;
+                if (s != sizeof(double))
+                    for (int i = 0; i < n; i++) data[i] = *(double*)(line + i * s);
+                SortNetwork.SortDoubles(data, (int)n);
+                if (s != sizeof(double))
+                    for (int i = 0; i < n; i++) *(double*)(line + i * s) = data[i];
+                return;
+            }
+            ulong* r = m is >= 121 and <= 4096 && TryTwoPass(c->k64, c->t64, (int)m, (int*)c->count)
+                ? c->k64
+                : RadixSort.SortValues64(c->k64, c->t64, m, c->count);
             long restored = s == sizeof(double) ? FloatValues((long*)line, (long*)r, m) : 0;
             for (long i = restored; i < m; i++) *(double*)(line + i * s) = FVal64(r[i]);
             if (keep)
@@ -911,7 +928,7 @@ namespace NumSharp.Backends.Sorting
             long nans = n - m - top;
             if (!keep && nans > 0)
                 SimdNaNTail32(line, s, n, nans, c->k32 + m);
-            uint* r = RadixSort.SortU32(c->k32, c->t32, m, 4, c->count);
+            uint* r = SortNetwork.SortOrRadix(c->k32, c->t32, m, 4, c->count);
             // The zero run shifts the positive keys right. Move them off the output before that write.
             if (r == (uint*)line)
             {

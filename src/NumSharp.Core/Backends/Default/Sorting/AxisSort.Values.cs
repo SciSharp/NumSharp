@@ -153,9 +153,17 @@ namespace NumSharp.Backends.Sorting
             if (data[0] <= data[n - 1])
             {
                 if (Vector256.IsHardwareAccelerated && Vector256<T>.IsSupported)
+                {
                     for (; i <= n - Vector256<T>.Count; i += Vector256<T>.Count)
                         if (!Vector256.LessThanOrEqualAll(Vector256.Load(data + i - 1), Vector256.Load(data + i)))
                             return false;
+                }
+                else if (Vector128.IsHardwareAccelerated && Vector128<T>.IsSupported)
+                {
+                    for (; i <= n - Vector128<T>.Count; i += Vector128<T>.Count)
+                        if (!Vector128.LessThanOrEqualAll(Vector128.Load(data + i - 1), Vector128.Load(data + i)))
+                            return false;
+                }
                 for (; i < n; i++)
                     if (!(data[i - 1] <= data[i])) return false;
                 return true;
@@ -172,7 +180,19 @@ namespace NumSharp.Backends.Sorting
             where T : unmanaged, IBinaryInteger<T>, IMinMaxValue<T>
         {
             long i = 0;
-            if (!Vector256.IsHardwareAccelerated) return i;
+            if (!Vector256.IsHardwareAccelerated)
+            {
+                if (!Vector128.IsHardwareAccelerated) return 0;
+                var sign128 = Vector128.Create(T.MinValue);
+                var limit = Vector128.Create(infinity);
+                for (; i <= n - Vector128<T>.Count; i += Vector128<T>.Count)
+                {
+                    var v = Vector128.Load(data + i);
+                    if (Vector128.GreaterThanAny(v & ~sign128, limit) || Vector128.EqualsAny(v, sign128)) break;
+                    (v ^ (sign128 | Vector128.LessThan(v, Vector128<T>.Zero))).Store(keys + i);
+                }
+                return i;
+            }
             var sign = Vector256.Create(T.MinValue);
             var inf = Vector256.Create(infinity);
             for (; i <= n - Vector256<T>.Count; i += Vector256<T>.Count)
@@ -187,7 +207,17 @@ namespace NumSharp.Backends.Sorting
         internal static long FloatValues<T>(T* data, T* keys, long n) where T : unmanaged, IBinaryInteger<T>, IMinMaxValue<T>
         {
             long i = 0;
-            if (!Vector256.IsHardwareAccelerated) return i;
+            if (!Vector256.IsHardwareAccelerated)
+            {
+                if (!Vector128.IsHardwareAccelerated) return 0;
+                var sign128 = Vector128.Create(T.MinValue);
+                for (; i <= n - Vector128<T>.Count; i += Vector128<T>.Count)
+                {
+                    var k = Vector128.Load(keys + i);
+                    (k ^ (sign128 | ~Vector128.LessThan(k, Vector128<T>.Zero))).Store(data + i);
+                }
+                return i;
+            }
             var sign = Vector256.Create(T.MinValue);
             for (; i <= n - Vector256<T>.Count; i += Vector256<T>.Count)
             {
@@ -204,18 +234,33 @@ namespace NumSharp.Backends.Sorting
             // A short strided Boolean line usually needs just two output runs.
             if (c->inStride != 1 && c->n < StridedByteMin)
                 return TryCountingSort<byte>(line, c);
-            if (!Vector256.IsHardwareAccelerated || c->inStride != 1 || c->n < 64 || c->n > int.MaxValue)
+            if (!Vector128.IsHardwareAccelerated || c->inStride != 1 || c->n < 16 || c->n > int.MaxValue)
                 return false;
             int n = (int)c->n, i = 0, ones = 0;
-            var one = Vector256.Create((byte)1);
-            var max = Vector256<byte>.Zero;
-            for (; i <= n - 32; i += 32)
+            if (Vector256.IsHardwareAccelerated && n >= 32)
             {
-                var v = Vector256.Load(line + i);
-                max = Vector256.Max(max, v);
-                ones += BitOperations.PopCount(Vector256.Equals(v, one).ExtractMostSignificantBits());
+                var one = Vector256.Create((byte)1);
+                var max = Vector256<byte>.Zero;
+                for (; i <= n - 32; i += 32)
+                {
+                    var v = Vector256.Load(line + i);
+                    max = Vector256.Max(max, v);
+                    ones += BitOperations.PopCount(Vector256.Equals(v, one).ExtractMostSignificantBits());
+                }
+                if (Vector256.GreaterThanAny(max, one)) return false;
             }
-            if (Vector256.GreaterThanAny(max, one)) return false;
+            else
+            {
+                var one = Vector128.Create((byte)1);
+                var max = Vector128<byte>.Zero;
+                for (; i <= n - 16; i += 16)
+                {
+                    var v = Vector128.Load(line + i);
+                    max = Vector128.Max(max, v);
+                    ones += BitOperations.PopCount(Vector128.Equals(v, one).ExtractMostSignificantBits());
+                }
+                if (Vector128.GreaterThanAny(max, one)) return false;
+            }
             for (; i < n; i++)
             {
                 if (line[i] > 1) return false;
@@ -231,6 +276,8 @@ namespace NumSharp.Backends.Sorting
         private static bool TryIntegerLine<T>(byte* line, LineCtx* c)
             where T : unmanaged, IBinaryInteger<T>, IMinMaxValue<T>
         {
+            if (sizeof(T) <= 4 && SortNetwork.Enabled(c->n))
+                return TryMonotone<T>(line, c, strict: false);
             if (c->n <= 16 && c->inStride == sizeof(T))
             {
                 T* data = (T*)line;
@@ -251,12 +298,36 @@ namespace NumSharp.Backends.Sorting
             // cost 13–23% more than one radix pass on worker2.
             if (sizeof(T) == 1 && c->inStride != 1 && c->n < StridedByteMin) return false;
             if (TryMonotone<T>(line, c, strict: false) || TryCountingSort<T>(line, c)) return true;
+            if (sizeof(T) > 1 && c->n >= 4096 && c->n <= int.MaxValue &&
+                TryMediumRange<T>(line, c)) return true;
             if (sizeof(T) == 2 && c->n >= Full16Min && c->n <= int.MaxValue)
             {
                 CountFull16<T>(line, c);
                 return true;
             }
             return false;
+        }
+
+        // A short 64-bit row with a compact range can use the four-lane
+        // uint network. Verify every difference before writing to the view.
+        [SkipLocalsInit]
+        private static bool TryNarrowLine<T, K>(byte* line, LineCtx* c)
+            where T : unmanaged where K : struct, IKey64<T>
+        {
+            K k = default;
+            ulong first = k.To(*(T*)line);
+            ulong origin = first <= int.MaxValue ? 0 : Math.Min(first - int.MaxValue, ulong.MaxValue - uint.MaxValue);
+            uint* keys = stackalloc uint[64];
+            for (int i = 0; i < c->n; i++)
+            {
+                ulong delta = unchecked(k.To(*(T*)(line + i * c->inStride)) - origin);
+                if (delta > uint.MaxValue) return false;
+                keys[i] = (uint)delta;
+            }
+            SortNetwork.Sort(keys, (int)c->n);
+            for (int i = 0; i < c->n; i++)
+                *(T*)(line + i * c->inStride) = k.From(origin + keys[i]);
+            return true;
         }
 
         // The histogram wins by 128 values on compact random inputs. A range
@@ -310,6 +381,33 @@ namespace NumSharp.Backends.Sorting
             return true;
         }
 
+        // Retry a compact-range miss on long lines. A full-width input normally
+        // rejects at the second value, before clearing the larger histogram.
+        [SkipLocalsInit]
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static bool TryMediumRange<T>(byte* line, LineCtx* c)
+            where T : unmanaged, IBinaryInteger<T>, IMinMaxValue<T>
+        {
+            const int bins = 4096;
+            long step = c->inStride;
+            ulong bias = ulong.CreateTruncating(T.MinValue);
+            ulong first = unchecked(ulong.CreateTruncating(*(T*)line) - bias);
+            ulong min = first < bins / 2 ? 0 : Math.Min(first - bins / 2, ulong.MaxValue - (bins - 1));
+            ulong origin = unchecked(min + bias);
+            if (unchecked(ulong.CreateTruncating(*(T*)(line + step)) - origin) >= bins) return false;
+            int* counts = stackalloc int[bins];
+            new Span<int>(counts, bins).Clear();
+            int n = (int)c->n;
+            for (int i = 0; i < n; i++)
+            {
+                ulong bucket = unchecked(ulong.CreateTruncating(*(T*)(line + i * step)) - origin);
+                if (bucket >= bins) return false;
+                counts[(int)bucket]++;
+            }
+            WriteCounts<T>(line, c, new ReadOnlySpan<int>(counts, bins), origin);
+            return true;
+        }
+
         private static void WriteCounts<T>(byte* line, LineCtx* c, ReadOnlySpan<int> counts, ulong origin)
             where T : unmanaged, IBinaryInteger<T>
         {
@@ -336,7 +434,39 @@ namespace NumSharp.Backends.Sorting
             PrepareKeys(null, c, 4);
             long n = c->n, stride = c->inStride;
             uint* keys = c->k32;
-            for (long i = 0; i < n; i++)
+            long done = 0;
+            if (stride == 2 && Vector128.IsHardwareAccelerated)
+            {
+                // Binary16 uses the same ordered integer transform. Widen the
+                // transformed bits, never the floating-point values.
+                if (Vector256.IsHardwareAccelerated)
+                {
+                    var sign = Vector256.Create(short.MinValue);
+                    for (; done <= n - 16; done += 16)
+                    {
+                        var v = Vector256.Load((short*)line + done);
+                        if (Vector256.GreaterThanAny(v & ~sign, Vector256.Create((short)0x7c00)) ||
+                            Vector256.EqualsAny(v, sign)) break;
+                        var pair = Vector256.Widen((v ^ (sign | Vector256.LessThan(v, Vector256<short>.Zero))).AsUInt16());
+                        pair.Lower.Store(keys + done);
+                        pair.Upper.Store(keys + done + 8);
+                    }
+                }
+                else
+                {
+                    var sign = Vector128.Create(short.MinValue);
+                    for (; done <= n - 8; done += 8)
+                    {
+                        var v = Vector128.Load((short*)line + done);
+                        if (Vector128.GreaterThanAny(v & ~sign, Vector128.Create((short)0x7c00)) ||
+                            Vector128.EqualsAny(v, sign)) break;
+                        var pair = Vector128.Widen((v ^ (sign | Vector128.LessThan(v, Vector128<short>.Zero))).AsUInt16());
+                        pair.Lower.Store(keys + done);
+                        pair.Upper.Store(keys + done + 4);
+                    }
+                }
+            }
+            for (long i = done; i < n; i++)
             {
                 ushort b = *(ushort*)(line + i * stride);
                 if (b == 0x8000 || (b & 0x7FFF) > 0x7C00)
@@ -347,7 +477,7 @@ namespace NumSharp.Backends.Sorting
                 }
                 keys[i] = (ushort)(b ^ (((short)b >> 15) | 0x8000));
             }
-            uint* result = RadixSort.SortU32(keys, c->t32, n, 2, c->count);
+            uint* result = SortNetwork.SortOrRadix(keys, c->t32, n, 2, c->count);
             for (long i = 0; i < n; i++)
                 *(ushort*)(line + i * stride) = HalfBits(result[i]);
         }
@@ -367,7 +497,7 @@ namespace NumSharp.Backends.Sorting
                 if (mag == 0 || mag > 0x7C00) c->k32[--n] = b;
                 else c->k32[m++] = HArgKey16(b);
             }
-            uint* result = RadixSort.SortU32(c->k32, c->t32, m, 2, c->count);
+            uint* result = SortNetwork.SortOrRadix(c->k32, c->t32, m, 2, c->count);
             long p = 0, j = 0;
             while (j < m && result[j] < 0x8000) *(ushort*)(line + p++ * s) = HalfBits(result[j++]);
             for (long i = c->n; i > n; )
@@ -419,6 +549,7 @@ namespace NumSharp.Backends.Sorting
                 return;
             }
             PrepareKeys(null, c, 8, indexed: true);
+            ulong imaginary = 0;
             for (int i = 0; i < n; i++)
             {
                 Complex v = *(Complex*)(line + i * c->inStride);
@@ -436,8 +567,21 @@ namespace NumSharp.Backends.Sorting
                     StoreWide(line, c, GatherWide<Complex>(line, c, c->idx));
                     return;
                 }
+                imaginary |= BitConverter.DoubleToUInt64Bits(v.Imaginary);
                 c->k64[i] = FKey64(v.Real);
                 c->idx[i] = i;
+            }
+            // A real array promoted to complex has only positive zero imaginary
+            // components. Reversible real keys then encode the entire value and
+            // there is no index permutation or secondary order to compute.
+            if (imaginary == 0 && n >= ComplexRadixMin)
+            {
+                ulong* realKeys = n <= 4096 && TryTwoPass(c->k64, c->t64, n, (int*)c->count)
+                    ? c->k64
+                    : RadixSort.SortValues64(c->k64, c->t64, n, c->count);
+                for (int i = 0; i < n; i++)
+                    *(Complex*)(line + i * c->inStride) = new Complex(FVal64(realKeys[i]), 0.0);
+                return;
             }
             long* order = RadixSort.ArgSortU64(c->k64, c->t64, c->idx, c->it, n, c->count);
             Complex* result = GatherWide<Complex>(line, c, order);
@@ -475,6 +619,8 @@ namespace NumSharp.Backends.Sorting
                 CompareDecimals(line, c);
                 return;
             }
+            if (c->inStride == sizeof(decimal) && TryOrderedDecimal((decimal*)line, (int)c->n))
+                return;
             PrepareKeys(null, c, 8, indexed: true);
             if (!TryDecimalKeys(line, c->inStride, c->n, c->k64, c->idx, canonicalOnly: !c->stable))
             {
@@ -506,6 +652,21 @@ namespace NumSharp.Backends.Sorting
                 keys[i] = (ulong)(words[3] < 0 ? -v : v) ^ 0x8000000000000000UL;
                 payload[i] = keepBits ? ((long)words[3] << 32) | low : i;
             }
+            return true;
+        }
+
+        // Reversing equal decimals with different scales or zero signs can
+        // visibly exchange their encodings. Defer those rows to the usual sort.
+        private static bool TryOrderedDecimal(decimal* p, int n)
+        {
+            bool reverse = p[0] > p[n - 1];
+            for (int i = 1; i < n; i++)
+            {
+                int cmp = decimal.Compare(p[i - 1], p[i]);
+                if (reverse ? cmp < 0 : cmp > 0) return false;
+                if (cmp == 0 && *(UInt128*)(p + i - 1) != *(UInt128*)(p + i)) return false;
+            }
+            if (reverse) new Span<decimal>(p, n).Reverse();
             return true;
         }
 
