@@ -4,6 +4,7 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 using NumSharp.Backends.Iteration;
 using NumSharp.Backends.Unmanaged.Pooling;
 using NumSharp.Utilities;
@@ -667,6 +668,20 @@ namespace NumSharp.Backends.Sorting
         private static bool HasNaN<T>(T* p, long n) where T : unmanaged, IFloatingPointIeee754<T>
         {
             long i = 0;
+            if (typeof(T) == typeof(double) && Avx.IsSupported)
+            {
+                for (; i <= n - 16; i += 16)
+                {
+                    double* start = (double*)p + i;
+                    var a = Avx.LoadVector256(start);
+                    var b = Avx.LoadVector256(start + 4);
+                    var c = Avx.LoadVector256(start + 8);
+                    var d = Avx.LoadVector256(start + 12);
+                    var left = Avx.CompareUnordered(a, b);
+                    var right = Avx.CompareUnordered(c, d);
+                    if (Avx.MoveMask(Avx.Or(left, right)) != 0) return true;
+                }
+            }
             if (Vector256.IsHardwareAccelerated)
             {
                 if (typeof(T) == typeof(Half))

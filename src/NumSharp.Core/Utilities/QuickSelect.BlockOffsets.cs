@@ -127,6 +127,24 @@ namespace NumSharp.Utilities
         private static unsafe int ScanBlock<T>(T* first, T* pivot, byte* offsets, bool right)
             where T : unmanaged
         {
+            if (typeof(T) == typeof(double) && Avx.IsSupported && !Avx2.IsSupported)
+            {
+                // The stop table only needs the comparison bits. AVX can
+                // compare four doubles without any integer vector operations.
+                var table = right ? StopOffsets.Right : StopOffsets.Left;
+                var key = Vector256.Create(*(double*)pivot);
+                int used = 0;
+                for (int i = 0; i < BlockSize; i += 8)
+                {
+                    double* p = (double*)first + (right ? -i - 7 : i);
+                    var a = Avx.LoadVector256(p);
+                    var b = Avx.LoadVector256(p + 4);
+                    int lo = Avx.MoveMask(right ? Avx.CompareLessThanOrEqual(a, key) : Avx.CompareGreaterThanOrEqual(a, key));
+                    int hi = Avx.MoveMask(right ? Avx.CompareLessThanOrEqual(b, key) : Avx.CompareGreaterThanOrEqual(b, key));
+                    used = AppendStops(offsets, used, i, (uint)(lo | (hi << 4)), table);
+                }
+                return used;
+            }
             if (!Vector256.IsHardwareAccelerated ||
                 !(Vector256<T>.IsSupported || typeof(T) == typeof(char) || typeof(T) == typeof(Half) || typeof(T) == typeof(bool)))
             {
