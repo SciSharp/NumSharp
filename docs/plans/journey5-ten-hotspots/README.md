@@ -1,19 +1,19 @@
 # Ten worker2 performance gaps on journey5
 
-24 December 2026 · DefaultEngine · [Project A results](../journey5-project-a/README.md) · Six functions still planned
+24 December 2026 · DefaultEngine · [Project A results](../journey5-project-a/README.md) · [Project B results](../journey5-project-b/README.md) · Five functions still planned
 
-Project A covers **`clip`, `rint`, `negative` and `conjugate`**. The [local and worker1 measurements](../journey5-project-a/README.md) separate large output reuse from SIMD and copy gains. The original worker2 observations below remain the baseline for prioritization. Worker2 has a separate dashboard campaign.
+Project A covers **`clip`, `rint`, `negative` and `conjugate`**. The [local and worker1 measurements](../journey5-project-a/README.md) separate large output reuse from SIMD and copy gains. Project B covers **value sorting** and [remeasures SIMD use for all ten](../journey5-project-b/coverage.csv). The original worker2 observations below remain the baseline for prioritization. Worker2 has a separate dashboard campaign.
 
-The [independent GitHub ranking](github.md) puts `clip` first among these ten at about 2.77 million Python files, followed by `sort` at 736 thousand and `log10` at 517 thousand. After the shared buffer work, those latter two are my next targets. Keep `negative` in the first group despite the low count for its explicit name. File search misses unary `-x`.
+The [independent GitHub ranking](github.md) puts `clip` first among these ten at about 2.77 million Python files, followed by `sort` at 736 thousand and `log10` at 517 thousand. The next group includes `log10`, `expm1` and `cbrt`. Keep `negative` in the first group despite the low count for its explicit name. File search misses unary `-x`.
 
 | Stage | Status | Evidence or next decision |
 |---|---|---|
 | Freeze the ten | Complete, provisional results | [Paired observations](worker2.csv) from both managed passes of `j5-80707ac4-20261223`. Reconcile flagged rows with the campaign's same-core reruns when available. |
 | Rank by GitHub file references | Complete | [Independent usage ranking](github.md) and [all 100 entries](github.csv). |
 | Check the current branch | Local preflight complete | [Windows by dtype](windows.csv) at `1823dc52`. The audit and the committed oracle answer different questions. |
-| Reproduce on both hosts | Project A measured locally and on worker1 | [Results](../journey5-project-a/README.md) on .NET 8 and 10. No worker2 replay in this project. |
-| Diagnose, prototype, validate | Project A complete | See the [dtype and layout matrix](../journey5-project-a/timings.csv) and [oracle](../journey5-project-a/oracle.csv). |
-| Return to journey5 | Project A integrated locally | Remaining work covers `sort`, `log10`, `expm1`, `cbrt`, `arctan` and `tan`. |
+| Reproduce on both hosts | Projects A and B measured locally and on worker1 | [.NET 8 and 10 results for A](../journey5-project-a/README.md) and [B](../journey5-project-b/README.md). Worker2 stayed on its own campaign. |
+| Diagnose, prototype, validate | Projects A and B complete | [Project A timings](../journey5-project-a/timings.csv) and [oracle](../journey5-project-a/oracle.csv). [Project B timings](../journey5-project-b/timings.csv) and [oracle](../journey5-project-b/oracle.csv). |
+| Return to journey5 | Projects A and B integrated locally | Remaining work covers `log10`, `expm1`, `cbrt`, `arctan` and `tan`. |
 
 ## 1. Performance ranking
 
