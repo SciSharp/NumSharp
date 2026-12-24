@@ -158,7 +158,8 @@ namespace NumSharp.Backends.Sorting
                         if (!Vector256.LessThanOrEqualAll(Vector256.Load(data + i - 1), Vector256.Load(data + i)))
                             return false;
                 }
-                else if (Vector128.IsHardwareAccelerated && Vector128<T>.IsSupported)
+                // The 128-bit unsigned 64-bit comparison costs more than the scalar scan.
+                else if (Vector128.IsHardwareAccelerated && Vector128<T>.IsSupported && typeof(T) != typeof(ulong))
                 {
                     for (; i <= n - Vector128<T>.Count; i += Vector128<T>.Count)
                         if (!Vector128.LessThanOrEqualAll(Vector128.Load(data + i - 1), Vector128.Load(data + i)))
@@ -167,6 +168,26 @@ namespace NumSharp.Backends.Sorting
                 for (; i < n; i++)
                     if (!(data[i - 1] <= data[i])) return false;
                 return true;
+            }
+            if (Vector256.IsHardwareAccelerated && Vector256<T>.IsSupported)
+            {
+                for (; i <= n - Vector256<T>.Count; i += Vector256<T>.Count)
+                {
+                    var a = Vector256.Load(data + i - 1);
+                    var b = Vector256.Load(data + i);
+                    if (!(strict ? Vector256.GreaterThanAll(a, b) : Vector256.GreaterThanOrEqualAll(a, b)))
+                        return false;
+                }
+            }
+            else if (Vector128.IsHardwareAccelerated && Vector128<T>.IsSupported && typeof(T) != typeof(ulong))
+            {
+                for (; i <= n - Vector128<T>.Count; i += Vector128<T>.Count)
+                {
+                    var a = Vector128.Load(data + i - 1);
+                    var b = Vector128.Load(data + i);
+                    if (!(strict ? Vector128.GreaterThanAll(a, b) : Vector128.GreaterThanOrEqualAll(a, b)))
+                        return false;
+                }
             }
             for (; i < n; i++)
                 if (!(strict ? data[i - 1] > data[i] : data[i - 1] >= data[i])) return false;
