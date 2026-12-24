@@ -80,18 +80,20 @@ internal static class Program
                 foreach (var x in pair) x.Run();
                 Thread.Sleep(10);
                 int pilot = r[3] switch { "1000" => 100, "100000" => 10, _ => 1 };
-                int calls = Math.Clamp((int)(12_000_000 / pair.Max(x => Measure(x.Run, pilot))), 1, 50000);
-                foreach (var x in pair) Measure(x.Run, calls);
+                // A bound may turn one scan into a few microseconds. Size
+                // each window separately so both timers still have resolution.
+                var calls = pair.Select(x => Math.Clamp((int)(12_000_000 / Measure(x.Run, pilot)), 1, 50000)).ToArray();
+                for (int j = 0; j < pair.Length; j++) Measure(pair[j].Run, calls[j]);
                 for (int i = 0; i < rounds; i++)
                 {
                     int first = (count + i) & 1;
-                    t[first][i] = Measure(pair[first].Run, calls);
+                    t[first][i] = Measure(pair[first].Run, calls[first]);
                     if (python != null)
                     {
                         python.StandardInput.WriteLine("time");
                         reference[i] = double.Parse(python.StandardOutput.ReadLine()!);
                     }
-                    t[1-first][i] = Measure(pair[1-first].Run, calls);
+                    t[1-first][i] = Measure(pair[1-first].Run, calls[1-first]);
                 }
                 if (python != null)
                 {
@@ -135,6 +137,30 @@ public static unsafe class Workload
         return a;
     }
 
+    private static NDArray UInt32Input(int n, string route, string op, string pattern)
+    {
+        int count = route == "u32-step" ? 2 * n : route == "u32-offset" ? n + 1 : n;
+        var a = Input(new Shape(count), np.uint32, pattern);
+        if (route == "u32-full") return a;
+        if (route is "u32-first" or "u32-last")
+        {
+            a.SetAtIndex(op == "min" ? 0u : uint.MaxValue, route == "u32-first" ? 0 : n - 1);
+            return a;
+        }
+        using (a)
+        {
+            switch (route)
+            {
+                case "u32-offset": return a["1:"];
+                case "u32-reverse": return a["::-1"];
+                case "u32-step": return a["1::2"];
+                case "u32-fortran":
+                    using (var m = a.reshape(1000, n / 1000)) return m.T;
+                default: throw new ArgumentException(route);
+            }
+        }
+    }
+
     public static (Action Run, Action Close) Setup(string[] r)
     {
         string op = r[0], route = r[1];
@@ -142,7 +168,9 @@ public static unsafe class Workload
         if (route == "ndarray") n = Math.Min(n, 1_000_000);
         bool matrix = route is "row" or "col" or "matrixscalar" or "double" or "axis";
         var t = np.dtype(r[2]);
-        var a = Input(matrix ? new Shape(side, side) : new Shape(n), t, r[10]);
+        var a = route.StartsWith("u32-", StringComparison.Ordinal)
+            ? UInt32Input(n, route, op, r[10])
+            : Input(matrix ? new Shape(side, side) : new Shape(n), t, r[10]);
         // Extra correctness fixtures encode the strong scalar's dtype and
         // bytes explicitly. Keep the timed literal and scalar forms below.
         if (route.StartsWith("mixed-", StringComparison.Ordinal))
@@ -187,8 +215,8 @@ public static unsafe class Workload
 
         Func<NDArray> run = (op, route) switch
         {
-            ("min", "alias") => () => np.amin(a),
-            ("max", "alias") => () => np.amax(a),
+            ("min", _) when route == "alias" || route.StartsWith("u32-", StringComparison.Ordinal) => () => np.amin(a),
+            ("max", _) when route == "alias" || route.StartsWith("u32-", StringComparison.Ordinal) => () => np.amax(a),
             ("min", "axis") => () => np.amin(a, axis: 0),
             ("max", "axis") => () => np.amax(a, axis: 0),
             ("min", "api") => () => np.min(a),
