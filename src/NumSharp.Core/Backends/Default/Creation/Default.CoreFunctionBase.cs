@@ -1005,10 +1005,11 @@ namespace NumSharp.Backends
         /// </remarks>
         private NDArray GeomspaceComplexCore(Complex start, Complex stop, long num, bool endpoint, DType dtype, int axis)
         {
-            // sign(z) = z / |z| (NumPy 2.x complex sign); z != 0 guaranteed by the caller.
-            Complex outSign = start / Complex.Abs(start);
-            Complex startR = start / outSign;
-            Complex stopR = stop / outSign;
+            // `out_sign = _nx.sign(start)`; start != 0 guaranteed by the caller. No quotient or product here is Complex's operator: since
+            // .NET 11 those answer NaN parts with infinities.
+            Complex outSign = NDComplexMath.Sign(start);
+            Complex startR = NDComplexMath.SmithDivide(start, outSign);
+            Complex stopR = NDComplexMath.SmithDivide(stop, outSign);
             Complex logStart = NDComplexMath.Log10(startR);
             Complex logStop = NDComplexMath.Log10(stopR);
 
@@ -1034,7 +1035,7 @@ namespace NumSharp.Backends
                         Complex v = i == 0 ? startR
                                   : endpoint && i == num - 1 ? stopR
                                   : addr[i];
-                        addr[i] = v * outSign;
+                        addr[i] = NDComplexMath.TextbookMultiply(v, outSign);
                     }
                 }
             }
@@ -1065,12 +1066,13 @@ namespace NumSharp.Backends
                 return ret;
             }
 
-            Complex step = (stop - start) / (endpoint ? num - 1.0 : num);
+            // Part by part, not by Complex's operators for a double, which lose the sign of a zero part since .NET 11.
+            double divisor = endpoint ? num - 1.0 : num, stepReal = (stop.Real - start.Real) / divisor, stepImaginary = (stop.Imaginary - start.Imaginary) / divisor;
             unsafe
             {
                 Complex* addr = (Complex*)ret.Address;
                 for (long i = 0; i < num; i++)
-                    addr[i] = endpoint && i == num - 1 ? stop : start + (double)i * step;
+                    addr[i] = endpoint && i == num - 1 ? stop : new Complex(start.Real + i * stepReal, start.Imaginary + i * stepImaginary);
             }
 
             return ret;

@@ -222,6 +222,23 @@ namespace NumSharp.Tests
             AssertNoMismatch(fails, "NumPy's default einsum adds every term into a zero-filled output");
         }
 
+        /// <summary>
+        ///     The same bare products over complex numbers: NumPy's <c>sum_of_products</c> loops multiply with the plain formula, each
+        ///     product rounded on its own, where the broadcast <c>np.multiply</c> that NumSharp returns is fused. 1,695 of 4,000 random
+        ///     products of <c>'i,i->i'</c> and 954 of 2,000 of <c>'i,j->ij'</c> have another last bit (2026-12-24, NumPy 2.5.4).
+        /// </summary>
+        /// <remarks>A fix of the pin above for complex numbers is <c>0 + NDComplexMath.TextbookMultiply(a, b)</c>, which fixes this
+        ///     one with it.</remarks>
+        [TestMethod, OpenBugs]
+        public void Einsum_BareComplexProducts_AreNotFused()
+        {
+            var fails = new List<string>();
+            // np.multiply(a, b) has ...595, ...632, ...de6 and ...d4b here.
+            Check(fails, "einsum i,i->i c128", () => np.einsum("i,i->i", np.array(new[] { new Complex(1.483, 0.776), new Complex(-0.892, 0.21) }),
+                np.array(new[] { new Complex(-1.484, 0.959), new Complex(1.007, -0.203) })), "complex128 (2,) c0078f4517614596 3fd151b93037d630 bfeb61309c7ffde6 3fd91f79420b3d4a");
+            AssertNoMismatch(fails, "NumPy's einsum rounds each product of a complex multiplication on its own");
+        }
+
         // ======================================================================================================
         //  GROUP 2 — add.accumulate copies the first element; NumSharp's flat scan starts from +0.0.
         // ======================================================================================================

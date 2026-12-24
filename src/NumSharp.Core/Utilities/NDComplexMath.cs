@@ -139,6 +139,53 @@ namespace NumSharp.Utilities
         }
 
         /// <summary>
+        /// The direction of <paramref name="z"/>, <c>z / |z|</c> part by part: <c>np.sign</c>'s complex loop (<c>CDOUBLE_sign</c>).
+        /// </summary>
+        /// <param name="z">The complex value.</param>
+        /// <returns>A number of magnitude 1 whose zero parts keep their sign; 0 for a zero, and for a non-finite number what
+        /// <see cref="SignOfUnusual"/> says.</returns>
+        /// <remarks>
+        /// NumPy divides by <c>npy_hypot</c>, the C library's, and not by <c>np.abs</c>'s vector kernel (<see cref="Abs"/>), which rounds
+        /// the other way for a quarter of all numbers: with it, 405,553 of 1.6 million random signs had another last bit than NumPy's.
+        /// The runtime's <c>Complex / double</c> would not do either: since .NET 11 it loses the sign of a zero part.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static Complex Sign(Complex z)
+        {
+            double re = z.Real, im = z.Imaginary, square = re * re + im * im;
+            // Between these bounds neither square has overflowed or lost bits to underflow that count, so hypot IS the root of their sum
+            // (NDHypotMath.Hypot takes the same step, after looking at the exponents). A zero, an infinity and a NaN are outside.
+            if (square > 1e-300 && square < 1e300)
+            {
+                double magnitude = Math.Sqrt(square);
+                return new Complex(re / magnitude, im / magnitude);
+            }
+
+            return SignOfUnusual(re, im);
+        }
+
+        /// <summary><see cref="Sign"/> of a number that is 0, not finite, very large or very small: NumPy's branches in its order.</summary>
+        /// <param name="re">The real part.</param>
+        /// <param name="im">The imaginary part.</param>
+        /// <returns><c>0+0j</c> for a zero; NumPy's positive NaN in both parts for a NaN without an infinity and for two infinities, which
+        /// have no direction; the unit on the axis of a single infinity, <c>±1+0j</c> or <c>0±1j</c>; otherwise <c>z / |z|</c>.</returns>
+        private static Complex SignOfUnusual(double re, double im)
+        {
+            double magnitude = NDHypotMath.Hypot(re, im);
+            if (double.IsNaN(magnitude))
+                return new Complex(NAN, NAN);
+            if (double.IsInfinity(magnitude))
+            {
+                bool infiniteReal = double.IsInfinity(re);
+                return infiniteReal && double.IsInfinity(im) ? new Complex(NAN, NAN)
+                    : infiniteReal ? new Complex(Math.CopySign(1.0, re), 0.0)
+                    : new Complex(0.0, Math.CopySign(1.0, im));
+            }
+
+            return magnitude == 0.0 ? Complex.Zero : new Complex(re / magnitude, im / magnitude);
+        }
+
+        /// <summary>
         /// The real part of <paramref name="z"/> (<c>z.Real</c>) — <c>np.real</c>'s complex loop
         /// (complex128 → float64). A <b>static</b> pass-by-value helper (not the instance
         /// <see cref="Complex.Real"/> property) so a caller with a <see cref="Complex"/> already on the
@@ -943,6 +990,51 @@ namespace NumSharp.Utilities
             return new Complex(
                 Math.FusedMultiplyAdd(ar, br, -(ai * bi)),
                 Math.FusedMultiplyAdd(ar, bi, ai * br));
+        }
+
+        /// <summary>
+        /// The textbook product <c>(ar*br - ai*bi, ai*br + ar*bi)</c>, every operation rounded on its own: for the loops in which
+        /// NumPy multiplies without its vector kernel, such as a matrix product without BLAS. The element-wise multiply is
+        /// <see cref="Multiply"/>, whose last bits differ.
+        /// </summary>
+        /// <param name="a">Left operand.</param>
+        /// <param name="b">Right operand.</param>
+        /// <returns>The product: a part is NaN wherever its formula is.</returns>
+        /// <remarks>
+        /// Use this and not <see cref="Complex"/>'s <c>*</c>, which is this formula only up to .NET 10. Since .NET 11 the operator
+        /// computes again when both parts are NaN and answers with an infinity, as C99's Annex G has it: <c>1j * (inf + infj)</c> is
+        /// <c>-inf + infj</c> there and <c>nan + nanj</c> in NumPy, so a loop that uses the operator depends on the runtime.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Complex TextbookMultiply(Complex a, Complex b)
+            => new Complex(a.Real * b.Real - a.Imaginary * b.Imaginary, a.Imaginary * b.Real + a.Real * b.Imaginary);
+
+        /// <summary>
+        /// Smith's quotient with the division last: <c>r = bi / br</c>, then <c>(ar + ai*r) / (br + bi*r)</c> and
+        /// <c>(ai - ar*r) / (br + bi*r)</c>, or the mirrored form for a divisor whose imaginary part is the larger. For the managed LU,
+        /// whose contract is NumPy's value and not its last bit; <c>np.divide</c>'s bits come from a form that multiplies by a
+        /// reciprocal (<c>ComplexDivideNumPy</c> in the kernels).
+        /// </summary>
+        /// <param name="a">The dividend.</param>
+        /// <param name="b">The divisor; a zero gives NaN parts.</param>
+        /// <returns>The quotient.</returns>
+        /// <remarks>
+        /// Written out for the reason that <see cref="TextbookMultiply"/> is: <see cref="Complex"/>'s <c>/</c> is this formula only up to
+        /// .NET 10, and since .NET 11 it turns NaN parts into infinities and zeros.
+        /// </remarks>
+        internal static Complex SmithDivide(Complex a, Complex b)
+        {
+            double ar = a.Real, ai = a.Imaginary, br = b.Real, bi = b.Imaginary;
+            if (Math.Abs(bi) < Math.Abs(br))
+            {
+                double ratio = bi / br, divisor = br + bi * ratio;
+                return new Complex((ar + ai * ratio) / divisor, (ai - ar * ratio) / divisor);
+            }
+            else
+            {
+                double ratio = br / bi, divisor = bi + br * ratio;
+                return new Complex((ai + ar * ratio) / divisor, (-ar + ai * ratio) / divisor);
+            }
         }
 
         /// <summary>

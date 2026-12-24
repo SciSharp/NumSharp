@@ -106,7 +106,8 @@ Casts:
   besides, for one in 200,000 had it.
 - Run the suite on the newest .NET as well, though NumSharp targets 8 and 10: its applications run there, on the net10.0 build
   (`DOTNET_ROLL_FORWARD=LatestMajor dotnet test --no-build -f net10.0`). .NET 11's JIT makes `-x` of `x * -1`, exchanges operands that
-  .NET 10's left alone, and its `(decimal)` of a double is exact.
+  .NET 10's left alone, its `(decimal)` of a double is exact, and `Complex`'s `*` and `/` answer NaN parts with infinities
+  (`float-math.md`).
 - Emit a per-element copy as a typed `Ldind`/`Stind` move for the dtype width, not `cpblk` of a runtime-tiny size
   (a memcpy call where a `mov` belongs is about 2× slower).
 - No call from a loop that keeps a 256-bit value in a register (a hoisted constant is enough): the JIT cannot clear the upper

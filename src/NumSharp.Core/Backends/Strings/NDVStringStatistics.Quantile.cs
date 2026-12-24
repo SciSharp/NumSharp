@@ -610,7 +610,9 @@ namespace NumSharp.Backends.Strings
             {
                 Complex za = aComplex ? ca : new Complex(ra, 0), zb = bComplex ? cb : new Complex(rb, 0);
                 Complex diff = zb - za;
-                value = t >= 0.5 ? zb - diff * (1 - t) : za + diff * t;
+                // The weight meets the difference as a complex number: Complex's own product with a double differs between runtimes.
+                value = t >= 0.5 ? zb - NumSharp.Utilities.NDComplexMath.TextbookMultiply(diff, new Complex(1 - t, 0))
+                    : za + NumSharp.Utilities.NDComplexMath.TextbookMultiply(diff, new Complex(t, 0));
             }
             else
             {

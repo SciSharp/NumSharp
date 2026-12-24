@@ -22,20 +22,20 @@ namespace NumSharp.Tests
     public partial class OpenBugs
     {
         // ------------------------------------------------------------------
-        // QB-01 — complex np.sign divides by np.absolute's magnitude, not by npy_hypot
+        // QB-01 — complex np.sign divided by np.absolute's magnitude, not by npy_hypot
+        // (FIXED 2026-12-24: a regression pin now)
         // ------------------------------------------------------------------
 
         /// <summary>
-        ///     NumPy 2.4.2's <c>CDOUBLE_sign</c> (loops.c.src) computes <c>in1abs = npy_hypot(re, im)</c> and returns
-        ///     <c>(re / in1abs, im / in1abs)</c>; on win-amd64 <c>npy_hypot</c> is the UCRT <c>hypot</c>, which NumSharp
-        ///     already models exactly (<c>np.hypot</c>, parity QA-25). The complex branch of
-        ///     <c>DirectILKernelGenerator.EmitSignCall</c> divides by <c>NDComplexMath.Abs</c> instead — np.absolute's
-        ///     SIMD kernel, <c>larger * sqrt(fma(ratio, ratio, 1))</c> — which rounds differently: 4,552 of 20,000
-        ///     log-uniform complex values differ by 1–2 ULP in a part. The oracle's "complex unary within 3 ULP" excuse
-        ///     (written for the transcendental npy_c* ports) hides it, although this op has no transcendental step.
-        ///     <c>np.real(z) / np.hypot(re, im)</c> computed with NumSharp's own kernels matches NumPy on all 20,000.
+        ///     Regression pin (QB-01, fixed 2026-12-24: <c>NDComplexMath.Sign</c> divides by the C library's hypot). NumPy's
+        ///     <c>CDOUBLE_sign</c> (loops.c.src) computes <c>in1abs = npy_hypot(re, im)</c> and returns <c>(re / in1abs, im / in1abs)</c>;
+        ///     on win-amd64 <c>npy_hypot</c> is the UCRT <c>hypot</c>, which NumSharp models exactly (<c>np.hypot</c>, parity QA-25). It
+        ///     pinned: the complex kernel divided by <c>NDComplexMath.Abs</c>, np.absolute's SIMD kernel
+        ///     <c>larger * sqrt(fma(ratio, ratio, 1))</c>, which rounds differently: 4,552 of 20,000 log-uniform complex values were
+        ///     1–2 ULP away in a part, and the oracle's "complex unary within 3 ULP" excuse hid it. <c>sign</c> is in the oracle's
+        ///     byte-exact set since; <c>SignDtypeTests.Sign_Complex_DividesByTheHypot</c> covers every size of number.
         /// </summary>
-        [TestMethod, OpenBugs(IssueUrl = "parity-qa-QB01")]
+        [TestMethod]
         public void ParityQb_QB01_ComplexSign_DividesByNpyHypot()
         {
             using var z = np.array(new[] { new Complex(-2, 7), new Complex(1e-300, 1e-300) });

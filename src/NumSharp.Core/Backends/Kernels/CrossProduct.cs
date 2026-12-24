@@ -84,6 +84,16 @@ internal static unsafe class CrossProduct
         return DirectILKernelGenerator.HalfWiden8V(bits);
     }
 
+    /// <summary>One product of a component, as <c>np.multiply</c>, of which NumPy's cross product consists, computes it.</summary>
+    /// <typeparam name="T">The result dtype.</typeparam>
+    /// <param name="a">A component of the first vector.</param>
+    /// <param name="b">A component of the second vector.</param>
+    /// <returns>The product in <typeparamref name="T"/>, wrapped for an integer; for complex numbers NumPy's fused product, whose last
+    /// bit is another than the plain formula's in every second component.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static T Product<T>(T a, T b) where T : unmanaged, INumberBase<T>
+        => typeof(T) == typeof(Complex) ? (T)(object)NumSharp.Utilities.NDComplexMath.Multiply((Complex)(object)a, (Complex)(object)b) : unchecked(a * b);
+
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static bool Rows<T>(T* x, T* y, T* dst, long rx, long ry, long sx, long sy, long n)
         where T : unmanaged, INumberBase<T>
@@ -156,9 +166,9 @@ internal static unsafe class CrossProduct
             var y0 = Unsafe.ReadUnaligned<T>(y);
             var y1 = Unsafe.ReadUnaligned<T>(y + sy);
             var y2 = Unsafe.ReadUnaligned<T>(y + 2 * sy);
-            dst[0] = unchecked(x1 * y2 - x2 * y1);
-            dst[1] = unchecked(x2 * y0 - x0 * y2);
-            dst[2] = unchecked(x0 * y1 - x1 * y0);
+            dst[0] = unchecked(Product(x1, y2) - Product(x2, y1));
+            dst[1] = unchecked(Product(x2, y0) - Product(x0, y2));
+            dst[2] = unchecked(Product(x0, y1) - Product(x1, y0));
             if (!T.IsFinite(dst[0]) || !T.IsFinite(dst[1]) || !T.IsFinite(dst[2])) return false;
         }
         return true;

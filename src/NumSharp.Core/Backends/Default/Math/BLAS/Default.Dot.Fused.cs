@@ -787,13 +787,28 @@ namespace NumSharp.Backends
             return sum;
         }
 
+        /// <summary>
+        ///     The dot of two rows in their own dtype: <c>acc += a[i] * b[i]</c> in order, or lane-wise for integers, whose wrapped sum does
+        ///     not depend on the order.
+        /// </summary>
+        /// <typeparam name="T">The loop dtype: an integer, float32, float64, decimal or complex128.</typeparam>
+        /// <param name="a">The first row.</param>
+        /// <param name="b">The second row.</param>
+        /// <param name="sa">The first row's step in elements.</param>
+        /// <param name="sb">The second row's step in elements.</param>
+        /// <param name="n">The number of terms; 0 gives 0.</param>
+        /// <returns>The sum of the products.</returns>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe T DotValues<T>(T* a, T* b, long sa, long sb, long n)
             where T : unmanaged, INumberBase<T>
         {
+            // `T * T` of a complex number is the runtime's operator, which is not NumPy's product since .NET 11.
+            if (typeof(T) == typeof(Complex))
+                return (T)(object)ComplexDot((Complex*)a, (Complex*)b, sa, sb, n);
+
             // Integer products wrap in the loop dtype. A lane-wise sum
             // followed by a horizontal reduction has identical low bits.
-            // Keep the ordered complex and decimal accumulation intact.
+            // Keep the ordered decimal accumulation intact.
             if (Vector256.IsHardwareAccelerated && Vector256<T>.IsSupported &&
                 (sizeof(T) == 2 || sizeof(T) == 4 || sizeof(T) == 8 && Avx512DQ.IsSupported) &&
                 typeof(T) != typeof(double) && typeof(T) != typeof(float) && n >= 2 * Vector256<T>.Count &&
@@ -805,6 +820,24 @@ namespace NumSharp.Backends
                 for (long i = 0; i < n; i++) acc += a[i] * b[i];
             else
                 for (long i = 0; i < n; i++) acc += a[i * sa] * b[i * sb];
+            return acc;
+        }
+
+        /// <summary>The dot of two complex rows, <c>acc += a[i] * b[i]</c> in order with <see cref="NDComplexMath.TextbookMultiply"/>.</summary>
+        /// <param name="a">The first row, not conjugated: np.vdot and np.vecdot conjugate it before.</param>
+        /// <param name="b">The second row.</param>
+        /// <param name="sa">The first row's step in elements.</param>
+        /// <param name="sb">The second row's step in elements.</param>
+        /// <param name="n">The number of terms; 0 gives 0.</param>
+        /// <returns>The sum of the products.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe Complex ComplexDot(Complex* a, Complex* b, long sa, long sb, long n)
+        {
+            Complex acc = Complex.Zero;
+            if (sa == 1 && sb == 1)
+                for (long i = 0; i < n; i++) acc += NDComplexMath.TextbookMultiply(a[i], b[i]);
+            else
+                for (long i = 0; i < n; i++) acc += NDComplexMath.TextbookMultiply(a[i * sa], b[i * sb]);
             return acc;
         }
 

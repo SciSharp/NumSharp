@@ -1256,8 +1256,9 @@ namespace NumSharp.Backends
             if (hi >= n) hi = n - 1;
             double gamma = virtualIndex - lo;
             if (lo == hi) return sorted[lo];
-            // Linear interpolation: (1-γ)·a + γ·b — Complex × double promotes both ops.
-            return (1.0 - gamma) * sorted[lo] + gamma * sorted[hi];
+            // Linear interpolation: (1-γ)·a + γ·b — both weights are complex numbers without an imaginary part, as NumPy's are.
+            return NumSharp.Utilities.NDComplexMath.TextbookMultiply(new System.Numerics.Complex(1.0 - gamma, 0), sorted[lo])
+                   + NumSharp.Utilities.NDComplexMath.TextbookMultiply(new System.Numerics.Complex(gamma, 0), sorted[hi]);
         }
 
         private static (double alpha, double beta, bool discrete) MethodParameters(QuantileMethod m)

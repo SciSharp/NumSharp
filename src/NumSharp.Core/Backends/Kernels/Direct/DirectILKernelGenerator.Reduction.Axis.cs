@@ -517,7 +517,7 @@ namespace NumSharp.Backends.Kernels
                 var cResult = op switch
                 {
                     ReductionOp.Sum or ReductionOp.Mean => cAccum + cVal,
-                    ReductionOp.Prod => cAccum * cVal,
+                    ReductionOp.Prod => Utilities.NDComplexMath.TextbookMultiply(cAccum, cVal),
                     // NumPy parity: lex ordering on (Real, Imaginary); NaN-first-wins
                     // propagation (NaN-containing = Re or Im is NaN). Identity picked in
                     // GetIdentityValueTyped as (+inf,+inf)/(-inf,-inf) so first finite
@@ -673,7 +673,7 @@ namespace NumSharp.Backends.Kernels
             if (typeof(TAccum) == typeof(System.Numerics.Complex))
             {
                 var cAccum = (System.Numerics.Complex)(object)accum;
-                return (TAccum)(object)(cAccum / count);
+                return (TAccum)(object)DefaultEngine.ComplexDivideByCountLikeNumPy(cAccum, count);
             }
 
             // Special handling for Half

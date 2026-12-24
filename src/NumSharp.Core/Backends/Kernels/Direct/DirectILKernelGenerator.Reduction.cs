@@ -1559,7 +1559,7 @@ namespace NumSharp.Backends.Kernels
                     }
                     else if (type == NPTypeCode.Complex)
                     {
-                        il.EmitCall(OpCodes.Call, CachedMethods.ComplexOpMultiply, null);
+                        il.EmitCall(OpCodes.Call, CachedMethods.ComplexTextbookMultiply, null);
                     }
                     else if (type == NPTypeCode.Half)
                     {

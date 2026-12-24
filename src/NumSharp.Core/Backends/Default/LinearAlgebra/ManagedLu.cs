@@ -171,7 +171,11 @@ namespace NumSharp.Backends
             // so the pivot SEQUENCE matches NumPy's.
             public double PivotMag(Complex v) => Math.Abs(v.Real) + Math.Abs(v.Imaginary);
 
-            public Complex Div(Complex a, Complex b) => a / b;
+            /// <summary>A quotient by Smith's formula, spelled out because the operator's answer for NaN parts depends on the runtime.</summary>
+            /// <param name="a">The dividend.</param>
+            /// <param name="b">The divisor, a pivot.</param>
+            /// <returns><see cref="NDComplexMath.SmithDivide"/>'s quotient.</returns>
+            public Complex Div(Complex a, Complex b) => NDComplexMath.SmithDivide(a, b);
 
             public void AxpyNeg(Complex* y, Complex* x, Complex alpha, long n)
             {
@@ -203,7 +207,7 @@ namespace NumSharp.Backends
             public void DivRow(Complex* y, Complex d, long n)
             {
                 for (long i = 0; i < n; i++)
-                    y[i] /= d;
+                    y[i] = NDComplexMath.SmithDivide(y[i], d);
             }
 
             public void FoldStep(Complex z, ref Complex sign, ref double logacc)

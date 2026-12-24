@@ -301,8 +301,7 @@ namespace NumSharp.Backends.Kernels
                 case UnaryOp.Sign:
                     // Complex Sign: returns unit vector z / |z|, or 0 if z = 0.
                     // NumPy: sign(1+2j) = (0.447+0.894j), sign(0+0j) = (0+0j).
-                    // EmitSignCall already has inline IL for Complex at Unary.Math.cs — reuse.
-                    EmitSignCall(il, NPTypeCode.Complex);
+                    il.EmitCall(OpCodes.Call, CachedMethods.ComplexSign, null);
                     break;
 
                 case UnaryOp.IsNan:

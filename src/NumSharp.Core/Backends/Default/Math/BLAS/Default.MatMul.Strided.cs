@@ -433,8 +433,8 @@ namespace NumSharp.Backends
         }
 
         /// <summary>
-        /// Stride-native same-type Complex GEMM. Mirrors MatMulStridedSame but uses
-        /// Complex's built-in arithmetic operators (no INumber&lt;Complex&gt; in .NET).
+        /// Stride-native same-type Complex GEMM. Mirrors MatMulStridedSame (no INumber&lt;Complex&gt; in .NET), with NumPy's textbook
+        /// product: <see cref="NDComplexMath.TextbookMultiply"/>, which is the same on every runtime.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void MatMulStridedComplex(
@@ -453,7 +453,7 @@ namespace NumSharp.Backends
                         Complex aik = A[aRowBase + k * aStride1];
                         Complex* bRow = B + k * bStride0;
                         for (long j = 0; j < N; j++)
-                            cRow[j] += aik * bRow[j];
+                            cRow[j] += NDComplexMath.TextbookMultiply(aik, bRow[j]);
                     }
                 }
             }
@@ -468,7 +468,7 @@ namespace NumSharp.Backends
                         Complex aik = A[aRowBase + k * aStride1];
                         long bRowBase = k * bStride0;
                         for (long j = 0; j < N; j++)
-                            cRow[j] += aik * B[bRowBase + j * bStride1];
+                            cRow[j] += NDComplexMath.TextbookMultiply(aik, B[bRowBase + j * bStride1]);
                     }
                 }
             }
@@ -841,12 +841,12 @@ namespace NumSharp.Backends
                         if (bStride1 == 1)
                         {
                             for (long j = 0; j < N; j++)
-                                acc[j] += aik * ReadAsComplex(bBase, bTc, bRowBase + j);
+                                acc[j] += NDComplexMath.TextbookMultiply(aik, ReadAsComplex(bBase, bTc, bRowBase + j));
                         }
                         else
                         {
                             for (long j = 0; j < N; j++)
-                                acc[j] += aik * ReadAsComplex(bBase, bTc, bRowBase + j * bStride1);
+                                acc[j] += NDComplexMath.TextbookMultiply(aik, ReadAsComplex(bBase, bTc, bRowBase + j * bStride1));
                         }
                     }
 

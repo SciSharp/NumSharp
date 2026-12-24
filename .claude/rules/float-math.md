@@ -242,7 +242,8 @@ quiets a signalling NaN).
 ## `np.hypot` and the complex modulus: the UCRT's hypot
 
 float64 `np.hypot` and the complex functions that take a modulus (`NDComplexMath.Hypot`: `sqrt`, `log` and so `log2` /
-`log10`, `log1p`; complex `abs` has its own fused `cabs`) run the win-amd64 UCRT's `hypot` (`Utilities/NDHypotMath.cs`): `sqrt(x*x + y*y)` with the operands
+`log10`, `log1p`; `NDComplexMath.Sign`, which divides each part by it; complex `abs` has its own fused `cabs`, whose last bit
+differs for a quarter of all numbers) run the win-amd64 UCRT's `hypot` (`Utilities/NDHypotMath.cs`): `sqrt(x*x + y*y)` with the operands
 scaled by a power of two outside `[2^-500, 2^500]`, which makes it faithfully rounded and bit-identical to NumPy. Special
 values: an infinity beats a NaN (`+inf`), else the FIRST NaN operand is returned verbatim (payload and sign). The
 `Vector256` body (`NDHypotMath.Simd.cs`) computes the same `sqrt(hi*hi + lo*lo)` per lane. Complex `log`/`log2`/`log10`
@@ -264,5 +265,16 @@ positive) match NumPy 2.5.4 bit for bit including the NaN SIGN. win-amd64 NumPy 
 
 The oracle compares these ops' complex NaNs raw-byte (`ComplexNanContractOps` + `BitDiff.Compare(nanBitExact)` + a
 `DiffHasSignFlip` hard failure) over the ±0/±inf/±NaN grid with both NaN signs. Complex and float16 `sign`/`maximum` keep
-the input NaN bits, as NumPy does. complex128 runs scalar through `System.Numerics.Complex` operators / `Complex.Pow`,
-about 2× slower than NumPy.
+the input NaN bits, as NumPy does. complex128 runs scalar, about 2× slower than NumPy.
+
+## complex128 products and quotients: never `Complex`'s `*` and `/`
+
+Since .NET 11 `System.Numerics.Complex`'s `*` and `/` compute a result of two NaN parts again and answer with infinities and
+zeros (C99's Annex G): `1j * (inf + infj)` is `-inf + infj` there and `nan + nanj` in NumPy and on .NET 8 to 10. Its product
+and quotient with a `double` differ in the sign of a zero part too. A loop that uses them depends on the runtime, so each one
+names NumPy's formula: `NDComplexMath.Multiply` (np.multiply's fused kernel), `NDComplexMath.TextbookMultiply` (a loop without
+the vector kernel: a matmul without BLAS), `ComplexDivideNumPy` (np.divide), `ComplexDivideByCountLikeNumPy` (a mean),
+`NDComplexMath.SmithDivide` (the managed LU). `+`, `-` and `==` are the same on every runtime. Generic arithmetic is the
+operator too: `T * T` under `INumberBase<T>` with `T = Complex` needs a branch of its own (`DefaultEngine.DotValues`,
+`CrossProduct.Product`), and no search for `Complex` finds it. Gate: `Math/ComplexRuntimeOperatorTests.cs`, whose failures only
+the net10.0 build on .NET 11 can show.

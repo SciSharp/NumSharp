@@ -1,4 +1,6 @@
 using System;
+using System.Linq;
+using System.Numerics;
 using NumSharp.Tests.Utilities;
 
 namespace NumSharp.Tests.LinearAlgebra
@@ -111,6 +113,43 @@ namespace NumSharp.Tests.LinearAlgebra
         {
             new Action(() => np.cross(Ints(1, 2, 3, 4), Ints(1, 2, 3))).Should().Throw<ValueError>().WithMessage(
                 "Both input arrays must be (arrays of) 3-dimensional vectors, but they are 4 and 3 dimensional instead.");
+        }
+
+        /// <summary>
+        ///     The cross product of complex vectors is NumPy's to the last bit: it consists of calls of <c>np.multiply</c>, whose complex
+        ///     product is fused, so the plain formula is another number in every second component. Two rows of NumPy's own values, and random
+        ///     vectors against the statements of NumPy's function, dense, stepped, against one vector and stacked.
+        /// </summary>
+        /// <remarks>Regression pin (fixed 2026-12-24): 651 of 1,500 components of random vectors had another last bit.</remarks>
+        [NDScoped]
+        [TestMethod]
+        public void Cross_OfComplexVectors_IsNumPysToTheLastBit()
+        {
+            NDArray a = np.array(new[,] { { new Complex(-0.652, -0.623), new Complex(-0.175, 0.149), new Complex(1.664, -1.608) }, { new Complex(0.659, 0.242), new Complex(-1.641, 0.235), new Complex(-0.005, 1.576) } });
+            NDArray b = np.array(new[,] { { new Complex(0.317, -0.33), new Complex(0.511, -0.881), new Complex(-1.493, -0.656) }, { new Complex(2.253, -0.672), new Complex(-1.916, 0.38), new Complex(1.102, -0.11) } });
+            // NumPy 2.5.4: np.cross(a, b), the bits of both parts of each component.
+            Bits(np.cross(a, b)).Should().Equal(
+                0x3fed9c92ddbdb5da, 0x400170abb44e50c6, 0xbfe22c3c9eecbfb4, 0xc003556a7ac81d3b, 0xbfec05faebc408d9, 0x3fc35675579af18a,
+                0xbff3177a7008a698, 0x400bb01eabbcb1cd, 0x3fd2e0c5a8155d5c, 0x400ae1101b003687, 0x40017a294141e9b0, 0xbffd87000431bde9);
+
+            var rng = new System.Random(8);
+            NDArray Vectors(params int[] shape) => np.array(Enumerable.Range(0, shape.Aggregate(1, (n, d) => n * d)).Select(_ => new Complex(rng.NextDouble() - 0.5, rng.NextDouble() - 0.5)).ToArray()).reshape(shape);
+            NDArray x = Vectors(60, 3), y = Vectors(60, 3), stack = Vectors(4, 15, 3);
+            foreach (var (left, right, how) in new[]
+                     {
+                         (x, y, "dense rows"), (x["::2"], y["::-2"], "stepped rows"), (x, y[7], "one vector on the right"), (x[3], y, "one vector on the left"),
+                         (stack, y.reshape(4, 15, 3), "a stack"), (stack, y[":15"], "a stack against one matrix"), (x[":, ::-1"], y[":, ::-1"], "reversed components"),
+                     })
+            {
+                NDArray x0 = left["..., 0"], x1 = left["..., 1"], x2 = left["..., 2"], y0 = right["..., 0"], y1 = right["..., 1"], y2 = right["..., 2"];
+                NDArray expected = np.stack(new[]
+                {
+                    np.multiply(x1, y2) - np.multiply(x2, y1), np.multiply(x2, y0) - np.multiply(x0, y2), np.multiply(x0, y1) - np.multiply(x1, y0),
+                }, axis: -1);
+                Bits(np.cross(left, right)).Should().Equal(Bits(expected), how);
+            }
+
+            static ulong[] Bits(NDArray r) => np.ascontiguousarray(r).ToArray<Complex>().SelectMany(c => new[] { BitConverter.DoubleToUInt64Bits(c.Real), BitConverter.DoubleToUInt64Bits(c.Imaginary) }).ToArray();
         }
 
         /// <summary>

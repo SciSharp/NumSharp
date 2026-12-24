@@ -732,8 +732,9 @@ namespace NumSharp.Backends.Kernels
             // returns NaN for abs(NaN+inf*i) on net8.0 and NumPy returns +inf.
             public static readonly MethodInfo ComplexAbs = typeof(Utilities.NDComplexMath).GetMethod("Abs", BindingFlags.Public | BindingFlags.Static, new[] { typeof(System.Numerics.Complex) })
                 ?? throw new MissingMethodException(typeof(Utilities.NDComplexMath).FullName, "Abs");
-            public static readonly MethodInfo ComplexDivisionByDouble = typeof(System.Numerics.Complex).GetMethod("op_Division", BindingFlags.Public | BindingFlags.Static, new[] { typeof(System.Numerics.Complex), typeof(double) })
-                ?? throw new MissingMethodException(typeof(System.Numerics.Complex).FullName, "op_Division(Complex, double)");
+            /// <summary><see cref="Utilities.NDComplexMath.Sign"/>: np.sign divides by the C library's hypot, which is not <see cref="ComplexAbs"/>.</summary>
+            public static readonly MethodInfo ComplexSign = typeof(Utilities.NDComplexMath).GetMethod(nameof(Utilities.NDComplexMath.Sign), BindingFlags.Public | BindingFlags.Static, new[] { typeof(System.Numerics.Complex) })
+                ?? throw new MissingMethodException(typeof(Utilities.NDComplexMath).FullName, nameof(Utilities.NDComplexMath.Sign));
             public static readonly FieldInfo ComplexZero = typeof(System.Numerics.Complex).GetField("Zero", BindingFlags.Public | BindingFlags.Static)
                 ?? throw new MissingFieldException(typeof(System.Numerics.Complex).FullName, "Zero");
             public static readonly FieldInfo ComplexOne = typeof(System.Numerics.Complex).GetField("One", BindingFlags.Public | BindingFlags.Static)
@@ -744,8 +745,10 @@ namespace NumSharp.Backends.Kernels
             // Complex binary operator methods
             public static readonly MethodInfo ComplexOpAddition = typeof(System.Numerics.Complex).GetMethod("op_Addition", BindingFlags.Public | BindingFlags.Static, new[] { typeof(System.Numerics.Complex), typeof(System.Numerics.Complex) })
                 ?? throw new MissingMethodException(typeof(System.Numerics.Complex).FullName, "op_Addition");
-            public static readonly MethodInfo ComplexOpMultiply = typeof(System.Numerics.Complex).GetMethod("op_Multiply", BindingFlags.Public | BindingFlags.Static, new[] { typeof(System.Numerics.Complex), typeof(System.Numerics.Complex) })
-                ?? throw new MissingMethodException(typeof(System.Numerics.Complex).FullName, "op_Multiply");
+            /// <summary>The product of a reduction, <see cref="Utilities.NDComplexMath.TextbookMultiply"/>; not Complex's operator, which turns NaN
+            /// parts into infinities since .NET 11.</summary>
+            public static readonly MethodInfo ComplexTextbookMultiply = typeof(Utilities.NDComplexMath).GetMethod(nameof(Utilities.NDComplexMath.TextbookMultiply), BindingFlags.NonPublic | BindingFlags.Static, new[] { typeof(System.Numerics.Complex), typeof(System.Numerics.Complex) })
+                ?? throw new MissingMethodException(typeof(Utilities.NDComplexMath).FullName, nameof(Utilities.NDComplexMath.TextbookMultiply));
 
             // Complex unary operator methods
             public static readonly MethodInfo ComplexNegate = typeof(System.Numerics.Complex).GetMethod("op_UnaryNegation", BindingFlags.Public | BindingFlags.Static, new[] { typeof(System.Numerics.Complex) })

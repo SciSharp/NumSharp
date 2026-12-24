@@ -116,10 +116,11 @@ namespace NumSharp.Backends
             NDArray y, tolerance;
             if (b.WasPythonLiteral)
             {
-                // `atol + rtol * abs(y)` of a Python y is Python arithmetic: a Python float, weak against x like y itself.
+                // `atol + rtol * abs(y)` of a Python y is Python arithmetic: a Python float, weak against x like y itself. Python's
+                // abs of a complex number is the C library's hypot.
                 object value = b.Storage.GetAtIndex(0);
                 double magnitude = value is System.Numerics.Complex z
-                    ? System.Numerics.Complex.Abs(z)
+                    ? Utilities.NDHypotMath.Hypot(z.Real, z.Imaginary)
                     : System.Math.Abs(Utilities.Converts.ToDouble(value));
                 // float(y) for an int literal; a float / complex literal is its own Python scalar already.
                 y = value is System.Numerics.Complex || b.typecode is NPTypeCode.Double or NPTypeCode.Single

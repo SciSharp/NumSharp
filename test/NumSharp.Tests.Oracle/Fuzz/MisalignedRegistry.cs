@@ -149,6 +149,10 @@ namespace NumSharp.Tests.Fuzz
             // every width incl. float16 exhaustively — no transcendental-libm reason to drift, so a
             // ≤2-ULP change is a regression, not algorithm noise. Held strict.
             "spacing",
+            // sign is a comparison, and for complex128 z / npy_hypot(z) part by part: the hypot is modelled bit for bit
+            // (NDHypotMath), so there is no transcendental step to drift. The complex excuse (6b) used to hide QB-01, a sign
+            // divided by np.abs's magnitude.
+            "sign",
             // np.clip with Python-int bounds selects one of {element, converted bound} per element (a
             // min/max — no arithmetic), so a 1-ULP difference is a wrong BOUND conversion, never noise.
             // Held strict: its one operand (the bounds ride as params) made it look like a unary op.

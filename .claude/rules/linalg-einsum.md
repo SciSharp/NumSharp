@@ -110,6 +110,9 @@ numerics exist WITHOUT a backend depends on what a portable managed algorithm co
   through `Shape.ToPythonTuple()` (`ToString()` renders for humans).
 - `np.stack` expands each operand as given (three 0-d arrays stack to `(3,)`, gate `Creation/np.stack.Test.cs`);
   `linalg.cross` builds its result with `expand_dims` + `concatenate`, which gives the same answer.
+- `np.cross` over rows is one kernel (`Kernels/CrossProduct.cs`) for NumPy's `multiply` and `subtract` calls, so each product is
+  np.multiply's: rounded to the result dtype before the subtraction, and fused for complex128. A result that is not finite goes
+  back to the calls themselves, which decide its NaN.
 - Type-only divergences (texts identical): reshape/alignment errors raise `IncorrectShapeException` where NumPy raises
   `ValueError`; `AxisError` derives from `ArgumentOutOfRangeException` with `paramName: "axis"`, so .NET appends
   `(Parameter 'axis')` to `.Message` (assert axis texts with wildcards).
