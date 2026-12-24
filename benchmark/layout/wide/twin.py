@@ -30,6 +30,25 @@ def sample(op, route, dtype, tier):
         return rng.integers(0, 2 if dtype == "bool" else 32, 257).astype(dtype)
 
     x, y = pattern(42), pattern(43)
+    if route.startswith("u32-"):
+        # No early exit is possible unless the fixture plants a dtype bound.
+        x = np.random.default_rng(42).integers(1, 0xffffffff, 4093, dtype=np.uint32)
+        count = 2 * n if route == "u32-step" else n + (route == "u32-offset")
+        a = np.resize(x, count)
+        if route in ("u32-first", "u32-last"):
+            a[0 if route == "u32-first" else -1] = 0 if op == "min" else 0xffffffff
+        elif route == "u32-offset":
+            a = a[1:]
+        elif route == "u32-step":
+            a = a[1::2]
+        elif route == "u32-reverse":
+            a = a[::-1]
+        elif route == "u32-fortran":
+            a = a.reshape(1000, -1).T
+        elif route != "u32-full":
+            raise ValueError(route)
+        f = np.amin if op == "min" else np.amax
+        return x, y, lambda: f(a)
     if route in ("rising", "falling", "random64"):
         # The pattern for these controls spans the entire input.
         if route == "random64":
@@ -113,7 +132,16 @@ if __name__ == "__main__":
         writer = csv.writer(dest, lineterminator="\n")
         rows = csv.reader(source)
         writer.writerow(next(rows) + ["numpy_ns", "numpy_median_ns", "result", "shape", "sha256", "a", "b"])
-        if "--controls" in sys.argv:
+        if "--uint32" in sys.argv:
+            selected = [r for r in rows if r[0] in ("min", "max") and r[2] == "uint32"]
+            sizes = (1_000_000, 4_194_303, 4_194_304, 4_194_305, 10_000_000, 10_000_001, 16_777_216)
+            selected.extend([op, "u32-full", "uint32", str(n), ""]
+                            for n in sizes for op in ("min", "max"))
+            selected.extend([op, "u32-" + variant, "uint32", "10000000", ""]
+                            for variant in ("first", "last", "offset", "reverse", "fortran", "step")
+                            for op in ("min", "max"))
+            rows = selected
+        elif "--controls" in sys.argv:
             rows = ([op, route, dtype, "100000", ""]
                     for op in ("min", "max")
                     for dtype in ("int64", "uint64")

@@ -82,7 +82,7 @@ The four cases above ran in [six more fresh processes each](journey5-wide-dtypes
 | .NET 8 | amax | uint32 10M | 1.002× | 0.960× | 0.934× |
 | .NET 8 | amin | uint32 10M | 0.995× | 1.013× | 0.931× |
 
-The arithmetic and bitwise cases traded places with the baseline across fresh processes. Neither showed a consistent gain. The 10M uint32 reductions remain slightly slower than NumPy on .NET 8. The function–dtype means also include smaller sizes, where the improvements were larger.
+The arithmetic and bitwise cases traded places with the baseline across fresh processes. Neither showed a consistent gain. The 10M uint32 reductions were slightly slower than NumPy on .NET 8 in this run. The [flat extrema follow-up](journey5-uint32-extrema.md) brought both above 1× for full scans. The function–dtype means also include smaller sizes, where the improvements were larger.
 
 ## Correctness
 

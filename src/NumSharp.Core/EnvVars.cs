@@ -113,6 +113,8 @@ namespace NumSharp
 
         #endregion
 
+        internal static int UInt32MinMaxElements => GetInt("NUMSHARP_UINT32_MINMAX_ELEMENTS", 4 * 1024 * 1024);
+
         #region Core — threading (managed kernels; see TensorEngine.Threading)
 
         /// <summary>
