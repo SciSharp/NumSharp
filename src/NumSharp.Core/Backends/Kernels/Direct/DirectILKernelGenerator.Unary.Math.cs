@@ -282,7 +282,8 @@ namespace NumSharp.Backends.Kernels
                     break;
 
                 case UnaryOp.BitwiseNot:
-                    // A kernel that branches on it tests it against a number the JIT does not know (EmitHiddenInteger).
+                    // A kernel that branches on it tests it against a number the JIT does not know (EmitHiddenInteger), because of
+                    // dotnet/runtime#133557: the JIT of .NET 7 to 11 reads `~x != 0` as "not x".
                     il.Emit(OpCodes.Not);
                     break;
 

@@ -607,13 +607,19 @@ namespace NumSharp.Backends.Kernels
         /// <param name="value">-1 to 2.</param>
         /// <exception cref="ArgumentOutOfRangeException">Another value.</exception>
         /// <remarks>
-        /// <para>For kernels with branches. The JIT of .NET 8 to 11 (not of .NET 6) takes a bitwise complement in front of
+        /// <para>For kernels with branches. The JIT of .NET 7 to 11 (not of .NET 6) takes a bitwise complement in front of
         /// <c>!= 0</c> for a logical one: in <c>where(~sign(p), where(p, p, 1), 0)</c> over uint32 it concludes from the first condition,
         /// which always holds, that <c>p &gt; 0</c> does not, and answers 1 for every <c>p</c>. In C#:</para>
         /// <code>int positive = p &gt; 0 ? 1 : 0;  return ~positive != 0 ? p != 0 ? p : 1 : 0;   // 1 for p = 45</code>
         /// <para>The complement has many spellings (an xor with -1; <c>-x - 1</c> since .NET 11; a function of the caller that the JIT
         /// inlines), the test has one: against a zero, or against a number the JIT makes one of (an unsigned <c>x &gt;= 1</c>). From a
         /// number it does not know it concludes nothing. The comparison reads it from memory, which costs what a constant does.</para>
+        /// <para>The bug is <see href="https://github.com/dotnet/runtime/issues/133557">dotnet/runtime#133557</see>: a rule of the phase
+        /// "redundant branch opts" (<c>Compiler::optRelopImpliesRelop</c>) reads <c>~x != 0</c> as "not x".
+        /// <see href="https://github.com/dotnet/runtime/pull/133700">dotnet/runtime#133700</see> removed the rule, in .NET 12 only: on
+        /// 2026-12-24 neither .NET 10 nor .NET 11 had a backport. This workaround can go when NumSharp supports no runtime that has the
+        /// rule: load the number as a constant here, and run <c>NDEvaluateRouteTests.ComplementsOfComparisons_DecideBranches</c> on each
+        /// of them.</para>
         /// </remarks>
         internal static unsafe void EmitHiddenInteger(ILGenerator il, NPTypeCode type, long value)
         {

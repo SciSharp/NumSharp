@@ -685,8 +685,8 @@ namespace NumSharp.Tests.Backends.Iterators
         ///     true for both of its values.
         /// </summary>
         /// <exception cref="Exception">The assertion framework's failure exception for another value.</exception>
-        /// <remarks>Regression pin (fixed 2026-12-24): 1 for every p, on .NET 8 to 11
-        ///     (<c>NDEvaluateRouteTests.ComplementsOfComparisons_DecideBranches</c>).</remarks>
+        /// <remarks>Regression pin (fixed 2026-12-24): 1 for every p, on .NET 8 to 11 (dotnet/runtime#133557,
+        ///     <c>NDEvaluateRouteTests.ComplementsOfComparisons_DecideBranches</c>).</remarks>
         [NDScoped]
         [TestMethod]
         public void Call_BoolParameter_OfAComplement_KeepsTheBranchInside()

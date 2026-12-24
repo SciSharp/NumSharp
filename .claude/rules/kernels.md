@@ -98,7 +98,8 @@ Casts:
   `Backends/Kernels/StridedCastFenceTests.cs` (every source a view over `FencedMemory`, all 15 × 15 dtype pairs, 1-D and
   2-D layouts, lengths around each kernel's vector group, and `np.zeros(new Shape(40 * 4096), NPTypeCode.Byte)["1::2"].copy()`).
 - A kernel with branches tests an INTEGER against a number the JIT does not know: `WhereNode.EmitTruth` for its truth, `EmitHiddenInteger` for
-  a compiled-in literal. The JIT of .NET 8 to 11 (not of .NET 6) takes a bitwise complement in front of `!= 0` for a logical one: in
+  a compiled-in literal. The JIT of .NET 7 to 11 (not of .NET 6) takes a bitwise complement in front of `!= 0` for a logical one
+  ([dotnet/runtime#133557](https://github.com/dotnet/runtime/issues/133557), fixed in .NET 12 only, no backport on 2026-12-24): in
   `where(~sign(p), where(p, p, 1), 0)` it concludes from the first condition, which always holds, that `p > 0` does not, and drops the
   tests of `p` inside. In C#: `int positive = p > 0 ? 1 : 0; return ~positive != 0 ? p != 0 ? p : 1 : 0;` is 1 for 45. Hiding the
   complement instead does not work: it is also `x ^ -1`, a user's own function that is inlined, and since .NET 11 `-x - 1`. Gate:

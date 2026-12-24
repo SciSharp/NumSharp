@@ -1623,7 +1623,7 @@ namespace NumSharp.Backends.Iteration
         internal void EmitComplexHidden(ILGenerator il) => _value.EmitLoadComplexHidden(il);
 
         /// <summary>Pushes the literal as the operand of an integer comparison, unknown to the JIT, which concludes something wrong from
-        ///     a complement that is not 0 (<see cref="DirectILKernelGenerator.EmitHiddenInteger"/>).</summary>
+        ///     a complement that is not 0 (dotnet/runtime#133557, <see cref="DirectILKernelGenerator.EmitHiddenInteger"/>).</summary>
         /// <param name="il">The IL stream.</param>
         /// <param name="type">The dtype of the comparison.</param>
         /// <returns>False, with nothing pushed, for a literal that is no small integer of the dtype: no other is compiled in and leads
@@ -3170,7 +3170,7 @@ namespace NumSharp.Backends.Iteration
         /// <param name="type">The value's dtype.</param>
         /// <param name="negated">Whether it is false instead: np.logical_not.</param>
         /// <remarks>Every truth test of an expression is this one. An integer is compared with a zero that the JIT does not know, or a
-        /// branch on <c>~x</c> computes something else (<see cref="DirectILKernelGenerator.EmitHiddenInteger"/>).</remarks>
+        /// branch on <c>~x</c> computes something else (dotnet/runtime#133557, <see cref="DirectILKernelGenerator.EmitHiddenInteger"/>).</remarks>
         internal static void EmitTruth(ILGenerator il, NPTypeCode type, bool negated = false)
         {
             if (NDExprTypeRules.IsIntegerKind(type))

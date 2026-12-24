@@ -243,9 +243,9 @@ namespace NumSharp.Tests.Backends.Iterators
         /// </summary>
         /// <exception cref="Exception">The assertion framework's failure exception for another value.</exception>
         /// <remarks>
-        ///     Regression pin (fixed 2026-12-24): <c>where(~sign(p), where(p, p, 1), 0)</c> over uint32 was 1 for every <c>p</c>. The JIT of .NET 8
+        ///     Regression pin (fixed 2026-12-24): <c>where(~sign(p), where(p, p, 1), 0)</c> over uint32 was 1 for every <c>p</c>. The JIT of .NET 7
         ///     to 11 takes the complement of <c>p &gt; 0</c> for <c>p &lt;= 0</c> when a branch asks for it, and concludes <c>p == 0</c>
-        ///     inside (<c>DirectILKernelGenerator.EmitHiddenInteger</c>). A random expression among 200,000 had the pattern. 6.6 million
+        ///     inside (dotnet/runtime#133557, <c>DirectILKernelGenerator.EmitHiddenInteger</c>). A random expression among 200,000 had the pattern. 6.6 million
         ///     conditions, made of a comparison, a complement in ten spellings and a second operation, over seven dtypes and on four
         ///     runtimes, have been compared since; before, 1.7 % of those over uint32 were wrong on .NET 10.
         /// </remarks>
