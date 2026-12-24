@@ -341,6 +341,11 @@ namespace NumSharp.Backends.Kernels
             // Larger domains have no practical exhaustive table. Look for an actual
             // run of equal object representations, without equating +0 and -0 or NaNs.
             if (output != input || n > int.MaxValue) return false;
+            if (input == NPTypeCode.Double && n >= 4096 &&
+                _op is UnaryOp.ASin or UnaryOp.ACos or UnaryOp.ATan or UnaryOp.Tan or
+                       UnaryOp.Asinh or UnaryOp.Acosh or UnaryOp.Atanh or UnaryOp.Sinh or UnaryOp.Cosh &&
+                TryRepeatedDoubles((ulong*)src, (ulong*)dst, (int)n, kernel))
+                return true;
             if (CanVectorizeHyperbolic(_op, input))
             {
                 if (input == NPTypeCode.Single)
@@ -770,6 +775,67 @@ namespace NumSharp.Backends.Kernels
                 }
             }
             return n;
+        }
+
+        // Repeated motifs and quantized inputs can contain the same few angles
+        // without a single long run. One cheap probe rejects continuous data.
+        private static bool TryRepeatedDoubles(ulong* src, ulong* dst, int n, UnaryKernel kernel)
+        {
+            if (src[0] == src[1] && src[0] == src[15]) return false;
+            int period = new ReadOnlySpan<ulong>(src + 1, 128).IndexOf(src[0]) + 1;
+            if (period == 0 || !new ReadOnlySpan<ulong>(src + n - 128, 128).Contains(src[n - 129]))
+                return false;
+            var input = new ReadOnlySpan<ulong>(src, n);
+            if (input[..(n - period)].SequenceEqual(input[period..]))
+            {
+                long stride = 1, count = period;
+                kernel(src, dst, &stride, &count, 1, count);
+                var result = new Span<ulong>(dst, n);
+                for (int filled = period; filled < n;)
+                {
+                    int take = Math.Min(filled, n - filled);
+                    result[..take].CopyTo(result[filled..]);
+                    filled += take;
+                }
+                return true;
+            }
+
+            if (!input.Slice(4, 128).Contains(src[1]) || !input.Slice(4, 128).Contains(src[2]))
+                return false;
+            return TrySmallDomain(src, dst, n, kernel);
+        }
+
+        // One direct-mapped table per call. A collision costs a fresh evaluation
+        // of the original scalar kernel. Match the full bits, including NaN payloads.
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+        private static bool TrySmallDomain(ulong* src, ulong* dst, int n, UnaryKernel kernel)
+        {
+            ulong* keys = stackalloc ulong[256];
+            ulong* values = stackalloc ulong[256];
+            new Span<ulong>(keys, 256).Fill(src[0]);
+            long stride = 1, one = 1;
+            kernel(src, dst, &stride, &one, 1, 1);
+            new Span<ulong>(values, 256).Fill(dst[0]);
+            int misses = 0;
+            for (int i = 0; i < n; i++)
+            {
+                ulong bits = src[i];
+                int slot = (int)(unchecked((bits ^ (bits >> 32)) * 0x9e3779b97f4a7c15UL) >> 56);
+                if (keys[slot] != bits)
+                {
+                    kernel(src + i, dst + i, &stride, &one, 1, 1);
+                    keys[slot] = bits;
+                    values[slot] = dst[i];
+                    misses++;
+                }
+                else dst[i] = values[slot];
+                if ((i & 255) == 255)
+                {
+                    if (misses > 128) return false;
+                    misses = 0;
+                }
+            }
+            return true;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]

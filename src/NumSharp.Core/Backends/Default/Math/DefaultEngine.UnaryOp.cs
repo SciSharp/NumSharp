@@ -953,7 +953,7 @@ namespace NumSharp.Backends
         {
             UnaryOp.Tan => DoubleTangent.Supported,
             UnaryOp.ACos => DoubleAsin.SupportsAcos,
-            UnaryOp.ATan => DoubleAtan2.SupportsWide,
+            UnaryOp.ATan => DoubleAtan2.SupportsAtan,
             _ => DoubleInverseHyperbolic.Supports(op)
         };
 
