@@ -46,7 +46,10 @@ internal static unsafe partial class DoubleHyperbolic
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static V ExpAvx(V a)
+    internal static V ExpAvx(V a) => ExpAvx(a, V.Zero, false);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static V ExpAvx(V a, V tailOfArgument, bool binary)
     {
         // NDFloatMath.ExpReduced without FMA or AVX2 gather. Callers
         // keep the scale and any significant correction normal.
@@ -62,6 +65,7 @@ internal static unsafe partial class DoubleHyperbolic
         }
         var r = Add(Multiply(kd, D(-0.005415212348111709)), a);
         r = Add(Multiply(kd, D(-1.2864023111638346e-14)), r);
+        if (binary) r = Add(r, tailOfArgument);
         var r2 = Multiply(r, r);
         var p = Add(Multiply(r, D(0.16666666666665886)), D(0.49999999999996786));
         var q = Add(Multiply(r, D(0.008333335853059549)), D(0.0416666808410674));

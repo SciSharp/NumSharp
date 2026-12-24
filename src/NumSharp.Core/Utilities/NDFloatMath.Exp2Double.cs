@@ -53,14 +53,7 @@ namespace NumSharp.Utilities
             var tail = Avx2.GatherVector256(low, index, 8);
             var r = Fma.MultiplyAdd(Avx.ConvertToVector256Double(k), Vector256.Create(-1.0 / 128), x);
 
-            // Taylor coefficients log(2)^j / j! on |r| <= 1/256. Add the table's
-            // relative error before the final rounding of the significand.
-            var p = Fma.MultiplyAdd(Vector256.Create(0.0001540353039338161), r, Vector256.Create(0.0013333558146428443));
-            p = Fma.MultiplyAdd(p, r, Vector256.Create(0.009618129107628477));
-            p = Fma.MultiplyAdd(p, r, Vector256.Create(0.05550410866482158));
-            p = Fma.MultiplyAdd(p, r, Vector256.Create(0.24022650695910072));
-            p = Fma.MultiplyAdd(p, r, Vector256.Create(0.6931471805599453));
-            var step = Fma.MultiplyAdd(p, r, tail) * h;
+            var step = Exp2Step(r, tail, h);
             var sum = h + step;
             var scale = Avx2.ConvertToVector256Int64(k >> 7) << 52;
             (sum.AsInt64() + scale).AsDouble().Store(dst);
@@ -75,6 +68,19 @@ namespace NumSharp.Utilities
             var safe = Vector256.LessThan(error, bound) &
                        Vector256.LessThan(Vector256.Abs(x), Vector256.Create(1021.0));
             return ~safe.ExtractMostSignificantBits() & 15u;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Vector256<double> Exp2Step(Vector256<double> r, Vector256<double> tail, Vector256<double> h)
+        {
+            // Taylor coefficients log(2)^j / j! on |r| <= 1/256. Add the table's
+            // relative error before the final rounding of the significand.
+            var p = Fma.MultiplyAdd(Vector256.Create(0.0001540353039338161), r, Vector256.Create(0.0013333558146428443));
+            p = Fma.MultiplyAdd(p, r, Vector256.Create(0.009618129107628477));
+            p = Fma.MultiplyAdd(p, r, Vector256.Create(0.05550410866482158));
+            p = Fma.MultiplyAdd(p, r, Vector256.Create(0.24022650695910072));
+            p = Fma.MultiplyAdd(p, r, Vector256.Create(0.6931471805599453));
+            return Fma.MultiplyAdd(p, r, tail) * h;
         }
 
         // Normal-range exp for host-checked exponential and cosh loops.

@@ -41,7 +41,7 @@ internal static unsafe partial class DoubleExpLogFour
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static V WindowsLog(V x)
+    private static V WindowsLog<T>(V x, out V reliable) where T : struct
     {
         // Round the significand to the nearest 1/256 grid point,
         // with the ninth bit rounding up. The index is in [0, 256].
@@ -49,8 +49,11 @@ internal static unsafe partial class DoubleExpLogFour
         var m = Or((bits >>> 52).AsDouble(), D(4503599627370496d)) - D(4503599627371519d);
         var fraction = bits & Vector256.Create(0x000fffffffffffffL);
         var index = (fraction + Vector256.Create(1L << 43)) >>> 44;
+        bool binary = typeof(T) == typeof(BinaryLog);
+        bool common = typeof(T) == typeof(CommonLog);
         V inv, hi, lo;
-        fixed (double* inverse = LogInverse, high = LogHead, low = LogTail)
+        fixed (double* inverse = LogInverse, high = binary ? BinaryHead : common ? CommonHead : LogHead,
+               low = binary ? BinaryTail : common ? CommonTail : LogTail)
         {
             inv = Gather(inverse, index);
             hi = Gather(high, index);
@@ -64,6 +67,28 @@ internal static unsafe partial class DoubleExpLogFour
         V q = F(r, D(1d / 3), D(.5));
         p = F(r, p, D(.25));
         V correction = F(r2 * r2, p, F(r2, q, r));
+        reliable = default;
+        if (binary)
+        {
+            var head = m + hi;
+            var tail = Fma.MultiplyAddNegated(correction, D(1.4426950408889634), lo);
+            var sum = head + tail;
+            // The Windows log2 approximation can differ in the last
+            // bit. Use the final addition residual to reserve 2^-56
+            // absolute distance from a rounding midpoint. This also
+            // rejects the cancellation region close to one.
+            var error = Abs((sum - head) - tail);
+            var exponent = Abs(sum).AsInt64() & Vector256.Create(0x7ff0000000000000L);
+            var halfUlp = (exponent - Vector256.Create(53L << 52)).AsDouble();
+            reliable = CompareLessThan(error, halfUlp - D(1.3877787807814457e-17));
+            return sum;
+        }
+        if (common)
+        {
+            var highPart = F(m, D(.3010299950838089), hi);
+            var lowPart = Fma.MultiplySubtract(m, D(5.801722962879576e-10), correction * D(.4342944819032518));
+            return highPart + (lowPart + lo);
+        }
         V h = F(m, D(.6931471228599548), hi);
         return h + (Fma.MultiplySubtract(m, D(5.7699990475432854e-08), correction) + lo);
     }

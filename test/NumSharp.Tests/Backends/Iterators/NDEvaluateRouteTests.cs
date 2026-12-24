@@ -182,12 +182,12 @@ namespace NumSharp.Tests.Backends.Iterators
                              (new[] { NPTypeCode.Int32, NPTypeCode.UInt32, NPTypeCode.UInt64 }, $"{byIntegers} {ofIntegers}"), (new[] { NPTypeCode.Int64 }, $"{byIntegers} {ofIntegers} right_shift"),
                              (new[] { NPTypeCode.Half }, "round(1) round(-1) isposinf isneginf signbit nextafter"),
                              (new[] { NPTypeCode.Single }, "cbrt arcsin arccos fmod arctan2 nextafter logaddexp logaddexp2"),
-                             (new[] { NPTypeCode.Double }, "cbrt log2 log10 log1p fmod nextafter logaddexp logaddexp2"),
+                             (new[] { NPTypeCode.Double }, "cbrt fmod nextafter logaddexp logaddexp2"),
                          })
                     foreach (var dtype in dtypes)
                         alone[dtype].Except(rounded).Should().BeEquivalentTo(expected.Split(' ').Except(rounded), "one element after another: {0}", dtype);
 
-                better[NPTypeCode.Double].Should().Contain("exp expm1 log sin cos arctan arcsin arccos tan sinh cosh arcsinh arccosh arctanh".Split(' '));
+                better[NPTypeCode.Double].Should().Contain("exp exp2 expm1 log log2 log10 log1p sin cos arctan arcsin arccos tan sinh cosh arcsinh arccosh arctanh".Split(' '));
 
                 // Neither has vectors, so for these two the exceptions are the functions with a loop of the engine.
                 better[NPTypeCode.Complex].Should().BeEquivalentTo("isnan isinf isfinite real imag add subtract multiply greater less_equal equal not_equal".Split(' '), "complex128");
@@ -205,6 +205,10 @@ namespace NumSharp.Tests.Backends.Iterators
             {
                 Func<double, double> scalar = name switch
                 {
+                    "exp2" => x => System.Math.Pow(2, x),
+                    "log2" => System.Math.Log2,
+                    "log10" => System.Math.Log10,
+                    "log1p" => NumSharp.Utilities.NDLog1pExpm1Math.Log1p,
                     "exp" => System.Math.Exp,
                     "expm1" => NumSharp.Utilities.NDLog1pExpm1Math.Expm1,
                     "log" => System.Math.Log,
@@ -226,8 +230,8 @@ namespace NumSharp.Tests.Backends.Iterators
                     .Select(_ => name switch
                     {
                         "arccosh" => 1 + 8 * rng.NextDouble(),
-                        "log" => 1 + 100 * rng.NextDouble(),
-                        "tan" or "sin" or "cos" or "arctan" or "exp" or "expm1" => 8 * (2 * rng.NextDouble() - 1),
+                        "log" or "log10" or "log2" or "log1p" => 1 + 100 * rng.NextDouble(),
+                        "tan" or "sin" or "cos" or "arctan" or "exp" or "expm1" or "exp2" => 8 * (2 * rng.NextDouble() - 1),
                         _ => 2 * rng.NextDouble() - 1
                     }).ToArray();
                 input[513] = -0.0;

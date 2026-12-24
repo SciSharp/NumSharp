@@ -20,6 +20,8 @@ internal static unsafe class Exponentials
 
     internal static bool Supported(UnaryOp op, NPTypeCode type)
     {
+        if (type == NPTypeCode.Double && op == UnaryOp.Exp2 && DoubleExpLogFour.SupportsExp2)
+            return true;
         if (type == NPTypeCode.Double && op is UnaryOp.Exp or UnaryOp.Expm1 && DoubleExpLogFour.SupportsExp)
             return true;
         if (op == UnaryOp.Expm1 && Avx.IsSupported && !Avx512F.IsSupported && !Fma.IsSupported &&
@@ -83,12 +85,13 @@ internal static unsafe class Exponentials
         long rows = 1, long rowStep = 0) where T : unmanaged
     {
         if (typeof(T) == typeof(float) && op != UnaryOp.Expm1) return true;
-        if (typeof(T) == typeof(double) && op == UnaryOp.Exp2) return true;
+        bool binary = typeof(T) == typeof(double) && op == UnaryOp.Exp2;
+        if (binary && (OperatingSystem.IsWindows() || !DoubleExpLogFour.SupportsExp2)) return true;
         // On AVX2 Windows gathering long float32 expm1 runs costs more
         // than the scalar loop outside the small-argument region.
         bool gathered = typeof(T) == typeof(float) && OperatingSystem.IsWindows() &&
                         !Avx512F.IsSupported && step != 1 && cols >= 512;
-        bool four = typeof(T) == typeof(double) && DoubleExpLogFour.SupportsExp;
+        bool four = binary || typeof(T) == typeof(double) && DoubleExpLogFour.SupportsExp;
         // An even spacing can sample the same lane of every repeated vector.
         long spacing = cols / 16;
         if (four && spacing > 0 && (spacing & 1) == 0) --spacing;
@@ -99,7 +102,7 @@ internal static unsafe class Exponentials
             if (rows > 1) at += (i * (rows - 1) / 15) * rowStep;
             double x = typeof(T) == typeof(float) ? ((float*)src)[at] : ((double*)src)[at];
             double limit = typeof(T) == typeof(float) ? (OperatingSystem.IsWindows() ? 16 : 86)
-                : four ? DoubleExpLogFour.ExpLimit : 512;
+                : binary ? 736 : four ? DoubleExpLogFour.ExpLimit : 512;
             if (gathered) limit = SmallLimit;
             if (!(Math.Abs(x) < limit) ||
                 (op == UnaryOp.Expm1 && !four && !(Avx512F.IsSupported && OperatingSystem.IsLinux()) && Math.Abs(x) >= SmallLimit && x >= -0.6931472 && x <= 0.4054652))
@@ -118,9 +121,19 @@ internal static unsafe class Exponentials
         }
         if (typeof(T) == typeof(double) && op == UnaryOp.Exp2)
         {
+            double* x = (double*)src;
+            if (DoubleExpLogFour.SupportsExp2)
+            {
+                // The original Windows loop can decline a block with
+                // many exceptions, and is cheaper for tiny arguments.
+                if (OperatingSystem.IsWindows() && (NeedsWideRange(x, n) ||
+                    (n >= 4 && Vector256.LessThanAll(Vector256.Abs(Vector256.Load(x)), D4(1e-6)))))
+                    return NDFloatMath.TryExp2Dense(x, (double*)dst, n, first);
+                DoubleExpLogFour.Exp2(x, (double*)dst, n);
+                return true;
+            }
             // The older guarded reduction spans a wider exponent range.
             // Retain it on tiles where frequent repairs would dominate.
-            double* x = (double*)src;
             if (!Host.Double || NeedsWideRange(x, n))
                 return NDFloatMath.TryExp2Dense(x, (double*)dst, n, first);
         }

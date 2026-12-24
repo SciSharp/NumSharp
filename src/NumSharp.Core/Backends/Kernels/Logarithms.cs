@@ -25,7 +25,7 @@ internal static unsafe class Logarithms
 
     internal static bool Supported(UnaryOp op, NPTypeCode type)
     {
-        if (op == UnaryOp.Log && type == NPTypeCode.Double && DoubleExpLogFour.SupportsLog)
+        if (type == NPTypeCode.Double && IsLog(op) && DoubleExpLogFour.SupportsLogarithm(op))
             return true;
         if (op == UnaryOp.Log10 && type == NPTypeCode.Single && Avx.IsSupported &&
             (Avx2.IsSupported && Fma.IsSupported || RuntimeInformation.RuntimeIdentifier == "linux-x64"))
@@ -125,16 +125,18 @@ internal static unsafe class Logarithms
         long rows = 1, long rowStep = 0) where T : unmanaged
     {
         if (typeof(T) == typeof(float) && op == UnaryOp.Log) return true;
-        bool unfused = typeof(T) == typeof(double) && op == UnaryOp.Log && !Fma.IsSupported;
+        bool four = typeof(T) == typeof(double) && DoubleExpLogFour.SupportsLogarithm(op);
+        bool unfused = four && !Fma.IsSupported;
         const int samples = 16;
         long spacing = cols / samples;
         // Vary the sampled lane even on power-of-two rows.
-        if (unfused && spacing > 0 && (spacing & 1) == 0) --spacing;
+        if (four && spacing > 0 && (spacing & 1) == 0) --spacing;
         spacing *= step;
         bool bounded = op == UnaryOp.Log10 && !(OperatingSystem.IsLinux() && Avx512F.IsSupported) ||
                        op == UnaryOp.Log1p && OperatingSystem.IsWindows();
         float low = OperatingSystem.IsWindows() ? 4f : 0.5f;
         int rejected = 0;
+        int nearMantissas = 0;
         for (int i = 0; i < samples; i++)
         {
             long at = i * spacing;
@@ -150,8 +152,25 @@ internal static unsafe class Logarithms
             {
                 double x = ((double*)src)[at];
                 double u = op == UnaryOp.Log1p ? 1.0 + x : x;
-                if (!double.IsNormal(u) || u < 0 || (unfused && Math.Abs(u - 1) < .066) || (op == UnaryOp.Log2 && Math.Abs(u - 1) < 0.0625))
-                    rejected++;
+                if (!double.IsNormal(u) || u < 0) rejected++;
+                else if (unfused && op == UnaryOp.Log10)
+                {
+                    long fraction = BitConverter.DoubleToInt64Bits(u) & 0x000fffffffffffffL;
+                    double mantissa = BitConverter.Int64BitsToDouble(fraction | (u < 1 ? 0x3fe0000000000000L : 0x3ff0000000000000L));
+                    // Near-one mantissas are common even far from one.
+                    // Keep the SIMD path for scattered repairs, but avoid
+                    // it for long runs of powers of two and their neighbors.
+                    if (Math.Abs(mantissa - 1) < .066 && ++nearMantissas > 6) return false;
+                }
+                else if (unfused)
+                {
+                    if (Math.Abs(u - 1) < .066 && !(op == UnaryOp.Log1p && u == 1)) rejected++;
+                }
+                else if (op == UnaryOp.Log2)
+                {
+                    if (four ? u > .5 && u < 2 : Math.Abs(u - 1) < .0625) rejected++;
+                }
+                else if (four && op == UnaryOp.Log10 && Math.Abs(u - 1) < .0625) rejected++;
             }
             if (rejected > 3) return false;
         }
@@ -167,8 +186,18 @@ internal static unsafe class Logarithms
 
     internal static void Run<T>(T* src, T* dst, long n, UnaryOp op) where T : unmanaged
     {
-        if (typeof(T) == typeof(double) && op == UnaryOp.Log && DoubleExpLogFour.SupportsLog)
-            DoubleExpLogFour.Log((double*)src, (double*)dst, n);
+        if (typeof(T) == typeof(double) && DoubleExpLogFour.SupportsLogarithm(op))
+        {
+            double* x = (double*)src;
+            double* y = (double*)dst;
+            switch (op)
+            {
+                case UnaryOp.Log: DoubleExpLogFour.Log(x, y, n); break;
+                case UnaryOp.Log2: DoubleExpLogFour.Log2(x, y, n); break;
+                case UnaryOp.Log10: DoubleExpLogFour.Log10(x, y, n); break;
+                case UnaryOp.Log1p: DoubleExpLogFour.Log1p(x, y, n); break;
+            }
+        }
         else if (typeof(T) == typeof(double))
             DoubleLogarithm.Run((double*)src, (double*)dst, n, op);
         else if (op == UnaryOp.Log)

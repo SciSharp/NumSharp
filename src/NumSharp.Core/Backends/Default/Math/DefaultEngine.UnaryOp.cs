@@ -754,7 +754,8 @@ namespace NumSharp.Backends
                 ((System.Runtime.Intrinsics.X86.Avx2.IsSupported && System.Runtime.Intrinsics.X86.Fma.IsSupported) ||
                  op is UnaryOp.Cbrt or UnaryOp.Log10 or UnaryOp.Expm1 or UnaryOp.ATan or UnaryOp.Tan ||
                  (inputType == NPTypeCode.Double &&
-                  op is UnaryOp.Exp or UnaryOp.Log or UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Asinh
+                  op is UnaryOp.Exp or UnaryOp.Exp2 or UnaryOp.Log or UnaryOp.Log2 or UnaryOp.Log1p
+                      or UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Asinh
                       or UnaryOp.Acosh or UnaryOp.Atanh or UnaryOp.ASin or UnaryOp.ACos or UnaryOp.Sin or UnaryOp.Cos)) &&
                 resultShape.IsContiguous && nd.ndim is 1 or 2 && nd.size >= 512 && nd.Shape.dimensions[^1] >= 64)
             {

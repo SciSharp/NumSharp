@@ -72,6 +72,10 @@ internal static unsafe partial class DoubleExpLogFour
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static double Scalar<T>(double x) where T : struct =>
+        typeof(T) == typeof(BinaryLog) ? Math.Log2(x) :
+        typeof(T) == typeof(CommonLog) ? Math.Log10(x) :
+        typeof(T) == typeof(OnePlus) ? NDLog1pExpm1Math.Log1p(x) :
+        typeof(T) == typeof(BinaryExp) ? Math.Pow(2, x) :
         typeof(T) == typeof(NaturalLog) ? Math.Log(x) :
         typeof(T) == typeof(MinusOne) ? NDLog1pExpm1Math.Expm1(x) : Math.Exp(x);
 
@@ -107,6 +111,9 @@ internal static unsafe partial class DoubleExpLogFour
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static V Calculate<T>(V x, out V valid) where T : struct
     {
+        if (typeof(T) == typeof(BinaryExp)) return PowerOfTwo(x, out valid);
+        if (typeof(T) == typeof(BinaryLog) || typeof(T) == typeof(CommonLog) || typeof(T) == typeof(OnePlus))
+            return BasedLog<T>(x, out valid);
         if (typeof(T) == typeof(NaturalLog))
         {
             valid = And(CompareGreaterThanOrEqual(x, D(2.2250738585072014e-308)), CompareLessThan(x, D(double.PositiveInfinity)));
@@ -121,9 +128,9 @@ internal static unsafe partial class DoubleExpLogFour
             }
             var near = CompareLessThan(distance, D(.0625));
             int mask = MoveMask(near);
-            if (mask == 0) return WindowsLog(a);
+            if (mask == 0) return WindowsLog<NaturalLog>(a, out _);
             V local = WindowsNearOne(Select(near, a, D(1)));
-            return mask == 15 ? local : Select(near, local, WindowsLog(a));
+            return mask == 15 ? local : Select(near, local, WindowsLog<NaturalLog>(a, out _));
         }
 
         var abs = Abs(x);
