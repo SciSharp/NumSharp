@@ -188,8 +188,10 @@ jobs:
       - name: Install DocFX
         run: dotnet tool install -g docfx
 
+      # The Google Analytics tag is an argument here instead of a setting in docs/website-src/docfx.json, so only the
+      # published site counts visits: local builds and previews carry no tag.
       - name: Build docs
-        run: docfx docs/website-src/docfx.json
+        run: docfx docs/website-src/docfx.json -m _googleAnalyticsTagId=G-8MSL5WQVJD
 
       - name: Generate AI-friendly docs (llms.txt)
         run: |
