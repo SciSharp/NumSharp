@@ -4,6 +4,18 @@ Proves every NDIter-backed operation produces **bit-identical** output to NumPy 
 full input space — caught systematically, not by hand-picked cases. The motivating failure (the
 cast saturate-vs-wrap bug, latent in `where`/`copyto`/`concatenate`) must be impossible to ship again.
 
+### Complex tangent on Linux x64
+
+NumPy 2.5.4 uses glibc `ctan` on Linux x64. Its rounding, signed zero and NaN signs differ from the
+Windows references in `specials`, `matrix_operand`, `relayout` and `random_smoke`. For the ten complex128
+`tan` cases in those tiers the Linux replay reads the [Linux reference bytes](ctan.linux-x64.json).
+The operand, class, shape, dtype and bit comparator are unchanged. A missing case ID fails the replay.
+
+After regenerating those tiers, run `python test/oracle/gen_ctan_linux.py` on Linux x64 with glibc and
+the repository's pinned NumPy. This replays the original buffer, offset and strides, including matrix
+operands. The [two-host comparison](../../../docs/plans/journey5-project-d/ctan-hosts.csv) records the
+input and reference hashes for the current fixtures.
+
 ### Current measured snapshot (`journey3`, 2026-08-22)
 
 - **116,339 committed JSONL rows / 64 files**: 103,208 ordinary op cases, 12,426 advanced-index

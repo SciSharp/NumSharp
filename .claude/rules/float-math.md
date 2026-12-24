@@ -272,6 +272,13 @@ The oracle compares these ops' complex NaNs raw-byte (`ComplexNanContractOps` + 
 `DiffHasSignFlip` hard failure) over the ±0/±inf/±NaN grid with both NaN signs. Complex and float16 `sign`/`maximum` keep
 the input NaN bits, as NumPy does. complex128 runs scalar, about 2× slower than NumPy.
 
+On Linux x64 `tan(complex128)` follows the host `ctan` formula. The order of `sin(x)*cos(x)/cos²(x)` is
+observable even at imaginary zero. For finite imaginary parts up to magnitude 354, `TanFinite` is also used
+by the repeated-coordinate cache in `DenseUnaryLookup`. On Windows the cache uses the Kahan factors
+from `TanhFinite`. Keep `GlibcTan` separate so the Windows loop can inline. Keep the NaN signs, zero components and large
+imaginary fallback covered. The Linux reference bytes for the four portable oracle tiers come from
+`test/oracle/gen_ctan_linux.py`. See [Project D](../../docs/plans/journey5-project-d/README.md).
+
 ## complex128 products and quotients: never `Complex`'s `*` and `/`
 
 Since .NET 11 `System.Numerics.Complex`'s `*` and `/` compute a result of two NaN parts again and answer with infinities and

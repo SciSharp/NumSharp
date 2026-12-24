@@ -734,7 +734,8 @@ namespace NumSharp.Backends
 
             if (nd.size >= 4096 && nd.ndim is 1 or 2 && !nd.Shape.IsBroadcasted && !inputStrictF &&
                 resultShape.IsContiguous && DirectILKernelGenerator.Enabled &&
-                (inputType != outputType || inputType == NPTypeCode.Half) &&
+                (inputType != outputType || inputType == NPTypeCode.Half ||
+                 (op == UnaryOp.Tan && inputType == NPTypeCode.Complex)) &&
                 DenseUnaryLookup.TryApplyStrided(op, nd, result))
             {
                 GC.KeepAlive(nd);
@@ -751,10 +752,10 @@ namespace NumSharp.Backends
                 inputType == outputType && inputType is NPTypeCode.Double or NPTypeCode.Single &&
                 DirectILKernelGenerator.Enabled && !nd.Shape.IsBroadcasted && !inputStrictF &&
                 ((System.Runtime.Intrinsics.X86.Avx2.IsSupported && System.Runtime.Intrinsics.X86.Fma.IsSupported) ||
-                 op is UnaryOp.Cbrt or UnaryOp.Log10 or UnaryOp.Expm1 ||
+                 op is UnaryOp.Cbrt or UnaryOp.Log10 or UnaryOp.Expm1 or UnaryOp.ATan or UnaryOp.Tan ||
                  (inputType == NPTypeCode.Double &&
                   op is UnaryOp.Exp or UnaryOp.Log or UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Asinh
-                      or UnaryOp.Acosh or UnaryOp.Atanh or UnaryOp.ASin or UnaryOp.ACos or UnaryOp.Tan or UnaryOp.Sin or UnaryOp.Cos or UnaryOp.ATan)) &&
+                      or UnaryOp.Acosh or UnaryOp.Atanh or UnaryOp.ASin or UnaryOp.ACos or UnaryOp.Sin or UnaryOp.Cos)) &&
                 resultShape.IsContiguous && nd.ndim is 1 or 2 && nd.size >= 512 && nd.Shape.dimensions[^1] >= 64)
             {
                 bool enabled = (inputType == NPTypeCode.Single && SingleAngles.Supports(op)) ||

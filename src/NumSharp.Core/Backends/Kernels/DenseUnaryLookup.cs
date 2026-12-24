@@ -64,7 +64,7 @@ namespace NumSharp.Backends.Kernels
         // saturated endpoints must include -1075 and +1024. Likewise
         // the promoting float32 table needs -150 and +128.
         // Compact signed and unsigned domains use the same promoting loop.
-        private bool ExtendedRange => _op is UnaryOp.Cbrt or UnaryOp.Log10;
+        private bool ExtendedRange => _op is UnaryOp.Cbrt or UnaryOp.Log10 or UnaryOp.ATan or UnaryOp.Tan;
         private int SmallRadius => ExtendedRange ? 2048 : _op == UnaryOp.Exp2 && Avx2.IsSupported ? 256 : 128;
         private readonly UnaryOp _op;
         private readonly Lazy<Half[]> _bytes;
@@ -254,8 +254,13 @@ namespace NumSharp.Backends.Kernels
             {
                 bool done = input switch
                 {
+                    NPTypeCode.Complex when _op == UnaryOp.Tan =>
+                        TryRepeatedTan((Complex*)src, (Complex*)dst, 1, n, 0, 1),
                     NPTypeCode.Double => TryRepeatedDoubles((ulong*)src, (ulong*)dst, (int)n, kernel),
-                    NPTypeCode.Single => TryQuantized((uint*)src, (uint*)dst, (int)n, kernel),
+                    // The four-lane FMA kernels beat the cache even on
+                    // quantized angles. The AVX-only path benefits from reuse.
+                    NPTypeCode.Single when !Avx2.IsSupported || _op is not (UnaryOp.ATan or UnaryOp.Tan)
+                        => TryQuantized((uint*)src, (uint*)dst, (int)n, kernel),
                     NPTypeCode.Decimal => TryQuantized((Vector128<ulong>*)src, (Vector128<ulong>*)dst, (int)n, kernel),
                     _ => false
                 };
@@ -310,7 +315,7 @@ namespace NumSharp.Backends.Kernels
                 fixed (Half* table = lookup.Value)
                 {
                     Half* values = table + 128;
-                    if ((_op is UnaryOp.Cbrt or UnaryOp.Log10 or UnaryOp.Expm1) && input != NPTypeCode.Boolean)
+                    if ((ExtendedRange || _op == UnaryOp.Expm1) && input != NPTypeCode.Boolean)
                     {
                         // Read four independent indices per iteration. The
                         // table already contains the exact binary16 bits.
@@ -357,7 +362,9 @@ namespace NumSharp.Backends.Kernels
                 var table = input == NPTypeCode.Int16 ? _shorts : _ushorts;
                 // Select the full table by the original call size. A short
                 // in-range prefix must not postpone construction on every call.
-                const int fullThreshold = 262144;
+                // For the tangent pair a single pass over the word domain
+                // pays for the complete table on high-cardinality inputs.
+                int fullThreshold = _op is UnaryOp.Tan or UnaryOp.ATan ? 65536 : 262144;
                 if (!table.IsValueCreated && (total < fullThreshold || UseSmallDomain))
                 {
                     // Unsigned words must fit the positive half of the table.
@@ -391,8 +398,7 @@ namespace NumSharp.Backends.Kernels
             // run of equal object representations, without equating +0 and -0 or NaNs.
             if (output != input || n > int.MaxValue) return false;
             if (input == NPTypeCode.Double && n >= 4096 &&
-                _op is UnaryOp.ASin or UnaryOp.ACos or UnaryOp.ATan or UnaryOp.Tan or
-                       UnaryOp.Asinh or UnaryOp.Acosh or UnaryOp.Atanh or UnaryOp.Sinh or UnaryOp.Cosh &&
+                _op is UnaryOp.ASin or UnaryOp.ACos or UnaryOp.Asinh or UnaryOp.Acosh or UnaryOp.Atanh or UnaryOp.Sinh or UnaryOp.Cosh &&
                 TryRepeatedDoubles((ulong*)src, (ulong*)dst, (int)n, kernel))
                 return true;
             if (CanVectorizeHyperbolic(_op, input))
@@ -565,6 +571,13 @@ namespace NumSharp.Backends.Kernels
         // partial result and lets the regular iterator overwrite it from zero.
         internal static bool TryApplyStrided(UnaryOp op, NDArray nd, NDArray result)
         {
+            if (op == UnaryOp.Tan && nd.typecode == NPTypeCode.Complex && result.typecode == NPTypeCode.Complex)
+            {
+                var s = nd.Shape;
+                long cols = s.dimensions[^1];
+                return TryRepeatedTan((Complex*)nd.Address + s.offset, (Complex*)result.Address,
+                    s.size / cols, cols, s.strides[0], s.strides[^1]);
+            }
             // Same-type binary16 loops have their own eligibility list. They
             // need no promoting integer table, even on a non-unit stride.
             if (nd.typecode == NPTypeCode.Half && result.typecode == NPTypeCode.Half)
@@ -621,10 +634,59 @@ namespace NumSharp.Backends.Kernels
             }
         }
 
+        // For |x| >= 2^55, atan(x) is within 2^-55 of signed pi/2.
+        // The nearest binary64 value is the same throughout this tail.
+        // In unsigned arithmetic a signed key plus (limit - 1) moves the
+        // entire unsaturated interval to [0, 2 * limit - 2].
+        private const ulong AtanLimit = 1UL << 55;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool LargeAtanKey<T>(T x) where T : unmanaged, IBinaryInteger<T>
+        {
+            ulong bias = T.IsNegative(T.AllBitsSet) ? AtanLimit - 1 : 0;
+            return unchecked(ulong.CreateTruncating(x) + bias) >= AtanLimit + bias;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static void LargeAtan<T>(T* src, double* dst, long n, long step)
+            where T : unmanaged, IBinaryInteger<T>
+        {
+            bool signed = T.IsNegative(T.AllBitsSet);
+            long i = 0;
+            if (step == 1 && Vector.IsHardwareAccelerated)
+            {
+                var bias = new Vector<ulong>(signed ? AtanLimit - 1 : 0);
+                var threshold = bias + new Vector<ulong>(AtanLimit);
+                var sign = new Vector<ulong>(signed ? 1UL << 63 : 0);
+                var pi = new Vector<double>(Math.PI / 2);
+                for (; i <= n - Vector<ulong>.Count; i += Vector<ulong>.Count)
+                {
+                    var bits = Unsafe.ReadUnaligned<Vector<ulong>>(src + i);
+                    if (Vector.LessThanAny(bits + bias, threshold)) break;
+                    Unsafe.WriteUnaligned(dst + i, pi | Vector.AsVectorDouble(bits & sign));
+                }
+                src += i;
+            }
+            for (; i < n; i++, src += step)
+            {
+                T value = *src;
+                dst[i] = LargeAtanKey(value)
+                    ? (T.IsNegative(value) ? -Math.PI / 2 : Math.PI / 2)
+                    : Math.Atan(double.CreateTruncating(value));
+            }
+        }
+
         private bool WideView<T>(T* src, double* dst, Shape shape) where T : unmanaged, IBinaryInteger<T>
         {
             if (_op == UnaryOp.Expm1 || Avx2.IsSupported && Exponentials.IsExp(_op))
                 return SaturatingView(src, dst, shape, _wide.Value);
+            if (sizeof(T) == 8 && _op == UnaryOp.ATan && LargeAtanKey(*src))
+            {
+                long cols = shape.dimensions[^1], rows = shape.size / cols;
+                for (long row = 0; row < rows; row++, src += shape.strides[0], dst += cols)
+                    LargeAtan(src, dst, cols, shape.strides[^1]);
+                return true;
+            }
             if (unchecked((ulong)(long.CreateSaturating(*src) + Radius)) >= (ExtendedRange ? 3UL : 2UL) * Radius)
                 return false;
             return LookupView(src, dst, shape, _wide.Value, Radius);
@@ -733,6 +795,11 @@ namespace NumSharp.Backends.Kernels
         {
             if (_op != UnaryOp.Exp && !HasConstantTails)
             {
+                if (sizeof(T) == 8 && _op == UnaryOp.ATan && LargeAtanKey(*src))
+                {
+                    LargeAtan(src, dst, n, 1);
+                    return n;
+                }
                 int length = (ExtendedRange ? 3 : 2) * Radius;
                 if (unchecked((ulong)(long.CreateSaturating(*src) + Radius)) >= (ulong)length) return 0;
                 fixed (double* values = _wide.Value)
@@ -771,7 +838,7 @@ namespace NumSharp.Backends.Kernels
                     }
                     // Four independent loads on processors without a gather.
                     // Resume at the first unproven element on a range miss.
-                    if (!Avx2.IsSupported && ExtendedRange)
+                    if (!Avx2.IsSupported && (_op is UnaryOp.Cbrt or UnaryOp.Log10))
                     {
                         for (; i <= n - 4; i += 4)
                         {
@@ -894,6 +961,93 @@ namespace NumSharp.Backends.Kernels
             return TrySmallDomain(src, dst, n, kernel);
         }
 
+        // A grid of repeated real and imaginary coordinates may have
+        // thousands of distinct complex values. Cache each coordinate
+        // independently, keeping the host ctan operation order.
+        internal static bool TryRepeatedTan(Complex* source, Complex* dst, long rows, long cols,
+            long rowStride, long step)
+        {
+            if (cols < 128 || source->Imaginary == 0 ||
+                (!NDComplexMath.UseGlibcTan && !OperatingSystem.IsWindows())) return false;
+            bool real = false, imag = false;
+            for (int i = 1; i < 128; i++)
+            {
+                real |= source[i * step].Real == source->Real;
+                imag |= source[i * step].Imaginary == source->Imaginary;
+                if (real && imag) return RepeatedTan(source, dst, rows, cols, rowStride, step);
+            }
+            return false;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static int Slot(ulong key)
+            => (int)(unchecked((key ^ (key >> 32)) * 0x9e3779b97f4a7c15UL) >> 56);
+
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+        private static bool RepeatedTan(Complex* source, Complex* dst, long rows, long cols,
+            long rowStride, long step)
+        {
+            // Zeroed key slots would alias +0. Use a NaN sentinel, which
+            // the finite-domain check excludes before every lookup.
+            // glibc needs (sin, cos) and (sinh, cosh). The Windows loop
+            // uses tan and sinh with the Kahan factors from NDComplexMath.Tanh.
+            var trig = stackalloc (ulong Key, double Value, double Factor)[256];
+            var hyp = stackalloc (ulong Key, double Value, double Factor)[256];
+            for (int i = 0; i < 256; ++i) trig[i].Key = hyp[i].Key = ulong.MaxValue;
+            int misses = 0, count = 0;
+            for (long row = 0; row < rows; ++row, source += rowStride)
+            {
+                Complex* src = source;
+                for (long col = 0; col < cols; ++col, src += step)
+                {
+                    double x = src->Real, y = src->Imaginary;
+                    if (!double.IsFinite(x) || !(NDComplexMath.UseGlibcTan
+                        ? Math.Abs(y) <= NDComplexMath.TanImagLimit
+                        : Math.Abs(y) < NDComplexMath.TANH_HUGE))
+                        return false;
+                    ulong a = BitConverter.DoubleToUInt64Bits(x), b = BitConverter.DoubleToUInt64Bits(y);
+                    ref var t = ref trig[Slot(a)];
+                    ref var h = ref hyp[Slot(b)];
+                    if (t.Key != a)
+                    {
+                        t.Key = a;
+                        if (NDComplexMath.UseGlibcTan)
+                            (t.Value, t.Factor) = Math.SinCos(x);
+                        else
+                        {
+                            t.Value = Math.Tan(x);
+                            t.Factor = 1.0 + t.Value * t.Value;
+                        }
+                        ++misses;
+                    }
+                    if (h.Key != b)
+                    {
+                        if (NDComplexMath.UseGlibcTan)
+                            h = (b, Math.Sinh(y), Math.Cosh(y));
+                        else
+                        {
+                            double s = Math.Sinh(-y);
+                            h = (b, s, Math.Sqrt(1.0 + s * s));
+                        }
+                        ++misses;
+                    }
+                    if (NDComplexMath.UseGlibcTan)
+                        *dst++ = NDComplexMath.TanFinite(t.Value, t.Factor, h.Value, h.Factor);
+                    else
+                    {
+                        var z = NDComplexMath.TanhFinite(t.Value, t.Factor, h.Value, h.Factor);
+                        *dst++ = new Complex(z.Imaginary, -z.Real);
+                    }
+                    if (++count == 256)
+                    {
+                        if (misses > 320) return false;
+                        misses = count = 0;
+                    }
+                }
+            }
+            return true;
+        }
+
         // One direct-mapped table per call. A collision costs a fresh evaluation
         // of the original scalar kernel. Match the full bits, including NaN payloads.
         [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
@@ -912,7 +1066,7 @@ namespace NumSharp.Backends.Kernels
                 T key = src[i];
                 ulong bits = sizeof(T) == 4 ? *(uint*)&key : *(ulong*)&key;
                 if (sizeof(T) == 16) bits ^= ((ulong*)&key)[1];
-                int slot = (int)(unchecked((bits ^ (bits >> 32)) * 0x9e3779b97f4a7c15UL) >> 56);
+                int slot = Slot(bits);
                 if (!keys[slot].Equals(key))
                 {
                     kernel(src + i, dst + i, &stride, &one, 1, 1);

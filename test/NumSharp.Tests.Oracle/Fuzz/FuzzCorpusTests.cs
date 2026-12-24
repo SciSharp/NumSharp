@@ -1592,8 +1592,25 @@ namespace NumSharp.Tests.Fuzz
             var failures = new List<string>();
             var documented = new Dictionary<string, int>();   // intended divergence reason -> count
 
+            // These portable tiers include complex tangent. NumPy uses
+            // glibc ctan on Linux x64, including a different imaginary part
+            // for tan(inf + 0i). Keep the full bit comparison on both hosts.
+            // test/oracle/gen_ctan_linux.py replays the same views in NumPy.
+            Dictionary<string, string> ctan = null;
+            if ((file is "specials.jsonl" or "matrix_operand.jsonl" or "relayout.jsonl" or "random_smoke.jsonl") &&
+                System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier == "linux-x64")
+            {
+                string path = System.IO.Path.Combine(AppContext.BaseDirectory, "Fuzz", "ctan.linux-x64.json");
+                ctan = JsonSerializer.Deserialize<Dictionary<string, string>>(System.IO.File.ReadAllText(path))
+                    ?? throw new InvalidOperationException("Missing Linux complex tangent references.");
+            }
+
             foreach (var c in cases)
+            {
+                if (ctan != null && c.Op == "tan" && c.Operands[0].Dtype == "complex128")
+                    c.Expected.Buffer = ctan[c.Id];
                 ReplayOne(c, failures, documented);
+            }
 
             // Never silent: surface documented (intended) divergences even when the test passes.
             if (documented.Count > 0)

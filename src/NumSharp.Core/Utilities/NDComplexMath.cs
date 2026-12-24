@@ -75,7 +75,7 @@ namespace NumSharp.Utilities
         private static readonly double NAN = BitConverter.Int64BitsToDouble(unchecked((long)0x7FF8000000000000L));
 
         // ctanh large-|x| threshold (npy_ctanh TANH_HUGE) and DBL_MAX/4 + DBL_MIN clog rescale bounds.
-        private const double TANH_HUGE = 22.0;
+        internal const double TANH_HUGE = 22.0;
         private const double DBL_MAX_4 = 1.7976931348623157e+308 / 4.0;
         private const double DBL_MIN = 2.2250738585072014e-308;
         private const int DBL_MANT_DIG = 53;
@@ -378,10 +378,16 @@ namespace NumSharp.Utilities
                 double beta = 1.0 + t * t;          // = 1 / cos^2(y)
                 double s = Math.Sinh(x);
                 double rho = Math.Sqrt(1.0 + s * s); // = cosh(x)
-                double denom = 1.0 + beta * s * s;
-                return new Complex((beta * rho * s) / denom, t / denom);
+                return TanhFinite(t, beta, s, rho);
             }
             return TanhSpecial(x, y);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Complex TanhFinite(double t, double beta, double s, double rho)
+        {
+            double denom = 1.0 + beta * s * s;
+            return new Complex((beta * rho * s) / denom, t / denom);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
@@ -460,6 +466,8 @@ namespace NumSharp.Utilities
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
         public static Complex Atan(Complex z)
         {
+            if (z.Imaginary == 0)
+                return new Complex(Math.Atan(z.Real), z.Imaginary);
             Complex w = Catanh(new Complex(z.Imaginary, z.Real));
             return new Complex(w.Imaginary, w.Real);
         }
@@ -1094,16 +1102,52 @@ namespace NumSharp.Utilities
             return Cosh(new Complex(-z.Imaginary, z.Real));
         }
 
-        /// <summary>
-        /// Complex tangent matching NumPy. NumPy defines <c>npy_ctan(z) = -i*tanh(i*z)</c> verbatim
-        /// (<c>i*z = (-y, x)</c>, then <c>(w.Im, -w.Re)</c>), so routing through the Kahan-based
-        /// <see cref="Tanh"/> reproduces NumPy bit-for-bit (the BCL <see cref="Complex.Tan"/> drifts
-        /// tens of ULP near <c>±π/2</c>).
-        /// </summary>
+        internal static readonly bool UseGlibcTan = System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier == "linux-x64";
+
+        // Keep sinh(y)^2 and sinh(y)*cosh(y) below binary64 overflow.
+        internal const double TanImagLimit = 354.0;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Complex TanFinite(double sin, double cos, double sinh, double cosh)
+        {
+            double denom = cos * cos + sinh * sinh;
+            return new Complex(sin * cos / denom, sinh * cosh / denom);
+        }
+
+        /// <summary>Complex tangent. Follow glibc on Linux x64 and NumPy's
+        /// <c>npy_ctan(z) = -i*tanh(i*z)</c> fallback on Windows.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
         public static Complex Tan(Complex z)
         {
+            // Keep the Kahan loop small enough to inline on Windows.
+            if (UseGlibcTan) return GlibcTan(z.Real, z.Imaginary);
+            if (z.Imaginary == 0 && double.IsFinite(z.Real))
+                return new Complex(Math.Tan(z.Real), z.Imaginary);
             Complex t = Tanh(new Complex(-z.Imaginary, z.Real));
+            return new Complex(t.Imaginary, -t.Real);
+        }
+
+        // On glibc even the real-axis result rounds as sin(x)*cos(x)/cos²(x).
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+        private static Complex GlibcTan(double x, double y)
+        {
+            if (double.IsFinite(x) && Math.Abs(y) <= TanImagLimit)
+            {
+                var (s, c) = Math.SinCos(x);
+                if (y == 0)
+                    return new Complex(s * c / (c * c), y);
+                return TanFinite(s, c, Math.Sinh(y), Math.Cosh(y));
+            }
+            if (!double.IsFinite(x) || !double.IsFinite(y))
+            {
+                // glibc preserves zero components. Off the axes it
+                // returns two positive quiet NaNs, even for -NaN.
+                if (double.IsInfinity(y))
+                    return new Complex(Math.CopySign(0d, x), Math.CopySign(1d, y));
+                if (x == 0) return new Complex(x, y);
+                return new Complex(NAN, y == 0 ? y : NAN);
+            }
+            Complex t = Tanh(new Complex(-y, x));
             return new Complex(t.Imaginary, -t.Real);
         }
 

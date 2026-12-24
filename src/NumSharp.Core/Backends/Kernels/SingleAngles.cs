@@ -36,7 +36,9 @@ internal static unsafe partial class SingleAngles
 
     internal static bool Supports(UnaryOp op)
     {
-        if (!Avx2.IsSupported || !Fma.IsSupported) return false;
+        if (!Avx2.IsSupported || !Fma.IsSupported)
+            return (op is UnaryOp.Tan or UnaryOp.ATan) && Avx.IsSupported &&
+                   RuntimeInformation.RuntimeIdentifier == "linux-x64" && Host.Tangents;
         return op switch
         {
             UnaryOp.Sin or UnaryOp.Cos => true,
@@ -203,16 +205,16 @@ internal static unsafe partial class SingleAngles
                 var r = p / q;
                 var offset = Vector256.ConditionalSelect(small, Vector256<double>.Zero, Vector256.ConditionalSelect(large, Vector256.Create(Math.PI / 2), Vector256.Create(Math.PI / 4)));
                 var t = r * r;
-                var c1 = Fma.MultiplyAdd(t, Vector256.Create(-0.017805397205419446), Vector256.Create(0.03796525745386593));
-                var c2 = Fma.MultiplyAdd(t, Vector256.Create(-0.05035102456601552), Vector256.Create(0.05846878297330872));
-                var c3 = Fma.MultiplyAdd(t, Vector256.Create(-0.06662951813629191), Vector256.Create(0.07692045330902225));
-                var c4 = Fma.MultiplyAdd(t, Vector256.Create(-0.09090896809064027), Vector256.Create(0.11111110744919658));
-                var c5 = Fma.MultiplyAdd(t, Vector256.Create(-0.14285714279250245), Vector256.Create(0.19999999999940893));
-                var c6 = Fma.MultiplyAdd(t, Vector256.Create(-0.3333333333333312), one);
+                var c1 = FloatTranscendentals.MulAdd(t, Vector256.Create(-0.017805397205419446), Vector256.Create(0.03796525745386593));
+                var c2 = FloatTranscendentals.MulAdd(t, Vector256.Create(-0.05035102456601552), Vector256.Create(0.05846878297330872));
+                var c3 = FloatTranscendentals.MulAdd(t, Vector256.Create(-0.06662951813629191), Vector256.Create(0.07692045330902225));
+                var c4 = FloatTranscendentals.MulAdd(t, Vector256.Create(-0.09090896809064027), Vector256.Create(0.11111110744919658));
+                var c5 = FloatTranscendentals.MulAdd(t, Vector256.Create(-0.14285714279250245), Vector256.Create(0.19999999999940893));
+                var c6 = FloatTranscendentals.MulAdd(t, Vector256.Create(-0.3333333333333312), one);
                 var t2 = t * t;
                 var t4 = t2 * t2;
-                var poly = Fma.MultiplyAdd(t4, Fma.MultiplyAdd(t4, Fma.MultiplyAdd(t2, c1, c2), Fma.MultiplyAdd(t2, c3, c4)), Fma.MultiplyAdd(t2, c5, c6));
-                result = Fma.MultiplyAdd(r, poly, offset) | (x & Vector256.Create(-0d));
+                var poly = FloatTranscendentals.MulAdd(t4, FloatTranscendentals.MulAdd(t4, FloatTranscendentals.MulAdd(t2, c1, c2), FloatTranscendentals.MulAdd(t2, c3, c4)), FloatTranscendentals.MulAdd(t2, c5, c6));
+                result = FloatTranscendentals.MulAdd(r, poly, offset) | (x & Vector256.Create(-0d));
             }
             else
             {
@@ -221,25 +223,35 @@ internal static unsafe partial class SingleAngles
                 // The [4/5] Padé approximant to tan(r)/r in r squared
                 // comes from the Taylor coefficients through r^18.
                 var magic = Vector256.Create(6755399441055744d);
-                var multiple = Fma.MultiplyAdd(x, Vector256.Create(2 / Math.PI), magic);
+                var multiple = FloatTranscendentals.MulAdd(x, Vector256.Create(2 / Math.PI), magic);
+                // For |x| <= 8, |k| <= 5. The high pi/2 constant has
+                // three trailing zero bits, so k times it is exact even
+                // on AVX hosts without a fused multiply-add.
                 var k = multiple - magic;
-                var r = Fma.MultiplyAdd(k, Vector256.Create(-Math.PI / 2), x);
-                r = Fma.MultiplyAdd(k, Vector256.Create(-6.123233995736766e-17), r);
+                var r = FloatTranscendentals.MulAdd(k, Vector256.Create(-Math.PI / 2), x);
+                r = FloatTranscendentals.MulAdd(k, Vector256.Create(-6.123233995736766e-17), r);
                 var t = r * r;
-                var p = Fma.MultiplyAdd(t, Vector256.Create(8.400421197118823e-08), Vector256.Create(-3.9313971202516095e-05));
-                var q = Fma.MultiplyAdd(t, Vector256.Create(-1.5273493085670588e-09), Vector256.Create(2.2681137232220826e-06));
-                p = Fma.MultiplyAdd(t, p, Vector256.Create(0.0043343653250774));
-                q = Fma.MultiplyAdd(t, q, Vector256.Create(-0.00048159614723082214));
-                p = Fma.MultiplyAdd(t, p, Vector256.Create(-0.14035087719298245));
-                q = Fma.MultiplyAdd(t, q, Vector256.Create(0.02889576883384933));
-                p = r * Fma.MultiplyAdd(t, p, one);
-                q = Fma.MultiplyAdd(t, q, Vector256.Create(-0.47368421052631576));
-                q = Fma.MultiplyAdd(t, q, one);
-                var odd = Vector256.Equals((multiple.AsInt64() & Vector256.Create(1L)), Vector256.Create(1L)).AsDouble();
-                result = Vector256.ConditionalSelect(odd, -q, p) / Vector256.ConditionalSelect(odd, p, q);
+                var p = FloatTranscendentals.MulAdd(t, Vector256.Create(8.400421197118823e-08), Vector256.Create(-3.9313971202516095e-05));
+                var q = FloatTranscendentals.MulAdd(t, Vector256.Create(-1.5273493085670588e-09), Vector256.Create(2.2681137232220826e-06));
+                p = FloatTranscendentals.MulAdd(t, p, Vector256.Create(0.0043343653250774));
+                q = FloatTranscendentals.MulAdd(t, q, Vector256.Create(-0.00048159614723082214));
+                p = FloatTranscendentals.MulAdd(t, p, Vector256.Create(-0.14035087719298245));
+                q = FloatTranscendentals.MulAdd(t, q, Vector256.Create(0.02889576883384933));
+                p = r * FloatTranscendentals.MulAdd(t, p, one);
+                q = FloatTranscendentals.MulAdd(t, q, Vector256.Create(-0.47368421052631576));
+                q = FloatTranscendentals.MulAdd(t, q, one);
+                // Use the low bit as a floating blend mask on AVX1.
+                var odd = (multiple.AsInt64() << 63).AsDouble();
+                result = Avx.BlendVariable(p, -q, odd) / Avx.BlendVariable(q, p, odd);
             }
-            var bits = (result.AsInt64() + Vector256.Create(guard - Halfway)) & Vector256.Create(2 * Halfway - 1);
-            uint repair = (uint)Vector256.LessThan(bits, Vector256.Create(2 * guard + 1)).ExtractMostSignificantBits();
+            uint repair;
+            if (Avx2.IsSupported)
+            {
+                var bits = (result.AsInt64() + Vector256.Create(guard - Halfway)) & Vector256.Create(2 * Halfway - 1);
+                repair = (uint)Vector256.LessThan(bits, Vector256.Create(2 * guard + 1)).ExtractMostSignificantBits();
+            }
+            else
+                repair = FloatTranscendentals.Midpoints(result, 2048);
             repair |= Vector128.GreaterThan(Vector128.Abs(src).AsInt32(), Vector128.Create(0x41000000)).ExtractMostSignificantBits();
             Avx.ConvertToVector128Single(result).Store(dst + i);
             for (; repair != 0; repair &= repair - 1)

@@ -14,7 +14,7 @@ internal static unsafe class FloatTranscendentals
     private static V D(double x) => Vector256.Create(x);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static V MulAdd(V a, V b, V c) =>
+    internal static V MulAdd(V a, V b, V c) =>
         Fma.IsSupported ? Fma.MultiplyAdd(a, b, c) : Avx.Add(Avx.Multiply(a, b), c);
 
     // A normal binary32 midpoint has bit 28 set and the other 28

@@ -1,5 +1,6 @@
 using System;
 using System.Globalization;
+using System.Numerics;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 using NumSharp.Backends.Kernels;
@@ -649,9 +650,14 @@ namespace NumSharp.Backends.Iteration
             {
                 // ForEachRows folds only axes that continue both strides. Each remaining plane
                 // gets its own first row, even if a leading axis runs backwards.
+                bool complexTan = key == InnerLoopKernelKey.Unary(UnaryOp.Tan, NPTypeCode.Complex, NPTypeCode.Complex);
                 ForEachRows((data, strides, count, outerStrides, rows, aux) =>
                 {
-                    kernel(data, strides, count, aux);
+                    // The iterator supplies byte strides. Reuse repeated
+                    // coordinates within the one distinct input row.
+                    if (!complexTan || !DenseUnaryLookup.TryRepeatedTan((Complex*)data[0], (Complex*)data[1],
+                            1, count, 0, strides[0] / sizeof(Complex)))
+                        kernel(data, strides, count, aux);
                     RepeatContiguousRow((byte*)data[1], outerStrides[1], rows);
                 });
             }
