@@ -1622,6 +1622,21 @@ namespace NumSharp.Backends.Iteration
         /// <param name="il">The IL stream.</param>
         internal void EmitComplexHidden(ILGenerator il) => _value.EmitLoadComplexHidden(il);
 
+        /// <summary>Pushes the literal as the operand of an integer comparison, unknown to the JIT, which concludes something wrong from
+        ///     a complement that is not 0 (<see cref="DirectILKernelGenerator.EmitHiddenInteger"/>).</summary>
+        /// <param name="il">The IL stream.</param>
+        /// <param name="type">The dtype of the comparison.</param>
+        /// <returns>False, with nothing pushed, for a literal that is no small integer of the dtype: no other is compiled in and leads
+        ///     the JIT to a comparison with 0.</returns>
+        internal bool TryEmitHiddenInteger(ILGenerator il, NPTypeCode type)
+        {
+            if (IsNumbered || Kind is not (NDExprLiteralKind.Int or NDExprLiteralKind.Bool) || !NDExprTypeRules.IsIntegerKind(type)
+                || IntegerValue is < -1 or > 2 || IntegerValue < 0 && !NDExprTypeRules.IsSignedInteger(type))
+                return false;
+            DirectILKernelGenerator.EmitHiddenInteger(il, type, IntegerValue);
+            return true;
+        }
+
         /// <summary>
         ///     Appends the literal's part of the kernel key: its kind and the C# type it was written with, because 2, 2.0 and
         ///     (short)2 type differently, and then its value where that is in the IL (<see cref="NDExprNumber.ToKey"/>), or which
@@ -1769,7 +1784,8 @@ namespace NumSharp.Backends.Iteration
 
         /// <summary>
         /// Emits an operand that leaves every number as it is, the literal of <c>x * 1</c>, <c>x / 1</c>, <c>x - 0</c> and
-        /// <c>x + -0.0</c>, so that the JIT cannot drop the operation: NumPy's instruction runs, and makes a signaling NaN quiet.
+        /// <c>x + -0.0</c>, so that the JIT cannot drop the operation: NumPy's instruction runs, and makes a signaling NaN quiet. That of
+        /// <c>x * -1</c> and <c>x / -1</c> too, which leaves a NaN its sign; <c>-x</c> would not.
         /// </summary>
         /// <param name="il">The kernel's IL stream; the value at <paramref name="my"/> is left on its stack.</param>
         /// <param name="operand">One of this node's operands.</param>
@@ -1793,8 +1809,8 @@ namespace NumSharp.Backends.Iteration
             bool zero = value == 0, negative = double.IsNegative(value), right = ReferenceEquals(operand, _right);
             if (!(_op switch
                 {
-                    BinaryOp.Multiply => value == 1,
-                    BinaryOp.Divide => value == 1 && right,
+                    BinaryOp.Multiply => value is 1 or -1,
+                    BinaryOp.Divide => value is 1 or -1 && right,
                     BinaryOp.Subtract => zero && !negative && right,
                     BinaryOp.Add => zero && negative,
                     _ => false,
@@ -2072,8 +2088,7 @@ namespace NumSharp.Backends.Iteration
             if (_op == UnaryOp.LogicalNot)
             {
                 ctx.EmitScalar(il, _child);
-                WhereNode.EmitPushZeroPublic(il, childType);
-                DirectILKernelGenerator.EmitComparisonOperation(il, ComparisonOp.Equal, childType);
+                WhereNode.EmitTruth(il, childType, negated: true);
                 DirectILKernelGenerator.EmitConvertTo(il, NPTypeCode.Int32, my);
                 return;
             }
@@ -2473,8 +2488,7 @@ namespace NumSharp.Backends.Iteration
             if (_target == NPTypeCode.Boolean)
             {
                 ctx.EmitScalar(il, _child);
-                WhereNode.EmitPushZeroPublic(il, childType);
-                DirectILKernelGenerator.EmitComparisonOperation(il, ComparisonOp.NotEqual, childType);
+                WhereNode.EmitTruth(il, childType);
                 return;
             }
 
@@ -2880,6 +2894,8 @@ namespace NumSharp.Backends.Iteration
                 return;
             }
 
+            if (child is ConstNode literal && literal.TryEmitHiddenInteger(il, cmpType))
+                return;
             ctx.EmitScalar(il, child);
             DirectILKernelGenerator.EmitConvertTo(il, childType, cmpType);
         }
@@ -3132,8 +3148,7 @@ namespace NumSharp.Backends.Iteration
             // condition without promoting it), then compare to zero so we
             // have a verifiable I4 0/1 on the stack before brfalse.
             ctx.EmitScalar(il, _cond);
-            EmitPushZero(il, condType);
-            DirectILKernelGenerator.EmitComparisonOperation(il, ComparisonOp.NotEqual, condType);
+            EmitTruth(il, condType);
 
             il.Emit(OpCodes.Brfalse, lblElse);
 
@@ -3148,8 +3163,22 @@ namespace NumSharp.Backends.Iteration
             il.MarkLabel(lblEnd);
         }
 
-        private static void EmitPushZero(ILGenerator il, NPTypeCode type)
-            => EmitPushZeroPublic(il, type);
+        /// <summary>
+        /// Stack: [value] → [0 or 1]: whether the value is true, NumPy's test at its own dtype (<c>value != 0</c>; a NaN is true).
+        /// </summary>
+        /// <param name="il">The kernel's IL stream.</param>
+        /// <param name="type">The value's dtype.</param>
+        /// <param name="negated">Whether it is false instead: np.logical_not.</param>
+        /// <remarks>Every truth test of an expression is this one. An integer is compared with a zero that the JIT does not know, or a
+        /// branch on <c>~x</c> computes something else (<see cref="DirectILKernelGenerator.EmitHiddenInteger"/>).</remarks>
+        internal static void EmitTruth(ILGenerator il, NPTypeCode type, bool negated = false)
+        {
+            if (NDExprTypeRules.IsIntegerKind(type))
+                DirectILKernelGenerator.EmitHiddenInteger(il, type, 0);
+            else
+                EmitPushZeroPublic(il, type);
+            DirectILKernelGenerator.EmitComparisonOperation(il, negated ? ComparisonOp.Equal : ComparisonOp.NotEqual, type);
+        }
 
         public static void EmitPushZeroPublic(ILGenerator il, NPTypeCode type)
         {
@@ -3312,10 +3341,8 @@ namespace NumSharp.Backends.Iteration
         /// <summary>Emit <paramref name="child"/> then <c>!= 0</c> at the child's own dtype, leaving an I4 0/1.</summary>
         private static void EmitNonzero(ILGenerator il, NDExprCompileContext ctx, NDExpr child)
         {
-            var ct = ctx.TypeOf(child);
             ctx.EmitScalar(il, child);
-            WhereNode.EmitPushZeroPublic(il, ct);
-            DirectILKernelGenerator.EmitComparisonOperation(il, ComparisonOp.NotEqual, ct);
+            WhereNode.EmitTruth(il, ctx.TypeOf(child));
         }
 
         public override void EmitVector(ILGenerator il, NDExprCompileContext ctx)

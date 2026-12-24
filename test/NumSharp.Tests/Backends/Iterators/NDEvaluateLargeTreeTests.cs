@@ -298,8 +298,8 @@ namespace NumSharp.Tests.Backends.Iterators
         /// <remarks>
         ///     <para>RyuJIT computes with numbers and changes what happens to a NaN: it makes <c>c - x</c> of <c>-x + c</c>, so the
         ///     NaN never passes the negation that flips its sign, and it drops <c>x * 1</c>, <c>x / 1</c>, <c>x - 0</c> and
-        ///     <c>x + -0.0</c>, so a signaling NaN stays signaling. Which of them it does depends on the runtime and on the
-        ///     kernel.</para>
+        ///     <c>x + -0.0</c>, so a signaling NaN stays signaling. The one of .NET 11 makes <c>-x</c> of <c>x * -1</c>, which flips
+        ///     the sign of a NaN. Which of them it does depends on the runtime and on the kernel.</para>
         ///     <para>Lengths 1 to 9 and 33, so that the vector body and the scalar tail both meet every NaN. The real formulas were
         ///     also compared with NumPy 2.5.4 itself, bit for bit, on 2026-12-22.</para>
         /// </remarks>
@@ -320,7 +320,8 @@ namespace NumSharp.Tests.Backends.Iterators
                 ("-x + 1", (x, y, i) => -x + 1, (x, y, i) => np.add(np.negative(x), 1)), ("1 + -x", (x, y, i) => 1 + -x, (x, y, i) => np.add(1, np.negative(x))),
                 ("1 - -x", (x, y, i) => 1 - -x, (x, y, i) => np.subtract(1, np.negative(x))), ("-x - 1", (x, y, i) => -x - 1, (x, y, i) => np.subtract(np.negative(x), 1)),
                 ("-x * 2", (x, y, i) => -x * 2, (x, y, i) => np.multiply(np.negative(x), 2)), ("-(x * 2)", (x, y, i) => -(x * 2), (x, y, i) => np.negative(np.multiply(x, 2))),
-                ("x * -1", (x, y, i) => x * -1, (x, y, i) => np.multiply(x, -1)), ("-x / 2", (x, y, i) => -x / 2, (x, y, i) => np.divide(np.negative(x), 2)),
+                ("x * -1", (x, y, i) => x * -1, (x, y, i) => np.multiply(x, -1)), ("-1 * x", (x, y, i) => -1 * x, (x, y, i) => np.multiply(-1, x)), ("x / -1", (x, y, i) => x / -1, (x, y, i) => np.divide(x, -1)),
+                ("-x / 2", (x, y, i) => -x / 2, (x, y, i) => np.divide(np.negative(x), 2)),
                 ("-(x / 2)", (x, y, i) => -(x / 2), (x, y, i) => np.negative(np.divide(x, 2))), ("2 / -x", (x, y, i) => 2 / -x, (x, y, i) => np.divide(2, np.negative(x))),
                 ("-(-x)", (x, y, i) => -(-x), (x, y, i) => np.negative(np.negative(x))), ("-(-x) + 1", (x, y, i) => -(-x) + 1, (x, y, i) => np.add(np.negative(np.negative(x)), 1)),
                 ("-(x - 1)", (x, y, i) => -(x - 1), (x, y, i) => np.negative(np.subtract(x, 1))), ("-(x + 1)", (x, y, i) => -(x + 1), (x, y, i) => np.negative(np.add(x, 1))),

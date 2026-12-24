@@ -118,8 +118,9 @@ are pinned in `NDEvaluateTests.cs`.
   levels deep, and a stack overflow ends the process.
 - RyuJIT does algebra on numbers and forgets NaN. It folds a negation into its neighbour (`-x + c` → `c - x`, `-x / c` →
   `x / -c`), an exclusive or with `-0.0` included, so the NaN never passes the negation that flips its sign; and it drops
-  `x * 1`, `x / 1`, `x - 0` and `x + -0.0`, so a signaling NaN stays signaling. A fused body negates through
-  `EmitFusedNegate` and loads such a literal through `EmitHiddenLiteral`. Which of two NaNs an addition or a product keeps
+  `x * 1`, `x / 1`, `x - 0` and `x + -0.0`, so a signaling NaN stays signaling (.NET 11 also makes `-x` of `x * -1`). A fused body
+  negates through `EmitFusedNegate` and loads such a literal through `EmitHiddenLiteral`; integers are tested for zero through
+  `WhereNode.EmitTruth` (`kernels.md`). Which of two NaNs an addition or a product keeps
   costs two instructions to pin and is pinned only where both operands can be one (`BinaryNode.NaNOrder`). Not modelled: a NaN
   LITERAL or a repeated NaN beside NaN elements, where NumPy's choice depends on the element's position (`kernels.md`), and
   the payload of complex products and quotients with two NaNs.

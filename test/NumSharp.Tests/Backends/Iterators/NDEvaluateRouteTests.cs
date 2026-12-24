@@ -232,16 +232,22 @@ namespace NumSharp.Tests.Backends.Iterators
             compared.Should().BeGreaterThan(1100);
         }
 
+        /// <summary>A complement in the caller's own code, which the JIT inlines into the kernel.</summary>
+        /// <param name="v">A number.</param>
+        /// <returns>Its complement.</returns>
+        private static int Complement(int v) => ~v;
+
         /// <summary>
         ///     The complement of a comparison, as a number, decides a branch, and a comparison of the same value one inside it: the kernel that
-        ///     computes element by element gives the statements' values.
+        ///     computes element by element gives the statements' values, however the complement and the test of it are written.
         /// </summary>
         /// <exception cref="Exception">The assertion framework's failure exception for another value.</exception>
         /// <remarks>
         ///     Regression pin (fixed 2026-12-24): <c>where(~sign(p), where(p, p, 1), 0)</c> over uint32 was 1 for every <c>p</c>. The JIT of .NET 8
-        ///     and .NET 10 takes the complement of <c>p &gt; 0</c> for <c>p &lt;= 0</c> when a branch asks for it, and concludes <c>p == 0</c>
-        ///     inside. A random expression among 200,000 had the pattern; of all conditions made of a comparison and two operations on it
-        ///     (419,280) the 736 with a complement were wrong.
+        ///     to 11 takes the complement of <c>p &gt; 0</c> for <c>p &lt;= 0</c> when a branch asks for it, and concludes <c>p == 0</c>
+        ///     inside (<c>DirectILKernelGenerator.EmitHiddenInteger</c>). A random expression among 200,000 had the pattern. 6.6 million
+        ///     conditions, made of a comparison, a complement in ten spellings and a second operation, over seven dtypes and on four
+        ///     runtimes, have been compared since; before, 1.7 % of those over uint32 were wrong on .NET 10.
         /// </remarks>
         [NDScoped]
         [TestMethod]
@@ -261,12 +267,36 @@ namespace NumSharp.Tests.Backends.Iterators
                 {
                     ("~x", x => NDExpr.BitwiseNot(x), x => np.invert(x)), ("~(x ^ 1)", x => NDExpr.BitwiseNot(NDExpr.BitwiseXor(x, 1)), x => np.invert(np.bitwise_xor(x, 1))),
                     ("~x != 0", x => NDExpr.NotEqual(NDExpr.BitwiseNot(x), 0), x => np.not_equal(np.invert(x), 0)), ("abs(~x)", x => NDExpr.Abs(NDExpr.BitwiseNot(x)), x => np.abs(np.invert(x))), ("~x + 1", x => NDExpr.BitwiseNot(x) + 1, x => np.invert(x) + 1),
+                    // Other complements: .NET 11 makes one of -x - 1.
+                    ("x ^ -1", x => NDExpr.BitwiseXor(x, -1), x => np.bitwise_xor(x, -1)), ("-x - 1", x => -x - 1, x => np.subtract(np.negative(x), 1)), ("-1 - x", x => -1 - x, x => np.subtract(-1, x)),
+                    ("Complement(x)", x => NDExpr.Call(Complement, x), x => np.invert(x.astype(np.int32))),
+                    // Other tests for zero.
+                    ("0 == ~x", x => NDExpr.Equal(0, NDExpr.BitwiseNot(x)), x => np.equal(0, np.invert(x))), ("~x > 0", x => NDExpr.BitwiseNot(x) > 0, x => np.invert(x) > 0), ("~x >= 1", x => NDExpr.BitwiseNot(x) >= 1, x => np.invert(x) >= 1), ("~x < 1", x => NDExpr.BitwiseNot(x) < 1, x => np.invert(x) < 1),
+                    ("not ~x", x => NDExpr.LogicalNot(NDExpr.BitwiseNot(x)), x => np.logical_not(np.invert(x))), ("bool(~x)", x => NDExpr.Cast(NDExpr.BitwiseNot(x), NPTypeCode.Boolean), x => np.invert(x).astype(np.@bool)), ("~x and p", x => NDExpr.LogicalAnd(NDExpr.BitwiseNot(x), P), x => np.logical_and(np.invert(x), p)),
                 };
+                // What NumPy has no loop for: -1 beside an unsigned number.
+                NDArray TryValue(Func<NDArray> value)
+                {
+                    try { return value(); }
+                    catch (Exception e) when (e is OverflowError or TypeError) { return null; }
+                }
+                int compared = 0;
                 foreach (var number in numbers)
                     foreach (var condition in conditions)
+                    {
+                        if (TryValue(() => condition.Function(number.Value)) is not { } outer)
+                            continue;
                         foreach (var (inner, node, value) in new (string, NDExpr, NDArray)[] { ("p", P, p), ("p > 0", P > 0, p > 0), ("p == 0", NDExpr.Equal(P, 0), np.equal(p, 0)) })
+                        {
+                            compared++;
                             Text(With(NDExprKernels.ByElement, () => np.evaluate(NDExpr.Where(condition.Node(number.Node), NDExpr.Where(node, P, 1), 0)))).Should().Be(
-                                Text(np.where(condition.Function(number.Value), np.where(value, p, 1), 0)), "where({0} of x = {1}, where({2}, p, 1), 0) over {3}", condition.Name, number.Name, inner, dtype);
+                                Text(np.where(outer, np.where(value, p, 1), 0)), "where({0} of x = {1}, where({2}, p, 1), 0) over {3}", condition.Name, number.Name, inner, dtype);
+                            Text(With(NDExprKernels.ByElement, () => np.evaluate(NDExpr.Where(node, NDExpr.Where(condition.Node(number.Node), P, 1), 0)))).Should().Be(
+                                Text(np.where(value, np.where(outer, p, 1), 0)), "where({2}, where({0} of x = {1}, p, 1), 0) over {3}", condition.Name, number.Name, inner, dtype);
+                        }
+                    }
+
+                compared.Should().BeGreaterThan(150, "{0}", dtype);
             }
         }
 

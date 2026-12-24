@@ -556,38 +556,72 @@ namespace NumSharp.Backends.Kernels
             il.EmitCall(OpCodes.Call, VectorMethodCache.GetElement(128, real), null);
         }
 
-        /// <summary>The values <see cref="EmitHiddenLiteral"/> reads: 1, 0 and -0 as float64, then as float32. Lives as long as the
+        /// <summary>The numbers that a kernel reads from memory because the JIT must not know them: 1, 0, -0 and -1 as float64 and then as
+        /// float32 (<see cref="EmitHiddenLiteral"/>), and -1 to 2 as int64 (<see cref="EmitHiddenInteger"/>). Lives as long as the
         /// process, because kernels hold its address.</summary>
         private static readonly unsafe double* s_hiddenLiterals = HiddenLiterals();
+
+        /// <summary>Where the float32 numbers and the integers start in <see cref="s_hiddenLiterals"/>, counted in float64 numbers.</summary>
+        private const int HiddenSingles = 4, HiddenIntegers = 6;
 
         /// <summary>Fills <see cref="s_hiddenLiterals"/>.</summary>
         /// <returns>The table.</returns>
         /// <exception cref="OutOfMemoryException">The operating system has no memory left.</exception>
         private static unsafe double* HiddenLiterals()
         {
-            var table = (double*)NativeMemory.AlignedAlloc(6 * sizeof(double), 64);
-            var singles = (float*)(table + 3);
+            var table = (double*)NativeMemory.AlignedAlloc(10 * sizeof(double), 64);
+            var singles = (float*)(table + HiddenSingles);
+            var integers = (long*)(table + HiddenIntegers);
             table[0] = singles[0] = 1;
             table[1] = singles[1] = 0;
             table[2] = singles[2] = -0.0f;
+            table[3] = singles[3] = -1;
+            for (int k = 0; k < 4; k++)
+                integers[k] = k - 1;
             return table;
         }
 
         /// <summary>
-        /// Stack: [] → [value]: a literal 1, 0 or -0 the JIT does not know the value of. Known, it drops the operations they
+        /// Stack: [] → [value]: a literal 1, 0, -0 or -1 the JIT does not know the value of. Known, it drops the operations they
         /// change no number in (<c>x * 1</c>, <c>x / 1</c>, <c>x - 0</c>, <c>x + -0.0</c>), and with them the one thing the
-        /// instruction does: a signaling NaN comes out quiet.
+        /// instruction does: a signaling NaN comes out quiet. Of <c>x * -1</c> the one of .NET 11 makes <c>-x</c>, which turns the sign
+        /// of a NaN and the multiplication does not.
         /// </summary>
         /// <param name="il">The kernel's IL generator.</param>
         /// <param name="type">Single or Double.</param>
-        /// <param name="value">1, 0 or -0.0.</param>
+        /// <param name="value">1, 0, -0.0 or -1.</param>
         internal static unsafe void EmitHiddenLiteral(ILGenerator il, NPTypeCode type, double value)
         {
-            int k = value == 1 ? 0 : double.IsNegative(value) ? 2 : 1;
+            int k = value == 1 ? 0 : value == -1 ? 3 : double.IsNegative(value) ? 2 : 1;
             bool single = type == NPTypeCode.Single;
-            il.Emit(OpCodes.Ldc_I8, single ? (long)((float*)(s_hiddenLiterals + 3) + k) : (long)(s_hiddenLiterals + k));
+            il.Emit(OpCodes.Ldc_I8, single ? (long)((float*)(s_hiddenLiterals + HiddenSingles) + k) : (long)(s_hiddenLiterals + k));
             il.Emit(OpCodes.Conv_I);
             il.Emit(single ? OpCodes.Ldind_R4 : OpCodes.Ldind_R8);
+        }
+
+        /// <summary>
+        /// Stack: [] → [value]: an integer the JIT does not know, for another one to be compared with.
+        /// </summary>
+        /// <param name="il">The kernel's IL generator.</param>
+        /// <param name="type">An integer dtype, whose form on the stack the number takes.</param>
+        /// <param name="value">-1 to 2.</param>
+        /// <exception cref="ArgumentOutOfRangeException">Another value.</exception>
+        /// <remarks>
+        /// <para>For kernels with branches. The JIT of .NET 8 to 11 (not of .NET 6) takes a bitwise complement in front of
+        /// <c>!= 0</c> for a logical one: in <c>where(~sign(p), where(p, p, 1), 0)</c> over uint32 it concludes from the first condition,
+        /// which always holds, that <c>p &gt; 0</c> does not, and answers 1 for every <c>p</c>. In C#:</para>
+        /// <code>int positive = p &gt; 0 ? 1 : 0;  return ~positive != 0 ? p != 0 ? p : 1 : 0;   // 1 for p = 45</code>
+        /// <para>The complement has many spellings (an xor with -1; <c>-x - 1</c> since .NET 11; a function of the caller that the JIT
+        /// inlines), the test has one: against a zero, or against a number the JIT makes one of (an unsigned <c>x &gt;= 1</c>). From a
+        /// number it does not know it concludes nothing. The comparison reads it from memory, which costs what a constant does.</para>
+        /// </remarks>
+        internal static unsafe void EmitHiddenInteger(ILGenerator il, NPTypeCode type, long value)
+        {
+            if (value is < -1 or > 2)
+                throw new ArgumentOutOfRangeException(nameof(value), "the table of hidden integers holds -1 to 2.");
+            il.Emit(OpCodes.Ldc_I8, (long)((long*)(s_hiddenLiterals + HiddenIntegers) + value + 1));
+            il.Emit(OpCodes.Conv_I);
+            il.Emit(type is NPTypeCode.Int64 or NPTypeCode.UInt64 ? OpCodes.Ldind_I8 : OpCodes.Ldind_I4);
         }
 
         /// <summary>

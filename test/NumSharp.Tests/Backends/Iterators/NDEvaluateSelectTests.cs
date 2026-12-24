@@ -286,7 +286,8 @@ namespace NumSharp.Tests.Backends.Iterators
         /// <exception cref="Exception">The assertion framework's failure exception for a value that differs, or an
         ///     OverflowException.</exception>
         /// <remarks>They converted with the C# operators, as arithmetic does: <c>Cast(300m, uint8)</c> was an OverflowException
-        ///     where astype gives 44, and <c>Cast(0.1f, decimal)</c> 0.1 where astype gives 0.100000001490116.</remarks>
+        ///     where astype gives 44, and <c>Cast(0.1f, decimal)</c> 0.1 where astype gives 0.100000001490116, or all 27 digits of the
+        ///     float since .NET 11, whose conversion of a double is exact.</remarks>
         [NDScoped]
         [TestMethod]
         public void Decimal_IsConvertedAsArraysAre()
@@ -316,7 +317,9 @@ namespace NumSharp.Tests.Backends.Iterators
             }
 
             np.evaluate(NDExpr.Cast(np.array(new[] { 300m }), np.uint8)).ToArray<byte>().Should().Equal(44);
-            np.evaluate(NDExpr.Cast(np.array(new[] { 0.1f }), NPTypeCode.Decimal)).ToArray<decimal>().Should().Equal(0.100000001490116m);
+            NDArray tenth = np.array(new[] { 0.1f });
+            double stands = tenth.GetSingle();   // of a constant the compiler would make the decimal, by the rules of its own runtime
+            np.evaluate(NDExpr.Cast(tenth, NPTypeCode.Decimal)).ToArray<decimal>().Should().Equal((decimal)stands);
         }
 
         // ---------------------------------------------------------------------

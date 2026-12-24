@@ -494,7 +494,7 @@ namespace NumSharp.Backends.Iteration
         }
 
         /// <summary>
-        ///     Pushes the value as a complex number whose parts, where they are 1, 0 or -0, the JIT does not know the value of
+        ///     Pushes the value as a complex number whose parts, where they are 1, 0, -0 or -1, the JIT does not know the value of
         ///     (<see cref="DirectILKernelGenerator.EmitHiddenLiteral"/>): an operand of complex arithmetic.
         /// </summary>
         /// <param name="il">The IL stream.</param>
@@ -503,7 +503,7 @@ namespace NumSharp.Backends.Iteration
             var z = AsComplex();
             foreach (double part in new[] { z.Real, z.Imaginary })
             {
-                if (part is 0 or 1)
+                if (part is 0 or 1 or -1)
                     DirectILKernelGenerator.EmitHiddenLiteral(il, NPTypeCode.Double, part);
                 else
                     il.Emit(OpCodes.Ldc_R8, part);

@@ -97,10 +97,16 @@ Casts:
   ends on the group's last element; the 4- and 8-byte kernels bound their loop. Gate:
   `Backends/Kernels/StridedCastFenceTests.cs` (every source a view over `FencedMemory`, all 15 × 15 dtype pairs, 1-D and
   2-D layouts, lengths around each kernel's vector group, and `np.zeros(new Shape(40 * 4096), NPTypeCode.Byte)["1::2"].copy()`).
-- Never emit `not` (or an xor with -1) on an int32 that may be a comparison's result, where a branch can ask for it. The JIT of .NET 8 and
-  .NET 10 takes `~(p > 0)` for `p <= 0` and drops the tests of `p` inside the branch, which computes the wrong one. `-x - 1` is compiled
-  correctly, and so is `not` of 64 bits. Gate: `NDEvaluateRouteTests.ComplementsOfComparisons_DecideBranches`; a kernel with branches needs
-  random trees in the hundred thousands besides, for one in 200,000 had it.
+- A kernel with branches tests an INTEGER against a number the JIT does not know: `WhereNode.EmitTruth` for its truth, `EmitHiddenInteger` for
+  a compiled-in literal. The JIT of .NET 8 to 11 (not of .NET 6) takes a bitwise complement in front of `!= 0` for a logical one: in
+  `where(~sign(p), where(p, p, 1), 0)` it concludes from the first condition, which always holds, that `p > 0` does not, and drops the
+  tests of `p` inside. In C#: `int positive = p > 0 ? 1 : 0; return ~positive != 0 ? p != 0 ? p : 1 : 0;` is 1 for 45. Hiding the
+  complement instead does not work: it is also `x ^ -1`, a user's own function that is inlined, and since .NET 11 `-x - 1`. Gate:
+  `NDEvaluateRouteTests.ComplementsOfComparisons_DecideBranches`; a kernel with branches needs random trees in the hundred thousands
+  besides, for one in 200,000 had it.
+- Run the suite on the newest .NET as well, though NumSharp targets 8 and 10: its applications run there, on the net10.0 build
+  (`DOTNET_ROLL_FORWARD=LatestMajor dotnet test --no-build -f net10.0`). .NET 11's JIT makes `-x` of `x * -1`, exchanges operands that
+  .NET 10's left alone, and its `(decimal)` of a double is exact.
 - Emit a per-element copy as a typed `Ldind`/`Stind` move for the dtype width, not `cpblk` of a runtime-tiny size
   (a memcpy call where a `mov` belongs is about 2× slower).
 - No call from a loop that keeps a 256-bit value in a register (a hoisted constant is enough): the JIT cannot clear the upper
@@ -210,7 +216,8 @@ Scale degrees in the resolved result dtype. See `FiveMathTests`, `FiveMathOracle
 loop per 256-element block).
 
 Traps: portable `Vector256<ushort>` operations do not lower to AVX2 (30× slower); RyuJIT swaps the operands of
-commutative intrinsics, so NaN priority needs an explicit blend; AVX2 has no 16-bit variable shifts.
+commutative intrinsics, so NaN priority needs an explicit blend (for scalars `Sse2.AddScalar(first, second)`, whose upper half
+comes from its first operand and which is therefore not commutative, costs nothing); AVX2 has no 16-bit variable shifts.
 
 ## NaN operand order of float add and multiply (a win-amd64 pin)
 
@@ -224,8 +231,9 @@ compiler picks the order). numpy 2.5.4 win-amd64 (MSVC 19.44, as 2.4.2):
   scalar tail the ARRAY operand's. The split restarts per inner-loop call: per `where=` run, and per `np.getbufsize()`
   chunk when an operand is cast (a cast 0-d or ≤ bufsize 1-D input is copied whole: one call);
 - subtract and divide keep the FIRST operand's NaN; float16 the second everywhere; scalar math (`np.float64`) the first;
-- reductions and scans run their own compiled orders, which NumSharp does not follow. `sum`/`prod` are pairwise (MSVC's
-  leaf loop keeps the accumulator's NaN, its tree combine the second operand's); `cumsum`/`cumprod` keep the NEW
+- reductions and scans run their own compiled orders. `sum` is pairwise: MSVC's loops keep the running sum's NaN beside an
+  element and the second operand's between two sums, and NumSharp's folds follow (`ILKernelGenerator.AddElement` /
+  `AddPartialSums`, `reductions.md`); `cumsum`/`cumprod` keep the NEW
   element’s NaN at each step. NumSharp's float16 scans match this explicitly (`ILKernelGenerator.Scan.Half.cs`).
   The float32 and float64 scans still keep the accumulator's (`DirectILKernelGenerator.Scan.cs`).
 
