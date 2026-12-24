@@ -44,17 +44,19 @@ def time_rounds(fn, sides, reverse, rounds, ms):
 
 def run(args):
     pin(args.cpus)
-    pinned_check = (args.partitions or args.real_math or args.fresh15 or args.dense_exp_log) and args.check_only and np.__version__ == "2.4.2"
+    pinned_check = (args.partitions or args.real_math or args.fresh15 or (args.dense_exp_log or args.dense_log_family)) and args.check_only and np.__version__ == "2.4.2"
     if np.__version__ != "2.5.4" and not pinned_check:
         raise RuntimeError("Use the study's NumPy 2.5.4 environment")
     np.seterr(all="ignore")
     prepare_case, compare_result = prepare, None
     population = cases(survey=True)
-    focused = (args.dense_exp_log or args.float64 or args.dense_hyperbolic or args.dense_angles or args.dense_trig or args.asin or args.exponential or args.logarithms or args.hyperbolic or args.radix
+    focused = ((args.dense_exp_log or args.dense_log_family) or args.float64 or args.dense_hyperbolic or args.dense_angles or args.dense_trig or args.asin or args.exponential or args.logarithms or args.hyperbolic or args.radix
                or args.atan2 or args.implementation or args.priorities or args.products or args.partitions or args.real_math or args.fresh15)
     if focused:
-        if args.dense_exp_log:
-            from dense_exp_log import campaign, fixture, compare
+        if (args.dense_exp_log or args.dense_log_family):
+            from dense_exp_log import LOG_FAMILY, OPS, campaign as dense_campaign, fixture, compare
+            def campaign():
+                return dense_campaign(LOG_FAMILY if args.dense_log_family else OPS)
         elif args.dense_trig:
             from dense_angles import trig_campaign as campaign, fixture
         elif args.dense_angles:
@@ -118,8 +120,8 @@ def run(args):
                 tag, calls[name] = validate(case, paths[name], send, results[name], prepare_case,
                                             audit_output=(args.priorities or args.products or args.partitions or args.real_math
                                                           or args.fresh15 or args.float64 or args.atan2 or args.dense_hyperbolic
-                                                          or args.dense_angles or args.dense_trig or args.dense_exp_log),
-                                            compare_result=compare(results[name]) if args.dense_exp_log else compare_result)
+                                                          or args.dense_angles or args.dense_trig or (args.dense_exp_log or args.dense_log_family)),
+                                            compare_result=compare(results[name]) if (args.dense_exp_log or args.dense_log_family) else compare_result)
                 results[name]["check"] = tag
             record.update(results["cs"])
             timed = {}
@@ -162,6 +164,7 @@ if __name__ == "__main__":
     parser.add_argument("--ms", type=float, default=15)
     parser.add_argument("--reverse", action="store_true")
     suites = parser.add_mutually_exclusive_group()
+    suites.add_argument("--dense-log-family", action="store_true", help="Measure float64 exp2, log2, log10 and log1p")
     suites.add_argument("--dense-exp-log", action="store_true", help="Measure float64 exp, expm1 and log")
     suites.add_argument("--dense-trig", action="store_true", help="Check float64 sin, cos and arctan kernels and views")
     suites.add_argument("--dense-angles", action="store_true", help="Check float64 arcsin, arccos and tan kernels and views")

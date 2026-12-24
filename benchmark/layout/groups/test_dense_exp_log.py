@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from cases import LAYOUTS, np
-from dense_exp_log import OPS, campaign, compare, fixture, selections
+from dense_exp_log import LOG_FAMILY, OPS, campaign, compare, fixture, selections
 from summarize_dense_exp_log import audit, paired
 
 
@@ -34,7 +34,48 @@ class DenseExpLogTests(unittest.TestCase):
                 np.testing.assert_array_equal(source, expected)
                 np.testing.assert_array_equal(call(), getattr(np, op)(expected))
 
-    def test_ulp_bound_only_for_expm1(self):
+    def test_log_family_selections_and_inputs(self):
+        cases = list(campaign(LOG_FAMILY))
+        ids = selections(LOG_FAMILY)
+        self.assertEqual(list(range(608)), ids["check"])
+        timed = ids["dense"] + ids["layouts"] + ids["controls"]
+        self.assertEqual(144, len(timed))
+        self.assertEqual(len(timed), len(set(timed)))
+        with tempfile.TemporaryDirectory() as tmp:
+            for op in LOG_FAMILY:
+                self.assertEqual(set(LAYOUTS), {cases[i][3] for i in ids["layouts"] if cases[i][1] == op})
+                self.assertEqual({(1000,), (100000,), (10000000,)},
+                                 {cases[i][4] for i in ids["dense"] if cases[i][1] == op})
+                case = next(cases[i] for i in ids["dense"] if cases[i][1] == op)
+                _, source, _, call = fixture(case, Path(tmp))
+                rng = np.random.RandomState(42)
+                if op == "exp2":
+                    rng.random_sample(1000)
+                    expected = rng.random_sample(1000) * 10
+                else:
+                    expected = rng.random_sample(1000) * 100 + 1
+                np.testing.assert_array_equal(source, expected)
+                np.testing.assert_array_equal(call(), getattr(np, op)(expected))
+
+    def test_log_family_ulp_limits_and_records(self):
+        for op, limit in (("log2", 0), ("log10", 0), ("exp2", 1), ("log1p", 2)):
+            for n in range(4):
+                raw = {}
+                current = np.array([1.])
+                actual = (current.view(np.uint64) + np.uint64(n)).view(np.float64)
+                tag = compare(raw)({"Op": op}, None, current, actual)
+                raw.update(digest="same", check=tag, numpy_version="2.5.4")
+                row = dict(raw, id=3, op=op, previous=dict(raw))
+                with self.subTest(op=op, ulp=n):
+                    if n > limit:
+                        self.assertEqual("value", tag)
+                        with self.assertRaises(ValueError):
+                            audit(row, "bad")
+                    else:
+                        self.assertEqual("ulp" if n else "exact", tag)
+                        audit(row, "ok")
+
+    def test_original_family_ulp_bound(self):
         metrics = {}
         check = compare(metrics)
         a = np.array([0.4999999999997291])

@@ -7,6 +7,30 @@ Use this probe to reproduce the **layout and edge cases** or compare a proposed 
 The separate broad screen is a snapshot of the paired benchmark. Its group mapping and timings are
 in [cross-host-screen.csv](../../../docs/plans/cross-host-screen.csv).
 
+## Dense float64 exp2, log2, log10 and log1p
+
+The [four-function study](../../../docs/plans/journey5-dense-log-family.md)
+compares `161981c9` with `db455f54`. Use the two-copy Release setup and
+measurement order in [the preceding study](#dense-float64-exp-expm1-and-log).
+The fixtures and ID lists are independent. In an empty working directory run
+`python -B "$tools/dense_exp_log.py" --log-family`. Use `--dense-log-family`
+for `confirm15.py` and the prefix `l2-` throughout. Each host and runtime
+has 608 checks, 12 official timings, 52 view timings and 80 controls.
+
+For the second reference use NumPy 2.4.2 and the identical inputs and assemblies.
+Check both engines and keep the per-element difference counts in the ledger.
+The finite comparison allows one ULP for `exp2`, two for `log1p` and zero for
+`log2` and `log10`. A changed result digest relative to the old engine disqualifies
+the row even when both versions meet the numerical limits.
+
+```powershell
+python -B "$tools/confirm15.py" "$outdir/l2-pinned-$fx.jsonl" --dense-log-family --check-only --ids check.txt --cpus @pair --dll $new --previous $old
+# With both host directories available and NumPy 2.5.4
+python -B "$tools/summarize_dense_exp_log.py" --log-family --tag l2 $data "$data/primary.csv"
+# After the 9-round confirmation and 21-round repeats in both directions
+python -B "$tools/summarize_dense_exp_log.py" --log-family --tag l2 --confirm --repeats $data "$data/log-family.csv"
+```
+
 ## Dense float64 exp, expm1 and log
 
 The [exp and log study](../../../docs/plans/journey5-dense-exp-log.md)

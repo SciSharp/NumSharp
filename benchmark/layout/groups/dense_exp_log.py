@@ -1,4 +1,5 @@
 """Continuous exp, expm1 and log with signed-zero, class and ULP checks."""
+import argparse
 from pathlib import Path
 
 from cases import np, prepare
@@ -6,16 +7,17 @@ from dense_angles import campaign as common_campaign, selections as common_selec
 from real_math import fixture as official_fixture
 
 OPS = ("exp", "expm1", "log")
+LOG_FAMILY = ("exp2", "log2", "log10", "log1p")
 PROFILES = ("positive", "negative", "small", "band", "sorted", "tiny", "sparse",
             "late", "bits", "payloads", "extreme", "repeated", "folds", "cutoffs", "limit", "grid", "wide")
 
 
-def campaign():
-    return common_campaign(OPS, PROFILES)
+def campaign(ops=OPS):
+    return common_campaign(ops, PROFILES)
 
 
-def selections():
-    return common_selections(OPS, PROFILES)
+def selections(ops=OPS):
+    return common_selections(ops, PROFILES)
 
 
 def fixture(case, path):
@@ -25,14 +27,38 @@ def fixture(case, path):
 
     def generate(dims, *args):
         rng = np.random.default_rng(71191)
-        log = op == "log"
+        log = op in ("log", "log2", "log10")
         x = rng.uniform(-1., 1., dims)
         a = 1 + abs(x) * 100 if log else 10 * x
+        if op == "log1p":
+            a = 1 + abs(x) * 100
 
         def adjacent(points):
             bits = np.resize(np.asarray(points, dtype=np.float64), dims).view(np.int64)
             return (bits + rng.integers(-4096, 4097, dims)).view(np.float64)
 
+        if op == "exp2":
+            if profile == "folds":
+                return adjacent([.5, -.5, 1., -1., 1.837949092424451, 7.7455318755216584])
+            if profile == "cutoffs":
+                return adjacent([-736., 736., -1021., 1021.])
+            if profile == "limit":
+                return adjacent([-1075., -1022., 1024.])
+            if profile == "grid":
+                return adjacent((np.arange(2048) - 1023.5) / 128)
+        if op == "log1p":
+            if profile == "folds":
+                return adjacent([-1., -.5, -.0625, .0625, 1.])
+            if profile == "cutoffs":
+                return adjacent([-2.**-54, 2.**-53, -.066, .066])
+            if profile == "limit":
+                return adjacent([-1., 2.**53, np.finfo(np.float64).max])
+            if profile == "grid":
+                return adjacent((np.arange(256) + .5) / 256)
+            if profile == "wide":
+                return np.ldexp(abs(x) + 1, rng.integers(-1022, 1024, dims))
+        if op in ("log2", "log10") and profile == "folds":
+            return adjacent([.5, 1., 1.0844338103590692, 2., 7.985422273625351, 10., 100., 1024.])
         if profile == "positive":
             return abs(a)
         if profile == "negative":
@@ -78,7 +104,7 @@ def fixture(case, path):
 
 
 def compare(metrics):
-    """Count all changed bits, bounding only existing expm1 rounding differences."""
+    """Count all changed bits, bounding existing rounding differences."""
     def check(request, a, expected, actual):
         x, y = expected.ravel(), actual.ravel()
         ulp = finite = nan = 0
@@ -103,7 +129,8 @@ def compare(metrics):
         metrics.update(max_ulp=ulp, different_finite=finite, different_nan=nan, numpy_version=np.__version__)
         # Both Windows engines can reach 3 ULP near log(1.5).
         # confirm15 also requires identical baseline output digests.
-        if finite and (request["Op"] != "expm1" or ulp > 3):
+        limit = {"expm1": 3, "exp2": 1, "log1p": 2}.get(request["Op"], 0)
+        if finite and ulp > limit:
             return "value"
         return "ulp" if finite or nan else "exact"
 
@@ -111,5 +138,8 @@ def compare(metrics):
 
 
 if __name__ == "__main__":
-    for name, ids in selections().items():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--log-family", action="store_true")
+    ops = LOG_FAMILY if parser.parse_args().log_family else OPS
+    for name, ids in selections(ops).items():
         Path(name + ".txt").write_text(" ".join(map(str, ids)))

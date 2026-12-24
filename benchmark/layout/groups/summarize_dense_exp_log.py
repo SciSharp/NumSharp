@@ -4,7 +4,7 @@ import csv
 from collections import Counter
 from pathlib import Path
 
-from dense_exp_log import selections
+from dense_exp_log import OPS, LOG_FAMILY, selections
 from summarize_dense_hyperbolic import add_repeats, records, summarize
 from summarize_float64 import IDENTITY, RESULT, read_run, require, timings
 
@@ -17,13 +17,13 @@ def audit(row, stem, version="2.5.4"):
     require(row["numpy_version"] == version, label + " NumPy version")
     finite, nan = row["different_finite"], row["different_nan"]
     require(0 <= finite and 0 <= nan, label + " invalid counts")
-    limit = 3 if row["op"] == "expm1" else 0
+    limit = {"expm1": 3, "exp2": 1, "log1p": 2}.get(row["op"], 0)
     require(0 <= row["max_ulp"] <= limit and bool(finite) == bool(row["max_ulp"]), label + " ULP")
     require(row["check"] == ("ulp" if finite or nan else "exact"), label + " NumPy check")
 
 
-def paired(folder, host, runtime, tag, repeats=False, confirm=False):
-    ids = selections()
+def paired(folder, host, runtime, tag, repeats=False, confirm=False, ops=OPS):
+    ids = selections(ops)
     rows = list(records(folder, host, runtime, tag, ids, audit=audit))
     if repeats:
         add_repeats(folder, host, runtime, tag, rows, audit=audit)
@@ -66,6 +66,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path, help="Directory containing local and worker1")
     parser.add_argument("output", type=Path)
+    parser.add_argument("--log-family", action="store_true")
     parser.add_argument("--tag", default="e3")
     parser.add_argument("--confirm", action="store_true", help="Check the independent dense confirmation")
     parser.add_argument("--repeats", action="store_true", help="Include the longer repeats below 0.95")
@@ -74,7 +75,8 @@ def main():
     print("host runtime profile count before after gain median forward reverse")
     for host in ("worker1", "local"):
         for fx in ("8", "10"):
-            rows = paired(args.root / host, host, fx, args.tag, args.repeats, args.confirm)
+            rows = paired(args.root / host, host, fx, args.tag, args.repeats, args.confirm,
+                          LOG_FAMILY if args.log_family else OPS)
             data.extend(rows)
             for profile in ("official", "normal", "controls"):
                 group = [r for r in rows if r["gain"] and
