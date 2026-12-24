@@ -62,6 +62,29 @@ foreach ($f in 'net8.0', 'net10.0') {
 
 The columns identify the first and second assemblies in argument order. On even trials swap both pairs of timing columns and the two NumPy ratios, then recompute the gain with the baseline in the numerator. Summarize each operation and input independently with the median of the six ratios. For the additional view runs, use four trials of 19 rounds and the filter `^(min|max),u32-(last|reverse|offset|fortran),uint32,10000000$`. For the edge replay, pass `uint32.csv` as the source to `edges.py`.
 
+### End vector check
+
+To repeat the [end vector follow-up](../../../docs/plans/journey5-uint32-extrema.md#end-vector-follow-up), build the baseline at `385f09ab` and use the current driver. `--uint32-ends` includes the 33 original uint32 fixtures and 52 additional positions and sizes. The added `u32-last8` and `u32-last9` cases put the only decisive value at indices `n - 8` and `n - 9`. These straddle the last SIMD vector. For `min` that value is zero. For `max` it is 4,294,967,295. The other values in both cases lie strictly between those bounds.
+
+~~~powershell
+& $python benchmark/layout/wide/twin.py "$dir/ends.csv" --uint32-ends
+$selection = '^(min|max),u32-(first|last|last8|last9|full),uint32,10000000$'
+foreach ($trial in 1..6) {
+    $frameworks = @('net10.0', 'net8.0')
+    if ($trial % 2 -eq 0) { [array]::Reverse($frameworks) }
+    foreach ($f in $frameworks) {
+        $runner = "benchmark/layout/wide/bin/Release/$f"
+        $pair = @("$base/src/NumSharp.Core/bin/Release/$f/NumSharp.dll", "$runner/NumSharp.dll")
+        if ($trial % 2 -eq 0) { [array]::Reverse($pair) }
+        dotnet "$runner/NumSharp.DotNetRunScript.dll" $pair[0] $pair[1] "$dir/ends.csv" "$dir/paired-$f-$trial.csv" $selection 31 $python
+    }
+}
+~~~
+
+Normalize the even trials as above. For the additional default JIT check, unset `DOTNET_TieredCompilation` and `DOTNET_ReadyToRun` in the timing shell, select `^max,u32-last,uint32,10000000$` and run four trials of 19 rounds with distinct output paths.
+
+To replay the 8,687 parity cases, use `ends.csv` in place of `twin.csv` in the [edge check](#edge-cases). The same `--check` command accepts `ends.csv` directly to check just the 85 fixtures, including both sides of the minimum stream length and default cutoff.
+
 ## Timing and validation
 
 - `twin.py` writes the expected result shape, dtype and SHA-256 of every output byte, input patterns, and reference times. The C# driver checks each implementation against these before timing. A mismatch stops the replay.

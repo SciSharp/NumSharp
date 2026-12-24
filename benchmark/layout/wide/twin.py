@@ -35,8 +35,9 @@ def sample(op, route, dtype, tier):
         x = np.random.default_rng(42).integers(1, 0xffffffff, 4093, dtype=np.uint32)
         count = 2 * n if route == "u32-step" else n + (route == "u32-offset")
         a = np.resize(x, count)
-        if route in ("u32-first", "u32-last"):
-            a[0 if route == "u32-first" else -1] = 0 if op == "min" else 0xffffffff
+        bounds = {"u32-first": 0, "u32-last": -1, "u32-last8": -8, "u32-last9": -9}
+        if route in bounds:
+            a[bounds[route]] = 0 if op == "min" else 0xffffffff
         elif route == "u32-offset":
             a = a[1:]
         elif route == "u32-step":
@@ -132,7 +133,7 @@ if __name__ == "__main__":
         writer = csv.writer(dest, lineterminator="\n")
         rows = csv.reader(source)
         writer.writerow(next(rows) + ["numpy_ns", "numpy_median_ns", "result", "shape", "sha256", "a", "b"])
-        if "--uint32" in sys.argv:
+        if "--uint32" in sys.argv or "--uint32-ends" in sys.argv:
             selected = [r for r in rows if r[0] in ("min", "max") and r[2] == "uint32"]
             sizes = (1_000_000, 4_194_303, 4_194_304, 4_194_305, 10_000_000, 10_000_001, 16_777_216)
             selected.extend([op, "u32-full", "uint32", str(n), ""]
@@ -140,6 +141,15 @@ if __name__ == "__main__":
             selected.extend([op, "u32-" + variant, "uint32", "10000000", ""]
                             for variant in ("first", "last", "offset", "reverse", "fortran", "step")
                             for op in ("min", "max"))
+            if "--uint32-ends" in sys.argv:
+                # The last vector starts at -8. Just outside it a bound must
+                # still be found by the streaming loop or its scalar tail.
+                selected.extend([op, route, "uint32", str(n), ""]
+                                for n in (4095, 4096, 4097, 4_194_303, 4_194_304, 4_194_305,
+                                          10_000_000, 10_000_001, 10_000_063)
+                                for route in ("u32-last", "u32-last8", "u32-last9")
+                                if (n, route) != (10_000_000, "u32-last")
+                                for op in ("min", "max"))
             rows = selected
         elif "--controls" in sys.argv:
             rows = ([op, route, dtype, "100000", ""]

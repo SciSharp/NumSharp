@@ -142,9 +142,17 @@ public static unsafe class Workload
         int count = route == "u32-step" ? 2 * n : route == "u32-offset" ? n + 1 : n;
         var a = Input(new Shape(count), np.uint32, pattern);
         if (route == "u32-full") return a;
-        if (route is "u32-first" or "u32-last")
+        int index = route switch
         {
-            a.SetAtIndex(op == "min" ? 0u : uint.MaxValue, route == "u32-first" ? 0 : n - 1);
+            "u32-first" => 0,
+            "u32-last" => n - 1,
+            "u32-last8" => n - 8,
+            "u32-last9" => n - 9,
+            _ => -1
+        };
+        if (index >= 0)
+        {
+            a.SetAtIndex(op == "min" ? 0u : uint.MaxValue, index);
             return a;
         }
         using (a)
