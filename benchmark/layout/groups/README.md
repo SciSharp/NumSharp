@@ -7,6 +7,48 @@ Use this probe to reproduce the **layout and edge cases** or compare a proposed 
 The separate broad screen is a snapshot of the paired benchmark. Its group mapping and timings are
 in [cross-host-screen.csv](../../../docs/plans/cross-host-screen.csv).
 
+## Float64 priorities 2–5
+
+The [float64 plan](../../../docs/plans/journey5-float64-waves.md) compares against `961b3c18`.
+Build one Release copy of GroupProbe for each runtime and put identical copies beside the frozen
+and candidate NumSharp.dll assemblies. Use NumPy 2.5.4. In an empty run directory,
+set `$tools` to the absolute path of this directory, `$data` to the results directory and
+`$pair` to two physical CPUs. Set `$machine` to `worker1` or `local` and `$fx` to `8` or `10`.
+Set `$old` and `$new` to the matching GroupProbe.dll paths for this runtime. The generator
+writes eleven ID lists to the current directory. Use the matching suite for each ID space.
+
+```powershell
+$env:DOTNET_TieredCompilation = '0'
+$env:DOTNET_ReadyToRun = '0'
+$env:DOTNET_PROCESSOR_COUNT = '2'
+python -B "$tools/float64.py"
+$folder = "$data/$machine/$fx"
+New-Item -ItemType Directory -Force $folder | Out-Null
+foreach ($name in 'check-atan2','time-atan2','short-atan2','check2','time2','check3','time3','check4','time4','check5','time5') {
+    $opts = if ($name.EndsWith('-atan2')) { @('--atan2') } else { @('--float64') }
+    $opts = @($opts)
+    if ($name.StartsWith('check')) {
+        $opts += '--check-only'
+    } elseif ($name -eq 'time-atan2' -and $machine -eq 'local') {
+        $opts += '--rounds','15','--ms','12'
+    } elseif ($name.EndsWith('-atan2')) {
+        $opts += '--rounds','11','--ms','5'
+    } else {
+        $opts += '--rounds','7','--ms','5'
+        if ($fx -eq '8') { $opts += '--reverse' }
+    }
+    python -B "$tools/confirm15.py" "$folder/$name.jsonl" --ids "$name.txt" --dll $new --previous $old --cpus @pair @opts
+    if ($LASTEXITCODE) { throw "Probe failed for $name" }
+}
+# After collecting both runtimes from both hosts
+python -B "$tools/summarize_float64.py" $data "$data/float64.csv"
+```
+
+For the original measurements, the eight `screen` IDs appended to `time3` ran in a
+separate 11-round pass. The replay above runs them in the same pass as the other FFT
+fixtures. The report verifies the IDs, checked output, baseline, flags, strides and timing
+samples. Use the `profile` column to keep single transforms separate from batched ones.
+
 ## Journey5 refresh after arctan2
 
 The [updated priorities](../../../docs/plans/journey5-refresh-15.md) use a fresh paired
