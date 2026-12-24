@@ -6,14 +6,17 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 namespace NumSharp.Tests.Build.Analyzer
 {
     /// <summary>
-    ///     Warnings the build does not give about <c>np.evaluate</c>, from finding 16 of the 2026-12-22 NDExpr review (its
-    ///     run-time pins are in <c>test/NumSharp.Tests/OpenBugs.NDExpr.*.cs</c>). Two spellings compile, run, give the right
-    ///     numbers and lose what np.evaluate is for; nothing tells the author. Each test carries
-    ///     <c>[TestCategory("OpenBugs")]</c> (CI excludes it) and fails until the analyzer reports the spelling.
+    ///     Warnings the build did not give about <c>np.evaluate</c>, from finding 16 of the 2026-12-22 NDExpr review (its
+    ///     run-time pins are in <c>test/NumSharp.Tests/OpenBugs.NDExpr.*.cs</c>): spellings that compile, run, give the right
+    ///     numbers and lose what np.evaluate is for. Fixed 2026-12-23 by NDW032, whose own tests are <c>EagerOperandTests</c>.
     /// </summary>
     /// <remarks>
-    ///     No diagnostic id is assumed: a report counts when its message names <c>NDExpr</c> or <c>np.evaluate</c>. NDW012 (an
-    ///     array left to the finalizer) may already sit on the same lines for its own reason and does not count.
+    ///     <para>No diagnostic id is assumed: a report counts when its message names <c>NDExpr</c> or <c>np.evaluate</c>. NDW012 (an
+    ///     array left to the finalizer) may already sit on the same lines for its own reason and does not count.</para>
+    ///     <para>A second pin asked for a warning about a number that changes in a tree, <c>np.evaluate((NDExpr)a * t)</c>: its value was
+    ///     compiled into the kernel, 1 to 4 ms and one kernel for each new one. It said that the warning is not needed once the engine brings
+    ///     such numbers to the kernel, as it does since (finding 10, <c>OpenBugs.NDExpr.Literals.cs</c>: a sweep of values finds the
+    ///     program of the first), so there is nothing to warn about and the pin is gone.</para>
     /// </remarks>
     [TestClass]
     public class NDExprOpenBugsTests
@@ -22,26 +25,25 @@ namespace NumSharp.Tests.Build.Analyzer
         private const string Marker = "// report";
 
         // ============================================================================
-        //  MISSING WARNING: a forgotten cast turns the fused call into the statements plus a copy.
+        //  FIXED 2026-12-23 (NDW032): a forgotten cast turns the fused call into the statements plus a copy.
         //
         //  NDArray converts to NDExpr implicitly, so np.evaluate(a * b + c) compiles: C# runs NDArray's operators first, both
         //  temporaries are made, and np.evaluate receives one finished array to copy. The same inside a tree:
         //  (NDExpr)a * b + c * d fuses the first product and computes the second eagerly, and NDExpr.Sum(a * b), the docs'
         //  flagship "no temporary" call with its cast left out, allocates the product. Measured: np.evaluate(a * b + c * d)
         //  is no faster than the plain statements.
-        //  Fix direction: report an NDArray-typed operator or np.* call that is converted to NDExpr inside the arguments of
-        //  np.evaluate or of an NDExpr factory or operator; a plain array reference is the intended use.
+        //  Reported is an operator of NDArray, or a call of an np.* function that has a node, whose result goes straight into an
+        //  expression; a plain array reference is the intended use.
         // ============================================================================
 
         /// <summary>
-        ///     Arithmetic on arrays inside <c>np.evaluate(...)</c> that runs eagerly is reported, on the line that does it and
-        ///     nowhere else.
+        ///     Regression pin (fixed 2026-12-23): arithmetic on arrays inside <c>np.evaluate(...)</c> that runs eagerly is reported, on the
+        ///     line that does it and nowhere else.
         /// </summary>
         /// <returns>The test's task.</returns>
         /// <exception cref="AssertFailedException">The snippet does not compile, an eager line is not reported, or a fused one
         ///     is.</exception>
         [TestMethod]
-        [TestCategory("OpenBugs")]
         public Task EagerArithmeticInsideEvaluate_IsReported() => ReportsExactlyTheMarkedLines("ndexpr_forgotten_cast.cs", new[]
         {
             "using NumSharp;",
@@ -55,43 +57,6 @@ namespace NumSharp.Tests.Build.Analyzer
             "    public static NDArray Fused(NDArray a, NDArray b, NDArray c) => np.evaluate((NDExpr)a * b + c);",
             "    public static NDArray FusedSum(NDArray a, NDArray b) => np.evaluate(NDExpr.Sum((NDExpr)a * b));",
             "    public static NDArray Slices(NDArray a) => np.evaluate((NDExpr)a[\"1:\"] - a[\":-1\"]);",
-            "}",
-        });
-
-        // ============================================================================
-        //  MISSING WARNING: a changing number in a tree is a new kernel per value (finding 10).
-        //
-        //  np.evaluate((NDExpr)a * t) compiles the VALUE of t into the kernel: 1 to 4 ms and one kernel, never freed, per new
-        //  value, where NDArray.Scalar(t) is read as a parameter. The plan's rule (docs/plans/ndexpr-capabilities.md, C10;
-        //  its id NDW019 has been given to another rule since) reports a numeric operand that is not a compile-time constant.
-        //  If the engine starts to hoist literals, this warning is not needed and the test should be removed with it.
-        // ============================================================================
-
-        /// <summary>
-        ///     A number that is not a constant, used as an operand of an expression, is reported; literals, constants and 0-d
-        ///     arrays are not.
-        /// </summary>
-        /// <returns>The test's task.</returns>
-        /// <exception cref="AssertFailedException">The snippet does not compile, a changing number is not reported, or a
-        ///     constant is.</exception>
-        [TestMethod]
-        [TestCategory("OpenBugs")]
-        public Task ChangingNumberInATree_IsReported() => ReportsExactlyTheMarkedLines("ndexpr_changing_number.cs", new[]
-        {
-            "using NumSharp;",
-            "using NumSharp.Backends.Iteration;",
-            "public static class T",
-            "{",
-            "    private const double Half = 0.5;",
-            "    public static NDArray AParameter(NDArray a, double t) => np.evaluate((NDExpr)a * t);                                 // report",
-            "    public static void ALoop(NDArray a, NDArray o)",
-            "    {",
-            "        for (int i = 0; i < 1000; i++)",
-            "            np.evaluate((NDExpr)a + i, @out: o);                                                                        // report",
-            "    }",
-            "    public static NDArray AThreshold(NDArray a, double t) => np.evaluate(NDExpr.Where((NDExpr)a > t, a, 0));             // report",
-            "    public static NDArray ALiteral(NDArray a) => np.evaluate((NDExpr)a * 2.5 + Half);",
-            "    public static NDArray AScalarArray(NDArray a, NDArray t) => np.evaluate((NDExpr)a * t);",
             "}",
         });
 

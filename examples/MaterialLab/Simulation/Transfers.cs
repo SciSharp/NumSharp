@@ -563,15 +563,15 @@ namespace NumSharp.Examples.MaterialLab.Simulation
                 np.evaluate(Sum(k4 * Arr(w9) * gvx * (Arr(Stencil.Jo9) - fy1), 0), @out: g[PField.C01]);
                 np.evaluate(Sum(k4 * Arr(w9) * gvy * (Arr(Stencil.Io9) - fx1), 0), @out: g[PField.C10]);
                 np.evaluate(Sum(k4 * Arr(w9) * gvy * (Arr(Stencil.Jo9) - fy1), 0), @out: g[PField.C11]);
-                // Water fraction and mixture density — two evaluations each, because a reduction must be the ROOT of
-                // an expression; the divisions then run as their own fused passes (into the E0/E1 scratch).
+                // Water fraction and mixture density. Two of the three sums are read twice, so they are evaluated first;
+                // the divisions then run as their own fused passes (into the E0/E1 scratch).
                 var sm = np.evaluate(Sum(Arr(w9) * gm, 0));
                 var sc = np.evaluate(Sum(Arr(w9) * gcl, 0));
                 var sv = np.evaluate(Sum(Arr(w9) * gvol, 0));
                 np.evaluate(Arr(sc) / Maximum(Arr(sm), 1e-30), @out: g[SField.E0]);
                 np.evaluate(Arr(sm) / Maximum(Arr(sv), 1e-30), @out: g[SField.E1]);
                 // Occupancy volume: particles plus the wall lane (the obstacle reads as full, see MpmGrid.LaneWall).
-                np.evaluate(Arr(sv) + np.evaluate(Sum(Arr(w9) * gwall, 0)), @out: g[SField.E2]);
+                np.evaluate(Arr(sv) + Sum(Arr(w9) * gwall, 0), @out: g[SField.E2]);
             }
             var ctx = new GridSampler(grid);
             float* X = g.Ptr(PField.X), Y = g.Ptr(PField.Y), VX = g.Ptr(PField.VX), VY = g.Ptr(PField.VY), T = g.Ptr(PField.Temp);

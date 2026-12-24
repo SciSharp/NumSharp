@@ -37,8 +37,8 @@ namespace NumSharp.Tests
         //  Not pinned: a string front end, threading and a vector twin for a delegate (plan C5), which no NumPy or NumSharp
         //  behaviour defines, and folding of sub-trees that hold only literals, which the JIT already does for the most part
         //  (x * Sin(2.0) takes 1.6 times x * 0.909..., x * Sqrt(2.0) 1.2).
-        //  The plan is docs/plans/ndexpr-capabilities.md. The missing warnings are pinned in
-        //  test/NumSharp.Tests.Build.Analyzer/NDExprOpenBugsTests.cs.
+        //  The plan is docs/plans/ndexpr-capabilities.md. The missing warning about a forgotten cast is NDW032 since 2026-12-23
+        //  (test/NumSharp.Tests.Build.Analyzer/NDExprOpenBugsTests.cs, EagerOperandTests).
         // ============================================================================
 
         /// <summary>

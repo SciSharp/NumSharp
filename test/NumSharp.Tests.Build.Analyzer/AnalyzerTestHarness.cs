@@ -16,8 +16,8 @@ using NumSharp.Build.Analyzer;
 namespace NumSharp.Tests.Build.Analyzer
 {
     /// <summary>
-    ///     Compiles a piece of C# in-process, runs all three NumSharp analyzers over it (the NDW012
-    ///     leak pass, the [NDScoped]-target gate, and the NDW016/NDW017 ownership pass), and exposes
+    ///     Compiles a piece of C# in-process, runs the NumSharp analyzers of every project over it (the NDW012
+    ///     leak pass, the [NDScoped]-target gate, the NDW016/NDW017 ownership pass, and NDW032's), and exposes
     ///     the resulting NDW diagnostics — the engine every analyzer test drives. References are the
     ///     running framework's trusted-platform set plus NumSharp itself (so <c>NDArray</c>/<c>NDScope</c>/
     ///     <c>np</c> resolve exactly as they do in a real build).
@@ -77,7 +77,7 @@ namespace NumSharp.Tests.Build.Analyzer
                 .Where(d => d.Severity == DiagnosticSeverity.Error)
                 .ToImmutableArray();
             var analyzers = ImmutableArray.Create<DiagnosticAnalyzer>(
-                new NDArrayLeakAnalyzer(), new NDScopedTargetAnalyzer(), new NDArrayHolderAnalyzer());
+                new NDArrayLeakAnalyzer(), new NDScopedTargetAnalyzer(), new NDArrayHolderAnalyzer(), new EagerOperandAnalyzer());
             var all = await comp.WithAnalyzers(analyzers).GetAnalyzerDiagnosticsAsync();
             AssertNoAnalyzerException(all, displayPath);
             var ndw = all.Where(d => d.Id.StartsWith("NDW", StringComparison.Ordinal)).ToImmutableArray();
@@ -138,7 +138,7 @@ namespace NumSharp.Tests.Build.Analyzer
                 .ToImmutableArray();
 
             var analyzers = ImmutableArray.Create<DiagnosticAnalyzer>(
-                new NDArrayLeakAnalyzer(), new NDScopedTargetAnalyzer(), new NDArrayHolderAnalyzer());
+                new NDArrayLeakAnalyzer(), new NDScopedTargetAnalyzer(), new NDArrayHolderAnalyzer(), new EagerOperandAnalyzer());
             var withAnalyzers = configOptions is null
                 ? comp.WithAnalyzers(analyzers)
                 : comp.WithAnalyzers(analyzers, new AnalyzerOptions(ImmutableArray<AdditionalText>.Empty, configOptions));
@@ -151,7 +151,7 @@ namespace NumSharp.Tests.Build.Analyzer
         }
 
         /// <summary>
-        ///     Runs the three analyzers over a project of several files compiled as one assembly, with
+        ///     Runs the analyzers over a project of several files compiled as one assembly, with
         ///     Roslyn's callbacks either CONCURRENT (several threads at once, as a real build runs them) or
         ///     SEQUENTIAL (one callback at a time, in Roslyn's own fixed order). The two settings are what a
         ///     determinism test compares: an answer that depends on which callback asked the shared model
@@ -172,7 +172,7 @@ namespace NumSharp.Tests.Build.Analyzer
                 .ToImmutableArray();
 
             var analyzers = ImmutableArray.Create<DiagnosticAnalyzer>(
-                new NDArrayLeakAnalyzer(), new NDScopedTargetAnalyzer(), new NDArrayHolderAnalyzer());
+                new NDArrayLeakAnalyzer(), new NDScopedTargetAnalyzer(), new NDArrayHolderAnalyzer(), new EagerOperandAnalyzer());
             var withAnalyzers = comp.WithAnalyzers(analyzers, new CompilationWithAnalyzersOptions(
                 new AnalyzerOptions(ImmutableArray<AdditionalText>.Empty), onAnalyzerException: null,
                 concurrentAnalysis: concurrentAnalysis, logAnalyzerExecutionTime: false));

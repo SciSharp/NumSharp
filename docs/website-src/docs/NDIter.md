@@ -1711,6 +1711,8 @@ NDArray logs = np.evaluate(np.where(x > 0, np.log(x), 0));
 NDArray colors = np.evaluate(np.take(palette, np.astype(np.clip(x, 0, 255), np.uint8), axis: 0) * 0.5);
 ```
 
+The conversion matters. `np.evaluate(a * b + c)` over arrays compiles too, but C# computes `a * b + c` before the call: the temporaries are made, and only the copy is left for `np.evaluate`. The analyzer in the NumSharp package reports such a line as [NDW032](numsharp-build-compiler.md#ndw032) and says where the cast belongs.
+
 Every function of `np` and `np.strings` that has a node takes an expression, with the parameters it has over arrays. What belongs to a whole evaluation is left to `np.evaluate`: `out`, and the `where` and `dtype` of a ufunc. A call without an expression computes an array, as ever, and one expression anywhere among the operands makes an expression: `np.maximum(0, x)`, `np.where(mask, x, 7)`. What a reduction or a running total works on has to be the expression itself, so the mean of an array under a mask that is an expression is `np.mean((NDExpr)a, where: x > 0)`.
 
 `np.evaluate` compiles an expression on its first call and finds the compiled code again for every expression of the same form, so writing the formula inside a loop is cheap. A loop that keeps its arrays can also keep the compiled handle. It reads what the arrays hold at each call and takes the same keywords:

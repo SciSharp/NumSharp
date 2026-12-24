@@ -372,6 +372,11 @@ are pinned in `NDEvaluateTests.cs`.
   project's own tests have too few such calls.
 - `np.isclose` is a function node with NumPy's dtype rules (`NDExprIsClose`): a number for the reference stays Python's, tolerance
   included, so `np.isclose(float32, 1e300)` is True there and here.
+- `np.evaluate(a * b + c)` over arrays compiles and fuses nothing: C# runs NDArray's operators before the conversion. The analyzer reports it
+  (NDW032, `tools/NumSharp.Build.Analyzer/EagerOperandAnalyzer.cs`), and an np function too when np.evaluate computes it element by element.
+  It tells the others by their generic overload; the seven that have none are named in it, and `EagerOperandTests.EveryFunction_IsOnItsSide`
+  fails when a new function is on the wrong side. A call is reported only when the overload over expressions takes every argument it has (not
+  with an `out=` or a `dtype=`), so the correction in the message compiles; an `np.evaluate` inside an expression is meant.
 
 ## The text of an expression
 

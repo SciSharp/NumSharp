@@ -6,9 +6,9 @@ using Microsoft.CodeAnalysis;
 namespace NumSharp.Build.Analyzer
 {
     /// <summary>
-    ///     What the three NumSharp analyzers know about one compilation - the resolved NumSharp symbols, the
+    ///     What the NumSharp analyzers know about one compilation - the resolved NumSharp symbols, the
     ///     <see cref="NumSharpNameIndex"/>, the <see cref="OwnershipModel"/> and the <see cref="GeneratedCodeFilter"/> -
-    ///     built ONCE and shared by all three.
+    ///     built ONCE and shared by all of them.
     ///     <para>
     ///     Without the sharing each analyzer built its own model (two ownership models bound the same members twice) and
     ///     would build its own name index. The facts are keyed weakly by the compilation, so an IDE that creates a new
