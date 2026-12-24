@@ -16,7 +16,13 @@ using System.Runtime.CompilerServices;
 
 namespace NumSharp.Fourier
 {
-    public sealed unsafe class RfftpF
+    /// <summary>
+    ///     pocketfft's real mixed-radix FFTPACK plan in single precision (<c>rfftp&lt;float&gt;</c>, numpy's float32
+    ///     rfft / irfft loops): the factorization and float twiddles of one length, and the scalar transform of one line
+    ///     (<see cref="Exec"/>). The batched engine runs the same passes on several lines through this plan's
+    ///     <see cref="IRfftpData{TS}"/> view.
+    /// </summary>
+    public sealed unsafe class RfftpF : IRfftpData<float>
     {
         private sealed class FctData
         {
@@ -30,6 +36,24 @@ namespace NumSharp.Fourier
         private readonly List<FctData> fact = new List<FctData>();
 
         public long Length => length;
+
+        // ---- the batched engine's view of this plan (FftBatch<float>.RealExec): the very float twiddle arrays the
+        //      scalar passes read ----
+
+        /// <inheritdoc/>
+        long IRfftpData<float>.Length => length;
+
+        /// <inheritdoc/>
+        int IRfftpData<float>.FactorCount => fact.Count;
+
+        /// <inheritdoc/>
+        long IRfftpData<float>.FactorAt(int k) => fact[k].fct;
+
+        /// <inheritdoc/>
+        ReadOnlySpan<float> IRfftpData<float>.TwiddlesAt(int k) => fact[k].tw;
+
+        /// <inheritdoc/>
+        ReadOnlySpan<float> IRfftpData<float>.ExtraTwiddlesAt(int k) => fact[k].tws;
 
         public RfftpF(long length_)
         {

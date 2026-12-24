@@ -2,6 +2,7 @@ using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 // =============================================================================
 // Port of pocketfft's cfftp<T0> — the complex mixed-radix FFTPACK transform
@@ -17,7 +18,13 @@ using System.Runtime.CompilerServices;
 
 namespace NumSharp.Fourier
 {
-    public sealed unsafe class Cfftp
+    /// <summary>
+    ///     pocketfft's complex mixed-radix FFTPACK plan (<c>cfftp&lt;double&gt;</c>): the factorization and twiddles of
+    ///     one length, and the scalar transform of one line (<see cref="Exec"/>). The batched engine
+    ///     (<see cref="FftBatch{TS}.PassAll"/>) runs the same passes on several lines through this plan's
+    ///     <see cref="ICfftpData{TS}"/> view, so both engines share one set of constants.
+    /// </summary>
+    public sealed unsafe class Cfftp : ICfftpData<double>
     {
         private sealed class FctData
         {
@@ -31,6 +38,26 @@ namespace NumSharp.Fourier
         private readonly List<FctData> fact = new List<FctData>();
 
         public long Length => length;
+
+        // ---- the batched engine's view of this plan (FftBatch<double>.PassAll): the same factors and twiddle
+        //      arrays, reinterpreted (Cmplx and Tw<double> share their layout), so both engines run on one set of
+        //      constants ----
+
+        /// <inheritdoc/>
+        long ICfftpData<double>.Length => length;
+
+        /// <inheritdoc/>
+        int ICfftpData<double>.FactorCount => fact.Count;
+
+        /// <inheritdoc/>
+        long ICfftpData<double>.FactorAt(int k) => fact[k].fct;
+
+        /// <inheritdoc/>
+        ReadOnlySpan<Tw<double>> ICfftpData<double>.TwiddlesAt(int k) => MemoryMarshal.Cast<Cmplx, Tw<double>>(fact[k].tw);
+
+        /// <inheritdoc/>
+        ReadOnlySpan<Tw<double>> ICfftpData<double>.ExtraTwiddlesAt(int k)
+            => fact[k].tws is null ? default : MemoryMarshal.Cast<Cmplx, Tw<double>>(fact[k].tws);
 
         public Cfftp(long length_)
         {

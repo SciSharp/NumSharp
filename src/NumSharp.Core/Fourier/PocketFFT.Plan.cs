@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Numerics;
 
 // =============================================================================
 // Port of pocketfft's pocketfft_c<T0> / pocketfft_r<T0> plan dispatch
@@ -11,12 +12,37 @@ using System.Collections.Concurrent;
 
 namespace NumSharp.Fourier
 {
-    /// <summary>Flexible complex 1-D transform: FFTPACK mixed-radix or Bluestein.</summary>
-    public sealed unsafe class PocketFFTComplexPlan
+    /// <summary>
+    ///     Flexible complex 1-D transform: FFTPACK mixed-radix or Bluestein, chosen from the length alone as pocketfft_c
+    ///     does. <see cref="Exec"/> transforms one line; the batched engine transforms <see cref="Vector{T}.Count"/>
+    ///     lines at once through the <see cref="IBatchedComplexPlan{TS}"/> view, with the same bits per line.
+    /// </summary>
+    public sealed unsafe class PocketFFTComplexPlan : IBatchedComplexPlan<double>
     {
         private readonly Cfftp packplan;
         private readonly Fftblue blueplan;
+
+        /// <summary>The transform length.</summary>
         public long Length { get; }
+
+        /// <inheritdoc/>
+        long IBatchedComplexPlan<double>.BatchScratchLength
+            => packplan != null ? Length : 2 * ((IFftblueData<double>)blueplan).PaddedLength;
+
+        /// <inheritdoc/>
+        FftBatch<double>.C* IBatchedComplexPlan<double>.ExecBatch(FftBatch<double>.C* c, FftBatch<double>.C* scratch, double fct, bool fwd,
+            bool resultMayStayInScratch)
+        {
+            if (packplan != null)
+                return FftBatch<double>.PassAll(packplan, c, scratch, fct, fwd, resultMayStayInScratch);
+            else
+            {
+                // Bluestein's two scratch halves: the convolution buffer, then the inner transforms' ping-pong buffer.
+                long n2 = ((IFftblueData<double>)blueplan).PaddedLength;
+                FftBatch<double>.BlueFft(blueplan, fwd, c, fct, scratch, scratch + n2);
+                return c;
+            }
+        }
 
         public PocketFFTComplexPlan(long length)
         {
@@ -43,12 +69,39 @@ namespace NumSharp.Fourier
         }
     }
 
-    /// <summary>Flexible real 1-D transform: FFTPACK mixed-radix or Bluestein.</summary>
-    public sealed unsafe class PocketFFTRealPlan
+    /// <summary>
+    ///     Flexible real 1-D transform: FFTPACK mixed-radix or Bluestein, chosen from the length alone as pocketfft_r
+    ///     does. <see cref="Exec"/> transforms one line; the batched engine transforms <see cref="Vector{T}.Count"/>
+    ///     lines at once through the <see cref="IBatchedRealPlan{TS}"/> view, with the same bits per line.
+    /// </summary>
+    public sealed unsafe class PocketFFTRealPlan : IBatchedRealPlan<double>
     {
         private readonly Rfftp packplan;
         private readonly Fftblue blueplan;
+
+        /// <summary>The transform length.</summary>
         public long Length { get; }
+
+        /// <inheritdoc/>
+        long IBatchedRealPlan<double>.BatchScratchLength
+            => packplan != null ? (Length + 1) / 2 : Length + 2 * ((IFftblueData<double>)blueplan).PaddedLength;
+
+        /// <inheritdoc/>
+        Vector<double>* IBatchedRealPlan<double>.ExecBatch(Vector<double>* c, FftBatch<double>.C* scratch, double fct, bool r2hc,
+            bool resultMayStayInScratch)
+        {
+            if (packplan != null)
+                // The FFTPACK passes ping-pong between the data and Length lane registers of scratch.
+                return FftBatch<double>.RealExec(packplan, c, (Vector<double>*)scratch, fct, r2hc, resultMayStayInScratch);
+            else
+            {
+                // Bluestein's three scratch parts: the complex sequence (Length), the convolution buffer and the inner
+                // transforms' ping-pong buffer (PaddedLength each).
+                long n2 = ((IFftblueData<double>)blueplan).PaddedLength;
+                FftBatch<double>.BlueExecR(blueplan, c, fct, r2hc, scratch, scratch + Length, scratch + Length + n2);
+                return c;
+            }
+        }
 
         public PocketFFTRealPlan(long length)
         {
