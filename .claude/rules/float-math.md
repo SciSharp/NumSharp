@@ -212,8 +212,9 @@ np.evaluate's nodes all take them (a win-amd64 pin, like hypot: glibc rounds dif
   float32 roundings of the same constants), so those results are NumPy's bits. Inside the band it runs an undocumented
   polynomial (not correctly rounded; every public formula tested was rejected), so the band runs Sun's `s_expm1.c`
   (`NDLog1pExpm1Math.Expm1Sun`, shared with the random samplers' `Generator.Expm1`; float32 rounds the float64 result
-  once): 58% / 57% of in-band inputs equal, never more than 2 (float64) / 3 (float32) ULP away, tiny arguments and -0.0
-  unchanged, a NaN untouched, `-inf` → `-1`. Oracle: branch (S1).
+  once). The original probe matched 58% / 57% of in-band inputs exactly. The [dense float64 study](../../docs/plans/journey5-dense-exp-log.md)
+  found a 3 ULP difference at `0.4054651081079838` on Windows in both engines. The original float32 maximum was also
+  3 ULP. Tiny arguments, -0.0 and NaNs pass through unchanged. `-inf` gives `-1`. The oracle uses branch S1.
 - `np.logaddexp` / `np.logaddexp2` (`NDLogAddExpMath`, NumPy's `npy_logaddexp` statements) run the log1p model, so
   logaddexp is bit-exact at float64 / float32 / float16, the cancellation regime included (the fdlibm log1p it ran before
   was one ULP off, amplified up to 16,384 result ULP near zero). logaddexp2 inherits np.exp2's residual: .NET's

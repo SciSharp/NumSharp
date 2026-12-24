@@ -49,7 +49,7 @@ internal static unsafe partial class DoubleHyperbolic
     internal static V ExpAvx(V a)
     {
         // NDFloatMath.ExpReduced without FMA or AVX2 gather. Callers
-        // restrict accepted lanes to a normal scale (|a| < 512).
+        // keep the scale and any significant correction normal.
         var shift = D(6755399441055744.0);
         var z = Add(Multiply(a, D(184.6649652337873)), shift);
         var kd = Subtract(z, shift);

@@ -8,7 +8,7 @@ from statistics import geometric_mean
 from summarize_float64 import read_run, require, timings
 
 
-def records(folder, host, runtime, tag, selected):
+def records(folder, host, runtime, tag, selected, *, audit=None):
     baseline = candidate = None
 
     def read(name, reverse=False):
@@ -18,7 +18,10 @@ def records(folder, host, runtime, tag, selected):
             require(r["passnum"] == int(reverse), stem + " direction")
             if name == "repeat":
                 require(len(r["rounds"]) == 21, stem + " sample count")
-            require(r["check"] == "exact", f"{stem} case {r['id']} differs from NumPy")
+            if audit is None:
+                require(r["check"] == "exact", f"{stem} case {r['id']} differs from NumPy")
+            else:
+                audit(r, stem)
         return data
 
     def pack(items):
@@ -58,13 +61,13 @@ def records(folder, host, runtime, tag, selected):
                    forward=forward, reverse=reverse, **t)
 
 
-def add_repeats(folder, host, runtime, tag, rows):
+def add_repeats(folder, host, runtime, tag, rows, *, audit=None):
     """Keep all first measurements and validate the separate longer runs."""
     ids = [r["id"] for r in rows if r["gain"] and r["gain"] < .95]
     repeats = {}
     if ids:
         selected = dict(check=[r["id"] for r in rows], repeat=ids)
-        for r in records(folder, host, runtime, tag, selected):
+        for r in records(folder, host, runtime, tag, selected, audit=audit):
             if r["gain"]:
                 require(r["rounds"] == 42, "Expected 21 samples in each order")
                 repeats[r["id"]] = r

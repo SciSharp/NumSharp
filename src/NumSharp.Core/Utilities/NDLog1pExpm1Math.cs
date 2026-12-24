@@ -25,8 +25,8 @@ namespace NumSharp.Utilities
     /// <c>exp(x) - 1</c> (<c>expf(x) - 1f</c> for float32, whose band ends at the float32 roundings of the same constants):
     /// those results are NumPy's bit for bit. Inside the band the UCRT runs an undocumented approximation no public formula
     /// reproduces (see <see cref="Expm1Sun"/>), so the band runs Sun's <c>s_expm1.c</c> — accurate to one ULP of the true
-    /// value, equal to NumPy on about 58% of float64 and 57% of float32 in-band inputs, never more than 2 (float64) / 3
-    /// (float32) ULP from it. A NaN comes back untouched, <c>-0.0</c> keeps its sign, <c>expm1(-inf) = -1</c>.</para>
+    /// value, equal to NumPy on about 58% of float64 and 57% of float32 in-band inputs. The observed maximum was
+    /// 3 ULP at both widths (e.g. 0.4054651081079838 at float64). A NaN comes back untouched, <c>-0.0</c> keeps its sign, <c>expm1(-inf) = -1</c>.</para>
     ///
     /// <para>The naive forms these replace, <c>Exp(x) - 1</c> and <c>Log(1 + x)</c> (also what .NET's <c>ExpM1</c> /
     /// <c>LogP1</c> compute), cancel catastrophically near zero: <c>expm1(1e-8)</c> kept 8 digits, <c>expm1(1e-300)</c>
