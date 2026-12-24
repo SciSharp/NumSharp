@@ -610,6 +610,26 @@ namespace NumSharp.Tests.Backends.Iterators
             output.ToArray<sbyte>().Should().Equal(1, 2, 44, 44);
         }
 
+        /// <summary>A kernel whose one dtype is bool reads what NumPy's cast to bool makes of its operand: a NaN, 0.5 and a 64-bit integer
+        /// whose lower half is 0 are True.</summary>
+        /// <exception cref="Exception">The assertion framework's failure exception for another truth value.</exception>
+        /// <remarks>Regression pin (fixed 2026-12-24): every float16 was read as False, a NaN as False and a decimal without its fraction.</remarks>
+        [NDScoped]
+        [TestMethod]
+        public void OneDtypeKernel_OfBools_TakesTheCastToBool()
+        {
+            using var scope = new AssertionScope();
+            foreach (var dtype in Dtypes)
+            {
+                double large = dtype is NPTypeCode.Int64 or NPTypeCode.UInt64 ? 1L << 32 : 256;
+                NDArray x = np.array(new[] { 0, -0.0, 1, 0.5, -3, large, dtype == NPTypeCode.Decimal ? 7 : double.NaN }).astype(dtype), output = np.zeros(new Shape(7), np.@bool);
+                using (var iter = NDIterRef.MultiNew(2, new[] { x, output }, NDIterGlobalFlags.EXTERNAL_LOOP, NPY_ORDER.NPY_KEEPORDER, NPY_CASTING.NPY_UNSAFE_CASTING,
+                           new[] { NDIterPerOpFlags.READONLY, NDIterPerOpFlags.WRITEONLY }))
+                    iter.ExecuteExpression(NDExpr.Input(0), new[] { dtype }, NPTypeCode.Boolean);
+                output.ToArray<bool>().Should().Equal(x.astype(np.@bool).ToArray<bool>(), "over {0}", dtype);
+            }
+        }
+
         // ---------------------------------------------------------------------
         // Text
         // ---------------------------------------------------------------------

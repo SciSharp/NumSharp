@@ -966,9 +966,9 @@ namespace NumSharp.Backends.Iteration
         //     evaluation like an array: numbered by binding, loaded once by the
         //     kernel's prologue (NDExpr.Callees.cs). No table keeps it.
         //   * SIMD is always disabled for trees containing a CallNode.
-        //   * Argument values are auto-converted from `ctx.OutputType` to each
-        //     parameter's dtype; the return value is converted back to
-        //     `ctx.OutputType` before leaving the node.
+        //   * Argument values are auto-converted from their own dtype (`ctx.OutputType` in a kernel of one dtype) to each
+        //     parameter's, as a cast does: anything but 0 is true for a bool, a NaN too. The return value is converted to the
+        //     node's dtype before leaving it.
 
         /// <summary>Invoke a static method (no target).</summary>
         public static NDExpr Call(System.Reflection.MethodInfo method, params NDExpr[] args)
@@ -3800,8 +3800,13 @@ namespace NumSharp.Backends.Iteration
                 ctx.EmitScalar(il, _args[i]);
                 // Each arg leaves its own resolved dtype on the stack
                 // (== ctx.OutputType in legacy mode) — convert to the
-                // method's parameter dtype if different.
-                DirectILKernelGenerator.EmitConvertTo(il, ctx.TypeOf(_args[i]), _signature.Parameters[i]);
+                // method's parameter dtype if different. For a bool that is a truth test, and the JIT inlines a small method
+                // with its branches: the test is the one that they cannot conclude anything wrong from.
+                NPTypeCode from = ctx.TypeOf(_args[i]), to = _signature.Parameters[i];
+                if (to == NPTypeCode.Boolean && from != NPTypeCode.Boolean)
+                    WhereNode.EmitTruth(il, from);
+                else
+                    DirectILKernelGenerator.EmitConvertTo(il, from, to);
             }
 
             // A delegate has settled which override it runs, so a virtual call could reach another one.

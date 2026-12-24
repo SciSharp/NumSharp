@@ -1,5 +1,7 @@
 using System;
+using System.Linq;
 using System.Reflection;
+using AwesomeAssertions.Execution;
 using NumSharp.Backends.Iteration;
 using NumSharp.Backends.Kernels;
 
@@ -644,6 +646,60 @@ namespace NumSharp.Tests.Backends.Iterators
         }
 
         // =====================================================================
+        // A bool parameter
+        // =====================================================================
+
+        /// <summary>
+        ///     A bool parameter takes what NumPy's cast to bool makes of the argument, for every dtype: anything but 0 is true, a NaN, 0.5
+        ///     and a complex number with one part included.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception for another truth value.</exception>
+        /// <remarks>Regression pin (fixed 2026-12-24): a float16 was false whatever it was, a NaN of the wider floats too, and a decimal
+        ///     below 1.</remarks>
+        [NDScoped]
+        [TestMethod]
+        public void Call_BoolParameter_IsTheCastToBool()
+        {
+            var values = new[] { 0.0, -0.0, 1, 2, 0.5, -3, 256, 65536, 1e-7, double.NaN, double.PositiveInfinity, double.NegativeInfinity };
+            using var scope = new AssertionScope();
+            foreach (var dtype in new[]
+                     {
+                         NPTypeCode.Boolean, NPTypeCode.SByte, NPTypeCode.Byte, NPTypeCode.Int16, NPTypeCode.UInt16, NPTypeCode.Char, NPTypeCode.Int32, NPTypeCode.UInt32,
+                         NPTypeCode.Int64, NPTypeCode.UInt64, NPTypeCode.Half, NPTypeCode.Single, NPTypeCode.Double, NPTypeCode.Decimal, NPTypeCode.Complex,
+                     })
+            {
+                NDArray x = np.array(dtype == NPTypeCode.Decimal ? values.Where(double.IsFinite).ToArray() : values).astype(dtype);
+                var expected = x.astype(np.@bool).astype(np.int32).ToArray<int>();
+                int one = 1;
+                np.evaluate(NDExpr.Call(StaticHelpers.IsSet, x)).ToArray<int>().Should().Equal(expected, "a static method over {0}", dtype);
+                np.evaluate(NDExpr.Call((bool b) => b ? one : 0, x)).ToArray<int>().Should().Equal(expected, "a closure over {0}", dtype);
+                np.evaluate(NDExpr.Call(StaticHelpers.IsSet, (NDExpr)x + 0)).ToArray<int>().Should().Equal(expected, "a sum over {0}", dtype);
+            }
+
+            np.evaluate(NDExpr.Call(StaticHelpers.IsSet, np.array(new[] { 0L, 1L << 32, long.MinValue }))).ToArray<int>().Should().Equal(new[] { 0, 1, 1 }, "the upper half of 64 bits counts");
+            np.evaluate(NDExpr.Call(StaticHelpers.IsSet, np.array(new[] { new System.Numerics.Complex(0, 2), new System.Numerics.Complex(0, 0) }))).ToArray<int>().Should().Equal(new[] { 1, 0 }, "an imaginary part counts");
+        }
+
+        /// <summary>
+        ///     A method that the JIT inlines branches on its bool parameter, and inside on another number: the complement of a comparison is
+        ///     true for both of its values.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception for another value.</exception>
+        /// <remarks>Regression pin (fixed 2026-12-24): 1 for every p, on .NET 8 to 11
+        ///     (<c>NDEvaluateRouteTests.ComplementsOfComparisons_DecideBranches</c>).</remarks>
+        [NDScoped]
+        [TestMethod]
+        public void Call_BoolParameter_OfAComplement_KeepsTheBranchInside()
+        {
+            NDArray p = np.array(new uint[] { 0, 1, 2, 45 });
+            NDExpr positive = NDExpr.Sign(p);
+            using var scope = new AssertionScope();
+            np.evaluate(NDExpr.Call(StaticHelpers.Pick, ~positive, p)).ToArray<uint>().Should().Equal(1, 1, 2, 45);
+            np.evaluate(NDExpr.Call(StaticHelpers.Pick, NDExpr.BitwiseXor(positive, 3), p)).ToArray<uint>().Should().Equal(1, 1, 2, 45);
+            np.evaluate(NDExpr.Call(StaticHelpers.Pick, positive, p)).ToArray<uint>().Should().Equal(0, 1, 2, 45);
+        }
+
+        // =====================================================================
         // Float32 (MathF) overload
         // =====================================================================
 
@@ -672,6 +728,18 @@ namespace NumSharp.Tests.Backends.Iterators
     internal static class StaticHelpers
     {
         public static double DoubleIt(double x) => x * 2;
+
+        /// <summary>What a bool parameter was.</summary>
+        /// <param name="b">The parameter.</param>
+        /// <returns>1 for true.</returns>
+        public static int IsSet(bool b) => b ? 1 : 0;
+
+        /// <summary>A branch on the parameter, and one on a number inside it.</summary>
+        /// <param name="b">Whether to look at <paramref name="p"/>.</param>
+        /// <param name="p">The number.</param>
+        /// <returns>The number, 1 for 0; 0 when <paramref name="b"/> is false.</returns>
+        public static uint Pick(bool b, uint p) => b ? p != 0 ? p : 1u : 0u;
+
         public static void VoidMethod(double x) { /* no return */ }
         public static int StringLength(string s) => s.Length;  // unsupported param type
     }

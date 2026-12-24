@@ -14,11 +14,9 @@ namespace NumSharp.Backends
         //     for ufunc logical_X". bool is safe-castable to every dtype, so a provided out never fails
         //     the same_kind out-cast — which is why composing over the bitwise engine (whose out-cast
         //     error would name "bitwise_and") is fully NumPy-faithful: that error can never fire.
-        //   • The inputs are reduced to their truth value (nonzero) first, then combined. A fused
-        //     "nonzero(a) OP nonzero(b)" IL kernel would need EmitConvertTo(float->bool), which mixes an
-        //     int-0 compare against a float on the IL stack — a landmine — so the truth reduction stays
-        //     the proven `x != 0` comparison (NaN is truthy: `nan != 0` is True, matching NumPy) and the
-        //     bitwise engine with out=/where= does the combine + masked write in one validated path.
+        //   • The inputs are reduced to their truth value (nonzero) first, then combined. The truth reduction is the
+        //     `x != 0` comparison (NaN is truthy: `nan != 0` is True, matching NumPy) and the bitwise engine with
+        //     out=/where= does the combine + masked write in one validated path.
         // Return type is NDArray (not NDArray<bool>) to match the comparison-op shape: a plain call still
         // yields a bool array, but out=<numeric> returns that numeric out (True->1).
         //

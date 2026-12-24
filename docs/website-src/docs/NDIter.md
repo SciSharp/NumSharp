@@ -267,7 +267,7 @@ These are observed current-state boundaries, not target behavior:
 | `np.nested_iters(..., order: 'A')` without `multi_index` | Resolves each axis-group traversal from Any-order rules | Six of 48 probed 3-D axis partitions produced a different value stream; C/F/K matched in that matrix | Prefer explicit `C`, `F`, or `K`, or track `multi_index` when coordinates define the contract |
 | `BUFFERED + REDUCE + WRITEMASKED` write-back | Supported for valid masks | Construction succeeds, write-back throws `NotSupportedException` | Use unbuffered masked reduction or separate the mask/reduction pass |
 | Low-level `GetInnerLoopSizePtr()` on 0-d | C API callers use the scalar protocol | Direct call addresses `Shape[-1]`; managed/typed/`ForEach` paths guard it | For `NDim == 0`, use `count = 1` and stride `0` |
-| `NDExpr.Call` signature dtypes | Python callables are dynamically typed | Supports 12 CLR numeric signatures; rejects `SByte`, `Half`, and `Complex` parameters/returns | Compose built-in nodes or use Tier 3B/3A for those types |
+| `NDExpr.Call` signature dtypes | Python callables are dynamically typed | The parameters and the return value have C# types, one of the 15 dtypes each | An argument is cast to its parameter's dtype: anything but 0 is `true` for a `bool`, a NaN too |
 
 ---
 

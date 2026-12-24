@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
+using NumSharp.Backends.Iteration;
 using NumSharp.Utilities;
 
 // =============================================================================
@@ -1184,8 +1185,16 @@ namespace NumSharp.Backends.Kernels
         }
 
         /// <summary>
-        /// Emit type conversion from source to target type.
+        /// Emits the conversion of the value on the stack from one dtype to another, as NumPy's unsafe cast does it: the operand
+        /// conversion of every kernel over two dtypes.
         /// </summary>
+        /// <param name="il">The kernel's IL stream; the value of dtype <paramref name="from"/> is on top of its stack.</param>
+        /// <param name="from">The value's dtype.</param>
+        /// <param name="to">The dtype it is replaced by. To bool is a test against 0: anything else is True, a NaN and 0.5 too.</param>
+        /// <remarks>
+        /// A condition that a kernel branches on is not this conversion but <see cref="WhereNode.EmitTruth"/>, whose zero the JIT does
+        /// not know: from a plain test of an integer it can conclude something wrong about a later one.
+        /// </remarks>
         internal static void EmitConvertTo(ILGenerator il, NPTypeCode from, NPTypeCode to)
         {
             if (from == to)
@@ -1202,6 +1211,15 @@ namespace NumSharp.Backends.Kernels
                 il.Emit(OpCodes.Ldc_I4_0);
                 il.Emit(OpCodes.Cgt_Un);    // value = (value != 0) ? 1 : 0
                 from = NPTypeCode.Byte;      // continue the conversion from a clean 0/1 byte
+            }
+
+            // To bool is a test against 0 at the value's own dtype: NumPy's cast makes a NaN and 0.5 True, and a complex number
+            // of which either part is not 0. Two opcodes at the end do it for an integer.
+            if (to == NPTypeCode.Boolean && from is NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Double or NPTypeCode.Decimal or NPTypeCode.Complex)
+            {
+                WhereNode.EmitPushZeroPublic(il, from);
+                EmitComparisonOperation(il, ComparisonOp.NotEqual, from);
+                return;
             }
 
             // Special case: decimal conversions require method calls
@@ -1233,8 +1251,10 @@ namespace NumSharp.Backends.Kernels
             switch (to)
             {
                 case NPTypeCode.Boolean:
-                    // Convert to bool: != 0
+                    // Convert to bool: != 0. IL compares two values of one width (CoreCLR would widen the 0 itself).
                     il.Emit(OpCodes.Ldc_I4_0);
+                    if (from is NPTypeCode.Int64 or NPTypeCode.UInt64)
+                        il.Emit(OpCodes.Conv_I8);
                     il.Emit(OpCodes.Cgt_Un);
                     break;
                 case NPTypeCode.Byte:
@@ -1416,15 +1436,7 @@ namespace NumSharp.Backends.Kernels
             }
             else
             {
-                // Convert from decimal - need to handle bool/char
-                if (to == NPTypeCode.Boolean)
-                {
-                    // decimal -> int -> bool (compare with 0)
-                    il.EmitCall(OpCodes.Call, CachedMethods.DecimalToInt32, null);
-                    il.Emit(OpCodes.Ldc_I4_0);
-                    il.Emit(OpCodes.Cgt_Un);
-                    return;
-                }
+                // Convert from decimal - need to handle char (a bool is tested by EmitConvertTo)
                 if (to == NPTypeCode.Char)
                 {
                     // decimal -> int -> char
