@@ -67,8 +67,9 @@ namespace NumSharp.Backends
                 var whole = StatementOperand(viewed, inputs, out owned1, out owned2);
                 // The real part of real numbers is the array itself. A call releases what it computed, so the caller's array becomes a
                 // view here; anything else is this call's own already.
-                if (whole.GetTypeCode != NPTypeCode.Complex)
+                if (whole.GetTypeCode != NPTypeCode.Complex && !operand.ViewsImaginaryParts)
                     return owned1 ??= new NDArray(whole.Storage.Alias()) { TensorEngine = whole.TensorEngine };
+                // (Real numbers get here by way of np.real(np.imag(x)): their imaginary part is a new array of zeros, and that is what is viewed.)
                 var part = operand.ViewsImaginaryParts ? whole.imag : whole.real;
                 // The view keeps the memory. What it was taken from can go.
                 owned1?.Dispose();

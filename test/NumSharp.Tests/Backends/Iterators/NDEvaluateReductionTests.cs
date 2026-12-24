@@ -503,6 +503,51 @@ namespace NumSharp.Tests.Backends.Iterators
         }
 
         /// <summary>
+        ///     Parts of parts, over real and over complex numbers: np.real of a real array is that array, np.imag of one is an array of zeros, and a
+        ///     chain of the two can have either anywhere. What reads such a value gets a view of the array that was computed, where there is one, so
+        ///     every kind of reader is asked about every chain.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception for another value, dtype or layout.</exception>
+        /// <remarks>Regression pin (fixed 2026-12-24): <c>np.evaluate(NDExpr.Max(NDExpr.Real(NDExpr.Imag((NDExpr)x * 2))))</c> over real numbers
+        ///     was the maximum of <c>x * 2</c> and not 0. The random expressions of <c>NDEvaluateRouteTests</c> have such a chain once in
+        ///     20,000.</remarks>
+        [NDScoped]
+        [TestMethod]
+        public void PartsOfParts_AreNumPys()
+        {
+            var readers = new (string Name, Func<NDExpr, NDExpr> Node, Func<NDArray, NDArray> Function)[]
+            {
+                ("sum", e => NDExpr.Sum(e), v => np.sum(v)), ("sum 0", e => NDExpr.Sum(e, 0), v => np.sum(v, 0)), ("max", e => NDExpr.Max(e), v => np.max(v)), ("max -1", e => NDExpr.Max(e, -1), v => np.max(v, -1)),
+                ("argmax", e => NDExpr.ArgMax(e), v => np.array(np.argmax(v))), ("mean 1", e => NDExpr.Mean(e, 1), v => np.mean(v, 1)), ("var", e => NDExpr.Var(e), v => np.var(v)), ("any 0", e => NDExpr.Any(e, 0), v => np.any(v, 0)),
+                ("count_nonzero 0", e => NDExpr.CountNonzero(e, 0), v => np.count_nonzero(v, 0)), ("median 0", e => NDExpr.Median(e, 0), v => np.median(v, 0)), ("cumsum 1", e => NDExpr.CumSum(e, 1), v => np.cumsum(v, 1)),
+                ("average", e => NDExpr.Average(e, 0, weights: e * 0 + 1), v => np.average(v, 0, weights: v * 0 + 1)), ("take", e => NDExpr.Take(e, 3), v => np.take(v, 3)), ("a formula", e => e + 1, v => v + 1),
+                ("shifted", e => NDExpr.CumSum(NDExpr.Shift(e, 1), 0), v => np.cumsum(v[":, :-1"], 0)),
+            };
+            var parts = new (string Name, Func<NDExpr, NDExpr> Node, Func<NDArray, NDArray> Function)[] { ("real", NDExpr.Real, v => np.real(v)), ("imag", NDExpr.Imag, v => np.imag(v)) };
+            var chains = parts.Select(p => new[] { p }).ToList();
+            for (int k = 0; k < chains.Count && chains[k].Length < 3; k++)
+                chains.AddRange(parts.Select(p => chains[k].Append(p).ToArray()));
+            chains.Should().HaveCount(14);
+
+            using var scope = new AssertionScope();
+            foreach (var dtype in new[] { NPTypeCode.Boolean, NPTypeCode.Int32, NPTypeCode.Half, NPTypeCode.Double, NPTypeCode.Complex })
+            {
+                NDArray x = Values(new[] { 4, 6 }, dtype, 7);
+                if (dtype == NPTypeCode.Complex)
+                    x = x + Values(new[] { 4, 6 }, NPTypeCode.Double, 8) * new System.Numerics.Complex(0, 1);
+                foreach (var (what, tree, value) in new (string, NDExpr, NDArray)[] { ("an array", x, x), ("a computed one", (NDExpr)x + x, x + x), ("a transposed one", (NDExpr)x.T + x.T, x.T + x.T) })
+                    foreach (var chain in chains)
+                    {
+                        // The first of a chain is the innermost.
+                        var node = chain.Aggregate(tree, (e, part) => part.Node(e));
+                        var part = chain.Aggregate(value, (v, p) => p.Function(v));
+                        foreach (var reader in readers)
+                            Outcome(() => np.evaluate(reader.Node(node))).Should().Be(Outcome(() => reader.Function(part)), "{0} of {1} of {2}, {3}", reader.Name, string.Join(" of ", Enumerable.Reverse(chain).Select(p => p.Name)), what, dtype);
+                    }
+            }
+        }
+
+        /// <summary>
         ///     Over the parts of complex numbers NumPy's loops go in steps of two numbers, and which of several NaN np.max gives, or
         ///     which of two zeros np.nanmax and np.fmax, depends on that. The parts of an operand and of a computed array give the
         ///     statement's choice.
