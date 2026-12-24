@@ -42,54 +42,6 @@ internal static unsafe partial class DoubleInverseHyperbolic
         return T.Op == UnaryOp.Atanh ? v * Four(0.5) : v;
     }
 
-    // Reuse the existing Arm log table and polynomial from DoubleLogarithm.
-    // For kernels without fused multiply-add reduce around c = 1 / inv
-    // using a two-part center, retaining the low bits after z - c.
-    private static class Centers
-    {
-        internal static readonly double[] High = new double[128], Low = new double[128];
-        static Centers()
-        {
-            for (int i = 0; i < 128; i++)
-            {
-                double inv = LogReductionData.NaturalInverse[i], h = 1 / inv;
-                High[i] = h;
-                Low[i] = Math.FusedMultiplyAdd(-h, inv, 1) / inv;
-            }
-        }
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static V Gather(double* table, Vector256<long> index) =>
-        Vector256.Create(table[index.GetElement(0)], table[index.GetElement(1)],
-                         table[index.GetElement(2)], table[index.GetElement(3)]);
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static V NaturalFour(V value)
-    {
-        fixed (double* inverse = LogReductionData.NaturalInverse, centers = LogReductionData.NaturalCenter,
-            hi = Centers.High, low = Centers.Low)
-        {
-            var bits = value.AsInt64();
-            var tmp = bits - Vector256.Create(0x3fe6000000000000L);
-            var z = (bits - (tmp & Vector256.Create(-1L << 52))).AsDouble();
-            var m = Four(4503599627370496.0);
-            var k = Subtract(Or((tmp >>> 52).AsDouble(), m), m);
-            var idx = (tmp >>> 45) & Vector256.Create(127L);
-            var inv = Gather(inverse, idx);
-            var center = Gather(centers, idx);
-            var r = Multiply(Subtract(Subtract(z, Gather(hi, idx)), Gather(low, idx)), inv);
-            var r2 = Multiply(r, r);
-            var h = Add(Multiply(k, Four(0.6931471805598903)), center);
-            var sum = Add(h, r);
-            var lo = Add(Multiply(k, Four(5.497923018708371e-14)), Add(Subtract(h, sum), r));
-            lo = Add(Multiply(r2, Four(-0.5000000000000001)), lo);
-            var p = Add(Multiply(r, Four(-0.2499999999622955)), Four(0.33333333331825593));
-            var q = Add(Multiply(r, Four(-0.16667054827627667)), Four(0.20000304511814496));
-            return Add(sum, Add(Multiply(Multiply(r2, r), Add(Multiply(r2, q), p)), lo));
-        }
-    }
-
     // Four lanes of the same non-fused log1p reduction as the scalar
     // Linux AVX implementation. The caller supplies a nonnegative argument.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -161,7 +113,7 @@ internal static unsafe partial class DoubleInverseHyperbolic
             bad = Or(bad, AndNot(upper, small));
         }
         if (mask == 0) return v;
-        return BlendVariable(v, NaturalFour(high), upper);
+        return BlendVariable(v, DoubleExpLogFour.LinuxLog(high), upper);
     }
 
     // Never use the value of a rejected lane as an input to a square root,

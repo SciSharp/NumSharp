@@ -753,8 +753,8 @@ namespace NumSharp.Backends
                 ((System.Runtime.Intrinsics.X86.Avx2.IsSupported && System.Runtime.Intrinsics.X86.Fma.IsSupported) ||
                  op is UnaryOp.Cbrt or UnaryOp.Log10 or UnaryOp.Expm1 ||
                  (inputType == NPTypeCode.Double &&
-                  op is UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Asinh or UnaryOp.Acosh or UnaryOp.Atanh
-                      or UnaryOp.ASin or UnaryOp.ACos or UnaryOp.Tan or UnaryOp.Sin or UnaryOp.Cos or UnaryOp.ATan)) &&
+                  op is UnaryOp.Exp or UnaryOp.Log or UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Asinh
+                      or UnaryOp.Acosh or UnaryOp.Atanh or UnaryOp.ASin or UnaryOp.ACos or UnaryOp.Tan or UnaryOp.Sin or UnaryOp.Cos or UnaryOp.ATan)) &&
                 resultShape.IsContiguous && nd.ndim is 1 or 2 && nd.size >= 512 && nd.Shape.dimensions[^1] >= 64)
             {
                 bool enabled = (inputType == NPTypeCode.Single && SingleAngles.Supports(op)) ||

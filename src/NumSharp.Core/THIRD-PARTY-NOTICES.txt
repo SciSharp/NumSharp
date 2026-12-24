@@ -1,10 +1,10 @@
 AMD AOCL-LibM
 =============
 
-The four-lane Windows angle kernels use polynomial and rational approximations and
+The four-lane Windows kernels use polynomial and rational approximations and
 reductions adapted from AMD AOCL-LibM, revision
-155b5ab00879dd0d4fcf89aa602415ced5546218, src/ref/{asin,acos,tan,atan}.c
-and src/isa/avx2/include/trig_func.h.
+155b5ab00879dd0d4fcf89aa602415ced5546218, src/ref/{asin,acos,tan,atan}.c,
+src/isa/avx2/include/trig_func.h and src/isa/avx2/masm/{exp,log}_fma3.asm.
 https://github.com/amd/aocl-libm-ose
 
 Copyright (C) 2008-2022 Advanced Micro Devices, Inc. All rights reserved.
