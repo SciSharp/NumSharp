@@ -28,13 +28,9 @@ namespace NumSharp.Backends.Unmanaged
         /// </summary>
         /// <param name="count">The length in objects of <typeparamref name="T"/> and not in bytes.</param>
         /// <remarks>
-        ///     Does claim ownership since allocation is publicly. Routes through
-        ///     <see cref="SizeBucketedBufferPool.Take"/> so recently-freed
-        ///     buffers of matching size are reused — eliminates the
-        ///     ~500 µs first-touch / kernel-mode page-fault cost for the
-        ///     dominant element-wise binary-op output allocation pattern,
-        ///     which lets routed binary ops cross from NumPy-parity into
-        ///     NumPy-better territory.
+        ///     Owns uninitialized storage. Below the bucket limit, take from the ordinary pool.
+        ///     Larger results can reuse the single bounded slot shared with fills and matrices.
+        ///     Neither route promises zeroes. Only the last owner returns the storage.
         /// </remarks>
         [MethodImpl(Optimize)]
         public UnmanagedMemoryBlock(long count)
@@ -43,10 +39,20 @@ namespace NumSharp.Backends.Unmanaged
             // so the corruption is silent. See AllocationGuard.
             AllocationGuard.CheckElementCount(count, InfoOf<T>.Size);
             var bytes = BytesCount = count * InfoOf<T>.Size;
-            var ptr = SizeBucketedBufferPool.Take(bytes);
-            _disposer = new OwningDisposer(ptr, bytes);
-            Address = (T*)ptr;
             Count = count;
+            if (bytes >= SizeBucketedBufferPool.MaxPoolableBytes && bytes <= SizeBucketedBufferPool.MaxFilledBytes &&
+                !SizeBucketedBufferPool.GuardPagesEnabled)
+            {
+                var ptr = SizeBucketedBufferPool.TakeFilled(bytes);
+                Address = (T*)ptr;
+                _disposer = new OwningDisposer(ptr, bytes, Disposer.AllocationType.Filled);
+            }
+            else
+            {
+                var ptr = SizeBucketedBufferPool.Take(bytes);
+                Address = (T*)ptr;
+                _disposer = new OwningDisposer(ptr, bytes);
+            }
         }
 
         /// <summary>
@@ -169,17 +175,7 @@ namespace NumSharp.Backends.Unmanaged
                 this = AllocateZeroed(count);
                 return;
             }
-            if (bytes >= SizeBucketedBufferPool.MaxPoolableBytes && bytes <= SizeBucketedBufferPool.MaxFilledBytes &&
-                !SizeBucketedBufferPool.GuardPagesEnabled)
-            {
-                var ptr = SizeBucketedBufferPool.TakeFilled(bytes);
-                Count = count;
-                BytesCount = bytes;
-                Address = (T*)ptr;
-                _disposer = new OwningDisposer(ptr, bytes, Disposer.AllocationType.Filled);
-            }
-            else
-                this = new UnmanagedMemoryBlock<T>(count);
+            this = new UnmanagedMemoryBlock<T>(count);
             FillNew(fill);
         }
 
@@ -1555,7 +1551,7 @@ namespace NumSharp.Backends.Unmanaged
             /// <param name="address">Its address, from <see cref="SizeBucketedBufferPool"/>.</param>
             /// <param name="bytesCount">The bytes it was taken with, which select where it goes back to.</param>
             /// <param name="type"><see cref="Disposer.AllocationType.Native"/> for an ordinary buffer,
-            ///     <see cref="Disposer.AllocationType.Filled"/> for the slot of large fills.</param>
+            ///     <see cref="Disposer.AllocationType.Filled"/> for the shared exact-size slot.</param>
             public OwningDisposer(IntPtr address, long bytesCount, AllocationType type = AllocationType.Native) : base(address, bytesCount, type) { }
 
             /// <inheritdoc cref="Disposer(IntPtr, long, bool)"/>

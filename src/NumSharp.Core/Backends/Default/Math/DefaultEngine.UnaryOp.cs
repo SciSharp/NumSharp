@@ -306,7 +306,7 @@ namespace NumSharp.Backends
             // operation. Most calls can finish before compiling any IL.
             if (WideTableFor(op, inputType, outputType, s.size) is { } wide)
             {
-                var dense = NewUnaryResult(op, outputType, CanonicalResultShape(s, isF));
+                var dense = NewArray(outputType, CanonicalResultShape(s, isF), false);
                 wide.ApplyWide(key, (byte*)nd.Address + s.offset * nd.dtypesize, (double*)dense.Address, s.size);
                 GC.KeepAlive(nd);
                 return dense;
@@ -327,7 +327,7 @@ namespace NumSharp.Backends
             // rather than cloning dims + recomputing strides/flags. isF implies a strictly
             // column-major input (ndim > 1).
             Shape resultShape = IsClassification(op) ? ClassificationOutputShape(nd) : CanonicalResultShape(s, isF);
-            var result = NewUnaryResult(op, outputType, resultShape);
+            var result = NewArray(outputType, resultShape, false);
             if (result.size == 0)
                 return result;
 
@@ -726,7 +726,7 @@ namespace NumSharp.Backends
             Shape resultShape = inputStrictF
                 ? new Shape(cleanShape.dimensions, 'F', copy: false)
                 : cleanShape;
-            var result = NewUnaryResult(op, outputType, resultShape);
+            var result = NewArray(outputType, resultShape, false);
 
             var order = inputStrictF
                 ? NPY_ORDER.NPY_FORTRANORDER
@@ -880,16 +880,6 @@ namespace NumSharp.Backends
 
             return result;
         }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private NDArray NewUnaryResult(UnaryOp op, NPTypeCode outputType, Shape shape)
-            => shape.size >= Unmanaged.Pooling.SizeBucketedBufferPool.MaxPoolableBytes / 16 &&
-               (Logarithms.IsLog(op) || Exponentials.IsExp(op) || op is
-                   UnaryOp.Sqrt or UnaryOp.Cbrt or UnaryOp.Square or UnaryOp.Reciprocal or
-                   UnaryOp.Sin or UnaryOp.Cos or UnaryOp.Tan or UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Tanh or
-                   UnaryOp.ASin or UnaryOp.ACos or UnaryOp.ATan or UnaryOp.Asinh or UnaryOp.Acosh or UnaryOp.Atanh)
-                ? NDArray.NewNumericOverwriteBuffer(outputType, shape, this)
-                : NewArray(outputType, shape, false);
 
         [SkipLocalsInit]
         private static unsafe bool TryStridedRealMath<T>(NDArray nd, NDArray result, UnaryOp op) where T : unmanaged

@@ -76,8 +76,9 @@ namespace NumSharp.Backends.Unmanaged.Pooling
     ///       4 KiB floor by 96 bytes, and every 4M-element output (16–32 MiB)
     ///       missed the old 1 MiB cap, paying ~2× in demand-zero page faults
     ///       per call (in-place toggle-verified: P1 contig add 4M 3.37→1.74 ms).
-    ///     • Above the cap: no pooling. Huge buffers are rare and the memory
-    ///       cost of keeping them around dwarfs the alloc-cost savings.
+    ///     • At and above the cap there are no per-size buckets. Uninitialized
+    ///       blocks can reuse one exact-size slot, shared with fills and matrices.
+    ///       Zero-initialized blocks still use the zero allocator.
     ///     • Per-bucket caps are DYNAMIC (Wave 2.5): finalizer-driven returns
     ///       arrive in one burst per collection — up to a whole pacing window
     ///       of buffers at once. The old flat cap of 8 discarded ~95% of each
@@ -160,7 +161,7 @@ namespace NumSharp.Backends.Unmanaged.Pooling
             int mb => mb * (1L << 20)
         };
 
-        // Scalar fills and dense square matrices share one slot. Increasing MaxPoolableBytes instead would
+        // Uninitialized blocks, scalar fills and dense square matrices share one slot. Raising MaxPoolableBytes would
         // keep multiple large blocks for EVERY distinct size and change the cost model of zeros/tri.
         internal static readonly long MaxFilledBytes = Math.Min(
             Math.Clamp(EnvVars.FillCacheMB, 0, 256) * (1L << 20),
@@ -170,7 +171,7 @@ namespace NumSharp.Backends.Unmanaged.Pooling
         private static IntPtr _filled;
         private static long _lastFillBytes;
 
-        // Scalar fills completely overwrite the destination. Matrices request zero
+        // Uninitialized blocks can accept arbitrary contents. Matrices request zero
         // backing on a miss so cold callers only need to touch nonzero entries.
         internal static IntPtr TakeFilled(long bytes)
         {
@@ -245,8 +246,8 @@ namespace NumSharp.Backends.Unmanaged.Pooling
         /// <remarks>
         ///     Measured, not guessed. Timing the two strategies for <c>tril</c> across 0.8 MB → 200 MB shows a sharp cliff
         ///     at 64 MiB: at 64 MB write-once takes 6.0 ms vs zeros+blit's 11.0 ms, while at 72 MB it inverts to 18.9 ms vs
-        ///     13.5 ms. The cliff is this pool's window (<see cref="MaxPoolableBytes"/>): past it the allocator hands out
-        ///     fresh (OS-zeroed) pages, so there the zero fill costs nothing and only the retained part need be touched;
+        ///     13.5 ms. Past the ordinary bucket window (<see cref="MaxPoolableBytes"/>) a zeroed allocation gets
+        ///     fresh pages even if the shared slot holds a dirty block, so only the retained part need be touched;
         ///     below it the memory is recycled and pre-zeroing doubles the traffic. The policy lives beside the window
         ///     because it is a fact about this allocator, not about the functions that consult it (np.tri, np.tril /
         ///     np.triu, the polynomial companion matrices, StringDType's cell arrays).

@@ -106,7 +106,7 @@ namespace NumSharp
         /// </summary>
         public static int PoolGcPacingMB => GetInt("NUMSHARP_POOL_GC_PACING_MB", 16);
 
-        // One shared slot for repeatedly filled results above the ordinary bucket window. Zero disables it.
+        // One exact-size slot shared by large uninitialized results, fills and square matrices. Zero disables it.
         internal static int FillCacheMB => GetInt("NUMSHARP_FILL_CACHE_MB", 256);
 
         internal static int StreamingFillMB => GetInt("NUMSHARP_STREAMING_FILL_MB", OperatingSystem.IsWindows() ? 32 : 0);

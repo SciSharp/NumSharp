@@ -178,10 +178,16 @@ Gate: `Manipulation/TypedReshapeViewShapeTests.cs`.
   increments `ZeroedAllocs` once. See `docs/plans/float16-110.md`.
 
 - At 64 MiB and above, the typed scalar fill constructor uses zeroed storage only for an all-zero
-  bit pattern after conversion. Signed zero and Decimal scale matter. Repeated nonzero fills can
-  reuse one exact-size block across dtypes after the last owner releases it. The slot is separate
-  from the ordinary buckets. `NUMSHARP_FILL_CACHE_MB` caps retention, `NUMSHARP_STREAMING_FILL_MB`
-  controls aligned AVX stores, and zero disables each feature. See `docs/plans/creation-fill.md`.
+  bit pattern after conversion. Signed zero and Decimal scale matter. `NUMSHARP_STREAMING_FILL_MB`
+  controls aligned AVX stores for scalar fills. Zero disables them. See `docs/plans/creation-fill.md`.
+
+- All uninitialized `UnmanagedMemoryBlock<T>` requests from 64 MiB, including nonzero fills,
+  can reuse one exact-size block across dtypes after the last owner releases it. The first return
+  records the size. A second matching return can retain the block subject to memory pressure and
+  the lower of `NUMSHARP_FILL_CACHE_MB` (default and maximum 256 MiB) and 1/16 of the process
+  memory budget. Zero disables retention. This slot is separate from the ordinary buckets.
+  Use `NewArray(dtype, shape, false)` when the kernel overwrites the result. Never assume a
+  fresh allocation contains zeroes based on its size. See `docs/plans/journey5-float64-reuse.md`.
 
 - The same single slot serves square `tri` from 64 MiB and square float32 `eye` from 128 KiB to below
   64 MiB. `TakeMatrix` reports a known zeroed allocation on a miss. Treat every hit as dirty, even
