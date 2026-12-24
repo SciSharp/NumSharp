@@ -186,7 +186,7 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("root", type=Path, help="Inputs under windows/ and worker1/")
     cli.add_argument("out", type=Path)
-    cli.add_argument("--tag", default="c7")
+    cli.add_argument("--tag", default="c8")
     cli.add_argument("--confirm", help="Prefix for a second independent pair of large-result runs")
     cli.add_argument("--select", action="store_true", help="Write longer-run ID lists for one host")
     args = cli.parse_args()

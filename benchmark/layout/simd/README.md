@@ -122,10 +122,10 @@ foreach ($v in 8,10) {
     $pair = @('--cpus') + $cores + @('--dll',$new,'--baseline',"$d/base/$v/SimdAudit.dll")
     $env:NUMSHARP_DEBUG_GUARD_PAGES = '1'
     foreach ($s in 'edges','grid','views') {
-        python -B "$p/project_a.py" "$r/c7-checks-$v-$s.jsonl" --suite $s @pair --modes stock narrow scalar
+        python -B "$p/project_a.py" "$r/c8-checks-$v-$s.jsonl" --suite $s @pair --modes stock narrow scalar
     }
     Remove-Item Env:NUMSHARP_DEBUG_GUARD_PAGES
-    python -B "$p/audit.py" "$r/c7-audit$v.jsonl" --cpus @cores --dll $new --trace "$d/audit$v/SimdAudit.dll" --ids "$r/grid.ids" --modes stock
+    python -B "$p/audit.py" "$r/c8-audit$v.jsonl" --cpus @cores --dll $new --trace "$d/audit$v/SimdAudit.dll" --ids "$r/grid.ids" --modes stock
 }
 foreach ($order in 'first','repeat') {
     $reverse = @()
@@ -136,7 +136,7 @@ foreach ($order in 'first','repeat') {
             if ($s -eq 'large' -and $order -eq 'repeat') { continue }
             $pair = @('--cpus') + $cores + @('--dll',"$d/new/$v/SimdAudit.dll",'--baseline',"$d/base/$v/SimdAudit.dll")
             if ($s -ne 'grid') { $pair += @('--pool',"$d/pool/$v/SimdAudit.dll") }
-            python -B "$p/project_a.py" "$r/c7-$order-$v-$s.jsonl" --suite $s @pair --rounds 7 --ms 1.5 @reverse
+            python -B "$p/project_a.py" "$r/c8-$order-$v-$s.jsonl" --suite $s @pair --rounds 7 --ms 1.5 @reverse
         }
     }
 }
@@ -146,13 +146,13 @@ foreach ($v in 8,10) {
         $ids = "$r/long-$v-$s.ids"
         if ((Get-Item $ids).Length -eq 0) { continue }
         $pair = @('--cpus') + $cores + @('--dll',"$d/new/$v/SimdAudit.dll",'--baseline',"$d/base/$v/SimdAudit.dll")
-        python -B "$p/project_a.py" "$r/c7-retryA-$v-$s.jsonl" --suite $s @pair --rounds 13 --ms 4 --only $ids
-        python -B "$p/project_a.py" "$r/c7-retryB-$v-$s.jsonl" --suite $s @pair --rounds 13 --ms 4 --only $ids --reverse
+        python -B "$p/project_a.py" "$r/c8-retryA-$v-$s.jsonl" --suite $s @pair --rounds 13 --ms 4 --only $ids
+        python -B "$p/project_a.py" "$r/c8-retryB-$v-$s.jsonl" --suite $s @pair --rounds 13 --ms 4 --only $ids --reverse
     }
 }
 ```
 
-For the independent large-result measurements use the [large-results probe](../../../docs/plans/journey5-float64-reuse.md#correctness-and-reproduction) in a scratch directory. Set `DOTNET_TieredCompilation=0` and `DOTNET_ReadyToRun=0`. Run the twin first for `10000000:clip,rint,negative,conjugate,negative_out`, then both frameworks with 11 rounds and the baseline DLL first. Save the three CSVs as `c7-big-main-{np,8,10}.csv` in the host directory. Reverse the operation list and DLL order for the second run and use `c7-big-reverse-{np,8,10}.csv`. On Linux pin both programs with `taskset -c` and the same core pair as the matrix. Keep instrumented code and guard pages out of timings. To repeat both orders as in the report, use the prefix `repeat7-big-` for the second pair and pass `--confirm repeat7` to the summary command.
+For the independent large-result measurements use the [large-results probe](../../../docs/plans/journey5-float64-reuse.md#correctness-and-reproduction) in a scratch directory. Set `DOTNET_TieredCompilation=0` and `DOTNET_ReadyToRun=0`. Run the twin first for `10000000:clip,rint,negative,conjugate,negative_out`, then both frameworks with 11 rounds and the baseline DLL first. Save the three CSVs as `c8-big-main-{np,8,10}.csv` in the host directory. Reverse the operation list and DLL order for the second run and use `c8-big-reverse-{np,8,10}.csv`. On Linux pin both programs with `taskset -c` and the same core pair as the matrix. Keep instrumented code and guard pages out of timings. To repeat both orders as in the report, use the prefix `repeat8-big-` for the second pair and pass `--confirm repeat8` to the summary command.
 
 Collect the two host directories as `$d/windows` and `$d/worker1`. Run `python -B "$p/summarize_project_a.py" $d "$d/report"`. It verifies the selected rerun IDs, output signatures, trace consistency and NumPy metadata before writing the tables. The oracle outcomes are recorded separately from MSTest TRX files.
 
