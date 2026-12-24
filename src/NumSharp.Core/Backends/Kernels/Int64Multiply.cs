@@ -29,6 +29,13 @@ internal static unsafe class Int64Multiply
         return a * b;
     }
 
+    /// <summary><see cref="Low(Vector256{ulong}, Vector256{ulong})"/> for signed numbers.</summary>
+    /// <param name="a">The left factors.</param>
+    /// <param name="b">The right factors.</param>
+    /// <returns>The products modulo 2^64.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static Vector256<long> Low(Vector256<long> a, Vector256<long> b) => Low(a.AsUInt64(), b.AsUInt64()).AsInt64();
+
 #if NET8_0
     internal static MixedTypeKernel Kernel(ExecutionPath path) => path switch
     {

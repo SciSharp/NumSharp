@@ -765,45 +765,49 @@ namespace NumSharp.Backends.Kernels
             // divergence. The port is bit-exact against NumPy 2.4.2 over all 2^32 inputs.
             public static readonly MethodInfo SingleExp = typeof(NumSharp.Utilities.NDFloatMath).GetMethod("Exp", BindingFlags.Public | BindingFlags.Static, new[] { typeof(float) })
                 ?? throw new MissingMethodException(typeof(NumSharp.Utilities.NDFloatMath).FullName, "Exp");
-            // The same kernel a whole register at a time, resolved for the width detected at
-            // startup. NULLABLE by design (unlike the entries above): a host with no SIMD has no
-            // width to bind, and the eligibility gate (ExpVectorSimdAvailable) reads this field to
-            // decide, so an absent overload must be a false rather than a type-load failure.
-            public static readonly MethodInfo SingleExpVector =
-                VectorBits == 0 ? null
-                : typeof(NumSharp.Utilities.NDFloatMath).GetMethod("Exp", BindingFlags.Public | BindingFlags.Static,
-                    new[] { VectorMethodCache.V(VectorBits, typeof(float)) });
+            /// <summary>
+            /// The same kernel a whole register at a time, resolved for the width detected at startup. Null by design on a host
+            /// with no SIMD, which has no width to bind: the eligibility gate (ExpVectorSimdAvailable) reads this field to
+            /// decide, so an absent overload must be a false rather than a type-load failure.
+            /// </summary>
+            public static readonly MethodInfo SingleExpVector = SingleVector("ExpWide", "Exp");
             // float32 exp2 (2^x): NDFloatMath.Exp2, a fast replacement for (float)Math.Pow(2, x). NOT
             // a NumPy-kernel port — the win-amd64 wheel runs a scalar exp2f (its SVML vector kernel is
             // AVX-512/Linux-gated) — but ≤1 ULP and ~2.4x faster than that scalar loop. Same scalar/
             // vector split as SingleExp; the vector overload is nullable for the no-SIMD host.
             public static readonly MethodInfo SingleExp2 = typeof(NumSharp.Utilities.NDFloatMath).GetMethod("Exp2", BindingFlags.Public | BindingFlags.Static, new[] { typeof(float) })
                 ?? throw new MissingMethodException(typeof(NumSharp.Utilities.NDFloatMath).FullName, "Exp2");
-            public static readonly MethodInfo SingleExp2Vector =
-                VectorBits == 0 ? null
-                : typeof(NumSharp.Utilities.NDFloatMath).GetMethod("Exp2", BindingFlags.Public | BindingFlags.Static,
-                    new[] { VectorMethodCache.V(VectorBits, typeof(float)) });
+            /// <summary>float32 exp2 a whole register at a time; null on a host with no SIMD.</summary>
+            public static readonly MethodInfo SingleExp2Vector = SingleVector("Exp2Wide", "Exp2");
             // float32 log: the sibling port (NumPy's simd_log_FLOAT), same reasoning as SingleExp.
             public static readonly MethodInfo SingleLog = typeof(NumSharp.Utilities.NDFloatMath).GetMethod("Log", BindingFlags.Public | BindingFlags.Static, new[] { typeof(float) })
                 ?? throw new MissingMethodException(typeof(NumSharp.Utilities.NDFloatMath).FullName, "Log");
-            public static readonly MethodInfo SingleLogVector =
-                VectorBits == 0 ? null
-                : typeof(NumSharp.Utilities.NDFloatMath).GetMethod("Log", BindingFlags.Public | BindingFlags.Static,
-                    new[] { VectorMethodCache.V(VectorBits, typeof(float)) });
+            /// <summary>float32 log a whole register at a time; null on a host with no SIMD.</summary>
+            public static readonly MethodInfo SingleLogVector = SingleVector("LogPositive", "Log");
             // float32 sin: port of NumPy's simd_sincos_f32 (loops_trigonometric).
             public static readonly MethodInfo SingleSin = typeof(NumSharp.Utilities.NDFloatMath).GetMethod("Sin", BindingFlags.Public | BindingFlags.Static, new[] { typeof(float) })
                 ?? throw new MissingMethodException(typeof(NumSharp.Utilities.NDFloatMath).FullName, "Sin");
-            public static readonly MethodInfo SingleSinVector =
-                VectorBits == 0 ? null
-                : typeof(NumSharp.Utilities.NDFloatMath).GetMethod("Sin", BindingFlags.Public | BindingFlags.Static,
-                    new[] { VectorMethodCache.V(VectorBits, typeof(float)) });
+            /// <summary>float32 sin a whole register at a time; null on a host with no SIMD.</summary>
+            public static readonly MethodInfo SingleSinVector = SingleVector("SinWide", "Sin");
             // float32 cos: port of NumPy's simd_sincos_f32 (loops_trigonometric).
             public static readonly MethodInfo SingleCos = typeof(NumSharp.Utilities.NDFloatMath).GetMethod("Cos", BindingFlags.Public | BindingFlags.Static, new[] { typeof(float) })
                 ?? throw new MissingMethodException(typeof(NumSharp.Utilities.NDFloatMath).FullName, "Cos");
-            public static readonly MethodInfo SingleCosVector =
-                VectorBits == 0 ? null
-                : typeof(NumSharp.Utilities.NDFloatMath).GetMethod("Cos", BindingFlags.Public | BindingFlags.Static,
-                    new[] { VectorMethodCache.V(VectorBits, typeof(float)) });
+            /// <summary>float32 cos a whole register at a time; null on a host with no SIMD.</summary>
+            public static readonly MethodInfo SingleCosVector = SingleVector("CosWide", "Cos");
+            /// <summary>A float32 function over the host's vectors, as an emitted loop calls it for each of them.</summary>
+            /// <param name="ordinary">The overload that computes a vector of ordinary values in fewer instructions, and any other by way of
+            ///     <paramref name="any"/>: the same bits. Vectors of 128 bits have none.</param>
+            /// <param name="any">The overload that every width has.</param>
+            /// <returns>The method; null on a host without vectors.</returns>
+            private static MethodInfo SingleVector(string ordinary, string any)
+            {
+                if (VectorBits == 0)
+                    return null;
+                var vector = new[] { VectorMethodCache.V(VectorBits, typeof(float)) };
+                return typeof(NumSharp.Utilities.NDFloatMath).GetMethod(ordinary, BindingFlags.NonPublic | BindingFlags.Static, vector)
+                    ?? typeof(NumSharp.Utilities.NDFloatMath).GetMethod(any, BindingFlags.Public | BindingFlags.Static, vector);
+            }
+
             // tanh is the FIRST of these ports to cover float64 as well: NumPy ships its own
             // kernel (loops_hyperbolic) at both widths, so unlike exp/log/sin/cos — where the
             // platform libm already agrees with NumPy at f8 — BOTH the float and double BCL calls
@@ -1541,11 +1545,10 @@ namespace NumSharp.Backends.Kernels
             // other -> Complex: convert to double, then create Complex with imaginary = 0
             if (to == NPTypeCode.Complex)
             {
-                // First convert source to double
-                if (from != NPTypeCode.Double && from != NPTypeCode.Single)
+                // First convert source to double. (A float32 too: the packed conversion there does not wait for what its target
+                // register held before, which made float32 * complex128 + complex128 2.5 times slower than the same with a float64.)
+                if (from != NPTypeCode.Double)
                     EmitConvertTo(il, from, NPTypeCode.Double);
-                else if (from == NPTypeCode.Single)
-                    il.Emit(OpCodes.Conv_R8);  // float to double
 
                 // Load 0.0 for imaginary part
                 il.Emit(OpCodes.Ldc_R8, 0.0);

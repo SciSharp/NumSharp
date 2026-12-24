@@ -178,7 +178,8 @@ namespace NumSharp.Backends.Iteration
             for (int k = 0; k < node.OperandCount; k++)
                 if (types.TryGetValue(node.OperandAt(k), out var t))
                     bytes += DirectILKernelGenerator.GetTypeSize(t);
-            bool simple = node is CastNode or ComparisonNode or WhereNode or MinMaxNode or ClipNode or UnaryNode { Op: UnaryOp.Real or UnaryOp.Imag };
+            bool simple = node is CastNode or ComparisonNode or WhereNode or MinMaxNode or ClipNode or UnaryNode { Op: UnaryOp.Real or UnaryOp.Imag }
+                          || types[node] == NPTypeCode.Complex && node is BinaryNode { Op: BinaryOp.Add or BinaryOp.Subtract or BinaryOp.Multiply };
             return (simple ? 20 : 400) + VectorByte * bytes;
         }
     }

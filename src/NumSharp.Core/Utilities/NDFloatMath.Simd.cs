@@ -774,6 +774,20 @@ namespace NumSharp.Utilities
         [MethodImpl(MethodImplOptions.AggressiveOptimization | MethodImplOptions.AggressiveInlining)]
         public static Vector256<float> Cos(Vector256<float> x) => SinCosV(x, 1, MaxCodyCos);
 
+        /// <summary><see cref="Sin(Vector256{float})"/> with fewer instructions for 8 lanes that are all finite and inside NumPy's reduction.</summary>
+        /// <param name="x">The angles.</param>
+        /// <returns>The sines, the same bits.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Vector256<float> SinWide(Vector256<float> x)
+            => Vector256.GreaterThanAny(Vector256.Abs(x).AsInt32(), Vector256.Create(BitConverter.SingleToInt32Bits(MaxCodySin))) ? Sin(x) : SinCosReduced(x, 0);
+
+        /// <summary><see cref="Cos(Vector256{float})"/> with fewer instructions for 8 lanes that are all finite and inside NumPy's reduction.</summary>
+        /// <param name="x">The angles.</param>
+        /// <returns>The cosines, the same bits.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Vector256<float> CosWide(Vector256<float> x)
+            => Vector256.GreaterThanAny(Vector256.Abs(x).AsInt32(), Vector256.Create(BitConverter.SingleToInt32Bits(MaxCodyCos))) ? Cos(x) : SinCosReduced(x, 1);
+
         // With |x| below the Cody-Waite limit, the biased float has
         // unit spacing on both sides of the magic constant. Its low
         // mantissa bits are the quadrant modulo four, even for x < 0.
@@ -857,6 +871,20 @@ namespace NumSharp.Utilities
         /// <summary>NumPy 2.4.2's float32 cosine, 16 lanes at a time. See <see cref="Cos(float)"/>.</summary>
         [MethodImpl(MethodImplOptions.AggressiveOptimization | MethodImplOptions.AggressiveInlining)]
         public static Vector512<float> Cos(Vector512<float> x) => SinCosV(x, 1, MaxCodyCos);
+
+        /// <summary><see cref="Sin(Vector512{float})"/> with fewer instructions for 16 lanes that are all finite and inside NumPy's reduction.</summary>
+        /// <param name="x">The angles.</param>
+        /// <returns>The sines, the same bits.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Vector512<float> SinWide(Vector512<float> x)
+            => Vector512.GreaterThanAny(Vector512.Abs(x).AsInt32(), Vector512.Create(BitConverter.SingleToInt32Bits(MaxCodySin))) ? Sin(x) : SinCosReduced(x, 0);
+
+        /// <summary><see cref="Cos(Vector512{float})"/> with fewer instructions for 16 lanes that are all finite and inside NumPy's reduction.</summary>
+        /// <param name="x">The angles.</param>
+        /// <returns>The cosines, the same bits.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Vector512<float> CosWide(Vector512<float> x)
+            => Vector512.GreaterThanAny(Vector512.Abs(x).AsInt32(), Vector512.Create(BitConverter.SingleToInt32Bits(MaxCodyCos))) ? Cos(x) : SinCosReduced(x, 1);
 
         // With |x| below the Cody-Waite limit, the biased float has
         // unit spacing on both sides of the magic constant. Its low

@@ -41,7 +41,12 @@ unsafe delegate void NDInnerLoopFunc(
 
 ## Shared infrastructure (`Backends/Kernels/`)
 
-- `VectorMethodCache.cs`, `ScalarMethodCache.cs`: reflection caches (Vector128/256/512, Math/MathF).
+- `VectorMethodCache.cs`, `ScalarMethodCache.cs`: reflection caches (Vector128/256/512, Math/MathF). Where an operator of a vector is slow or
+  missing the cache binds something else with the same bits, for every kernel at once: products of bytes (`ByteMultiply.Low`) and, before
+  .NET 9, of 64-bit integers (`Int64Multiply.Low`), which the JIT computes lane by lane there; rounding on .NET 8 (`Avx.RoundToNearestInteger`,
+  the library has none for vectors); the float32 functions with a shorter way for vectors of ordinary values (`ExpWide`, `LogPositive`,
+  `SinWide`: `CachedMethods.SingleVector`). Gate: `Backends/Kernels/VectorGapTests.cs`. So a new vector function goes in there, and look at both
+  runtimes: a 7-fold loss on .NET 8 shows in no test.
 - `KernelOp.cs`: the `BinaryOp`, `UnaryOp`, `ReductionOp`, `ComparisonOp` and `ExecutionPath` enums.
 - `BinaryKernel.cs`, `CopyKernel.cs`, `ReductionKernel.cs`, `ScalarKernel.cs`: kernel key structs and delegate types.
 - `StrideDetector.cs`: layout classification (Contiguous / Strided / Broadcast).
@@ -92,6 +97,10 @@ Casts:
   ends on the group's last element; the 4- and 8-byte kernels bound their loop. Gate:
   `Backends/Kernels/StridedCastFenceTests.cs` (every source a view over `FencedMemory`, all 15 × 15 dtype pairs, 1-D and
   2-D layouts, lengths around each kernel's vector group, and `np.zeros(new Shape(40 * 4096), NPTypeCode.Byte)["1::2"].copy()`).
+- Never emit `not` (or an xor with -1) on an int32 that may be a comparison's result, where a branch can ask for it. The JIT of .NET 8 and
+  .NET 10 takes `~(p > 0)` for `p <= 0` and drops the tests of `p` inside the branch, which computes the wrong one. `-x - 1` is compiled
+  correctly, and so is `not` of 64 bits. Gate: `NDEvaluateRouteTests.ComplementsOfComparisons_DecideBranches`; a kernel with branches needs
+  random trees in the hundred thousands besides, for one in 200,000 had it.
 - Emit a per-element copy as a typed `Ldind`/`Stind` move for the dtype width, not `cpblk` of a runtime-tiny size
   (a memcpy call where a `mov` belongs is about 2× slower).
 - No call from a loop that keeps a 256-bit value in a register (a hoisted constant is enough): the JIT cannot clear the upper

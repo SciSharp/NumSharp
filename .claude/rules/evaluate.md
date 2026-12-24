@@ -137,7 +137,8 @@ are pinned in `NDEvaluateTests.cs`.
   `BinaryInnerLoop`, `ComparisonInnerLoop`, `WhereInnerLoop`, `CastInnerLoop`, `RoundInnerLoop`, `HalfClipInnerLoop`);
   ELEMENTS, for what has no better loop anywhere, a delegate, a decimal, a branch that calls or raises. The parts run over the
   blocks of `NDExprBlockLoop`, like a large tree's.
-- A function that gets a fast route in the engine gets it as an inner loop too; the emitter never gets a second implementation.
+- A function that gets a fast route in the engine gets it as an inner loop too (`DenseUnaryLoop.TryCreate`, `BinaryInnerLoop`), or expressions
+  become slower than the statements they stand for; the emitter never gets a second implementation.
   A new node class overrides `WayOf`. `NDEvaluateRouteTests.EveryFunction_HasAWayOfItsOwn` lists, per dtype, the functions
   computed one element after another: a new one there slows down every expression it is written into.
 - An engine loop reads each operand at one dtype, which `NDExprWay.Reads` names; the plan writes the conversion out as a

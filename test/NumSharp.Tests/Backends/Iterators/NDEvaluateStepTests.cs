@@ -4,6 +4,7 @@ using System.Linq;
 using AwesomeAssertions.Execution;
 using NumSharp.Backends;
 using NumSharp.Backends.Iteration;
+using NumSharp.Backends.Kernels;
 
 namespace NumSharp.Tests.Backends.Iterators
 {
@@ -712,13 +713,13 @@ namespace NumSharp.Tests.Backends.Iterators
         /// </summary>
         /// <exception cref="Exception">The assertion framework's failure exception for a tree without a vector plan.</exception>
         /// <remarks>What the timings rest on: x ** 2 through pow took 11 to 45 times as long as the product. Two widths in one kernel
-        ///     need 256-bit vectors, one width has them of 128 bits too.</remarks>
+        ///     need vectors of 256 bits, one width has them of any size.</remarks>
         [NDScoped]
         [TestMethod]
         public void PowersAndClips_HaveVectorBodies()
         {
             using var scope = new AssertionScope();
-            bool wide = System.Runtime.Intrinsics.Vector256.IsHardwareAccelerated, any = System.Runtime.Intrinsics.Vector128.IsHardwareAccelerated;
+            bool wide = DirectILKernelGenerator.FusedMixedWidthAvailable, any = System.Runtime.Intrinsics.Vector128.IsHardwareAccelerated;
             NDExpr x = NDExpr.Input(0), y = NDExpr.Input(1);
             foreach (var (what, tree, types, expected) in new (string, NDExpr, NPTypeCode[], bool)[]
                      {

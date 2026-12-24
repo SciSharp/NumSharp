@@ -170,9 +170,9 @@ namespace NumSharp.Tests.Backends.Iterators
                     Ask(name, () => statement(x, y), () => node(x, y));
             }
 
-            // Before .NET 9 no vector is rounded.
+            // Before .NET 9 a host without the instruction rounds no vector.
             string[] rounded = DirectILKernelGenerator.RoundingVectorSimdAvailable(UnaryOp.Round, NPTypeCode.Double) ? Array.Empty<string>() : new[] { "trunc", "rint", "round(1)", "round(-1)" };
-            string byIntegers = "mod floor_divide fmod power nextafter", ofIntegers = "logaddexp logaddexp2 gcd lcm";
+            string byIntegers = "fmod power nextafter", ofIntegers = "logaddexp logaddexp2 gcd lcm";
             using (new AssertionScope())
             {
                 foreach (var (dtypes, expected) in new (NPTypeCode[], string)[]
@@ -181,16 +181,16 @@ namespace NumSharp.Tests.Backends.Iterators
                              (new[] { NPTypeCode.SByte, NPTypeCode.Byte }, $"{byIntegers} gcd lcm left_shift right_shift"), (new[] { NPTypeCode.Int16, NPTypeCode.UInt16 }, $"{byIntegers} {ofIntegers} left_shift right_shift"),
                              (new[] { NPTypeCode.Int32, NPTypeCode.UInt32, NPTypeCode.UInt64 }, $"{byIntegers} {ofIntegers}"), (new[] { NPTypeCode.Int64 }, $"{byIntegers} {ofIntegers} right_shift"),
                              (new[] { NPTypeCode.Half }, "round(1) round(-1) isposinf isneginf signbit nextafter"),
-                             (new[] { NPTypeCode.Single }, "cbrt tan arcsin arccos arctan arcsinh arccosh arctanh mod floor_divide fmod arctan2 nextafter logaddexp logaddexp2"),
-                             (new[] { NPTypeCode.Double }, "cbrt exp expm1 log log2 log10 log1p sin cos tan sinh cosh arccos arctan arcsinh arccosh arctanh mod floor_divide fmod nextafter logaddexp logaddexp2"),
+                             (new[] { NPTypeCode.Single }, "cbrt arcsin arccos fmod arctan2 nextafter logaddexp logaddexp2"),
+                             (new[] { NPTypeCode.Double }, "cbrt exp expm1 log log2 log10 log1p sin cos tan sinh cosh arccos arctan arcsinh arccosh arctanh fmod nextafter logaddexp logaddexp2"),
                          })
                     foreach (var dtype in dtypes)
                         alone[dtype].Except(rounded).Should().BeEquivalentTo(expected.Split(' ').Except(rounded), "one element after another: {0}", dtype);
 
                 // Neither has vectors, so for these two the exceptions are the functions with a loop of the engine.
-                better[NPTypeCode.Complex].Should().BeEquivalentTo("isnan isinf isfinite real imag greater less_equal equal not_equal".Split(' '), "complex128");
+                better[NPTypeCode.Complex].Should().BeEquivalentTo("isnan isinf isfinite real imag add subtract multiply greater less_equal equal not_equal".Split(' '), "complex128");
                 better[NPTypeCode.Char].Except(rounded).Should().BeEquivalentTo(("sqrt cbrt exp exp2 expm1 log log2 log10 log1p sin cos tan sinh cosh tanh arcsin arccos arctan arcsinh arccosh arctanh deg2rad rad2deg rint fabs "
-                    + "reciprocal sign spacing bitwise_count angle logical_not round(-1) divide arctan2 hypot heaviside copysign greater less_equal equal not_equal logical_and logical_or logical_xor").Split(' ').Except(rounded), "char");
+                    + "reciprocal sign spacing bitwise_count angle logical_not round(-1) divide mod floor_divide arctan2 hypot heaviside copysign greater less_equal equal not_equal logical_and logical_or logical_xor").Split(' ').Except(rounded), "char");
             }
         }
 
@@ -290,7 +290,7 @@ namespace NumSharp.Tests.Backends.Iterators
             foreach (var (name, tree, ways) in new (string, NDExpr, string)[]
                      {
                          ("int8 * int64 + int64", (NDExpr)i1 * i8 + i8, "s"), ("int16 * float64 + float64", (NDExpr)i2 * f8 + f8, "EV"), ("int32 * float64 + float64, which one vector kernel holds", (NDExpr)i4 * f8 + f8, "V"),
-                         ("(uint8 - 127.5) / 58", ((NDExpr)u1 - 127.5) / 58.0, "EV"), ("complex128 arithmetic", (NDExpr)z * z + z, "s"), ("decimals beside a sign", (NDExpr)m + NDExpr.Sign(m), "s"),
+                         ("(uint8 - 127.5) / 58", ((NDExpr)u1 - 127.5) / 58.0, "EV"), ("complex128 arithmetic over one array", (NDExpr)z * z + z, "s"), ("complex128 arithmetic over three", (NDExpr)z * V(NPTypeCode.Complex) + V(NPTypeCode.Complex), "EE"), ("decimals beside a sign", (NDExpr)m + NDExpr.Sign(m), "s"),
                          ("where(int32, float64, 0)", NDExpr.Where(i4, f8, 0), "EV"), ("where(float64, float64, 0)", NDExpr.Where(f8, f8, 0), "V"), ("where(int16 and float64, float32, 0)", NDExpr.Where(NDExpr.LogicalAnd(i2, f8), f4, 0), "EVV"),
                          ("where(complex128 != 0, float64, 0)", NDExpr.Where(NDExpr.NotEqual(z, 0), f8, 0), "EV"),
                          ("where(float32 > a complex64, float32, 0)", NDExpr.Where((NDExpr)f4 > new System.Numerics.Complex(0.1, 2), f4, 0), "sV"),

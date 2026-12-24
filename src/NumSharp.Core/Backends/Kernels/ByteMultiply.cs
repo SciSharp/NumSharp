@@ -25,6 +25,51 @@ internal static unsafe class ByteMultiply
         _ => throw new NotSupportedException()
     };
 
+    /// <summary>The products modulo 256 of two vectors of bytes, signed or not: a product of 16-bit words gives the even ones, and one with
+    ///     the odd bytes in place gives the others.</summary>
+    /// <typeparam name="T">byte or sbyte.</typeparam>
+    /// <param name="a">The left factors.</param>
+    /// <param name="b">The right factors.</param>
+    /// <returns>The products.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static Vector128<T> Low<T>(Vector128<T> a, Vector128<T> b)
+    {
+        var x = a.As<T, ushort>();
+        var y = b.As<T, ushort>();
+        var even = Vector128.Create((ushort)255);
+        return ((x * y & even) | (x >> 8) * (y & ~even)).As<ushort, T>();
+    }
+
+    /// <summary>The products modulo 256 of two vectors of bytes, signed or not: a product of 16-bit words gives the even ones, and one with
+    ///     the odd bytes in place gives the others.</summary>
+    /// <typeparam name="T">byte or sbyte.</typeparam>
+    /// <param name="a">The left factors.</param>
+    /// <param name="b">The right factors.</param>
+    /// <returns>The products.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static Vector256<T> Low<T>(Vector256<T> a, Vector256<T> b)
+    {
+        var x = a.As<T, ushort>();
+        var y = b.As<T, ushort>();
+        var even = Vector256.Create((ushort)255);
+        return ((x * y & even) | (x >> 8) * (y & ~even)).As<ushort, T>();
+    }
+
+    /// <summary>The products modulo 256 of two vectors of bytes, signed or not: a product of 16-bit words gives the even ones, and one with
+    ///     the odd bytes in place gives the others.</summary>
+    /// <typeparam name="T">byte or sbyte.</typeparam>
+    /// <param name="a">The left factors.</param>
+    /// <param name="b">The right factors.</param>
+    /// <returns>The products.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static Vector512<T> Low<T>(Vector512<T> a, Vector512<T> b)
+    {
+        var x = a.As<T, ushort>();
+        var y = b.As<T, ushort>();
+        var even = Vector512.Create((ushort)255);
+        return ((x * y & even) | (x >> 8) * (y & ~even)).As<ushort, T>();
+    }
+
     // A word multiply gives the even product in its low byte. Shift
     // one odd byte to the low position and leave its partner high to
     // get the odd product already shifted into place.

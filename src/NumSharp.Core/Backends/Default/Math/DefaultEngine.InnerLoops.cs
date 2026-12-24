@@ -179,8 +179,11 @@ namespace NumSharp.Backends
             {
                 case BinaryOp.Hypot or BinaryOp.Heaviside when input == output && VectorLoop(op, input) is { } vectors:
                     return new StagedLoop(vectors, either, from, from, to).InnerLoop;
-                case BinaryOp.ATan2 when input == output && input == NPTypeCode.Double && DoubleAtan2.Supported:
-                    return new StagedLoop((at, _, n, _) => DoubleAtan2.Apply(at[0], at[1], at[2], null, null, null, 1, n), 0, from, from, to).InnerLoop;
+                case BinaryOp.ATan2 when input == output && DirectILKernelGenerator.IsVectorizedSameTypeBinary(op, input):
+                {
+                    var angles = DirectILKernelGenerator.GetMixedTypeKernel(new MixedTypeKernelKey(input, input, output, op, ExecutionPath.SimdFull));
+                    return new StagedLoop((at, _, n, _) => angles(at[0], at[1], at[2], null, null, null, 1, n), 0, from, from, to).InnerLoop;
+                }
                 case BinaryOp.ATan2 when input is >= NPTypeCode.Boolean and <= NPTypeCode.UInt64 && output == PromoteATan2Single(input):
                 {
                     var key = new MixedTypeKernelKey(input, input, output, op, ExecutionPath.SimdFull);
@@ -191,9 +194,11 @@ namespace NumSharp.Backends
                             DirectILKernelGenerator.GetMixedTypeKernel(key)(at[0] + done * from, at[1] + done * from, at[2] + done * to, null, null, null, 1, n - done);
                     }, 0, from, from, to).InnerLoop;
                 }
+                case BinaryOp.Mod or BinaryOp.FloorDivide when input == output && DirectILKernelGenerator.IsVectorizedSameTypeBinary(op, input):
+                case BinaryOp.Add or BinaryOp.Subtract or BinaryOp.Multiply when input == output && input == NPTypeCode.Complex && Avx2.IsSupported && Fma.IsSupported:
                 case BinaryOp.Maximum or BinaryOp.Minimum or BinaryOp.FMax or BinaryOp.FMin or BinaryOp.Power when input == output && input == NPTypeCode.Half:
                 {
-                    var (full, right, left) = HalfKernels(op);
+                    var (full, right, left) = KernelsOf(op, input);
                     return new StagedLoop((at, repeating, n, _) => (repeating switch { 0 => full, 1 => left, _ => right })(at[0], at[1], at[2], null, null, null, 1, n),
                         either, from, from, to).InnerLoop;
                 }
@@ -297,15 +302,15 @@ namespace NumSharp.Backends
             }
         }
 
-        /// <summary>A float16 binary function's loops.</summary>
-        /// <param name="op">Maximum, minimum, fmax, fmin or power.</param>
+        /// <summary>The loops of a binary function whose operands and result are of one dtype.</summary>
+        /// <param name="op">The function.</param>
+        /// <param name="type">The dtype.</param>
         /// <returns>The loops over two runs, over a run and one value, and over one value and a run.</returns>
-        private static (MixedTypeKernel Full, MixedTypeKernel ScalarRight, MixedTypeKernel ScalarLeft) HalfKernels(BinaryOp op)
+        private static (MixedTypeKernel Full, MixedTypeKernel ScalarRight, MixedTypeKernel ScalarLeft) KernelsOf(BinaryOp op, NPTypeCode type)
         {
             return (Of(ExecutionPath.SimdFull), Of(ExecutionPath.SimdScalarRight), Of(ExecutionPath.SimdScalarLeft));
 
-            MixedTypeKernel Of(ExecutionPath path)
-                => DirectILKernelGenerator.GetMixedTypeKernel(new MixedTypeKernelKey(NPTypeCode.Half, NPTypeCode.Half, NPTypeCode.Half, op, path));
+            MixedTypeKernel Of(ExecutionPath path) => DirectILKernelGenerator.GetMixedTypeKernel(new MixedTypeKernelKey(type, type, type, op, path));
         }
 
         /// <summary>The inner loop of a comparison of any two dtypes, each operand read as it is stored.</summary>
@@ -396,8 +401,8 @@ namespace NumSharp.Backends
         {
             const int size = 2;
             // NumPy's min(max(x, lower), upper), bound by bound.
-            var (maxRuns, maxOne, _) = HalfKernels(BinaryOp.Maximum);
-            var (minRuns, minOne, _) = HalfKernels(BinaryOp.Minimum);
+            var (maxRuns, maxOne, _) = KernelsOf(BinaryOp.Maximum, NPTypeCode.Half);
+            var (minRuns, minOne, _) = KernelsOf(BinaryOp.Minimum, NPTypeCode.Half);
             if (!(lower && upper))
             {
                 var (runs, one) = lower ? (maxRuns, maxOne) : (minRuns, minOne);
@@ -523,7 +528,8 @@ namespace NumSharp.Backends
                     },
                     _ => DirectILKernelGenerator.CanUseUnarySimd(key) || Logarithms.Supported(op, input) || Exponentials.Supported(op, input)
                          || (op == UnaryOp.Cbrt && CubeRoots.Supported(input)) || DenseUnaryLookup.CanVectorizeHyperbolic(op, input)
-                         || (op == UnaryOp.ASin && input == NPTypeCode.Double && DoubleAsin.Supported),
+                         || (op == UnaryOp.ASin && input == NPTypeCode.Double && DoubleAsin.Supported)
+                         || (input == NPTypeCode.Double ? SupportsWideAngles(op) : input == NPTypeCode.Single && SingleAngles.Supports(op)),
                 };
                 return better ? new DenseUnaryLoop(key, null) : null;
             }
