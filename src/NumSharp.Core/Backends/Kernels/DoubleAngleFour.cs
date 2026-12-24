@@ -56,15 +56,65 @@ internal static unsafe partial class DoubleAngleFour
         }
     }
 
+    internal static bool SupportsCircular => UnfusedLinux && TrigHost.LinuxCircularMatches ||
+        WindowsFma && TrigHost.WindowsCircularMatches;
+    internal static bool SupportsAtan => UnfusedLinux && TrigHost.LinuxAtanMatches ||
+        WindowsFma && TrigHost.WindowsAtanMatches;
+
+    private static class TrigHost
+    {
+        internal static readonly bool WindowsCircularMatches = WindowsFma && CheckWindows(false);
+        internal static readonly bool WindowsAtanMatches = WindowsFma && CheckWindows(true);
+        internal static readonly bool LinuxCircularMatches = UnfusedLinux && DoubleAsin.Supported &&
+            Math.Sin(6.2791226432314335) == -0.004062652772289353 &&
+            Math.Cos(0.22837298448352633) == 0.9740360290753524 &&
+            Math.Cos(0.6639573635869935) == 0.7875597256077059;
+        internal static readonly bool LinuxAtanMatches = UnfusedLinux && DoubleAsin.Supported &&
+            Math.Atan(2.7981453644103116) == 1.2275624626533725 &&
+            Math.Atan(2.6551887535747087) == 1.2106052121676527;
+
+        private static bool CheckWindows(bool atan)
+        {
+            ReadOnlySpan<double> probes =
+            [
+                .22837298448352633, -.7346227963531036, .64212511941051, .555743627931583,
+                .6639573635869935, -.7228317585521314, 1.4, 3.9, -.3749129233765012, 2.7981453644103116,
+                2.6551887535747087, .35248800616361575, 1.234375, 1.770257460234502, 5.342908743586435
+            ];
+            foreach (double x in probes)
+            {
+                if (atan)
+                {
+                    if (WindowsAtan(D(x), out _).GetElement(0) != Math.Atan(x)) return false;
+                }
+                else if (WindowsCircular(D(x), false, out _).GetElement(0) != Math.Sin(x) ||
+                         WindowsCircular(D(x), true, out _).GetElement(0) != Math.Cos(x)) return false;
+            }
+            return true;
+        }
+    }
+
+    private readonly struct ArcSine { }
+    private readonly struct ArcCosine { }
+    private readonly struct ArcTangent { }
     private readonly struct Sine { }
     private readonly struct Cosine { }
     private readonly struct Tangent { }
 
-    internal static bool Asin(double* input, double* output, long count, bool first) =>
+    internal static bool Sin(double* input, double* output, long count, bool first) =>
         Run<Sine>(input, output, count, first);
 
-    internal static bool Acos(double* input, double* output, long count, bool first) =>
+    internal static bool Cos(double* input, double* output, long count, bool first) =>
         Run<Cosine>(input, output, count, first);
+
+    internal static bool Atan(double* input, double* output, long count, bool first) =>
+        Run<ArcTangent>(input, output, count, first);
+
+    internal static bool Asin(double* input, double* output, long count, bool first) =>
+        Run<ArcSine>(input, output, count, first);
+
+    internal static bool Acos(double* input, double* output, long count, bool first) =>
+        Run<ArcCosine>(input, output, count, first);
 
     internal static bool Tan(double* input, double* output, long count, bool first) =>
         Run<Tangent>(input, output, count, first);
@@ -76,22 +126,35 @@ internal static unsafe partial class DoubleAngleFour
     private static V Abs(V x) => AndNot(D(-0.0), x);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static V Binade(V magnitude) => And((magnitude.AsInt64() - Vector256.Create(1L)).AsDouble(),
+        Vector256.Create(0x7ff0000000000000L).AsDouble());
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static V Select(V test, V yes, V no) => BlendVariable(no, yes, test);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static V Compute<T>(V x, out V valid) where T : struct
     {
+        if (typeof(T) == typeof(ArcTangent))
+            return OperatingSystem.IsWindows() ? WindowsAtan(x, out valid) : LinuxAtan(x, out valid);
+        if (typeof(T) == typeof(Sine) || typeof(T) == typeof(Cosine))
+            return OperatingSystem.IsWindows()
+                ? WindowsCircular(x, typeof(T) == typeof(Cosine), out valid)
+                : LinuxCircular(x, typeof(T) == typeof(Cosine), out valid);
         if (typeof(T) == typeof(Tangent))
             return OperatingSystem.IsWindows() ? WindowsTangent(x, out valid) : LinuxTangent(x, out valid);
         return OperatingSystem.IsWindows()
-            ? WindowsInverse(x, typeof(T) == typeof(Cosine), out valid)
-            : LinuxInverse(x, typeof(T) == typeof(Cosine), out valid);
+            ? WindowsInverse(x, typeof(T) == typeof(ArcCosine), out valid)
+            : LinuxInverse(x, typeof(T) == typeof(ArcCosine), out valid);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static double Scalar<T>(double x) where T : struct =>
+        typeof(T) == typeof(Sine) ? Math.Sin(x) :
+        typeof(T) == typeof(Cosine) ? Math.Cos(x) :
+        typeof(T) == typeof(ArcTangent) ? Math.Atan(x) :
         typeof(T) == typeof(Tangent) ? Math.Tan(x) :
-        typeof(T) == typeof(Cosine) ? Math.Acos(x) : Math.Asin(x);
+        typeof(T) == typeof(ArcCosine) ? Math.Acos(x) : Math.Asin(x);
 
     // Finish a tile in vectors before crossing into scalar libm. Alternating
     // the two on every vector is particularly costly on AVX-only .NET 8.
@@ -104,23 +167,36 @@ internal static unsafe partial class DoubleAngleFour
             if (count < 32) return false;
             V a = Abs(LoadVector256(input)), b = Abs(LoadVector256(input + 4));
             bool tangent = typeof(T) == typeof(Tangent);
-            // A predictable small interval favors scalar libm on the unfused
-            // host. Windows also has a cheap direct tangent for small inputs.
-            double small = tangent ? 0.625 : OperatingSystem.IsWindows() ? 1e-6 : 0.001;
+            bool circular = typeof(T) == typeof(Sine) || typeof(T) == typeof(Cosine);
+            // A tiny circular run would send every vector through the
+            // scalar repair loop. Let the original contiguous kernel do it
+            // directly. Both hosts also have a cheap small tangent.
+            double small = tangent ? .625 : circular || !OperatingSystem.IsWindows() ? .001 : 1e-6;
             if (MoveMask(CompareLessThan(Max(a, b), D(small))) == 15) return false;
-            if (typeof(T) == typeof(Sine))
+            if (typeof(T) == typeof(ArcSine))
             {
                 // Repetition of an entire vector can still mix intervals.
                 // Check each magnitude against the same element.
                 V value = D(a.GetElement(0));
                 if (MoveMask(And(CompareEqual(a, value), CompareEqual(b, value))) == 15) return false;
             }
-            var bound = D(tangent ? 8 : 1);
+            bool arc = typeof(T) == typeof(ArcSine) || typeof(T) == typeof(ArcCosine);
+            var bound = D(arc ? 1 : typeof(T) == typeof(ArcTangent) && OperatingSystem.IsWindows() ? 1e15 : 8);
             int inside = MoveMask(CompareLessThan(a, bound)) | (MoveMask(CompareLessThan(b, bound)) << 4);
-            // The unfused tangent already needs a compensated quotient.
-            // Paying for additional large-argument reductions loses its gain.
-            if (tangent && !OperatingSystem.IsWindows() ? inside != 255 : BitOperations.PopCount((uint)inside) < 6)
+            // A mix of large-argument reductions and ordinary values can
+            // cost more to repair than a single pass through scalar libm.
+            bool requireAll = circular || (tangent && !OperatingSystem.IsWindows());
+            if (requireAll ? inside != 255 : BitOperations.PopCount((uint)inside) < 6)
                 return false;
+
+            if (circular && OperatingSystem.IsWindows() && MoveMask(CompareLessThan(Max(a, b), D(.6875))) == 15)
+            {
+                long prefix = WindowsDirectPrefix(input, output, count, typeof(T) == typeof(Cosine));
+                input += prefix;
+                output += prefix;
+                count -= prefix;
+                first = false;
+            }
         }
 
         const int blocks = 16;
@@ -147,10 +223,11 @@ internal static unsafe partial class DoubleAngleFour
             {
                 if (first && i == 0)
                 {
-                    // Near multiples of pi/4 the unfused reduction can need
+                    // Near multiples of pi/4 a circular reduction can need
                     // libm in most lanes. Sample two blocks before committing.
                     int retries = BitOperations.PopCount(masks[0]);
-                    if (typeof(T) == typeof(Tangent) && !OperatingSystem.IsWindows() && length > 1)
+                    if (length > 1 && (typeof(T) == typeof(Sine) || typeof(T) == typeof(Cosine) ||
+                        (typeof(T) == typeof(Tangent) && !OperatingSystem.IsWindows())))
                     {
                         if (retries + BitOperations.PopCount(masks[1]) >= 32) return false;
                     }

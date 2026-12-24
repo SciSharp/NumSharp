@@ -753,7 +753,7 @@ namespace NumSharp.Backends
                 ((System.Runtime.Intrinsics.X86.Avx2.IsSupported && System.Runtime.Intrinsics.X86.Fma.IsSupported) ||
                  (inputType == NPTypeCode.Double &&
                   op is UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Asinh or UnaryOp.Acosh or UnaryOp.Atanh
-                      or UnaryOp.ASin or UnaryOp.ACos or UnaryOp.Tan)) &&
+                      or UnaryOp.ASin or UnaryOp.ACos or UnaryOp.Tan or UnaryOp.Sin or UnaryOp.Cos or UnaryOp.ATan)) &&
                 resultShape.IsContiguous && nd.ndim is 1 or 2 && nd.size >= 512 && nd.Shape.dimensions[^1] >= 64)
             {
                 bool enabled = (inputType == NPTypeCode.Single && SingleAngles.Supports(op)) ||
@@ -955,17 +955,21 @@ namespace NumSharp.Backends
 
         private static bool SupportsWideAngles(UnaryOp op) => op switch
         {
+            UnaryOp.Sin or UnaryOp.Cos => DoubleAngleFour.SupportsCircular,
             UnaryOp.Tan => DoubleTangent.Supported,
             UnaryOp.ACos => DoubleAsin.SupportsAcos,
-            UnaryOp.ATan => DoubleAtan2.SupportsAtan,
+            UnaryOp.ATan => DoubleAngleFour.SupportsAtan || DoubleAtan2.SupportsAtan,
             _ => DoubleInverseHyperbolic.Supports(op)
         };
 
         private static unsafe bool ApplyWideAngles(UnaryOp op, double* src, double* dst, long n, bool first = true) => op switch
         {
+            UnaryOp.Sin => DoubleAngleFour.Sin(src, dst, n, first),
+            UnaryOp.Cos => DoubleAngleFour.Cos(src, dst, n, first),
             UnaryOp.Tan => DoubleTangent.TryApply(src, dst, n, first),
             UnaryOp.ACos => DoubleAsin.TryAcos(src, dst, n, first),
-            UnaryOp.ATan => DoubleAtan2.TryAtan(src, dst, n),
+            UnaryOp.ATan => (DoubleAngleFour.SupportsAtan && DoubleAngleFour.Atan(src, dst, n, first)) ||
+                            (DoubleAtan2.SupportsAtan && DoubleAtan2.TryAtan(src, dst, n)),
             _ => DoubleInverseHyperbolic.TryApply(src, dst, n, op, first)
         };
 
