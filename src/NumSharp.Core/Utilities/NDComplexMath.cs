@@ -298,7 +298,8 @@ namespace NumSharp.Utilities
             {
                 if (!double.IsFinite(y))            // cosh(+-Inf +- I(Inf|NaN)) = +Inf + I NaN
                     return new Complex(double.PositiveInfinity, NAN);
-                return new Complex((x * x) * Math.Cos(y), (x * x) * Math.Sin(y));
+                // glibc uses sinh(x)'s sign on the imaginary component.
+                return new Complex((x * x) * Math.Cos(y), (UseGlibc ? x : x * x) * Math.Sin(y));
             }
             // cosh(NaN + I y) = NaN + I NaN
             return new Complex(NAN, NAN);
@@ -430,6 +431,11 @@ namespace NumSharp.Utilities
                 Complex cs = CasinhNonFinite(y, x);
                 return new Complex(cs.Imaginary, cs.Real);
             }
+            // NumPy _do_hard_work(|y|, |x|) at a branch point. The
+            // correction to pi/2 rounds away but sqrt(|y|) survives even
+            // when halving the subnormal y would round it to zero.
+            if (Math.Abs(x) == 1.0 && Math.Abs(y) < DBL_EPSILON * DBL_EPSILON / 128)
+                return new Complex(Math.CopySign(Math.PI / 2, x), Math.CopySign(Math.Sqrt(Math.Abs(y)), y));
             Complex r = Complex.Asin(z);
             double re = r.Real, im = r.Imaginary;
             // asin is odd + conjugate-symmetric: Re follows sign(x), Im follows sign(y).
@@ -449,6 +455,13 @@ namespace NumSharp.Utilities
             double x = z.Real, y = z.Imaginary;
             if (!double.IsFinite(x) || !double.IsFinite(y))
                 return CacosNonFinite(x, y);
+            if (Math.Abs(x) == 1.0 && Math.Abs(y) < DBL_EPSILON * DBL_EPSILON / 128)
+            {
+                // In the same branch as Asin, A rounds to one and
+                // sqrt(A*A - x*x) reduces to sqrt(|y|) for the atan2.
+                double t = Math.Sqrt(Math.Abs(y));
+                return new Complex(Math.Atan2(t, x), -Math.CopySign(t, y));
+            }
             Complex r = Complex.Acos(z);
             double re = r.Real, im = r.Imaginary;
             // cacos negates the imaginary part when signbit(y)==0 (NumPy npy_cacos). The BCL emits
@@ -676,7 +689,11 @@ namespace NumSharp.Utilities
         public static Complex Exp(Complex z)
         {
             if (double.IsFinite(z.Real) && double.IsFinite(z.Imaginary))
+            {
+                // glibc cexp(x +/- 0i) preserves that zero even when exp(x) overflows.
+                if (UseGlibc && z.Imaginary == 0.0) return new Complex(Math.Exp(z.Real), z.Imaginary);
                 return Complex.Exp(z);
+            }
             return ExpSpecial(z.Real, z.Imaginary);
         }
 
@@ -726,6 +743,7 @@ namespace NumSharp.Utilities
             // the fast path is one combined guard instead of four sequential special branches.
             if (double.IsFinite(a) & !double.IsInfinity(b))
             {
+                if (UseGlibc && double.IsNaN(b)) return new Complex(NAN, NAN);
                 if (a == 0.0 && b == 0.0)                           // sqrt(+-0 +- I0) = +0 +- I0 (keeps b's sign)
                     return new Complex(0.0, b);
                 return CsqrtCore(a, b);
@@ -742,6 +760,9 @@ namespace NumSharp.Utilities
                 return new Complex(double.PositiveInfinity, b);
             if (double.IsNaN(a))
             {
+                // glibc returns two positive quiet NaNs for a NaN real
+                // component and a finite or NaN imaginary component.
+                if (UseGlibc) return new Complex(NAN, NAN);
                 double t = (b - b) / (b - b);                       // raise invalid if b is not NaN
                 return new Complex(a, t);
             }
@@ -763,19 +784,23 @@ namespace NumSharp.Utilities
                 b *= 0.25;
                 scale = 1;
             }
+            double radius = UseGlibc ? GlibcHypot(a, b) : Hypot(a, b);
             double t;
             Complex result;
             if (a >= 0.0)                                           // Algorithm 312, CACM vol 10, Oct 1967.
             {
-                t = Math.Sqrt((a + Hypot(a, b)) * 0.5);
+                t = Math.Sqrt((a + radius) * 0.5);
                 result = new Complex(t, b / (2.0 * t));
             }
             else
             {
-                t = Math.Sqrt((-a + Hypot(a, b)) * 0.5);
+                t = Math.Sqrt((-a + radius) * 0.5);
                 result = new Complex(Math.Abs(b) / (2.0 * t), Math.CopySign(t, b));
             }
-            return scale == 1 ? new Complex(result.Real * 2.0, result.Imaginary) : result;
+            // glibc csqrt undoes the factor of four on both components.
+            // NumPy's bundled csqrt on Windows rescales only the real part.
+            if (scale == 0) return result;
+            return new Complex(result.Real * 2.0, UseGlibc ? result.Imaginary * 2.0 : result.Imaginary);
         }
 
         /// <summary>Overflow-safe <c>hypot</c> matching NumPy's <c>npy_hypot</c>, which on win-amd64 is the
@@ -860,7 +885,12 @@ namespace NumSharp.Utilities
                 {
                     double am = ax > ay ? ax : ay;
                     double an = ax > ay ? ay : ax;
-                    rr = MathLog1p((am - 1.0) * (am + 1.0) + an * an) * 0.5;
+                    // Linux clog compensates both products when the sum of
+                    // squares can cancel with one. Let log1p see the low bits
+                    // even when the rounded modulus is exactly one.
+                    rr = UseGlibc && am < 1.0
+                        ? NDLogAddExpMath.Log1p(UnitCircleDelta(am, an)) * 0.5
+                        : MathLog1p((am - 1.0) * (am + 1.0) + an * an) * 0.5;
                 }
                 else
                 {
@@ -868,6 +898,36 @@ namespace NumSharp.Utilities
                 }
             }
             return new Complex(rr, Math.Atan2(im, re));
+        }
+
+        // npy_cpow's log, multiply, exp fallback. Use it only when
+        // the scale is unambiguous and the BCL polar product failed.
+        internal static Complex PowerOverflow(Complex a, Complex b, Complex fallback)
+        {
+            if (double.IsNaN(a.Real) || double.IsNaN(a.Imaginary) ||
+                double.IsNaN(b.Real) || double.IsNaN(b.Imaginary))
+                return fallback;
+            if (NDLog1pExpm1Math.UseWindowsUcrt && a.Real > 0 && a.Imaginary == 0 && b.Imaginary == 0)
+                return new Complex(Math.Pow(a.Real, b.Real), 0.0);
+            Complex log = Log(a);
+            double scale = log.Real * b.Real - log.Imaginary * b.Imaginary;
+            if (!double.IsInfinity(scale)) return fallback;
+            double angle = log.Real * b.Imaginary + log.Imaginary * b.Real;
+            if (UseGlibc && scale < 0 && !double.IsFinite(angle))
+                return new Complex(0.0, Math.CopySign(0.0, angle));
+            return Exp(new Complex(scale, angle));
+        }
+
+        // a >= b >= 0 and 0.71 <= hypot(a, b) with a < 1.
+        // FastTwoSum recovers the addend lost to rounding. Subtracting
+        // one is exact by Sterbenz's lemma in this interval.
+        private static double UnitCircleDelta(double a, double b)
+        {
+            double aa = a * a, bb = b * b;
+            double sum = aa + bb;
+            double residual = (aa - sum) + bb;
+            double tail = Math.FusedMultiplyAdd(a, a, -aa) + Math.FusedMultiplyAdd(b, b, -bb);
+            return (sum - 1.0) + (residual + tail);
         }
 
         /// <summary>Real <c>log1p</c> via the Goldberg identity <c>log1p(u) = u*log(1+u)/((1+u)-1)</c>,
@@ -1102,7 +1162,7 @@ namespace NumSharp.Utilities
             return Cosh(new Complex(-z.Imaginary, z.Real));
         }
 
-        internal static readonly bool UseGlibcTan = System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier == "linux-x64";
+        internal static readonly bool UseGlibc = System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier == "linux-x64";
 
         // Keep sinh(y)^2 and sinh(y)*cosh(y) below binary64 overflow.
         internal const double TanImagLimit = 354.0;
@@ -1120,7 +1180,7 @@ namespace NumSharp.Utilities
         public static Complex Tan(Complex z)
         {
             // Keep the Kahan loop small enough to inline on Windows.
-            if (UseGlibcTan) return GlibcTan(z.Real, z.Imaginary);
+            if (UseGlibc) return GlibcTan(z.Real, z.Imaginary);
             if (z.Imaginary == 0 && double.IsFinite(z.Real))
                 return new Complex(Math.Tan(z.Real), z.Imaginary);
             Complex t = Tanh(new Complex(-z.Imaginary, z.Real));
@@ -1165,8 +1225,33 @@ namespace NumSharp.Utilities
         public static Complex Log1p(Complex z)
         {
             double re1 = z.Real + 1.0;
-            double l = Hypot(re1, z.Imaginary);
+            // Rounding the radius before taking log is observable near one.
+            double l = UseGlibc ? GlibcHypot(re1, z.Imaginary) : Hypot(re1, z.Imaginary);
             return new Complex(Math.Log(l), Math.Atan2(z.Imaginary, re1));
+        }
+
+        // glibc's non-FMA hypot uses the Borges correction. The two
+        // factorizations evaluate h*h - a*a - b*b without first rounding
+        // the sum of the squares. Keep the scaled and NaN paths in Hypot.
+        private static double GlibcHypot(double x, double y)
+        {
+            double a = Math.Max(Math.Abs(x), Math.Abs(y));
+            double b = Math.Min(Math.Abs(x), Math.Abs(y));
+            if (!(b > 1e-150 && a < 1e150)) return Hypot(x, y);
+            if (b <= DBL_EPSILON * a) return a;
+            double h = Math.Sqrt(a * a + b * b);
+            double error;
+            if (h <= 2 * b)
+            {
+                double d = h - b;
+                error = a * (2 * d - a) + d * (d - 2 * (a - b));
+            }
+            else
+            {
+                double d = h - a;
+                error = 2 * (a - 2 * b) * d + ((4 * d - b) * b + d * d);
+            }
+            return h - error / (2 * h);
         }
 
         /// <summary>
@@ -1212,15 +1297,14 @@ namespace NumSharp.Utilities
             double minus;
             if (OperatingSystem.IsLinux())
                 minus = NDLog1pExpm1Math.Expm1Sun(x);
-            else if (x < NDLog1pExpm1Math.Expm1BandLow || x > NDLog1pExpm1Math.Expm1BandHigh)
+            else if (x <= NDLog1pExpm1Math.Expm1BandLow || x >= NDLog1pExpm1Math.Expm1BandHigh)
                 minus = exp - 1.0;
-            else if (Math.Abs(x) < 0.125)
-                minus = NDLog1pExpm1Math.Expm1Sun(x);
+            else if (NDLog1pExpm1Math.UseWindowsUcrt)
+                minus = NDLog1pExpm1Math.WindowsBand(x);
             else
-                // Preserve the Goldberg correction for the rest of the
-                // UCRT band. Sun's last bit can differ from the Windows
-                // result, e.g. for x = 0.1875 with y = 0.59375.
-                minus = (exp - 1.0) * (x / Math.Log(exp));
+                minus = Math.Abs(x) < 0.125
+                    ? NDLog1pExpm1Math.Expm1Sun(x)
+                    : (exp - 1.0) * (x / Math.Log(exp));
             double s = Math.Sin(y * 0.5);
             double re = minus * Math.Cos(y) - 2.0 * s * s;
             return new Complex(re, exp * Math.Sin(y));

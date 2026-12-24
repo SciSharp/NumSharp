@@ -300,8 +300,9 @@ namespace NumSharp.Backends
             if (typeof(T) == typeof(Complex))
             {
                 Complex* c = (Complex*)p;
-                Complex running = Complex.One;
-                for (long i = 0; i < size; i++)
+                if (size == 0) return;
+                Complex running = c[0];
+                for (long i = 1; i < size; i++)
                 {
                     running = ILKernelGenerator.PolyLoopScalarComplexMultiply(running, c[i]);
                     c[i] = running;

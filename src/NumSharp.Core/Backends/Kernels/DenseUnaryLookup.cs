@@ -968,7 +968,7 @@ namespace NumSharp.Backends.Kernels
             long rowStride, long step)
         {
             if (cols < 128 || source->Imaginary == 0 ||
-                (!NDComplexMath.UseGlibcTan && !OperatingSystem.IsWindows())) return false;
+                (!NDComplexMath.UseGlibc && !OperatingSystem.IsWindows())) return false;
             bool real = false, imag = false;
             for (int i = 1; i < 128; i++)
             {
@@ -1001,7 +1001,7 @@ namespace NumSharp.Backends.Kernels
                 for (long col = 0; col < cols; ++col, src += step)
                 {
                     double x = src->Real, y = src->Imaginary;
-                    if (!double.IsFinite(x) || !(NDComplexMath.UseGlibcTan
+                    if (!double.IsFinite(x) || !(NDComplexMath.UseGlibc
                         ? Math.Abs(y) <= NDComplexMath.TanImagLimit
                         : Math.Abs(y) < NDComplexMath.TANH_HUGE))
                         return false;
@@ -1011,7 +1011,7 @@ namespace NumSharp.Backends.Kernels
                     if (t.Key != a)
                     {
                         t.Key = a;
-                        if (NDComplexMath.UseGlibcTan)
+                        if (NDComplexMath.UseGlibc)
                             (t.Value, t.Factor) = Math.SinCos(x);
                         else
                         {
@@ -1022,7 +1022,7 @@ namespace NumSharp.Backends.Kernels
                     }
                     if (h.Key != b)
                     {
-                        if (NDComplexMath.UseGlibcTan)
+                        if (NDComplexMath.UseGlibc)
                             h = (b, Math.Sinh(y), Math.Cosh(y));
                         else
                         {
@@ -1031,7 +1031,7 @@ namespace NumSharp.Backends.Kernels
                         }
                         ++misses;
                     }
-                    if (NDComplexMath.UseGlibcTan)
+                    if (NDComplexMath.UseGlibc)
                         *dst++ = NDComplexMath.TanFinite(t.Value, t.Factor, h.Value, h.Factor);
                     else
                     {

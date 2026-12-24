@@ -285,18 +285,9 @@ namespace NumSharp.Tests
         /// <summary>
         ///     The complex128 <c>np.cumprod</c> and <c>np.nancumprod</c> (flat and per axis) must COPY the first
         ///     element, as NumPy's <c>multiply.accumulate</c> does, so <c>[-0-0j, -0-0j]</c> gives
-        ///     <c>[(-0, -0), (+0, +0)]</c> and <c>[2-0j, 1+0j]</c> gives <c>[(2, -0), (2, +0)]</c>. NumSharp
-        ///     multiplies the first element by the identity <c>1+0j</c>, so the first output is <c>(+0, -0)</c> /
-        ///     <c>(2, +0)</c> and every later output inherits the change. Real dtypes are already correct (their
-        ///     identity is exact), and so is a one-element input (the size-1 shortcut copies).
+        ///     <c>[(-0, -0), (+0, +0)]</c> and <c>[2-0j, 1+0j]</c> gives <c>[(2, -0), (2, +0)]</c>.
         /// </summary>
-        /// <remarks>
-        ///     Root cause: the complex scan in <c>DirectILKernelGenerator.Scan.cs</c> seeds its running product with
-        ///     <c>Complex.One</c> and multiplies every element into it, including the first. The same seed shows in
-        ///     the NaN-payload pin <c>OpenBugsNaNOperandOrderTests.CumsumCumprod_KeepNumPysNaNAtEveryStep</c>
-        ///     (output 0 loses its imaginary payload); fix both together: copy element 0, multiply from element 1.
-        /// </remarks>
-        [TestMethod, OpenBugs]
+        [TestMethod]
         public void CumProd_Complex_CopiesTheFirstElement()
         {
             var fails = new List<string>();

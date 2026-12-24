@@ -1605,8 +1605,24 @@ namespace NumSharp.Tests.Fuzz
                     ?? throw new InvalidOperationException("Missing Linux complex tangent references.");
             }
 
+            // gen_libm_linux.py runs NumPy itself over the committed operands.
+            // Only differing host bytes are stored. Dtype, shape, exceptions,
+            // tolerances and all other cases retain the original contract.
+            Dictionary<string, string> libm = null;
+            if ((file is "unary.jsonl" or "specials.jsonl" or "logic.jsonl" or "matrix_operand.jsonl"
+                or "relayout.jsonl" or "random_smoke.jsonl" or "tail.jsonl") &&
+                System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier == "linux-x64")
+            {
+                string path = System.IO.Path.Combine(AppContext.BaseDirectory, "Fuzz", "libm.linux-x64.json");
+                libm = JsonSerializer.Deserialize<Dictionary<string, string>>(System.IO.File.ReadAllText(path))
+                    ?? throw new InvalidOperationException("Missing Linux math references.");
+            }
+
             foreach (var c in cases)
             {
+                if (libm != null && c.Op is "sqrt" or "logaddexp" or "logaddexp2" &&
+                    libm.TryGetValue(c.Id, out string expectedBytes))
+                    c.Expected.Buffer = expectedBytes;
                 if (ctan != null && c.Op == "tan" && c.Operands[0].Dtype == "complex128")
                     c.Expected.Buffer = ctan[c.Id];
                 ReplayOne(c, failures, documented);

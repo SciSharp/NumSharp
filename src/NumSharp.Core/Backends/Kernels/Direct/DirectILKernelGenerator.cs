@@ -2579,9 +2579,12 @@ namespace NumSharp.Backends.Kernels
                 return br < 0.0 ? ComplexDivideNumPy(new System.Numerics.Complex(1.0, 0.0), aa) : aa;
             }
 
-            // Non-integer real or complex exponent: NumPy uses the host cpow; the BCL's polar
-            // exp(b*log a) is the closest managed equivalent (documented bounded libm/~ULP divergence).
-            return System.Numerics.Complex.Pow(a, b);
+            // The BCL polar formula splits the scale into two factors.
+            // If that produces NaN, NumPy's cpow can still determine the
+            // result from the combined exponent (including signed zero).
+            var value = System.Numerics.Complex.Pow(a, b);
+            if (!double.IsNaN(value.Real) && !double.IsNaN(value.Imaginary)) return value;
+            return NDComplexMath.PowerOverflow(a, b, value);
         }
 
         /// <summary>NumPy's positive quiet NaN (<c>NPY_NAN</c>, <c>0x7ff8000000000000</c>) — .NET's

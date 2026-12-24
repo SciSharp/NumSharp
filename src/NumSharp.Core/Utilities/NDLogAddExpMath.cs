@@ -183,14 +183,25 @@ namespace NumSharp.Utilities
         // logaddexp = log(exp(x)+exp(y)) — npy_logaddexp
         // =====================================================================
 
+        // NumPy uses the host log1p after the exponential. A single
+        // rounding difference here can dominate the final sum near zero.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static double HostLog1p(double x) =>
+            NDComplexMath.UseGlibc ? Log1p(x) : NDLog1pExpm1Math.Log1p(x);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static float HostLog1p(float x) =>
+            // For the nonnegative inputs to this loop glibc log1pf
+            // rounds once to float after evaluating in double precision.
+            NDComplexMath.UseGlibc ? (float)Log1p(x) : NDLog1pExpm1Math.Log1pF(x);
+
         [MethodImpl(OptimizeAndInline)]
         public static double LogAddExp(double x, double y)
         {
             if (x == y) return x + LOGE2;              // handles same-sign infinities without warnings
             double tmp = x - y;
-            // npy_log1p is the UCRT's log1p: the exact model, not this class's fdlibm port (parity QA-32).
-            if (tmp > 0) return x + NDLog1pExpm1Math.Log1p(Math.Exp(-tmp));
-            if (tmp <= 0) return y + NDLog1pExpm1Math.Log1p(Math.Exp(tmp));
+            if (tmp > 0) return x + HostLog1p(Math.Exp(-tmp));
+            if (tmp <= 0) return y + HostLog1p(Math.Exp(tmp));
             return tmp;                                // NaN
         }
 
@@ -199,9 +210,8 @@ namespace NumSharp.Utilities
         {
             if (x == y) return x + LOGE2F;
             float tmp = x - y;
-            // npy_log1pf is the UCRT's log1pf: the exact float32 model (parity QA-32).
-            if (tmp > 0) return x + NDLog1pExpm1Math.Log1pF(MathF.Exp(-tmp));
-            if (tmp <= 0) return y + NDLog1pExpm1Math.Log1pF(MathF.Exp(tmp));
+            if (tmp > 0) return x + HostLog1p(MathF.Exp(-tmp));
+            if (tmp <= 0) return y + HostLog1p(MathF.Exp(tmp));
             return tmp;
         }
 
@@ -222,9 +232,8 @@ namespace NumSharp.Utilities
         {
             if (x == y) return x + 1.0;
             double tmp = x - y;
-            // npy_log2_1p(v) = LOG2E * npy_log1p(v), over the UCRT's log1p model (parity QA-32).
-            if (tmp > 0) return x + LOG2E * NDLog1pExpm1Math.Log1p(double.Exp2(-tmp));
-            if (tmp <= 0) return y + LOG2E * NDLog1pExpm1Math.Log1p(double.Exp2(tmp));
+            if (tmp > 0) return x + LOG2E * HostLog1p(double.Exp2(-tmp));
+            if (tmp <= 0) return y + LOG2E * HostLog1p(double.Exp2(tmp));
             return tmp;
         }
 
@@ -233,9 +242,8 @@ namespace NumSharp.Utilities
         {
             if (x == y) return x + 1.0f;
             float tmp = x - y;
-            // npy_log2_1pf(v) = LOG2EF * npy_log1pf(v), over the UCRT's log1pf model (parity QA-32).
-            if (tmp > 0) return x + LOG2EF * NDLog1pExpm1Math.Log1pF(float.Exp2(-tmp));
-            if (tmp <= 0) return y + LOG2EF * NDLog1pExpm1Math.Log1pF(float.Exp2(tmp));
+            if (tmp > 0) return x + LOG2EF * HostLog1p(float.Exp2(-tmp));
+            if (tmp <= 0) return y + LOG2EF * HostLog1p(float.Exp2(tmp));
             return tmp;
         }
 

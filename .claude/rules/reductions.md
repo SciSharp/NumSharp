@@ -106,8 +106,10 @@ makes is part of the answer:
   `dtype=float16` cast loop narrows at every `np.getbufsize()` fill) and call forms are NumPy's. np.nanprod of complex
   rides it. One element per output is a product like any other for complex128 (`(1+0j) * x` is not `x` where a part is
   -0.0); the other dtypes' size-1 shortcuts copy it, which is exact but for a signalling NaN's quiet bit (QB-18).
-- complex128 `np.cumprod` multiplies with `loop_scalar` on every route (the IL same-type helper, the flat fallback, the
-  axis kernel), still from `1+0j` where NumPy copies element 0 (`OpenBugsReductionTests.CumProd_Complex_CopiesTheFirstElement`).
+- Complex128 `np.cumprod` copies element zero before multiplying with `loop_scalar` on every route (the IL
+  same-type helper, the flat fallback and the axis kernel). Starting at `1+0j` can lose zero signs or propagate
+  a NaN from the other component. `CumProd_Complex_CopiesTheFirstElement` and
+  `ComplexCancellationOracleTests.ComplexAccumulateFirstValue` pin this distinction from `prod`.
   float16 cumprod narrows every step: NumPy's accumulate never makes a reduce-form call.
 - np.evaluate's `Prod` is np.prod: these kernels over the produced blocks, or np.prod itself (`evaluate.md`).
 - Gates: `Math/np.prod.ComplexAndHalfLoops.Test.cs` (NumPy-probed bits: every call form, a cast loop whose buffer fills

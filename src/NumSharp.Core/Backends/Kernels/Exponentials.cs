@@ -433,6 +433,11 @@ internal static unsafe class Exponentials
             var abs = Vector256.Abs(a);
             if (Vector256.LessThanAll(abs, D4(SmallLimit)))
             {
+                if (NDLog1pExpm1Math.UseWindowsUcrt)
+                {
+                    NDLog1pExpm1Math.WindowsBand(x).Store(dst + i);
+                    continue;
+                }
                 var tiny = Vector256.LessThan(abs, D4(5.551115123125783e-17));
                 if (tiny.AsInt64() == Vector256.Create(-1L))
                     x.Store(dst + i);
@@ -614,6 +619,12 @@ internal static unsafe class Exponentials
             var abs = Vector512.Abs(a);
             if (Vector512.LessThanAll(abs, D8(SmallLimit)))
             {
+                if (NDLog1pExpm1Math.UseWindowsUcrt)
+                {
+                    Vector256.Create(NDLog1pExpm1Math.WindowsBand(x.GetLower()),
+                        NDLog1pExpm1Math.WindowsBand(x.GetUpper())).Store(dst + i);
+                    continue;
+                }
                 var tiny = Vector512.LessThan(abs, D8(5.551115123125783e-17));
                 if (tiny.AsInt64() == Vector512.Create(-1L))
                     x.Store(dst + i);

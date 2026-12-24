@@ -208,20 +208,16 @@ np.evaluate's nodes all take them (a win-amd64 pin, like hypot: glibc rounds dif
   Specials by hand: a NaN passes through untouched (a signalling NaN stays signalling), `-1` → `-inf`, `+inf` → `+inf`,
   `x < -1` and `-inf` → the POSITIVE quiet NaN. Probed on 320,000 inputs per dtype (tiny, subnormal, (-1, 1), near -1,
   [1, 10], up to the largest finite value) and 100,000-element grid digests.
-- `expm1` / `expm1f`: outside `[-ln 2, ln 1.5]` the UCRT returns exactly `exp(x) - 1` (`expf(x) - 1f`, at and beyond the
-  float32 roundings of the same constants), so those results are NumPy's bits. Inside the band it runs an undocumented
-  polynomial (not correctly rounded; every public formula tested was rejected), so the band runs Sun's `s_expm1.c`
-  (`NDLog1pExpm1Math.Expm1Sun`, shared with the random samplers' `Generator.Expm1`; float32 rounds the float64 result
-  once). The original probe matched 58% / 57% of in-band inputs exactly. The [dense float64 study](../../docs/plans/journey5-dense-exp-log.md)
-  found a 3 ULP difference at `0.4054651081079838` on Windows in both engines. The original float32 maximum was also
-  3 ULP. Tiny arguments, -0.0 and NaNs pass through unchanged. `-inf` gives `-1`. The oracle uses branch S1.
-- `np.logaddexp` / `np.logaddexp2` (`NDLogAddExpMath`, NumPy's `npy_logaddexp` statements) run the log1p model, so
-  logaddexp is bit-exact at float64 / float32 / float16, the cancellation regime included (the fdlibm log1p it ran before
-  was one ULP off, amplified up to 16,384 result ULP near zero). logaddexp2 inherits np.exp2's residual: .NET's
-  `double.Exp2` / `float.Exp2` (= `Math.Pow(2, x)`) differ from the UCRT's `exp2` on ~0.02% / 0.04% of inputs (one ULP,
-  amplified where the result cancels); Core takes no P/Invoke, so the UCRT's exp2 itself is out of reach.
-- `NDLogAddExpMath.Log1p` / `Log1pf` stay public as the portable fdlibm ports (≤ 1 ULP from the UCRT); no kernel calls
-  them. float64 `exp`/`log`/`sin`/`cos` agree with NumPy bit for bit on win-amd64.
+- On Windows x64, `expm1` and `expm1f` use separate rational approximations inside the open interval
+  `(-ln 2, ln 1.5)`. Do not contract the multiply/add operations or reorder the final division and multiplication.
+  The last bit of the real loop can be amplified by cancellation in complex `expm1`. At and beyond those bounds
+  the UCRT returns `exp(x) - 1` at the loop precision. The portable Sun algorithm remains in use by random sampling.
+- `NDLogAddExpMath` follows NumPy's `npy_logaddexp` and `npy_logaddexp2`. On glibc x64, the nonnegative
+  log1p term uses the double fdlibm port, rounded once for float32 before the final addition. The Windows x64
+  UCRT model stays separate. Differences in the host exp2 can still propagate through a cancellation.
+- `ComplexCancellationOracleTests` checks the Windows band at both precisions and the complex cancellation
+  cases. On Linux x64, regenerate the host-specific sqrt and logaddexp bytes with
+  `python test/oracle/gen_libm_linux.py` after regenerating the source corpus.
 - Gates: `Math/Log1pExpm1NumPyLoops.Test.cs` (the finding's values, the specials, NaN pass-through, SHA-256 digests of
   100,000-element grids, the cancellation pairs), the `unary_extra` / `specials` / `precision` tiers (log1p carved out
   of the unary blanket at both widths, `UcrtModelExactKernels`).
@@ -260,7 +256,8 @@ excuse).
 
 The complex128 unary ufuncs in `Utilities/NDComplexMath.cs` (sqrt, log, log2, log10, log1p, exp, exp2, expm1, square,
 reciprocal, sin, cos, tan, sinh, cosh, tanh, arcsin, arccos, arctan, arcsinh, arccosh, arctanh, conjugate, negative,
-positive) match NumPy 2.5.4 bit for bit including the NaN SIGN. win-amd64 NumPy runs MSVC UCRT's complex functions, whose
+positive) are checked against NumPy 2.5.4 including NaN signs. The [gap replay](../../docs/plans/journey5-gap-closure/README.md)
+lists remaining numerical differences. win-amd64 NumPy runs MSVC UCRT's complex functions, whose
 "produce a NaN" slots emit the positive `NPY_NAN` (`0x7ff8…`), while .NET's `double.NaN` is `0xfff8…`. Per path:
 - a positive-NaN constant where NumPy canonicalises;
 - `hypot`/`cexp`/`ctanh` propagate the input NaN's sign;

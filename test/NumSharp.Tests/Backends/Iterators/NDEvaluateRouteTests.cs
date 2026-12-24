@@ -421,7 +421,10 @@ namespace NumSharp.Tests.Backends.Iterators
         {
             int compared = 0, divided = 0;
             using var scope = new AssertionScope();
-            for (int seed = 0; seed < 260; seed++)
+            // Fewer trees split when vector routes are absent. Keep the original
+            // seeds and exercise enough extra trees to cover the same minimum
+            // number of divided evaluations on scalar-only machines.
+            for (int seed = 0; seed < 400; seed++)
                 foreach (var kernels in new[] { NDExprKernels.Planned, NDExprKernels.Divided })
                 {
                     var rng = new System.Random(20261223 + seed);

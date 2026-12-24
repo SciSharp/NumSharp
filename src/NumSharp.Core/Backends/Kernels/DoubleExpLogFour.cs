@@ -137,9 +137,11 @@ internal static unsafe partial class DoubleExpLogFour
         valid = CompareLessThan(abs, D(ExpLimit));
         if (typeof(T) == typeof(MinusOne))
         {
-            var band = And(CompareGreaterThanOrEqual(x, D(NDLog1pExpm1Math.Expm1BandLow)),
-                           CompareLessThanOrEqual(x, D(NDLog1pExpm1Math.Expm1BandHigh)));
-            if (MoveMask(band) == 15) return Band(x);
+            var band = NDLog1pExpm1Math.UseWindowsUcrt
+                ? And(CompareGreaterThan(x, D(NDLog1pExpm1Math.Expm1BandLow)), CompareLessThan(x, D(NDLog1pExpm1Math.Expm1BandHigh)))
+                : And(CompareGreaterThanOrEqual(x, D(NDLog1pExpm1Math.Expm1BandLow)), CompareLessThanOrEqual(x, D(NDLog1pExpm1Math.Expm1BandHigh)));
+            if (MoveMask(band) == 15)
+                return NDLog1pExpm1Math.UseWindowsUcrt ? NDLog1pExpm1Math.WindowsBand(x) : Band(x);
             valid = AndNot(band, valid);
         }
         // Keep subnormals and exceptional values out of the reduction.

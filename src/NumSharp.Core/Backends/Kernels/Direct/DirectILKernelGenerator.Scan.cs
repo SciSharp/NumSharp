@@ -200,9 +200,9 @@ namespace NumSharp.Backends.Kernels
         /// complex128 multiplies with <see cref="ILKernelGenerator.PolyLoopScalarComplexMultiply"/>, NumPy's contracted
         /// <c>loop_scalar</c>: multiply.accumulate calls <c>CDOUBLE_multiply</c> with its output one element ahead of the
         /// running value it reads (<c>out[i] = out[i-1] * in[i]</c>), an overlap that sends every call to that loop, never to
-        /// <c>simd_cmul</c> or .NET's <c>Complex</c> operator (an imaginary part one ULP apart, parity QA-10). The running
-        /// product still starts from <c>1+0j</c> where NumPy copies element 0 (pinned apart:
-        /// <c>OpenBugsReductionTests.CumProd_Complex_CopiesTheFirstElement</c>).
+        /// <c>simd_cmul</c> or .NET's <c>Complex</c> operator (an imaginary part one ULP apart, parity QA-10). NumPy copies
+        /// element zero before starting the loop. Multiplication by one can
+        /// change its zero signs and turn an infinite part into a NaN.
         /// </remarks>
         internal static unsafe void CumProdHelperSameType<T>(void* input, void* output, long totalSize)
             where T : unmanaged, IMultiplyOperators<T, T, T>, IMultiplicativeIdentity<T, T>
@@ -218,8 +218,9 @@ namespace NumSharp.Backends.Kernels
             {
                 Complex* cSrc = (Complex*)src;
                 Complex* cDst = (Complex*)dst;
-                Complex running = Complex.One;
-                for (long i = 0; i < totalSize; i++)
+                Complex running = cSrc[0];
+                cDst[0] = running;
+                for (long i = 1; i < totalSize; i++)
                 {
                     running = ILKernelGenerator.PolyLoopScalarComplexMultiply(running, cSrc[i]);
                     cDst[i] = running;
