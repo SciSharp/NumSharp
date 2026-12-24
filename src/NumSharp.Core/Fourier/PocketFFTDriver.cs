@@ -16,11 +16,21 @@ using NumSharp.Backends.Kernels;
 //
 // On win-amd64 numpy always takes this scalar per-lane path (POCKETFFT_NO_VECTORS
 // is defined for MSVC), so this driver + the scalar engine == numpy bit-for-bit.
+// On Linux and macOS numpy's pocketfft is vectorized and a call covering at least
+// VLEN lines runs them VLEN at a time (pocketfft::c2c / r2c / c2r); the batched
+// runners (PocketFFTDriver.Batched.cs) are that path, Vector<T>.Count lines at a
+// time on the batched engine, which gives every line the scalar engine's bits.
 // =============================================================================
 
 namespace NumSharp
 {
-    public static unsafe class PocketFFTDriver
+    /// <summary>
+    ///     numpy's <c>_pocketfft_umath</c> loops: every 1-D line of an operand along one axis gathered, transformed by the
+    ///     managed pocketfft port, and scattered into the output — line by line through the scalar engine, or
+    ///     <see cref="System.Numerics.Vector{T}.Count"/> lines at a time through the batched engine when the host
+    ///     vectorizes and the call has at least two lines (the same bits either way).
+    /// </summary>
+    public static unsafe partial class PocketFFTDriver
     {
         private static bool HasOneSignal(in Shape shape, int axis)
         {
@@ -84,8 +94,10 @@ namespace NumSharp
             // original whole-array conversion before any output is touched.
             // Keep UInt64 on the cast kernel. A direct UInt64-to-double conversion on .NET 8
             // can round the upper half of its range differently from the NumPy cast.
+            // A multi-line complex batch gathers from complex storage. Keep the
+            // direct real packer for a single signal, including a broadcast.
             bool packReal = @out is null && !floatPrec && n >= 16 &&
-                (!isReal || (isForward && a.Shape.IsBroadcasted && HasOneSignal(a.Shape, ax))) &&
+                (!isReal || (isForward && a.Shape.IsBroadcasted)) && HasOneSignal(a.Shape, ax) &&
                 a.TensorEngine is Backends.DefaultEngine && a.GetTypeCode is
                     NPTypeCode.Byte or NPTypeCode.SByte or NPTypeCode.Int16 or NPTypeCode.UInt16 or
                     NPTypeCode.Char or NPTypeCode.Int32 or NPTypeCode.UInt32 or NPTypeCode.Int64 or
@@ -136,6 +148,15 @@ namespace NumSharp
                     throw new UFuncOutputCastingError(UfuncName(isReal, isForward, n), 1, "same_kind", outDtype.AsNumpyDescr(),
                         outTc.AsNumpyDescr(), 2);
                 }
+            }
+            else if (ConvertedCopyIsTheOutput(a, src, inDtype, outDtype, outShape))
+            {
+                // The operand was converted into a private complex128 copy just above, and that copy already has the
+                // output's shape and NumPy's output layout: transform it in place. The result is the same bytes in the
+                // same layout as a fresh output (each line is gathered whole before it is written back, and no two lines
+                // share an element), one array and one stream through memory fewer - fft2 of a float64 or int32 1000^2
+                // array otherwise wrote the converted copy, then read it into a second fresh array.
+                result = src;
             }
             else
             {
@@ -188,21 +209,69 @@ namespace NumSharp
             // NumPy's pocketfft gufunc uses the output lane as its work buffer when
             // its stride is one. Keep the scratch buffer for supplied outputs (which
             // may alias the input), strided outputs and the narrower float engine.
-            bool direct = @out is null && outAxisStride == 1;
+            bool direct = @out is null && outAxisStride == 1 && !ReferenceEquals(src, result);
+            // SIMD can select a different NaN when several lanes are exceptional.
+            // Preserve the scalar engine's bytes and its order of overlapping writes.
+            // An exact in-place complex transform reads each independent line
+            // in full before storing it, including intermediate passes of fftn.
+            bool batch = lanes >= 2 && !packReal && !DisableBatchedRun &&
+                (@out is null || (result.Shape.IsContiguous || result.Shape.IsFContiguous) &&
+                    ((!isReal && ReferenceEquals(src, result)) ||
+                     NDMemOverlap.SolveMayShareMemory(src, result, 0) == MemOverlap.No)) &&
+                BatchRange(src, useSingle, fct);
+            // Each kind runs batched (numpy's vectorized pocketfft path, Vector<T>.Count lines at a time) when UseBatched
+            // allows - a vectorizing host, two lines or more, a batch buffer within MaxBatchBytes - and per line through
+            // the scalar engine otherwise. Both give every line the same bits, so the choice is speed and memory only.
             if (!isReal)
             {
-                if (useSingle) RunC2CF(src, result, ax, ndim, n, nin, inAxisStride, outAxisStride, inStrides, outStrides, inBase0, outBase0, lanes, isForward, (float)fct);
-                else RunC2C(src, result, ax, ndim, n, nin, inAxisStride, outAxisStride, inStrides, outStrides, inBase0, outBase0, lanes, isForward, fct, direct);
+                if (useSingle)
+                {
+                    var plan = Fourier.PocketFFTPlanCacheF.GetComplex(n);
+                    if (batch && UseBatched(FftLaneWidth.Single, lanes, ComplexBatchBytes<float>(plan)))
+                        RunC2CBatched<float>(plan, src, result, ax, ndim, n, nin, inAxisStride, outAxisStride, inStrides, outStrides, inBase0, outBase0, lanes, isForward, (float)fct);
+                    else RunC2CF(src, result, ax, ndim, n, nin, inAxisStride, outAxisStride, inStrides, outStrides, inBase0, outBase0, lanes, isForward, (float)fct);
+                }
+                else
+                {
+                    var plan = Fourier.PocketFFTPlanCache.GetComplex(n);
+                    if (batch && UseBatched(FftLaneWidth.Double, lanes, ComplexBatchBytes<double>(plan)))
+                        RunC2CBatched<double>(plan, src, result, ax, ndim, n, nin, inAxisStride, outAxisStride, inStrides, outStrides, inBase0, outBase0, lanes, isForward, fct);
+                    else RunC2C(src, result, ax, ndim, n, nin, inAxisStride, outAxisStride, inStrides, outStrides, inBase0, outBase0, lanes, isForward, fct, direct);
+                }
             }
             else if (isForward)
             {
-                if (useSingle) RunR2CF(src, result, ax, ndim, n, nin, inAxisStride, outAxisStride, inStrides, outStrides, inBase0, outBase0, lanes, (float)fct);
-                else RunR2C(src, result, ax, ndim, n, nin, inAxisStride, outAxisStride, inStrides, outStrides, inBase0, outBase0, lanes, fct, direct);
+                if (useSingle)
+                {
+                    var plan = Fourier.PocketFFTPlanCacheF.GetReal(n);
+                    if (batch && UseBatched(FftLaneWidth.Single, lanes, RealBatchBytes<float>(plan)))
+                        RunR2CBatched<float>(plan, src, result, ax, ndim, n, nin, inAxisStride, outAxisStride, inStrides, outStrides, inBase0, outBase0, lanes, (float)fct);
+                    else RunR2CF(src, result, ax, ndim, n, nin, inAxisStride, outAxisStride, inStrides, outStrides, inBase0, outBase0, lanes, (float)fct);
+                }
+                else
+                {
+                    var plan = Fourier.PocketFFTPlanCache.GetReal(n);
+                    if (batch && UseBatched(FftLaneWidth.Double, lanes, RealBatchBytes<double>(plan)))
+                        RunR2CBatched<double>(plan, src, result, ax, ndim, n, nin, inAxisStride, outAxisStride, inStrides, outStrides, inBase0, outBase0, lanes, fct);
+                    else RunR2C(src, result, ax, ndim, n, nin, inAxisStride, outAxisStride, inStrides, outStrides, inBase0, outBase0, lanes, fct, direct);
+                }
             }
             else
             {
-                if (useSingle) RunC2RF(src, result, ax, ndim, n, nin, inAxisStride, outAxisStride, inStrides, outStrides, inBase0, outBase0, lanes, (float)fct);
-                else RunC2R(src, result, ax, ndim, n, nin, inAxisStride, outAxisStride, inStrides, outStrides, inBase0, outBase0, lanes, fct, direct);
+                if (useSingle)
+                {
+                    var plan = Fourier.PocketFFTPlanCacheF.GetReal(n);
+                    if (batch && UseBatched(FftLaneWidth.Single, lanes, RealBatchBytes<float>(plan)))
+                        RunC2RBatched<float>(plan, src, result, ax, ndim, n, nin, inAxisStride, outAxisStride, inStrides, outStrides, inBase0, outBase0, lanes, (float)fct);
+                    else RunC2RF(src, result, ax, ndim, n, nin, inAxisStride, outAxisStride, inStrides, outStrides, inBase0, outBase0, lanes, (float)fct);
+                }
+                else
+                {
+                    var plan = Fourier.PocketFFTPlanCache.GetReal(n);
+                    if (batch && UseBatched(FftLaneWidth.Double, lanes, RealBatchBytes<double>(plan)))
+                        RunC2RBatched<double>(plan, src, result, ax, ndim, n, nin, inAxisStride, outAxisStride, inStrides, outStrides, inBase0, outBase0, lanes, fct);
+                    else RunC2R(src, result, ax, ndim, n, nin, inAxisStride, outAxisStride, inStrides, outStrides, inBase0, outBase0, lanes, fct, direct);
+                }
             }
 
             GC.KeepAlive(src);
@@ -232,6 +301,85 @@ namespace NumSharp
                 return castTarget;
             }
             return result;
+        }
+
+        // Reject NaNs, infinities and extreme finite components before they can overflow
+        // a butterfly. The converted input is double or pairs of doubles even in single mode.
+        private static bool BatchRange(NDArray src, bool single, double scale)
+        {
+            if (src.size == 0) return true;
+            double limit = single ? 1e12 : 1e240;
+            if (!(Math.Abs(scale) <= 1e6)) return false;
+            var shape = src.Shape;
+            int parts = src.GetTypeCode == NPTypeCode.Complex ? 2 : 1;
+            double* start = (double*)src.Address + shape.offset * parts;
+            if (shape.IsContiguous || shape.IsFContiguous)
+                return InRange(start, shape.size * parts, limit);
+
+            long width = shape.dimensions[^1], step = shape.strides[^1] * parts;
+            for (long row = 0; row < shape.size / width; row++)
+            {
+                long index = row;
+                double* p = start;
+                for (int d = shape.NDim - 2; d >= 0; d--)
+                {
+                    p += index % shape.dimensions[d] * shape.strides[d] * parts;
+                    index /= shape.dimensions[d];
+                }
+                if (step == parts)
+                {
+                    if (!InRange(p, width * parts, limit)) return false;
+                }
+                else
+                {
+                    for (long j = 0; j < width; j++, p += step)
+                        if (!(Math.Abs(*p) <= limit) || parts == 2 && !(Math.Abs(p[1]) <= limit))
+                            return false;
+                }
+            }
+            return true;
+
+            static bool InRange(double* p, long count, double limit)
+            {
+                long i = 0;
+                if (Vector.IsHardwareAccelerated)
+                {
+                    var bound = new Vector<double>(limit);
+                    for (; i <= count - Vector<double>.Count; i += Vector<double>.Count)
+                        if (!Vector.LessThanOrEqualAll(Vector.Abs(Vector.Load(p + i)), bound))
+                            return false;
+                }
+                for (; i < count; i++)
+                    if (!(Math.Abs(p[i]) <= limit)) return false;
+                return true;
+            }
+        }
+
+        /// <summary>
+        ///     Whether a complex-to-complex pass may write its result into the complex128 copy <see cref="Execute"/> just
+        ///     converted the operand into: the copy is private to this call (<paramref name="src"/> is not the caller's
+        ///     <paramref name="a"/>), the pass keeps the dtype (complex128 in and out) and the shape (the axis keeps its
+        ///     length), and the copy's strides and offset are exactly the output layout NumPy's <c>empty_like(a, ...)</c>
+        ///     gives (<paramref name="outShape"/>) - so the returned array is indistinguishable from a fresh output.
+        /// </summary>
+        /// <param name="a">The caller's operand.</param>
+        /// <param name="src">The operand as the engine reads it: <paramref name="a"/> itself, or its dtype-converted copy.</param>
+        /// <param name="inDtype">The dtype the engine reads.</param>
+        /// <param name="outDtype">The dtype the engine writes.</param>
+        /// <param name="outShape">The output's shape and layout (NumPy's <c>empty_like</c> order 'K').</param>
+        /// <returns>True to transform <paramref name="src"/> in place and return it.</returns>
+        private static bool ConvertedCopyIsTheOutput(NDArray a, NDArray src, NPTypeCode inDtype, NPTypeCode outDtype, Shape outShape)
+        {
+            if (ReferenceEquals(src, a) || inDtype != outDtype || !src.Shape.IsWriteable || src.Shape.offset != 0)
+                return false;
+            long[] dims = src.Shape.dimensions, strides = src.Shape.strides;
+            long[] outDims = outShape.dimensions, outStrides = outShape.strides;
+            if (dims.Length != outDims.Length)
+                return false;
+            for (int d = 0; d < dims.Length; d++)
+                if (dims[d] != outDims[d] || strides[d] != outStrides[d])
+                    return false;
+            return true;
         }
 
         // NumPy's ufunc name for the out= cast-error message (matches the fft ufunc registration:

@@ -50,10 +50,12 @@ def run(args):
     np.seterr(all="ignore")
     prepare_case, compare_result = prepare, None
     population = cases(survey=True)
-    focused = (args.asin or args.exponential or args.logarithms or args.hyperbolic or args.radix
+    focused = (args.float64 or args.asin or args.exponential or args.logarithms or args.hyperbolic or args.radix
                or args.atan2 or args.implementation or args.priorities or args.products or args.partitions or args.real_math or args.fresh15)
     if focused:
-        if args.fresh15:
+        if args.float64:
+            from float64 import campaign, fixture, compare as compare_result
+        elif args.fresh15:
             from fresh15 import campaign, fixture, compare as compare_result
         elif args.real_math:
             from real_math import campaign, fixture
@@ -106,7 +108,8 @@ def run(args):
             for name, send in workers.items():
                 results[name] = {}
                 tag, calls[name] = validate(case, paths[name], send, results[name], prepare_case,
-                                            audit_output=args.priorities or args.products or args.partitions or args.real_math or args.fresh15,
+                                            audit_output=(args.priorities or args.products or args.partitions or args.real_math
+                                                          or args.fresh15 or args.float64 or args.atan2),
                                             compare_result=compare_result)
                 results[name]["check"] = tag
             record.update(results["cs"])
@@ -150,6 +153,7 @@ if __name__ == "__main__":
     parser.add_argument("--ms", type=float, default=15)
     parser.add_argument("--reverse", action="store_true")
     suites = parser.add_mutually_exclusive_group()
+    suites.add_argument("--float64", action="store_true", help="Run the float64 follow-up cases")
     suites.add_argument("--implementation", action="store_true", help="Include the follow-up kernel cases")
     suites.add_argument("--asin", action="store_true", help="Run the float64 arcsin campaign")
     suites.add_argument("--atan2", action="store_true", help="Run the dense arctan2 campaign")

@@ -243,6 +243,11 @@ namespace NumSharp.Backends.Sorting
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static ulong* HighWords(ulong* keys, ulong* tmp, long n, long* hist)
         {
+            // Most double lines span only a narrow band of exponents on either
+            // side of zero. Merge the last two byte passes if every high word
+            // fits those two ordered bands. A failed probe has not moved a key.
+            if (n is >= 8192 and <= int.MaxValue && TryThreePass(keys, tmp, (int)n, (int*)hist))
+                return tmp;
             new Span<long>(hist, 4 * 256).Clear();
             for (long i = 0; i < n; i++)
             {
@@ -268,6 +273,57 @@ namespace NumSharp.Backends.Sorting
             }
 
             return src;
+        }
+
+        // Reinterpret the existing four 256-long histograms as 2048 int counts.
+        // 256 + 256 + 2 * 768 entries cover the two low bytes and the top
+        // half-word. Stability keeps equal prefixes in their original order.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static bool TryThreePass(ulong* keys, ulong* tmp, int n, int* hist)
+        {
+            const int start = 0x3e80, width = 768;
+            if (!Fits(keys[0]) || !Fits(keys[n / 2]) || !Fits(keys[n - 1])) return false;
+            new Span<int>(hist, 2048).Clear();
+            for (int i = 0; i < n; i++)
+            {
+                ulong v = keys[i];
+                if (!Fits(v)) return false;
+                hist[(byte)(v >> 32)]++;
+                hist[256 + (byte)(v >> 40)]++;
+                hist[512 + Digit(v)]++;
+            }
+            Prefix32(hist, 256);
+            Prefix32(hist + 256, 256);
+            Prefix32(hist + 512, 2 * width);
+            for (int i = 0; i < n; i++)
+            {
+                ulong v = keys[i];
+                tmp[hist[(byte)(v >> 32)]++] = v;
+            }
+            for (int i = 0; i < n; i++)
+            {
+                ulong v = tmp[i];
+                keys[hist[256 + (byte)(v >> 40)]++] = v;
+            }
+            for (int i = 0; i < n; i++)
+            {
+                ulong v = keys[i];
+                tmp[hist[512 + Digit(v)]++] = v;
+            }
+            return true;
+
+            static bool Fits(ulong v) => unchecked((uint)(((int)(v >> 48) & 0x7fff) - start)) < width;
+            static int Digit(ulong v) => (int)(v >> 48) - start - (int)(v >> 63) * (0x8000 - width);
+            static void Prefix32(int* h, int count)
+            {
+                int next = 0;
+                for (int j = 0; j < count; j++)
+                {
+                    int size = h[j];
+                    h[j] = next;
+                    next += size;
+                }
+            }
         }
 
         internal static ulong* SortU64(ulong* keys, ulong* tmp, long n, long* hist)

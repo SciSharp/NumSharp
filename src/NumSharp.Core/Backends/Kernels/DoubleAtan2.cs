@@ -15,8 +15,16 @@ namespace NumSharp.Backends.Kernels
     {
         // The scalar comparison is libm-specific. In particular, do not assume
         // the same last-bit behavior on musl or Darwin.
-        internal static bool Supported => Avx2.IsSupported && Fma.IsSupported &&
+        internal static bool Supported => Avx.IsSupported &&
             RuntimeInformation.RuntimeIdentifier is "win-x64" or "linux-x64";
+
+        // On .NET 8 the AVX loop without hardware gathers needs three
+        // blocks to recover the setup cost. Use the same cutoff for staging.
+#if NET8_0
+        internal static int MinimumCount => Avx2.IsSupported ? 32 : 96;
+#else
+        internal const int MinimumCount = 32;
+#endif
 
         // SimdFull has unit strides for all three streams. Like NumPy's
         // DOUBLE_arctan2, keep the forward scalar loop for overlapping output.
@@ -29,8 +37,13 @@ namespace NumSharp.Backends.Kernels
             var x = (double*)rhs;
             var dst = (double*)result;
             long i = 0;
-            if (count >= 128 && (y + count <= dst || dst + count <= y) && (x + count <= dst || dst + count <= x))
-                i = SupportsWide ? WidePrefix(y, x, dst, count) : WritePrefix(y, x, dst, count);
+            if (count >= MinimumCount && (y + count <= dst || dst + count <= y) && (x + count <= dst || dst + count <= x))
+            {
+                i = DiagonalPrefix(y, x, dst, count);
+                if (i < count)
+                    i += SupportsWide ? WidePrefix(y + i, x + i, dst + i, count - i)
+                                      : WritePrefix(y + i, x + i, dst + i, count - i);
+            }
             for (; i < count; i++)
                 dst[i] = Math.Atan2(y[i], x[i]);
         }
@@ -38,6 +51,8 @@ namespace NumSharp.Backends.Kernels
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static long WritePrefix(double* y, double* x, double* dst, long count)
         {
+            if (!Avx2.IsSupported || !Fma.IsSupported)
+                return AvxPrefix(y, x, dst, count);
             long i = 0;
             fixed (double* high = High, low = Low)
             {
@@ -63,17 +78,58 @@ namespace NumSharp.Backends.Kernels
             return i;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static long AvxPrefix(double* y, double* x, double* dst, long count)
+        {
+            long i = 0;
+            fixed (double* high = High, low = Low)
+            {
+                for (; i <= count - 32; i += 32)
+                {
+                    uint uncertain = 0;
+                    for (int j = 0; j < 32; j += 4)
+                        uncertain |= FourAvx(y + i + j, x == null ? null : x + i + j, dst + i + j, high, low) << j;
+
+                    // Stop at a dense run of exceptions. Exact axis angles
+                    // need only the sign bits. Leave the rest to the host loop.
+                    int repairs = BitOperations.PopCount(uncertain);
+                    if (repairs > 24)
+                        return x == null ? i : i + AxisPrefix(y + i, x + i, dst + i, count - i);
+#if NET8_0
+                    // On the older AVX loop a near-horizontal stream with mixed
+                    // signs can require scalar repair in half the lanes. Sample
+                    // only the opening block so isolated outliers deep in a long
+                    // run cannot switch all remaining ordinary values to scalar.
+                    if (i == 0 && x != null && repairs > 12) return 0;
+#endif
+                    while (uncertain != 0)
+                    {
+                        long at = i + BitOperations.TrailingZeroCount(uncertain);
+                        dst[at] = x == null ? Math.Atan(y[at]) : Math.Atan2(y[at], x[at]);
+                        uncertain &= uncertain - 1;
+                    }
+                }
+            }
+
+            return i;
+        }
+
         // In the unary case x = 1. The reduction, lookup and error
         // bounds are the same. Math.Atan and Math.Atan2 can differ
         // on the last bit, so repair with the corresponding function.
         internal static bool SupportsWide => Avx512DQ.IsSupported && OperatingSystem.IsLinux() && DoubleAsin.Supported;
 
+        // The Windows CRT atan and atan2 differ even far from a rounding
+        // midpoint. Keep unary atan on its established route there.
+        internal static bool SupportsAtan => SupportsWide ||
+            (Supported && OperatingSystem.IsLinux() && !Avx2.IsSupported);
+
         internal static bool TryAtan(double* src, double* dst, long n)
         {
-            if (n >= 8 && BitOperations.PopCount(Vector512.LessThan(Vector512.Abs(Vector512.Load(src)),
+            if (SupportsWide && n >= 8 && BitOperations.PopCount(Vector512.LessThan(Vector512.Abs(Vector512.Load(src)),
                     Vector512.Create(1.0 / 16)).ExtractMostSignificantBits()) > 3)
                 return false;
-            long i = WidePrefix(src, null, dst, n);
+            long i = SupportsWide ? WidePrefix(src, null, dst, n) : AvxPrefix(src, null, dst, n);
             if (i == 0) return false;
             for (; i < n; i++) dst[i] = Math.Atan(src[i]);
             return true;
@@ -140,6 +196,26 @@ namespace NumSharp.Backends.Kernels
             var safe = Vector512.LessThan(error, limit) & Vector512.GreaterThan(a, Vector512.Create(1e-150)) &
                        Vector512.LessThan(ay + ax, Vector512.Create(1e150));
             return ~(uint)safe.ExtractMostSignificantBits() & 255;
+        }
+
+        // Equal magnitudes give exactly a diagonal angle, even for infinities.
+        // Check every lane before storing. Zeros and NaNs return to the normal loop.
+        private static long DiagonalPrefix(double* y, double* x, double* dst, long count)
+        {
+            long i = 0;
+            var sign = Vector256.Create(-0.0);
+            for (; i <= count - 4; i += 4)
+            {
+                var vx = Avx.LoadVector256(x + i);
+                var vy = Avx.LoadVector256(y + i);
+                var ay = Avx.AndNot(sign, vy);
+                var same = Avx.CompareEqual(Avx.AndNot(sign, vx), ay);
+                if (Avx.MoveMask(Avx.And(same, Avx.CompareGreaterThan(ay, Vector256<double>.Zero))) != 15)
+                    break;
+                var magnitude = Avx.BlendVariable(Vector256.Create(Math.PI / 4), Vector256.Create(3 * Math.PI / 4), vx);
+                Avx.Store(dst + i, Avx.Or(magnitude, Avx.And(vy, sign)));
+            }
+            return i;
         }
 
         // NumPy npy_atan2 handles y == 0 before x == 0. Thus even for
@@ -218,6 +294,81 @@ namespace NumSharp.Backends.Kernels
                        Vector256.LessThan(ay + ax, Vector256.Create(1e150));
             return ~safe.ExtractMostSignificantBits() & 15u;
         }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static uint FourAvx(double* sy, double* sx, double* dst, double* high, double* low)
+        {
+            // Use explicit AVX operations. The portable Vector256 operators split into
+            // two 128-bit loops on the AVX-only .NET 8 and 10 runtimes.
+            var signBit = Vector256.Create(-0.0);
+            var y = Avx.LoadVector256(sy);
+            var x = sx == null ? Vector256.Create(1.0) : Avx.LoadVector256(sx);
+            var ay = Avx.AndNot(signBit, y);
+            var ax = Avx.AndNot(signBit, x);
+            var a = Avx.Min(ay, ax);
+            var b = Avx.Max(ay, ax);
+            var r = Avx.Divide(a, b);
+
+            // Round the quotient only to choose the table entry. MINPD gives
+            // its second operand for a NaN, keeping all indices in [0, 256].
+            var scaled = Avx.Multiply(Avx.Min(r, Vector256.Create(1.0)), Vector256.Create(256.0));
+            var index = Avx.ConvertToVector128Int32(scaled);
+            var c = Avx.Multiply(Avx.ConvertToVector256Double(index), Vector256.Create(1.0 / 256));
+            Vector256<double> numerator;
+            if (Fma.IsSupported)
+                numerator = Fma.MultiplyAddNegated(c, b, a);
+            else
+            {
+                // c = k/256, so clearing eight low bits leaves enough room for
+                // both products to be exact. Subtract the leading term first
+                // to avoid losing the correction when a and c*b nearly cancel.
+                var head = Avx.And(b, Vector256.Create(~255L).AsDouble());
+                numerator = Avx.Subtract(Avx.Subtract(a, Avx.Multiply(c, head)),
+                                         Avx.Multiply(c, Avx.Subtract(b, head)));
+            }
+            var t = Avx.Divide(numerator, MultiplyAdd(c, a, b));
+
+            // The split high parts are multiples of 2^-36, so adding or
+            // subtracting the quadrant before the correction is exact.
+            var swapped = Avx.CompareGreaterThan(ay, ax);
+            var negative = Avx.CompareLessThan(x, Vector256<double>.Zero);
+            var sign = Avx.And(Avx.Xor(swapped, x), signBit);
+            var hi = Avx.Add(Avx.BlendVariable(Avx.And(negative, Vector256.Create(PiHi)),
+                Vector256.Create(PiHi / 2), swapped), Avx.Xor(Lookup(high, index), sign));
+            var lo = Avx.Add(Avx.BlendVariable(Avx.And(negative, Vector256.Create(PiLo)),
+                Vector256.Create(PiLo / 2), swapped), Avx.Xor(Lookup(low, index), sign));
+
+            // |t| <= 1/512 up to rounding. The first omitted term is t^9/9.
+            var u = Avx.Multiply(t, t);
+            var p = MultiplyAdd(u, Vector256.Create(-1.0 / 7), Vector256.Create(1.0 / 5));
+            p = MultiplyAdd(p, u, Vector256.Create(-1.0 / 3));
+            t = Avx.Xor(t, sign);
+            var step = Avx.Add(MultiplyAdd(Avx.Multiply(p, u), t, lo), t);
+            var sum = Avx.Add(hi, step);
+            Avx.Store(dst, Avx.Xor(sum, Avx.And(y, signBit)));
+
+            // FastTwoSum residual. Use the smaller spacing at powers of two.
+            var error = Avx.AndNot(signBit, Avx.Subtract(Avx.Subtract(sum, hi), step));
+            var binade = Avx.And((sum.AsInt64() - Vector256.Create(1L)).AsDouble(),
+                                 Vector256.Create(0x7ff0000000000000L).AsDouble());
+            var margin = Avx.BlendVariable(Vector256.Create(1.0 / (1L << 56)), Vector256.Create(1.0 / (1L << 58)),
+                                           Avx.CompareGreaterThanOrEqual(r, Vector256.Create(1.0 / 16)));
+            var limit = Avx.Subtract(Avx.Multiply(binade, Vector256.Create(1.0 / (1L << 53))), margin);
+            // The sum also propagates either NaN, unlike MINPD/MAXPD.
+            var safe = Avx.And(Avx.CompareLessThan(error, limit), Avx.And(Avx.CompareGreaterThan(a, Vector256.Create(1e-150)),
+                               Avx.CompareLessThan(Avx.Add(ay, ax), Vector256.Create(1e150))));
+            return ~(uint)Avx.MoveMask(safe) & 15u;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector256<double> Lookup(double* table, Vector128<int> index) =>
+            Avx2.IsSupported ? Avx2.GatherVector256(table, index, 8) :
+            Vector256.Create(table[index.GetElement(0)], table[index.GetElement(1)],
+                             table[index.GetElement(2)], table[index.GetElement(3)]);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector256<double> MultiplyAdd(Vector256<double> a, Vector256<double> b, Vector256<double> c)
+            => Fma.IsSupported ? Fma.MultiplyAdd(a, b, c) : Avx.Add(Avx.Multiply(a, b), c);
 
         // For k = 0..256 evaluate A = atan(k/256) at 100 decimal digits.
         // High = round(A * 2^36) / 2^36, Low = round64(A - High).

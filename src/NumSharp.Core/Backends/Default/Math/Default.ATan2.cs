@@ -121,7 +121,8 @@ namespace NumSharp.Backends
             // rounding and exceptional-lane repairs. Buffer only the
             // strided inputs of long runs into this fresh C-order result.
             if (path != ExecutionPath.SimdFull && yType == xType && yType == resultType &&
-                result.size >= 512 && result.Shape.IsContiguous && resultShape.dimensions[^1] >= 128 &&
+                result.size >= 512 && result.Shape.IsContiguous &&
+                resultShape.dimensions[^1] >= (yType == NPTypeCode.Double ? DoubleAtan2.MinimumCount : 128) &&
                 DirectILKernelGenerator.Enabled)
             {
                 switch (yType)
