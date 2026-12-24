@@ -214,11 +214,11 @@ namespace NumSharp.Build.Analyzer
                 _ => false,
             };
 
-            /// <summary>Whether a method is np's, or of a class in it (np.strings).</summary>
+            /// <summary>Whether a method is a function of np itself.</summary>
             /// <param name="method">The method.</param>
-            /// <returns>True for one of the two. Those of np.strings build nodes too, but each is a statement of its own.</returns>
-            private bool IsOfNp(IMethodSymbol method)
-                => _np != null && (SymbolEqualityComparer.Default.Equals(method.ContainingType, _np) || SymbolEqualityComparer.Default.Equals(method.ContainingType?.ContainingType, _np));
+            /// <returns>False for np.strings' as well: they build nodes too, but each is a statement of its own, and none takes an array beside
+            ///     an expression.</returns>
+            private bool IsOfNp(IMethodSymbol method) => SymbolEqualityComparer.Default.Equals(method.ContainingType, _np);
 
             /// <summary>Whether a call of a function of np would build a node of a kernel if an operand were an expression.</summary>
             /// <param name="call">The call, over arrays.</param>
@@ -228,7 +228,7 @@ namespace NumSharp.Build.Analyzer
             private bool HasNode(IInvocationOperation call)
             {
                 var method = call.TargetMethod;
-                return method.IsStatic && SymbolEqualityComparer.Default.Equals(method.ContainingType, _np) && !OverWholeArrays.Contains(method.Name) && _nodes.GetOrAdd((method.ContainingType, method.Name), key => key.Type.GetMembers(key.Name).OfType<IMethodSymbol>()
+                return method.IsStatic && IsOfNp(method) && !OverWholeArrays.Contains(method.Name) && _nodes.GetOrAdd((method.ContainingType, method.Name), key => key.Type.GetMembers(key.Name).OfType<IMethodSymbol>()
                         .Where(m => !m.IsGenericMethod && m.Parameters.Any(p => SymbolEqualityComparer.Default.Equals(p.Type, _ndexpr))).ToImmutableArray())
                     .Any(node => call.Arguments.All(argument => IsTakenBy(node, argument)));
             }

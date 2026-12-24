@@ -7,7 +7,7 @@ namespace NumSharp.Tests
     /// <summary>
     ///     The findings of the 2026-12-22 review of <c>NDExpr</c> / <c>np.evaluate</c> on journey5 <c>a8fc6f2f</c>, each
     ///     reproduced, with the neighbouring problems found while reproducing it. One file per finding
-    ///     (<c>OpenBugs.NDExpr.*.cs</c>), every test tagged <c>[OpenBugs]</c> and seen to fail before it was committed.
+    ///     (<c>OpenBugs.NDExpr.*.cs</c>), every test seen to fail before it was committed. All are fixed (2026-12-22 to 24).
     /// </summary>
     /// <remarks>
     ///     <para>
@@ -24,8 +24,9 @@ namespace NumSharp.Tests
     ///     </para>
     ///     <para>
     ///     A fixed finding keeps its test as a regression pin, without the <c>[OpenBugs]</c> attribute; its documentation
-    ///     starts with <c>Regression pin (fixed ...)</c>. CI runs those, so a fixed COST is held by an exact count (buffers
-    ///     taken, whether the stream ran), not by a clock: the measured ratio goes into the comment.
+    ///     starts with <c>Regression pin (fixed ...)</c> and names the class that covers the feature. CI runs those, so a fixed
+    ///     COST is held by an exact count (buffers taken, whether the stream ran), not by a clock: the measured ratio goes into
+    ///     the comment.
     ///     </para>
     /// </remarks>
     [TestClass]

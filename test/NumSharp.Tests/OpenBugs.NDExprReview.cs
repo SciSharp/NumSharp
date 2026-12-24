@@ -17,13 +17,13 @@ namespace NumSharp.Tests
     /// </summary>
     /// <remarks>
     ///     <para>
-    ///     Twelve were fixed the same day and are regression pins now (no <c>[OpenBugs]</c> tag, a "FIXED" header): the
+    ///     All are fixed and stay as regression pins (no <c>[OpenBugs]</c> tag, a "FIXED" header). Twelve the same day: the
     ///     0-d-parameter cast, generic Call kernels, the binding check without an operand list, Average's unread 0-d
     ///     operand and its axis rank, Min / Max / Mean along an empty axis, the axis reductions' out= shape and
     ///     casting=, the no-loop TypeErrors, compiled-expression delegates, and np.real / np.imag of a literal, with
     ///     <see cref="FixedReview_EdgeCases_AreNumPys"/> holding their corners and
-    ///     <see cref="FlatReduction_OutOfAnotherRank_IsNumPys"/> the flat out= texts found while fixing the axis ones.
-    ///     The tagged tests are still open.
+    ///     <see cref="FlatReduction_OutOfAnotherRank_IsNumPys"/> the flat out= texts found while fixing the axis ones. The
+    ///     others on 2026-12-22, with the findings of the next review (<c>OpenBugs.NDExpr.cs</c>) that had their causes.
     ///     </para>
     ///     <para>
     ///     The two-process hazards first: a kernel is cached per STRUCTURE (the program cache and the kernel cache are
