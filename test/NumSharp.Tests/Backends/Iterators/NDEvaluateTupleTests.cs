@@ -49,7 +49,7 @@ namespace NumSharp.Tests.Backends.Iterators
         /// <param name="rng">The source.</param>
         /// <param name="leaves">What they read.</param>
         /// <param name="count">How many.</param>
-        /// <param name="statements">Whether some have a reduction or a function over whole arrays, at the root or inside.</param>
+        /// <param name="statements">Whether some have a reduction, a function over whole arrays, a scan or a shift, at the root or inside.</param>
         /// <returns>The expressions.</returns>
         private static NDExpr[] Draw(System.Random rng, NDExpr[] leaves, int count, bool statements)
         {
@@ -58,7 +58,7 @@ namespace NumSharp.Tests.Backends.Iterators
             for (int i = 0; i < 3 + count; i++)
             {
                 NDExpr a = Any(), b = Any();
-                pool.Add(rng.Next(statements ? 14 : 11) switch
+                pool.Add(rng.Next(statements ? 16 : 11) switch
                 {
                     0 or 1 => a + b,
                     2 or 3 => a * b,
@@ -71,6 +71,8 @@ namespace NumSharp.Tests.Backends.Iterators
                     10 => (a >= b) * a,
                     11 => a - NDExpr.Max(b, 0, keepdims: true),
                     12 => NDExpr.Sum(a) * b,
+                    13 => NDExpr.Shift(a, 1, 0, 0) + b,
+                    14 => NDExpr.Scan(NDExpr.Prev * 0.5 + a, 1, 0) * b,
                     _ => NDExpr.CumSum(a, 0) + b,
                 });
             }
@@ -79,7 +81,7 @@ namespace NumSharp.Tests.Backends.Iterators
             for (int i = 0; i < count; i++)
                 exprs[i] = pool[pool.Count - 1 - rng.Next(count + 3)];
             if (statements && rng.Next(3) == 0)
-                exprs[rng.Next(count)] = rng.Next(3) switch { 0 => NDExpr.Sum(Any(), 0), 1 => NDExpr.Mean(Any()), _ => NDExpr.Diff(Any(), axis: 0) };
+                exprs[rng.Next(count)] = rng.Next(5) switch { 0 => NDExpr.Sum(Any(), 0), 1 => NDExpr.Mean(Any()), 2 => Any() * NDExpr.Shift(Any(), 1, 0), 3 => NDExpr.Scan(NDExpr.Prev + Any() * Any(), 0), _ => NDExpr.Diff(Any(), axis: 0) };
             if (rng.Next(12) == 0)
                 exprs[rng.Next(count)] = leaves[0];
             if (rng.Next(12) == 0)

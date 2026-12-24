@@ -21,7 +21,10 @@ namespace NumSharp.Tests
         //      has its function's whole signature now, less out= (NDExpr.Reductions.cs, NDEvaluateReductionKeywordTests).
         //    - FIXED 2026-12-23: no node had nanvar, nanstd, nanargmax / nanargmin, the median and quantile family, cumsum, cumprod,
         //      diff and take (NDExpr.Reductions.cs, NDExpr.Scans.cs, NDExpr.Quantiles.cs, NDExpr.ArrayFunctions.cs,
-        //      NDEvaluateArrayFunctionTests). A fused running total and a shift (plan C3) are still missing.
+        //      NDEvaluateArrayFunctionTests).
+        //    - FIXED 2026-12-23: nothing could read a neighbour or the result before (plan C3), so a stencil was slices worked out by
+        //      hand and a running average a loop in C# (NDExpr.Shifts.cs, NDExpr.Recurrences.cs, NDEvaluateShiftTests,
+        //      NDEvaluateRecurrenceTests).
         //    - FIXED 2026-12-23: nor had float_power, ldexp, divmod, modf, frexp, nan_to_num, isreal, iscomplex, isin, sinc, i0, fix
         //      and the plan's Complex(re, im) (C7) (NDExpr.Functions.cs, NDExpr.ArrayFunctions.cs, NDEvaluateFunctionTests).
         //    - FIXED 2026-12-23: one call took one expression (plan C1), so an optimizer step was three passes over its arrays
@@ -239,19 +242,25 @@ namespace NumSharp.Tests
         }
 
         /// <summary>
-        ///     The nodes the plan designs beyond NumPy's vocabulary exist: <c>Complex(re, im)</c> (there since 2026-12-23),
+        ///     Regression pin (fixed 2026-12-23): the nodes the plan designs beyond NumPy's vocabulary exist: <c>Complex(re, im)</c>,
         ///     <c>Shift</c> (a neighbour element, for stencils) and <c>Scan</c> (a recurrence such as a running average).
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception listing the missing factories.</exception>
-        /// <remarks>docs/plans/ndexpr-capabilities.md, items C7 and C3, which give their signatures and semantics. Asked by
-        ///     name only: the test records that they are open, the plan says what they must do.</remarks>
-        [TestMethod, OpenBugs(IssueUrl = "ndexpr-weakspots-2026-12-22-planned-nodes")]
+        /// <exception cref="Exception">The assertion framework's failure exception listing the missing factories, or a wrong
+        ///     answer.</exception>
+        /// <remarks>docs/plans/ndexpr-capabilities.md, items C7 and C3. What they do is tested by <c>NDEvaluateFunctionTests</c>,
+        ///     <c>NDEvaluateShiftTests</c> and <c>NDEvaluateRecurrenceTests</c>; one formula of each is here.</remarks>
+        [TestMethod]
         public void PlannedNodes_Exist()
         {
             var factories = typeof(NDExpr).GetMethods(BindingFlags.Public | BindingFlags.Static).Select(m => m.Name).ToHashSet();
             factories.Should().Contain("Where", "the control");
             string.Join(", ", new[] { "Complex", "Shift", "Scan" }.Where(name => !factories.Contains(name))).Should().BeEmpty(
-                "the plan's factories are not there yet");
+                "the plan has them");
+
+            using var x = np.array(new double[] { 1, 4, 9, 16 });
+            BoundValues<double>("x - Shift(x, 1)", () => (NDExpr)x - NDExpr.Shift(x, 1)).Should().Equal(new double[] { 3, 5, 7 }, "np.diff(x)");
+            BoundValues<double>("a running average", () => NDExpr.Scan(0.5 * NDExpr.Prev + 0.5 * (NDExpr)x, 1)).Should().Equal(new[] { 1, 2.5, 5.75, 10.875 }, "prev = y[i] = 0.5 * prev + 0.5 * x[i]");
+            BoundValues<double>("|3 + 4j|", () => NDExpr.Abs(NDExpr.Complex(3.0, x))).First().Should().Be(System.Math.Sqrt(10));
         }
 
         /// <summary>

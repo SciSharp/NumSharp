@@ -521,6 +521,8 @@ namespace NumSharp.Tests.Fuzz
 
                 if (_named.TryGetValue(tok, out var part) && (_pos == _tokens.Count || _tokens[_pos] != "("))
                     return part;
+                if (tok == "prev")
+                    return NDExpr.Prev;
 
                 int colon = tok.IndexOf(':');
                 if (colon > 0)
@@ -604,6 +606,13 @@ namespace NumSharp.Tests.Fuzz
                     return BuildInnerReduction(name, a);
                 if (name.StartsWith("arr_", StringComparison.Ordinal))
                     return BuildArrayFunction(name, a);
+                // Block S6: shift_<by>[_a<axis>](x[, fill]) and scan[_a<axis>](body, init), m for a minus.
+                if (name.StartsWith("shift_", StringComparison.Ordinal) || name.StartsWith("scan", StringComparison.Ordinal))
+                {
+                    int[] options = Array.ConvertAll(name.Split('_')[1..], option => int.Parse(option.TrimStart('a').Replace('m', '-'), CultureInfo.InvariantCulture));
+                    return name.StartsWith("scan", StringComparison.Ordinal) ? NDExpr.Scan(a[0], a[1], options.Length > 0 ? options[0] : null)
+                        : NDExpr.Shift(a[0], options[0], options.Length > 1 ? options[1] : -1, Opt(a, 1));
+                }
                 switch (name)
                 {
                     // binary

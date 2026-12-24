@@ -60,6 +60,14 @@ namespace NumSharp.Backends.Kernels
             /// a local first. A wrong answer costs a second load, never a wrong value.</summary>
             internal bool[] ReadOnce { get; init; }
 
+            /// <summary>
+            /// The input that is the result for the element before (the body of a scan, NDExpr.Recurrences.cs), or -1. Every method
+            /// reads it from memory once, before its first element, and then keeps each result in a register. Going through
+            /// memory instead, an element would wait 4 to 5 cycles longer for the one before it.
+            /// </summary>
+            /// <remarks>It has the output's dtype, and such a source has no vector body.</remarks>
+            internal int Carried { get; init; } = -1;
+
             /// <summary>The tree for one element.</summary>
             internal FusedBody ScalarBody { get; init; }
 
@@ -293,9 +301,42 @@ namespace NumSharp.Backends.Kernels
             private void EmitContiguous(ILGenerator il, LocalBuilder[] ptrs, LocalBuilder[] steps)
             {
                 if (_vector)
+                {
                     EmitVectorLoop(il, ptrs, repeating: 0, backwards: 0);
-                else
-                    EmitWhile(il, EmitZero(il), i => EmitElement(il, ptrs, i, null, backwards: 0), 1);
+                    return;
+                }
+
+                var carried = EmitCarried(il, ptrs);
+                EmitWhile(il, EmitZero(il), i => EmitElement(il, ptrs, i, carried, backwards: 0), 1);
+            }
+
+            /// <summary>Emits the loading of what comes before the first element (<see cref="FusedLoopSource.Carried"/>).</summary>
+            /// <param name="il">The method, before its loop.</param>
+            /// <param name="ptrs">The operands' pointers.</param>
+            /// <returns>Per input its local, set for that input alone; null for a loop that carries nothing.</returns>
+            private LocalBuilder[] EmitCarried(ILGenerator il, LocalBuilder[] ptrs)
+            {
+                int op = _source.Carried;
+                if (op < 0)
+                    return null;
+                var known = new LocalBuilder[_source.OperandTypes.Length - 1];
+                known[op] = il.DeclareLocal(ElementTypeOf(op));
+                il.Emit(OpCodes.Ldloc, ptrs[op]);
+                EmitLoadIndirect(il, _source.OperandTypes[op]);
+                il.Emit(OpCodes.Stloc, known[op]);
+                return known;
+            }
+
+            /// <summary>Emits that a result is what comes before the next element, if the loop carries one.</summary>
+            /// <param name="il">The method, behind the storing of the result.</param>
+            /// <param name="known">What <see cref="EmitCarried"/> gave.</param>
+            /// <param name="result">The result.</param>
+            private void EmitCarry(ILGenerator il, LocalBuilder[] known, LocalBuilder result)
+            {
+                if (_source.Carried < 0)
+                    return;
+                il.Emit(OpCodes.Ldloc, result);
+                il.Emit(OpCodes.Stloc, known[_source.Carried]);
             }
 
             /// <summary>
@@ -474,8 +515,8 @@ namespace NumSharp.Backends.Kernels
             /// <param name="il">The method.</param>
             /// <param name="ptrs">The operands' pointers.</param>
             /// <param name="i">The element's index.</param>
-            /// <param name="repeated">Per input, the local of the element it repeats, or null for a run; null when none
-            /// repeats.</param>
+            /// <param name="repeated">Per input, the local of the element it repeats, or of the one it carries
+            /// (<see cref="EmitCarried"/>), or null for a run; null when there is neither.</param>
             /// <param name="backwards">The inputs that go from their first element down.</param>
             private void EmitElement(ILGenerator il, LocalBuilder[] ptrs, LocalBuilder i, LocalBuilder[] repeated, ulong backwards)
             {
@@ -494,6 +535,7 @@ namespace NumSharp.Backends.Kernels
                 EmitAddrIPlusOffset(il, ptrs[nIn], i, 0, GetTypeSize(types[nIn]));
                 il.Emit(OpCodes.Ldloc, result);
                 EmitStoreIndirect(il, types[nIn]);
+                EmitCarry(il, repeated, result);
             }
 
             /// <summary>
@@ -507,9 +549,10 @@ namespace NumSharp.Backends.Kernels
             {
                 var types = _source.OperandTypes;
                 int nIn = types.Length - 1;
+                var carried = EmitCarried(il, ptrs);
                 EmitWhile(il, EmitZero(il), _ =>
                 {
-                    _source.ScalarBody(il, Operands(il, null, ElementTypeOf, ahead: true, op =>
+                    _source.ScalarBody(il, Operands(il, carried, ElementTypeOf, ahead: true, op =>
                     {
                         il.Emit(OpCodes.Ldloc, ptrs[op]);
                         EmitLoadIndirect(il, types[op]);
@@ -519,6 +562,7 @@ namespace NumSharp.Backends.Kernels
                     il.Emit(OpCodes.Ldloc, ptrs[nIn]);
                     il.Emit(OpCodes.Ldloc, result);
                     EmitStoreIndirect(il, types[nIn]);
+                    EmitCarry(il, carried, result);
                     for (int op = 0; op <= nIn; op++)
                     {
                         il.Emit(OpCodes.Ldloc, ptrs[op]);

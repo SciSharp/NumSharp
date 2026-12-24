@@ -319,11 +319,14 @@ namespace NumSharp.Backends.Iteration
         /// <param name="steps">The nodes whose loop depends on a call's steps, or null.</param>
         /// <param name="literals">The places of the literals, or null for none.</param>
         /// <param name="tuple">How several expressions are evaluated, or null for one.</param>
+        /// <param name="shifts">The expression over views of its operands, or null for one without shifts.</param>
         private NDExprProgram(NDExpr bound, NPTypeCode[] inputTypes, bool[] isParam, NDExprKernels kernels,
             NDInnerLoopFunc kernel, NPTypeCode resultType, ReduceNode reduce,
             WeightedAverageNode average = null, NDExprDirectOp directOp = default, NDExprTextPlan textPlan = null,
-            NDExprStatementPlan statementPlan = null, NDExprStepNodes steps = null, NDExprLiteralSlot[] literals = null, NDExprTuplePlan tuple = null)
+            NDExprStatementPlan statementPlan = null, NDExprStepNodes steps = null, NDExprLiteralSlot[] literals = null, NDExprTuplePlan tuple = null,
+            NDExprShifts shifts = null)
         {
+            Shifts = shifts;
             Tuple = tuple;
             Literals = literals ?? Array.Empty<NDExprLiteralSlot>();
             AuxSlots = Literals.Length + (isParam is null ? 0 : CountTrue(isParam));
@@ -344,12 +347,12 @@ namespace NumSharp.Backends.Iteration
 
         /// <summary>
         /// Whether the root is a reduction (a <see cref="ReduceNode"/> or a weighted average) — for a text or staged
-        /// program, the remainder's root. The keyword rules (no <c>dtype=</c> / <c>order=</c> / <c>where=</c> on a
+        /// program, the remainder's root, and for one over views of its operands (<see cref="Shifts"/>), the root of what it computes there. The keyword rules (no <c>dtype=</c> / <c>order=</c> / <c>where=</c> on a
         /// reduction tree) and <see cref="CompiledExpression.IsReduction"/> read this, never <see cref="Reduce"/> /
         /// <see cref="Average"/> alone, which a text or staged program leaves null.
         /// </summary>
         internal bool IsReduction => Reduce is not null || Average is not null || TextPlan is { IsReduction: true }
-                                   || StatementPlan is { IsReduction: true };
+                                   || StatementPlan is { IsReduction: true } || Shifts is { Tree: ReduceNode or WeightedAverageNode };
 
         private static int CountTrue(bool[] mask)
         {
@@ -732,8 +735,13 @@ namespace NumSharp.Backends.Iteration
             // node or a cast to text takes the plan even over numbers: neither has a kernel, and the stage gives NumPy's own
             // answer per call (StrLen over an int array is NumPy's no-loop error, Cast(age, "U5") formats the numbers).
             bool isText = Array.IndexOf(inputTypes, NPTypeCode.String) >= 0 || bound.Holds(NDExprContent.TextFunction);
+            // A shift is a view of an operand, for everything that is computed beside it (NDExpr.Shifts.cs): before anything is taken out of
+            // the tree. Several expressions are evaluated one by one then, as over text.
+            bool hasShifts = NDExprShifts.AreIn(bound);
             if (bound is TupleNode tuple)
-                return BuildTuple(tuple, inputTypes, isParam, kernels, isText, overScalars);
+                return BuildTuple(tuple, inputTypes, isParam, kernels, isText || hasShifts, overScalars);
+            if (hasShifts)
+                return BuildShifted(bound, inputTypes, isParam, kernels, isText);
             if (isText)
             {
                 var plan = NDExprTextPlan.Lower(bound, inputTypes);
@@ -751,7 +759,8 @@ namespace NumSharp.Backends.Iteration
             if (overScalars && bound.Holds(NDExprContent.Expands))
                 Array.Fill(zeroD = new bool[inputTypes.Length], true);
             var resolved = bound.ResolveNumPyTypes(inputTypes, out var nodeTypes, zeroD);
-            var statementPlan = NDExprStatementPlan.TryLower(bound, inputTypes, isParam, nodeTypes);
+            // (The body of a scan has none: each of its elements needs the one before, a float fmax among them.)
+            var statementPlan = NDExprRecurrence.IsBody(bound) ? null : NDExprStatementPlan.TryLower(bound, inputTypes, isParam, nodeTypes);
             if (statementPlan is not null)
                 return new NDExprProgram(bound, inputTypes, isParam, kernels, null, resolved, reduce: null,
                     statementPlan: statementPlan);

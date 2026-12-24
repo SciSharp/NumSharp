@@ -432,7 +432,14 @@ namespace NumSharp.Tests.Backends.Iterators
                     if (p.HasDefaultValue && p.Name is not ("weights" or "prepend" or "append"))
                         return p.Name == "method" ? "inverted_cdf" : p.DefaultValue;
                     if (type == typeof(NDExpr))
-                        return p.Name == "q" ? make(k++) / 4 : make(k++);   // a fraction is 1 at most
+                        return p.Name switch
+                        {
+                            "q" => make(k++) / 4,   // a fraction is 1 at most
+                            // The body of a scan reads the element before, and all of its elements are one row.
+                            "body" => NDExpr.Prev + make(k++),
+                            "init" => NDExpr.Max(make(k++)),
+                            _ => make(k++),
+                        };
                     if (type == typeof(NDExpr[]))
                         return new[] { make(k++), make(k++) };
                     if (type == typeof((NDExpr, NDExpr)[]))

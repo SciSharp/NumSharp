@@ -30,14 +30,14 @@ Sources: `Backends/Iterators/NDExpr.cs` (nodes and emission), `NDExpr.Nodes.cs` 
 `NDExpr.Clip.cs` and `NDExpr.Select.cs` (np.clip's and np.select's node), `NDExpr.Functions.cs` (functions that other nodes
 compute), `NDExpr.ArrayFunctions.cs` (functions that need their operands whole: np.isin, np.take), `NDExpr.Scans.cs` (the running
 totals, the differences, np.trapezoid, np.unwrap), `NDExpr.Quantiles.cs` (the quantiles and the medians), `NDExpr.SharedValues.cs`
-(a value that several statements read), `NDExpr.Tuple.cs` (several expressions in one call), `NDExpr.Layouts.cs` (how the results of NumPy's statements lie in memory), `NDExpr.Blocks.cs` (a tree as several parts), `NDExpr.Routes.cs` (what computes each node),
+(a value that several statements read), `NDExpr.Shifts.cs` (neighbours), `NDExpr.Recurrences.cs` (`Scan`), `NDExpr.Tuple.cs` (several expressions in one call), `NDExpr.Layouts.cs` (how the results of NumPy's statements lie in memory), `NDExpr.Blocks.cs` (a tree as several parts), `NDExpr.Routes.cs` (what computes each node),
 `NDExpr.Costs.cs` (whether that pays), `NDExpr.Formula.cs` (what a tree prints), `NDIter.Execution.Runs.cs` and `.MaskedRuns.cs` (short rows and masks as runs), `NDExpr.DeepTrees.cs` (stack for the passes), `NDExpr.Typing.cs` (the per-node
 result_type pass),
 `NDExpr.Evaluate.cs` (array leaves, binding, operators, `NDExprReduceKind`), `NDExpr.Reductions.cs` (the reductions:
 factories, arguments, `ReduceNode`, `WeightedAverageNode`), `NDExpr.Statements.cs` and `NDExpr.StatementOperand.cs` (the
 parts that run as NumPy statements), `NDExpr.{Program,Structure,Params}.cs` (programs, the structural cache, parameters),
 and the host `Backends/Default/Math/DefaultEngine.Evaluate*.cs` (`.cs` the entry, the elementwise pass and the weighted
-average; `.Tuple.cs` several expressions; `.Reduce.cs` the reductions' two routes; `.StatementPlan.cs` the statements before the kernel; `.Statements.cs` a
+average; `.Tuple.cs` several expressions; `.Shifts.cs` views for neighbours; `.Recurrences.cs` the loop of a scan; `.Reduce.cs` the reductions' two routes; `.StatementPlan.cs` the statements before the kernel; `.Statements.cs` a
 statement's operand; `.Steps.cs` which loop NumPy runs; `.Layouts.cs` the memory order of a result; `.Stream.Child.cs` the array a
 reduction streams, described, and any run of it; `.Stream.cs`, `.Stream.Product.cs`, `.ArgStream.cs`, `.MinMax.cs`,
 `.MinMaxAxis.cs` the streams' schedules; `.Trivial.cs`; `.Text.cs`). The kernels' loops: `Backends/Kernels/Direct/DirectILKernelGenerator.FusedLoop.cs`; the engine's
@@ -321,6 +321,37 @@ are pinned in `NDEvaluateTests.cs`.
 - np.median has `overwrite_input=`; no factory has it: an expression never writes into its operands.
 - Gates: `NDEvaluateFunctionTests` and corpus `evaluate_statements.jsonl`, block S1; `NDEvaluateArrayFunctionTests` (random calls
   over every dtype against np.*) and block S3 (every function over every dtype, the formulas, random trees, `out=`, refusals).
+
+## Neighbours and recurrences: `Shift` and `Scan`
+
+- `Shift(x, k, axis)` is np.roll's shift without the wrapping: at `i` stands `x[i - k]`. Without a fill it is a `ShiftNode`, which no pass
+  but the first of a program build ever sees (`NDExprProgram.BuildShifted`):
+  - what is computed beside it, up to a reduction, a function over whole arrays or the root, is a REGION. The program holds the region over
+    VIEWS of its operands (`NDExprShifts`), one per operand and distance; the lengths are the call's, so every call makes them (`Over`).
+    Shifts on the way to an operand add up: `Shift(Shift(x, 2), -2)` is `x`, whole;
+  - a reduction or a function inside a region, and a delegate's value that is read shifted, have to be arrays first: `ToEvaluateFirst` names
+    the outermost, and the program is a statement plan whose remainder is built with its own shifts then;
+  - a program with `Shifts` has no kernel. Whoever takes a program to run it asks for them: `EvaluateForCaller`, `EvaluateCore`,
+    `StatementOperand`. Several expressions with a shift among them are evaluated one by one, as over text;
+  - an operand of a statement whose own program has statements exists around a shift only. Its shape is theirs to say, not the broadcast of
+    its inputs.
+- With a fill it is a function over whole arrays (`NDExprShifted`), as long as `x`, with np.where's dtype.
+- `Scan(body, init, axis)` is the loop `prev = y[i] = body(prev, x[i])` (`NDExprRecurrence`, a function over whole arrays): its operands are what
+  has a value before the loop starts, init last, and the body is a tree over numbered inputs, one of which is the element before
+  (`InputNode.IsCarried`). The function holds the caller's numbers and delegates, so an evaluation BRINGS it like a delegate
+  (`IsBrought`): a program knows its form and its number, and 60 formulas with other coefficients compile nothing.
+- The dtype is a fixed point: the body's with init as it is, then with that dtype for `Prev`, until it stays. A C# number for init has none, and
+  neither has what is computed from numbers alone, as in Python (`0 * 0.5` takes the dtype of the array it is added to).
+- The loop (`DefaultEngine.Scan`) goes by ROWS (a kernel that carries the last result in a register, `FusedLoopSource.Carried`) or by STEPS (the
+  body's ordinary kernel, in vectors, which reads the step before from the result; a wide step in tiles of half the first-level cache).
+  Every element has the same bits either way. Delegates are called in the loop's order: a step of all rows before the next one.
+- `Prev` cannot be read by a reduction, a function over whole arrays or a shift; a condition over text becomes an operand.
+- Operands of a scan are read side by side (`ReadsTogether`), so a shift in the body shortens the loop: a filter that starts at its first input takes a
+  fill.
+- NumPy has neither function. A matrix among the operands gives the result its class, as a ufunc's would (`IsNumSharpsOwn`).
+- Gates: `NDEvaluateShiftTests` (formulas against slices, 1,200 random ones against np.roll), `NDEvaluateRecurrenceTests` (every body over every
+  dtype and 900 random layouts against the loop, the kernel calls, the order of delegates), corpus `evaluate_statements.jsonl`, block S6
+  (slices and a loop in Python: `_EvRegion` in `gen_oracle.py`).
 
 ## NumPy's names: np.* over an expression
 

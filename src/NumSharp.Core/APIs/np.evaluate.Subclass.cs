@@ -173,7 +173,7 @@ namespace NumSharp
         private static NDArray WithClass(NDExpr expr, NDArray[] operands, NDArray @out, NDArray where, DType dtype, string casting, char order)
         {
             bool hasKeywords = where is not null || dtype is not null || order is not ('K' or 'k');
-            if (NDExprStatementPlan.ReducesInside(expr) || expr.Holds(NDExprContent.ArrayFunction) && (expr is not ArrayFunctionNode || hasKeywords))
+            if (NDExprStatementPlan.ReducesInside(expr) || expr.Holds(NDExprContent.ArrayFunction) && (expr is not ArrayFunctionNode { Function.IsNumSharpsOwn: false } || hasKeywords))
             {
                 _ = expr.GetProgram(operands);   // the refusals of the expression itself come before any part of it is computed
                 expr = OverItsStatements(expr, operands, withRoot: hasKeywords);
@@ -286,6 +286,15 @@ namespace NumSharp
         private static NDArray Reduce(NDExpr expr, NDArray[] operands, NDArray @out)
         {
             // The statements before the reduction, the arguments' ones included, decide.
+            if (expr is ArrayFunctionNode { Function.IsNumSharpsOwn: true })
+            {
+                var wrapper = WrapperOf(expr, operands);
+                if (wrapper is null)
+                    return null;
+                var own = NDSubclass.ArrayWrap(np.ResolveEngine(expr, operands).Evaluate(expr, operands), null, wrapper, null, null);
+                return @out is null ? own : Into(@out, own);
+            }
+
             if (expr is ArrayFunctionNode call)
             {
                 var given = new NDArray[call.OperandCount];

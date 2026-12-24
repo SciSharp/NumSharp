@@ -372,6 +372,10 @@ namespace NumSharp.Backends
             if (inputs.Length == 0)
                 return EvaluateLiterals(program, @out, options);
 
+            // An expression that reads its operands' neighbours is one over views of them (NDExpr.Shifts.cs).
+            if (program.Shifts is not null)
+                return EvaluateShifted(program.Shifts, inputs, null, @out, options, isWhole: false);
+
             // A program over text runs its stages first and then the numeric remainder's own program through this method
             // again (DefaultEngine.Evaluate.Text.cs); it has no kernel, reduction or average of its own to dispatch on.
             if (program.TextPlan is not null)

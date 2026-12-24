@@ -102,6 +102,9 @@ namespace NumSharp.Backends.Iteration
         Function = 18,      // NDExpr.Functions.cs
         ArrayFunction = 19, // NDExpr.ArrayFunctions.cs
         Tuple = 20,         // NDExpr.Tuple.cs
+        Carried = 21,       // the element before, an input of a scan's body (NDExpr.Recurrences.cs)
+        Prev = 22,          // the same where no scan is around it, which is refused
+        Shift = 23,         // NDExpr.Shifts.cs
     }
 
     /// <summary>
@@ -601,11 +604,11 @@ namespace NumSharp.Backends.Iteration
         // array: the binding check asks the tree what it holds (NDExprContent.Input).
         /// <inheritdoc/>
         internal override void HashNode(ref NDExprStructureHasher h, NDExprOperandScratch operands)
-            => h.Add(NDExprNodeTag.Input, operands.IndexOrAdd(_index));
+            => h.Add(IsCarried ? NDExprNodeTag.Carried : NDExprNodeTag.Input, operands.IndexOrAdd(_index));
 
         /// <inheritdoc/>
         internal override bool NodeEquals(NDExpr bound, NDExprOperandScratch operands)
-            => bound is InputNode o && operands.IndexOf(_index) == o._index;
+            => bound is InputNode o && o.IsCarried == IsCarried && operands.IndexOf(_index) == o._index;
     }
 
     public sealed partial class ArrayNode
@@ -617,7 +620,7 @@ namespace NumSharp.Backends.Iteration
 
         /// <inheritdoc/>
         internal override bool NodeEquals(NDExpr bound, NDExprOperandScratch operands)
-            => bound is InputNode o && operands.IndexOf(_array) == o.Index;
+            => bound is InputNode { IsCarried: false } o && operands.IndexOf(_array) == o.Index;
     }
 
     public sealed partial class ConstNode

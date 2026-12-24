@@ -400,7 +400,7 @@ namespace NumSharp.Backends.Iteration
         /// <param name="inputTypes">Every input's dtype.</param>
         /// <param name="isParam">Per input, whether it is a hoisted 0-d parameter; null for none.</param>
         /// <param name="kernels">How the kernels are compiled.</param>
-        /// <param name="isText">Whether one of them is over text.</param>
+        /// <param name="isText">Whether one of them is over text, or has a shift: each is then a program of its own.</param>
         /// <param name="overScalars">Whether every input is a 0-d array.</param>
         /// <returns>The program.</returns>
         /// <exception cref="InsufficientExecutionStackException">One is too deep for this thread (<see cref="NDExprStack"/>).</exception>
@@ -410,7 +410,7 @@ namespace NumSharp.Backends.Iteration
             NDExprStatementPlan statements;
             if (isText)
             {
-                // Each is a program over text of its own, typed when it runs. What concerns all of them is a delegate that two would call.
+                // Each is a program of its own, typed when it runs. What concerns all of them is a delegate that two would call.
                 var once = NDExprSharedNodes.CallsReadByStatements(tuple, static node => node is TupleNode);
                 statements = once is null ? null : NDExprStatementPlan.EvaluatingFirst(tuple, inputTypes.Length, once, null);
             }

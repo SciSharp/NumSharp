@@ -16346,6 +16346,8 @@ def _ev_eval(expr, operands, named=None, order=None, out=None):
 
 def _ev_eval_tree(expr, operands, named, order=None, out=None):
     """Evaluate one prefix tree; named: the parts it may name; order, out: the keywords of its last statement, or None."""
+    if "shift_" in expr or "scan" in expr:
+        return _EvRegion(_ev_tree(expr), operands, named).result()   # block S6
     toks = _ev_tokens(expr)
     pos = [0]
 
@@ -16401,6 +16403,187 @@ def _ev_eval_tree(expr, operands, named, order=None, out=None):
     r = parse(last=True)
     assert pos[0] == len(toks), f"trailing tokens in {expr}"
     return r
+
+
+def _ev_tree(expr):
+    """The tree of a prefix expression, (name, children) at every node and None for the children of a leaf."""
+    toks, pos = _ev_tokens(expr), [0]
+
+    def parse():
+        tok = toks[pos[0]]
+        pos[0] += 1
+        if pos[0] == len(toks) or toks[pos[0]] != "(":
+            return tok, None
+        children = []
+        while toks[pos[0]] != ")":
+            pos[0] += 1                                 # the bracket, or a comma
+            children.append(parse())
+        pos[0] += 1
+        return tok, children
+
+    tree = parse()
+    assert pos[0] == len(toks), f"trailing tokens in {expr}"
+    return tree
+
+
+class _EvRegion:
+    """An expression with shifts and scans (block S6), for which NumPy has slices and a loop in Python.
+
+    shift_<by>(x) reads x[i - by], shift_<by>_a<axis> along another axis than the last; m stands for a minus. Everything computed
+    around it is cut to the places at which every operand it reads has an element. shift_...(x, fill) is as long as x. scan(body, init)
+    is the loop prev = y[i] = body, which names the result before as prev; scan_a<axis> goes along an axis, all rows side by side.
+    A reduction, a function over whole arrays, a scan and a shift with a fill give a value of their own, like an operand.
+    """
+
+    def __init__(self, tree, operands, named):
+        """tree: the expression; operands: the arrays behind in0, in1; named: values behind other names."""
+        self.tree, self.operands, self.named = tree, operands, named
+        self.values = {}                                # by the id of a node: what a value of its own is
+        self.reads = []                                 # every array that is read, and how far back along which axes
+        self._collect(tree, {})
+        self.whole = np.broadcast_shapes(*(a.shape for a, _ in self.reads))
+        self.cut = {}
+        for axis in sorted({axis for _, back in self.reads for axis in back}):
+            first = max([0] + [back.get(axis, 0) for _, back in self.reads])
+            behind = max([0] + [-back.get(axis, 0) for _, back in self.reads])
+            self.cut[axis] = (first, max(0, self.whole[axis] - first - behind))
+        self.shape = tuple(self.cut[d - len(self.whole)][1] if d - len(self.whole) in self.cut else n for d, n in enumerate(self.whole))
+
+    @staticmethod
+    def _options(name):
+        """The numbers of a name: (by, axis) of a shift, (axis,) of a scan; None for an axis that is not given."""
+        parts = [int(part.lstrip("a").replace("m", "-")) for part in name.split("_")[1:]]
+        return parts + [None] * (2 - len(parts))
+
+    @staticmethod
+    def _is_value(name, children):
+        """Whether a node is computed by itself."""
+        return name.startswith(("scan", "red_", "arr_")) or name.startswith("shift_") and len(children) == 2
+
+    def _ndim(self, node):
+        """The rank of what a node gives."""
+        name, children = node
+        if children is None:
+            leaf = self._leaf(name)
+            return leaf.ndim if isinstance(leaf, np.ndarray) else 0
+        return self._value(node).ndim if self._is_value(name, children) else max(map(self._ndim, children))
+
+    def _leaf(self, name):
+        """An operand, a named value or a number; None for prev."""
+        if name == "prev":
+            return None
+        if name in self.named:
+            return self.named[name]
+        return _ev_literal(name) if ":" in name else self.operands[int(name[2:])]
+
+    def _further(self, node, back):
+        """How far back the operand of a shift is read."""
+        by, axis = self._options(node[0])
+        nd = self._ndim(node[1][0])
+        axis = -1 if axis is None else axis if axis < 0 else axis - nd
+        assert -nd <= axis < 0, f"no axis for {node[0]}"
+        return {**back, axis: back.get(axis, 0) + by}
+
+    def _collect(self, node, back):
+        """Lists what is read."""
+        name, children = node
+        if children is None:
+            leaf = self._leaf(name)
+            if isinstance(leaf, np.ndarray):
+                self.reads.append((leaf, back))
+        elif self._is_value(name, children):
+            self.reads.append((self._value(node), back))
+        elif name.startswith("shift_"):
+            self._collect(children[0], self._further(node, back))
+        else:
+            for child in children:
+                self._collect(child, back)
+
+    def _value(self, node):
+        """What a node gives that is computed by itself, once."""
+        if id(node) in self.values:
+            return self.values[id(node)]
+        name, children = node
+        if name.startswith("scan"):
+            r = self._scan(node)
+        elif name.startswith("shift_"):
+            x, fill = (_EvRegion(child, self.operands, self.named).result() for child in children)
+            by, axis = self._options(name)
+            axis = -1 if axis is None else axis
+            x = np.asarray(x)                           # (a number has no axis, which is an IndexError here)
+            at = np.arange(x.shape[axis]) - by
+            there = ((at >= 0) & (at < x.shape[axis])).reshape([-1 if d == axis % x.ndim else 1 for d in range(x.ndim)])
+            r = np.where(there, np.roll(x, by, axis), fill)
+        else:
+            r = self._apply(name, [_EvRegion(child, self.operands, self.named).result() for child in children])
+        self.values[id(node)] = np.asarray(r)
+        return self.values[id(node)]
+
+    @staticmethod
+    def _apply(name, args):
+        """One statement of NumPy over values."""
+        return _ev_eval_tree(f"{name}({','.join(f'v{k}' for k in range(len(args)))})", (), {f"v{k}": a for k, a in enumerate(args)})
+
+    def _view(self, a, back, step):
+        """What is read of an array: the slice of the places that are left, and of that one step of a loop."""
+        for axis, (first, count) in self.cut.items():
+            if a.ndim + axis >= 0 and a.shape[axis] == self.whole[axis]:
+                start = first - back.get(axis, 0) if count else 0
+                a = a[(Ellipsis, slice(start, start + count)) + (slice(None),) * (-1 - axis)]
+        if step is None:
+            return a
+        axis, i = step
+        a = np.broadcast_to(a, self.shape or (1,))
+        return a.reshape(-1)[i:i + 1] if axis is None else a[(slice(None),) * axis + (slice(i, i + 1),)]
+
+    def _eval(self, node, back, step=None, prev=None, numbers=False):
+        """Computes a node, statement by statement. numbers: what is made of Python numbers alone stays one, as in Python."""
+        name, children = node
+        if children is None:
+            leaf = prev if name == "prev" else self._leaf(name)
+            return self._view(leaf, back, step) if isinstance(leaf, np.ndarray) and name != "prev" else leaf
+        if self._is_value(name, children):
+            return self._view(self._value(node), back, step)
+        if name.startswith("shift_"):
+            return self._eval(children[0], self._further(node, back), step, prev, numbers)
+        args = [self._eval(child, back, step, prev, numbers) for child in children]
+        r = self._apply(name, args)
+        return np.asarray(r).item() if numbers and not name.startswith("cast_") and all(type(a) in (bool, int, float, complex) for a in args) else r
+
+    def result(self):
+        """The whole expression."""
+        name, children = self.tree
+        return self._value(self.tree) if children is not None and self._is_value(name, children) else self._eval(self.tree, {})
+
+    def _scan(self, node):
+        """The loop of a scan, whose dtype is the one it settles at."""
+        name, (body, first) = node
+        region = _EvRegion(body, self.operands, self.named)
+        init = _EvRegion(first, self.operands, self.named).result()
+        axis = self._options(name)[0]
+        whole = region.shape or (1,)
+        if axis is None:
+            whole = (int(np.prod(whole)),)
+        else:
+            assert -len(whole) <= axis < len(whole), "an AxisError, as of np.cumsum(5, axis=-2)"
+            axis %= len(whole)
+        along = axis or 0
+
+        def compute(i, prev, numbers=False):
+            """One step."""
+            return np.asarray(region._eval(body, {}, (axis, i), prev, numbers))
+
+        t = compute(0, init if isinstance(init, (bool, int, float, complex)) else np.ones(1, init.dtype), numbers=True).dtype
+        while (settled := compute(0, np.ones(1, t)).dtype) != t:
+            t = settled
+        y = np.empty(whole, t)
+        init = np.asarray(init).astype(t)
+        prev = init.reshape((1,) * len(whole)) if init.size == 1 else np.expand_dims(np.broadcast_to(init, whole[:along] + whole[along + 1:]), along)
+        for i in range(whole[along]):
+            at = (slice(None),) * along + (slice(i, i + 1),)
+            y[at] = compute(i, prev)
+            prev = y[at]
+        return y
 
 
 def _ev_ops_in_expr(expr):
@@ -18782,6 +18965,65 @@ def gen_evaluate_statements():
         for expr in ("land(isclose(in0,in1,lf:0.25,lf:0.0),gt(in0,li:0))", "where(isclose(in0,in1,lf:1e-05,lf:1e-08),li:0,sub(in0,in1))" if da != "bool" else "lnot(isclose(in0,in1,lf:0.0,lf:0.0))", "red_all(isclose(in0,in1,lf:2.0,lf:5.0))",
                      "red_count_nonzero(isclose_nan(in0,in1,lf:1e-05,lf:1e-08))"):
             emit(expr, _s5_pair(da, da), "composed", cid_tag=f"s5/{da}")
+
+    # ---- S6. an element's neighbours and the element before it (fix of 2026-12-23) -----------------------------------
+    # NumPy has slices for a shift and a loop in Python for a scan (_EvRegion). The formulas one writes over every dtype in four
+    # layouts, then random trees with both of them anywhere, shifted further than an axis is long now and then.
+    formulas = ["sub(in0,shift_1(in0))", "div(sub(shift_m1(in0),shift_1(in0)),lf:0.5)", "add(sub(shift_m1(in0),mul(li:2,in0)),shift_1(in0))", "sub(in0,shift_1_a0(in0))", "add(in0,shift_1_a0(shift_m2(in0)))",
+                "sub(add(add(shift_1_a0(in0),shift_m1_a0(in0)),add(shift_1(in0),shift_m1(in0))),mul(li:4,in0))", "shift_2(in0)", "shift_m9(in0)", "add(in0,shift_1(in0,li:0))", "shift_m2_a0(in0,li:7)", "shift_1(in0,red_max_a1_k(in0))", "add(shift_1(shift_1(in0)),shift_1(in0,lf:0.5))",
+                "red_sum(abs(sub(in0,shift_1(in0))))", "red_max_a0(sub(in0,shift_1_a0(in0)))", "sub(in0,shift_1(arr_cumsum_a1(in0)))", "arr_cumsum_a1(sub(in0,shift_1(in0)))", "where(gt(in0,shift_1(in0)),in0,li:0)", "sub(in0,red_mean(shift_1(in0)))",
+                "scan(add(prev,in0),li:0)", "scan_a0(add(prev,in0),li:0)", "scan_a1(add(prev,in0),li:0)", "scan_am1(add(mul(prev,lf:0.75),mul(in0,lf:0.25)),li:1)", "scan_a0(add(mul(lf:0.5,prev),in0),in1)", "scan_a1(max(prev,in0),li:0)", "scan_a0(min(in0,prev),lf:2.5)",
+                "scan_a1(where(gt(in0,li:1),add(prev,li:1),li:0),li:0)", "scan(where(eq(in0,li:0),li:0,add(prev,in0)),li:0)", "sub(in0,scan_a1(add(mul(prev,lf:0.5),in0),li:0))", "red_max_a1(scan_a1(add(prev,sub(in0,red_mean_a1_k(in0))),li:0))",
+                "scan_a1(sub(add(mul(in0,lf:0.5),mul(shift_1(in0,li:0),lf:0.25)),mul(prev,lf:0.125)),li:0)", "scan_a0(sub(sub(in0,shift_1_a0(in0)),mul(prev,lf:0.5)),li:1)", "scan_a1(add(prev,scan_a1(add(prev,in0),li:0)),li:0)", "scan_a1(sub(mul(prev,in0),prev),li:1)",
+                "scan_a0(cast_int32(add(prev,in0)),li:0)", "scan_a1(sqrt(add(prev,abs(in0))),li:0)", "scan_a1(pow(prev,sub(in0,li:3)),li:2)", "add(scan(pow(in0,sub(prev,li:1)),li:1),li:1)"]
+    for dt in dtypes:
+        base = _ev2_values(dt)
+        base = np.where(np.isfinite(base), base, 3).astype(dt) if dt[0] in "fc" else base
+        layouts = {"c": (base, base), "f": _ev2_f(base), "reversed": (base, base[::-1, ::-1]), "step2": (base, base[:, ::2])}
+        for expr in formulas:
+            if dt == "complex128" and re.search(r"max|min|gt\(|mean", expr) or dt == "bool" and "sub(" in expr or "pow(" in expr and dt[0] in "fc":
+                continue                                # the ordering of complex numbers is E5's; bools have no difference; powers are for integers, whose loop ends at a negative one
+            for ln, pair in layouts.items():
+                step = np.array(pair[1][0])
+                emit(expr, [pair] + ([(step, step)] if "in1" in expr else []), ln, cid_tag=f"s6/{dt}")
+
+    rng = np.random.default_rng(27)
+
+    def _s6_tree(depth, nd, inside=False):
+        """A random tree over operands of rank nd at least; inside: whether it is the body of a scan, which reads prev."""
+        if depth == 0:
+            return "prev" if inside and rng.random() < 0.5 else str(rng.choice(["in0", "in0", "in1", "in2", "li:2", "lf:0.5"]))
+        pick = rng.random()
+        axis = f"_am{int(rng.integers(1, nd + 1))}"
+        by = str(int(rng.integers(-9, 10) if rng.random() < 0.05 else rng.integers(-2, 3))).replace("-", "m")
+        if inside:
+            return f"{rng.choice(['add', 'sub', 'mul', 'max'])}({_s6_tree(depth - 1, nd, True)},{_s6_tree(depth - 1, nd, rng.random() < 0.6)})"
+        if pick < 0.3:
+            return f"shift_{by}{axis}({_s6_tree(depth - 1, nd)})"
+        if pick < 0.37:
+            return f"shift_{by}{axis}({_s6_tree(depth - 1, nd)},{rng.choice(['li:0', 'lf:0.25', 'li:3'])})"
+        if pick < 0.5:
+            return f"scan{axis}(add(prev,{_s6_tree(depth - 1, nd, True)}),{rng.choice(['li:0', 'li:1', 'lf:0.5'])})"
+        if pick < 0.56:
+            return f"red_{rng.choice(['sum', 'max'])}{axis}_k({_s6_tree(depth - 1, nd)})"
+        return f"{rng.choice(['add', 'sub', 'mul', 'max'])}({_s6_tree(depth - 1, nd)},{_s6_tree(depth - 1, nd)})"
+
+    drawn = 0
+    while drawn < 1500:
+        nd = int(rng.integers(1, 4))
+        shape = [int(rng.integers(0, 3) if rng.random() < 0.06 else rng.integers(2, 7)) for _ in range(nd)]
+        small = [1 if rng.random() < 0.2 else d for d in shape]
+        dt = str(rng.choice(["float64", "float64", "float32", "float16", "int64", "int32", "int16", "uint8"]))
+        expr = _s6_tree(int(rng.integers(2, 5)), nd)
+        if "in0" not in expr or not re.search("shift|scan", expr):
+            continue
+        ops = [_ev2_operand(rng, s, dt, floats=(0, 1, 2, 3, 0.5, 2.5, -1, -1.75, 4)) for s in (shape, small, small[-1:] if nd == 1 else small)]
+        try:                                            # an operand that is cut may leave a scan or a reduction nothing, or shapes that no longer fit
+            _ev_eval(expr, [v for _, v in ops])
+        except (ValueError, AssertionError, IndexError, OverflowError):
+            continue
+        emit(expr, ops, "random", cid_tag=f"s6/{dt}")
+        drawn += 1
 
     return rec.finish()
 

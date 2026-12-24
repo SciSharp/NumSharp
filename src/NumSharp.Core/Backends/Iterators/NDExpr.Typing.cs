@@ -779,6 +779,15 @@ namespace NumSharp.Backends.Iteration
             var plan = NDExprParamPlan.Create(inputTypes, isParam);
             int nOps = plan.OperandCount;
 
+            // The body of a scan: each element needs the one before it, so there are no vectors and no blocks
+            // (NDExpr.Recurrences.cs).
+            int carried = -1;
+            foreach (var node in nodeTypes.Keys)
+                if (node is InputNode { IsCarried: true } before)
+                    carried = plan.Slots is null ? before.Index : plan.Slots[before.Index];
+            byElement |= carried >= 0;
+            divide &= carried < 0;
+
             // The v2 vector plan: one compute lane dtype W (the unique non-bool INPUT dtype — a
             // parameter counts, its vector must be Vector<W> too — or Boolean when every input is
             // bool), every node typed W or Boolean (a Boolean node rides as a lane mask), every node
@@ -886,6 +895,7 @@ namespace NumSharp.Backends.Iteration
             {
                 OperandTypes = operandTypes,
                 ReadOnce = plan.ReadOnce(this, nodeTypes.Keys),
+                Carried = carried,
                 Lane = wantSimd ? lane : resolved,
                 ScalarBody = scalarBody,
                 VectorBody = vectorBody,

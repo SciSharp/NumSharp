@@ -227,7 +227,7 @@ namespace NumSharp.Backends.Iteration
                     var operands = new NDExprStatementOperand[function.OperandCount];
                     for (int i = 0; i < operands.Length; i++)
                         operands[i] = NDExprStatementOperand.Of(function.OperandAt(i));
-                    return new NDExprArrayStatement(function.Function, nodeTypes[node], operands);
+                    return new NDExprArrayStatement(function.Function, function.Number, nodeTypes[node], operands);
                 }
 
                 if (fmax is not null && fmax.Contains(node))

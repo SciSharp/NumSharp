@@ -68,7 +68,7 @@ namespace NumSharp.Tests.Backends.Iterators
                 .Where(m => !m.IsSpecialName && (m.ReturnType == typeof(NDExpr) || typeof(ITuple).IsAssignableFrom(m.ReturnType)))
                 .Select(m => m.Name).Distinct().Where(name => !overloads.Contains(by.GetValueOrDefault(Plain(name), Plain(name)))).OrderBy(n => n, StringComparer.Ordinal);
             without.Should().Equal("Arr", "Between", "Bucketize", "Call", "Clamp", "ClampMax", "ClampMin", "Cmp", "Coalesce", "Complex", "Const", "Elu", "Gelu", "HardSigmoid", "If", "IfNot", "Implies", "Input", "IsInteger", "IsNegative", "IsPositive",
-                "LeakyRelu", "Lerp", "Majority3", "MaxMagnitude", "Median3", "Mux", "NanTo", "Nand", "Nor", "Relu", "SameSign", "Saturate", "Sigmoid", "Softplus", "Step", "StepToward", "Swish", "Switch", "Threshold", "Unless", "When", "Xnor");
+                "LeakyRelu", "Lerp", "Majority3", "MaxMagnitude", "Median3", "Mux", "NanTo", "Nand", "Nor", "Relu", "SameSign", "Saturate", "Scan", "Shift", "Sigmoid", "Softplus", "Step", "StepToward", "Swish", "Switch", "Threshold", "Unless", "When", "Xnor");
 
             // And under every name that the function has over arrays: np.absolute is np.abs.
             foreach (var (one, other) in new[]

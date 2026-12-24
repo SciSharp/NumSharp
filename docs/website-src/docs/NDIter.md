@@ -1159,6 +1159,38 @@ var (fraction, whole) = NDExpr.Modf(hours);
 NDArray minutes = np.evaluate(whole * 60 + NDExpr.Rint(fraction * 60));
 ```
 
+**Neighbours and recurrences.** NumPy writes the first with slices and the second with a loop in Python.
+
+| Factory | What it is |
+|---------|------------|
+| `Shift(x, shift, axis, fill)` | `x` as it stands some places further along an axis, counted as `np.roll` counts: `Shift(x, 1)` has `x[i - 1]` at `i`. |
+| `Scan(body, init, axis)` | Elements computed one from another: `prev = y[i] = body`, where the body reads the result before as `NDExpr.Prev`. |
+
+```csharp
+NDExpr x = signal;
+
+// The differences and the slope of a signal: np.diff(x), and (x[2:] - x[:-2]) / (2 * h).
+NDArray differences = np.evaluate(x - NDExpr.Shift(x, 1));
+NDArray slope = np.evaluate((NDExpr.Shift(x, -1) - NDExpr.Shift(x, 1)) / (2 * h));
+
+// One step of heat flowing through a plate, for the points inside it.
+NDExpr u = plate;
+NDArray inside = np.evaluate(u + 0.1 * (NDExpr.Shift(u, 1, 0) + NDExpr.Shift(u, -1, 0) + NDExpr.Shift(u, 1, 1) + NDExpr.Shift(u, -1, 1) - 4 * u));
+
+// An exponential moving average, and how long the signal has been above its threshold.
+NDArray average = np.evaluate(NDExpr.Scan(0.9 * NDExpr.Prev + 0.1 * x, init: signal[0]));
+NDArray above = np.evaluate(NDExpr.Scan(NDExpr.Where(x > threshold, NDExpr.Prev + 1, 0), init: 0));
+
+// A first-order filter reads the inputs and the outputs before.
+NDArray filtered = np.evaluate(NDExpr.Scan(b0 * x + b1 * NDExpr.Shift(x, 1, fill: 0) - a1 * NDExpr.Prev, init: 0));
+```
+
+*Shift* without a `fill` leaves out the places at which something is missing. The whole elementwise expression around it is shortened together, operands that are not shifted included, so do not slice them yourself: `x - Shift(x, 1)` has one element less than `x`. A reduction ends the expression, so `Mean(x - Shift(x, 1))` is one number and `x - Mean(Shift(x, 1))` is as long as `x`. Nothing is copied: the kernel reads each operand through views, in vectors. With a `fill`, a number or an array, the result is as long as `x`, and the shifted array is computed first.
+
+*Scan* goes along an axis, or without one over all elements in row-major order, like `np.cumsum`. `init` is what `Prev` is for the first element: a number, or an array with one value for each of the rows that are scanned side by side. The dtype is the one that the loop settles at: a number for `init` takes the dtype of the arrays, and nothing the body computes is narrowed. The body may hold anything elementwise, delegates among it, which are called in the loop's order; a reduction in it is computed before the loop starts, and cannot read `Prev`.
+
+Along the last axis of a row-major array each element waits for the one before it, so a scan costs what its operations take one after the other: 1.7 ns an element for the average above. Along another axis the rows side by side are computed in vectors, in 0.4 ns. An expression with a scan takes about 3 µs to build, so a loop over short arrays keeps it, or its compiled handle.
+
 **Unary - bitwise / logical / predicates.**
 
 | Factory | Operator | SIMD | NumPy equivalent | Notes |

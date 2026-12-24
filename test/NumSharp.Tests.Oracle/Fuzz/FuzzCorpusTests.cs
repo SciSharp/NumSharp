@@ -1443,7 +1443,7 @@ namespace NumSharp.Tests.Fuzz
             ["errors.jsonl"] = 8,
             ["errors_full.jsonl"] = 720,   // +87: curated §B1 recipes (reshape/expand_dims/flip/take/put/partition/linalg/fft), 50 distinct messages
             ["evaluate.jsonl"] = 11800,   // np.evaluate fused-tree tier (14,742 at 2026-09-08)
-            ["evaluate_statements.jsonl"] = 18000,   // np.evaluate over functions other nodes compute and np.isin (S1), reductions inside an expression (S2), functions over whole arrays (S3), several expressions in one call (S4), np.isclose (S5): 18,732 at 2026-12-23
+            ["evaluate_statements.jsonl"] = 21000,   // np.evaluate over functions other nodes compute and np.isin (S1), reductions inside an expression (S2), functions over whole arrays (S3), several expressions in one call (S4), np.isclose (S5), neighbours and recurrences (S6): 22,024 at 2026-12-24
             ["fft.jsonl"] = 1700,
             ["groupa.jsonl"] = 590,   // 364 before the complex convolve / correlate section: infinities / NaNs (zdotu's C99 result) and one-element operands with their own strides (CDOUBLE_dot's plain loop) — 601
             ["iter.jsonl"] = 5800,

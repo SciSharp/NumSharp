@@ -30,7 +30,7 @@ missing ufunc:
 |---|---|---|---|---|
 | C1 | **Multi-output evaluation** (several roots, one pass, reference-CSE across roots) (built 2026-12-23) | optimizer steps in ONE pass (AdamW is 3 passes today, 1.6–1.7× headroom measured), sum+sum-of-squares / min+max in one sweep, `divmod`/`modf`/`frexp`-style pairs | 4–5 d | shell K-output contract |
 | C2 | **Reductions inside a tree** (phased reduce → broadcast) | softmax, layernorm, standardization `(x-mean)/std`, `x/sum(x)`, `where(x > mean(x), …)` in one call, no user temporaries | 5–6 d | C1 (for materialize), P2 for exact float folds |
-| C3 | **Scan / recurrence / shift nodes** | `cumsum(a*b)`, EMA / IIR recurrences, `diff`, central-difference stencils | 4–6 d | — |
+| C3 | **Scan / recurrence / shift nodes** (built 2026-12-23) | `cumsum(a*b)`, EMA / IIR recurrences, `diff`, central-difference stencils | 4–6 d | — |
 | C4 | **Gather (`Take`) nodes** | lookup tables, embeddings, piecewise-linear interpolation | 3 d | P4 `Cast` (float index rejection text) |
 | C5 | **Vectorizable `Call` + partial vectorization** | a user special function no longer scalarizes the whole tree; integer `Mod`/`Power` subtrees stop forcing the scalar path | 3–4 d | — |
 | C6 | **Macro nodes** (activations) and **special-function hooks** | readable NN trees with parity by construction; `erf`/`gamma`/`i0` nodes once the Cephes ufuncs exist | 1–2 d (+ scipy-plan ports) | `docs/plans/scipy.md` §5 |
@@ -285,8 +285,15 @@ applies inside trees too — do not widen it, delete it with P2).
 ## 4. C3 — Scan, recurrence and shift nodes
 
 `CumSum`, `CumProd`, their NaN-skipping and Array-API forms, `Diff`, `Ediff1d`, `Trapezoid` and `Unwrap` are built (2026-12-23) as functions
-over whole arrays (`NDExpr.Scans.cs`): np.*'s own call over the computed operand, one temporary. A fused running total, the
-recurrence `Scan` and `Shift` are open.
+over whole arrays (`NDExpr.Scans.cs`): np.*'s own call over the computed operand, one temporary. The recurrence `Scan` with `Prev`
+(`NDExpr.Recurrences.cs`) and `Shift` (`NDExpr.Shifts.cs`) are built too (2026-12-23; rule `evaluate.md`, "Neighbours and recurrences").
+They differ from what is designed below in this:
+
+- `Shift(x, k)` reads `x[i - k]`, as np.roll, pandas and scipy.ndimage shift, and takes an optional `fill` where the design had a mode;
+- `Scan` stands anywhere in an expression, takes the dtype that its loop settles at instead of refusing a body that promotes past
+  `Prev`, and goes along any axis or over all elements;
+- a running total over a formula is `Scan(Prev + a * b, 0)`, fused, without np.cumsum's widening of small integers; `CumSum(a * b)` keeps its
+  temporary.
 
 ### Why
 

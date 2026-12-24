@@ -114,6 +114,7 @@ namespace NumSharp.Tests.Backends.Iterators
             (nameof(NDExpr.Quantile), NDExpr.Quantile(x, 0.5, method: "inverted_cdf", weights: y), "np.quantile(in0, 0.5, method='inverted_cdf', weights=in1)"),
             (nameof(NDExpr.NanPercentile), NDExpr.NanPercentile(x, 5.0), "np.nanpercentile(in0, 5.0)"), (nameof(NDExpr.NanQuantile), NDExpr.NanQuantile(x, y), "np.nanquantile(in0, in1)"),
             // running totals, differences, positions
+            (nameof(NDExpr.Scan), NDExpr.Scan(NDExpr.Prev * x + y, z, 0), "NDExpr.Scan(NDExpr.Prev * in0 + in1, in2, axis=0)"), (nameof(NDExpr.Shift), NDExpr.Shift(x + y, -1), "NDExpr.Shift(in0 + in1, -1)"),
             (nameof(NDExpr.CumSum), NDExpr.CumSum(x * y, 0), "np.cumsum(in0 * in1, axis=0)"), (nameof(NDExpr.CumProd), NDExpr.CumProd(x, dtype: np.float32), "np.cumprod(in0, dtype=np.float32)"),
             (nameof(NDExpr.NanCumSum), NDExpr.NanCumSum(x), "np.nancumsum(in0)"), (nameof(NDExpr.NanCumProd), NDExpr.NanCumProd(x, -1), "np.nancumprod(in0, axis=-1)"),
             (nameof(NDExpr.Diff), NDExpr.Diff(x), "np.diff(in0)"), (nameof(NDExpr.Diff), NDExpr.Diff(x, 2, 0, y, 1), "np.diff(in0, n=2, axis=0, prepend=in1, append=1)"), (nameof(NDExpr.Diff), NDExpr.Diff(x, append: y), "np.diff(in0, append=in1)"),

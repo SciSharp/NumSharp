@@ -177,6 +177,13 @@ namespace NumSharp.Backends.Iteration
         public Func<InputNode, NDExpr> InputRewrite;
 
         /// <summary>
+        /// Asked for every leaf, whatever kind it is (null in ordinary binding): a non-null answer takes its place, and null leaves
+        /// it to the pass. A scan takes its body apart with it (NDExpr.Recurrences.cs): arrays become numbered inputs there, and
+        /// numbers stay.
+        /// </summary>
+        public Func<NDExpr, NDExpr> LeafRewrite;
+
+        /// <summary>
         /// The numbers of the leaves of a positional tree whose inputs are not simply its operand list, by the walk that
         /// collected them (null in ordinary binding): positional leaves and C# strings then become inputs of that numbering.
         /// </summary>
@@ -427,7 +434,7 @@ namespace NumSharp.Backends.Iteration
         internal NDExpr BindArrays(NDExprBindContext ctx)
         {
             if (IsLeaf)
-                return BindNode(ctx);
+                return ctx.LeafRewrite?.Invoke(this) ?? BindNode(ctx);
             NDExprStack.Descend();
             if (ctx.Rebuilt.TryGet(this, out var done))
                 return done;
@@ -457,7 +464,7 @@ namespace NumSharp.Backends.Iteration
         internal override NDExpr BindNode(NDExprBindContext ctx)
         {
             if (ctx.Numbering?.IndexOf(_index) is { } number && number != _index)
-                return new InputNode(number);
+                return new InputNode(number, IsCarried);
             return ctx.InputRewrite?.Invoke(this) ?? this;
         }
     }

@@ -40,6 +40,9 @@ namespace NumSharp.Backends
         private NDArray EvaluateForCaller(NDExprProgram program, NDArray[] operands, NDExprSupply supply, NDArray @out, in NDEvaluateOptions options)
         {
             ThrowIfDisposed(operands, @out, options.Where);
+            // (The statements that a shape error names have the views for operands.)
+            if (program.Shifts is not null)
+                return EvaluateShifted(program.Shifts, operands, supply, @out, options, isWhole: true);
             var outer = supply is null ? null : NDExprSupply.Enter(supply);
             try
             {
@@ -98,11 +101,15 @@ namespace NumSharp.Backends
         /// <param name="before">Asks about the statements that NumPy runs before this node only; null for all of them.</param>
         /// <exception cref="IncorrectShapeException">A statement's operands do not broadcast.</exception>
         /// <exception cref="ValueError">An integer power before that has a negative exponent.</exception>
-        /// <remarks>Returns when every statement's operands fit (an operand that the expression does not read was the cause) and
+        /// <remarks>Returns when every statement's operands fit (an operand that the expression does not read was the cause),
         /// when the first that does not fit is a reduction or a function over whole arrays, which NumPy words in its own way, and
-        /// which does so when it runs.</remarks>
+        /// which does so when it runs, and when the expression reads neighbours.</remarks>
         private void ThrowWhatComesFirst(NDExprProgram program, NDArray[] inputs, NDArray @out, NDArray where, NDExpr before = null)
         {
+            // Beside a shift a statement has other shapes than its operands, which only the views know: what was raised stands.
+            if (NDExprStack.WithRoom(() => NDExprShifts.AreIn(program.Bound)))
+                return;
+
             // What fits, in order, and what of it another one reads.
             var fitting = new List<NDExpr>();
             var read = new HashSet<NDExpr>(ReferenceEqualityComparer.Instance);

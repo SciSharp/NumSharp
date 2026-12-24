@@ -54,8 +54,14 @@ namespace NumSharp.Backends
             for (int i = 0; i < given.Length; i++)
                 given[i] = inputs[operand.Inputs[i]];
             var program = operand.Tree.GetProgram(given, out var ops);
+            if (program.Shifts is not null)
+                return ShiftedOperand(program.Shifts, ops, out owned1, out owned2);
             if (program.IsReduction || ops.Length == 0)
                 return owned1 = EvaluateCore(program, ops, null);
+            // One with statements of its own is there around a shift alone: otherwise they are statements of the plan that the operand
+            // belongs to. Their results decide its shape, so it is evaluated as np.evaluate evaluates a whole expression.
+            if (program.StatementPlan is not null)
+                return owned1 = EvaluateCore(program, ops, null, NDEvaluateOptions.OfHandle);
             if (operand.Viewed is { } viewed && program.Layouts.IsView)
             {
                 var whole = StatementOperand(viewed, inputs, out owned1, out owned2);

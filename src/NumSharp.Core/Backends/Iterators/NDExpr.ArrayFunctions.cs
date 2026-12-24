@@ -33,7 +33,7 @@ namespace NumSharp.Backends.Iteration
         internal readonly string Name;
 
         /// <summary>Tells this function and its settings from every other: two nodes with equal keys and equal operands share a
-        ///     program.</summary>
+        ///     program. (Of one that an evaluation brings it is the form alone: <see cref="IsBrought"/>.)</summary>
         internal readonly string Key;
 
         /// <summary>Stores what the function is called.</summary>
@@ -44,6 +44,46 @@ namespace NumSharp.Backends.Iteration
             Name = name;
             Key = $"{name}[{settings}]";
         }
+
+        /// <summary>Copies what another function is called.</summary>
+        /// <param name="function">The function.</param>
+        private protected NDExprArrayFunction(NDExprArrayFunction function)
+        {
+            Name = function.Name;
+            Key = function.Key;
+        }
+
+        /// <summary>Whether NumPy has no such function. A matrix among its operands then gives the result its class, as it gives it to the
+        ///     result of a ufunc; the functions that NumPy has follow their own rules (<c>NDExprOverSubclass.CallOver</c>).</summary>
+        internal virtual bool IsNumSharpsOwn => false;
+
+        /// <summary>How a caller writes the function, for messages.</summary>
+        internal string CalledAs => (IsNumSharpsOwn ? "NDExpr." : "np.") + Name;
+
+        /// <summary>
+        ///     Whether the function holds numbers or delegates of the caller's, as the body of a scan does. Every evaluation then
+        ///     brings its own function along, like a delegate (NDExpr.Callees.cs); a program, which outlives the expression and
+        ///     serves every other one of the same form, only knows its number and <see cref="AsProgramsKnowIt"/>.
+        /// </summary>
+        internal virtual bool IsBrought => false;
+
+        /// <summary>Whether an operand is read element by element beside others, as those of a scan are. A shift in one of them shortens them
+        ///     all (NDExpr.Shifts.cs).</summary>
+        /// <param name="operand">The operand's position.</param>
+        /// <param name="count">How many operands there are.</param>
+        /// <returns>False for an operand that is an array of its own.</returns>
+        internal virtual bool ReadsTogether(int operand, int count) => false;
+
+        /// <summary>The function without what belongs to the caller: enough to say what dtype and what shape it gives.</summary>
+        /// <returns>This function when nothing does.</returns>
+        internal virtual NDExprArrayFunction AsProgramsKnowIt() => this;
+
+        /// <summary>The function a statement runs.</summary>
+        /// <param name="function">The one its program knows.</param>
+        /// <param name="number">Its number among the objects that the evaluation brings, or -1.</param>
+        /// <returns>The caller's own, or <paramref name="function"/>.</returns>
+        internal static NDExprArrayFunction Current(NDExprArrayFunction function, int number)
+            => number < 0 ? function : (NDExprArrayFunction)NDExprSupply.CurrentCallees()[number];
 
         /// <summary>
         ///     The dtype of the function's result.
@@ -125,8 +165,12 @@ namespace NumSharp.Backends.Iteration
     /// </summary>
     internal sealed partial class ArrayFunctionNode : NDExpr
     {
-        /// <summary>The function.</summary>
+        /// <summary>The function; in a program, what the program knows of it.</summary>
         internal readonly NDExprArrayFunction Function;
+
+        /// <summary>Which of the objects that an evaluation brings the function is, once bound
+        ///     (<see cref="NDExprArrayFunction.IsBrought"/>); else -1.</summary>
+        internal readonly int Number = -1;
 
         private readonly NDExpr[] _operands;
 
@@ -143,6 +187,12 @@ namespace NumSharp.Backends.Iteration
             Is(NDExprContent.ArrayFunction);
         }
 
+        /// <summary>The bound form of a call whose function the evaluation brings.</summary>
+        /// <param name="function">What the program knows of the function.</param>
+        /// <param name="number">The function's number, or -1.</param>
+        /// <param name="operands">The operands.</param>
+        private ArrayFunctionNode(NDExprArrayFunction function, int number, NDExpr[] operands) : this(function, operands) => Number = number;
+
         /// <inheritdoc/>
         internal override int OperandCount => _operands.Length;
 
@@ -153,15 +203,21 @@ namespace NumSharp.Backends.Iteration
         internal override bool TryShapeOver(Shape[] operands, out Shape result) => Function.TryShapeOver(operands, out result);
 
         /// <summary>The same call over other operands.</summary>
-        /// <param name="operands">What takes the place of each, by position.</param>
+        /// <param name="operands">What takes the place of each, by position; not kept.</param>
         /// <returns>This node when none of them changed.</returns>
-        private ArrayFunctionNode Over(Func<int, NDExpr> operands)
+        internal ArrayFunctionNode Over(NDExpr[] operands) => Over(i => operands[i], Number);
+
+        /// <summary>The same call over other operands.</summary>
+        /// <param name="operands">What takes the place of each, by position.</param>
+        /// <param name="number">The function's number, or -1.</param>
+        /// <returns>This node when neither changed.</returns>
+        private ArrayFunctionNode Over(Func<int, NDExpr> operands, int number)
         {
             var own = new NDExpr[_operands.Length];
-            bool same = true;
+            bool same = number == Number;
             for (int i = 0; i < own.Length; i++)
                 same &= ReferenceEquals(own[i] = operands(i), _operands[i]);
-            return same ? this : new ArrayFunctionNode(Function, own);
+            return same ? this : new ArrayFunctionNode(number == Number ? Function : Function.AsProgramsKnowIt(), number, own);
         }
 
         /// <inheritdoc/>
@@ -195,12 +251,14 @@ namespace NumSharp.Backends.Iteration
         /// <summary>The refusal of a kernel over this node.</summary>
         /// <returns>The exception, for the caller to throw.</returns>
         private NotSupportedException NoKernel()
-            => new($"np.{Function.Name} needs its operands whole, so it has no element-wise kernel. Evaluate the expression with np.evaluate, which runs it as a statement.");
+            => new($"{Function.CalledAs} needs its operands whole, so it has no element-wise kernel. Evaluate the expression with np.evaluate, which runs it as a statement.");
 
         /// <inheritdoc/>
         internal override void HashNode(ref NDExprStructureHasher h, NDExprOperandScratch operands)
         {
             h.Add(NDExprNodeTag.ArrayFunction, Function.Key.GetHashCode());
+            if (Function.IsBrought)
+                h.Add((ulong)(Number < 0 ? operands.NumberOf(Function) : Number));   // before the operands, as binding takes it
             h.Add((ulong)_operands.Length);
             foreach (var operand in _operands)
                 operand.HashStructure(ref h, operands);
@@ -209,7 +267,8 @@ namespace NumSharp.Backends.Iteration
         /// <inheritdoc/>
         internal override bool NodeEquals(NDExpr bound, NDExprOperandScratch operands)
         {
-            if (bound is not ArrayFunctionNode other || other.Function.Key != Function.Key || other._operands.Length != _operands.Length)
+            if (bound is not ArrayFunctionNode other || other.Function.Key != Function.Key || other._operands.Length != _operands.Length
+                || other.Number != (Function.IsBrought && Number < 0 ? operands.IndexOf(Function) : Number))
                 return false;
             for (int i = 0; i < _operands.Length; i++)
                 if (!_operands[i].StructureEquals(other._operands[i], operands))
@@ -220,7 +279,10 @@ namespace NumSharp.Backends.Iteration
         /// <inheritdoc/>
         internal override void WriteNode(StringBuilder sb, NDExprSignature nodes)
         {
-            sb.Append(Function.Key).Append('(');
+            sb.Append(Function.Key);
+            if (Number >= 0)
+                sb.Append('#').Append(Number);   // two of one form are two: their numbers and delegates may differ
+            sb.Append('(');
             for (int i = 0; i < _operands.Length; i++)
             {
                 if (i > 0)
@@ -235,7 +297,11 @@ namespace NumSharp.Backends.Iteration
         internal override void WriteFormula(NDExprFormula formula) => Function.Write(formula, _operands);
 
         /// <inheritdoc/>
-        internal override NDExpr BindNode(NDExprBindContext ctx) => Over(i => _operands[i].BindArrays(ctx));
+        internal override NDExpr BindNode(NDExprBindContext ctx)
+        {
+            int number = Function.IsBrought && Number < 0 && !ctx.KeepsLeaves ? ctx.NumberOf(Function) : Number;
+            return Over(i => _operands[i].BindArrays(ctx), number);
+        }
 
         /// <inheritdoc/>
         /// <remarks>With text among its operands it is a stage; the call is the same.</remarks>
@@ -250,11 +316,11 @@ namespace NumSharp.Backends.Iteration
             }
 
             if (!isText)
-                return NDExprLowered.Numeric(Over(i => lowered[i].Node));
+                return NDExprLowered.Numeric(Over(i => lowered[i].Node, Number));
             var operands = new NDExprStageOperand[lowered.Length];
             for (int i = 0; i < operands.Length; i++)
                 operands[i] = ctx.Operand(lowered[i], _operands[i]);
-            return ctx.AddStage(new NDExprArrayFunctionStage(Function, operands));
+            return ctx.AddStage(new NDExprArrayFunctionStage(Function, Number, operands));
         }
     }
 
@@ -262,12 +328,18 @@ namespace NumSharp.Backends.Iteration
     internal sealed class NDExprArrayStatement : NDExprStatement
     {
         private readonly NDExprArrayFunction _function;
+        private readonly int _number;
 
         /// <summary>Stores the call.</summary>
         /// <param name="function">The function.</param>
+        /// <param name="number">Its number among the objects that the evaluation brings, or -1.</param>
         /// <param name="dtype">The dtype of its result.</param>
         /// <param name="operands">Its operands.</param>
-        internal NDExprArrayStatement(NDExprArrayFunction function, NPTypeCode dtype, NDExprStatementOperand[] operands) : base(dtype, operands) => _function = function;
+        internal NDExprArrayStatement(NDExprArrayFunction function, int number, NPTypeCode dtype, NDExprStatementOperand[] operands) : base(dtype, operands)
+        {
+            _function = function;
+            _number = number;
+        }
 
         /// <inheritdoc/>
         internal override bool TakesOut => _function.HasOut;
@@ -279,7 +351,7 @@ namespace NumSharp.Backends.Iteration
         [NDScoped]
         internal override NDArray Run(DefaultEngine engine, NDArray[] args, NDArray @out, NDArray where)
         {
-            var result = _function.Run(engine, args, @out);
+            var result = NDExprArrayFunction.Current(_function, _number).Run(engine, args, @out);
             // An evaluation answers with an array, where the function may have given NumPy's scalar.
             return ReferenceEquals(result, @out) ? result : DefaultEngine.AsOwnWriteableResult(result);
         }
@@ -289,12 +361,18 @@ namespace NumSharp.Backends.Iteration
     internal sealed class NDExprArrayFunctionStage : NDExprTextStage
     {
         private readonly NDExprArrayFunction _function;
+        private readonly int _number;
 
         /// <summary>Stores the call.</summary>
         /// <param name="function">The function.</param>
+        /// <param name="number">Its number among the objects that the evaluation brings, or -1.</param>
         /// <param name="operands">Its operands.</param>
-        internal NDExprArrayFunctionStage(NDExprArrayFunction function, NDExprStageOperand[] operands)
-            : base(function.Name, function.TypeOf(Array.ConvertAll(operands, _ => NDExprTypeInfo.Strong(NPTypeCode.String))), operands) => _function = function;
+        internal NDExprArrayFunctionStage(NDExprArrayFunction function, int number, NDExprStageOperand[] operands)
+            : base(function.Name, function.TypeOf(Array.ConvertAll(operands, _ => NDExprTypeInfo.Strong(NPTypeCode.String))), operands)
+        {
+            _function = function;
+            _number = number;
+        }
 
         /// <inheritdoc/>
         /// <exception cref="Exception">NumPy's refusal.</exception>
@@ -302,7 +380,7 @@ namespace NumSharp.Backends.Iteration
         [NDScoped]
         internal override NDArray Execute(DefaultEngine engine, NDArray[] args)
         {
-            var result = _function.Run(engine, args, null);
+            var result = NDExprArrayFunction.Current(_function, _number).Run(engine, args, null);
             // A stage's result is the call's own, whatever the function hands back.
             return Array.Exists(args, arg => ReferenceEquals(arg, result)) ? result.copy('K') : DefaultEngine.AsOwnWriteableResult(result);
         }

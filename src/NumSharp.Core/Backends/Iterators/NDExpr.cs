@@ -1285,6 +1285,18 @@ namespace NumSharp.Backends.Iteration
             _index = index;
         }
 
+        /// <summary>An input of a scan's body, or an ordinary one that keeps what it was.</summary>
+        /// <param name="index">The 0-based position in the operand list.</param>
+        /// <param name="isCarried">Whether it is the element before (<see cref="IsCarried"/>).</param>
+        internal InputNode(int index, bool isCarried) : this(index) => IsCarried = isCarried;
+
+        /// <summary>
+        /// Whether the input is not read from memory but is the result the loop had for the element before, as
+        /// <c>NDExpr.Prev</c> is in the body of a scan (NDExpr.Recurrences.cs). The kernel of an expression that has such a leaf
+        /// computes one element after the other, and finds at the operand's address what comes before the first.
+        /// </summary>
+        internal readonly bool IsCarried;
+
         // `new`: the leaf's input index hides the inherited factory NDExpr.Index (np.strings.index), which is a static
         // method of the base class and never called through a leaf.
         internal new int Index => _index;
@@ -1342,7 +1354,7 @@ namespace NumSharp.Backends.Iteration
 
         /// <inheritdoc/>
         internal override void WriteNode(StringBuilder sb, NDExprSignature nodes)
-            => sb.Append("In[").Append(_index).Append(']');
+            => sb.Append(IsCarried ? "Prev[" : "In[").Append(_index).Append(']');
     }
 
     // =========================================================================
