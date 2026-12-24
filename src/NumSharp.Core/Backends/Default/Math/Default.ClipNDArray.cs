@@ -436,9 +436,10 @@ namespace NumSharp.Backends
             if (minArray && maxArray && @out is null && min.size == 1 && max.size == 1 &&
                 lhs.size > 1 && lhs.Shape.offset == 0 && (lhs.Shape.IsContiguous || lhs.Shape.IsFContiguous) &&
                 lhs.GetTypeCode == outType && min.GetTypeCode == outType && max.GetTypeCode == outType &&
-                // The iterator's complex scalar loop and its unaligned C-order byte loop both
-                // beat the flat kernel. Numeric dtype alignment alone is always true for bytes.
-                outType != NPTypeCode.Complex &&
+                // Keep scalar-only dtypes on the iterator. The flat scalar kernel regressed
+                // Complex on SSE and Decimal on .NET 10. For C-order byte inputs the iterator
+                // also wins at odd addresses. Dtype alignment alone is always true for bytes.
+                outType is not (NPTypeCode.Complex or NPTypeCode.Decimal) &&
                 (lhs.dtypesize != 1 || !lhs.Shape.IsContiguous || ((nuint)lhs.Address & 15) == 0) &&
                 (outType is not (NPTypeCode.Single or NPTypeCode.Double) ||
                  NumPyClipRunsConstLoop(lhs, min, max, null, null, outType, dims)))
