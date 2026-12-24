@@ -1,0 +1,257 @@
+"""NumPy-first value-sort comparisons on frozen SimdAudit binaries."""
+import argparse
+from contextlib import ExitStack
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import time
+
+import audit
+from matrix import Case, CODES, LAYOUTS, TYPES, np, prepare, values
+
+
+def inputs(shape, dtype, op, profile):
+    if profile == "special":
+        return values(shape, dtype, op, True)
+    # TypedBenchmarkBase.CreateRandomArray. Decimal uses exact dyadic values
+    # here so the exported double can be compared bit for bit.
+    gen = np.random.RandomState(42)
+    t = np.dtype(TYPES.get(dtype, dtype))
+    if profile in ("interval", "late-miss"):
+        # Three compact windows, including the two ends of the type. Each
+        # starts at its midpoint, uses both endpoints and has many ties.
+        info = np.iinfo(t)
+        x = np.empty(shape, t)
+        keys = np.arange(shape[1], dtype=np.int64) * 1771 % 4096
+        keys[::11] = 2048
+        keys[1:3] = (4095, 0)
+        for row, origin in enumerate((int(info.min), int(info.max) - 4095, -2048 if t.kind == "i" else 8192)):
+            x[row] = keys.astype(t) + t.type(origin)
+        if profile == "late-miss":
+            x[:, -1] = (info.max, info.min, info.max)
+        return x
+    if profile == "wide" and t.kind in "iu":
+        x = np.frombuffer(gen.bytes(int(np.prod(shape)) * t.itemsize), t).reshape(shape).copy()
+    elif t.kind in "biu":
+        lo, hi = {"bool": (0, 2), "int8": (-100, 100), "uint8": (0, 256),
+                  "char": (32, 127)}.get(dtype, (-1000, 1000) if t.kind == "i" else (0, 2000))
+        x = gen.randint(lo, hi, size=shape).astype(t)
+    elif dtype == "decimal":
+        x = gen.randint(-1500, 1500, size=shape) / 32
+    else:
+        x = (gen.random_sample(shape) * 100 - 50).astype(t)
+        if profile == "wide":
+            if t.kind == "c":
+                # The normal transform uses host libm and can change the low
+                # bits across OSes. Keep identical complex bytes on both hosts.
+                x.imag = 2 * gen.random_sample(shape) - 1
+            else:
+                k = np.finfo(t).maxexp - 7
+                x = np.ldexp(x, gen.randint(-k, k, size=shape))
+    if profile in ("sorted", "reversed"):
+        x.sort()
+        if profile == "reversed":
+            x = x[..., ::-1].copy()
+    if profile == "constant":
+        x.fill(1)
+    if profile == "few":
+        x = values(shape, dtype, "sort")
+    return x
+
+
+def cases(suite):
+    for t in CODES:
+        def item(shape, layout="C", profile="random", axis=-1, kind="default", form="sort"):
+            return Case(profile, "sort", t, layout, shape, mode=f"sort:{axis}:{kind}:{form}")
+        if suite == "dense":
+            for n in (1000, 100_000, 1_000_000):
+                for form in ("sort", "copy", "inplace"):
+                    yield item((n,), form=form)
+        elif suite == "grid":
+            for layout in LAYOUTS:
+                yield item((33, 257), layout)
+        elif suite == "rows":
+            for n in (8, 16, 31, 32, 64, 128, 512):
+                yield item((max(4, 8192 // n), n))
+            for layout in ("F", "step", "reverse", "offset"):
+                yield item((129, 32), layout, form="inplace")
+            yield item((257, 33), axis=0)
+            yield item((33, 257), "T", axis="flat")
+            yield item((7, 11, 129), "permuted", axis=1)
+        elif suite == "values":
+            for mode in ("wide", "sorted", "reversed", "constant", "few"):
+                yield item((16384,), profile=mode)
+            for k in ("stable", "desc", "stable-desc"):
+                yield item((16384,), kind=k)
+        elif suite == "large":
+            yield item((10_000_000,))
+        elif suite == "intervals":
+            if t not in ("int16", "uint16", "int32", "uint32", "int64", "uint64", "char"):
+                continue
+            for n in (127, 128, 129, 257, 1000, 4095, 4096, 4097):
+                for layout in ("C", "step-unaligned", "F", "reverse"):
+                    yield item((3, n), layout, profile="interval", form="inplace")
+                yield item((3, n), "step", profile="late-miss", kind="stable", form="inplace")
+        elif suite == "edges":
+            for n in (0, 1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65,
+                      79, 80, 81, 119, 120, 121, 127, 128, 129, 255, 256, 257, 511, 512,
+                      513, 1023, 1024, 1025, 2047, 2048, 2049, 4095, 4096, 4097, 8191, 8192, 8193):
+                yield item((2, n), profile="wide")
+                yield item((3, n), "step" if n % 2 else "reverse", kind="stable", form="inplace")
+            for shape in ((), (0, 7), (1, 1), (2, 0, 3), (3, 1, 0), (2, 1, 3, 17)):
+                for ax in (-1, "flat", 0):
+                    yield item(shape, axis=ax)
+            for layout in LAYOUTS + ("step3", "back-step", "back-step3", "both-reverse", "outer-step",
+                                     "transpose-inner", "transpose-back", "transpose-both", "padded",
+                                     "step-align-off", "step-unaligned", "unaligned-readonly", "step-readonly"):
+                yield item((9, 33), layout, form="inplace")
+                yield item((9, 33), layout, kind="stable", axis=0)
+                yield item((9, 33), layout, kind="desc")
+            for k in ("default", "stable", "desc", "stable-desc", "quicksort", "mergesort", "heapsort"):
+                for ax in (-1, -2, 0, "flat"):
+                    yield item((11, 3, 37), "permuted", axis=ax, kind=k)
+                yield item((17, 1, 3, 9), "F", axis=2, kind=k, form="inplace")
+            for k in ("bad", "stable", "default"):
+                yield item((2, 19), axis=1 if k == "bad" else -3, kind=k)
+            if t in ("float16", "float32", "float64", "complex128"):
+                for layout in ("C", "F", "T", "step", "reverse", "row"):
+                    for k in ("default", "stable", "desc", "stable-desc"):
+                        yield item((5, 67), layout, "special", kind=k)
+            if t not in ("char", "decimal") and np.dtype(t).itemsize > 1:
+                for layout in ("swapped", "decoded"):
+                    yield item((5, 67), layout)
+
+
+def reference(c, a):
+    _, ax, kind, form = c.mode.split(":")
+    kw = dict(axis=None if ax == "flat" else int(ax))
+    if kind in ("desc", "stable-desc"):
+        kw.update(descending=True, stable=kind == "stable-desc")
+    elif kind != "default":
+        kw["kind"] = kind
+    if form == "sort":
+        return lambda: np.sort(a, **kw)
+    if form == "copy":
+        def copy_sort():
+            x = a.copy()
+            x.sort(**kw)
+            return x
+        return copy_sort
+
+    original = a.copy()
+
+    def in_place():
+        a.sort(**kw)
+        return a
+
+    def batch(count):
+        total = 0
+        for _ in range(count):
+            np.copyto(a, original)
+            start = time.perf_counter_ns()
+            in_place()
+            total += time.perf_counter_ns() - start
+        return total
+
+    in_place.time_batch = batch
+    return in_place
+
+
+def compare(c, i, folder, engines, args):
+    req, before, _, a, _ = prepare(c, folder, lambda shape, t, op, _: inputs(shape, t, op, c.profile))
+    call = reference(c, a)
+    err = None
+    try:
+        expected = call()
+    except (ValueError, IndexError, TypeError, RuntimeError) as ex:
+        expected, err = None, ex
+    result = dict(id=i, **c._asdict(), hash=before["hash"], flags=before["flags"], strides=before["strides"])
+    for name, fn in engines.items():
+        got = fn(req)
+        sig = audit.signature(got)
+        if name == "stock":
+            result["result"] = sig
+        elif sig != result["result"]:
+            raise ValueError((i, c, name, sig, result["result"]))
+        if name == "trace":
+            result["mask"] = got.get("seen", 0)
+            continue
+        if c.layout == "swapped":
+            if got.get("setup") != "NotSupportedException" or "non-native byte order" not in got["message"]:
+                raise ValueError((c, got))
+            result[name] = "unsupported"
+            continue
+        v = audit.verify(c, folder, before, None, a, expected, err, got)
+        if v == "both-raise":
+            if got["error"] != type(err).__name__.lstrip("_") or got["message"] != str(err):
+                v = "error-detail"
+                result["numpy_error"] = [type(err).__name__, str(err)]
+                if isinstance(err, np.exceptions.AxisError) and got["error"] == "AxisError":
+                    suffix = f" (Parameter 'axis')\nActual value was {err.axis}."
+                    if got["message"].replace("\r\n", "\n") == str(err) + suffix:
+                        v = "axis-suffix"
+        elif v in ("exact", "ulp", "tolerance", "value", "nonfinite", "zero"):
+            flags = "".join(tag if expected.flags[key] else "-" for tag, key in zip("CFOWA",
+                ("C_CONTIGUOUS", "F_CONTIGUOUS", "OWNDATA", "WRITEABLE", "ALIGNED")))
+            strides = [s * (2 if c.dtype == "decimal" else 1) for s in expected.strides]
+            if flags != got["flags"] or strides != got["strides"]:
+                v = "output-layout"
+                result["numpy_layout"] = [flags, strides]
+            elif v == "zero" and c.profile == "special" and c.mode == "sort:-1:default:sort":
+                # A default unstable sort can permute the signs of equal zeros.
+                # Require a byte match against stable NumPy, and check that the
+                # only differing positions in the default reference are zeros.
+                x = np.fromfile(folder / "out.bin", dtype=expected.dtype).reshape(expected.shape)
+                if x.dtype.kind == "f" and np.sort(a, stable=True).tobytes() == x.tobytes():
+                    same = x.view(f"u{x.itemsize}") == expected.view(f"u{x.itemsize}")
+                    if np.all(same | ((x == 0) & (expected == 0))):
+                        v = "stable-zero"
+        result[name] = v
+    if args.rounds and all(result[n] == "exact" for n in engines):
+        result["rounds"] = audit.measure({"np": call, **engines}, args, i)
+    return result
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("output", type=Path)
+    p.add_argument("--dll", required=True, type=Path)
+    p.add_argument("--baseline", type=Path)
+    p.add_argument("--trace", type=Path, help="Instrumented copy, diagnostics only")
+    p.add_argument("--suite", choices=("dense", "grid", "rows", "values", "edges", "intervals", "large"), required=True)
+    p.add_argument("--cpus", type=int, nargs=2, required=True)
+    p.add_argument("--rounds", type=int, default=0)
+    p.add_argument("--ms", type=float, default=2)
+    p.add_argument("--modes", nargs="+", choices=audit.OPTIONS, default=["stock"])
+    p.add_argument("--reverse", action="store_true")
+    p.add_argument("--only", type=Path)
+    args = p.parse_args()
+    if np.__version__ != "2.5.4" or args.modes[0] != "stock":
+        p.error("Use NumPy 2.5.4 and stock first")
+    if args.trace and args.rounds:
+        p.error("Never time a trace binary")
+    args.pause_ms = 0
+    audit.pin(args.cpus)
+    np.seterr(all="ignore")
+    ids = set(map(int, args.only.read_text().split())) if args.only else None
+    tasks = [(i, c) for i, c in enumerate(cases(args.suite)) if ids is None or i in ids]
+    if args.reverse:
+        tasks.reverse()
+    with TemporaryDirectory() as scratch, ExitStack() as stack, args.output.open("x") as out:
+        folder = Path(scratch)
+        engines = {}
+        for name in args.modes + (["baseline"] if args.baseline else []):
+            fn, info = stack.enter_context(audit.worker(args.baseline if name == "baseline" else args.dll,
+                                                       "stock" if name == "baseline" else name, folder))
+            engines[name] = fn
+            print(name, info, flush=True)
+        if args.trace:
+            engines["trace"], _ = stack.enter_context(audit.worker(args.trace, "stock", folder))
+        for i, c in tasks:
+            row = compare(c, i, folder, engines, args)
+            print(json.dumps(row, separators=(",", ":")), file=out, flush=True)
+    print(len(tasks), "cases")
+
+
+if __name__ == "__main__":
+    main()

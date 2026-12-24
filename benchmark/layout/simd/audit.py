@@ -103,7 +103,9 @@ def signature(result):
 
 def batch(backend, count):
     start = time.time()
-    if backend[0] == "np":
+    if backend[0] == "np" and hasattr(backend[1], "time_batch"):
+        ns = backend[1].time_batch(count)
+    elif backend[0] == "np":
         fn = backend[1]
         t = time.perf_counter_ns()
         for _ in range(count):

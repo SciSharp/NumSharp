@@ -17,6 +17,7 @@ sealed class Probe : IDisposable
     readonly Stack<NDArray> owners = new();
     Func<NDArray> call;
     NDArray destination;
+    Action restore;
 
     NDArray Own(NDArray x)
     {
@@ -28,6 +29,7 @@ sealed class Probe : IDisposable
     {
         call = null;
         destination = source = null;
+        restore = null;
         while (owners.TryPop(out var x)) x.Dispose();
     }
 
@@ -263,6 +265,7 @@ sealed class Probe : IDisposable
             "diff" => () => np.diff(a),
             "flip" => () => np.flip(a),
             "ravel" => () => np.ravel(a),
+            "sort" when c.Mode.StartsWith("sort:") => SortCall(a, c.Mode),
             "sort" => () => np.sort(a),
             "argsort" => () => np.argsort(a),
             "ascontiguousarray" => () => np.ascontiguousarray(a),
@@ -370,7 +373,7 @@ sealed class Probe : IDisposable
                 return new { input, seen, output = result.shape, dtype = result.typecode.ToString(),
                     flags = Flags(result), strides = result.strides, native = result.dtype.isnative, digest = Digest(data),
                     outputIdentity = destination is null || ReferenceEquals(result, destination),
-                    unchanged = (c.Mode is "alias" or "overlap" || original == Digest(a.tobytes())) &&
+                    unchanged = (restore != null || c.Mode is "alias" or "overlap" || original == Digest(a.tobytes())) &&
                         (b is null || input.right == Digest(Export(b))) };
             }
             finally { Release(result); }
@@ -381,6 +384,36 @@ sealed class Probe : IDisposable
         }
     }
 
+    // sort:axis:kind:form. Keep NumPy's copy-then-sort timing separate from
+    // sorting a writeable view. Reset the latter outside every timed call.
+    Func<NDArray> SortCall(NDArray a, string mode)
+    {
+        var fields = mode.Split(':');
+        int? axis = fields[1] == "flat" ? null : int.Parse(fields[1]);
+        string kind = fields[2] is "default" or "desc" or "stable-desc" ? null : fields[2];
+        bool? stable = fields[2] == "stable-desc" ? true : null;
+        bool? desc = fields[2] is "desc" or "stable-desc" ? true : null;
+        if (fields[3] == "copy")
+            return () =>
+            {
+                var tmp = a.copy();
+                try { tmp.sort(axis, kind, stable: stable, descending: desc); }
+                catch { tmp.Dispose(); throw; }
+                return tmp;
+            };
+        if (fields[3] == "inplace")
+        {
+            destination = a;
+            if (a.flags.writeable)
+            {
+                var pristine = Own(a.copy());
+                restore = () => np.copyto(a, pristine);
+            }
+            return () => { a.sort(axis, kind, stable: stable, descending: desc); return a; };
+        }
+        return () => np.sort(a, axis, kind, stable: stable, descending: desc);
+    }
+
     void Release(NDArray result)
     {
         if (!ReferenceEquals(result, destination) && !ReferenceEquals(result, source)) result.Dispose();
@@ -389,6 +422,18 @@ sealed class Probe : IDisposable
 
     public object Time(int n)
     {
+        if (restore != null)
+        {
+            long ticks = 0;
+            for (int i = 0; i < n; i++)
+            {
+                restore();
+                long begin = Stopwatch.GetTimestamp();
+                Release(call());
+                ticks += Stopwatch.GetTimestamp() - begin;
+            }
+            return new { ns = ticks * (1e9 / Stopwatch.Frequency) };
+        }
         long start = Stopwatch.GetTimestamp();
         for (int i = 0; i < n; i++) Release(call());
         return new { ns = (Stopwatch.GetTimestamp() - start) * (1e9 / Stopwatch.Frequency) };

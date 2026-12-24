@@ -25,11 +25,20 @@ can serve as the alternate key column once its input has been consumed. A steppe
 can have the same stride and still needs a separate column.
 
 - A Boolean vector count requires bytes 0 and 1. Other Boolean bytes follow unsigned byte order. Short
-  contiguous integer rows use insertion sort. Counting compact ranges never modifies the input until the
-  whole line has qualified. Wide 16-bit domains use all 65,536 bins from 262,144 elements onward. Otherwise
-  the radix fallback covers the full type range, including the endpoints of Int64 and UInt64.
+  contiguous integer rows can use insertion sort. On SSE4.1 or AdvSimd, `SortNetwork` orders 8–64
+  reversible uint keys with four-lane bitonic merges. Int64 and UInt64 must first fit one uint interval.
+  The AVX double network requires ordinary values without NaNs or negative zero. Padding belongs to private
+  storage because a key column can end at the first saved NaN. Never use a value network to permute indices.
+- Contiguous ordered runs can skip sorting or reverse after checking all adjacent pairs. Use strict descending
+  comparisons for floats. Counting compact integer ranges never modifies the input until the whole line has
+  qualified. From 128 elements, a compact histogram miss can retry a 4,096-key interval with two six-bit
+  digits, switching to a direct histogram at 4,096 elements. Wide 16-bit domains use all 65,536 bins from
+  262,144 elements onward. Unsigned 16-bit rows of that size skip the interval retry. The radix fallback
+  covers the full type range.
 - `RadixSort.SortValues64` can order the high word first, then resolve each run of matching high words
-  using all key bits. Equal high words alone never establish equality.
+  using all key bits. Equal high words alone never establish equality. For up to 4,096 ordinary floating keys,
+  `AxisSort.FloatPrefix.cs` can compress the sign and two exponent windows into a two-byte prefix. A miss
+  leaves the input intact. Resolve each tied prefix by the full key, including the low word of a double.
 - Ascending float32 and float64 use reversible keys. SIMD conversion stops ahead of a negative zero or NaN,
   leaving the exceptional lanes for the scalar code. Zero signs stay in input order for both ascending kinds,
   the deterministic stable answer. NumPy's default zero order is CPU-dependent. The default NaN tail follows
@@ -37,15 +46,18 @@ can have the same stride and still needs a separate column.
 - Half values use reversible two-byte keys. For stable sorting, retain zero signs and NaN payloads separately.
   Ordinary complex values first sort by real part, then by imaginary part within each tied run. Stable complex
   lines with NaNs or negative zeros gather through `ArgLineC128`. The default kind keeps its comparison fallback
-  on exceptional Half and complex lines.
+  on exceptional Half and complex lines. With ordinary real components and all positive-zero imaginary parts,
+  a long complex row needs only its reversible real keys.
 - Decimal keys are exact signed billionths only when the coefficient fits 32 bits and the scale is at most
   nine. The original Decimal values are gathered, preserving scale. Compare other values as Decimal, breaking
-  stable ties by input index. The default sort also falls back for noncanonical representations.
+  stable ties by input index. The default sort also falls back for noncanonical representations. Skip or reverse
+  ordered Decimal rows only when adjacent ties have identical representations, including scale and zero sign.
 - For descending values, reverse an ascending result only when equalities cannot distinguish bits and there
   are no NaNs. All other descending cases keep the permutation in `AxisSort.Descending.cs`.
 
 Gates include `Sorting/np.sort.ValueKernels.Test.cs`, `Sorting/np.sort.SignedZero.Test.cs` and
-`Sorting/np.sort.Descending.Test.cs`. Timings and remaining limits are in [the sort plan](../../docs/plans/sort-values.md).
+`Sorting/np.sort.Descending.Test.cs`, `Sorting/SortNetworkTests.cs` and `Fuzz/SortNetworkOracleTests.cs`.
+See [the sort plan](../../docs/plans/sort-values.md) and [Project B](../../docs/plans/journey5-project-b/README.md).
 
 ## `np.argsort`: one stable radix order
 

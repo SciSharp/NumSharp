@@ -345,7 +345,7 @@ def arrange(x, layout):
     return layout_pair(x, layout)
 
 
-def prepare(c, path):
+def prepare(c, path, generate=values):
     profile, op, dtype, layout, shape, rhs, mode = c
     name = op.split(".")[0]
     other = rhs or dtype
@@ -353,7 +353,7 @@ def prepare(c, path):
     logical = shape
     actual = (shape[0], 1) if mode == "outer" else shape
     data = (arg_values(c) if profile in ("edge64", "edgecomplex", "matrix-values", "matrix-min", "matrix-max")
-            else np.asarray(values(actual, dtype, name, special)))
+            else np.asarray(generate(actual, dtype, name, special)))
     if profile == "late":
         # Move the first decisive Boolean or the only extremum to the end of the unique input.
         data.fill(0 if name == "argmax" else 1)

@@ -156,6 +156,113 @@ For the independent large-result measurements use the [large-results probe](../.
 
 Collect the two host directories as `$d/windows` and `$d/worker1`. Run `python -B "$p/summarize_project_a.py" $d "$d/report"`. It verifies the selected rerun IDs, output signatures, trace consistency and NumPy metadata before writing the tables. The oracle outcomes are recorded separately from MSTest TRX files.
 
+## Project B value sorts
+
+Use the [Project B report](../../../docs/plans/journey5-project-b/README.md) for the tested commits and ratios. Build the same version of this probe against both frozen Core trees. Keep the Release probes in `$d/start/{8,10}` and `$d/v8/{8,10}`. Use the tracer above to create separate copies in `$d/tr-start/{8,10}` and `$d/tr-v8/{8,10}`. The two runtime directories hold the framework number alone. Run in a fresh results directory on each host. The commands below assume PowerShell and the branch's pinned Python environment.
+
+```powershell
+$p = "benchmark/layout/simd"
+$r = "$d/windows"  # use $d/worker1 and cores 4,7 on the Linux host
+New-Item -ItemType Directory -Path $r
+$cores = 10,12
+$modes = 'stock','scalar'
+if ($IsWindows) { $modes += 'narrow' }
+python -B -c "import sys; sys.path.insert(0,'$p'); import matrix; print(*(i for i,c in enumerate(matrix.cases()) if c.profile=='grid' and c.op in 'clip rint negative conjugate sort log10 expm1 cbrt arctan tan'.split()))" | Set-Content -Encoding ascii "$r/ten.ids"
+foreach ($v in 8,10) {
+    $pair = @('--cpus') + $cores + @('--dll',"$d/v8/$v/SimdAudit.dll",'--baseline',"$d/start/$v/SimdAudit.dll")
+    foreach ($tag in 'start','v8') {
+        $trace = @('--cpus') + $cores + @('--dll',"$d/$tag/$v/SimdAudit.dll",'--trace',"$d/tr-$tag/$v/SimdAudit.dll")
+        python -B "$p/audit.py" "$r/$tag-audit$v.jsonl" @trace --modes stock --ids "$r/ten.ids"
+        python -B "$p/project_b.py" "$r/$tag-trace-$v-rows.jsonl" @trace --suite rows
+    }
+    $env:NUMSHARP_DEBUG_GUARD_PAGES = "1"
+    try {
+        foreach ($s in 'edges','intervals','grid','rows','values') {
+            python -B "$p/project_b.py" "$r/v8-check-$v-$s.jsonl" @pair --suite $s --modes @modes
+        }
+    } finally { Remove-Item Env:NUMSHARP_DEBUG_GUARD_PAGES }
+}
+foreach ($stage in 'first','repeat') {
+    $versions = 10,8
+    $suites = 'grid','rows','values','dense'
+    $rev = @()
+    if ($stage -eq 'repeat') {
+        [array]::Reverse($versions)
+        [array]::Reverse($suites)
+        $rev = @('--reverse')
+    }
+    foreach ($v in $versions) {
+        $pair = @('--cpus') + $cores + @('--dll',"$d/v8/$v/SimdAudit.dll",'--baseline',"$d/start/$v/SimdAudit.dll")
+        foreach ($s in $suites) {
+            python -B "$p/project_b.py" "$r/v8-$stage-$v-$s.jsonl" @pair --suite $s --rounds 7 --ms 2 @rev
+        }
+    }
+}
+foreach ($v in 8,10) {
+    $pair = @('--cpus') + $cores + @('--dll',"$d/v8/$v/SimdAudit.dll",'--baseline',"$d/start/$v/SimdAudit.dll")
+    python -B "$p/project_b.py" "$r/v8-first-$v-large.jsonl" @pair --suite large --rounds 3 --ms 1.5
+}
+foreach ($phase in 'long','control') {
+    $select = if ($phase -eq 'long') { '--select' } else { '--select-controls' }
+    python -B "$p/summarize_project_b.py" $r $r $select
+    foreach ($v in 8,10) {
+        foreach ($s in 'grid','rows','values','dense','large') {
+            if ($phase -eq 'long' -and $s -eq 'large') { continue }
+            $ids = "$r/$phase-$v-$s.ids"
+            if ((Get-Item $ids).Length -eq 0) { continue }
+            $a = 'v8'
+            $b = 'start'
+            $timing = '--rounds',13,'--ms',4
+            if ($phase -eq 'control') {
+                $rounds = if ($s -eq 'large') { 7 } else { 31 }
+                $timing = '--rounds',$rounds,'--ms',8
+            }
+            foreach ($order in 'A','B') {
+                $rev = @()
+                if ($order -eq 'B') {
+                    $rev = @('--reverse')
+                    if ($phase -eq 'control') { $a,$b = $b,$a }
+                }
+                $pair = @('--cpus') + $cores + @('--dll',"$d/$a/$v/SimdAudit.dll",'--baseline',"$d/$b/$v/SimdAudit.dll")
+                python -B "$p/project_b.py" "$r/v8-$phase$order-$v-$s.jsonl" @pair --suite $s --only $ids @timing @rev
+            }
+        }
+    }
+}
+```
+
+Collect both host directories under the same parent and run `python -B "$p/summarize_project_b.py" $d "$d/report" --controls`. The report writer checks fixture IDs, output signatures and all selected reruns. It keeps the primary timings even when a control changes the conclusion. The separate MSTest reports come from the uninstrumented test binaries.
+
+The additional 1K check uses the same input generator and measurement commands as the controls with suite `dense`, IDs `90 91 92 99 100 101`, stages `hotA` and `hotB`, 31 rounds and 8 ms. Use CPUs 2 and 4 on Windows and 4 and 7 on Linux. Swap the two DLL roles and add `--reverse` for `hotB`. Add `--hotspot` to the final summary command to verify and export this independent comparison.
+
+The pool honors `NUMSHARP_DEBUG_GUARD_PAGES` on Windows. On Linux x64, run the separate [SortGuard](SortGuard/Program.cs) diagnostic against the same frozen binaries. It places a borrowed numeric buffer at either end of a writable mapping between inaccessible pages and checks every byte after both fresh and in-place sorts. It never runs inside a timed process.
+
+```bash
+dotnet build benchmark/layout/simd/SortGuard -c Release
+for v in 8 10; do
+    dir=$(mktemp -d)
+    cp benchmark/layout/simd/SortGuard/bin/Release/net$v.0/SortGuard.* "$dir/"
+    cp "$d/v8/$v/NumSharp.dll" "$dir/"
+    cmp "$dir/NumSharp.dll" "$d/v8/$v/NumSharp.dll" || exit 1
+    for hw in 1 0; do
+        DOTNET_EnableHWIntrinsic=$hw dotnet "$dir/SortGuard.dll" > "$r/guardraw-$v-$hw.csv" || exit 1
+    done
+done
+```
+
+The [same-process control](SortPair/Program.cs) checks the original 1K float64 copy-and-sort case with two independent assembly load contexts. Under the binary root make `pair/8` and `pair/10` alongside `start` and `v8`. Copy the corresponding Release `SortPair.*` and candidate Core DLL into each new directory. The helper loads the two specific DLLs from `start` and `v8`. It verifies both against NumPy before warming, alternates 41 batches of 1,536 calls and repeats with the builds loaded in reverse. Python times its own 41 batches, separately. Use a fresh result directory.
+
+```powershell
+dotnet build "$p/SortPair" -c Release
+foreach ($v in 8,10) {
+    New-Item -ItemType Directory -Path "$d/pair/$v" -Force
+    Copy-Item -Path "$p/SortPair/bin/Release/net$v.0/SortPair.*","$d/v8/$v/NumSharp.dll" -Destination "$d/pair/$v"
+}
+python -B "$p/SortPair/run.py" $d "$r/same" --cpus 2 4
+```
+
+Use CPUs 4 and 7 on worker1. In `A`, first means baseline. In `B`, first means candidate. Take the geometric mean across orders of each side's best time and repeat for the median diagnostic. This check is separate from the full timing matrix.
+
 ## Optional public entry census
 
 The oracle test project supplies its corpus and registry. Build `Corpus` separately. Use a disposable copy of its output and the same Core as in the inventory. Ensure the ordinary unit project has also been built in Release. The corpus can occupy hundreds of MB. The separate unit diagnostic appends once per entry and needs a fresh file path.
