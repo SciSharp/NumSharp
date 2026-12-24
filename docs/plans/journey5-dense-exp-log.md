@@ -9,7 +9,7 @@
 | Work | Result |
 | --- | --- |
 | Integrate the preceding kernels | Complete on journey5 |
-| Accelerate allocating float64 loops | Complete on the performance branch for Windows AVX2 with FMA and for Linux AVX without FMA |
+| Accelerate allocating float64 loops | Merged into `journey5` at `725c29ed` for Windows AVX2 with FMA and Linux AVX without FMA |
 | Verify rounding and dispatch | Complete. All scalar comparisons matched. The existing `expm1` differences from NumPy are recorded below. |
 | Verify layouts and other dtypes | Complete. No output drift in the float64 campaign, related hyperbolic functions, or 15-dtype checks. |
 | Repeat the dense benchmarks | Complete on both hosts and both runtimes |
