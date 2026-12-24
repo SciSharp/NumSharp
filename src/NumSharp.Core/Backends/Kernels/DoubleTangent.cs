@@ -12,7 +12,8 @@ namespace NumSharp.Backends.Kernels;
 /// <summary>Binary64 tangent on the moderate range, with scalar repair for ambiguous lanes.</summary>
 internal static unsafe class DoubleTangent
 {
-    internal static bool Supported => Avx512F.IsSupported && Host.Matches;
+    internal static bool Supported => (Avx512F.IsSupported || DoubleAngleFour.UnfusedLinux) && Host.Matches ||
+        DoubleAngleFour.WindowsTan;
 
     private static class Host
     {
@@ -90,8 +91,10 @@ internal static unsafe class DoubleTangent
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    internal static bool TryApply(double* src, double* dst, long n)
+    internal static bool TryApply(double* src, double* dst, long n, bool first = true)
     {
+        if (DoubleAngleFour.UnfusedLinux || OperatingSystem.IsWindows())
+            return DoubleAngleFour.Tan(src, dst, n, first);
         if (n >= 8)
         {
             var a = Vector512.Abs(Vector512.Load(src));
