@@ -434,8 +434,12 @@ namespace NumSharp.Backends
             // With an explicit destination either bound might alias a write. For float32/64 the
             // NumPy loop decision also controls NaN propagation and the sign of a zero tie.
             if (minArray && maxArray && @out is null && min.size == 1 && max.size == 1 &&
-                lhs.size > 1 && (lhs.Shape.IsContiguous || lhs.Shape.IsFContiguous) &&
+                lhs.size > 1 && lhs.Shape.offset == 0 && (lhs.Shape.IsContiguous || lhs.Shape.IsFContiguous) &&
                 lhs.GetTypeCode == outType && min.GetTypeCode == outType && max.GetTypeCode == outType &&
+                // The iterator's complex scalar loop and its unaligned C-order byte loop both
+                // beat the flat kernel. Numeric dtype alignment alone is always true for bytes.
+                outType != NPTypeCode.Complex &&
+                (lhs.dtypesize != 1 || !lhs.Shape.IsContiguous || ((nuint)lhs.Address & 15) == 0) &&
                 (outType is not (NPTypeCode.Single or NPTypeCode.Double) ||
                  NumPyClipRunsConstLoop(lhs, min, max, null, null, outType, dims)))
             {
