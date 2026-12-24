@@ -148,6 +148,77 @@ namespace NumSharp.Backends
             return r;
         }
 
+        // Four streams were about even at 1M elements and pulled ahead at
+        // 4M and 10M on the i9-13900K. A zero override keeps the ordinary loop.
+        // The lower bound keeps each stream longer than the prefetch distance.
+        internal static readonly long UInt32StreamThreshold = EnvVars.UInt32MinMaxElements switch
+        {
+            <= 0 => long.MaxValue,
+            int n => Math.Max(4096, n)
+        };
+
+        // Min/max of uint32 are independent of traversal order. Interleave four
+        // contiguous streams on one core so more cache misses can be in flight.
+        // Eight vectors per iteration, as in NumPy's simd_reduce_c. A block
+        // finishes the reduction if any lane has reached the dtype's bound.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        internal static unsafe uint ReduceLargeUInt32<TLane>(uint* x, long n)
+            where TLane : struct, ILane<uint>
+        {
+            const int width = 8; // Vector256<uint>
+            const int step = 2 * width;
+            const int lookAhead = 256; // one KiB per stream
+            const int block = 1024; // one page per stream between bound checks
+            long length = n / (4 * step) * step;
+            uint* p = x, q = x + length, r = x + 2 * length, s = x + 3 * length;
+            uint* end = q;
+            uint* prefetchEnd = end - lookAhead;
+
+            uint bound = TLane.Beats(1u, 0u) ? uint.MaxValue : 0u;
+            var limit = Vector256.Create(bound);
+            var a = Vector256.Create(~bound);
+            var b = a;
+            var c = a;
+            var d = a;
+            var e = a;
+            var f = a;
+            var g = a;
+            var h = a;
+            Vector256<uint> acc;
+            do
+            {
+                uint* stop = p + Math.Min(block, end - p);
+                for (; p < stop; p += step, q += step, r += step, s += step)
+                {
+                    if (p < prefetchEnd)
+                    {
+                        Sse.Prefetch0(p + lookAhead);
+                        Sse.Prefetch0(q + lookAhead);
+                        Sse.Prefetch0(r + lookAhead);
+                        Sse.Prefetch0(s + lookAhead);
+                    }
+                    a = TLane.P256(a, Vector256.Load(p));
+                    b = TLane.P256(b, Vector256.Load(q));
+                    c = TLane.P256(c, Vector256.Load(r));
+                    d = TLane.P256(d, Vector256.Load(s));
+                    e = TLane.P256(e, Vector256.Load(p + width));
+                    f = TLane.P256(f, Vector256.Load(q + width));
+                    g = TLane.P256(g, Vector256.Load(r + width));
+                    h = TLane.P256(h, Vector256.Load(s + width));
+                }
+                acc = TLane.P256(TLane.P256(TLane.P256(a, b), TLane.P256(c, d)),
+                                 TLane.P256(TLane.P256(e, f), TLane.P256(g, h)));
+                if (Vector256.EqualsAny(acc, limit))
+                    return bound;
+            } while (p < end);
+
+            // The four equal streams leave fewer than 64 elements at the end.
+            uint result = ReduceLanes<uint, TLane>(acc);
+            for (; s < x + n; s++)
+                result = TLane.V(result, *s);
+            return result;
+        }
+
         // Integer extrema are associative, order independent and idempotent.
         // Include x[0] in the vector loads to preserve the input's alignment,
         // keep four independent chains, then cover a partial tail by overlapping
@@ -1989,8 +2060,23 @@ namespace NumSharp.Backends
 
             // Logical element 0 (Address + offset·itemsize is right for a re-seated contiguous slice and a strided view).
             byte* x = (byte*)arr.Address + shape.offset * t.SizeOf();
-            NumPyMinMaxReduce.ReduceFlat(t, op, x, shape.dimensions, shape.strides,
-                NDIterBufferManager.CurrentBufferSize, slot, seed);
+            if (t == NPTypeCode.UInt32 && Avx2.IsSupported && seed == null &&
+                shape.size >= NumPyMinMaxReduce.UInt32StreamThreshold &&
+                (shape.IsContiguous || shape.IsFContiguous || (shape.NDim == 1 && shape.strides[0] == -1)))
+            {
+                // A reversed vector covers the same interval in the other direction.
+                uint* first = (uint*)x;
+                if (shape.NDim == 1 && shape.strides[0] == -1)
+                    first -= shape.size - 1;
+                *(uint*)slot = NumPyMinMaxReduce.IsMaxLike(op)
+                    ? NumPyMinMaxReduce.ReduceLargeUInt32<NumPyMinMaxReduce.MaxLane<uint>>(first, shape.size)
+                    : NumPyMinMaxReduce.ReduceLargeUInt32<NumPyMinMaxReduce.MinLane<uint>>(first, shape.size);
+            }
+            else
+            {
+                NumPyMinMaxReduce.ReduceFlat(t, op, x, shape.dimensions, shape.strides,
+                    NDIterBufferManager.CurrentBufferSize, slot, seed);
+            }
             NDExpr.ExactMinMaxRuns++;
             return true;
         }

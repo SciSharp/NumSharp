@@ -41,9 +41,30 @@ foreach ($f in 'net8.0', 'net10.0') {
 Remove-Item Env:NUMSHARP_DEBUG_GUARD_PAGES
 ~~~
 
+## Flat uint32 extrema
+
+For the [uint32 follow-up](../../../docs/plans/journey5-uint32-extrema.md), use baseline `e7d26e0f` in place of `1823dc52` above. The `--uint32` selection includes the seven prior cases, size controls, both endpoints and views. The `u32-full` input repeats a deterministic 4,093-element pattern drawn strictly inside the uint32 range. The `first` and `last` variants place the relevant dtype bound at exactly one end. Use the same two compiled trees and Python environment as above.
+
+~~~powershell
+& $python benchmark/layout/wide/twin.py "$dir/uint32.csv" --uint32
+foreach ($f in 'net8.0', 'net10.0') {
+    $runner = "benchmark/layout/wide/bin/Release/$f"
+    $old = "$base/src/NumSharp.Core/bin/Release/$f/NumSharp.dll"
+    $new = "$runner/NumSharp.dll"
+    dotnet "$runner/NumSharp.DotNetRunScript.dll" $old $new "$dir/uint32.csv" "$dir/all-$f.csv" all 19 $python
+    foreach ($trial in 1..6) {
+        $pair = @($old, $new)
+        if ($trial % 2 -eq 0) { [array]::Reverse($pair) }
+        dotnet "$runner/NumSharp.DotNetRunScript.dll" $pair[0] $pair[1] "$dir/uint32.csv" "$dir/target-$f-$trial.csv" '^(min|max),(alias|u32-full),uint32,10000000$' 31 $python
+    }
+}
+~~~
+
+The columns identify the first and second assemblies in argument order. On even trials swap both pairs of timing columns and the two NumPy ratios, then recompute the gain with the baseline in the numerator. Summarize each operation and input independently with the median of the six ratios. For the additional view runs, use four trials of 19 rounds and the filter `^(min|max),u32-(last|reverse|offset|fortran),uint32,10000000$`. For the edge replay, pass `uint32.csv` as the source to `edges.py`.
+
 ## Timing and validation
 
 - `twin.py` writes the expected result shape, dtype and SHA-256 of every output byte, input patterns, and reference times. The C# driver checks each implementation against these before timing. A mismatch stops the replay.
-- Each assembly has its own load context in the same process. Both run the same compiled driver. Each window starts with an untimed call to warm that build's input after the other build ran. Elapsed time includes output allocation and disposal. The cube also disposes its intermediate.
+- Each assembly has its own load context in the same process. Both run the same compiled driver. A pilot sizes each build's window independently to keep early exits measurable. Each window starts with an untimed call to warm that build's input after the other build ran. Elapsed time includes output allocation and disposal. The cube also disposes its intermediate.
 - With a Python executable as the final argument, NumPy runs between the two .NET measurements in each round. The C# builds swap places every round. The driver checks the live NumPy digest, and pipes carry only setup and timing messages outside the timers. Without that argument, the controls use the reference times from the fixture file.
 - Each side reports its best and median window, in nanoseconds per call. `gain` divides old time by new time. `npy_old` and `npy_new` divide the local NumPy time by the respective .NET time. Each row has one vote in the geometric means. This replay does not update the official dashboard.
