@@ -1,19 +1,19 @@
 # Ten worker2 performance gaps on journey5
 
-24 December 2026 · DefaultEngine · [Project A results](../journey5-project-a/README.md) · [Project B results](../journey5-project-b/README.md) · [Project C results](../journey5-project-c/README.md) · Two functions remain in the original ranking
+24 December 2026 · DefaultEngine · [Project A results](../journey5-project-a/README.md) · [Project B results](../journey5-project-b/README.md) · [Project C results](../journey5-project-c/README.md) · [Project D results](../journey5-project-d/README.md) · All ten measured
 
-Project A covers **`clip`, `rint`, `negative` and `conjugate`**. The [local and worker1 measurements](../journey5-project-a/README.md) separate large output reuse from SIMD and copy gains. Project B covers **value sorting** and [remeasures SIMD use for all ten](../journey5-project-b/coverage.csv). Project C covers **`log10`, `expm1` and `cbrt`** and [measures the current kernels](../journey5-project-c/summary.csv) against `5391c60e`. The original worker2 observations below remain the baseline for prioritization. Worker2 has a separate dashboard campaign.
+Project A covers **`clip`, `rint`, `negative` and `conjugate`**. The [local and worker1 measurements](../journey5-project-a/README.md) separate large output reuse from SIMD and copy gains. Project B covers **value sorting** and [remeasures SIMD use for all ten](../journey5-project-b/coverage.csv). Project C covers **`log10`, `expm1` and `cbrt`** and [measures the current kernels](../journey5-project-c/summary.csv) against `5391c60e`. Project D covers **`arctan` and `tan`** and [remeasures both](../journey5-project-d/summary.csv) against `1ad0ef80`. The original worker2 observations below remain the baseline for prioritization. Worker2 has a separate dashboard campaign.
 
-The [independent GitHub ranking](github.md) puts `clip` first among these ten at about 2.77 million Python files, followed by `sort` at 736 thousand and `log10` at 517 thousand. The remaining pair is `arctan` and `tan`. Remeasure both before choosing the next change because the branch already includes later angle work. Keep `negative` in the first group despite the low count for its explicit name. File search misses unary `-x`.
+The [independent GitHub ranking](github.md) puts `clip` first among these ten at about 2.77 million Python files, followed by `sort` at 736 thousand and `log10` at 517 thousand. Keep `negative` in the first group despite the low count for its explicit name. File search misses unary `-x`.
 
 | Stage | Status | Evidence or next decision |
 |---|---|---|
 | Freeze the ten | Complete, provisional results | [Paired observations](worker2.csv) from both managed passes of `j5-80707ac4-20261223`. Reconcile flagged rows with the campaign's same-core reruns when available. |
 | Rank by GitHub file references | Complete | [Independent usage ranking](github.md) and [all 100 entries](github.csv). |
 | Check the current branch | Local preflight complete | [Windows by dtype](windows.csv) at `1823dc52`. The audit and the committed oracle answer different questions. |
-| Reproduce on both hosts | Projects A, B and C measured locally and on worker1 | [.NET 8 and 10 results for A](../journey5-project-a/README.md), [B](../journey5-project-b/README.md) and [C](../journey5-project-c/README.md). Worker2 stayed on its own campaign. |
-| Diagnose, prototype, validate | Projects A, B and C measured | [Project A timings](../journey5-project-a/timings.csv) and [oracle](../journey5-project-a/oracle.csv). [Project B timings](../journey5-project-b/timings.csv) and [oracle](../journey5-project-b/oracle.csv). [Project C timings](../journey5-project-c/timings.csv), [oracle](../journey5-project-c/oracle.csv) and [remaining gaps](../journey5-project-c/README.md#remaining-gaps). |
-| Return to journey5 | Projects A, B and C integrated locally | Project C landed directly on journey5 at `9f29b3c4`. Recheck `arctan` and `tan` against the latest branch. |
+| Reproduce on both hosts | Projects A–D measured locally and on worker1 | [.NET 8 and 10 results for A](../journey5-project-a/README.md), [B](../journey5-project-b/README.md), [C](../journey5-project-c/README.md) and [D](../journey5-project-d/README.md). Worker2 stayed on its own campaign. |
+| Diagnose, prototype, validate | Projects A–D measured | [Project A timings](../journey5-project-a/timings.csv) and [oracle](../journey5-project-a/oracle.csv). [Project B timings](../journey5-project-b/timings.csv) and [oracle](../journey5-project-b/oracle.csv). [Project C timings](../journey5-project-c/timings.csv), [oracle](../journey5-project-c/oracle.csv) and [remaining gaps](../journey5-project-c/README.md#remaining-gaps). [Project D timings](../journey5-project-d/timings.csv), [oracle](../journey5-project-d/oracle.csv) and [remaining gaps](../journey5-project-d/README.md#remaining-gaps). |
+| Return to journey5 | Projects A–D integrated locally | Project C landed directly on journey5 at `9f29b3c4`. Project D followed the float64 merges at `5ca4578e`. |
 
 ## 1. Performance ranking
 

@@ -7,14 +7,22 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import audit
-from project_c import OPS, cases, generate, np
+from matrix import np
 
 p = argparse.ArgumentParser()
 p.add_argument("binaries", type=Path)
 p.add_argument("out", type=Path)
 p.add_argument("--cpus", type=int, nargs=2, required=True)
-p.add_argument("--tag", default="c6")
+p.add_argument("--tag")
+p.add_argument("--angles", action="store_true")
+p.add_argument("--baseline")
 args = p.parse_args()
+args.tag = args.tag or ("d8" if args.angles else "c6")
+args.baseline = args.baseline or ("ref" if args.angles else "start")
+if args.angles:
+    from project_d import OPS, cases, generate
+else:
+    from project_c import OPS, cases, generate
 audit.pin(args.cpus)
 if np.__version__ != "2.5.4":
     raise ValueError(np.__version__)
@@ -37,7 +45,7 @@ for op in OPS:
             if i >= 0:
                 print(f"{i},{ns}", file=f)
     for net in ("8", "10"):
-        for order, a, b in (("A", "start", args.tag), ("B", args.tag, "start")):
+        for order, a, b in (("A", args.baseline, args.tag), ("B", args.tag, args.baseline)):
             with (out / f"{net}-{order}.csv").open("x") as log:
                 subprocess.run(["dotnet", root / "pair" / net / "SortPair.dll",
                                 root / a / net / "NumSharp.dll", root / b / net / "NumSharp.dll",

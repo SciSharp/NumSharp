@@ -4,7 +4,7 @@ using System.Reflection;
 using System.Runtime.Loader;
 using NumSharp;
 
-// Independent check for copy + sort and the three Project C unary operations.
+// Independent check for copy + sort and the unary math probes.
 // Isolate both pools and warm both delegates before alternating their calls.
 static class Program
 {
@@ -79,6 +79,21 @@ static class Program
     static void Main(string[] args)
     {
         CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+        if (args is ["--first-angle", _, _, _, _, "tan" or "arctan"])
+        {
+            foreach (var file in args[1..3])
+            {
+                var context = new AssemblyLoadContext(file);
+                var core = context.LoadFromAssemblyPath(Path.GetFullPath(file));
+                if (core.GetCustomAttribute<DebuggableAttribute>()?.IsJITOptimizerDisabled == true)
+                    throw new ArgumentException("Release required");
+                var driver = context.LoadFromAssemblyPath(Assembly.GetExecutingAssembly().Location);
+                var firstCall = driver.GetType(nameof(Work))!.GetMethod(nameof(Work.FirstAngle))!
+                    .CreateDelegate<Func<byte[], byte[], string, string>>();
+                Console.WriteLine(firstCall(File.ReadAllBytes(args[3]), File.ReadAllBytes(args[4]), args[5]));
+            }
+            return;
+        }
         if (args is ["--probe", _, _, _])
         {
             PairProbes(args);
@@ -136,6 +151,36 @@ static class Work
         return (Run, () => x.Dispose());
     }
 
+    // The explicit destination checks the ordinary promoting loop before
+    // timing the first fresh output, which may construct an integer table.
+    public static string FirstAngle(byte[] input, byte[] expected, string op)
+    {
+        using var x = np.frombuffer(input, NPTypeCode.Int16);
+        NDArray Call(NDArray dst = null) => op == "tan" ? np.tan(x, dst) : np.arctan(x, dst);
+        using var reference = np.empty(new Shape(x.size), NPTypeCode.Single);
+        if (!ReferenceEquals(reference, Call(reference))) throw new InvalidOperationException();
+        var values = reference.ToArray<float>();
+        if (values.Length != 100_000 || expected.Length != values.Length * sizeof(float))
+            throw new InvalidOperationException("Unexpected fixture size");
+        for (int i = 0; i < values.Length; i++)
+        {
+            long ulps = (long)BitConverter.SingleToInt32Bits(values[i]) - BitConverter.ToInt32(expected, 4 * i);
+            if (Math.Abs(ulps) > 4) throw new InvalidOperationException($"NumPy mismatch at {i}");
+        }
+        var start = Stopwatch.GetTimestamp();
+        using var result = Call();
+        long ticks = Stopwatch.GetTimestamp() - start;
+        if (!reference.tobytes().AsSpan().SequenceEqual(result.tobytes())) throw new InvalidOperationException();
+        long best = long.MaxValue;
+        for (int trial = -3; trial < 7; trial++)
+        {
+            start = Stopwatch.GetTimestamp();
+            for (int i = 0; i < 8; i++) { using var y = Call(); }
+            if (trial >= 0) best = Math.Min(best, Stopwatch.GetTimestamp() - start);
+        }
+        return $"{ticks * 1e9 / Stopwatch.Frequency},{best * 1e9 / Stopwatch.Frequency / 8}";
+    }
+
     // These fixtures contain finite float32 values in the dashboard domains.
     // Compare to the local NumPy twin and require exact same-host scalar bytes.
     static (Action, Action) Unary(byte[] input, byte[] expected, string op)
@@ -146,6 +191,8 @@ static class Work
         {
             "log10" => np.log10(x, dst),
             "expm1" => np.expm1(x, dst),
+            "arctan" => np.arctan(x, dst),
+            "tan" => np.tan(x, dst),
             "cbrt" => np.cbrt(x, dst),
             _ => throw new ArgumentException(op)
         };

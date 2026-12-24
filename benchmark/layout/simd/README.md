@@ -352,6 +352,99 @@ Build SortPair and SortGuard as for Project B above, substituting `c6` for `v8`.
 
 After producing the combined report, use `python -B "$p/SortPair/recheck.py" $d "$d/report" --cpus 2 4` on Windows for the five recorded losses. The helper loads each frozen probe in its own assembly context, checks its output digest against the report, alternates 41 batches and repeats with the load order reversed.
 
+## Project D tangent and inverse tangent
+
+[Project D](../../../docs/plans/journey5-project-d/README.md) measures the two trigonometric functions with the layout and destination checks from Project C. The tag `ref` denotes the frozen baseline, and `d8` denotes the tested candidate. Build the current `SimdAudit` probe against **both** frozen trees, including the four angle branches in `Program.cs`. Follow the build section above to produce unmodified Release probes at `$d/{ref,d8}/{8,10}` and separate instrumented copies at `$d/{tr-ref,tr-d8}/{8,10}`. The probes and their children inherit the two CPUs selected for each run.
+
+Use fresh directories with the pinned NumPy 2.5.4 environment. These PowerShell commands use the local CPU pairs. Worker1 used 3 and 5 for both the first runs and the longer repeats, 1 and 9 for checks and traces, 4 and 7 for the separate 10M runs and 1 and 6 for the final controls. Use `stock scalar` there. Its AVX CPU lacks AVX2 and FMA.
+
+```powershell
+$p = 'benchmark/layout/simd'
+$r = "$d/windows"  # use $d/worker1 on the Linux host
+New-Item -ItemType Directory -Path $r
+$main = 10,12
+$checks = 0,14
+$follow = 2,4
+$control = 6,8
+$modes = 'stock','narrow','scalar'
+foreach ($v in 8,10) {
+    foreach ($tag in 'ref','d8') {
+        python -B "$p/project_d.py" "$r/$tag-trace-$v-grid.jsonl" --suite grid --cpus @checks --dll "$d/$tag/$v/SimdAudit.dll" --trace "$d/tr-$tag/$v/SimdAudit.dll"
+    }
+    $pair = '--dll',"$d/d8/$v/SimdAudit.dll",'--baseline',"$d/ref/$v/SimdAudit.dll"
+    $env:NUMSHARP_DEBUG_GUARD_PAGES='1'
+    try {
+        foreach ($s in 'edges','stress','dense','grid','repeat','broad') {
+            python -B "$p/project_d.py" "$r/d8-check-$v-$s.jsonl" --suite $s --cpus @checks @pair --modes @modes
+        }
+    } finally { Remove-Item Env:NUMSHARP_DEBUG_GUARD_PAGES }
+}
+function Invoke-ProjectDTiming([string]$phase, [int]$v, [string]$s, [int]$rounds, [int]$ms, [int[]]$cores) {
+    $opts = @()
+    if ($phase -match '^(long|control|mixed|verify)') {
+        $ids = "$r/$($Matches[1])-$v-$s.ids"
+        if ((Get-Item $ids).Length -eq 0) { return }
+        $opts += '--only',$ids
+    }
+    if ($phase -in 'repeat','longB','controlB','sizeB','mixedB','verifyB') { $opts += '--reverse' }
+    $a,$b = 'd8','ref'
+    if ($phase -in 'longB','controlB','sizeB','mixedB','verifyB') { $a,$b = $b,$a }
+    python -B "$p/project_d.py" "$r/d8-$phase-$v-$s.jsonl" --suite $s --cpus @cores --dll "$d/$a/$v/SimdAudit.dll" --baseline "$d/$b/$v/SimdAudit.dll" --rounds $rounds --ms $ms @opts
+    if ($LASTEXITCODE) { throw "Failed $phase $v $s" }
+}
+if ($IsWindows) {
+    foreach ($v in 8,10) {
+        '108 109 110 111' | Set-Content "$r/mixed-$v-broad.ids" -Encoding ascii
+        foreach ($order in 'A','B') { Invoke-ProjectDTiming "mixed$order" $v broad 31 8 $control }
+    }
+}
+foreach ($v in 10,8) {
+    foreach ($s in 'grid','dense','broad') { Invoke-ProjectDTiming first $v $s 7 2 $main }
+}
+foreach ($v in 8,10) {
+    foreach ($s in 'broad','dense','grid') { Invoke-ProjectDTiming repeat $v $s 7 2 $main }
+}
+foreach ($v in 8,10) { Invoke-ProjectDTiming first $v large 3 2 $main }
+foreach ($v in 8,10) { Invoke-ProjectDTiming first $v repeat 5 1 $main }
+foreach ($v in 8,10) {
+    foreach ($order in 'A','B') { Invoke-ProjectDTiming "size$order" $v large 5 4 $follow }
+}
+foreach ($phase in 'long','control') {
+    $select = if ($phase -eq 'long') { '--select' } else { '--select-controls' }
+    python -B "$p/summarize_project_d.py" $r $r $select
+    foreach ($v in 8,10) {
+        foreach ($s in 'grid','dense','broad','repeat','large') {
+            foreach ($order in 'A','B') {
+                if ($phase -eq 'long') {
+                    $n = if ($s -eq 'large') { 5 } else { 13 }
+                    Invoke-ProjectDTiming "$phase$order" $v $s $n 4 $follow
+                } else {
+                    $n = if ($s -eq 'large') { 7 } else { 31 }
+                    Invoke-ProjectDTiming "$phase$order" $v $s $n 8 $control
+                }
+            }
+        }
+    }
+}
+```
+
+Collect the two host directories under `$d`. Run `python -B "$p/summarize_project_d.py" $d "$d/report" --controls --sizes`. This validates fixture completeness, the host's expected changes, cross-mode signatures, NumPy results, traces and follow-up selections. Results include the original timings even when later controls differ. In a result filename, the phase `repeat` means reverse traversal and the suite `repeat` means quantized values.
+
+For the independent 10M rechecks, group `large-controls.csv` rows with gain below 0.95 by host and runtime. Save the space-separated case IDs in `$r/verify-$v-large.ids` on each host with losses. For each affected runtime use `Invoke-ProjectDTiming verifyA $v large 13 8 $main` and repeat with `verifyB`. Collect the new JSONL files and run the same summary command again to write `large-rechecks.csv`. In this campaign the three Windows .NET 10 IDs ran in two batches, with each order combined by case ID.
+
+Build `SortPair` and `SortGuard` as for Project B, substituting the `d8` DLL. Place the `SortPair` files and matching candidate DLL under both `$d/pair/$v` and `$d/firstpair/$v`. Run the same-process and first-use checks separately on two available CPUs. The Windows run used 6 and 8 for both checks. Worker1 used 4 and 7 for the alternating test and 1 and 9 for first use.
+
+```powershell
+python -B "$p/SortPair/unary.py" $d "$r/same" --angles --cpus @control
+python -B "$p/SortPair/first_angle.py" $d "$r/first.csv" --cpus @control
+if ($IsWindows) {
+    python -B "$p/SortPair/half_angles.py" $d "$r/half-2.csv" --cpus @follow
+    python -B "$p/SortPair/half_angles.py" $d "$r/half-10.csv" --cpus @main
+}
+```
+
+On Linux x64, use `dotnet "$dir/SortGuard.dll" --angles` for the protected placements at both ends of a mapping with hardware intrinsics both enabled and disabled. On both hosts run `dotnet "$dir/SortGuard.dll" --float-angles` for each framework to check the entire float32 vector interval against the ordinary host functions. This last check is intentionally outside routine unit tests.
+
 ## Optional public entry census
 
 The oracle test project supplies its corpus and registry. Build `Corpus` separately. Use a disposable copy of its output and the same Core as in the inventory. Ensure the ordinary unit project has also been built in Release. The corpus can occupy hundreds of MB. The separate unit diagnostic appends once per entry and needs a fresh file path.

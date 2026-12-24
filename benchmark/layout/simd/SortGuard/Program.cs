@@ -17,6 +17,11 @@ static class Program
 
     static void Main(string[] args)
     {
+        if (args is ["--float-angles"])
+        {
+            CheckFloatAngles();
+            return;
+        }
         if (!OperatingSystem.IsLinux() || RuntimeInformation.ProcessArchitecture != Architecture.X64)
             throw new PlatformNotSupportedException("Run this diagnostic on Linux x64.");
         int page = Environment.SystemPageSize;
@@ -36,9 +41,9 @@ static class Program
                 NPTypeCode.Int64, NPTypeCode.UInt64, NPTypeCode.Half, NPTypeCode.Single,
                 NPTypeCode.Double, NPTypeCode.Complex, NPTypeCode.Char, NPTypeCode.Decimal })
             {
-                if (args is ["--unary"])
+                if (args is ["--unary" or "--angles"])
                 {
-                    Console.WriteLine($"{t},{CheckUnary(t, start, capacity)}");
+                    Console.WriteLine($"{t},{CheckUnary(t, start, capacity, args[0] == "--angles")}");
                     continue;
                 }
                 int count = 0;
@@ -54,29 +59,70 @@ static class Program
         }
     }
 
+    // Cover every binary32 input in [-8,8] plus one block at each end.
+    // Only the last block crosses the SIMD cutoff.
+    static void CheckFloatAngles()
+    {
+        const int block = 65536;
+        var values = new float[block];
+        long checks = 0;
+        for (int start = 0; start <= 0x41000000; start += block)
+        for (int sign = 0; sign < 2; sign++)
+        {
+            int bits = start | (sign << 31);
+            for (int i = 0; i < block; i++)
+                values[i] = BitConverter.Int32BitsToSingle(bits | i);
+            using var x = np.array(values);
+            using var a = np.arctan(x);
+            using var t = np.tan(x);
+            var aa = a.ToArray<float>();
+            var tt = t.ToArray<float>();
+            for (int i = 0; i < block; i++)
+            {
+                if (BitConverter.SingleToInt32Bits(aa[i]) != BitConverter.SingleToInt32Bits(MathF.Atan(values[i])) ||
+                    BitConverter.SingleToInt32Bits(tt[i]) != BitConverter.SingleToInt32Bits(MathF.Tan(values[i])))
+                    throw new InvalidOperationException($"Mismatch at {values[i]:R} (0x{bits | i:x8})");
+            }
+            checks += block;
+        }
+        Console.WriteLine($"{checks} inputs, {2 * checks} exact comparisons");
+    }
+
     // Compare each fresh output with an independent contiguous operand
     // using out=, which goes through the ordinary iterator loop.
-    static int CheckUnary(NPTypeCode type, nint start, int capacity)
+    static int CheckUnary(NPTypeCode type, nint start, int capacity, bool angles)
     {
         int count = 0;
         foreach (int n in new[] { 31, 32, 33, 511, 512, 513, 1025, 4095, 4096, 4097 })
-        foreach (int op in new[] { 0, 1, 2 })
+        foreach (int op in angles ? new[] { 3, 4 } : new[] { 0, 1, 2 })
         {
             if (type == NPTypeCode.Complex && op == 2) continue;
             NDArray Call(NDArray x, NDArray output = null) => op switch
             {
                 0 => np.log10(x, output),
                 1 => np.expm1(x, output),
+                3 => np.arctan(x, output),
+                4 => np.tan(x, output),
                 _ => np.cbrt(x, output)
             };
             var input = new double[n];
             for (int i = 0; i < n; i++)
             {
                 double x = ((i * 7919) % 16381) / 16384.0;
-                input[i] = op switch { 0 => 1 + x * 100, 1 => x * 10, _ => x * 100 - 50 };
+                input[i] = op switch { 0 => 1 + x * 100, 1 => x * 10, 3 or 4 => x * 16 - 8, _ => x * 100 - 50 };
             }
             using var raw = np.array(input);
-            using var original = raw.astype(type);
+            // Guard the repeated-coordinate and saturated integer
+            // paths as well as ordinary real-valued inputs.
+            using var original = angles && type == NPTypeCode.Complex && n >= 512
+                ? np.array(Enumerable.Range(0, n).Select(i => new System.Numerics.Complex(
+                    (i % 59 - 29) / 32.0, (i % 49 - 24) / 32.0)).ToArray())
+                : op == 3 && n >= 4096 && type == NPTypeCode.Int64
+                    ? np.array(Enumerable.Range(0, n).Select(i => i == n - 1 ? 7L :
+                        i % 2 == 0 ? long.MaxValue : long.MinValue).ToArray())
+                    : op == 3 && n >= 4096 && type == NPTypeCode.UInt64
+                        ? np.array(Enumerable.Range(0, n).Select(i => i == n - 1 ? 7UL : ulong.MaxValue).ToArray())
+                        : raw.astype(type);
             using var scalar = np.empty(new Shape(n), type switch
             {
                 NPTypeCode.Boolean or NPTypeCode.Byte or NPTypeCode.SByte => NPTypeCode.Half,
@@ -110,6 +156,16 @@ static class Program
                         using var result = Call(view);
                         if (result.typecode != scalar.typecode || !result.tobytes().AsSpan().SequenceEqual(expected))
                             throw new InvalidOperationException($"Unary {op} {type} {n} {stride} {end}");
+                        if (angles && n >= 512)
+                        {
+                            using var repeated = np.broadcast_to(view, new Shape(3, n));
+                            using var rows = Call(repeated);
+                            var bytesOut = rows.tobytes();
+                            if (bytesOut.Length != 3 * expected.Length) throw new InvalidOperationException();
+                            for (int j = 0; j < 3; ++j)
+                                if (!bytesOut.AsSpan(j * expected.Length, expected.Length).SequenceEqual(expected))
+                                    throw new InvalidOperationException($"Broadcast {op} {type} {n} {stride} {end}");
+                        }
                     }
                     finally
                     {

@@ -12,8 +12,8 @@ from matrix import Case, CODES, LAYOUTS, TYPES, np, prepare, values
 OPS = ("log10", "expm1", "cbrt")
 
 
-def cases(suite):
-    for op in OPS:
+def cases(suite, ops=OPS):
+    for op in ops:
         for dt in CODES:
             if suite == "dense":
                 for n in (1000, 100_000):
@@ -118,7 +118,7 @@ def generate(c, shape, dt, op, special):
     return np.asarray(x)
 
 
-def compare(c, i, path, workers, args):
+def compare(c, i, path, workers, args, generate=generate):
     request, before, right, a, call = prepare(c, path, lambda *args: generate(c, *args))
     if c.mode.startswith("dtype-"):
         call = lambda: getattr(np, c.op)(a, dtype=c.mode[6:])
@@ -166,8 +166,8 @@ def compare(c, i, path, workers, args):
     return row
 
 
-def main():
-    cli = argparse.ArgumentParser(description=__doc__)
+def main(cases=cases, generate=generate, description=__doc__):
+    cli = argparse.ArgumentParser(description=description)
     cli.add_argument("output", type=Path)
     cli.add_argument("--suite", choices=["dense", "grid", "edges", "repeat", "large", "stress", "broad"], required=True)
     cli.add_argument("--dll", type=Path, required=True)
@@ -204,7 +204,7 @@ def main():
             workers[label] = fn
             print(label, info, flush=True)
         for index, c in tasks:
-            row = compare(c, index, Path(temp), workers, args)
+            row = compare(c, index, Path(temp), workers, args, generate)
             print(json.dumps(row, separators=(",", ":")), file=f, flush=True)
     print(len(tasks), "cases", flush=True)
 
