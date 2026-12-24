@@ -129,6 +129,11 @@ public class NumericOverwriteTests
                         Assert.IsTrue(Pool.Hits > hits);
                 }
                 using (var difference = np.subtract(input, scalar)) AssertValue(difference, 4L);
+                // The three bitwise ufuncs may all receive the previous dirty
+                // buffer. Hold a view of the product throughout every return.
+                using (var and = np.bitwise_and(input, scalar)) AssertValue(and, 3L);
+                using (var or = np.bitwise_or(input, scalar)) AssertValue(or, 15L);
+                using (var xor = np.bitwise_xor(input, scalar)) AssertValue(xor, 12L);
                 using (var sum = np.add(broadcast, broadcast)) AssertValue(sum, new Complex(14, -6));
                 using (var cleared = np.zeros(n, np.int64)) AssertValue(cleared, 0L);
                 CollectionAssert.AreEqual(new long[] { 121, 121, 121 }, tail.ToArray<long>());

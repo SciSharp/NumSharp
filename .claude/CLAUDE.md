@@ -295,6 +295,9 @@ Suite speed, the parallel rules, guard pages and the OpenBugs inventory: `tests.
   `nd.size`, `nd.dtype` (a `DType`; `nd.dtype.type` is the CLR `Type`), `nd.typecode`, `nd.T`, `nd.flat`.
 - A file-based app reuses its cached build, NumSharp.Core included, when the script did not change: pass `--no-cache`
   after editing Core.
+- After an edit of the script alone, `dotnet run` compiles it with `csc` and runs no build target of a package (SDK 10.0.101 and
+  11.0.100): a script with `#:package NumSharp.Build` is not woven then, `[NDScoped]` does nothing, and no warning says so. Pass
+  `--no-cache`, or put `#:property FileBasedProgramCanSkipMSBuild=false` into the script.
 
 ## GitHub issues
 

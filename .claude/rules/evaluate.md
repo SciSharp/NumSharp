@@ -102,7 +102,8 @@ are pinned in `NDEvaluateTests.cs`.
   others when a call first has that pattern. Never put two loops into one method, and never a branch per operand into a loop:
   RyuJIT keeps 1,024 variables of a method in registers (a NaN-pinned `+` or `*` takes 8 or 9 of them on .NET 10, per copy of
   the tree), and at a branch merge it spills everything on the evaluation stack. Five loops in one method made a sum of 7 arrays
-  7 times slower per element than one of 6 and ended the process at 90. A new state of an input is a bit set beside
+  7 times slower per element than one of 6 and ended the process at 90. A kernel that gets faster with
+  `DOTNET_JitMaxLocalsToTrack=0x1000` is over that limit. A new state of an input is a bit set beside
   `MixedRuns.Repeating` / `.Backwards`.
 - A body asks for an input where the tree reads it (`ctx.EmitInput`): one read at a single place is loaded there and waits in no
   register.
