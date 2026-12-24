@@ -7,6 +7,41 @@ Use this probe to reproduce the **layout and edge cases** or compare a proposed 
 The separate broad screen is a snapshot of the paired benchmark. Its group mapping and timings are
 in [cross-host-screen.csv](../../../docs/plans/cross-host-screen.csv).
 
+## Dense float64 exp, expm1 and log
+
+The [exp and log study](../../../docs/plans/journey5-dense-exp-log.md)
+compares `fbdde325` and `93737f03`. Follow the two-copy Release setup under
+[continuous float64 hyperbolic inputs](#continuous-float64-hyperbolic-inputs)
+in a fresh directory. Use `python -B "$tools/dense_exp_log.py"` to generate the
+ID lists. Pass `--dense-exp-log` to `confirm15.py` with the same DLLs, CPU
+pair, options and warm-ups for each direction. Use the `e3-` prefix and run
+`dense`, `dense_b`, `controls`, `controls_b`, `layouts`, `layouts_b`, then
+`check` with NumPy 2.5.4. Use `--reverse` for each job ending in `_b`.
+
+Run a second check in the NumPy 2.4.2 environment on the same host.
+Each comparison checks all values, including the signs of zeros and infinities.
+The candidate must have the previous engine's output digest, shape, strides
+and flags. The maximum observed finite difference from NumPy was 3 ULP for
+`expm1`. The verifier rejects larger differences, any finite difference for
+`exp` or `log`, and any change in the baseline's discrepancy counts.
+
+```powershell
+python -B "$tools/confirm15.py" "$outdir/e3-pinned-$fx.jsonl" --dense-exp-log --check-only --ids check.txt --cpus @pair --dll $new --previous $old
+# Once both hosts and frameworks have finished, with NumPy 2.5.4
+python -B "$tools/summarize_dense_exp_log.py" $data "$data/primary.csv"
+```
+
+For the independent confirmation run .NET 8 before .NET 10 and reverse
+before forward. Use `dense.txt` with nine rounds of 12 ms per direction and
+write `e3-confirm-dense_b-$fx.jsonl` and `e3-confirm-dense-$fx.jsonl`.
+For every primary gain below 0.95, repeat those IDs with 21 rounds of
+12 ms in each order, writing `e3-repeat-$fx.jsonl` and `e3-repeat_b-$fx.jsonl`.
+The following command keeps the original measurements alongside both follow-ups.
+
+```powershell
+python -B "$tools/summarize_dense_exp_log.py" --confirm --repeats $data "$data/exp-log.csv"
+```
+
 ## Dense float64 sin, cos and arctan
 
 The [trigonometric study](../../../docs/plans/journey5-dense-trig.md) compares

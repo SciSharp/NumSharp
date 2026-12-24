@@ -1,0 +1,70 @@
+"""Tests for the paired dense exp, expm1 and log measurements."""
+import tempfile
+import unittest
+from pathlib import Path
+
+from cases import LAYOUTS, np
+from dense_exp_log import OPS, campaign, compare, fixture, selections
+from summarize_dense_exp_log import audit
+
+
+class DenseExpLogTests(unittest.TestCase):
+    def test_selections_and_inputs(self):
+        cases = list(campaign())
+        ids = selections()
+        self.assertEqual(list(range(456)), ids["check"])
+        timed = ids["dense"] + ids["layouts"] + ids["controls"]
+        self.assertEqual(108, len(timed))
+        self.assertEqual(108, len(set(timed)))
+        with tempfile.TemporaryDirectory() as tmp:
+            for op in OPS:
+                self.assertEqual(set(LAYOUTS), {cases[i][3] for i in ids["layouts"] if cases[i][1] == op})
+                self.assertEqual({(1000,), (100000,), (10000000,)},
+                                 {cases[i][4] for i in ids["dense"] if cases[i][1] == op})
+                case = next(cases[i] for i in ids["dense"] if cases[i][1] == op)
+                _, source, _, call = fixture(case, Path(tmp))
+                rng = np.random.RandomState(42)
+                if op == "log":
+                    expected = rng.random_sample(1000) * 100 + 1
+                else:
+                    rng.random_sample(1000)
+                    expected = rng.random_sample(1000) * 10
+                np.testing.assert_array_equal(source, expected)
+                np.testing.assert_array_equal(call(), getattr(np, op)(expected))
+
+    def test_ulp_bound_only_for_expm1(self):
+        metrics = {}
+        check = compare(metrics)
+        a = np.array([0.4999999999997291])
+        b = np.array([0.49999999999972927])
+        self.assertEqual("ulp", check({"Op": "expm1"}, None, a, b))
+        self.assertEqual((1, 3), (metrics["different_finite"], metrics["max_ulp"]))
+        for op in ("exp", "log"):
+            self.assertEqual("value", check({"Op": op}, None, a, np.nextafter(a, b)))
+        self.assertEqual("value", check({"Op": "expm1"}, None, a, np.nextafter(b, 1.0)))
+
+    def test_specials(self):
+        metrics = {}
+        check = compare(metrics)
+
+        def verdict(a, b):
+            return check({"Op": "expm1"}, None, np.array([a]), np.array([b]))
+
+        self.assertEqual("sign-or-zero", verdict(-0., 0.))
+        self.assertEqual("infinity", verdict(-np.inf, np.inf))
+        self.assertEqual("nan-class", verdict(np.nan, 0.))
+        self.assertEqual("ulp", verdict(np.nan, -np.nan))
+        self.assertEqual(1, metrics["different_nan"])
+        self.assertEqual("exact", verdict(-0., -0.))
+
+    def test_failed_or_changed_checks_are_never_accepted(self):
+        metrics = dict(max_ulp=1, different_finite=8, different_nan=0, numpy_version="2.5.4",
+                       check="ulp", digest="a")
+        row = dict(metrics, previous=dict(metrics), id=2, op="expm1")
+        audit(row, "ok")
+        for field, value in (("op", "log"), ("digest", "b"), ("changed", ["digest"]),
+                             ("check", "exact"), ("different_finite", 9), ("max_ulp", 2)):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                audit(dict(row, **{field: value}), "bad")
+        with self.assertRaises(ValueError):
+            audit(row, "wrong replay environment", "2.4.2")

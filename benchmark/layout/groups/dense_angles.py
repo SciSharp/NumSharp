@@ -12,7 +12,7 @@ PROFILES = ("positive", "negative", "lower", "upper", "sorted", "tiny", "sparse"
             "late", "bits", "payloads", "extreme", "repeated", "folds", "cutoffs", "poles")
 
 
-def campaign(ops=OPS):
+def campaign(ops=OPS, profiles=None):
     for op in ops:
         for n in (1_000, 100_000, 10_000_000):
             yield "official", op, "float64", "C", (n,), 0
@@ -23,7 +23,7 @@ def campaign(ops=OPS):
         for n in (31, 32, 33, 63, 64, 65, 511, 512, 513, 1023, 1024, 1025, 4095, 4096, 4097):
             for layout in ("C", "offset", "unaligned", "reverse"):
                 yield "tail", op, "float64", layout, (n,), 0
-        for profile in PROFILES + (TRIG_EXTRA if op in TRIG else ()):
+        for profile in profiles or PROFILES + (TRIG_EXTRA if op in TRIG else ()):
             for layout in ("C", "step", "reverse", "unaligned"):
                 yield profile, op, "float64", layout, (65539,), 0
 
@@ -98,15 +98,15 @@ def fixture(case, path):
     return prepare(case, path, generate)
 
 
-def selections(ops=OPS):
+def selections(ops=OPS, profiles=None):
     groups = dict(check=[], dense=[], layouts=[], controls=[])
-    for i, (profile, _, _, layout, shape, _) in enumerate(campaign(ops)):
+    for i, (profile, _, _, layout, shape, _) in enumerate(campaign(ops, profiles)):
         groups["check"].append(i)
         if profile == "official":
             groups["dense"].append(i)
         elif profile == "normal":
             groups["layouts"].append(i)
-        elif layout == "C" and (profile in PROFILES + TRIG_EXTRA or profile == "tail" and shape[0] in (511, 512, 513)):
+        elif layout == "C" and (profile in (profiles or PROFILES + TRIG_EXTRA) or profile == "tail" and shape[0] in (511, 512, 513)):
             groups["controls"].append(i)
     return groups
 
