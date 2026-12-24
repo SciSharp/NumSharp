@@ -44,6 +44,38 @@ public class UInt32FlatExtremaTests
     }
 
     [TestMethod]
+    public void AbsorbingValues_OnlyCountInsideTheViewAndMask()
+    {
+        const int n = 10_000_000;
+        using var owner = np.full(new Shape(n + 2), 73u);
+        owner.SetAtIndex(uint.MaxValue, 0);
+        owner.SetAtIndex(0u, n + 1);
+        using var view = owner["1:-1"];
+        view.SetAtIndex(30u, 5000);
+        view.SetAtIndex(uint.MaxValue - 1, n / 2);
+        using var reverse = view["::-1"];
+        Check(view, 30u, uint.MaxValue - 1);
+        Check(reverse, 30u, uint.MaxValue - 1);
+
+        view.SetAtIndex(uint.MaxValue, n - 1);
+        using var result = np.max(view, keepdims: true);
+        CollectionAssert.AreEqual(new long[] { 1 }, result.shape);
+        Assert.AreEqual(uint.MaxValue, (uint)result.GetAtIndex(0));
+        using var mask = np.ones(new Shape(n), np.@bool);
+        mask.SetAtIndex(false, n - 1);
+        using var masked = np.max(view, where: mask, initial: 1u);
+        Assert.AreEqual(uint.MaxValue - 1, (uint)masked.GetAtIndex(0));
+
+        view.SetAtIndex(0u, 0);
+        view.setflags(write: false);
+        Check(view, 0u, uint.MaxValue);
+        Check(reverse, 0u, uint.MaxValue);
+        using var matrix = view.reshape(1000, 10_000);
+        using var transpose = matrix.T;
+        Check(transpose, 0u, uint.MaxValue);
+    }
+
+    [TestMethod]
     public void StridesMasksAndInitialValues_KeepTheirOwnIterationOrder()
     {
         const int n = 10_000_000;
@@ -81,7 +113,9 @@ public class UInt32FlatExtremaTests
         {
             int n = body + tail;
             var view = all[^n..];
-            foreach (int index in new[] { 0, 7, 8, 15, 16, 1023, 1024, 2063, 2064, 4127, 4128, 6191, 6192, body - 1, n - 1 })
+            // Every lane of both end vectors, their neighbors and the stream boundaries.
+            foreach (int index in new[] { 0, 1, 2, 3, 4, 5, 6, 7, 8, 15, 16, 1023, 1024, 2063, 2064,
+                         4127, 4128, 6191, 6192, body - 1, n - 9, n - 8, n - 7, n - 6, n - 5, n - 4, n - 3, n - 2, n - 1 })
             {
                 view.Fill(97u);
                 view[index] = 1u;
