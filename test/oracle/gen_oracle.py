@@ -9036,7 +9036,7 @@ def gen_reduce_start(carve=True):
 #      std over an integer loop raises for an array result and truncates a scalar one, bool - bool raises
 #   S  special values in one element and over a length-1 axis: NaN, +-inf, -0.0, a complex NaN / inf in one part
 #   B  np.setbufsize(16 / 32): the buffered fills of a cast loop, flat and per axis (a pinned row longer than the
-#      buffer is carved: np.sum's cast-loop axis route, OpenBugsReductionTests.Sum_CastLoopAxis_RowLongerThanTheBuffer_*)
+#      buffer is several pairwise sums)
 #   M  order-sensitive values (a mean offset plus noise, 129-1031 elements): the pairwise schedule per layout
 # Params: axis (int or null), keepdims, ddof, dtype (a NumPy dtype name or null) and, in section B, bufsize.
 
@@ -9144,13 +9144,7 @@ def gen_varstd(dtypes=None):
         for ln, view in (("c_contiguous_1d", base), ("c_contiguous_2d", base.reshape(8, 25)),
                          ("f_contiguous_2d", base.reshape(25, 8).T)):
             for axis in ([None] if view.ndim == 1 else [None, 0, 1]):
-                # A pinned row (the reduced axis innermost in memory) longer than the buffer: NumPy splits it across
-                # fills, np.sum's cast-loop axis route sums it in one call. CARVED, pinned by
-                # OpenBugsReductionTests.Sum_CastLoopAxis_RowLongerThanTheBuffer_SplitsAcrossFills.
-                pinned = (ln == "c_contiguous_2d" and axis == 1) or (ln == "f_contiguous_2d" and axis == 0)
                 for bufsize in (16, 32):
-                    if pinned and view.shape[axis] > bufsize:
-                        continue
                     for fn in ("var", "std"):
                         emit(fn, base, view, axis, False, 0, dt, ln, f"B/{src}->{dt}", bufsize)
 
@@ -9198,7 +9192,7 @@ def gen_varstd(dtypes=None):
 #      int32 / bool inputs (np.var's route)
 #   S  special values in one element and over a length-1 axis
 #   B  np.setbufsize(16 / 32): the buffered fills of a cast loop, flat and per axis (a pinned row longer than the
-#      buffer is carved: np.sum's cast-loop axis route, OpenBugsReductionTests.Sum_CastLoopAxis_RowLongerThanTheBuffer_*)
+#      buffer is several pairwise sums)
 #   M  order-sensitive values (a mean offset plus noise, 129-1031 elements, NaNs every 7th) per layout
 #   E  empty inputs; Z  0-d inputs with axis 0 / -1 (ufunc.reduce reads them as every axis) and axes out of range
 # Params: axis (int or null), keepdims, ddof, dtype (a NumPy dtype name or null) and, in section B, bufsize.
@@ -9364,13 +9358,7 @@ def gen_nanvarstd(dtypes=None):
         for ln, view in (("c_contiguous_1d", base), ("c_contiguous_2d", base.reshape(8, 25)),
                          ("f_contiguous_2d", base.reshape(25, 8).T)):
             for axis in ([None] if view.ndim == 1 else [None, 0, 1]):
-                # A pinned row of the K-order copy (the reduced axis innermost) longer than the buffer: NumPy splits it
-                # across fills, np.sum's cast-loop axis route sums it in one call. CARVED, pinned by
-                # OpenBugsReductionTests.Sum_CastLoopAxis_RowLongerThanTheBuffer_SplitsAcrossFills.
-                pinned = (ln == "c_contiguous_2d" and axis == 1) or (ln == "f_contiguous_2d" and axis == 0)
                 for bufsize in (16, 32):
-                    if pinned and view.shape[axis] > bufsize:
-                        continue
                     for fn in ("nanvar", "nanstd"):
                         emit(fn, base, view, axis, False, 0, dt, ln, f"B/{src}->{dt}", bufsize)
 
@@ -9429,54 +9417,13 @@ def gen_nanvarstd(dtypes=None):
 #   M  order-sensitive values: float32 / float64 / complex128 / float16 offsets plus noise (129 / 1031 / 2049 elements,
 #      2-D C / F / transposed 3-D), int64 / uint64 near 2**62 (float64 rounding: slab vs innermost order)
 #   B  np.setbufsize(16 / 32): the buffered fills of a cast loop, flat and per axis
-# Carved (none excused): a pinned row (the reduced axis innermost) longer than the buffer in a cast loop under
-#   np.setbufsize, unless its sum is order-free (X6, pinned by
-#   OpenBugsReductionTests.Sum_CastLoopAxis_RowLongerThanTheBuffer_SplitsAcrossFills); order-free = every value an
-#   integer in the loop and the largest possible sum inside the loop's exact-integer range. Two more carves left on
-#   2026-10-27, when np.sum's routes over an operand with a reversed or a broadcast axis became NumPy's reduction
-#   iterator (plan np-layer-dtype-logic P2, the np.average family's D4-e): an axis reduction over a view with a reversed
-#   axis (16 cells, plan api-parameter-parity finding 5) and the FLAT reduction of a float / complex operand with a
-#   broadcast axis (24 cells, finding 10); their pins are Math/np.sum.ReversedBroadcast.Test.cs since.
+# Nothing is carved or excused. A cast loop's row longer than the buffer was carved until 2026-12-24 (plan
+#   api-parameter-parity X6: np.sum took it in one call), an axis reduction over a view with a reversed axis and the FLAT
+#   reduction of a float / complex operand with a broadcast axis until 2026-10-27 (findings 5 and 10, when np.sum's routes
+#   over such operands became NumPy's reduction iterator; Math/np.sum.ReversedBroadcast.Test.cs).
 # Params: axis (int or null), keepdims, dtype (a NumPy dtype name or null) and, in section B, bufsize.
 
 MEAN_LOOPS = ["float16", "float32", "float64", "complex128", "int8", "uint8", "int32", "int64", "bool"]
-
-# The largest integer magnitude each loop holds exactly (a float sum of integers inside it is exact in every order).
-_MEAN_EXACT_INT = {"float16": 2.0 ** 11, "float32": 2.0 ** 24, "float64": 2.0 ** 53, "complex128": 2.0 ** 53}
-
-
-def _mean_loop_of(view, dt):
-    """_mean's loop dtype name for `view` and the dtype= request `dt` (None: NumPy's default)."""
-    if dt is not None:
-        return np.dtype(dt).name
-    k = view.dtype.kind
-    if k in "biu":
-        return "float64"
-    if view.dtype == np.float16:
-        return "float32"
-    return view.dtype.name
-
-
-def _mean_order_free(view, axis, loop):
-    """Whether np.sum(view, axis, dtype=loop) is exact in every summation order: an integer / bool loop (modular add,
-    logical OR), or a float loop where every element cast to it is an integer and the largest possible partial sum stays
-    inside the loop's exact-integer range."""
-    if np.dtype(loop).kind in "biu":
-        return True
-    if view.size == 0:
-        return True
-    with warnings.catch_warnings(), np.errstate(all="ignore"):
-        warnings.simplefilter("ignore")
-        v = view.astype(loop)
-        parts = [v.real, v.imag] if np.dtype(loop).kind == "c" else [v]
-        for p in parts:
-            p64 = p.astype(np.float64)
-            if not np.all(np.isfinite(p64)) or not np.all(p64 == np.floor(p64)):
-                return False
-            extent = view.size if axis is None else view.shape[axis]
-            if float(np.max(np.abs(p64))) * extent > _MEAN_EXACT_INT[np.dtype(loop).name]:
-                return False
-    return True
 
 
 def _mean_values(dtype, shape, seed):
@@ -9501,7 +9448,6 @@ def gen_mean_loops(dtypes=None):
     dtypes = ALL_DTYPES if dtypes is None else dtypes
     cases = []
     n = 0
-    carved = {"x6": 0}
 
     def emit(base, view, axis, keepdims, dt, ln, tag, bufsize=None):
         nonlocal n
@@ -9658,17 +9604,8 @@ def gen_mean_loops(dtypes=None):
         for ln, view in (("c_contiguous_1d", base), ("c_contiguous_2d", base.reshape(8, 25)),
                          ("f_contiguous_2d", base.reshape(25, 8).T)):
             for axis in ([None] if view.ndim == 1 else [None, 0, 1]):
-                loop = _mean_loop_of(view, dt)
-                pinned = (ln == "c_contiguous_2d" and axis == 1) or (ln == "f_contiguous_2d" and axis == 0)
                 for bufsize in (16, 32):
-                    # X6 (carved): a pinned row longer than the buffer in a cast loop, unless order-free.
-                    if pinned and view.shape[axis] > bufsize and loop != view.dtype.name \
-                            and not _mean_order_free(view, axis, loop):
-                        carved["x6"] += 1
-                        continue
                     emit(base, view, axis, False, dt, ln, f"B/{src}->{dt}", bufsize)
-    print(f"  mean_loops carved: X6 {carved['x6']}",
-          file=sys.stderr)
     return cases
 
 
@@ -9689,11 +9626,9 @@ def gen_mean_loops(dtypes=None):
 #   B  np.setbufsize(16 / 32): the buffered fills of a cast loop with NaNs
 #   M  order-sensitive values (offsets plus noise, NaN every 7th; 129 / 1031 / 2049 elements; 2-D C / F / transposed)
 #   E  empty inputs; Z  0-d inputs with axis 0 / -1 / 1 (flat for an inexact input, np.mean's AxisError otherwise)
-# Carved (none excused): an inexact input's cast-loop rows longer than the buffer (X6). An integer / bool input is
-# np.mean, and until 2026-10-27 it inherited np.mean's two other carves (finding 5: a reversed view along an axis;
-# finding 10: a broadcast operand reduced flat), which left when np.sum's routes over an operand with a reversed or a
-# broadcast axis became NumPy's reduction iterator (plan np-layer-dtype-logic P2, D4-e). Params: axis (int or null),
-# keepdims, dtype (a NumPy dtype name or null) and, in section B, bufsize.
+# Nothing is carved or excused (an inexact input's cast-loop rows longer than the buffer were until 2026-12-24, plan
+# api-parameter-parity X6; np.mean's carves reached the integer / bool inputs until 2026-10-27). Params: axis (int or
+# null), keepdims, dtype (a NumPy dtype name or null) and, in section B, bufsize.
 
 
 def gen_nanmean(dtypes=None):
@@ -9701,7 +9636,6 @@ def gen_nanmean(dtypes=None):
     dtypes = ALL_DTYPES if dtypes is None else dtypes
     cases = []
     n = 0
-    carved = {"x6": 0}
 
     def emit(base, view, axis, keepdims, dt, ln, tag, bufsize=None):
         nonlocal n
@@ -9826,14 +9760,7 @@ def gen_nanmean(dtypes=None):
         for ln, view in (("c_contiguous_1d", base), ("c_contiguous_2d", base.reshape(8, 25)),
                          ("f_contiguous_2d", base.reshape(25, 8).T)):
             for axis in ([None] if view.ndim == 1 else [None, 0, 1]):
-                # X6 (carved): a pinned row of the K-order copy (the reduced axis innermost) longer than the buffer, in
-                # a cast loop: NumPy splits it across fills, np.sum's cast-loop axis route sums it in one call.
-                pinned = (ln == "c_contiguous_2d" and axis == 1) or (ln == "f_contiguous_2d" and axis == 0)
-                loop = view.dtype.name if dt is None else np.dtype(dt).name
                 for bufsize in (16, 32):
-                    if pinned and view.shape[axis] > bufsize and loop != view.dtype.name:
-                        carved["x6"] += 1
-                        continue
                     emit(base, view, axis, False, dt, ln, f"B/{src}->{dt}", bufsize)
 
     # Section M: order-sensitive values, where the pairwise schedule shows in the last bits.
@@ -9882,8 +9809,6 @@ def gen_nanmean(dtypes=None):
             nanv = np.array(complex(np.nan, 0) if s == "complex128" else np.nan, dtype=s)
             for axis in (None, 0, -1):
                 emit(nanv, nanv, axis, True, None, "scalar_0d", f"Z/{s}/nan")
-    print(f"  nanmean carved: X6 {carved['x6']}",
-          file=sys.stderr)
     return cases
 
 

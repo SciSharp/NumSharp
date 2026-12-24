@@ -760,12 +760,15 @@ Status: `[ ]` open, `[~]` in progress, `[x]` done (commit), `[-]` closed without
   Done with X15 (2026-10-06, `1185f39c`): the set is walked with its axes reversed into an F result, and every inner
   run takes the SIMD widen-compute-narrow kernels: `(30,40,20) F * (30,1,20) F` 38.6 µs (NumPy 76.9 µs, 1.99×; was
   328 µs), `(100,100,100) F * (100,1,100) F` 0.91 ms (NumPy 3.30 ms, 3.62×; was 13.8 ms).
-- [ ] **X6 `np.sum(a, axis, dtype=…)`: a pinned row (the reduced axis innermost) longer than `np.getbufsize()` in a
+- [x] **X6 `np.sum(a, axis, dtype=…)`: a pinned row (the reduced axis innermost) longer than `np.getbufsize()` in a
   cast loop.** NumPy's buffered fills split the row (`out += pairwise(part)` per fill); NumSharp's cast-loop axis
-  route sums it in one call. `np.sum(x (8,25), axis=1, dtype=np.float32)` under `np.setbufsize(16)` differs at 3 of 8
-  sums; `np.var` / `np.std` with that `dtype=` inherit it. Pin:
-  `OpenBugsReductionTests.Sum_CastLoopAxis_RowLongerThanTheBuffer_SplitsAcrossFills`; the varstd tier carves the
-  cells (section B). Found by A2's oracle tier; the several-output part of X5's residual.
+  route summed it in one call. `np.sum(x (8,25), axis=1, dtype=np.float32)` under `np.setbufsize(16)` differed at 3 of 8
+  sums; `np.var` / `np.std` with that `dtype=` inherited it. Found by A2's oracle tier; the several-output part of X5's
+  residual.
+  Done 2026-12-22 (`d1b886b2`): the route casts and adds one fill at a time. 929 random sums, means and variances with
+  such rows (five input dtypes, C / F / stepped / reversed) equal NumPy 2.5.4's bits, and the carved cells of the varstd,
+  nanvarstd, mean_loops and nanmean tiers are in the gate (2026-12-24). Regression pin:
+  `OpenBugsReductionTests.Sum_CastLoopAxis_RowLongerThanTheBuffer_SplitsAcrossFills`.
 - [ ] **X7 `np.sum(bool / int, axis=0, dtype=float64)` (a SLAB cast loop) is slower than NumPy.** At `(2500, 4000)`:
   bool 27.3 ms (NumPy 5.0, 0.18×), int32 9.1 ms (NumPy 4.3); `astype(bool → float64)` takes 11.4 ms (no SIMD kernel).
   Speed only. `np.var` / `np.std` of a bool / int input along axis 0 inherit it (bool at 10M: 1.38× NumPy, the only

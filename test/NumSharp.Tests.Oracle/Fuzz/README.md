@@ -1005,9 +1005,6 @@ rather than portable IEEE parity — the same status as the "Host-dependent valu
 | `ALIAS_DTYPES` excludes complex128 | a·a self-multiply catastrophic cancellation (NumSharp matches NumPy *scalar*; NumPy's array ufunc disagrees with itself) | documented non-bug |
 | `gen_nanquantile` finite+NaN (no inf) | percentile interpolation across ±inf is ill-defined (inf−inf) | documented out-of-scope |
 | `_rs_carved` (`gen_reduce_start`) | 838 all-`-0.0` cells (1,506 at delivery, 862 after the identity-seeded add reduction fixed the sum / mean / average / nansum / nanmean / trapezoid / np.evaluate-sum cells; the 24 one-element std/var dtype cells joined the gate on 2026-10-05, when np.var / np.std became NumPy's `_var`, and the 56 nanstd/nanvar cells the same day, when they became NumPy's `nanvar`; 782 cells now), one rule per root cause: complex prod/nanprod of one element (np.evaluate's too); every median/nanmedian cell; flat cumsum/nancumsum; complex and N-D size-1 cumprod/nancumprod; dot/inner with a size-1 operand; einsum's zero-filled accumulator (`i,i->i`, `i,j->ij`) | `OpenBugsReductionTests.*` (each rule names its test) |
-| `gen_varstd` and `gen_nanvarstd` section B, "pinned row longer than the buffer" | 12 cells each: var/std (nanvar/nanstd) with `dtype=` (a cast loop) along the axis that is innermost in memory, `c_contiguous_2d` (8, 25) along axis 1 under `np.setbufsize(16)`. NumPy splits each 25-element row across two buffer fills; np.sum's cast-loop axis route sums it in one pairwise call (9 of the 12 differ by 1 ULP). An np.sum residual both sums of `_var` and of `nanvar` inherit (plan `docs/plans/api-parameter-parity.md` X6) | `OpenBugsReductionTests.Sum_CastLoopAxis_RowLongerThanTheBuffer_SplitsAcrossFills` |
-| `gen_mean_loops` section B, "pinned row longer than the buffer" | 5 cells: a cast-loop np.mean along the axis innermost in memory under `np.setbufsize(16 / 32)`, rows longer than the buffer, unless order-free (np.sum's X6 residual, as in the varstd tiers) | `OpenBugsReductionTests.Sum_CastLoopAxis_RowLongerThanTheBuffer_SplitsAcrossFills` |
-| `gen_nanmean` section B, "pinned row longer than the buffer" | 5 cells: an inexact nanmean with `dtype=` (a cast loop) along the axis innermost in memory under `np.setbufsize(16 / 32)`, rows longer than the buffer (np.sum's X6 residual over the K-order copy) | `OpenBugsReductionTests.Sum_CastLoopAxis_RowLongerThanTheBuffer_SplitsAcrossFills` |
 | `gen_viewflags_oracle._gap_of` (view_flags / out_flags / shape_args / array_args) | 165 cells under 13 gap ids since VF02 (element access answered with a writeable 0-d view where NumPy returns a scalar copy) was fixed on 2026-11-11 (the scalar plan's element access); 177 cells under 14 gap ids since VF01 (fresh 0-d results NumPy returns as scalars coming back writeable 0-d arrays) was fixed the same day (its return points); 249 cells under 15 gap ids since VF14 (np.positive of a read-only operand staying read-only) and VA05 (np.ldexp reading an offset exponent from its owner's start) were fixed and VF08 narrowed to np.nanmedian on 2026-11-08 (the ufunc result-layout port); 266 cells under 17 gap ids since VF36 (np.fft results laid out in C where NumPy keeps the input's K order) was fixed on 2026-11-06 (parity QA-48) and the same replay found VF37 (np.nanmean keepdims owning its result) and VA03 (np.where reading an offset view) converged; 371 cells under 20 gap ids since VF06, VF07, VF09, VF10, VF32, VF34 and VF38 (fresh results laid out in C where NumPy keeps the K order, or the reverse) were fixed on 2026-11-05 (parity QA-36); 426 cells under 27 gap ids since VF12 (np.array's copy of a permuted / broadcast input) was fixed and VF14 narrowed to np.positive on 2026-11-05 (parity QA-35); 430 under 28 since VF30 (np.nansum / np.nanprod reading an offset view from its owner's start) was fixed on 2026-11-05 (parity QA-15); 438 under 29 since VF17 (np.broadcast_arrays of a read-only operand) was fixed on 2026-11-04; 444 cells under 30 gap ids since VO01 (np.linalg.multi_dot copying into an out= np.dot refuses) was fixed on 2026-10-26; 448 under 31 since VF27 (np.matvec / np.vecmat returning views) and VF01's np.matmul case were fixed the same day; 461 under 32 since VA01 (np.searchsorted's offset keys and sorter) was fixed on 2026-10-25; 465 under 33 after the numpy.char phase 2 of 2026-10-15 (VF31 and VF26's getfield part fixed); 474 under 34 after the strings rebase of 2026-10-12 (VF03, VF05, VF11, VF18, VF23-VF25, VF28, VF33, VF35, VF39 and VF40 fixed; VF01, VF08, VF12, VF26 and VF32 narrowed); 705 cells under 46 gap ids before it (VF15, np.asmatrix returning its operand, was fixed with NDMatrix on 2026-10-09), written to `corpus/gaps/<tier>_gaps.jsonl` instead of the gate: the returned object's flags / strides / view-copy-identity facet where NumSharp differs (the other VF ids, VS01, VA02, VA04; VO01 is fixed), and silent WRONG VALUES from C-contiguous views at a non-zero offset (VF22 a[:, idx] throws; VA01 searchsorted, VA03 where, VA05 ldexp, VF30 nansum / nanprod, VF39 repeat and VF40 unique + the set routines are fixed). The carve is exact: replayed uncarved, every carved cell diverges and no kept cell does | `FuzzCorpusTests` `*_KnownGaps` (per-gap open counts), `OpenBugs.ViewFlags.cs` (18 public-call repros, 3 of them still open; a fixed gap's pin stays untagged) |
 | `gen_relayout_oracle._gap_of` (relayout / relayout_host) | no cell since RL03 (np.ldexp reading an offset mantissa from its owner's start) was fixed on 2026-11-08 (the ufunc result-layout port); 3 cells under 1 gap id since RL02 was found converged on 2026-11-06 (parity QA-48's replay); 20 cells under 2 gap ids since RL01 was fixed on 2026-10-25 (35 under 3 after RL07 was fixed on 2026-10-24; 75 under 4 after the strings rebase of 2026-10-12 fixed RL04, RL05 and RL06; 179 under 7 at delivery), written to `corpus/gaps/relayout_gaps.jsonl`: the C-contiguous-offset misreads RL01 (searchsorted, digitize, complex / float16 isin; fixed), RL02 (where, float16 / complex nancumsum / nancumprod; fixed), RL03 (ldexp; fixed), RL04 (unique, unique_values, the set routines; fixed), RL05 (repeat of a 0-d offset view; fixed), and the empty-operand early returns RL06 (comparison operators; fixed) and RL07 (logaddexp / logaddexp2; fixed). Drawn by emulating each bug (the misread window, the early return), so the carve is exact; also DROPPED (not carved): ufunc / where variants whose answer depends on NEP50's weak 0-d promotion (the registry's NEP50 branches document that divergence in every other tier), and the flat np.mean of a broadcast float operand that is not order-free (the mean_loops tier owns that residual) | `FuzzCorpusTests.Relayout_KnownGaps` (both verdicts), `OpenBugs.Relayout.cs` (8 public-call repros, none still open) |
 | `gen_surface_oracle._gap_of` (surface) | 192 cells under 14 gap ids since the strings rebase of 2026-10-12 fixed SU1, SU25-SU34, SU40, SU41, SU42 and SU4's 'auto' / 'fd', SU17 (dtype.newbyteorder's explicit byte order) was fixed on 2026-10-14 and the port of NumPy's dragon4.c fixed SU6-SU9, SU18 and SU19 on 2026-10-18 (SU5 found fixed by 287c3e2e the same day; 986 cells under 42 ids before), and the scan accumulator cast fixed SU38 on 2026-10-24 (the same regeneration found SU39 fixed by f44c9579), and np.linalg.cross as np.cross fixed SU2 on 2026-10-26 (the same regeneration found SU3 and SU4 fixed by 98ea7bcf, np.histogram's complex statements), and the merge of journey4 fixed SU35 on 2026-10-31 (the dtype name 'cdouble', read by the whole string as NumPy's typeDict; its finfo.minexp cell is SU12's), written to `corpus/gaps/surface_gaps.jsonl`: error texts and refusals (SU10, SU11, SU15, SU16, SU22), silent wrong values (SU12-SU14 finfo, SU20 broadcast.iters), reporting (SU21, SU23, SU24) and the cumulative_* aliases (SU36 / SU37). Drawn by fixed predicates and models where a bug is not a fixed set (the edgeitems=0 format from the last element), so the carve is exact: replayed uncarved, every carved cell diverges and no kept cell does | `FuzzCorpusTests.Surface_KnownGaps`, `OpenBugs.Surface.cs` (36 public-call repros, 23 of them untagged regression pins) |
@@ -1306,7 +1303,7 @@ summation-order or nan-family blankets (`IsIdentitySumSignedZeroFlip`), because 
 
 ### np.var / np.std as NumPy's `_var` / `_std` (`varstd` tier) — 2026-10-05
 
-`varstd.jsonl` (`gen_oracle.py varstd`, 16,108 cases, floor 15,800) gates `np.var` / `np.std` (and `ndarray.var` /
+`varstd.jsonl` (`gen_oracle.py varstd`, 16,120 cases, floor 15,800) gates `np.var` / `np.std` (and `ndarray.var` /
 `ndarray.std`, the same engine) as NumPy 2.5.4's `_var` / `_std` (`numpy/_core/_methods.py`). `_var` has no special path
 for any size or keyword, so its bits depend on the reduction schedule, the layouts and every keyword at once:
 
@@ -1349,9 +1346,8 @@ again with `DefaultEngine.VarStdChunkBytesTestOverride = 64`, which sends every 
 sums that the default threshold (8 MiB of squared deviations) takes only for large inputs, and asserts that the chunked
 routes ran more than 1,000 times.
 
-**The carve.** Section B skips a pinned row (the reduced axis innermost in memory) that is longer than the buffer: 12
-cells (Table 2). NumPy splits such a row across buffer fills, while np.sum's cast-loop axis route sums it in one pairwise
-call. That is an np.sum residual, pinned by `OpenBugsReductionTests.Sum_CastLoopAxis_RowLongerThanTheBuffer_SplitsAcrossFills`.
+Section B holds a pinned row (the reduced axis innermost in memory) longer than the buffer, which NumPy adds one buffer fill
+at a time. Those 12 cells were carved until 2026-12-24 (np.sum took such a row in one call, plan X6).
 
 **What it replaced** (fixed 2026-10-05, plan `docs/plans/api-parameter-parity.md` A2). The old kernels computed a
 two-pass variance in their own order. Their values were close but their bits were not NumPy's: float32 var / std sat
@@ -1364,7 +1360,7 @@ through a double.
 
 ### np.nanvar / np.nanstd as NumPy's `nanvar` / `nanstd` (`nanvarstd` tier) — 2026-10-05
 
-`nanvarstd.jsonl` (`gen_oracle.py nanvarstd`, 13,382 cases, floor 13,000) gates `np.nanvar` / `np.nanstd` as NumPy
+`nanvarstd.jsonl` (`gen_oracle.py nanvarstd`, 13,394 cases, floor 13,000) gates `np.nanvar` / `np.nanstd` as NumPy
 2.5.4's `nanvar` / `nanstd` (`numpy/lib/_nanfunctions_impl.py`). For an inexact input NumPy runs:
 
 1. `_replace_nan(a, 0)`: a K-order copy (`np.array(a, copy=True)`, positive strides) with its NaNs zeroed, and the mask.
@@ -1401,8 +1397,8 @@ through a double.
 Char rides through the uint16 proxy (np.var's route). **Bit-exact, 0 excused.** `MisalignedRegistry` returns null for
 the `nanvarstd` valueclass; `nanvar` / `nanstd` left the nan-family branches (`NanReduceOps`) and joined
 `ByteExactArithmeticUnaryOps`, so no branch excuses them in any tier (`NanVarStd_NoDivergenceIsExcused` pins it).
-`FuzzCorpusTests.NanVarStd` replays the tier. **The carve:** section B skips a pinned row of the K-order copy that is
-longer than the buffer (12 cells, Table 2), np.sum's X6 residual.
+`FuzzCorpusTests.NanVarStd` replays the tier. Nothing is carved (section B's 12 cells with a row longer than the buffer
+joined on 2026-12-24).
 
 **What it replaced** (fixed 2026-10-05, plan `docs/plans/api-parameter-parity.md` A3). The old implementation was a
 two-pass moment loop in double with its own shortcuts. A 1-D axis reduction came back `(1,)`, and keepdims was dropped
@@ -1412,7 +1408,7 @@ exist. The nanreduce tier hid all of it under the nan-family branches: 841 shape
 
 ### np.mean as NumPy's `_mean` (`mean_loops` tier) — 2026-10-05
 
-`mean_loops.jsonl` (`gen_oracle.py mean_loops`, 6,590 cases, floor 6,400) gates `np.mean` (and `ndarray.mean`) as
+`mean_loops.jsonl` (`gen_oracle.py mean_loops`, 6,595 cases, floor 6,400) gates `np.mean` (and `ndarray.mean`) as
 NumPy 2.5.4's `_methods._mean`:
 
 1. `rcount = _count_reduce_items(arr, axis)`: the reduced extent as an `np.intp` (a STRONG int64). It normalizes the
@@ -1443,10 +1439,10 @@ Char rides through the uint16 proxy (float64 like an unsigned integer). **Bit-ex
 returns null for the `meanloops` valueclass, and `mean` joined `ByteExactArithmeticUnaryOps` and left the reduction
 dtype, axis-NaN and summation branches, so no branch excuses it in any tier (`Mean_NoDivergenceIsExcused` and
 `Mean_ReversedAndBroadcastLayouts_AreNotExcused` pin it; the narrow finding-5 row of Table 1 left on 2026-10-27).
-`FuzzCorpusTests.MeanLoops` replays the tier. **The carve** (Table 2): X6 (5 cells), np.sum's own residual. Two more
-carves left on 2026-10-27, when np.sum's routes over an operand with a reversed or a broadcast axis became the port of
-NumPy's reduction iterator (plan `docs/plans/np-layer-dtype-logic.md` P2, D4-e): finding 5 (16 cells, a reversed view
-along an axis) and the broadcast flat order (24 cells, finding 10). Their cells are in the tier since (6,550 before).
+`FuzzCorpusTests.MeanLoops` replays the tier. Nothing is carved: a cast loop's row longer than the buffer (5 cells, plan
+X6) joined on 2026-12-24, and on 2026-10-27, when np.sum's routes over an operand with a reversed or a broadcast axis
+became the port of NumPy's reduction iterator (plan `docs/plans/np-layer-dtype-logic.md` P2, D4-e), finding 5 (16 cells,
+a reversed view along an axis) and the broadcast flat order (24 cells, finding 10).
 
 **What it replaced** (fixed 2026-10-05, plan `docs/plans/api-parameter-parity.md` X9, found while porting nanmean, A7).
 np.mean along an axis ran its own kernel: a cast loop read each element as a double and summed in one sequential pass
@@ -1458,7 +1454,7 @@ broadcast uint64 case (101.8 for NumPy's 3.69e18) under the unbounded summation 
 
 ### np.nanmean as NumPy's `nanmean` (`nanmean` tier) — 2026-10-05
 
-`nanmean.jsonl` (`gen_oracle.py nanmean`, 5,017 cases, floor 4,900) gates `np.nanmean` as NumPy 2.5.4's `nanmean`
+`nanmean.jsonl` (`gen_oracle.py nanmean`, 5,022 cases, floor 4,900) gates `np.nanmean` as NumPy 2.5.4's `nanmean`
 (`numpy/lib/_nanfunctions_impl.py`):
 
 1. `_replace_nan(a, 0)`: a K-order copy with its NaNs zeroed, and the mask. An input that is not inexact has no mask,
@@ -1477,8 +1473,7 @@ nine loops), S (special values in one element, a length-1 axis and a row), B (`n
 layouts), E (empty inputs), Z (0-d inputs with an axis). Char rides through the uint16 proxy (np.mean's route).
 **Bit-exact, 0 excused.** `MisalignedRegistry` returns null for the `nanmean` valueclass; `nanmean` left `NanReduceOps`
 and joined `ByteExactArithmeticUnaryOps` (`NanMean_NoDivergenceIsExcused` pins it). `FuzzCorpusTests.NanMean` replays
-the tier. **The carve:** 5 X6 cells in section B (Table 2). An integer input is np.mean's route, whose finding-5 and
-broadcast carves left on 2026-10-27; the tier's integer values were order-free, so it never carved one.
+the tier. Nothing is carved (section B's 5 cells with a row longer than the buffer joined on 2026-12-24).
 
 **What it replaced** (fixed 2026-10-05, plan `docs/plans/api-parameter-parity.md` A7). The old implementation ran its own
 struct kernels in double: an integer or bool input dropped keepdims for a flat reduction, float16 / float32 were summed

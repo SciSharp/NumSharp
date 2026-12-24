@@ -392,10 +392,8 @@ namespace NumSharp.Tests.Fuzz
             if (c.Valueclass == "nanvarstd")
                 return null;
             // mean_loops.jsonl (np.mean as NumPy's _mean, plan api-parameter-parity X9: every layout, dtype and dtype= loop,
-            // empty and 0-d inputs, special values, order-sensitive sizes, np.setbufsize fills) is held to ZERO excuses too;
-            // the cells that inherit np.sum's X6 residual (a cast-loop row longer than the buffer) are carved by the
-            // generator, pinned. Its finding-5 and finding-10 carves (a reversed view along an axis, a broadcast operand
-            // reduced flat) left on 2026-10-27, when np.sum's routes over those operands became NumPy's reduction iterator.
+            // empty and 0-d inputs, special values, order-sensitive sizes, np.setbufsize fills) is held to ZERO excuses too,
+            // and its generator carves nothing.
             if (c.Valueclass == "meanloops")
                 return null;
             // nanmean.jsonl (np.nanmean as NumPy's nanmean, plan api-parameter-parity A7: every layout, dtype, NaN pattern
