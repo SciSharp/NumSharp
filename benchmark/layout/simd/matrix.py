@@ -326,9 +326,10 @@ def arrange(x, layout):
         view = base[::step]
         view[:] = x
         return base, view
-    if layout == "swapped":
+    if layout in ("swapped", "decoded"):
         base = x.byteswap()
-        return base, base.view(base.dtype.newbyteorder())
+        view = base.view(base.dtype.newbyteorder())
+        return base, view if layout == "swapped" else view.astype(x.dtype)
     if layout == "permuted":
         base = x.transpose(2, 0, 1).copy()
         return base, base.transpose(1, 2, 0)
@@ -373,7 +374,7 @@ def prepare(c, path):
         (path / "b.bin").write_bytes(b.tobytes())
     dst = None
     mask = None
-    if mode in ("out", "masked", "out-readonly"):
+    if mode in ("out", "masked", "out-readonly", "limits-out"):
         dst = a.copy()
         if mode == "out-readonly":
             dst.setflags(write=False)
@@ -411,6 +412,11 @@ def prepare(c, path):
     elif op in ("repeat.rows", "repeat.last"):
         ax = 0 if op == "repeat.rows" else -1
         call = lambda: np.repeat(a, k, axis=ax)
+    elif op == "clip" and mode in ("limits", "limits-out"):
+        call = (lambda: np.clip(a, -10.0, 10.0)) if dst is None else (lambda: np.clip(a, -10.0, 10.0, out=dst))
+    elif op == "clip" and dst is not None:
+        lo, hi = np.zeros(1, dtype=a.dtype), np.ones(1, dtype=a.dtype)
+        call = (lambda: np.clip(a, lo, hi, out=dst, where=mask)) if mask is not None else (lambda: np.clip(a, lo, hi, out=dst))
     elif dst is not None:
         fn = getattr(np, name)
         if b is None:
@@ -431,8 +437,9 @@ def prepare(c, path):
         t = np.dtype(TYPES.get(target, target))
         call = lambda: a.astype(t)
     elif op == "clip":
-        lo = np.zeros(1, dtype=a.dtype)
-        hi = np.ones(1, dtype=a.dtype)
+        # Probe allocates native bounds even for a byte-swapped input view.
+        lo = np.zeros(1, dtype=a.dtype.newbyteorder("="))
+        hi = np.ones(1, dtype=a.dtype.newbyteorder("="))
         call = lambda: np.clip(a, lo, hi)
     elif op == "take":
         indices = np.array([0, -1, 1])

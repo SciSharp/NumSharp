@@ -51,6 +51,12 @@ sealed class Probe : IDisposable
         var raw = File.ReadAllBytes(file);
         bool odd = layout == "unaligned";
         using var buffer = np.frombuffer(raw, type == NPTypeCode.Decimal ? NPTypeCode.Double : type, offset: odd ? 1 : 0);
+        if (layout == "decoded")
+        {
+            using var native = np.frombuffer(raw, buffer.dtype.newbyteorder());
+            using var view = native.reshape(dims);
+            return Own(view.copy());
+        }
         using var shaped = buffer.reshape(dims);
         if (odd && type != NPTypeCode.Decimal) return Own(shaped.view());
         using var converted = type == NPTypeCode.Decimal ? shaped.astype(type) : null;
@@ -109,7 +115,7 @@ sealed class Probe : IDisposable
             type = a.typecode.ToString(), native = a.dtype.isnative, right = b is null ? "" : Digest(Export(b)) };
         var original = type == NPTypeCode.Decimal ? Digest(a.tobytes()) : input.hash;
         var mask = op == "where" || c.Mode == "masked" ? Read("mask.bin", NPTypeCode.Boolean, a.shape, "C") : null;
-        if (c.Mode is "out" or "masked") destination = Own(a.copy());
+        if (c.Mode is "out" or "masked" or "limits-out") destination = Own(a.copy());
         if (c.Mode == "alias") destination = a;
         if (c.Mode == "overlap") destination = Own(a["...,::-1"]);
         if (c.Mode == "out-step")
@@ -139,6 +145,11 @@ sealed class Probe : IDisposable
             "add" when destination is not null => () => np.add(a, b, destination, mask),
             "maximum" when destination is not null => () => np.maximum(a, b, destination, mask),
             "negative" when destination is not null => () => np.negative(a, destination, mask),
+            "conjugate" when destination is not null => () => np.conjugate(a, destination, mask),
+            "rint" when destination is not null => () => np.rint(a, destination, mask),
+            "clip" when c.Mode == "limits-out" => () => np.clip(a, -10.0, 10.0, destination),
+            "clip" when destination is not null => () => np.clip(a, lower, upper, destination, where: mask),
+            "clip" when c.Mode == "limits" => () => np.clip(a, -10.0, 10.0),
             "sum" when c.Mode == "keepdims" => () => np.sum(a, axis: -1, keepdims: true),
             "negative" => () => np.negative(a),
             "absolute" => () => np.absolute(a),

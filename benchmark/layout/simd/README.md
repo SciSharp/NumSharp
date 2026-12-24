@@ -106,6 +106,56 @@ Compare the raw result signatures and check for changes before summarizing gains
 only matched `measured` rows from both passes for NumPy comparisons. Keep the `char` and
 `decimal` proxies separate. See the [flat reduction report](../../../docs/plans/flat-arg-views.md).
 
+## Project A
+
+The [Project A report](../../../docs/plans/journey5-project-a/README.md) covers clip, rint, negative and conjugate. Use separate frozen Release trees for the starting Core, the allocation-only Core and the final Core. Build the probe above once per framework. Make three copies of the probe directory for each framework, changing **only** `NumSharp.dll`. The sample uses `$d/base/8`, `$d/pool/8`, `$d/new/8` and their .NET 10 equivalents. Copy the instrumented build separately under `$d/audit8` and `$d/audit10`. Use NumPy 2.5.4. Pin both sides to the same two physical cores. Substitute the lab CPUs on Linux and omit `narrow` when the host already selects 128 bits.
+
+From the repository root, set `$p` and `$d` as in the build section. Use a fresh directory per machine. Check values and metadata under guard pages before timing. The separate byte-order probe records the unsupported view and the decoded copy independently.
+
+```powershell
+$r = "$d/windows"
+New-Item -ItemType Directory -Path $r
+$cores = 2,4
+python -B -c "import pathlib,sys; sys.path.insert(0,sys.argv[1]); import matrix as m, project_a as a; keys=set(a.cases('grid')); pathlib.Path(sys.argv[2]).write_text(' '.join(str(i) for i,c in enumerate(m.cases()) if c in keys))" $p "$r/grid.ids"
+foreach ($v in 8,10) {
+    $new = "$d/new/$v/SimdAudit.dll"
+    $pair = @('--cpus') + $cores + @('--dll',$new,'--baseline',"$d/base/$v/SimdAudit.dll")
+    $env:NUMSHARP_DEBUG_GUARD_PAGES = '1'
+    foreach ($s in 'edges','grid','views') {
+        python -B "$p/project_a.py" "$r/c7-checks-$v-$s.jsonl" --suite $s @pair --modes stock narrow scalar
+    }
+    Remove-Item Env:NUMSHARP_DEBUG_GUARD_PAGES
+    python -B "$p/audit.py" "$r/c7-audit$v.jsonl" --cpus @cores --dll $new --trace "$d/audit$v/SimdAudit.dll" --ids "$r/grid.ids" --modes stock
+}
+foreach ($order in 'first','repeat') {
+    $reverse = @()
+    $versions = 10,8
+    if ($order -eq 'repeat') { $reverse = @('--reverse'); $versions = 8,10 }
+    foreach ($v in $versions) {
+        foreach ($s in 'dense','grid','large') {
+            if ($s -eq 'large' -and $order -eq 'repeat') { continue }
+            $pair = @('--cpus') + $cores + @('--dll',"$d/new/$v/SimdAudit.dll",'--baseline',"$d/base/$v/SimdAudit.dll")
+            if ($s -ne 'grid') { $pair += @('--pool',"$d/pool/$v/SimdAudit.dll") }
+            python -B "$p/project_a.py" "$r/c7-$order-$v-$s.jsonl" --suite $s @pair --rounds 7 --ms 1.5 @reverse
+        }
+    }
+}
+python -B "$p/summarize_project_a.py" $r $r --select
+foreach ($v in 8,10) {
+    foreach ($s in 'grid','dense') {
+        $ids = "$r/long-$v-$s.ids"
+        if ((Get-Item $ids).Length -eq 0) { continue }
+        $pair = @('--cpus') + $cores + @('--dll',"$d/new/$v/SimdAudit.dll",'--baseline',"$d/base/$v/SimdAudit.dll")
+        python -B "$p/project_a.py" "$r/c7-retryA-$v-$s.jsonl" --suite $s @pair --rounds 13 --ms 4 --only $ids
+        python -B "$p/project_a.py" "$r/c7-retryB-$v-$s.jsonl" --suite $s @pair --rounds 13 --ms 4 --only $ids --reverse
+    }
+}
+```
+
+For the independent large-result measurements use the [large-results probe](../../../docs/plans/journey5-float64-reuse.md#correctness-and-reproduction) in a scratch directory. Set `DOTNET_TieredCompilation=0` and `DOTNET_ReadyToRun=0`. Run the twin first for `10000000:clip,rint,negative,conjugate,negative_out`, then both frameworks with 11 rounds and the baseline DLL first. Save the three CSVs as `c7-big-main-{np,8,10}.csv` in the host directory. Reverse the operation list and DLL order for the second run and use `c7-big-reverse-{np,8,10}.csv`. On Linux pin both programs with `taskset -c` and the same core pair as the matrix. Keep instrumented code and guard pages out of timings. To repeat both orders as in the report, use the prefix `repeat7-big-` for the second pair and pass `--confirm repeat7` to the summary command.
+
+Collect the two host directories as `$d/windows` and `$d/worker1`. Run `python -B "$p/summarize_project_a.py" $d "$d/report"`. It verifies the selected rerun IDs, output signatures, trace consistency and NumPy metadata before writing the tables. The oracle outcomes are recorded separately from MSTest TRX files.
+
 ## Optional public entry census
 
 The oracle test project supplies its corpus and registry. Build `Corpus` separately. Use a disposable copy of its output and the same Core as in the inventory. Ensure the ordinary unit project has also been built in Release. The corpus can occupy hundreds of MB. The separate unit diagnostic appends once per entry and needs a fresh file path.
