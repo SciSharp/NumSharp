@@ -169,13 +169,19 @@ namespace NumSharp.Backends
             const int step = 2 * width;
             const int lookAhead = 256; // one KiB per stream
             const int block = 1024; // one page per stream between bound checks
+
+            uint bound = TLane.Beats(1u, 0u) ? uint.MaxValue : 0u;
+            var limit = Vector256.Create(bound);
+            // A saturated end of a sorted or clipped array can decide the result
+            // before streaming. Both loads are inside the dense view (n >= 4096).
+            var ends = TLane.P256(Vector256.Load(x), Vector256.Load(x + n - width));
+            if (Vector256.EqualsAny(ends, limit))
+                return bound;
+
             long length = n / (4 * step) * step;
             uint* p = x, q = x + length, r = x + 2 * length, s = x + 3 * length;
             uint* end = q;
             uint* prefetchEnd = end - lookAhead;
-
-            uint bound = TLane.Beats(1u, 0u) ? uint.MaxValue : 0u;
-            var limit = Vector256.Create(bound);
             var a = Vector256.Create(~bound);
             var b = a;
             var c = a;
