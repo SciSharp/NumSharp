@@ -195,12 +195,14 @@ namespace NumSharp.Backends.Kernels
 
                 // rint selects a floating loop. An integer converted to that loop's precision
                 // already has no fractional bits, even if the conversion rounded it.
-                // On hosts without AVX2 the ordinary uint64 cast is slower than the emitted loop.
+                // The unsigned 32/64-bit conversions need the AVX2 cast kernel to beat the
+                // emitted loop. The generic fallback regresses uint32 on .NET 8 and uint64 on 10.
                 // Conjugate also reduces to a cast for bool → int8, including noncanonical bytes.
                 bool integerRound = key.Op == UnaryOp.Round &&
                     key.OutputType is NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Double &&
                     (key.InputType.IsInteger() || key.InputType is NPTypeCode.Boolean or NPTypeCode.Char) &&
-                    (key.InputType != NPTypeCode.UInt64 || System.Runtime.Intrinsics.X86.Avx2.IsSupported);
+                    (key.InputType is not (NPTypeCode.UInt32 or NPTypeCode.UInt64) ||
+                     System.Runtime.Intrinsics.X86.Avx2.IsSupported);
                 bool boolConjugate = key.Op == UnaryOp.Conjugate &&
                     key.InputType == NPTypeCode.Boolean && key.OutputType == NPTypeCode.SByte;
                 if ((integerRound || boolConjugate) &&

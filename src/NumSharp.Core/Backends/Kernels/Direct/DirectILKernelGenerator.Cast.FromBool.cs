@@ -21,7 +21,8 @@ using System.Runtime.Intrinsics.X86;
 // tail agree on every byte value.
 //
 // The CastKernel delegate binds these C# helpers directly. Half uses the runtime
-// vector width and a scalar tail. Other destinations require V256 here.
+// vector width and a scalar tail. Byte destinations also support V128.
+// Wider destinations other than Half require V256 here.
 //
 // =============================================================================
 
