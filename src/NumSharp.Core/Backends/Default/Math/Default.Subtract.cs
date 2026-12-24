@@ -21,6 +21,9 @@ namespace NumSharp.Backends
         ///     (<c>np.subtract(a, b, dtype=float)</c> is <c>[1., -1., 0.]</c>): np.linspace subtracts bool ends that way.</remarks>
         public override NDArray Subtract(NDArray lhs, NDArray rhs, DType dtype = null, NDArray @out = null, NDArray where = null)
         {
+            if (TryPlainBinary(lhs, rhs, BinaryOp.Subtract, dtype, @out, where) is { } plain)
+                return plain;
+
             NPTypeCode? typeCode = UfuncLoopCode(dtype, "subtract", lhs, rhs, @out, where);
             // NumPy's PyUFunc_SubtractionTypeResolver raises after the loop is resolved, when its first operand type is
             // bool: there is no subtract loop for bool. Two bool operands resolve to it unless dtype= names another loop

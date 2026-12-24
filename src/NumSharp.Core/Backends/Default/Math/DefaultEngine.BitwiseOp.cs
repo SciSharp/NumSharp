@@ -23,6 +23,9 @@ namespace NumSharp.Backends
         /// </summary>
         public override NDArray BitwiseAnd(NDArray lhs, NDArray rhs, DType dtype = null, NDArray @out = null, NDArray where = null)
         {
+            if (TryPlainBinary(lhs, rhs, BinaryOp.BitwiseAnd, dtype, @out, where) is { } plain)
+                return plain;
+
             NPTypeCode? typeCode = UfuncLoopCode(dtype, "bitwise_and", lhs, rhs, @out, where);
             ValidateWhereMask(where);
             // bitwise_and has integer/bool loops only: text is refused before the numeric promotion table is read.
@@ -45,6 +48,9 @@ namespace NumSharp.Backends
         /// </summary>
         public override NDArray BitwiseOr(NDArray lhs, NDArray rhs, DType dtype = null, NDArray @out = null, NDArray where = null)
         {
+            if (TryPlainBinary(lhs, rhs, BinaryOp.BitwiseOr, dtype, @out, where) is { } plain)
+                return plain;
+
             NPTypeCode? typeCode = UfuncLoopCode(dtype, "bitwise_or", lhs, rhs, @out, where);
             ValidateWhereMask(where);
             // bitwise_or has integer/bool loops only: text is refused before the numeric promotion table is read.
@@ -67,6 +73,9 @@ namespace NumSharp.Backends
         /// </summary>
         public override NDArray BitwiseXor(NDArray lhs, NDArray rhs, DType dtype = null, NDArray @out = null, NDArray where = null)
         {
+            if (TryPlainBinary(lhs, rhs, BinaryOp.BitwiseXor, dtype, @out, where) is { } plain)
+                return plain;
+
             NPTypeCode? typeCode = UfuncLoopCode(dtype, "bitwise_xor", lhs, rhs, @out, where);
             ValidateWhereMask(where);
             // bitwise_xor has integer/bool loops only: text is refused before the numeric promotion table is read.

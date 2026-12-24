@@ -105,6 +105,141 @@ namespace NumSharp.Backends
 {
     internal static partial class NumPyMinMaxReduce
     {
+        // NumPy splats the seed x[0] and processes the complete vectors starting
+        // at x[1]. Load at x[0] instead to retain the array's alignment. This
+        // rotates the lanes by one position. The duplicate seed is harmless.
+        // Preserve order within each lane (the later zero wins), put the final
+        // vector element into lane 0, then undo the rotation before ReduceLanes.
+        // Any NaN in this prefix becomes canonical. The scalar tail retains its
+        // original position and the payload of its first NaN.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe T ReduceFloating<T, TLane>(T* x, long n)
+            where T : unmanaged, INumber<T> where TLane : struct, ILane<T>
+        {
+            int v = Vector256<T>.Count;
+            long end = (n - 1) & -v;
+            var acc = Vector256.Create(x[0]);
+            var nan = Vector256<T>.Zero;
+            long i = 0;
+            for (; i <= end - 4 * v; i += 4 * v)
+            {
+                var a = Vector256.Load(x + i);
+                var b = Vector256.Load(x + i + v);
+                var c = Vector256.Load(x + i + 2 * v);
+                var d = Vector256.Load(x + i + 3 * v);
+                nan |= Unordered(a, b) | Unordered(c, d);
+                acc = TLane.P256(acc, TLane.P256(TLane.P256(a, b), TLane.P256(c, d)));
+            }
+            for (; i < end; i += v)
+            {
+                var tail = Vector256.Load(x + i);
+                nan |= Unordered(tail, tail);
+                acc = TLane.P256(acc, tail);
+            }
+            if (nan.ExtractMostSignificantBits() != 0 || T.IsNaN(x[end]))
+                return CanonicalNaN<T>();
+            var last = acc.WithElement(0, TLane.V(acc.ToScalar(), x[end]));
+            var lanes = typeof(T) == typeof(float)
+                ? Vector256.Shuffle(last.AsSingle(), Vector256.Create(1, 2, 3, 4, 5, 6, 7, 0)).As<float, T>()
+                : Vector256.Shuffle(last.AsDouble(), Vector256.Create(1L, 2L, 3L, 0L)).As<double, T>();
+            T r = ReduceLanes<T, TLane>(lanes);
+            for (i = end + 1; i < n; ++i)
+                r = TLane.S(r, x[i]);
+            return r;
+        }
+
+        // Integer extrema are associative, order independent and idempotent.
+        // Include x[0] in the vector loads to preserve the input's alignment,
+        // keep four independent chains, then cover a partial tail by overlapping
+        // the last full vector. Every load stays inside the row.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe T ReduceIntegers<T, TLane>(T* x, long n)
+            where T : unmanaged, INumber<T> where TLane : struct, ILane<T>
+        {
+            // AVX2 has signed 64-bit compares but no 64-bit integer max/min.
+            // Flip the sign bit of unsigned lanes once on load, then compare
+            // in signed order. AVX-512VL can use the native operations.
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            static Vector256<T> Bias(Vector256<T> x)
+                => typeof(T) == typeof(ulong) && Avx2.IsSupported && !Avx512F.VL.IsSupported
+                    ? x ^ Vector256.Create(long.MinValue).As<long, T>() : x;
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            static Vector256<T> Load(T* p) => Bias(Vector256.Load(p));
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            static Vector256<long> Improved(Vector256<T> current, Vector256<T> incoming)
+                => TLane.Beats(T.One, T.Zero)
+                    ? Avx2.CompareGreaterThan(incoming.AsInt64(), current.AsInt64())
+                    : Avx2.CompareGreaterThan(current.AsInt64(), incoming.AsInt64());
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            static Vector256<T> Select(Vector256<T> current, Vector256<T> incoming, Vector256<long> mask)
+                => Avx.BlendVariable(current.AsDouble(), incoming.AsDouble(), mask.AsDouble()).As<double, T>();
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            static Vector256<T> Combine(Vector256<T> left, Vector256<T> right)
+                => sizeof(T) == 8 && Avx2.IsSupported && !Avx512F.VL.IsSupported
+                    ? Select(left, right, Improved(left, right)) : TLane.P256(left, right);
+
+            int v = Vector256<T>.Count;
+            var a = Load(x);
+            var b = Load(x + v);
+            var c = Load(x + 2 * v);
+            var d = Load(x + 3 * v);
+            long i = 4 * v;
+            if (sizeof(T) == 8 && Avx2.IsSupported && !Avx512F.VL.IsSupported)
+            {
+                // Include the last vector in every chain. In either sorted
+                // direction the endpoints already contain the extrema, and
+                // loading that vector again at the tail cannot change them.
+                var last = Load(x + n - v);
+                a = Combine(a, last);
+                b = Combine(b, last);
+                c = Combine(c, last);
+                d = Combine(d, last);
+
+                // Skip four blends when no lane improved. For long runs of
+                // changes (e.g. a ramp with a low final block), resume the
+                // unconditional loop after 32 consecutive updates.
+                int changes = 0;
+                for (; i <= n - 4 * v && changes < 32; i += 4 * v)
+                {
+                    var p = Load(x + i);
+                    var q = Load(x + i + v);
+                    var r = Load(x + i + 2 * v);
+                    var s = Load(x + i + 3 * v);
+                    var ma = Improved(a, p);
+                    var mb = Improved(b, q);
+                    var mc = Improved(c, r);
+                    var md = Improved(d, s);
+                    if (((ma | mb) | (mc | md)).AsDouble().ExtractMostSignificantBits() == 0)
+                    {
+                        changes = 0;
+                        continue;
+                    }
+                    a = Select(a, p, ma);
+                    b = Select(b, q, mb);
+                    c = Select(c, r, mc);
+                    d = Select(d, s, md);
+                    changes++;
+                }
+            }
+            for (; i <= n - 4 * v; i += 4 * v)
+            {
+                a = Combine(a, Load(x + i));
+                b = Combine(b, Load(x + i + v));
+                c = Combine(c, Load(x + i + 2 * v));
+                d = Combine(d, Load(x + i + 3 * v));
+            }
+            var acc = Combine(Combine(a, b), Combine(c, d));
+            for (; i <= n - v; i += v)
+                acc = Combine(acc, Load(x + i));
+            if (i != n)
+                acc = Combine(acc, Load(x + n - v));
+            return ReduceLanes<T, TLane>(Bias(acc));
+        }
+
         /// <summary>
         /// One contiguous ROW of an axis reduction — <see cref="Reduce{T,TLane}"/> with a short-row shortcut. When the
         /// row after its first element is shorter than one vector, NumPy's <c>simd_reduce_c</c> folds no vector at
@@ -1481,6 +1616,19 @@ namespace NumSharp.Backends
             bool hasSeed = false, T seed = default)
             where T : unmanaged, INumber<T> where TLane : struct, ILane<T>
         {
+            // A single unit-stride axis already is the iterator's only run.
+            if (dims.Length == 1 && xs[0] == 1 && !hasSeed)
+            {
+                if (Vector256.IsHardwareAccelerated && dims[0] > 4 * Vector256<T>.Count)
+                {
+                    if (typeof(T) != typeof(float) && typeof(T) != typeof(double))
+                        return ReduceIntegers<T, TLane>(x, dims[0]);
+                    if (TLane.PropagatesNaN && Avx2.IsSupported)
+                        return ReduceFloating<T, TLane>(x, dims[0]);
+                }
+                return ReduceRow<T, TLane>(x, dims[0]);
+            }
+
             int nd = dims.Length;
             Span<long> cd = stackalloc long[Math.Max(nd, 1)];
             Span<long> cs = stackalloc long[Math.Max(nd, 1)];

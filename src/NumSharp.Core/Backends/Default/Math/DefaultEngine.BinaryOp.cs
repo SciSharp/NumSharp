@@ -12,6 +12,46 @@ namespace NumSharp.Backends
     /// </summary>
     public partial class DefaultEngine
     {
+        // NumPy's trivial loop needs no promotion or output planning for two
+        // C-contiguous inputs of the same numeric type and no keywords. Keep
+        // strings, Char, bool arithmetic (including bool subtract), two scalars
+        // and general casts on the full resolver. The existing trivial loop checks
+        // shapes, including rank expansion by a length-one operand.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private NDArray TryPlainBinary(NDArray lhs, NDArray rhs, BinaryOp op, DType dtype, NDArray output, NDArray where)
+        {
+            if (dtype is not null || output is not null || where is not null)
+                return null;
+            var t = lhs.GetTypeCode;
+            if (t != rhs.GetTypeCode)
+            {
+                // An int32 literal is exactly representable as a double, so the
+                // weak-int repack for int64/uint64 cannot apply. Check its range
+                // before casting, just as the full resolver does.
+                if (op is BinaryOp.Add or BinaryOp.Subtract or BinaryOp.Multiply &&
+                    rhs.GetTypeCode == NPTypeCode.Int32 && rhs.WasPythonLiteral && rhs.ndim == 0 &&
+                    lhs.ndim != 0 && lhs.Shape.IsContiguous && !lhs.WasPythonLiteral &&
+                    t is >= NPTypeCode.SByte and <= NPTypeCode.Double or NPTypeCode.Half or NPTypeCode.Complex &&
+                    np._FindCommonArrayScalarType(t, NPTypeCode.Int32) == t)
+                {
+                    CheckWeakPyIntOperand(lhs, rhs, t, loopFromPromotion: true);
+                    return TryScalarBroadcastBinaryOp(lhs, rhs, op, t, lhs, scalarIsRhs: true, castScalar: true);
+                }
+                return null;
+            }
+            if (op is BinaryOp.BitwiseAnd or BinaryOp.BitwiseOr or BinaryOp.BitwiseXor)
+            {
+                if (t != NPTypeCode.Boolean && t is not (>= NPTypeCode.SByte and <= NPTypeCode.UInt64))
+                    return null;
+            }
+            else if (t is not (>= NPTypeCode.SByte and <= NPTypeCode.Half or NPTypeCode.Complex))
+                return null;
+
+            if (!lhs.Shape.IsContiguous || !rhs.Shape.IsContiguous || (lhs.ndim == 0 && rhs.ndim == 0))
+                return null;
+            return TryTrivialContiguousBinaryOp(lhs, rhs, op, t, t, t);
+        }
+
         // Call-invariant per-operand flag arrays for the NDIter routes
         // (Wave 2.2): identical on every call, so allocating them per call
         // was pure small-N overhead. The operand arrays stay per-call --
@@ -828,9 +868,20 @@ namespace NumSharp.Backends
             if (castScalar)
             {
                 var scalar = scalarIsRhs ? rhs : lhs;
-                var cast = DirectILKernelGenerator.TryGetCastKernel(scalar.typecode, resultType);
-                if (cast is null) return null;
-                cast((byte*)scalar.Address + scalar.Shape.offset * scalar.dtypesize, &slot, 1);
+                var source = (byte*)scalar.Address + scalar.Shape.offset * scalar.dtypesize;
+                if (resultType == NPTypeCode.Complex && op is BinaryOp.Add or BinaryOp.Subtract or BinaryOp.Multiply)
+                {
+                    // The bulk cast emitter has no real-to-complex loop.
+                    // Pack the one value with the iterator's own conversion
+                    // instead of allocating a temporary 0-d complex array.
+                    NDIterCasting.ConvertValue(source, &slot, scalar.typecode, resultType);
+                }
+                else
+                {
+                    var cast = DirectILKernelGenerator.TryGetCastKernel(scalar.typecode, resultType);
+                    if (cast is null) return null;
+                    cast(source, &slot, 1);
+                }
             }
 
             Shape resultShape = CanonicalResultShape(arrShape, isF);
@@ -865,7 +916,8 @@ namespace NumSharp.Backends
         private NDArray NewBinaryResult(BinaryOp op, NPTypeCode type, Shape shape)
             => shape.size >= Unmanaged.Pooling.SizeBucketedBufferPool.MaxPoolableBytes / 16 &&
                op is BinaryOp.Add or BinaryOp.Subtract or BinaryOp.Multiply or BinaryOp.Divide or
-                     BinaryOp.Mod or BinaryOp.FloorDivide or BinaryOp.ATan2
+                     BinaryOp.Mod or BinaryOp.FloorDivide or BinaryOp.ATan2 or
+                     BinaryOp.BitwiseAnd or BinaryOp.BitwiseOr or BinaryOp.BitwiseXor
                 ? NDArray.NewNumericOverwriteBuffer(type, shape, this)
                 : NewArray(type, shape, false);
 
