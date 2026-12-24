@@ -9,10 +9,10 @@ The [82-function screen](journey5-float64-priority.csv) starts with the function
 | Priority | Investigation | Functions | Worker2 excess ms | Status |
 | ---: | --- | ---: | ---: | --- |
 | 1 | Large destinations and flat scans | 19 | 578.30 | Implemented and timed on worker1. Recheck on worker2 after the official campaign. |
-| 2 | Angles | 5 | 157.74 | Separate allocator misses from vector math on worker2. Start with `arctan2`, `arccos` and `arcsin`. |
-| 3 | FFT | 8 | 125.29 | Compare transforms by axis and isolate layout conversion. The 1000 × 1000 fixtures fit below the large-block limit. |
-| 4 | Hyperbolic functions | 5 | 44.13 | Profile `arccosh` and `arcsinh` on worker2 at 100K and 10M. |
-| 5 | Sort and set operations | 5 | 40.82 | Start with the common ordering path of `sort` and `sort_complex` at 1M. |
+| 2 | Angles | 5 | 157.74 | [Measured](journey5-float64-waves.md) on worker1 and locally. AVX arctan2 and Linux atan, diagonal angles and repeated values. |
+| 3 | FFT | 8 | 125.29 | [Measured](journey5-float64-waves.md) on both hosts. Independent lines batch together. Single transforms remain separate controls. |
+| 4 | Hyperbolic functions | 5 | 44.13 | [Measured](journey5-float64-waves.md) on both hosts. Periodic and low-cardinality data benefit. Random inputs remain open. |
+| 5 | Sort and set operations | 5 | 40.82 | [Measured](journey5-float64-waves.md) on both hosts. Three-pass high words, AVX partition scans and sorted membership. |
 | 6 | Permutation | 1 | 25.61 | Separate copy, random draws and swaps. The 10M tier uses 1M values. |
 | 7 | Covariance and correlation | 2 | 7.76 | Check shared centering and dot product costs. |
 | 8 | Logs and exponentials | 7 | 1.71 | Check small and medium sizes independently of large output reuse. |
