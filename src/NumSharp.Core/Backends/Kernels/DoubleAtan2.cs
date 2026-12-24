@@ -92,8 +92,16 @@ namespace NumSharp.Backends.Kernels
 
                     // Stop at a dense run of exceptions. Exact axis angles
                     // need only the sign bits. Leave the rest to the host loop.
-                    if (BitOperations.PopCount(uncertain) > 24)
+                    int repairs = BitOperations.PopCount(uncertain);
+                    if (repairs > 24)
                         return x == null ? i : i + AxisPrefix(y + i, x + i, dst + i, count - i);
+#if NET8_0
+                    // On the older AVX loop a near-horizontal stream with mixed
+                    // signs can require scalar repair in half the lanes. Sample
+                    // only the opening block so isolated outliers deep in a long
+                    // run cannot switch all remaining ordinary values to scalar.
+                    if (i == 0 && x != null && repairs > 12) return 0;
+#endif
                     while (uncertain != 0)
                     {
                         long at = i + BitOperations.TrailingZeroCount(uncertain);
