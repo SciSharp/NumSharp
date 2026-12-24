@@ -1,6 +1,7 @@
 using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
 using static NumSharp.Backends.Kernels.LogReductionData;
@@ -13,9 +14,9 @@ namespace NumSharp.Backends.Kernels;
 /// Vectorize the two scalar reductions for inverse hyperbolic functions.
 /// Near zero the low part of 1+x participates in the final rounding.
 /// Beyond two the reduction uses the ordinary logarithm instead.
-/// Only used with an independent destination on matching Linux hosts.
+/// Only used with an independent destination on a matching host.
 /// </summary>
-internal static unsafe class DoubleInverseHyperbolic
+internal static unsafe partial class DoubleInverseHyperbolic
 {
     private interface IOperation { static abstract UnaryOp Op { get; } }
     private readonly struct Sinh : IOperation { public static UnaryOp Op => UnaryOp.Asinh; }
@@ -23,8 +24,17 @@ internal static unsafe class DoubleInverseHyperbolic
     private readonly struct Tanh : IOperation { public static UnaryOp Op => UnaryOp.Atanh; }
 
     internal static bool Supports(UnaryOp op)
-        => op is (UnaryOp.Asinh or UnaryOp.Acosh or UnaryOp.Atanh) && Avx512DQ.IsSupported &&
-           Logarithms.Supported(UnaryOp.Log, NPTypeCode.Double) && Host.Matches;
+        => op is (UnaryOp.Asinh or UnaryOp.Acosh or UnaryOp.Atanh) &&
+           (UseWide || UseFour) && Host.Matches;
+
+    private static bool UseWide => Avx512DQ.IsSupported && Logarithms.Supported(UnaryOp.Log, NPTypeCode.Double);
+
+    // The Linux reduction below models the unfused libm path. A runtime
+    // switch can hide FMA from managed code while libc still uses it, so
+    // check the actual rounding on the host before enabling it.
+    private static bool UseFour => Avx.IsSupported &&
+        (RuntimeInformation.RuntimeIdentifier == "win-x64" ||
+         !Fma.IsSupported && RuntimeInformation.RuntimeIdentifier == "linux-x64");
 
     private static class Host
     {
@@ -43,15 +53,33 @@ internal static unsafe class DoubleInverseHyperbolic
             for (int i = 0; i < values.Length; i++)
                 src[i] = T.Op == UnaryOp.Atanh ? values[i] :
                     (T.Op == UnaryOp.Acosh ? 1 : 0) + values[i] * (i < 16 ? 1 : 8);
-            Run<T>(src, dst, values.Length);
+            if (UseWide)
+                Run<T>(src, dst, values.Length);
+            else if (RunFour<T>(src, dst, values.Length) != values.Length)
+                return false;
             for (int i = 0; i < values.Length; i++)
                 if (dst[i] != Scalar(src[i], T.Op)) return false;
             return true;
         }
     }
 
-    internal static bool TryApply(double* src, double* dst, long n, UnaryOp op)
+    internal static bool TryApply(double* src, double* dst, long n, UnaryOp op, bool first = true)
     {
+        if (!UseWide)
+        {
+            long done = op switch
+            {
+                UnaryOp.Asinh => RunFour<Sinh>(src, dst, n),
+                UnaryOp.Acosh => RunFour<Cosh>(src, dst, n),
+                UnaryOp.Atanh => RunFour<Tanh>(src, dst, n),
+                _ => 0
+            };
+            // Rejecting a later tile would restart the entire array. Finish
+            // short tails and later scalar tiles on their current destination.
+            if (done == 0 && first && n >= 4) return false;
+            for (long i = done; i < n; i++) dst[i] = Scalar(src[i], op);
+            return true;
+        }
         if (n >= V.Count)
         {
             var x = Vector512.Load(src);

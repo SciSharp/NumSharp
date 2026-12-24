@@ -2,6 +2,8 @@
 
 **2026-12-24 · Branch `perf/journey5-f64-2412` · Engine through `41a88a73`**
 
+Merged into journey5 at `9a78ab9f`. The [dense hyperbolic follow-up](journey5-dense-hyperbolic.md) measures the continuous-input cases left open by this series.
+
 Worker1 gained the most on `arctan2`. All 13 float64 layouts improved on both runtimes. The workstation already had AVX2 and FMA. Its repeatable gains came from short vectors and equal magnitudes. The other large cross-host win was running independent Fourier lines together.
 
 The [worker2 screen](journey5-float64-priority.csv) selected the 23 functions below. The frozen engine is `961b3c18`, which already includes [large-result reuse](journey5-float64-reuse.md) over journey5 at `1823dc52`. No measurements in this report come from the live worker2 campaign. Its host and the journey5 checkout were left alone.

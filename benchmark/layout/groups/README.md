@@ -7,6 +7,42 @@ Use this probe to reproduce the **layout and edge cases** or compare a proposed 
 The separate broad screen is a snapshot of the paired benchmark. Its group mapping and timings are
 in [cross-host-screen.csv](../../../docs/plans/cross-host-screen.csv).
 
+## Continuous float64 hyperbolic inputs
+
+The [dense study](../../../docs/plans/journey5-dense-hyperbolic.md) uses
+`9a78ab9f` as baseline. Use the same two-copy Release setup as the next section,
+with NumPy 2.5.4 and two CPUs pinned per host. In an empty run directory,
+`$tools` is the absolute path to this directory, `$data` is the parent results
+directory and `$machine` is `worker1` or `local`. Set `$old` and `$new` to the
+two GroupProbe.dll paths for runtime `$fx` (`8` or `10`). Use identical probe
+assemblies and separate copies of NumSharp.dll.
+
+```powershell
+$env:DOTNET_TieredCompilation = '0'
+$env:DOTNET_ReadyToRun = '0'
+$pair = @(2, 4)  # 6, 8 on worker1
+$outdir = "$data/$machine"
+New-Item -ItemType Directory -Force $outdir | Out-Null
+python -B "$tools/dense_hyperbolic.py"
+foreach ($job in 'check','dense','dense_b','layouts','layouts_b','controls','controls_b') {
+    $name = $job -replace '_b$',''
+    $opts = @('--rounds','7','--ms','5')
+    if ($name -eq 'check') { $opts = @('--check-only') }
+    if ($name -eq 'dense') { $opts = @('--rounds','11','--ms','12') }
+    if ($job.EndsWith('_b')) { $opts += '--reverse' }
+    python -B "$tools/confirm15.py" "$outdir/h2-$job-$fx.jsonl" --dense-hyperbolic --ids "$name.txt" --cpus @pair --dll $new --previous $old @opts
+    if ($LASTEXITCODE) { throw "Failed $job" }
+}
+# Once both hosts and runtimes have been collected
+python -B "$tools/summarize_dense_hyperbolic.py" $data "$data/summary.csv"
+# On each matching host using the second NumPy environment
+python -B "$tools/replay_dense_hyperbolic.py" "$outdir/h2-check-8.jsonl" "$outdir/h2-check-10.jsonl"
+```
+
+Use `NUMSHARP_DEBUG_GUARD_PAGES=1` for the Windows check-only run and unset it
+before timing. The paired aggregator verifies the input and output digests,
+metadata, CPU affinity, order and engine hashes before computing ratios.
+
 ## Float64 priorities 2–5
 
 The [float64 plan](../../../docs/plans/journey5-float64-waves.md) compares against `961b3c18`.

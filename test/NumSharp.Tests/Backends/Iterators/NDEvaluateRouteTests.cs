@@ -182,15 +182,46 @@ namespace NumSharp.Tests.Backends.Iterators
                              (new[] { NPTypeCode.Int32, NPTypeCode.UInt32, NPTypeCode.UInt64 }, $"{byIntegers} {ofIntegers}"), (new[] { NPTypeCode.Int64 }, $"{byIntegers} {ofIntegers} right_shift"),
                              (new[] { NPTypeCode.Half }, "round(1) round(-1) isposinf isneginf signbit nextafter"),
                              (new[] { NPTypeCode.Single }, "cbrt arcsin arccos fmod arctan2 nextafter logaddexp logaddexp2"),
-                             (new[] { NPTypeCode.Double }, "cbrt exp expm1 log log2 log10 log1p sin cos tan sinh cosh arccos arctan arcsinh arccosh arctanh fmod nextafter logaddexp logaddexp2"),
+                             (new[] { NPTypeCode.Double }, "cbrt exp expm1 log log2 log10 log1p sin cos tan arccos arctan fmod nextafter logaddexp logaddexp2"),
                          })
                     foreach (var dtype in dtypes)
                         alone[dtype].Except(rounded).Should().BeEquivalentTo(expected.Split(' ').Except(rounded), "one element after another: {0}", dtype);
+
+                better[NPTypeCode.Double].Should().Contain("sinh cosh arcsinh arccosh arctanh".Split(' '));
 
                 // Neither has vectors, so for these two the exceptions are the functions with a loop of the engine.
                 better[NPTypeCode.Complex].Should().BeEquivalentTo("isnan isinf isfinite real imag add subtract multiply greater less_equal equal not_equal".Split(' '), "complex128");
                 better[NPTypeCode.Char].Except(rounded).Should().BeEquivalentTo(("sqrt cbrt exp exp2 expm1 log log2 log10 log1p sin cos tan sinh cosh tanh arcsin arccos arctan arcsinh arccosh arctanh deg2rad rad2deg rint fabs "
                     + "reciprocal sign spacing bitwise_count angle logical_not round(-1) divide mod floor_divide arctan2 hypot heaviside copysign greater less_equal equal not_equal logical_and logical_or logical_xor").Split(' ').Except(rounded), "char");
+            }
+        }
+
+        [NDScoped]
+        [TestMethod]
+        public void DenseHyperbolicNodes_PreserveHostBitsAcrossTheTileTail()
+        {
+            var rng = new System.Random(4159);
+            foreach (var (name, _, node) in OfOne)
+            {
+                Func<double, double> scalar = name switch
+                {
+                    "sinh" => System.Math.Sinh,
+                    "cosh" => System.Math.Cosh,
+                    "arcsinh" => System.Math.Asinh,
+                    "arccosh" => System.Math.Acosh,
+                    "arctanh" => System.Math.Atanh,
+                    _ => null
+                };
+                if (scalar is null) continue;
+                double[] input = Enumerable.Range(0, 8193)
+                    .Select(_ => name == "arccosh" ? 1 + 8 * rng.NextDouble() : 2 * rng.NextDouble() - 1).ToArray();
+                input[513] = -0.0;
+                input[4087] = double.PositiveInfinity;
+                var expected = input.Select(scalar).Select(BitConverter.DoubleToInt64Bits).ToArray();
+                using var a = np.array(input);
+                using var actual = With(NDExprKernels.Divided, () => np.evaluate(node(a)));
+                Assert.AreEqual(NPTypeCode.Double, actual.typecode);
+                CollectionAssert.AreEqual(expected, actual.ToArray<double>().Select(BitConverter.DoubleToInt64Bits).ToArray(), name);
             }
         }
 

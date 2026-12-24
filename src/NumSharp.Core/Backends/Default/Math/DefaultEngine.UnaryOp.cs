@@ -749,8 +749,10 @@ namespace NumSharp.Backends
                  (inputType == NPTypeCode.Double && SupportsWideAngles(op)) ||
                  Logarithms.IsLog(op) || Exponentials.IsExp(op)) &&
                 inputType == outputType && inputType is NPTypeCode.Double or NPTypeCode.Single &&
-                DirectILKernelGenerator.Enabled && System.Runtime.Intrinsics.X86.Avx2.IsSupported &&
-                System.Runtime.Intrinsics.X86.Fma.IsSupported && !nd.Shape.IsBroadcasted && !inputStrictF &&
+                DirectILKernelGenerator.Enabled && !nd.Shape.IsBroadcasted && !inputStrictF &&
+                ((System.Runtime.Intrinsics.X86.Avx2.IsSupported && System.Runtime.Intrinsics.X86.Fma.IsSupported) ||
+                 (inputType == NPTypeCode.Double &&
+                  op is UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Asinh or UnaryOp.Acosh or UnaryOp.Atanh)) &&
                 resultShape.IsContiguous && nd.ndim is 1 or 2 && nd.size >= 512 && nd.Shape.dimensions[^1] >= 64)
             {
                 bool enabled = (inputType == NPTypeCode.Single && SingleAngles.Supports(op)) ||
@@ -930,7 +932,7 @@ namespace NumSharp.Backends
                 if (typeof(T) == typeof(float) && SingleAngles.Supports(operation))
                     return SingleAngles.TryApply((float*)src, (float*)dst, length, operation);
                 if (typeof(T) == typeof(double) && SupportsWideAngles(operation))
-                    return ApplyWideAngles(operation, (double*)src, (double*)dst, length);
+                    return ApplyWideAngles(operation, (double*)src, (double*)dst, length, first);
                 if (operation == UnaryOp.Cbrt)
                 {
                     CubeRoots.Run(src, dst, length);
@@ -958,12 +960,12 @@ namespace NumSharp.Backends
             _ => DoubleInverseHyperbolic.Supports(op)
         };
 
-        private static unsafe bool ApplyWideAngles(UnaryOp op, double* src, double* dst, long n) => op switch
+        private static unsafe bool ApplyWideAngles(UnaryOp op, double* src, double* dst, long n, bool first = true) => op switch
         {
             UnaryOp.Tan => DoubleTangent.TryApply(src, dst, n),
             UnaryOp.ACos => DoubleAsin.TryAcos(src, dst, n),
             UnaryOp.ATan => DoubleAtan2.TryAtan(src, dst, n),
-            _ => DoubleInverseHyperbolic.TryApply(src, dst, n, op)
+            _ => DoubleInverseHyperbolic.TryApply(src, dst, n, op, first)
         };
 
         // Only the allocating, unmasked path above can reuse a result. The unbuffered
