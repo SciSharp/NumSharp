@@ -441,27 +441,26 @@ namespace NumSharp.Tests
         // ======================================================================================================
 
         // ======================================================================================================
-        //  GROUP 8 — NumPy's compiled pairwise_sum picks a NaN by operand order; the emitted folds pick another.
+        //  GROUP 8 — NumPy's compiled pairwise_sum picks a NaN by operand order. The real folds pick the same one since
+        //  2026-12-24; the complex fold still picks another.
         // ======================================================================================================
 
         /// <summary>
-        ///     A flat <c>np.sum</c> of SEVERAL NaNs must return the NaN NumPy's compiled <c>pairwise_sum</c> keeps: the
+        ///     Regression pin (fixed 2026-12-24): a flat <c>np.sum</c> of SEVERAL NaNs returns the NaN NumPy's compiled <c>pairwise_sum</c> keeps: the
         ///     win-amd64 wheel (MSVC) keeps the ACCUMULATOR's NaN in the leaf loop (<c>r[k] += a[i+k]</c>), the SECOND
         ///     operand's in the tree combine <c>((r0+r1)+(r2+r3)) + ((r4+r5)+(r6+r7))</c>, the accumulator's in the tail
         ///     and the right half's in <c>left + right</c>. So eight NaNs with payloads 1..8 sum to payload 8 (lane 7
-        ///     wins the combine), and 130 to payload 72 (the right leaf's lane-7 seed, element 71). NumSharp returns
-        ///     payload 1 for both: the emitted combine keeps the first operand's NaN.
+        ///     wins the combine), and 130 to payload 72 (the right leaf's lane-7 seed, element 71). NumSharp returned
+        ///     payload 1 for both: the emitted combine kept the first operand's NaN.
         /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception for another payload.</exception>
         /// <remarks>
-        ///     The flat sum's ORDER is NumPy's since the exact add.reduce engine (<c>NumPyAddReduce</c>), so only the
-        ///     NaN choice inside each add differs. The value is NaN either way, and the fuzz oracle tokenizes float NaN,
-        ///     so nothing else sees it. Fix: give the folds' tree combine and the recursion's <c>left + right</c> the
-        ///     explicit NaN priority the add / multiply kernels already carry
-        ///     (<c>DirectILKernelGenerator.NaNOperandOrder.cs</c>), and check that RyuJIT keeps the leaf loop's
-        ///     <c>Add(acc, x)</c> operand order. Linux NumPy (GCC) orders the operands differently — this pin is
-        ///     NumPy's win-amd64 answer, like the add / multiply NaN-order pins.
+        ///     Every addition of the folds names the operand to keep now (<c>ILKernelGenerator.AddPartialSums</c> /
+        ///     <c>AddElement</c>), and a leaf whose vectors cannot is added again when its sum is a NaN;
+        ///     <c>PairwiseSumNaNTests</c> covers every length, stride and dtype. Linux NumPy (GCC) orders the operands
+        ///     differently — this pin is NumPy's win-amd64 answer, like the add / multiply NaN-order pins.
         /// </remarks>
-        [TestMethod, OpenBugs]
+        [TestMethod]
         public void Sum_SeveralNaNs_KeepsTheNaNNumPysCompiledPairwiseSumKeeps()
         {
             static NDArray NaNs64(int n)
@@ -523,29 +522,27 @@ namespace NumSharp.Tests
         }
 
         // ======================================================================================================
-        //  GROUP 9 — an axis sum in a CAST loop whose rows are longer than np.getbufsize(). NumPy buffers the cast
-        //  operand in fills of the buffer size, and a fill splits a pinned row (the reduced axis innermost): the
-        //  row's sum is out += pairwise(part) per fill. NumSharp's cast-loop axis route sums each row in one call.
+        //  GROUP 9 — an axis sum in a CAST loop whose rows are longer than np.getbufsize(): FIXED 2026-12-22. NumPy buffers
+        //  the cast operand in fills of the buffer size, and a fill splits a pinned row (the reduced axis innermost): the
+        //  row's sum is out += pairwise(part) per fill. NumSharp's cast-loop axis route summed each row in one call.
         // ======================================================================================================
 
         /// <summary>
-        ///     <c>np.sum(x, axis=1, dtype=np.float32)</c> of a float64 <c>(8, 25)</c> array under <c>np.setbufsize(16)</c>
-        ///     splits each 25-element row across two buffer fills, as NumPy does (<c>out += pairwise(16 elements)</c>, then
-        ///     <c>out += pairwise(9)</c>). NumSharp sums each row in one pairwise call, which is NumPy's answer only while a
-        ///     row fits one buffer (the default 8192), so three of the eight sums are 1 ULP off. <c>np.var</c> /
-        ///     <c>np.std</c> with the same <c>dtype=</c> inherit it: both sums of NumPy's <c>_var</c> are such cast loops.
+        ///     Regression pin (fixed 2026-12-22, <c>d1b886b2</c>): <c>np.sum(x, axis=1, dtype=np.float32)</c> of a float64 <c>(8, 25)</c>
+        ///     array under <c>np.setbufsize(16)</c> splits each 25-element row across two buffer fills, as NumPy does (<c>out +=
+        ///     pairwise(16 elements)</c>, then <c>out += pairwise(9)</c>). NumSharp summed each row in one pairwise call, which is
+        ///     NumPy's answer only while a row fits one buffer (the default 8192), so three of the eight sums were 1 ULP off.
+        ///     <c>np.var</c> / <c>np.std</c> with the same <c>dtype=</c> inherited it: both sums of NumPy's <c>_var</c> are such cast
+        ///     loops.
         /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception for other bits.</exception>
         /// <remarks>
-        ///     Root cause: <c>Default.Reduction.Add.cs</c> <c>ReduceAddInCastLoop</c>'s axis route casts blocks along the
-        ///     outermost kept axis and sums each reduced row in one pairwise call; NumPy's fills come from
-        ///     <c>npyiter_find_buffering_setup</c> (<c>.claude/rules/reductions.md</c> lists it among np.sum's open
-        ///     residuals: an axis reduction in a cast loop whose reduced runs exceed the buffer). Found by the varstd oracle
-        ///     tier's section B (2026-10-05, plan <c>docs/plans/api-parameter-parity.md</c> A2), which carves these cells
-        ///     (<c>gen_oracle.gen_varstd</c>, "pinned row longer than the buffer") and names this test. NumPy 2.4.2's
-        ///     default-buffer answers, which NumSharp gives today, differ from these at elements 1, 6 and 7 (sum) and
-        ///     element 5 (var).
+        ///     <c>Default.Reduction.Add.cs</c> <c>ReduceAddInCastLoop</c> casts and adds one fill at a time. Found by the varstd oracle
+        ///     tier's section B (2026-10-05, plan <c>docs/plans/api-parameter-parity.md</c> X6), which holds these cells since
+        ///     2026-12-24, as do the nanvarstd, mean_loops and nanmean tiers. NumPy's default-buffer answers differ from these at
+        ///     elements 1, 6 and 7 (sum) and element 5 (var).
         /// </remarks>
-        [TestMethod, OpenBugs]
+        [TestMethod]
         public void Sum_CastLoopAxis_RowLongerThanTheBuffer_SplitsAcrossFills()
         {
             var fails = new List<string>();

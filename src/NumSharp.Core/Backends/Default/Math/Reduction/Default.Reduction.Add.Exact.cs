@@ -690,8 +690,8 @@ namespace NumSharp.Backends
         private static readonly Accumulate s_complex = AccumulateComplex;
 
         /// <summary>
-        ///     DOUBLE_add's reduce step: <c>*acc += DOUBLE_pairwise_sum(call)</c>. The SIMD fold when the host has one,
-        ///     else the scalar port — the same bits.
+        ///     DOUBLE_add's reduce step: <c>*acc += DOUBLE_pairwise_sum(call)</c>, of two NaNs the call's. The SIMD fold when the
+        ///     host has one, else the scalar port — the same bits.
         /// </summary>
         /// <param name="a">The call's first float64.</param>
         /// <param name="n">Element count.</param>
@@ -701,7 +701,7 @@ namespace NumSharp.Backends
         {
             var fold = ILKernelGenerator.TryGetPairwiseFoldDouble();
             double s = fold != null ? fold(a, n, stride) : ILKernelGenerator.PairwiseFold((double*)a, n, stride);
-            *(double*)acc = *(double*)acc + s;
+            *(double*)acc = ILKernelGenerator.AddPartialSums(*(double*)acc, s);
         }
 
         /// <summary>FLOAT_add's reduce step: <c>*acc += FLOAT_pairwise_sum(call)</c>, accumulated in float32.</summary>
@@ -713,7 +713,7 @@ namespace NumSharp.Backends
         {
             var fold = ILKernelGenerator.TryGetPairwiseFoldSingle();
             float s = fold != null ? fold(a, n, stride) : ILKernelGenerator.PairwiseFold((float*)a, n, stride);
-            *(float*)acc = *(float*)acc + s;
+            *(float*)acc = ILKernelGenerator.AddPartialSums(*(float*)acc, s);
         }
 
         /// <summary>
@@ -728,7 +728,7 @@ namespace NumSharp.Backends
         private static void AccumulateHalf(byte* a, long n, long stride, byte* acc)
         {
             float s = ILKernelGenerator.PairwiseFoldHalf((ushort*)a, n, stride);
-            float io1 = DirectILKernelGenerator.HalfToFloatScalarExact(*(ushort*)acc) + s;
+            float io1 = ILKernelGenerator.AddPartialSums(DirectILKernelGenerator.HalfToFloatScalarExact(*(ushort*)acc), s);
             *(ushort*)acc = DirectILKernelGenerator.SingleToHalfBits(io1);
         }
 

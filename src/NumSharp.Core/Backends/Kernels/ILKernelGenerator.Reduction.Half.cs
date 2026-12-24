@@ -72,7 +72,7 @@ namespace NumSharp.Backends.Kernels
             if (n < 8)
             {
                 float res = -0.0f; // seed -0 (NumPy: summing only -0 must stay -0)
-                for (long i = 0; i < n; i++) res += DirectILKernelGenerator.HalfToFloatScalarExact(a[i * stride]);
+                for (long i = 0; i < n; i++) res = AddElement(res, HW(a, i, stride));
                 return res;
             }
             if (n <= 128)
@@ -83,23 +83,61 @@ namespace NumSharp.Backends.Kernels
                     long i = 8, end = n - (n % 8);
                     for (; i < end; i += 8) acc = Avx.Add(acc, GatherWiden8(a + i * stride, stride));
                     float res = CombineHalfLeaf(acc);
-                    for (; i < n; i++) res += DirectILKernelGenerator.HalfToFloatScalarExact(a[i * stride]);
-                    return res;
+                    for (; i < n; i++) res = AddElement(res, HW(a, i, stride));
+                    return float.IsNaN(res) ? HalfLeafKeepingNaN(a, n, stride) : res;
                 }
-                float r0 = HW(a, 0, stride), r1 = HW(a, 1, stride), r2 = HW(a, 2, stride), r3 = HW(a, 3, stride),
-                      r4 = HW(a, 4, stride), r5 = HW(a, 5, stride), r6 = HW(a, 6, stride), r7 = HW(a, 7, stride);
-                long j = 8, lim = n - (n % 8);
-                for (; j < lim; j += 8)
-                {
-                    r0 += HW(a, j, stride); r1 += HW(a, j + 1, stride); r2 += HW(a, j + 2, stride); r3 += HW(a, j + 3, stride);
-                    r4 += HW(a, j + 4, stride); r5 += HW(a, j + 5, stride); r6 += HW(a, j + 6, stride); r7 += HW(a, j + 7, stride);
-                }
-                float sres = ((r0 + r1) + (r2 + r3)) + ((r4 + r5) + (r6 + r7));
-                for (; j < n; j++) sres += HW(a, j, stride);
-                return sres;
+                return HalfLeafByElement(a, n, stride);
             }
             long n2 = n / 2; n2 -= n2 % 8;
-            return PairwiseFoldHalfStrided(a, n2, stride) + PairwiseFoldHalfStrided(a + n2 * stride, n - n2, stride);
+            return AddPartialSums(PairwiseFoldHalfStrided(a, n2, stride), PairwiseFoldHalfStrided(a + n2 * stride, n - n2, stride));
+        }
+
+        /// <summary>
+        /// A vector leaf of <see cref="PairwiseFoldHalf"/> once more, for one whose sum is a NaN: every addition keeps the NaN that
+        /// NumPy's does.
+        /// </summary>
+        /// <param name="a">Address of logical element 0.</param>
+        /// <param name="n">Element count, 8 to 128.</param>
+        /// <param name="stride">Distance between consecutive elements, in elements.</param>
+        /// <returns>The leaf's sum.</returns>
+        /// <remarks>The vector leaves add a widened block, which is in a register, and the JIT exchanges the operands of such an addition as
+        /// it likes (for a gathered block since .NET 10): an element's NaN then beats the accumulator's. Their sum tells them that there
+        /// is a NaN.</remarks>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe float HalfLeafKeepingNaN(ushort* a, long n, long stride)
+        {
+            bool run = stride is 1 or -1 or 2;
+            var acc = run ? HalfBlock8(a, 0, stride) : GatherWiden8(a, stride);
+            long i = 8, end = n - (n % 8);
+            for (; i < end; i += 8)
+                acc = AddElements(acc, run ? HalfBlock8(a, i, stride) : GatherWiden8(a + i * stride, stride));
+            float res = CombineHalfLeaf(acc);
+            for (; i < n; i++) res = AddElement(res, HW(a, i, stride));
+            return res;
+        }
+
+        /// <summary>
+        /// The leaf of <see cref="PairwiseFoldHalf"/> (8 to 128 elements) on a host without AVX2: eight float32 accumulators, one element
+        /// after another.
+        /// </summary>
+        /// <param name="a">Address of logical element 0.</param>
+        /// <param name="n">Element count.</param>
+        /// <param name="stride">Distance between consecutive elements, in elements.</param>
+        /// <returns>The leaf's sum; of several NaNs NumPy's.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe float HalfLeafByElement(ushort* a, long n, long stride)
+        {
+            float r0 = HW(a, 0, stride), r1 = HW(a, 1, stride), r2 = HW(a, 2, stride), r3 = HW(a, 3, stride),
+                  r4 = HW(a, 4, stride), r5 = HW(a, 5, stride), r6 = HW(a, 6, stride), r7 = HW(a, 7, stride);
+            long i = 8, end = n - (n % 8);
+            for (; i < end; i += 8)
+            {
+                r0 = AddElement(r0, HW(a, i, stride)); r1 = AddElement(r1, HW(a, i + 1, stride)); r2 = AddElement(r2, HW(a, i + 2, stride)); r3 = AddElement(r3, HW(a, i + 3, stride));
+                r4 = AddElement(r4, HW(a, i + 4, stride)); r5 = AddElement(r5, HW(a, i + 5, stride)); r6 = AddElement(r6, HW(a, i + 6, stride)); r7 = AddElement(r7, HW(a, i + 7, stride));
+            }
+            float res = AddPartialSums(AddPartialSums(AddPartialSums(r0, r1), AddPartialSums(r2, r3)), AddPartialSums(AddPartialSums(r4, r5), AddPartialSums(r6, r7)));
+            for (; i < n; i++) res = AddElement(res, HW(a, i, stride));
+            return res;
         }
 
         /// <summary>
@@ -119,7 +157,7 @@ namespace NumSharp.Backends.Kernels
             if (n < 8)
             {
                 float res = -0.0f;
-                for (long i = 0; i < n; i++) res += DirectILKernelGenerator.HalfToFloatScalarExact(a[i * step]);
+                for (long i = 0; i < n; i++) res = AddElement(res, HW(a, i, step));
                 return res;
             }
             if (n <= 128)
@@ -128,8 +166,8 @@ namespace NumSharp.Backends.Kernels
                 long i = 8, end = n - (n % 8);
                 for (; i < end; i += 8) acc = Avx.Add(acc, HalfBlock8(a, i, step));
                 float res = CombineHalfLeaf(acc);
-                for (; i < n; i++) res += DirectILKernelGenerator.HalfToFloatScalarExact(a[i * step]);
-                return res;
+                for (; i < n; i++) res = AddElement(res, HW(a, i, step));
+                return float.IsNaN(res) ? HalfLeafKeepingNaN(a, n, step) : res;
             }
             long n2 = n / 2; n2 -= n2 % 8;
             long nr = n - n2;
@@ -146,19 +184,23 @@ namespace NumSharp.Backends.Kernels
                 for (; i < end; i += 8) y = Avx.Add(y, HalfBlock8(b, i, step));
                 float left = CombineHalfLeaf(x);
                 float right = CombineHalfLeaf(y);
-                for (; i < nr; i++) right += DirectILKernelGenerator.HalfToFloatScalarExact(b[i * step]);
-                return left + right;
+                for (; i < nr; i++) right = AddElement(right, HW(b, i, step));
+                if (float.IsNaN(left)) left = HalfLeafKeepingNaN(a, n2, step);
+                if (float.IsNaN(right)) right = HalfLeafKeepingNaN(b, nr, step);
+                return AddPartialSums(left, right);
             }
-            return PairwiseFoldHalfRun(a, n2, step) + PairwiseFoldHalfRun(b, nr, step);
+            return AddPartialSums(PairwiseFoldHalfRun(a, n2, step), PairwiseFoldHalfRun(b, nr, step));
         }
 
-        /// <summary>NumPy's leaf combine of the eight float32 accumulators: <c>((r0+r1)+(r2+r3)) + ((r4+r5)+(r6+r7))</c>.</summary>
+        /// <summary>NumPy's leaf combine of the eight float32 accumulators: <c>((r0+r1)+(r2+r3)) + ((r4+r5)+(r6+r7))</c>, of two NaNs
+        /// the later accumulator's (<see cref="AddPartialSums(float, float)"/>).</summary>
         /// <param name="acc">Lane k holds r[k].</param>
         /// <returns>The leaf sum before its tail.</returns>
         [MethodImpl(OptimizeAndInline)]
         private static float CombineHalfLeaf(Vector256<float> acc)
-            => ((acc.GetElement(0) + acc.GetElement(1)) + (acc.GetElement(2) + acc.GetElement(3)))
-             + ((acc.GetElement(4) + acc.GetElement(5)) + (acc.GetElement(6) + acc.GetElement(7)));
+            => AddPartialSums(
+                AddPartialSums(AddPartialSums(acc.GetElement(0), acc.GetElement(1)), AddPartialSums(acc.GetElement(2), acc.GetElement(3))),
+                AddPartialSums(AddPartialSums(acc.GetElement(4), acc.GetElement(5)), AddPartialSums(acc.GetElement(6), acc.GetElement(7))));
 
         /// <summary>Word shuffle reversing eight float16 lanes (lane k ← lane 7-k).</summary>
         private static readonly Vector128<byte> s_halfReverseWords = Vector128.Create((byte)14, 15, 12, 13, 10, 11, 8, 9, 6, 7, 4, 5, 2, 3, 0, 1);
@@ -230,6 +272,11 @@ namespace NumSharp.Backends.Kernels
             return Avx.Or(sc, si);
         }
 
+        /// <summary>Element <paramref name="i"/> of a run, widened to float32 exactly.</summary>
+        /// <param name="a">The run's element 0.</param>
+        /// <param name="i">The element's number.</param>
+        /// <param name="stride">Distance between consecutive elements, in elements.</param>
+        /// <returns>The value; a NaN keeps its payload and stays signalling.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static unsafe float HW(ushort* a, long i, long stride)
             => DirectILKernelGenerator.HalfToFloatScalarExact(a[i * stride]);

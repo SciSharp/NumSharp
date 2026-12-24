@@ -223,16 +223,20 @@ makes is part of the answer:
   operation maximum which has no identity` from `np.max` / `np.min` / `np.nanmax` / `np.nanmin` / `np.ptp` and
   np.evaluate's `Min` / `Max`; `attempt to get argmax of an empty sequence` from `np.argmax` / `np.argmin`); `ValueError`
   derives from `ArgumentException`, so a handler for that still catches it.
-- Open: a sum of SEVERAL NaNs keeps another NaN's payload (MSVC's `pairwise_sum` operand order; an `[OpenBugs]` pin; a
-  complex128 short run chooses its NaN per part, group 8); the plain C-contiguous sum along an OUTER axis keeps a
-  column's FIRST NaN where NumPy's elementwise add keeps the later row's (the axis kernel's slab fold, `[OpenBugs]` group
-  15); the reduce step `*acc += pairwise_sum(call)` (`AccumulateDouble` / `AccumulateSingle`) leaves the NaN of NaN + NaN
-  to the JIT, so a Debug build keeps the pairwise sum's NaN where NumPy and a Release build keep the accumulator's (NL8,
-  `OpenBugs.NpLayer.cs`); an axis reduction in a
-  cast loop whose reduced runs exceed the buffer splits differently from NumPy
-  (`OpenBugsReductionTests.Sum_CastLoopAxis_RowLongerThanTheBuffer_SplitsAcrossFills`; `np.var`/`np.std` with `dtype=`
-  inherit it), except when the axis leaves ONE output (a 1-D operand's only axis, or siblings all of extent 1), which
-  NumPy runs as the flat schedule and so does NumSharp (`TryExactOneOutputAxisSum`), a one-output reversed axis included.
+- A sum of SEVERAL NaNs keeps NumPy's (win-amd64) for float16, float32 and float64: in the pairwise sum an accumulator's
+  beside an element, the RIGHT one's in the tree over the eight accumulators, for the two halves of a run and for a total
+  beside a later run. Every scalar addition of the folds names it (`ILKernelGenerator.AddElement` / `AddPartialSums`:
+  `Sse2.AddScalar` is not commutative, so no JIT exchanges its operands; .NET 11 does exchange those of a plain `+`). A
+  VECTOR addition keeps the accumulator's only beside a memory operand; between two registers (a reversed or stepped block,
+  a widened float16 one) the JIT exchanges the operands since .NET 10, so such a leaf whose sum is a NaN is added again with
+  a blend that keeps the accumulators' (`LeafKeepingNaN`, `HalfLeafKeepingNaN`). Gates: `Backends/Kernels/PairwiseSumNaNTests.cs`, `NDEvaluateReductionTests.StreamedReductions_*`.
+- Open: a complex128 run chooses its NaN per part (group 8 of `OpenBugs.Reductions.cs`: beside an element the running
+  sum's in the real part and the element's in the imaginary one; the right one's elsewhere), and the plain C-contiguous
+  sum along an OUTER axis keeps a column's FIRST NaN where NumPy's elementwise add keeps the later row's (the axis
+  kernel's slab fold, group 15).
+- An axis reduction in a cast loop whose reduced runs exceed the buffer is added one buffer fill at a time, as NumPy does
+  (`np.var` / `np.std` / `np.mean` with `dtype=` too); one whose axis leaves ONE output runs the flat schedule
+  (`TryExactOneOutputAxisSum`).
 - Gates: `sum_identity.jsonl` (zero excuses; section "r" holds axis runs around the buffer size; section "s" holds order-sensitive flat schedules under `np.setbufsize`
   16 / 32, section "o" one-output axis schedules), `reduce_start.jsonl` (zero excuses),
   `Math/np.sum.{Identity,FlatSchedule,CastLoopBlocks}.Test.cs`, `Backends/Kernels/{PairwiseFoldRunKind,CopyRunSubword}Tests.cs`.
@@ -595,8 +599,6 @@ every layout, axis and keepdims. Integers, bool, char and decimal are np.sum / n
   deviations too (three reads, no buffer). Otherwise the copy is materialized for `ReduceAdd`, and one fused
   `np.evaluate` pass writes the squared deviations into a K-order buffer. float16 and hosts without dynamic code run
   NumPy's eager statements. Because the sums never walk the view, np.sum's view divergences do not reach nanvar.
-- Open: np.sum's cast-loop rows longer than the buffer reach `dtype=`; `out=` / `where=` / `mean=` / `correction=` and
-  NumPy's parameter order are not implemented.
 - Gates: `nanvarstd.jsonl` (zero excuses), the `nanreduce` / `specials` / `reduce_start` tiers (nanvar/nanstd out of the
   nan-family blankets and in `ByteExactArithmeticUnaryOps`), `Math/np.nanvar.NumPyPort.Test.cs`.
 

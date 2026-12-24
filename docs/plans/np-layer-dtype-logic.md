@@ -164,10 +164,11 @@ np.einsum's out extent and explicit path in NumPy's order), NL9 (`4f16e102`: np.
 NL3 was a documented divergence by decision (`095b2395`: np.prod keeps its SIMD lanes, 3.7–16× NumPy), reversed
 on 2026-11-12 (D25: NumPy's sequential order on every route). NL5's fix found
 NL14 (np.einsum's `out=` rules), pinned. NL7 is fixed by the subclass redesign that replaced the class boundary
-(2026-11-07, merged from `subclass/woven-rules`: `e8a6c3cd`; see the state log). Open: P10 item 6, NL8 and NL14;
+(2026-11-07, merged from `subclass/woven-rules`: `e8a6c3cd`; see the state log). Open: P10 item 6 and NL14 (NL8 was
+fixed on 2026-12-24);
 PA5 and PA6 are deferred. Re-probing the open items (2026-11-07) widened NL14's pins to every `optimize=` route and
-found NL15 (complex np.nanmedian keeps its NaNs), pinned; every open divergence has an `[OpenBugs]` reproduction (NL8's
-fails in a Debug build only), and P10 item 6, PA5 and PA6 change no behaviour, so they have none.
+found NL15 (complex np.nanmedian keeps its NaNs), pinned; every open divergence has an `[OpenBugs]` reproduction, and
+P10 item 6, PA5 and PA6 change no behaviour, so they have none.
 
 **The owner's decisions of 2026-10-31** ([§5](#5-decisions-for-the-owner), D7 to D22, asked with each option's code):
 - P7 is dropped. D7's first answer ("Rule on the result") gave it a design; in the step round the same day the owner
@@ -191,7 +192,7 @@ Order of the work left (decided 2026-10-31 in the step round, D22): the merge (d
 2026-11-01: the rename `838fccfd`, the 12 functions that compute `c046d2ca` .. `d0c7a582`, the array object's functions
 `690948f3` .. `75788048`); P9 (done 2026-11-01: `72415a24`, `55a277e5`); P10 (items 1 to 5 done 2026-11-02:
 `38bcad09`, `96411eec`, `a5fd6535`, `614b1a8a`, `4e7fca46`; item 6, the three `NDArray` homes, open); PA3; PA2; the
-pinned divergences (D24: nine fixed, NL3 kept as a documented divergence; NL8, NL14 and NL15 open; NL7 fixed by the
+pinned divergences (D24: nine fixed, NL3 kept as a documented divergence; NL14 and NL15 open; NL8 fixed on 2026-12-24; NL7 fixed by the
 subclass redesign, 2026-11-07). Later: PA5 and PA6 (deferred, D24); P10 item 6.
 
 Progress goes into the [§9 state log](#9-state-log), newest entry first.
@@ -1768,8 +1769,8 @@ The divergences pinned as `[OpenBugs]` in `test/NumSharp.Tests/OpenBugs.NpLayer.
 - NL7, fixed by the subclass redesign (2026-11-07, merge `e8a6c3cd`): the woven subclass paths hand plain views to
   their computations instead of raising a depth, so a user callback is ordinary user code; its two tests are regression
   pins without `[OpenBugs]`.
-- NL8, open (not chosen in D24): np.sum's add.reduce step leaves the NaN of NaN + NaN to the JIT (a Debug build keeps
-  the pairwise sum's NaN where NumPy keeps the accumulator's).
+- NL8, fixed 2026-12-24 (not chosen in D24): np.sum's folds left the NaN of NaN + NaN to the JIT, which kept another one in
+  a Debug build, and since .NET 10 in a sum over a reversed or stepped array. Every addition names the operand to keep.
 - NL9, fixed (`4f16e102`): np.polyder is NumPy's recursion (`len(p)`, the first axis; m + 1 products, the last
   discarded but still raising; a 0-d p is len()'s TypeError at every order).
 - NL10, fixed (`5ea19a4c`): np.einsum_path raises NumPy's `IndexError` for an ellipsis without its operand and for an

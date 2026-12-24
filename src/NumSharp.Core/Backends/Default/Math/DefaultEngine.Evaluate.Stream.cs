@@ -1154,10 +1154,9 @@ namespace NumSharp.Backends
             long left = count / 2;
             left -= left % 8;
             // Left subtree fully before the right one: each leaf's fold consumes the scratch before the next
-            // leaf overwrites it, and IEEE addition of the two subtree sums matches the fold's own `add`. Of two NaNs that keeps
-            // the right one, as NumPy's does, which is written out: for a plain `l + r` RyuJIT chooses, call by call.
+            // leaf overwrites it, and the two sums are added as the fold adds its own halves.
             double l = StreamPairwiseDouble(ref stream, start, left), r = StreamPairwiseDouble(ref stream, start + left, count - left);
-            return double.IsNaN(r) ? r : l + r;
+            return ILKernelGenerator.AddPartialSums(l, r);
         }
 
         /// <summary>
@@ -1179,7 +1178,7 @@ namespace NumSharp.Backends
             long left = count / 2;
             left -= left % 8;
             float l = StreamPairwiseSingle(ref stream, start, left), r = StreamPairwiseSingle(ref stream, start + left, count - left);
-            return float.IsNaN(r) ? r : l + r;   // the right NaN of two, as above
+            return ILKernelGenerator.AddPartialSums(l, r);
         }
 
         /// <summary>

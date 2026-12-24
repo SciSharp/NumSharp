@@ -622,10 +622,11 @@ namespace NumSharp.Tests.Backends.Iterators
         ///     A streamed reduction answers with the same NaN as its function, payload and sign: the data hold several NaNs, so
         ///     which one survives shows the order and the operand rule of every addition, comparison and multiplication. The shapes
         ///     walk each streamed form: a chain over blocks, short rows many to a block, long rows eight at a time with every
-        ///     remainder, slabs shorter and longer than a block.
+        ///     remainder, slabs shorter and longer than a block. The function reads the array itself, reversed and stepped too.
         /// </summary>
         /// <remarks>The oracle reads every NaN as one value, so it cannot see this. A streamed product used to leave the choice
-        ///     to RyuJIT: 1,098 of 1,152 products over such data differed from np.prod (2026-12-22).</remarks>
+        ///     to RyuJIT: 1,098 of 1,152 products over such data differed from np.prod (2026-12-22), and so did np.sum of a reversed or
+        ///     stepped array since .NET 10 (<c>PairwiseSumNaNTests</c>, 2026-12-24).</remarks>
         [NDScoped]
         [TestMethod]
         public void StreamedReductions_KeepTheirFunctionsNaN()
@@ -641,14 +642,16 @@ namespace NumSharp.Tests.Backends.Iterators
                 int n = shape.Aggregate(1, (a, b) => a * b);
                 if (dtype == NPTypeCode.Complex)
                     return np.array(Enumerable.Range(0, n).Select(_ => new System.Numerics.Complex(Value(), Value())).ToArray()).reshape(shape);
-                // The payload bits sit above bit 29, so the conversion to float32 keeps them.
+                // The payload bits sit above bit 29, so the conversion to float32 keeps them; float16 has ten.
+                if (dtype == NPTypeCode.Half)
+                    return np.array(Enumerable.Range(0, n).Select(_ => rng.Next(6) == 0 ? BitConverter.UInt16BitsToHalf((ushort)(0x7E00 | rng.Next(2) << 15 | rng.Next(1, 512))) : (Half)(0.5 + rng.NextDouble())).ToArray()).reshape(shape);
                 return np.array(Enumerable.Range(0, n).Select(_ => Value()).ToArray()).reshape(shape).astype(dtype);
             }
 
             string[] names = { "sum", "prod", "mean", "min", "max", "nanmin", "nanmax" };
             int streamedCells = 0;
             using (new AssertionScope())
-                foreach (var dtype in new[] { NPTypeCode.Double, NPTypeCode.Single, NPTypeCode.Complex })
+                foreach (var dtype in new[] { NPTypeCode.Double, NPTypeCode.Single, NPTypeCode.Half, NPTypeCode.Complex })
                     foreach (var shape in new[]
                              {
                                  new[] { 9 }, new[] { 300 }, new[] { 5000 }, new[] { 5, 9 }, new[] { 20, 70 }, new[] { 70, 20 },
@@ -657,9 +660,13 @@ namespace NumSharp.Tests.Backends.Iterators
                         for (int rep = 0; rep < 3; rep++)
                         {
                             var x = Data(shape, dtype);
-                            foreach (char order in "CF")
+                            foreach (var order in new[] { "C", "F", "reversed", "stepped" })
                             {
-                                var v = x.copy(order);
+                                NDArray v = x.copy(order == "F" ? 'F' : 'C');
+                                if (order == "reversed")
+                                    v = v["..., ::-1"];
+                                else if (order == "stepped")
+                                    np.copyto(v = np.zeros(new Shape(shape.Select((d, k) => k == shape.Length - 1 ? 2L * d : d).ToArray()), dtype)["..., ::2"], x);
                                 // Two negations: a computed operand whose elements keep their bits.
                                 NDExpr tree = NDExpr.Negate(NDExpr.Negate(v));
                                 var evaluated = np.evaluate(tree);
