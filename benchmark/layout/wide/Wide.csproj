@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>NumSharp.DotNetRunScript</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Update="twin.py" CopyToOutputDirectory="PreserveNewest" />
+    <ProjectReference Include="../../../src/NumSharp.Core/NumSharp.Core.csproj" />
+  </ItemGroup>
+</Project>

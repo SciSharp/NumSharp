@@ -61,6 +61,20 @@ internal static unsafe class ComplexArithmetic
                 z.Store(dst + 2 * i);
             }
         }
+        else if (typeof(T) == typeof(Multiply) && right)
+        {
+            // NumPy's contiguous array times scalar loop pairs two vectors.
+            // Check both before storing either: the original one-vector loop
+            // below must see untouched inputs at a NaN, even for out=a.
+            for (; i <= n - 4; i += 4)
+            {
+                var p = PolyLaneOps.CMul(Vector256.Load(a + 2 * i), y);
+                var q = PolyLaneOps.CMul(Vector256.Load(a + 2 * i + 4), y);
+                if (Avx.MoveMask(Avx.CompareUnordered(p, q)) != 0) break;
+                p.Store(dst + 2 * i);
+                q.Store(dst + 2 * i + 4);
+            }
+        }
         for (; i <= n - 2; i += 2)
         {
             var u = left ? x : Vector256.Load(a + 2 * i);
