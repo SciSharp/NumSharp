@@ -10,16 +10,18 @@ using Double4 = System.Runtime.Intrinsics.Vector256<double>;
 namespace NumSharp.Backends.Kernels;
 
 /// <summary>
-/// Dense binary64 hyperbolic functions on |x| &lt; 1. This reduction follows
-/// the FMA variant of the host math library. The UCRT rounds differently.
+/// Dense binary64 hyperbolic functions on |x| &lt; 1. Gate each reduction
+/// on the host math library and available vector instructions.
 /// </summary>
-internal static unsafe class DoubleHyperbolic
+internal static unsafe partial class DoubleHyperbolic
 {
     // The host library can use a different expm1 polynomial even on x64.
     // Compare diagnostic inputs where scalar, fused Horner and grouped FMA
     // evaluations disagree. Never initialize this check on unsupported CPUs.
-    internal static bool Supported => Avx2.IsSupported && Fma.IsSupported &&
-        RuntimeInformation.RuntimeIdentifier == "linux-x64" && Host.Matches;
+    internal static bool Supported => Avx.IsSupported &&
+        (RuntimeInformation.RuntimeIdentifier == "win-x64" ||
+         RuntimeInformation.RuntimeIdentifier == "linux-x64" && (!Fma.IsSupported || Avx2.IsSupported)) &&
+        Host.Matches;
 
     private static class Host
     {
@@ -36,8 +38,16 @@ internal static unsafe class DoubleHyperbolic
                 0.34657335281665974, 0.34657359123139037, 0.5, 0.854, 0.98, 0.9999999999999999
             ];
             foreach (double a in samples)
-                if (Sinh(D(a)).GetElement(0) != Math.Sinh(a) || Cosh(D(a)).GetElement(0) != Math.Cosh(a))
-                    return false;
+            {
+                if (OperatingSystem.IsWindows())
+                {
+                    if (-Math.Sinh(a) != Math.Sinh(-a) || Math.Cosh(a) != Math.Cosh(-a)) return false;
+                    continue;
+                }
+                double s = Fma.IsSupported ? Sinh(D(a)).GetElement(0) : SinhAvx(D(a)).GetElement(0);
+                double c = Fma.IsSupported ? Cosh(D(a)).GetElement(0) : CoshAvx(D(a)).GetElement(0);
+                if (s != Math.Sinh(a) || c != Math.Cosh(a)) return false;
+            }
             return true;
         }
     }
@@ -105,6 +115,8 @@ internal static unsafe class DoubleHyperbolic
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     internal static long Prefix(double* src, double* dst, long n, bool cosh)
     {
+        if (OperatingSystem.IsWindows()) return PrefixWindows(src, dst, n, cosh);
+        if (!Fma.IsSupported) return PrefixAvx(src, dst, n, cosh);
         long start = Avx512F.IsSupported ? PrefixWide(src, dst, n, cosh) : 0;
         // A partial eight-lane group can still have four valid lanes.
         return start + PrefixFour(src + start, dst + start, n - start, cosh);

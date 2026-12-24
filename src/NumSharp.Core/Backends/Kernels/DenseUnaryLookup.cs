@@ -255,7 +255,9 @@ namespace NumSharp.Backends.Kernels
             // Only extend the new operations to promoting integer loops. Keep
             // the existing thresholds and dispatch for floating-point inputs.
             if (input == output && (_op is UnaryOp.Cos or UnaryOp.Log ||
-                (total < 4096 && !(HasConstantTails || UseSmallDomain)))) return false;
+                (total < 4096 && !(HasConstantTails || UseSmallDomain ||
+                    input == NPTypeCode.Double && _op is (UnaryOp.Sinh or UnaryOp.Cosh) && DoubleHyperbolic.Supported))))
+                return false;
             if (output == NPTypeCode.Half && input is NPTypeCode.Boolean or NPTypeCode.Byte or NPTypeCode.SByte)
             {
                 var lookup = _bytes;
@@ -354,6 +356,8 @@ namespace NumSharp.Backends.Kernels
                     return TryHyperbolicRun((float*)src, (float*)dst, n, true, _op);
                 }
                 if (Runs((ulong*)src, (ulong*)dst, (int)n, kernel)) return true;
+                // Sign normalization is useful on mixed, sustained runs.
+                if (OperatingSystem.IsWindows() && total < 2048 && _op is (UnaryOp.Sinh or UnaryOp.Cosh)) return false;
                 return TryHyperbolicRun((double*)src, (double*)dst, n, true, _op);
             }
             return input switch
@@ -437,11 +441,16 @@ namespace NumSharp.Backends.Kernels
             }
             else
             {
+                uint signs = 0;
                 for (int j = 0; j < 32; j += 4)
                 {
-                    var a = Vector256.Abs(Vector256.Load((double*)src + j)).AsInt64();
+                    var x = Vector256.Load((double*)src + j);
+                    if (OperatingSystem.IsWindows()) signs |= x.ExtractMostSignificantBits() << j;
+                    var a = Vector256.Abs(x).AsInt64();
                     outside |= Vector256.GreaterThan(a, Vector256.Create(0x3fefffffffffffffL)).ExtractMostSignificantBits() << j;
                 }
+                // A predictable sign already takes the cheap CRT path.
+                if (OperatingSystem.IsWindows() && signs is 0 or uint.MaxValue) return false;
             }
             return BitOperations.PopCount(outside) <= 3;
         }

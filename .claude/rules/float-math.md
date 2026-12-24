@@ -96,11 +96,15 @@ only AFTER its operand and length checks, as NumPy's `arr_interp` / `arr_interp_
 positional-dtype convenience overloads.
 - Real float32/float64 are byte-identical to NumPy 2.5.4: `Math.Asinh/Acosh/Atanh` and the `MathF` twins call the same
   MSVC `ucrtbase` CRT as `npy_asinh/acosh/atanh` (specials, ±inf, NaN, subnormals and ±0 included).
-- These are the one arc family NumPy has no active SIMD kernel for on win-amd64 (its SVML `asinh`/`acosh`/`atanh` are
-  AVX-512/Linux-gated), so byte parity requires the scalar CRT on both sides, and parity is the speed ceiling. The kernel
-  is a non-unrolled scalar loop (`EmitUnaryScalarLoop`; there is no `Vector<double>.Asinh`) with raw-pointer direct
-  calls. Do not unroll it (the CRT call latency dominates) or vectorize it (`TensorPrimitives` is itself scalar and
-  0-ULP for these three precisely because no correctly rounded vector form exists; a SIMD polynomial would diverge).
+- `DoubleInverseHyperbolic` checks the host's scalar bits before using a dense kernel. On win-x64 the four-lane path
+  uses the CRT's compensated `log1p` form and retains `Math.Log` for its rounding. Linux x64 without FMA uses the
+  unfused AVX reduction and the two-part centers derived from `LogReductionData`. The existing Linux AVX-512 path
+  has its own host check. An unrecognized library or unsupported CPU uses the scalar kernel.
+- `DoubleHyperbolic` handles `sinh` and `cosh` on the unit interval. Windows evaluates positive magnitudes through
+  the CRT and restores the odd sign for `sinh`. Linux x64 distinguishes fused and unfused arithmetic. The latter
+  uses the shared exponential table without AVX2 gathers. Preserve the grouping and probe cutoffs on both hosts.
+  Only use these kernels for independent output. Finish a short final tile in place after gathering a strided
+  row. See `Math/DenseInverseHyperbolicTests.cs`, `Math/DenseHyperbolicTests.cs` and the dense hyperbolic plan.
 - Integer/bool tier to float per `ResolveUnaryFloatReturnType` (bool/i8/u8 → f16, i16/u16/char → f32, i32+ → f64).
   float16 is byte-exact through `Half.Asinh/Acosh/Atanh` (they compute in float32, NumPy's `astype 'e'->'f'`). Decimal
   goes through the decimal→double bridge (15 significant digits in the valid domain; out-of-domain NaN/inf throws
