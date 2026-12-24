@@ -298,4 +298,4 @@ Dictionary<string, NDArray> Update(Dictionary<string, NDArray> paramsValues, Dic
 
 <figure class="ns-figure"><a class="ns-figure-full" href="~/images/articles/neural-network/fig8-boundaries.gif" title="Open the full-size picture"><img src="~/images/articles/neural-network/fig8-boundaries.gif" alt="Figure 8. Visualisation of the classification boundaries achieved with both models"></a><figcaption><strong>Figure 8.</strong> Visualisation of the classification boundaries achieved with both models</figcaption></figure>
 
-<blockquote><p>Adapted, with the author’s permission, from Piotr Skalski’s “<a href="https://medium.com/data-science/lets-code-a-neural-network-in-plain-numpy-ae7e74410795">Let’s code a Neural Network in plain NumPy</a>” (2018).</p></blockquote>
+<blockquote><p>Inspired by “<a href="https://medium.com/data-science/lets-code-a-neural-network-in-plain-numpy-ae7e74410795">Let’s code a Neural Network in plain NumPy</a>” (2018) by Piotr Skalski.</p></blockquote>

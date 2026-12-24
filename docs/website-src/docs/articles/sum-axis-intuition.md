@@ -129,4 +129,4 @@ Console.WriteLine(np.concatenate([t3, t4], axis: 1).Shape);
 
 <p>If you like my post, please clap and subscribe. It gives me the motivation to write more. :)</p>
 
-<blockquote><p>Adapted, with the author’s permission, from Aerin Kim’s “<a href="https://medium.com/intuitionmath/numpy-sum-axis-intuition-6eb94926a5d1">Numpy Sum Axis Intuition</a>” (2017).</p></blockquote>
+<blockquote><p>Inspired by “<a href="https://medium.com/intuitionmath/numpy-sum-axis-intuition-6eb94926a5d1">Numpy Sum Axis Intuition</a>” (2017) by Aerin Kim.</p></blockquote>

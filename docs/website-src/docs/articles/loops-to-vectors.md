@@ -159,4 +159,4 @@ Time taken by np.vectorize method
 
 <p>In short, wherever you have a long list of data and need to perform some mathematical transformation over them, strongly consider turning those C# data structures (lists, arrays or dictionaries) into <code>NDArray</code> objects and using inherent vectorization capabilities.</p>
 
-<blockquote><p>Adapted, with the author’s permission, from Tirthajyoti Sarkar’s “<a href="https://medium.com/data-science/data-science-with-python-turn-your-conditional-loops-to-numpy-vectors-9484ff9c622e">Data science with Python: Turn your conditional loops to Numpy vectors</a>” (2017).</p></blockquote>
+<blockquote><p>Inspired by “<a href="https://medium.com/data-science/data-science-with-python-turn-your-conditional-loops-to-numpy-vectors-9484ff9c622e">Data science with Python: Turn your conditional loops to Numpy vectors</a>” (2017) by Tirthajyoti Sarkar.</p></blockquote>

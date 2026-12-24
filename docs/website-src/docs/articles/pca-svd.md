@@ -140,4 +140,4 @@ Console.WriteLine(np.allclose(np.square(Sigma) / (n - 1), eigenVals)); // True
 
 <ul><li><a href="https://mathworld.wolfram.com/">Wolfram MathWorld</a></li><li><a href="https://stats.stackexchange.com/questions/2691/making-sense-of-principal-component-analysis-eigenvectors-eigenvalues">Making sense of principal component analysis, eigenvectors &amp; eigenvalues</a></li><li><a href="https://stats.stackexchange.com/questions/134282/relationship-between-svd-and-pca-how-to-use-svd-to-perform-pca">Relationship between SVD and PCA</a></li></ul>
 
-<blockquote><p>Adapted, with the author’s permission, from Zichen Wang’s “<a href="https://medium.com/data-science/pca-and-svd-explained-with-numpy-5d13b0d2a4d8">PCA and SVD explained with numpy</a>” (2019).</p></blockquote>
+<blockquote><p>Inspired by “<a href="https://medium.com/data-science/pca-and-svd-explained-with-numpy-5d13b0d2a4d8">PCA and SVD explained with numpy</a>” (2019) by Zichen Wang.</p></blockquote>

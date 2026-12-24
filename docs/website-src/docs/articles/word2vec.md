@@ -420,4 +420,4 @@ NDArray SoftmaxBackward(NDArray Y, NDArray softmaxOut)
 
 <p>In order to optimize training time, the regular softmax above can be replaced with <strong>hierarchical softmax</strong>.</p>
 
-<blockquote><p>Adapted, with the author’s permission, from Ivan Chen’s “<a href="https://medium.com/data-science/word2vec-from-scratch-with-numpy-8786ddd49e72">Word2vec from Scratch with NumPy</a>” (2019).</p></blockquote>
+<blockquote><p>Inspired by “<a href="https://medium.com/data-science/word2vec-from-scratch-with-numpy-8786ddd49e72">Word2vec from Scratch with NumPy</a>” (2019) by Ivan Chen.</p></blockquote>

@@ -330,4 +330,4 @@ Console.WriteLine(model2018.Theta);
 
 <p><em>Data: the Iris data set (R. A. Fisher, 1936), as shipped with scikit-learn 1.6.1.</em></p>
 
-<blockquote><p>Adapted, with the author’s permission, from Martín Pellarolo’s “<a href="https://medium.com/@martinpella/logistic-regression-from-scratch-in-python-124c5636b8ac">Logistic Regression from scratch in Python</a>” (2018).</p></blockquote>
+<blockquote><p>Inspired by “<a href="https://medium.com/@martinpella/logistic-regression-from-scratch-in-python-124c5636b8ac">Logistic Regression from scratch in Python</a>” (2018) by Martín Pellarolo.</p></blockquote>

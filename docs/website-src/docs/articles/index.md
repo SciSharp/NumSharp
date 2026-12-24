@@ -7,7 +7,7 @@ description: "Popular NumPy articles retold in C# with NumSharp."
 
 # Articles
 
-Popular NumPy articles, retold in C# with NumSharp and published on Medium. Each is adapted with its author’s permission (the beginner’s guide under NumPy’s BSD license), and its code runs on NumSharp and prints what the original’s NumPy code prints.
+Popular NumPy articles, retold in C# with NumSharp and published on Medium. The beginner’s guide draws on NumPy’s BSD-licensed documentation. The C# examples run on NumSharp and print the same results as the original NumPy code.
 
 <div class="ns-articles">
 <a class="ns-card" href="beginners-guide.md"><img class="ns-card-pic" src="~/images/articles/cards/beginners-guide.png" alt=""><span class="ns-card-body"><span class="ns-card-title">The Beginner’s Guide to NumSharp, C#’s NumPy</span><span class="ns-card-sub">Arrays, slicing, broadcasting and .npy files in C#, with the names you already know from NumPy</span></span></a>
