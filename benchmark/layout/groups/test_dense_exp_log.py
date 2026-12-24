@@ -1,11 +1,13 @@
 """Tests for the paired dense exp, expm1 and log measurements."""
+import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from cases import LAYOUTS, np
 from dense_exp_log import OPS, campaign, compare, fixture, selections
-from summarize_dense_exp_log import audit
+from summarize_dense_exp_log import audit, paired
 
 
 class DenseExpLogTests(unittest.TestCase):
@@ -68,3 +70,26 @@ class DenseExpLogTests(unittest.TestCase):
                 audit(dict(row, **{field: value}), "bad")
         with self.assertRaises(ValueError):
             audit(row, "wrong replay environment", "2.4.2")
+
+    def test_confirmation_uses_the_frozen_pair_and_both_orders(self):
+        sample = dict(id=0, op="exp", previous={}, check="exact", digest="d", max_ulp=0,
+                      different_finite=0, different_nan=0, cpus=[2, 4], engines=dict(cs="b", previous="a"),
+                      numpy_version="2.5.4", passnum=0, dtype="float64", actual="float64",
+                      flags=[True], shape=[1000], strides=[8], output_strides=[8], numpy_strides=[8],
+                      output_flags=[True], numpy_flags=[True])
+        sample["previous"] = {k: v for k, v in sample.items() if k != "previous"}
+        rounds = [dict(np=dict(ns=40, calls=1), cs=dict(ns=10, calls=1), previous=dict(ns=20, calls=1))] * 9
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            pinned = dict(sample, numpy_version="2.4.2", previous=dict(sample["previous"], numpy_version="2.4.2"))
+            for name, row in (("check", sample), ("pinned", pinned), ("confirm-dense", dict(sample, rounds=rounds)),
+                              ("confirm-dense_b", dict(sample, rounds=rounds, passnum=1))):
+                (folder / f"e3-{name}-8.jsonl").write_text(json.dumps(row))
+            with patch("summarize_dense_exp_log.selections", return_value=dict(check=[0], dense=[0])), \
+                    patch("summarize_dense_exp_log.records", return_value=[dict(id=0)]):
+                row, = paired(folder, "local", "8", "e3", confirm=True)
+                self.assertEqual(2, row["confirm_gain"])
+                self.assertEqual(18, row["confirm_rounds"])
+                (folder / "e3-confirm-dense_b-8.jsonl").write_text(json.dumps(dict(sample, rounds=rounds)))
+                with self.assertRaises(ValueError):
+                    paired(folder, "local", "8", "e3", confirm=True)

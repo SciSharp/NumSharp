@@ -6,7 +6,7 @@ from pathlib import Path
 
 from dense_exp_log import selections
 from summarize_dense_hyperbolic import add_repeats, records, summarize
-from summarize_float64 import IDENTITY, RESULT, read_run, require
+from summarize_float64 import IDENTITY, RESULT, read_run, require, timings
 
 
 def audit(row, stem, version="2.5.4"):
