@@ -111,13 +111,12 @@ Casts:
   (`float-math.md`).
 - Emit a per-element copy as a typed `Ldind`/`Stind` move for the dtype width, not `cpblk` of a runtime-tiny size
   (a memcpy call where a `mov` belongs is about 2× slower).
-- No call from a loop that keeps a 256-bit value in a register (a hoisted constant is enough): the JIT cannot clear the upper
-  halves before the call, and where the callee has instructions of the old SSE encoding (the runtime's copy and fill routines,
-  the C library) the processor puts them aside and back: 80 ns per call instead of 3, for `Unsafe.CopyBlock` of 256 bytes. Copy
-  small blocks with vectors. .NET 8 does not even clear halves that nobody needs any more: `Math.Exp` after a 256-bit
-  instruction is 85 ns there. The base library's precompiled methods are such code until the runtime has promoted them, some
-  100 ms into their use: from an AVX2 kernel `Complex.Pow` takes 600 ns an element at first and 20 later, a conversion to
-  `Half` 100 and 2. Time a kernel that calls them after a pause.
+- No call of a base-library method from a loop with 256-bit instructions, for .NET 8 to 10's sake: they precompile the library in the
+  old SSE encoding, and the JIT clears the registers' upper halves before native code only (`Math.Exp`; on .NET 8 not even there,
+  85 ns a call), so the processor changes its state twice per call. It lasts until the runtime has promoted the method, 100 to 400 ms
+  into its use, or for good with `DOTNET_TieredCompilation=0`: `Unsafe.CopyBlock` of 256 bytes takes 110 ns instead of 4 (.NET 9 and
+  10), `Complex.Pow` 1,000 instead of 55 (.NET 8 to 10). .NET 11 precompiles for AVX2, except on macOS, and has no such cost. Copy
+  small blocks with vectors, and time a kernel that calls such a method after a pause.
 
 ## float16
 
