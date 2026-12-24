@@ -752,7 +752,8 @@ namespace NumSharp.Backends
                 DirectILKernelGenerator.Enabled && !nd.Shape.IsBroadcasted && !inputStrictF &&
                 ((System.Runtime.Intrinsics.X86.Avx2.IsSupported && System.Runtime.Intrinsics.X86.Fma.IsSupported) ||
                  (inputType == NPTypeCode.Double &&
-                  op is UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Asinh or UnaryOp.Acosh or UnaryOp.Atanh)) &&
+                  op is UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Asinh or UnaryOp.Acosh or UnaryOp.Atanh
+                      or UnaryOp.ASin or UnaryOp.ACos or UnaryOp.Tan)) &&
                 resultShape.IsContiguous && nd.ndim is 1 or 2 && nd.size >= 512 && nd.Shape.dimensions[^1] >= 64)
             {
                 bool enabled = (inputType == NPTypeCode.Single && SingleAngles.Supports(op)) ||
@@ -962,8 +963,8 @@ namespace NumSharp.Backends
 
         private static unsafe bool ApplyWideAngles(UnaryOp op, double* src, double* dst, long n, bool first = true) => op switch
         {
-            UnaryOp.Tan => DoubleTangent.TryApply(src, dst, n),
-            UnaryOp.ACos => DoubleAsin.TryAcos(src, dst, n),
+            UnaryOp.Tan => DoubleTangent.TryApply(src, dst, n, first),
+            UnaryOp.ACos => DoubleAsin.TryAcos(src, dst, n, first),
             UnaryOp.ATan => DoubleAtan2.TryAtan(src, dst, n),
             _ => DoubleInverseHyperbolic.TryApply(src, dst, n, op, first)
         };

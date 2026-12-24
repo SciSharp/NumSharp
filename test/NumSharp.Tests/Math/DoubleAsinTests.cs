@@ -8,6 +8,23 @@ namespace NumSharp.Tests.Math;
 [TestClass]
 public class DoubleAsinTests
 {
+    private static double Scalar(string name, double a) => name switch
+    {
+        "arcsin" => System.Math.Asin(a),
+        "arccos" => System.Math.Acos(a),
+        "tan" => System.Math.Tan(a),
+        _ => throw new ArgumentOutOfRangeException(nameof(name))
+    };
+
+    private static NDArray Apply(string name, NDArray x, NDArray dst = null, NDArray mask = null, DType dtype = null)
+        => name switch
+        {
+            "arcsin" => np.arcsin(x, dst, mask, dtype),
+            "arccos" => np.arccos(x, dst, mask, dtype),
+            "tan" => np.tan(x, dst, mask, dtype),
+            _ => throw new ArgumentOutOfRangeException(nameof(name))
+        };
+
     private static void SameBits(double expected, double actual, int i)
     {
         if (BitConverter.DoubleToUInt64Bits(expected) != BitConverter.DoubleToUInt64Bits(actual))
@@ -40,16 +57,21 @@ public class DoubleAsinTests
     }
 
     [TestMethod]
-    public void MixedDomainAndOddTailsMatchTheHostFunction()
+    [DataRow("arcsin")]
+    [DataRow("arccos")]
+    [DataRow("tan")]
+    public void MixedDomainAndOddTailsMatchTheHostFunction(string name)
     {
         double[] points = { -0.0, 0, 1, -1, 2, -2, double.Epsilon, -double.Epsilon,
             double.PositiveInfinity, double.NegativeInfinity, 0.125, -0.25, 0.5, -0.5, 0.75, 0.921875,
             BitConverter.UInt64BitsToDouble(0xfff8000000001234), BitConverter.UInt64BitsToDouble(0x7ff0000000004567),
+            1e-30, 1e-8, 0.000244140625, 0.625, 0.68, System.Math.PI / 4, System.Math.PI / 2,
+            System.Math.PI / 2 - 0.68, -System.Math.PI, 3 * System.Math.PI / 2, -8, 8, double.MaxValue,
             0.5619047235520113, 0.5105209170889673, -0.6052182000154714, 0.3359375, -0.984375 };
         var rng = new System.Random(82913);
         foreach (int n in new[] { 511, 512, 513, 543, 544, 545, 4095, 4096, 4097, 65537 })
         {
-            var values = Enumerable.Range(0, n).Select(_ => 2 * rng.NextDouble() - 1).ToArray();
+            var values = Enumerable.Range(0, n).Select(_ => (name == "tan" ? 8 : 1) * (2 * rng.NextDouble() - 1)).ToArray();
             for (int i = 32; i + 2 < n; i += 11)
             {
                 double a = points[(i / 11) % points.Length];
@@ -60,44 +82,50 @@ public class DoubleAsinTests
             using var owner = np.array(new double[] { 99 }.Concat(values).ToArray());
             using var x = owner["1:"];
             x.setflags(write: false);
-            using var y = np.arcsin(x);
+            using var y = Apply(name, x);
             Assert.IsFalse(x.flags.writeable);
             Assert.IsTrue(y.flags.owndata && y.flags.writeable);
             var result = y.ToArray<double>();
             for (int i = 0; i < n; i++)
-                SameBits(System.Math.Asin(values[i]), result[i], i);
+                SameBits(Scalar(name, values[i]), result[i], i);
         }
     }
 
     [TestMethod]
-    public void GatherTilesAndSecondRowBailoutMatchLogicalOrder()
+    [DataRow("arcsin")]
+    [DataRow("arccos")]
+    [DataRow("tan")]
+    public void GatherTilesAndSecondRowBailoutMatchLogicalOrder(string name)
     {
         foreach (int width in new[] { 63, 64, 65, 511, 512, 513, 1031 })
         {
             const int rows = 17;
             int stride = width * 2 - 1;
             var values = Enumerable.Range(0, rows * stride).Select(i => (i * 293 % 2048 - 1024) / 1024.0).ToArray();
-            Array.Fill(values, -2.0, stride, stride);
+            Array.Fill(values, -9.0, stride, stride);
             using var owner = np.array(values);
             using var matrix = owner.reshape(rows, stride);
             foreach (bool reverse in new[] { false, true })
             {
                 using var x = matrix[reverse ? ":,::-2" : ":,::2"];
-                using var y = np.arcsin(x);
+                using var y = Apply(name, x);
                 var result = y.ToArray<double>();
                 Assert.AreEqual(width * rows, result.Length);
                 for (int i = 0; i < result.Length; i++)
                 {
                     int column = reverse ? width - 1 - i % width : i % width;
                     double a = values[i / width * stride + 2 * column];
-                    SameBits(System.Math.Asin(a), result[i], i);
+                    SameBits(Scalar(name, a), result[i], i);
                 }
             }
         }
     }
 
     [TestMethod]
-    public void MasksPreserveAliasedAndStridedOutput()
+    [DataRow("arcsin")]
+    [DataRow("arccos")]
+    [DataRow("tan")]
+    public void MasksPreserveAliasedAndStridedOutput(string name)
     {
         const int n = 8193;
         var values = Enumerable.Range(0, n).Select(i => (i * 53 % 256 - 128) / 128.0).ToArray();
@@ -106,13 +134,13 @@ public class DoubleAsinTests
         using var x = np.array((double[])values.Clone());
         using var parent = np.array(Enumerable.Repeat(-4.0, n * 2).ToArray());
         using var dst = parent["::-2"];
-        Assert.AreSame(dst, np.arcsin(x, @out: dst, where: mask));
-        Assert.AreSame(x, np.arcsin(x, @out: x, where: mask));
+        Assert.AreSame(dst, Apply(name, x, dst, mask));
+        Assert.AreSame(x, Apply(name, x, x, mask));
         var buffer = parent.ToArray<double>();
         var alias = x.ToArray<double>();
         for (int i = 0; i < n; ++i)
         {
-            double y = System.Math.Asin(values[i]);
+            double y = Scalar(name, values[i]);
             SameBits(-4.0, buffer[2 * i], i);
             SameBits(take[i] ? y : -4.0, buffer[2 * (n - i) - 1], i);
             SameBits(take[i] ? y : values[i], alias[i], i);
@@ -139,16 +167,19 @@ public class DoubleAsinTests
     }
 
     [TestMethod]
-    public void ResultDtypesFollowTheSelectedLoop()
+    [DataRow("arcsin")]
+    [DataRow("arccos")]
+    [DataRow("tan")]
+    public void ResultDtypesFollowTheSelectedLoop(string name)
     {
-        // np.arcsin(np.resize(np.array([0,1], dtype=t), 4097)).dtype
+        // getattr(np, name)(np.resize(np.array([0,1], dtype=t), 4097)).dtype
         using var data = np.array(Enumerable.Range(0, 4097).Select(i => i % 2).ToArray());
         foreach (var code in new[] { NPTypeCode.Boolean, NPTypeCode.SByte, NPTypeCode.Byte, NPTypeCode.Int16,
             NPTypeCode.UInt16, NPTypeCode.Char, NPTypeCode.Int32, NPTypeCode.UInt32, NPTypeCode.Int64,
             NPTypeCode.UInt64, NPTypeCode.Half, NPTypeCode.Single, NPTypeCode.Double, NPTypeCode.Complex, NPTypeCode.Decimal })
         {
             using var x = data.astype(code);
-            using var y = np.arcsin(x);
+            using var y = Apply(name, x);
             var expected = code switch
             {
                 NPTypeCode.Boolean or NPTypeCode.SByte or NPTypeCode.Byte or NPTypeCode.Half => NPTypeCode.Half,
@@ -160,8 +191,8 @@ public class DoubleAsinTests
             Assert.AreEqual(4097L, y.size);
         }
         using var bytes = data.astype(NPTypeCode.Byte);
-        using var promoted = np.arcsin(bytes, dtype: NPTypeCode.Double);
+        using var promoted = Apply(name, bytes, dtype: NPTypeCode.Double);
         Assert.AreEqual(NPTypeCode.Double, promoted.typecode);
-        SameBits(System.Math.PI / 2, promoted.ToArray<double>()[1], 1);
+        SameBits(Scalar(name, 1), promoted.ToArray<double>()[1], 1);
     }
 }

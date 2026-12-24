@@ -15,7 +15,7 @@ internal static unsafe class DoubleAsin
 {
     // The rounding test is specific to the scalar library. Detect a different
     // final addition or polynomial before using either host's error envelope.
-    internal static bool Supported => Avx2.IsSupported && Fma.IsSupported && Host.Matches;
+    internal static bool Supported => (Avx2.IsSupported && Fma.IsSupported || DoubleAngleFour.UnfusedLinux) && Host.Matches;
 
     private static class Host
     {
@@ -49,6 +49,9 @@ internal static unsafe class DoubleAsin
 
     internal static bool TryApply(double* src, double* dst, long count, bool firstRun = true)
     {
+        if (DoubleAngleFour.UnfusedLinux || DoubleAngleFour.WindowsArc)
+            return DoubleAngleFour.Asin(src, dst, count, firstRun);
+
         long start = 0;
         if (firstRun)
         {
@@ -114,12 +117,13 @@ internal static unsafe class DoubleAsin
     // At 100 decimal digits, approximate (asin(sqrt(z))/sqrt(z) - 1 - z/6) / z²
     // by mpmath.chebyfit(f, [0, 1/4], 15). Group powers modulo four to expose
     // independent FMA chains. Both widths use the same coefficients.
-    private const double C14 = 0.02824660836720429, C13 = -0.022243621693316944,
+    internal const double C14 = 0.02824660836720429, C13 = -0.022243621693316944,
         C12 = 0.020666472224874055, C11 = 0.00014109362027965564, C10 = 0.007815758952697982,
         C9 = 0.007077542809105354, C8 = 0.008419092096337406, C7 = 0.009759102941212966,
         C6 = 0.011551954372560354, C5 = 0.013964837335412643, C4 = 0.01735276459743123,
         C3 = 0.022372159088063642, C2 = 0.030381944444468702, C1 = 0.04464285714285706, C0 = 0.075;
-    private const double SixthLow = 9.25185853854297e-18, HalfPiLow = 6.123233995736766e-17;
+    private const double SixthLow = 9.25185853854297e-18;
+    internal const double HalfPiLow = 6.123233995736766e-17;
     private const long ExponentMask = 0x7ff0000000000000L;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -196,10 +200,13 @@ internal static unsafe class DoubleAsin
         return ~safe.ExtractMostSignificantBits() & 15;
     }
 
-    internal static bool SupportsAcos => Avx512DQ.IsSupported && OperatingSystem.IsLinux() && Supported;
+    internal static bool SupportsAcos => Supported &&
+        (Avx512DQ.IsSupported && OperatingSystem.IsLinux() || DoubleAngleFour.UnfusedLinux || DoubleAngleFour.WindowsArc);
 
-    internal static bool TryAcos(double* src, double* dst, long count)
+    internal static bool TryAcos(double* src, double* dst, long count, bool first = true)
     {
+        if (DoubleAngleFour.UnfusedLinux || OperatingSystem.IsWindows())
+            return DoubleAngleFour.Acos(src, dst, count, first);
         if (count >= 8)
         {
             var a = Vector512.Abs(Vector512.Load(src));

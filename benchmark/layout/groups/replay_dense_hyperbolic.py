@@ -1,4 +1,5 @@
 """Compare previously checked NumSharp outputs to a second live NumPy version."""
+import argparse
 import hashlib
 import json
 import sys
@@ -6,11 +7,19 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from cases import np, state
-from dense_hyperbolic import campaign, fixture
+
 
 def main():
     np.seterr(all="ignore")
-    paths = [Path(name) for name in sys.argv[1:]]
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("paths", nargs="+", type=Path)
+    parser.add_argument("--angles", action="store_true", help="Use dense angle fixtures")
+    args = parser.parse_args()
+    if args.angles:
+        from dense_angles import campaign, fixture
+    else:
+        from dense_hyperbolic import campaign, fixture
+    paths = args.paths
     data = [{r["id"]: r for r in map(json.loads, path.read_text(encoding="utf-8").splitlines())} for path in paths]
     failures = 0
     with TemporaryDirectory() as folder:

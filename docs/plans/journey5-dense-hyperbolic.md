@@ -1,6 +1,6 @@
 # Dense float64 hyperbolic functions
 
-**2026-12-24.** The [preceding float64 work](journey5-float64-waves.md) was merged into journey5 at `9a78ab9f`. This study uses that integrated Release build as the frozen baseline. The new work is on `perf/j5-hyperbolic-dense` at engine commit `b032ccd7`. Both machines ran the managed DefaultEngine. Worker2 was left available for the dashboard campaign.
+**2026-12-24.** The [preceding float64 work](journey5-float64-waves.md) was merged into journey5 at `9a78ab9f`. This study uses that integrated Release build as the frozen baseline. The hyperbolic work (engine `b032ccd7`) was integrated into journey5 by fast-forward at `385f09ab`. The [float64 angle study](journey5-dense-angles.md) uses that build as its baseline. Both machines ran the managed DefaultEngine. Worker2 was left available for the dashboard campaign.
 
 All five functions improved at 100K and 10M on both runtimes and hosts. These measurements use continuously distributed values. They do not depend on the previous series’ repeated-value optimization.
 
