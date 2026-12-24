@@ -1,19 +1,19 @@
 # Ten worker2 performance gaps on journey5
 
-24 December 2026 · DefaultEngine · [Project A results](../journey5-project-a/README.md) · [Project B results](../journey5-project-b/README.md) · Five functions still planned
+24 December 2026 · DefaultEngine · [Project A results](../journey5-project-a/README.md) · [Project B results](../journey5-project-b/README.md) · [Project C results](../journey5-project-c/README.md) · Two functions remain in the original ranking
 
-Project A covers **`clip`, `rint`, `negative` and `conjugate`**. The [local and worker1 measurements](../journey5-project-a/README.md) separate large output reuse from SIMD and copy gains. Project B covers **value sorting** and [remeasures SIMD use for all ten](../journey5-project-b/coverage.csv). The original worker2 observations below remain the baseline for prioritization. Worker2 has a separate dashboard campaign.
+Project A covers **`clip`, `rint`, `negative` and `conjugate`**. The [local and worker1 measurements](../journey5-project-a/README.md) separate large output reuse from SIMD and copy gains. Project B covers **value sorting** and [remeasures SIMD use for all ten](../journey5-project-b/coverage.csv). Project C covers **`log10`, `expm1` and `cbrt`** and [measures the current kernels](../journey5-project-c/summary.csv) against `5391c60e`. The original worker2 observations below remain the baseline for prioritization. Worker2 has a separate dashboard campaign.
 
-The [independent GitHub ranking](github.md) puts `clip` first among these ten at about 2.77 million Python files, followed by `sort` at 736 thousand and `log10` at 517 thousand. The next group includes `log10`, `expm1` and `cbrt`. Keep `negative` in the first group despite the low count for its explicit name. File search misses unary `-x`.
+The [independent GitHub ranking](github.md) puts `clip` first among these ten at about 2.77 million Python files, followed by `sort` at 736 thousand and `log10` at 517 thousand. The remaining pair is `arctan` and `tan`. Remeasure both before choosing the next change because the branch already includes later angle work. Keep `negative` in the first group despite the low count for its explicit name. File search misses unary `-x`.
 
 | Stage | Status | Evidence or next decision |
 |---|---|---|
 | Freeze the ten | Complete, provisional results | [Paired observations](worker2.csv) from both managed passes of `j5-80707ac4-20261223`. Reconcile flagged rows with the campaign's same-core reruns when available. |
 | Rank by GitHub file references | Complete | [Independent usage ranking](github.md) and [all 100 entries](github.csv). |
 | Check the current branch | Local preflight complete | [Windows by dtype](windows.csv) at `1823dc52`. The audit and the committed oracle answer different questions. |
-| Reproduce on both hosts | Projects A and B measured locally and on worker1 | [.NET 8 and 10 results for A](../journey5-project-a/README.md) and [B](../journey5-project-b/README.md). Worker2 stayed on its own campaign. |
-| Diagnose, prototype, validate | Projects A and B complete | [Project A timings](../journey5-project-a/timings.csv) and [oracle](../journey5-project-a/oracle.csv). [Project B timings](../journey5-project-b/timings.csv) and [oracle](../journey5-project-b/oracle.csv). |
-| Return to journey5 | Projects A and B integrated locally | Remaining work covers `log10`, `expm1`, `cbrt`, `arctan` and `tan`. |
+| Reproduce on both hosts | Projects A, B and C measured locally and on worker1 | [.NET 8 and 10 results for A](../journey5-project-a/README.md), [B](../journey5-project-b/README.md) and [C](../journey5-project-c/README.md). Worker2 stayed on its own campaign. |
+| Diagnose, prototype, validate | Projects A, B and C measured | [Project A timings](../journey5-project-a/timings.csv) and [oracle](../journey5-project-a/oracle.csv). [Project B timings](../journey5-project-b/timings.csv) and [oracle](../journey5-project-b/oracle.csv). [Project C timings](../journey5-project-c/timings.csv), [oracle](../journey5-project-c/oracle.csv) and [remaining gaps](../journey5-project-c/README.md#remaining-gaps). |
+| Return to journey5 | Projects A, B and C integrated locally | Project C landed directly on journey5 at `9f29b3c4`. Recheck `arctan` and `tan` against the latest branch. |
 
 ## 1. Performance ranking
 
@@ -97,7 +97,7 @@ The full Windows Release [FuzzMatrix results by test](oracle.csv) at `1823dc52` 
 
 Keep these pre-existing differences visible during optimization.
 
-* **`expm1` on complex128.** Replayed all 14 cases outside the screening tolerance. In case 27898, input `0.03125 − 0.25i` gave real part `−0.0003309964560518075` in NumPy and `−0.00033099645605180403` in NumSharp, 64 ULP apart. Finite imaginary components matched. Compare [NDComplexMath.RealExpm1](../../../src/NumSharp.Core/Utilities/NDComplexMath.cs) with `nc_expm1` in `src/umath/funcs.inc.src`. Pin the counterexample and isolate cancellation in the real term before changing the complex path.
+* **`expm1` on complex128.** Replayed all 14 cases outside the screening tolerance. In case 27898, input `0.03125 − 0.25i` gave real part `−0.0003309964560518075` in NumPy and `−0.00033099645605180403` in NumSharp, 64 ULP apart. Finite imaginary components matched. Project C [pins this counterexample](../../../test/NumSharp.Tests.Oracle/Fuzz/UnaryPromotionOracleTests.cs). It now agrees exactly on both machines. The [expanded screen](../journey5-project-c/README.md#remaining-gaps) retains other complex discrepancies.
 * **`sort`.** Replayed 11 special-input cases across float16, float32 and float64. Outputs were numerically equal including paired NaNs. Signs differed at zero. Preserve exact stable ties. Compare the default against the matching host's NumPy dispatch and track the existing deterministic zero-order policy explicitly.
 * **Other differences.** The 57 close native cases were `expm1` on float32/64 and `arctan` or `tan` on complex128. Inspect them under the operation's real oracle comparator. The 20 setup failures were non-native byte-order views for `negative` and `sort`. The branch refuses such views before dispatch. Test that refusal separately. Decimal uses the independent C# scalar oracle for acceptance.
 

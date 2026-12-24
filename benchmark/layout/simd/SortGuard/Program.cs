@@ -15,7 +15,7 @@ static class Program
     [DllImport("libc", SetLastError = true)]
     static extern int munmap(nint address, nuint length);
 
-    static void Main()
+    static void Main(string[] args)
     {
         if (!OperatingSystem.IsLinux() || RuntimeInformation.ProcessArchitecture != Architecture.X64)
             throw new PlatformNotSupportedException("Run this diagnostic on Linux x64.");
@@ -36,6 +36,11 @@ static class Program
                 NPTypeCode.Int64, NPTypeCode.UInt64, NPTypeCode.Half, NPTypeCode.Single,
                 NPTypeCode.Double, NPTypeCode.Complex, NPTypeCode.Char, NPTypeCode.Decimal })
             {
+                if (args is ["--unary"])
+                {
+                    Console.WriteLine($"{t},{CheckUnary(t, start, capacity)}");
+                    continue;
+                }
                 int count = 0;
                 foreach (int n in Enumerable.Range(7, 59).Concat(new[] { 120, 121, 127, 128, 129, 257, 1000, 4095, 4096, 4097 }))
                     count += Check(t, n, start, capacity);
@@ -47,6 +52,74 @@ static class Program
             if (munmap(region, total) != 0)
                 throw new InvalidOperationException($"munmap: {Marshal.GetLastPInvokeError()}");
         }
+    }
+
+    // Compare each fresh output with an independent contiguous operand
+    // using out=, which goes through the ordinary iterator loop.
+    static int CheckUnary(NPTypeCode type, nint start, int capacity)
+    {
+        int count = 0;
+        foreach (int n in new[] { 31, 32, 33, 511, 512, 513, 1025, 4095, 4096, 4097 })
+        foreach (int op in new[] { 0, 1, 2 })
+        {
+            if (type == NPTypeCode.Complex && op == 2) continue;
+            NDArray Call(NDArray x, NDArray output = null) => op switch
+            {
+                0 => np.log10(x, output),
+                1 => np.expm1(x, output),
+                _ => np.cbrt(x, output)
+            };
+            var input = new double[n];
+            for (int i = 0; i < n; i++)
+            {
+                double x = ((i * 7919) % 16381) / 16384.0;
+                input[i] = op switch { 0 => 1 + x * 100, 1 => x * 10, _ => x * 100 - 50 };
+            }
+            using var raw = np.array(input);
+            using var original = raw.astype(type);
+            using var scalar = np.empty(new Shape(n), type switch
+            {
+                NPTypeCode.Boolean or NPTypeCode.Byte or NPTypeCode.SByte => NPTypeCode.Half,
+                NPTypeCode.Int16 or NPTypeCode.UInt16 or NPTypeCode.Char => NPTypeCode.Single,
+                NPTypeCode.Int32 or NPTypeCode.UInt32 or NPTypeCode.Int64 or NPTypeCode.UInt64 => NPTypeCode.Double,
+                _ => type
+            });
+            if (!ReferenceEquals(Call(original, scalar), scalar)) throw new InvalidOperationException();
+            var expected = scalar.tobytes();
+            var source = original.tobytes();
+            int size = source.Length / n;
+            foreach (int stride in new[] { 1, -1, 2, -2 })
+            {
+                int bytes = ((n - 1) * Math.Abs(stride) + 1) * size;
+                if (bytes > capacity) throw new InvalidOperationException();
+                var data = new byte[bytes];
+                for (int i = 0; i < n; i++)
+                {
+                    int offset = (stride < 0 ? n - 1 - i : i) * Math.Abs(stride) * size;
+                    Buffer.BlockCopy(source, i * size, data, offset, size);
+                }
+                foreach (bool end in new[] { false, true })
+                {
+                    nint ptr = end ? start + capacity - bytes : start;
+                    Marshal.Copy(data, 0, ptr, bytes);
+                    if (mprotect(start, (nuint)capacity, 1) != 0) throw new InvalidOperationException();
+                    try
+                    {
+                        using var storage = np.frombuffer(ptr, bytes, type);
+                        using var view = storage[$"::{stride}"];
+                        using var result = Call(view);
+                        if (result.typecode != scalar.typecode || !result.tobytes().AsSpan().SequenceEqual(expected))
+                            throw new InvalidOperationException($"Unary {op} {type} {n} {stride} {end}");
+                    }
+                    finally
+                    {
+                        if (mprotect(start, (nuint)capacity, 3) != 0) throw new InvalidOperationException();
+                    }
+                    count++;
+                }
+            }
+        }
+        return count;
     }
 
     static int Check(NPTypeCode t, int n, nint start, int capacity)

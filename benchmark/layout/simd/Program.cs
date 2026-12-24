@@ -146,6 +146,12 @@ sealed class Probe : IDisposable
         {
             "add" when destination is not null => () => np.add(a, b, destination, mask),
             "maximum" when destination is not null => () => np.maximum(a, b, destination, mask),
+            "log10" when destination is not null => () => np.log10(a, destination, mask),
+            "expm1" when destination is not null => () => np.expm1(a, destination, mask),
+            "cbrt" when destination is not null => () => np.cbrt(a, destination, mask),
+            "log10" when c.Mode.StartsWith("dtype-") => () => np.log10(a, dtype: np.dtype(c.Mode[6..])),
+            "expm1" when c.Mode.StartsWith("dtype-") => () => np.expm1(a, dtype: np.dtype(c.Mode[6..])),
+            "cbrt" when c.Mode.StartsWith("dtype-") => () => np.cbrt(a, dtype: np.dtype(c.Mode[6..])),
             "negative" when destination is not null => () => np.negative(a, destination, mask),
             "conjugate" when destination is not null => () => np.conjugate(a, destination, mask),
             "rint" when destination is not null => () => np.rint(a, destination, mask),

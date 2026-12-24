@@ -263,6 +263,95 @@ python -B "$p/SortPair/run.py" $d "$r/same" --cpus 2 4
 
 Use CPUs 4 and 7 on worker1. In `A`, first means baseline. In `B`, first means candidate. Take the geometric mean across orders of each side's best time and repeat for the median diagnostic. This check is separate from the full timing matrix.
 
+## Project C unary math
+
+The [results](../../../docs/plans/journey5-project-c/README.md) compare two frozen builds. Put the same Release probe and the appropriate Core DLL in `$d/start/{8,10}` and `$d/c6/{8,10}`. Make the two trace copies under `tr-start` and `tr-c6` as above. Use each machine's NumPy 2.5.4 interpreter, set `OPENBLAS_NUM_THREADS=1` and use a new output path. The PowerShell example uses Windows CPUs. The worker1 equivalents are 3 and 5 for timings, 1 and 9 for checks, 4 and 7 for controls. Omit `narrow` on worker1.
+
+```powershell
+$p = 'benchmark/layout/simd'
+$r = "$d/windows"  # $d/worker1 on Linux
+New-Item -ItemType Directory -Path $r
+$cores = 6,8
+$checks = 0,14
+$controls = 2,4
+$modes = 'stock','narrow','scalar'
+foreach ($v in 8,10) {
+    foreach ($tag in 'start','c6') {
+        python -B "$p/project_c.py" "$r/$tag-trace-$v-grid.jsonl" --suite grid --cpus @checks --dll "$d/$tag/$v/SimdAudit.dll" --trace "$d/tr-$tag/$v/SimdAudit.dll"
+    }
+    $pair = '--dll',"$d/c6/$v/SimdAudit.dll",'--baseline',"$d/start/$v/SimdAudit.dll"
+    $env:NUMSHARP_DEBUG_GUARD_PAGES = '1'
+    try {
+        foreach ($s in 'edges','stress','dense','grid','repeat') {
+            python -B "$p/project_c.py" "$r/c6-check-$v-$s.jsonl" --suite $s --cpus @checks @pair --modes @modes
+        }
+    } finally { Remove-Item Env:NUMSHARP_DEBUG_GUARD_PAGES }
+}
+foreach ($stage in 'first','repeat') {
+    $versions = 10,8
+    $suites = 'grid','dense'
+    $rev = @()
+    if ($stage -eq 'repeat') {
+        $versions = 8,10
+        $suites = 'dense','grid'
+        $rev = @('--reverse')
+    }
+    foreach ($v in $versions) {
+        $pair = '--dll',"$d/c6/$v/SimdAudit.dll",'--baseline',"$d/start/$v/SimdAudit.dll"
+        foreach ($s in $suites) {
+            python -B "$p/project_c.py" "$r/c6-$stage-$v-$s.jsonl" --suite $s --cpus @cores @pair --rounds 7 --ms 2 @rev
+        }
+    }
+}
+foreach ($s in 'large','repeat') {
+    $timing = if ($s -eq 'large') { '--rounds',3,'--ms',2 } else { '--rounds',5,'--ms',1 }
+    foreach ($v in 8,10) {
+        $pair = '--dll',"$d/c6/$v/SimdAudit.dll",'--baseline',"$d/start/$v/SimdAudit.dll"
+        python -B "$p/project_c.py" "$r/c6-first-$v-$s.jsonl" --suite $s --cpus @cores @pair @timing
+    }
+}
+foreach ($order in 'A','B') {
+    $a,$b = 'c6','start'
+    $rev = @()
+    if ($order -eq 'B') { $a,$b = $b,$a; $rev = @('--reverse') }
+    foreach ($v in 8,10) {
+        python -B "$p/project_c.py" "$r/c6-range$order-$v-broad.jsonl" --suite broad --cpus @cores --dll "$d/$a/$v/SimdAudit.dll" --baseline "$d/$b/$v/SimdAudit.dll" --rounds 7 --ms 2 @rev
+    }
+}
+foreach ($phase in 'long','control') {
+    $select = if ($phase -eq 'long') { '--select' } else { '--select-controls' }
+    python -B "$p/summarize_project_c.py" $r $r $select
+    foreach ($s in 'grid','dense','large') {
+        foreach ($v in 8,10) {
+            $ids = "$r/$phase-$v-$s.ids"
+            if ((Get-Item $ids).Length -eq 0) { continue }
+            $rounds = if ($s -eq 'large') { 5 } else { 13 }
+            $pair = @('--cpus') + $cores + @('--rounds',$rounds,'--ms',4)
+            if ($phase -eq 'control') {
+                $rounds = if ($s -eq 'large') { 7 } else { 31 }
+                $pair = @('--cpus') + $controls + @('--rounds',$rounds,'--ms',8)
+            }
+            foreach ($order in 'A','B') {
+                $a,$b = 'c6','start'
+                $rev = @()
+                if ($order -eq 'B') { $a,$b = $b,$a; $rev = @('--reverse') }
+                python -B "$p/project_c.py" "$r/c6-$phase$order-$v-$s.jsonl" --suite $s --dll "$d/$a/$v/SimdAudit.dll" --baseline "$d/$b/$v/SimdAudit.dll" --only $ids @pair @rev
+            }
+        }
+    }
+}
+```
+
+For the full-range checks, run `python -B "$p/summarize_project_c.py" $r $r --select-broad`. Repeat the `long` loop with `$s = 'broad'`, 13 rounds of 4 ms, CPUs 10 and 12 on Windows or 4 and 7 on worker1. Keep the same A/B reversal. This rechecks every loss above 5% in both orders and all four `int16` layouts for `expm1`.
+
+Collect both host directories under `$d`. Run `python -B "$p/summarize_project_c.py" $d "$d/report" --controls`. The summary requires complete fixtures, same-host output signatures across CPU modes, matching NumPy layouts, and both orders for each selected follow-up. The primary score uses only `grid` and `dense` with native NumPy references. The separate suite named `repeat` uses quantized inputs.
+
+For the independent .NET 10 complex component counts on each machine, run `python -B "$p/project_c_complex.py" $d "$r/complex.csv" --cpus @cores`. This includes inputs excluded from timing and reports the number of individual components moving in either direction across four ULP.
+
+Build SortPair and SortGuard as for Project B above, substituting `c6` for `v8`. Run `python -B "$p/SortPair/unary.py" $d "$r/same" --cpus @controls` to measure 100K float32 arrays in one process per order, 41 rounds of 24 calls. For the Linux guard check, append `--unary` to the `dotnet "$dir/SortGuard.dll"` command. Run with hardware intrinsics enabled and disabled on each runtime. The independent reference uses a contiguous operand and an explicit destination. The tested input is read-only with an inaccessible page on each side.
+
+After producing the combined report, use `python -B "$p/SortPair/recheck.py" $d "$d/report" --cpus 2 4` on Windows for the five recorded losses. The helper loads each frozen probe in its own assembly context, checks its output digest against the report, alternates 41 batches and repeats with the load order reversed.
+
 ## Optional public entry census
 
 The oracle test project supplies its corpus and registry. Build `Corpus` separately. Use a disposable copy of its output and the same Core as in the inventory. Ensure the ordinary unit project has also been built in Release. The corpus can occupy hundreds of MB. The separate unit diagnostic appends once per entry and needs a fresh file path.
