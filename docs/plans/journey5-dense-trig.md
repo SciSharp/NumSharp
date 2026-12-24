@@ -1,6 +1,6 @@
 # Dense float64 sin, cos and arctan
 
-**2026-12-24.** The [previous angle changes](journey5-dense-angles.md) were merged into journey5 at `5391c60e`. This study compares that integrated build with engine commit `1b8575e6` on `perf/j5-f64-dense-trig`. The paired benchmark changes are in `2a62469d`.
+**2026-12-24.** The [previous angle changes](journey5-dense-angles.md) were merged into journey5 at `5391c60e`. This study compares that integrated build with engine commit `1b8575e6` on `perf/j5-f64-dense-trig`. The paired benchmark changes are in `2a62469d`. The verified work was merged into journey5 at `fbdde325`.
 
 **All 36 dense cases beat both the previous engine and NumPy in two independent runs.** Each of the three functions was measured at 1K, 100K and 10M elements on .NET 8 and .NET 10 on each host. The [complete ledger](journey5-dense-trig.csv) includes 1,824 checks and 432 paired timings.
 
