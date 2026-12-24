@@ -1,0 +1,3 @@
+host,net,suite,id,function,dtype,shape,layout,mode,reference,check,passes,numpy_ms,before_ms,after_ms,allocation_ms,before_npy_ns,after_npy_ns,gain,median_gain,gain_1,gain_2,repeat_loss,order
+worker1,10,grid,523,negative,float32,33x257,offset,,NumPy,exact,1,0.007409828,0.003287456,0.003178472,0.003348885,2.25397046,2.33125482,1.034288098,1.062898492,1.034288098,,0,main
+worker1,10,grid,523,negative,float32,33x257,offset,,NumPy,exact,1,0.006995817,0.003507111,0.003419298,0.00336765,1.994751992,2.045980359,1.025681572,1.022271754,1.025681572,,0,reverse

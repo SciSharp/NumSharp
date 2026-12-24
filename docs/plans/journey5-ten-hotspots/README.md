@@ -1,8 +1,8 @@
 # Ten worker2 performance gaps on journey5
 
-24 December 2026 · DefaultEngine · Proposed work in a separate worktree
+24 December 2026 · DefaultEngine · [Project A results](../journey5-project-a/README.md) · Six functions still planned
 
-Start with **`clip`, `rint`, `negative` and `conjugate`**. Their biggest float64 gaps have a common allocation signature. A controlled experiment there can benefit four functions and establish how much time remains in their arithmetic loops. Measure the int32 conjugate separately. Its entire 100K output fits in 400 KB.
+Project A covers **`clip`, `rint`, `negative` and `conjugate`**. The [local and worker1 measurements](../journey5-project-a/README.md) separate large output reuse from SIMD and copy gains. The original worker2 observations below remain the baseline for prioritization. Worker2 has a separate dashboard campaign.
 
 The [independent GitHub ranking](github.md) puts `clip` first among these ten at about 2.77 million Python files, followed by `sort` at 736 thousand and `log10` at 517 thousand. After the shared buffer work, those latter two are my next targets. Keep `negative` in the first group despite the low count for its explicit name. File search misses unary `-x`.
 
@@ -11,9 +11,9 @@ The [independent GitHub ranking](github.md) puts `clip` first among these ten at
 | Freeze the ten | Complete, provisional results | [Paired observations](worker2.csv) from both managed passes of `j5-80707ac4-20261223`. Reconcile flagged rows with the campaign's same-core reruns when available. |
 | Rank by GitHub file references | Complete | [Independent usage ranking](github.md) and [all 100 entries](github.csv). |
 | Check the current branch | Local preflight complete | [Windows by dtype](windows.csv) at `1823dc52`. The audit and the committed oracle answer different questions. |
-| Reproduce on both hosts | Planned | Freeze the actual integration base. Replay the original calls on .NET 8 and 10 when worker2 is available. |
-| Diagnose, prototype, validate | Planned | One isolated change at a time, following the order below. |
-| Return to journey5 | Pending evidence | Review per-case gains, regressions, fallback coverage and parity before integrating. No production code changes in this plan. |
+| Reproduce on both hosts | Project A measured locally and on worker1 | [Results](../journey5-project-a/README.md) on .NET 8 and 10. No worker2 replay in this project. |
+| Diagnose, prototype, validate | Project A complete | See the [dtype and layout matrix](../journey5-project-a/timings.csv) and [oracle](../journey5-project-a/oracle.csv). |
+| Return to journey5 | Project A integrated locally | Remaining work covers `sort`, `log10`, `expm1`, `cbrt`, `arctan` and `tan`. |
 
 ## 1. Performance ranking
 
@@ -53,7 +53,7 @@ The two passes independently logged Linux process minor page faults. Below, each
 
 An 80,000,000-byte output spans about 19,532 ordinary 4 KiB pages. That is close to the measured fault count on four operations, while the controls using the existing overwrite allocator are near one. Minor faults are process counters. They do not identify the allocation site or prove how much time is recoverable.
 
-The [pool](../../../src/NumSharp.Core/Backends/Unmanaged/Pooling/SizeBucketedBufferPool.cs) stops ordinary reuse at 64 MiB. [NewUnaryResult](../../../src/NumSharp.Core/Backends/Default/Math/DefaultEngine.UnaryOp.cs) opts selected math functions into [NewNumericOverwriteBuffer](../../../src/NumSharp.Core/Backends/NDArray.SquareMatrices.cs). Its allowlist omits the three unary operations above. [TryClipFlat](../../../src/NumSharp.Core/Backends/Default/Math/Default.ClipNDArray.cs) allocates through `NewArray`. Clip already has a large-output streaming-store path.
+At the original baseline the [pool](../../../src/NumSharp.Core/Backends/Unmanaged/Pooling/SizeBucketedBufferPool.cs) stopped ordinary reuse at 64 MiB. The former `NewUnaryResult` allowlist omitted these three unary operations. [TryClipFlat](../../../src/NumSharp.Core/Backends/Default/Math/Default.ClipNDArray.cs) allocated through `NewArray` and already had a large-output streaming-store path. The [shared slot](../journey5-float64-reuse.md) now covers eligible uninitialized buffers. The following items describe the original experiment.
 
 1. On one pinned core pair, alternate a fresh result, a pre-touched disjoint `out=`, an exact in-place alias where legal, and an allocate-and-touch control. Validate identical results. Include a plain copy, already-reused `exp` and `cbrt`, and the existing `positive` control. Measure disposal separately and in the public call.
 2. Sweep actual output **bytes** just below, at and above 64 MiB and the configured fill-cache limit. Compare cold, repeated same-size and alternating-size allocations. Keep a previous result and a slice alive to prove buffer ownership. Record minor faults, time, peak resident memory, pool hits and observed vector width. Time a consumer immediately after the producer as well.
