@@ -233,6 +233,44 @@ namespace NumSharp.Tests.Backends.Iterators
         }
 
         /// <summary>
+        ///     The complement of a comparison, as a number, decides a branch, and a comparison of the same value one inside it: the kernel that
+        ///     computes element by element gives the statements' values.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception for another value.</exception>
+        /// <remarks>
+        ///     Regression pin (fixed 2026-12-24): <c>where(~sign(p), where(p, p, 1), 0)</c> over uint32 was 1 for every <c>p</c>. The JIT of .NET 8
+        ///     and .NET 10 takes the complement of <c>p &gt; 0</c> for <c>p &lt;= 0</c> when a branch asks for it, and concludes <c>p == 0</c>
+        ///     inside. A random expression among 200,000 had the pattern; of all conditions made of a comparison and two operations on it
+        ///     (419,280) the 736 with a complement were wrong.
+        /// </remarks>
+        [NDScoped]
+        [TestMethod]
+        public void ComplementsOfComparisons_DecideBranches()
+        {
+            using var scope = new AssertionScope();
+            foreach (var dtype in new[] { NPTypeCode.UInt32, NPTypeCode.Int32, NPTypeCode.Byte, NPTypeCode.SByte, NPTypeCode.Int64 })
+            {
+                NDArray p = np.array(new[] { 0, 1, 2, 45, 127 }).astype(dtype);
+                NDExpr P = p;
+                var numbers = new (string Name, NDExpr Node, NDArray Value)[]
+                {
+                    ("sign(p)", NDExpr.Sign(P), np.sign(p)), ("(p > 0) as int32", NDExpr.Cast(P > 0, NPTypeCode.Int32), (p > 0).astype(np.int32)), ("(p > 0) as uint32", NDExpr.Cast(P > 0, NPTypeCode.UInt32), (p > 0).astype(np.uint32)),
+                    ("(p == 0) as int32", NDExpr.Cast(NDExpr.Equal(P, 0), NPTypeCode.Int32), np.equal(p, 0).astype(np.int32)),
+                };
+                var conditions = new (string Name, Func<NDExpr, NDExpr> Node, Func<NDArray, NDArray> Function)[]
+                {
+                    ("~x", x => NDExpr.BitwiseNot(x), x => np.invert(x)), ("~(x ^ 1)", x => NDExpr.BitwiseNot(NDExpr.BitwiseXor(x, 1)), x => np.invert(np.bitwise_xor(x, 1))),
+                    ("~x != 0", x => NDExpr.NotEqual(NDExpr.BitwiseNot(x), 0), x => np.not_equal(np.invert(x), 0)), ("abs(~x)", x => NDExpr.Abs(NDExpr.BitwiseNot(x)), x => np.abs(np.invert(x))), ("~x + 1", x => NDExpr.BitwiseNot(x) + 1, x => np.invert(x) + 1),
+                };
+                foreach (var number in numbers)
+                    foreach (var condition in conditions)
+                        foreach (var (inner, node, value) in new (string, NDExpr, NDArray)[] { ("p", P, p), ("p > 0", P > 0, p > 0), ("p == 0", NDExpr.Equal(P, 0), np.equal(p, 0)) })
+                            Text(With(NDExprKernels.ByElement, () => np.evaluate(NDExpr.Where(condition.Node(number.Node), NDExpr.Where(node, P, 1), 0)))).Should().Be(
+                                Text(np.where(condition.Function(number.Value), np.where(value, p, 1), 0)), "where({0} of x = {1}, where({2}, p, 1), 0) over {3}", condition.Name, number.Name, inner, dtype);
+            }
+        }
+
+        /// <summary>
         ///     What is divided and what is not: a store and a load per value, and a conversion in a loop of its own, have to be won back.
         ///     Conditions and truth values of other widths become bools before a vector kernel reads them.
         /// </summary>

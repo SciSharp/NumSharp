@@ -282,8 +282,20 @@ namespace NumSharp.Backends.Kernels
                     break;
 
                 case UnaryOp.BitwiseNot:
-                    // ~x (bitwise complement)
-                    il.Emit(OpCodes.Not);
+                    // ~x, as -x - 1 for what is an int32 on the stack. The JIT (.NET 8.0.34, 10.0.1) takes the complement of a comparison
+                    // for the opposite comparison where a branch asks for it, and sign(p) of a uint32 is p > 0. So
+                    // where(~sign(p), where(p, p, 1), 0), whose first condition is never 0, went on inside as if p were 0. In C#:
+                    //     int positive = p > 0 ? 1 : 0;  ~positive != 0 ? p != 0 ? p : 1 : 0   // 1 for every p
+                    // An xor with -1 becomes the same instruction. Of 64 bits the complement is compiled correctly.
+                    if (type is NPTypeCode.Int64 or NPTypeCode.UInt64)
+                    {
+                        il.Emit(OpCodes.Not);
+                        break;
+                    }
+
+                    il.Emit(OpCodes.Neg);
+                    il.Emit(OpCodes.Ldc_I4_1);
+                    il.Emit(OpCodes.Sub);
                     break;
 
                 case UnaryOp.BitwiseCount:
