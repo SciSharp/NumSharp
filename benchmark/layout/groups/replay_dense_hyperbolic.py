@@ -13,9 +13,13 @@ def main():
     np.seterr(all="ignore")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("paths", nargs="+", type=Path)
-    parser.add_argument("--angles", action="store_true", help="Use dense angle fixtures")
+    family = parser.add_mutually_exclusive_group()
+    family.add_argument("--trig", action="store_true", help="Use sin, cos and arctan fixtures")
+    family.add_argument("--angles", action="store_true", help="Use dense angle fixtures")
     args = parser.parse_args()
-    if args.angles:
+    if args.trig:
+        from dense_angles import trig_campaign as campaign, fixture
+    elif args.angles:
         from dense_angles import campaign, fixture
     else:
         from dense_hyperbolic import campaign, fixture

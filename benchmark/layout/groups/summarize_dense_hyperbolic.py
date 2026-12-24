@@ -87,10 +87,14 @@ def main():
     parser.add_argument("root", type=Path, help="Results root with one local and one worker1 directory")
     parser.add_argument("output", type=Path)
     parser.add_argument("--tag", default="h2")
-    parser.add_argument("--angles", action="store_true", help="Use the dense angles selections")
+    family = parser.add_mutually_exclusive_group()
+    family.add_argument("--trig", action="store_true", help="Use sin, cos and arctan fixtures")
+    family.add_argument("--angles", action="store_true", help="Use the dense angles selections")
     parser.add_argument("--repeats", action="store_true", help="Include repeat timings for all initial gains below 0.95")
     args = parser.parse_args()
-    if args.angles:
+    if args.trig:
+        from dense_angles import trig_selections as selections
+    elif args.angles:
         from dense_angles import selections
     else:
         from dense_hyperbolic import selections

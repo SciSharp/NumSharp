@@ -31,6 +31,28 @@ class DenseFloat64StudyTests(unittest.TestCase):
                     if case[3] in ("C", "step", "reverse", "F", "T", "unaligned"):
                         self.assertGreater(np.unique(source).size, source.size * .99)
 
+    def test_trig_ids_and_official_streams(self):
+        cases = list(dense_angles.trig_campaign())
+        groups = dense_angles.trig_selections()
+        self.assertEqual(list(range(456)), groups["check"])
+        timed = groups["dense"] + groups["layouts"] + groups["controls"]
+        self.assertEqual(108, len(timed))
+        self.assertEqual(108, len(set(timed)))
+        with tempfile.TemporaryDirectory() as folder:
+            for op in dense_angles.TRIG:
+                self.assertEqual(set(LAYOUTS), {cases[i][3] for i in groups["layouts"] if cases[i][1] == op})
+                self.assertEqual({(1000,), (100000,), (10000000,)},
+                                 {cases[i][4] for i in groups["dense"] if cases[i][1] == op})
+                case = next(cases[i] for i in groups["dense"] if cases[i][1] == op)
+                _, source, _, call = dense_angles.fixture(case, Path(folder))
+                rng = np.random.RandomState(42)
+                for _ in range(3 if op == "arctan" else 2):
+                    rng.random_sample(1000)
+                values = rng.random_sample(1000)
+                expected = values * 8 - 4 if op == "arctan" else (values * 4 - 2) * np.pi
+                np.testing.assert_array_equal(source, expected)
+                np.testing.assert_array_equal(call(), getattr(np, op)(expected))
+
     def test_repeats_preserve_the_first_pair_and_reject_missing_rows(self):
         rows = [dict(id=0, gain=""), dict(id=1, gain=.94), dict(id=2, gain=.95)]
         with patch("summarize_dense_hyperbolic.records", return_value=[dict(id=1, gain=1.01, rounds=42)]) as read:
