@@ -144,6 +144,32 @@ namespace NumSharp.Backends
             var len = iterShape.size;
             var incr = new ValueCoordinatesIncrementor(ref iterShape);
             var index = incr.Index;
+            // As in the gufunc outer loop, advance the base addresses and
+            // leave the two core dimensions alone. A declined BLAS batch
+            // must still offer each 2-D product to the installed backend.
+            if (blas == null && ret.Shape.IsContiguous &&
+                lhsB.typecode == ret.typecode && rhsB.typecode == ret.typecode)
+            {
+                var a = lhsB.Shape;
+                var b = rhsB.Shape;
+                int size = ret.dtypesize;
+                unsafe
+                {
+                    byte* left = (byte*)lhsB.Address;
+                    byte* right = (byte*)rhsB.Address;
+                    byte* output = (byte*)ret.Address + ret.Shape.offset * size;
+                    for (long i = 0; i < len; i++, incr.Next())
+                    {
+                        MatMulSameCore(ret.typecode, left + a.GetOffsetSimple(index) * size,
+                            right + b.GetOffsetSimple(index) * size, output + i * n * m * size,
+                            a.strides[^2], a.strides[^1], b.strides[^2], b.strides[^1], n, m, k, true);
+                    }
+                }
+                GC.KeepAlive(lhsB);
+                GC.KeepAlive(rhsB);
+                return ret;
+            }
+
             for (long i = 0; i < len; i++, incr.Next())
             {
                 // Per-iteration dispose, not a method scope: a scope would hold 3×batch sub-views

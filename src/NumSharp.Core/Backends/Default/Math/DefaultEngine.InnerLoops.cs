@@ -89,6 +89,8 @@ namespace NumSharp.Backends
                         : Logarithms.TryContiguous((double*)src, (double*)dst, count, op)))
                     return;
                 // After the table and the repeated values above, which cost less.
+                if (input == NPTypeCode.Double && output == input && SupportsWideAngles(op) && ApplyWideAngles(op, (double*)src, (double*)dst, count))
+                    return;
                 if (op == UnaryOp.ASin && input == NPTypeCode.Double && output == input && DoubleAsin.Supported
                     && DoubleAsin.TryApply((double*)src, (double*)dst, count))
                     return;

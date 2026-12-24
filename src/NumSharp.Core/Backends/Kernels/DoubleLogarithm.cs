@@ -44,6 +44,30 @@ internal static unsafe class DoubleLogarithm
         }
     }
 
+    // Inputs are positive normal values outside the dedicated near-one
+    // reduction. Share this rounding sequence with asinh and acosh.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static Vector512<double> Natural8(Vector512<long> bits, double* inv, double* center)
+    {
+        var tmp = bits - Vector512.Create(0x3fe6000000000000L);
+        var z = (bits - (tmp & Vector512.Create(-1L << 52))).AsDouble();
+        var k = Vector512.ConvertToDouble(tmp >> 52);
+        var index = (tmp >> 45) & Vector512.Create(127L);
+        var inverse = Vector512.Create(Avx2.GatherVector256(inv, index.GetLower(), 8),
+            Avx2.GatherVector256(inv, index.GetUpper(), 8));
+        var offset = Vector512.Create(Avx2.GatherVector256(center, index.GetLower(), 8),
+            Avx2.GatherVector256(center, index.GetUpper(), 8));
+        var r = Avx512F.FusedMultiplyAdd(z, inverse, D8(-1));
+        var r2 = r * r;
+        var h = Avx512F.FusedMultiplyAdd(k, D8(0.6931471805598903), offset);
+        var sum = h + r;
+        var lo = Avx512F.FusedMultiplyAdd(k, D8(5.497923018708371e-14), (h - sum) + r);
+        lo = Avx512F.FusedMultiplyAdd(r2, D8(-0.5000000000000001), lo);
+        var p = Avx512F.FusedMultiplyAdd(r, D8(-0.2499999999622955), D8(0.33333333331825593));
+        var q = Avx512F.FusedMultiplyAdd(r, D8(-0.16667054827627667), D8(0.20000304511814496));
+        return sum + Avx512F.FusedMultiplyAdd(r2 * r, Avx512F.FusedMultiplyAdd(r2, q, p), lo);
+    }
+
     internal static void Run(double* src, double* dst, long n, UnaryOp op)
     {
         switch (op)
@@ -126,19 +150,19 @@ internal static unsafe class DoubleLogarithm
                 var close = Vector512.LessThan(delta.AsUInt64(), Vector512.Create(binary ? 0x210aa00000000UL : 0x3090000000000UL));
                 uint retry = (uint)(invalid | close).ExtractMostSignificantBits();
 
-                var tmp = bits - Vector512.Create(0x3fe6000000000000L);
-                var z = (bits - (tmp & Vector512.Create(-1L << 52))).AsDouble();
-                var k = Vector512.ConvertToDouble(tmp >> 52);
-                var index = binary ? (tmp >> 46) & Vector512.Create(63L) : (tmp >> 45) & Vector512.Create(127L);
-                var inverse = Vector512.Create(Avx2.GatherVector256(inv, index.GetLower(), 8),
-                    Avx2.GatherVector256(inv, index.GetUpper(), 8));
-                var offset = Vector512.Create(Avx2.GatherVector256(center, index.GetLower(), 8),
-                    Avx2.GatherVector256(center, index.GetUpper(), 8));
-                var r = Avx512F.FusedMultiplyAdd(z, inverse, D8(-1));
-                var r2 = r * r;
                 Vector512<double> y;
                 if (binary)
                 {
+                    var tmp = bits - Vector512.Create(0x3fe6000000000000L);
+                    var z = (bits - (tmp & Vector512.Create(-1L << 52))).AsDouble();
+                    var k = Vector512.ConvertToDouble(tmp >> 52);
+                    var index = (tmp >> 46) & Vector512.Create(63L);
+                    var inverse = Vector512.Create(Avx2.GatherVector256(inv, index.GetLower(), 8),
+                        Avx2.GatherVector256(inv, index.GetUpper(), 8));
+                    var offset = Vector512.Create(Avx2.GatherVector256(center, index.GetLower(), 8),
+                        Avx2.GatherVector256(center, index.GetUpper(), 8));
+                    var r = Avx512F.FusedMultiplyAdd(z, inverse, D8(-1));
+                    var r2 = r * r;
                     var baseValue = k + offset;
                     var hi = r * D8(1.4426950407214463);
                     var lo = Avx512F.FusedMultiplySubtract(r, D8(1.4426950407214463), hi);
@@ -153,13 +177,7 @@ internal static unsafe class DoubleLogarithm
                 }
                 else
                 {
-                    var h = Avx512F.FusedMultiplyAdd(k, D8(0.6931471805598903), offset);
-                    var sum = h + r;
-                    var lo = Avx512F.FusedMultiplyAdd(k, D8(5.497923018708371e-14), (h - sum) + r);
-                    lo = Avx512F.FusedMultiplyAdd(r2, D8(-0.5000000000000001), lo);
-                    var p = Avx512F.FusedMultiplyAdd(r, D8(-0.2499999999622955), D8(0.33333333331825593));
-                    var q = Avx512F.FusedMultiplyAdd(r, D8(-0.16667054827627667), D8(0.20000304511814496));
-                    y = sum + Avx512F.FusedMultiplyAdd(r2 * r, Avx512F.FusedMultiplyAdd(r2, q, p), lo);
+                    y = Natural8(bits, inv, center);
                     if (close != Vector512<ulong>.Zero)
                     {
                         y = Vector512.ConditionalSelect(close.AsDouble(), NearOne(Vector512.ConditionalSelect(close.AsDouble(), bits.AsDouble(), D8(1))), y);

@@ -34,6 +34,65 @@ namespace NumSharp.Utilities
     /// </summary>
     public static partial class NDFloatMath
     {
+        // NumPy adjusts the exponent at the first binary32 value
+        // strictly above 1/sqrt(2). Subtract that bit pattern before
+        // extracting the exponent to fold the comparison and both
+        // conditional adjustments into one integer subtraction.
+        // Keep the original reduction for vectors with a special lane.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector256<float> LogPolynomial(Vector256<float> m, Vector256<float> exponent)
+        {
+            var num = MulAdd(Vector256.Create(LogP5), m, Vector256.Create(LogP4));
+            num = MulAdd(num, m, Vector256.Create(LogP3));
+            num = MulAdd(num, m, Vector256.Create(LogP2));
+            num = MulAdd(num, m, Vector256.Create(LogP1));
+            num = MulAdd(num, m, Vector256.Create(LogP0));
+            var den = MulAdd(Vector256.Create(LogQ5), m, Vector256.Create(LogQ4));
+            den = MulAdd(den, m, Vector256.Create(LogQ3));
+            den = MulAdd(den, m, Vector256.Create(LogQ2));
+            den = MulAdd(den, m, Vector256.Create(LogQ1));
+            den = MulAdd(den, m, Vector256.Create(LogQ0));
+
+            return MulAdd(exponent, Vector256.Create(LogE2), num / den);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Vector256<float> LogPositive(Vector256<float> x)
+        {
+            if (Vector256.GreaterThanAny(x.AsUInt32() - Vector256.Create(0x00800000u), Vector256.Create(0x7effffffu)))
+                return Log(x);
+            var e = (x.AsInt32() - Vector256.Create(BitConverter.SingleToInt32Bits(Sqrt1_2) + 1)) >> 23;
+            var m = (x.AsInt32() - (e << 23)).AsSingle() - Vector256.Create(1f);
+            return LogPolynomial(m, Vector256.ConvertToSingle(e));
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector512<float> LogPolynomial(Vector512<float> m, Vector512<float> exponent)
+        {
+            var num = MulAdd(Vector512.Create(LogP5), m, Vector512.Create(LogP4));
+            num = MulAdd(num, m, Vector512.Create(LogP3));
+            num = MulAdd(num, m, Vector512.Create(LogP2));
+            num = MulAdd(num, m, Vector512.Create(LogP1));
+            num = MulAdd(num, m, Vector512.Create(LogP0));
+            var den = MulAdd(Vector512.Create(LogQ5), m, Vector512.Create(LogQ4));
+            den = MulAdd(den, m, Vector512.Create(LogQ3));
+            den = MulAdd(den, m, Vector512.Create(LogQ2));
+            den = MulAdd(den, m, Vector512.Create(LogQ1));
+            den = MulAdd(den, m, Vector512.Create(LogQ0));
+
+            return MulAdd(exponent, Vector512.Create(LogE2), num / den);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Vector512<float> LogPositive(Vector512<float> x)
+        {
+            if (Vector512.GreaterThanAny(x.AsUInt32() - Vector512.Create(0x00800000u), Vector512.Create(0x7effffffu)))
+                return Log(x);
+            var e = (x.AsInt32() - Vector512.Create(BitConverter.SingleToInt32Bits(Sqrt1_2) + 1)) >> 23;
+            var m = (x.AsInt32() - (e << 23)).AsSingle() - Vector512.Create(1f);
+            return LogPolynomial(m, Vector512.ConvertToSingle(e));
+        }
+
         /// <summary>
         /// Whether <c>Exp(Vector{<paramref name="vectorBits"/>}&lt;float&gt;)</c> lowers to hardware
         /// FMA on this machine. NumPy gates its own vector exp the same way (its kernel is compiled
@@ -115,18 +174,7 @@ namespace NumSharp.Utilities
             var magic = Vector256.Create(RintCvtMagic);
             var quadrant = MulAdd(x, Vector256.Create(Log2E), magic) - magic;
 
-            var y = MulAdd(quadrant, Vector256.Create(CodyWaiteLogE2High), x);
-            y = MulAdd(quadrant, Vector256.Create(CodyWaiteLogE2Low), y);
-            y = MulAdd(quadrant, zero, y);
-
-            var num = MulAdd(Vector256.Create(ExpP5), y, Vector256.Create(ExpP4));
-            num = MulAdd(num, y, Vector256.Create(ExpP3));
-            num = MulAdd(num, y, Vector256.Create(ExpP2));
-            num = MulAdd(num, y, Vector256.Create(ExpP1));
-            num = MulAdd(num, y, Vector256.Create(ExpP0));
-            var den = MulAdd(Vector256.Create(ExpQ2), y, Vector256.Create(ExpQ1));
-            den = MulAdd(den, y, Vector256.Create(ExpQ0));
-            var poly = num / den;
+            var poly = ExpReduced256(x, quadrant);
 
             var minQuad = Vector256.Create(-125f);
             var denormMask = Vector256.LessThanOrEqual(quadrant, minQuad);
@@ -149,6 +197,69 @@ namespace NumSharp.Utilities
             poly = Vector256.ConditionalSelect(nanMask, Vector256.Create(CanonicalNaN), poly);
             poly = Vector256.ConditionalSelect(xmaxMask, Vector256.Create(float.PositiveInfinity), poly);
             return Vector256.ConditionalSelect(xminMask, zero, poly);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector256<float> ExpReduced256(Vector256<float> x, Vector256<float> quadrant)
+        {
+            var y = MulAdd(quadrant, Vector256.Create(CodyWaiteLogE2High), x);
+            y = MulAdd(quadrant, Vector256.Create(CodyWaiteLogE2Low), y);
+            y = MulAdd(quadrant, Vector256<float>.Zero, y);
+
+            var num = MulAdd(Vector256.Create(ExpP5), y, Vector256.Create(ExpP4));
+            num = MulAdd(num, y, Vector256.Create(ExpP3));
+            num = MulAdd(num, y, Vector256.Create(ExpP2));
+            num = MulAdd(num, y, Vector256.Create(ExpP1));
+            num = MulAdd(num, y, Vector256.Create(ExpP0));
+            var den = MulAdd(Vector256.Create(ExpQ2), y, Vector256.Create(ExpQ1));
+            den = MulAdd(den, y, Vector256.Create(ExpQ0));
+            return num / den;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Vector256<float> ExpWide(Vector256<float> x)
+        {
+            if (!Vector256.LessThanAll(Vector256.Abs(x), Vector256.Create(86f))) return Exp(x);
+            var magic = Vector256.Create(RintCvtMagic);
+            var biased = MulAdd(x, Vector256.Create(Log2E), magic);
+            var f = ExpReduced256(x, biased - magic);
+            return (f.AsInt32() + (biased.AsInt32() << 23)).AsSingle();
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Vector256<float> Exp2Wide(Vector256<float> x)
+        {
+            if (!Vector256.LessThanAll(Vector256.Abs(x), Vector256.Create(124f))) return Exp2(x);
+            // The nearest integer is zero or within a factor of two
+            // of x. Its subtraction is exact before widening.
+            var magic = Vector256.Create(RintCvtMagic);
+            var biased = x + magic;
+            var r = x - (biased - magic);
+            var f = Vector256.Narrow(Exp2Poly(Vector256.WidenLower(r)), Exp2Poly(Vector256.WidenUpper(r)));
+            return (f.AsInt32() + (biased.AsInt32() << 23)).AsSingle();
+        }
+
+        // Finite inputs of moderate size need none of the pole,
+        // overflow or gradual-underflow handling in the general loop.
+        // The low bits of the biased integer give the same exponent
+        // adjustment as a float-to-int conversion of the quadrant.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Vector512<float> ExpWide(Vector512<float> x)
+        {
+            if (!Vector512.LessThanAll(Vector512.Abs(x), Vector512.Create(86f))) return Exp(x);
+            var magic = Vector512.Create(RintCvtMagic);
+            var biased = MulAdd(x, Vector512.Create(Log2E), magic);
+            var quadrant = biased - magic;
+            var y = MulAdd(quadrant, Vector512.Create(CodyWaiteLogE2High), x);
+            y = MulAdd(quadrant, Vector512.Create(CodyWaiteLogE2Low), y);
+            var num = MulAdd(Vector512.Create(ExpP5), y, Vector512.Create(ExpP4));
+            num = MulAdd(num, y, Vector512.Create(ExpP3));
+            num = MulAdd(num, y, Vector512.Create(ExpP2));
+            num = MulAdd(num, y, Vector512.Create(ExpP1));
+            num = MulAdd(num, y, Vector512.Create(ExpP0));
+            var den = MulAdd(Vector512.Create(ExpQ2), y, Vector512.Create(ExpQ1));
+            den = MulAdd(den, y, Vector512.Create(ExpQ0));
+            return ((num / den).AsInt32() + (biased.AsInt32() << 23)).AsSingle();
         }
 
         /// <summary>NumPy 2.4.2's float32 exponential, 16 lanes at a time. See <see cref="Exp(float)"/>.</summary>
@@ -493,18 +604,7 @@ namespace NumSharp.Utilities
             exponent = Vector256.ConditionalSelect(sqrt2Mask, exponent - ones, exponent);
             m = m - ones;
 
-            var num = MulAdd(Vector256.Create(LogP5), m, Vector256.Create(LogP4));
-            num = MulAdd(num, m, Vector256.Create(LogP3));
-            num = MulAdd(num, m, Vector256.Create(LogP2));
-            num = MulAdd(num, m, Vector256.Create(LogP1));
-            num = MulAdd(num, m, Vector256.Create(LogP0));
-            var den = MulAdd(Vector256.Create(LogQ5), m, Vector256.Create(LogQ4));
-            den = MulAdd(den, m, Vector256.Create(LogQ3));
-            den = MulAdd(den, m, Vector256.Create(LogQ2));
-            den = MulAdd(den, m, Vector256.Create(LogQ1));
-            den = MulAdd(den, m, Vector256.Create(LogQ0));
-
-            var poly = MulAdd(exponent, Vector256.Create(LogE2), num / den);
+            var poly = LogPolynomial(m, exponent);
 
             poly = Vector256.ConditionalSelect(nanMask, Vector256.Create(CanonicalNaN), poly);
             poly = Vector256.ConditionalSelect(negMask, Vector256.Create(NegativeNaN), poly);
@@ -557,18 +657,7 @@ namespace NumSharp.Utilities
             exponent = Vector512.ConditionalSelect(sqrt2Mask, exponent - ones, exponent);
             m = m - ones;
 
-            var num = MulAdd(Vector512.Create(LogP5), m, Vector512.Create(LogP4));
-            num = MulAdd(num, m, Vector512.Create(LogP3));
-            num = MulAdd(num, m, Vector512.Create(LogP2));
-            num = MulAdd(num, m, Vector512.Create(LogP1));
-            num = MulAdd(num, m, Vector512.Create(LogP0));
-            var den = MulAdd(Vector512.Create(LogQ5), m, Vector512.Create(LogQ4));
-            den = MulAdd(den, m, Vector512.Create(LogQ3));
-            den = MulAdd(den, m, Vector512.Create(LogQ2));
-            den = MulAdd(den, m, Vector512.Create(LogQ1));
-            den = MulAdd(den, m, Vector512.Create(LogQ0));
-
-            var poly = MulAdd(exponent, Vector512.Create(LogE2), num / den);
+            var poly = LogPolynomial(m, exponent);
 
             poly = Vector512.ConditionalSelect(nanMask, Vector512.Create(CanonicalNaN), poly);
             poly = Vector512.ConditionalSelect(negMask, Vector512.Create(NegativeNaN), poly);
@@ -643,6 +732,40 @@ namespace NumSharp.Utilities
             return Vector128.Create<float>(rv);
         }}
 
+        // The destination is disjoint. Test all magnitude bits together:
+        // a NaN or infinity also exceeds the positive finite bound. Unusual
+        // vectors still use the full NumPy lane masks and libm fallback.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        internal static unsafe void SinCosDense(float* src, float* dst, long n, bool cosine)
+        {
+            float limit = cosine ? MaxCodyCos : MaxCodySin;
+            int bias = cosine ? 1 : 0;
+            long i = 0;
+            if (Avx512F.IsSupported)
+            {
+                var bound = Vector512.Create(BitConverter.SingleToInt32Bits(limit));
+                for (; i <= n - 16; i += 16)
+                {
+                    var x = Vector512.Load(src + i);
+                    var y = Vector512.GreaterThanAny(Vector512.Abs(x).AsInt32(), bound)
+                        ? SinCosV(x, bias, limit) : SinCosReduced(x, bias);
+                    y.Store(dst + i);
+                }
+            }
+            else
+            {
+                var bound = Vector256.Create(BitConverter.SingleToInt32Bits(limit));
+                for (; i <= n - 8; i += 8)
+                {
+                    var x = Vector256.Load(src + i);
+                    var y = Vector256.GreaterThanAny(Vector256.Abs(x).AsInt32(), bound)
+                        ? SinCosV(x, bias, limit) : SinCosReduced(x, bias);
+                    y.Store(dst + i);
+                }
+            }
+            for (; i < n; i++) dst[i] = cosine ? Cos(src[i]) : Sin(src[i]);
+        }
+
         /// <summary>NumPy 2.4.2's float32 sine, 8 lanes at a time. See <see cref="Sin(float)"/>.</summary>
         [MethodImpl(MethodImplOptions.AggressiveOptimization | MethodImplOptions.AggressiveInlining)]
         public static Vector256<float> Sin(Vector256<float> x) => SinCosV(x, 0, MaxCodySin);
@@ -651,20 +774,16 @@ namespace NumSharp.Utilities
         [MethodImpl(MethodImplOptions.AggressiveOptimization | MethodImplOptions.AggressiveInlining)]
         public static Vector256<float> Cos(Vector256<float> x) => SinCosV(x, 1, MaxCodyCos);
 
-        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        private static Vector256<float> SinCosV(Vector256<float> xIn, int quadrantBias, float maxCody)
-        {{
+        // With |x| below the Cody-Waite limit, the biased float has
+        // unit spacing on both sides of the magic constant. Its low
+        // mantissa bits are the quadrant modulo four, even for x < 0.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector256<float> SinCosReduced(Vector256<float> x, int quadrantBias)
+        {
             var zero = Vector256<float>.Zero;
-
-            // NumPy blanks NaN lanes BEFORE the range test, so a NaN lane counts as "in range"
-            // (its result is overwritten with NaN at the end) and never reaches the libm fallback.
-            var nnan = Vector256.Equals(xIn, xIn);
-            var x0 = Vector256.ConditionalSelect(nnan, xIn, zero);
-            var inRange = Vector256.LessThanOrEqual(Vector256.Abs(x0), Vector256.Create(maxCody));
-            var x = Vector256.ConditionalSelect(inRange & nnan, x0, zero);
-
             var magic = Vector256.Create(RintCvtMagic);
-            var quadrant = MulAdd(x, Vector256.Create(TwoOverPi), magic) - magic;
+            var encoded = MulAdd(x, Vector256.Create(TwoOverPi), magic);
+            var quadrant = encoded - magic;
 
             var r = MulAdd(quadrant, Vector256.Create(CodyWaitePio2High), x);
             r = MulAdd(quadrant, Vector256.Create(CodyWaitePio2Med), r);
@@ -682,11 +801,33 @@ namespace NumSharp.Utilities
             sin = MulAdd(sin, r2, zero);
             sin = MulAdd(sin, r, r);
 
-            var iq = Vector256.ConvertToInt32(quadrant) + Vector256.Create(quadrantBias);
-            var sineMask = Vector256.Equals(iq & Vector256.Create(1), Vector256<int>.Zero).AsSingle();
-            var res = Vector256.ConditionalSelect(sineMask, sin, cos);
-            var negMask = Vector256.Equals(iq & Vector256.Create(2), Vector256.Create(2)).AsSingle();
-            res = Vector256.ConditionalSelect(negMask, zero - res, res);
+            var iq = encoded.AsInt32() + Vector256.Create(quadrantBias);
+            if (!Avx.IsSupported)
+            {
+                var c = Vector256.Equals(iq & Vector256.Create(1), Vector256.Create(1));
+                var y = Vector256.ConditionalSelect(c.AsSingle(), cos, sin);
+                var minus = Vector256.Equals(iq & Vector256.Create(2), Vector256.Create(2));
+                return Vector256.ConditionalSelect(minus.AsSingle(), zero - y, y);
+            }
+            var odd = Vector256.ShiftLeft(iq, 31).AsSingle();
+            var neg = Vector256.ShiftLeft(iq, 30).AsSingle();
+            var res = Avx.BlendVariable(sin, cos, odd);
+            return Avx.BlendVariable(res, zero - res, neg);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static Vector256<float> SinCosV(Vector256<float> xIn, int quadrantBias, float maxCody)
+        {{
+            var zero = Vector256<float>.Zero;
+
+            // NumPy blanks NaN lanes BEFORE the range test, so a NaN lane counts as "in range"
+            // (its result is overwritten with NaN at the end) and never reaches the libm fallback.
+            var nnan = Vector256.Equals(xIn, xIn);
+            var x0 = Vector256.ConditionalSelect(nnan, xIn, zero);
+            var inRange = Vector256.LessThanOrEqual(Vector256.Abs(x0), Vector256.Create(maxCody));
+            var x = Vector256.ConditionalSelect(inRange & nnan, x0, zero);
+
+            var res = SinCosReduced(x, quadrantBias);
             res = Vector256.ConditionalSelect(nnan, res, Vector256.Create(CanonicalNaN));
 
             // Lanes past NumPy's Cody-Waite limit take the platform libm, exactly as NumPy's own
@@ -717,20 +858,16 @@ namespace NumSharp.Utilities
         [MethodImpl(MethodImplOptions.AggressiveOptimization | MethodImplOptions.AggressiveInlining)]
         public static Vector512<float> Cos(Vector512<float> x) => SinCosV(x, 1, MaxCodyCos);
 
-        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        private static Vector512<float> SinCosV(Vector512<float> xIn, int quadrantBias, float maxCody)
-        {{
+        // With |x| below the Cody-Waite limit, the biased float has
+        // unit spacing on both sides of the magic constant. Its low
+        // mantissa bits are the quadrant modulo four, even for x < 0.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector512<float> SinCosReduced(Vector512<float> x, int quadrantBias)
+        {
             var zero = Vector512<float>.Zero;
-
-            // NumPy blanks NaN lanes BEFORE the range test, so a NaN lane counts as "in range"
-            // (its result is overwritten with NaN at the end) and never reaches the libm fallback.
-            var nnan = Vector512.Equals(xIn, xIn);
-            var x0 = Vector512.ConditionalSelect(nnan, xIn, zero);
-            var inRange = Vector512.LessThanOrEqual(Vector512.Abs(x0), Vector512.Create(maxCody));
-            var x = Vector512.ConditionalSelect(inRange & nnan, x0, zero);
-
             var magic = Vector512.Create(RintCvtMagic);
-            var quadrant = MulAdd(x, Vector512.Create(TwoOverPi), magic) - magic;
+            var encoded = MulAdd(x, Vector512.Create(TwoOverPi), magic);
+            var quadrant = encoded - magic;
 
             var r = MulAdd(quadrant, Vector512.Create(CodyWaitePio2High), x);
             r = MulAdd(quadrant, Vector512.Create(CodyWaitePio2Med), r);
@@ -748,11 +885,26 @@ namespace NumSharp.Utilities
             sin = MulAdd(sin, r2, zero);
             sin = MulAdd(sin, r, r);
 
-            var iq = Vector512.ConvertToInt32(quadrant) + Vector512.Create(quadrantBias);
-            var sineMask = Vector512.Equals(iq & Vector512.Create(1), Vector512<int>.Zero).AsSingle();
-            var res = Vector512.ConditionalSelect(sineMask, sin, cos);
-            var negMask = Vector512.Equals(iq & Vector512.Create(2), Vector512.Create(2)).AsSingle();
-            res = Vector512.ConditionalSelect(negMask, zero - res, res);
+            var iq = encoded.AsInt32() + Vector512.Create(quadrantBias);
+            var odd = Vector512.LessThan(Vector512.ShiftLeft(iq, 31), Vector512<int>.Zero);
+            var neg = Vector512.LessThan(Vector512.ShiftLeft(iq, 30), Vector512<int>.Zero);
+            var res = Vector512.ConditionalSelect(odd.AsSingle(), cos, sin);
+            return Vector512.ConditionalSelect(neg.AsSingle(), zero - res, res);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static Vector512<float> SinCosV(Vector512<float> xIn, int quadrantBias, float maxCody)
+        {{
+            var zero = Vector512<float>.Zero;
+
+            // NumPy blanks NaN lanes BEFORE the range test, so a NaN lane counts as "in range"
+            // (its result is overwritten with NaN at the end) and never reaches the libm fallback.
+            var nnan = Vector512.Equals(xIn, xIn);
+            var x0 = Vector512.ConditionalSelect(nnan, xIn, zero);
+            var inRange = Vector512.LessThanOrEqual(Vector512.Abs(x0), Vector512.Create(maxCody));
+            var x = Vector512.ConditionalSelect(inRange & nnan, x0, zero);
+
+            var res = SinCosReduced(x, quadrantBias);
             res = Vector512.ConditionalSelect(nnan, res, Vector512.Create(CanonicalNaN));
 
             // Lanes past NumPy's Cody-Waite limit take the platform libm, exactly as NumPy's own

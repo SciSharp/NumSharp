@@ -64,7 +64,33 @@ namespace NumSharp.Backends
             long aStride0, long aStride1, long bStride0, long bStride1,
             long M, long N, long K)
         {
-            switch (result.typecode)
+            var code = result.typecode;
+            int size = result.dtypesize;
+            MatMulSameCore(code,
+                (byte*)left.Address + left.Shape.offset * size,
+                (byte*)right.Address + right.Shape.offset * size,
+                (byte*)result.Address + result.Shape.offset * size,
+                aStride0, aStride1, bStride0, bStride1, M, N, K, result.Shape.IsContiguous);
+            GC.KeepAlive(left);
+            GC.KeepAlive(right);
+            GC.KeepAlive(result);
+        }
+
+        // Both a single 2-D product and every core of a gufunc batch enter
+        // with the address of their logical [0,0] and strides in elements.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe void MatMulSameCore(
+            NPTypeCode code, void* left, void* right, void* result,
+            long aStride0, long aStride1, long bStride0, long bStride1,
+            long M, long N, long K, bool contiguous)
+        {
+            if (code is NPTypeCode.Single or NPTypeCode.Double && contiguous && DirectILKernelGenerator.Enabled)
+            {
+                MatMulSimd(code, left, right, result, aStride0, aStride1, bStride0, bStride1, M, N, K);
+                return;
+            }
+
+            switch (code)
             {
                 case NPTypeCode.Boolean:
                     RunBool(left, right, result, aStride0, aStride1, bStride0, bStride1, M, N, K);
@@ -105,7 +131,7 @@ namespace NumSharp.Backends
                     RunHalf(left, right, result, aStride0, aStride1, bStride0, bStride1, M, N, K);
                     break;
                 case NPTypeCode.Single:
-                    // Usually handled by the SIMD path in TryMatMulSimd — this
+                    // Usually handled by the SIMD path in MatMulSimd — this
                     // branch covers the rare fall-through (ILKernel disabled etc.).
                     RunSame<float>(left, right, result, aStride0, aStride1, bStride0, bStride1, M, N, K);
                     break;
@@ -120,20 +146,20 @@ namespace NumSharp.Backends
                     RunComplex(left, right, result, aStride0, aStride1, bStride0, bStride1, M, N, K);
                     break;
                 default:
-                    throw new NotSupportedException($"MatMul not supported for type {result.typecode}");
+                    throw new NotSupportedException($"MatMul not supported for type {code}");
             }
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void RunSame<T>(
-            NDArray left, NDArray right, NDArray result,
+            void* left, void* right, void* result,
             long aStride0, long aStride1, long bStride0, long bStride1,
             long M, long N, long K)
             where T : unmanaged, INumber<T>
         {
-            T* a = (T*)left.Address   + left.Shape.offset;
-            T* b = (T*)right.Address  + right.Shape.offset;
-            T* c = (T*)result.Address + result.Shape.offset;
+            T* a = (T*)left;
+            T* b = (T*)right;
+            T* c = (T*)result;
             if (N == 1 && K > 0 && typeof(T) != typeof(float) && typeof(T) != typeof(double))
             {
                 // A single column is one dot per row. Integer addition wraps in
@@ -222,17 +248,48 @@ namespace NumSharp.Backends
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void RunBool(
-            NDArray left, NDArray right, NDArray result,
+            void* left, void* right, void* result,
             long aStride0, long aStride1, long bStride0, long bStride1,
             long M, long N, long K)
         {
-            bool* a = (bool*)left.Address   + left.Shape.offset;
-            bool* b = (bool*)right.Address  + right.Shape.offset;
-            bool* c = (bool*)result.Address + result.Shape.offset;
+            bool* a = (bool*)left;
+            bool* b = (bool*)right;
+            bool* c = (bool*)result;
             if (N == 1 && K > 0)
             {
                 for (long i = 0; i < M; i++)
                     c[i] = DotBoolValues(a + i * aStride0, b, aStride1, bStride0, K);
+                return;
+            }
+            // A true left element contributes an entire row of the
+            // right matrix. Stop a block once all its columns are true,
+            // just as BOOL_matmul_inner_noblas stops each scalar dot.
+            if (bStride1 == 1 && N >= 16 && K >= 8 && Vector128.IsHardwareAccelerated &&
+                DirectILKernelGenerator.Enabled)
+            {
+                for (long i = 0; i < M; i++)
+                {
+                    bool* row = a + i * aStride0;
+                    long first = 0;
+                    while (first < K && !row[first * aStride1]) first++;
+                    for (long j = 0; j < N; j += 16)
+                    {
+                        // The last vector may overlap its predecessor.
+                        // Both read only the original rows and agree on
+                        // the overlap. Neither runs beyond column N.
+                        long col = Math.Min(j, N - 16);
+                        var bits = Vector128<byte>.Zero;
+                        for (long k = first; k < K; k++)
+                        {
+                            if (!row[k * aStride1]) continue;
+                            bits |= Vector128.Load((byte*)b + k * bStride0 + col);
+                            if (!Vector128.EqualsAny(bits, Vector128<byte>.Zero)) break;
+                        }
+                        // A nonzero input byte need not be canonical.
+                        var zero = Vector128.Equals(bits, Vector128<byte>.Zero);
+                        (Vector128.Create((byte)1) & ~zero).Store((byte*)c + i * N + col);
+                    }
+                }
                 return;
             }
             new UnmanagedSpan<bool>(c, M * N).Clear();
@@ -247,13 +304,13 @@ namespace NumSharp.Backends
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void RunHalf(
-            NDArray left, NDArray right, NDArray result,
+            void* left, void* right, void* result,
             long aStride0, long aStride1, long bStride0, long bStride1,
             long M, long N, long K)
         {
-            Half* a = (Half*)left.Address   + left.Shape.offset;
-            Half* b = (Half*)right.Address  + right.Shape.offset;
-            Half* c = (Half*)result.Address + result.Shape.offset;
+            Half* a = (Half*)left;
+            Half* b = (Half*)right;
+            Half* c = (Half*)result;
             if (N == 1 && K > 0)
             {
                 for (long i = 0; i < M; i++)
@@ -358,13 +415,13 @@ namespace NumSharp.Backends
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void RunComplex(
-            NDArray left, NDArray right, NDArray result,
+            void* left, void* right, void* result,
             long aStride0, long aStride1, long bStride0, long bStride1,
             long M, long N, long K)
         {
-            Complex* a = (Complex*)left.Address   + left.Shape.offset;
-            Complex* b = (Complex*)right.Address  + right.Shape.offset;
-            Complex* c = (Complex*)result.Address + result.Shape.offset;
+            Complex* a = (Complex*)left;
+            Complex* b = (Complex*)right;
+            Complex* c = (Complex*)result;
             if (N == 1 && K > 0)
             {
                 for (long i = 0; i < M; i++)

@@ -1,0 +1,59 @@
+host,framework,kernel,engine,operation,dtype,domain,cases,mismatches
+worker2,8.0.34,stock,8874c0e2,arctan2,float16,all bit pairs,4294967296,0
+worker2,8.0.34,stock,8874c0e2,log10,float32,positive normal,2130706432,0
+worker2,8.0.34,stock,8874c0e2,expm1,float32,positive magnitude below 88,1118830592,0
+worker2,8.0.34,stock,8874c0e2,expm1,float32,negative magnitude below 88,1118830592,0
+worker2,8.0.34,stock,8874c0e2,exp,float32,positive magnitude below 88,1118830592,0
+worker2,8.0.34,stock,8874c0e2,exp,float32,negative magnitude below 88,1118830592,0
+worker2,8.0.34,stock,8874c0e2,expm1,float64,mixed intervals and random encodings,67108864,0
+worker2,8.0.34,no512,8874c0e2,expm1,float32,positive magnitude below 88,1118830592,0
+worker2,8.0.34,no512,8874c0e2,expm1,float32,negative magnitude below 88,1118830592,0
+worker2,10.0.15,stock,8874c0e2,arctan2,float16,all bit pairs,4294967296,0
+worker2,10.0.15,stock,8874c0e2,log10,float32,positive normal,2130706432,0
+worker2,10.0.15,stock,8874c0e2,expm1,float32,positive magnitude below 88,1118830592,0
+worker2,10.0.15,stock,8874c0e2,expm1,float32,negative magnitude below 88,1118830592,0
+worker2,10.0.15,stock,8874c0e2,exp,float32,positive magnitude below 88,1118830592,0
+worker2,10.0.15,stock,8874c0e2,exp,float32,negative magnitude below 88,1118830592,0
+worker2,10.0.15,stock,8874c0e2,expm1,float64,mixed intervals and random encodings,67108864,0
+worker2,10.0.15,no512,8874c0e2,expm1,float32,positive magnitude below 88,1118830592,0
+worker2,10.0.15,no512,8874c0e2,expm1,float32,negative magnitude below 88,1118830592,0
+worker2,8.0.34,stock,c2987a32,arcsin,float32,abs(x) <= 1,2130706434,0
+worker2,8.0.34,stock,c2987a32,arccos,float32,abs(x) <= 1,2130706434,0
+worker2,8.0.34,stock,c2987a32,arctan,float32,finite,4278190080,0
+worker2,8.0.34,stock,c2987a32,arctanh,float32,abs(x) < 1,2130706432,0
+worker2,8.0.34,stock,c2987a32,arcsinh,float32,finite,4278190080,0
+worker2,8.0.34,stock,c2987a32,arccosh,float32,finite x >= 1,1073741824,0
+worker2,8.0.34,stock,c2987a32,log,float32,positive normal,2130706432,0
+worker2,8.0.34,stock,c2987a32,tan,float64,"mixed intervals, octants and poles",536870912,0
+worker2,10.0.15,stock,c2987a32,arcsin,float32,abs(x) <= 1,2130706434,0
+worker2,10.0.15,stock,c2987a32,arccos,float32,abs(x) <= 1,2130706434,0
+worker2,10.0.15,stock,c2987a32,arctan,float32,finite,4278190080,0
+worker2,10.0.15,stock,c2987a32,arctanh,float32,abs(x) < 1,2130706432,0
+worker2,10.0.15,stock,c2987a32,arcsinh,float32,finite,4278190080,0
+worker2,10.0.15,stock,c2987a32,arccosh,float32,finite x >= 1,1073741824,0
+worker2,10.0.15,stock,c2987a32,log,float32,positive normal,2130706432,0
+worker2,10.0.15,stock,c2987a32,tan,float64,"mixed intervals, octants and poles",536870912,0
+worker2,8.0.34,stock,c2987a32,remainder + floor_divide,float32,"random bits, near-integer quotients, scalar on either side",75497472,0
+worker2,8.0.34,stock,c2987a32,remainder + floor_divide,float64,"random bits, near-integer quotients, scalar on either side",75497472,0
+worker2,8.0.34,stock,c2987a32,remainder + floor_divide,float16,all bit pairs,4294967296,0
+worker2,10.0.15,stock,c2987a32,remainder + floor_divide,float32,"random bits, near-integer quotients, scalar on either side",75497472,0
+worker2,10.0.15,stock,c2987a32,remainder + floor_divide,float64,"random bits, near-integer quotients, scalar on either side",75497472,0
+worker2,10.0.15,stock,c2987a32,remainder + floor_divide,float16,all bit pairs,4294967296,0
+worker2,8.0.34,avx2,dea2a07a,exp + exp2,float32,all bit patterns,4294967296,0
+worker2,10.0.15,avx2,dea2a07a,exp + exp2,float32,all bit patterns,4294967296,0
+local,8.0.34,stock,c2987a32,arctanh,float32,abs(x) < 1,2130706432,0
+local,8.0.34,stock,c2987a32,arcsinh,float32,abs(x) <= 16,2197815298,0
+local,8.0.34,stock,c2987a32,arccosh,float32,1 <= x <= 16,33554433,0
+local,8.0.34,stock,c2987a32,log,float32,positive normal,2130706432,0
+local,10.0.1,stock,c2987a32,arctanh,float32,abs(x) < 1,2130706432,0
+local,10.0.1,stock,c2987a32,arcsinh,float32,abs(x) <= 16,2197815298,0
+local,10.0.1,stock,c2987a32,arccosh,float32,1 <= x <= 16,33554433,0
+local,10.0.1,stock,c2987a32,log,float32,positive normal,2130706432,0
+local,8.0.34,stock,c2987a32,remainder + floor_divide,float32,"random bits, near-integer quotients, scalar on either side",75497472,0
+local,8.0.34,stock,c2987a32,remainder + floor_divide,float64,"random bits, near-integer quotients, scalar on either side",75497472,0
+local,8.0.34,stock,c2987a32,remainder + floor_divide,float16,all bit pairs,4294967296,0
+local,10.0.1,stock,c2987a32,remainder + floor_divide,float32,"random bits, near-integer quotients, scalar on either side",75497472,0
+local,10.0.1,stock,c2987a32,remainder + floor_divide,float64,"random bits, near-integer quotients, scalar on either side",75497472,0
+local,10.0.1,stock,c2987a32,remainder + floor_divide,float16,all bit pairs,4294967296,0
+local,8.0.34,avx2,dea2a07a,exp + exp2,float32,all bit patterns,4294967296,0
+local,10.0.1,avx2,dea2a07a,exp + exp2,float32,all bit patterns,4294967296,0

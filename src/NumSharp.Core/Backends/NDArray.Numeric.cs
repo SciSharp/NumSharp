@@ -609,6 +609,17 @@ namespace NumSharp
                         // `idx = arange(dim, dtype=dtype)`: NumPy's arange refuses a class without a fill function before
                         // it computes a length, and bool past two elements - so an empty grid still raises, in axis order.
                         using var idx = UnmanagedStorage.ArangeObj(0, dimensions[i], 1, descr);
+                        if (ndim == 2 && res.size >= 512 && descr.Meta.TypeCode != NPTypeCode.String &&
+                            idx.typecode == res.typecode && DirectILKernelGenerator.Enabled)
+                        {
+                            // Keep arange's dtype-specific generation and errors, and
+                            // materialize its broadcast directly into the fresh slab.
+                            int bytes = res.dtypesize;
+                            MatrixCopy.Copy((byte*)idx.Address + idx.Shape.offset * bytes, i == 0 ? 1 : 0, i == 1 ? 1 : 0,
+                                (byte*)res.Address + i * (res.size / 2) * bytes, dimensions[1], dimensions[0], dimensions[1], idx.typecode);
+                            GC.KeepAlive(idx);
+                            continue;
+                        }
                         var axisShape = new long[ndim];
                         for (int k = 0; k < ndim; k++)
                             axisShape[k] = k == i ? dimensions[i] : 1;
@@ -685,6 +696,25 @@ namespace NumSharp
             // An empty grid has nothing to write.
             if (prod == 0)
                 return;
+
+            // In a two-dimensional grid the first coordinate is a
+            // constant row and the last one repeats the same arange.
+            // Keep the source row cache-resident when filling the rest.
+            if (ndim == 2 && dimensions[1] >= 32 && dimensions[1] <= int.MaxValue &&
+                DirectILKernelGenerator.Enabled)
+            {
+                int width = (int)dimensions[1];
+                long* rows = (long*)res.Storage.Address;
+                long* cols = rows + prod;
+                for (int i = 0; i < width; i++) cols[i] = i;
+                long bytes = (long)width * sizeof(long);
+                for (long row = 0; row < dimensions[0]; row++)
+                {
+                    new Span<long>(rows + row * width, width).Fill(row);
+                    if (row != 0) Buffer.MemoryCopy(cols, cols + row * width, bytes, bytes);
+                }
+                return;
+            }
 
             // dimStrides[ndim-1] = 1; dimStrides[d] = dimStrides[d+1] * dims[d+1].
             Span<long> dimStrides = stackalloc long[ndim];

@@ -15,6 +15,18 @@ namespace NumSharp.Backends
 {
     public partial class DefaultEngine
     {
+        // array_einsum calls PyArray_Return only without out=. A
+        // zero-dimensional contraction may still be a reshaped view,
+        // so copy its element just as NumPy copies it into a scalar.
+        private static NDArray EinsumReturn(NDArray result)
+        {
+            if (result.ndim != 0) return result;
+            var scalar = NDArray.PyArray_Scalar(result.Storage);
+            scalar.TensorEngine = result.TensorEngine;
+            GC.KeepAlive(result);
+            return scalar;
+        }
+
         /// <inheritdoc />
         [NDScoped] // reclaims the cast operands, every pairwise step's terms and products, and the layout copy
         public override NDArray Einsum(string subscripts, NDArray[] operands, NDArray @out = null,
@@ -77,7 +89,7 @@ namespace NumSharp.Backends
                         { TensorEngine = operands[0].TensorEngine };
                 }
 
-                return view;
+                return EinsumReturn(view);
             }
 
             // From here NumPy's c_einsum runs ONE iterator over the operands and out= (NpyIter_AdvancedNew with
@@ -176,7 +188,7 @@ namespace NumSharp.Backends
             result = ApplyOrder(result, order, operands);
 
             if (@out is null)
-                return result;
+                return EinsumReturn(result);
 
             // Rank was validated at parse; a same-rank extent mismatch is reported here. NumPy leaks
             // NpyIter's "remapped shapes" text for this (the same iterator wording the label-extent
@@ -323,6 +335,18 @@ namespace NumSharp.Backends
         private static NDArray PairwiseContract(NDArray a, string aTerm, NDArray b, string bTerm,
             string outTerm, NPTypeCode computeType)
         {
+            // One shared vector label and no surviving labels gives
+            // exactly (1,n) @ (n,1). Keep the same multiplication and
+            // accumulation order without constructing the label sets.
+            if (aTerm.Length == 1 && aTerm == bTerm && outTerm.Length == 0 &&
+                a.ndim == 1 && b.ndim == 1 && a.size > 1 && a.size == b.size)
+            {
+                var row = a.reshape(1L, a.size);
+                var column = b.reshape(b.size, 1L);
+                var product = row.TensorEngine.Matmul(row, column, null, null, null, null, null, "same_kind", 'K');
+                return product.reshape(System.Array.Empty<long>());
+            }
+
             var shapeA = a.Shape.dimensions;
             var shapeB = b.Shape.dimensions;
             var outSet = new HashSet<char>(outTerm);

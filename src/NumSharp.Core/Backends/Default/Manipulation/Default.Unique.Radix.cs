@@ -124,7 +124,10 @@ namespace NumSharp.Backends
                 {
                     double* values = (double*)sorted.Address;
                     ulong* keys = (ulong*)values;
-                    for (int i = 0; i < n;)
+                    // Before the first exceptional block every lane is an ordinary
+                    // reversible key. The scalar suffix still owns all end swaps.
+                    int start = (int)AxisSort.FloatKeys((long*)values, (long*)keys, n, 0x7ff0000000000000L);
+                    for (int i = start; i < n;)
                     {
                         double v = values[i];
                         if (double.IsNaN(v))
@@ -134,14 +137,18 @@ namespace NumSharp.Backends
                         }
                         else keys[i++] = AxisSort.FKey64(v);
                     }
-                    ulong* r = RadixSort.SortU64(keys, (ulong*)tmp, n, hist);
-                    for (int i = 0; i < n; i++) values[i] = AxisSort.FVal64(r[i]);
+                    ulong* r = RadixSort.SortValues64(keys, (ulong*)tmp, n, hist);
+                    int done = (int)AxisSort.FloatValues((long*)values, (long*)r, n);
+                    for (int i = done; i < n; i++) values[i] = AxisSort.FVal64(r[i]);
                 }
                 else
                 {
                     float* values = (float*)sorted.Address;
                     uint* keys = (uint*)values;
-                    for (int i = 0; i < n;)
+                    // Before the first exceptional block every lane is an ordinary
+                    // reversible key. The scalar suffix still owns all end swaps.
+                    int start = (int)AxisSort.FloatKeys((int*)values, (int*)keys, n, 0x7f800000);
+                    for (int i = start; i < n;)
                     {
                         float v = values[i];
                         if (float.IsNaN(v))
@@ -152,7 +159,8 @@ namespace NumSharp.Backends
                         else keys[i++] = AxisSort.FKey32(v);
                     }
                     uint* r = RadixSort.SortU32(keys, (uint*)tmp, n, 4, hist);
-                    for (int i = 0; i < n; i++) values[i] = AxisSort.FVal32(r[i]);
+                    int done = (int)AxisSort.FloatValues((int*)values, (int*)r, n);
+                    for (int i = done; i < n; i++) values[i] = AxisSort.FVal32(r[i]);
                 }
             }
             finally

@@ -25,16 +25,38 @@ namespace NumSharp
             return new NDArray(dtype, shape, false);
         }
 
-        // Large, fully written unary results may reuse the same one-entry
-        // cache as ranges and square matrices. Keep the computing engine.
-        internal static NDArray NewDoubleOverwriteBuffer(Shape shape, TensorEngine engine)
+        // Share the existing one-entry cache with fully overwritten
+        // numeric results. There is still only one slot across all
+        // dtypes, subject to the same cap, pressure and ARC rules.
+        internal static NDArray NewNumericOverwriteBuffer(NPTypeCode type, Shape shape, TensorEngine engine)
         {
-            if (shape.size >= SizeBucketedBufferPool.MaxPoolableBytes / sizeof(double) &&
-                shape.size <= SizeBucketedBufferPool.MaxFilledBytes / sizeof(double) &&
+            int itemSize = type.SizeOf();
+            if (shape.size >= SizeBucketedBufferPool.MaxPoolableBytes / itemSize &&
+                shape.size <= SizeBucketedBufferPool.MaxFilledBytes / itemSize &&
                 shape.offset == 0 && (shape.IsContiguous || shape.IsFContiguous) &&
                 !SizeBucketedBufferPool.GuardPagesEnabled)
-                return RentFillBuffer<double>(DType.Double, shape, out _, engine);
-            return new NDArray(DType.Double, shape, false, engine);
+            {
+                return type switch
+                {
+                    NPTypeCode.Boolean => RentFillBuffer<bool>(type, shape, out _, engine),
+                    NPTypeCode.Byte => RentFillBuffer<byte>(type, shape, out _, engine),
+                    NPTypeCode.SByte => RentFillBuffer<sbyte>(type, shape, out _, engine),
+                    NPTypeCode.Int16 => RentFillBuffer<short>(type, shape, out _, engine),
+                    NPTypeCode.UInt16 => RentFillBuffer<ushort>(type, shape, out _, engine),
+                    NPTypeCode.Char => RentFillBuffer<char>(type, shape, out _, engine),
+                    NPTypeCode.Int32 => RentFillBuffer<int>(type, shape, out _, engine),
+                    NPTypeCode.UInt32 => RentFillBuffer<uint>(type, shape, out _, engine),
+                    NPTypeCode.Int64 => RentFillBuffer<long>(type, shape, out _, engine),
+                    NPTypeCode.UInt64 => RentFillBuffer<ulong>(type, shape, out _, engine),
+                    NPTypeCode.Half => RentFillBuffer<Half>(type, shape, out _, engine),
+                    NPTypeCode.Single => RentFillBuffer<float>(type, shape, out _, engine),
+                    NPTypeCode.Double => RentFillBuffer<double>(type, shape, out _, engine),
+                    NPTypeCode.Decimal => RentFillBuffer<decimal>(type, shape, out _, engine),
+                    NPTypeCode.Complex => RentFillBuffer<Complex>(type, shape, out _, engine),
+                    _ => throw new NotSupportedException()
+                };
+            }
+            return new NDArray((DType)type, shape, false, engine);
         }
 
         // Preserve the typed slice, descriptor and ordinary ARC ownership. Only fresh

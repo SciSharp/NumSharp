@@ -17,6 +17,108 @@ namespace NumSharp.Backends
     /// </summary>
     public partial class DefaultEngine
     {
+        // Both signs use the same low bits. Arithmetic in the loop
+        // width permits reversing the sum and factoring a repeated
+        // operand out of it without changing overflow behavior.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe T VecdotInteger<T>(T* a, long sa, T* b, long sb, long n)
+            where T : unmanaged, IBinaryInteger<T>
+        {
+            if (!Avx2.IsSupported || !DirectILKernelGenerator.Enabled || n < 2 * Vector256<T>.Count ||
+                sa is < -1 or > 1 || sb is < -1 or > 1)
+                return IntegerDot(a, sa, b, sb, n);
+
+            if (sa == 0 && sb == 0)
+                return unchecked(*a * *b * T.CreateTruncating(n));
+            if (sa == 0 || sb == 0)
+            {
+                T* data = sa == 0 ? b : a;
+                if (sa + sb < 0) data -= n - 1;
+                T factor = sa == 0 ? *a : *b;
+                var sum = Vector256<T>.Zero;
+                long j = 0;
+                for (; j <= n - Vector256<T>.Count; j += Vector256<T>.Count)
+                    sum += Vector256.Load(data + j);
+                T total = Vector256.Sum(sum);
+                for (; j < n; j++) total = unchecked(total + data[j]);
+                return unchecked(total * factor);
+            }
+
+            if (sa < 0)
+            {
+                a -= n - 1;
+                b += (n - 1) * sb;
+                sb = -sb;
+            }
+            if (sb == 1 && (sizeof(T) is 2 or 4 || sizeof(T) == 8 && Avx512DQ.IsSupported))
+                return IntegerDot(a, b, n);
+
+            int w = Vector256<T>.Count;
+            var acc = Vector256<T>.Zero;
+            long i = 0;
+            for (; i <= n - w; i += w)
+            {
+                var x = Vector256.Load(a + i);
+                var y = sb == 1 ? Vector256.Load(b + i) : ReverseInteger(Vector256.Load(b - i - (w - 1)));
+                if (sizeof(T) == 1)
+                {
+                    // Add even and odd products in word lanes. Only the
+                    // low byte of the horizontal sum survives.
+                    var u = x.AsUInt16();
+                    var v = y.AsUInt16();
+                    acc = (acc.AsUInt16() + u * v + (u >> 8) * (v >> 8)).As<ushort, T>();
+                }
+                else if (sizeof(T) == 8)
+                    acc += Int64Multiply.Low(x.AsUInt64(), y.AsUInt64()).As<ulong, T>();
+                else
+                    acc += x * y;
+            }
+            T value = sizeof(T) == 1 ? T.CreateTruncating(Vector256.Sum(acc.AsUInt16())) : Vector256.Sum(acc);
+            for (; i < n; i++) value = unchecked(value + a[i] * b[i * sb]);
+            return value;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static unsafe Vector256<T> ReverseInteger<T>(Vector256<T> x) where T : unmanaged
+        {
+            if (sizeof(T) == 8) return Avx2.Permute4x64(x.AsUInt64(), 0x1b).As<ulong, T>();
+            if (sizeof(T) == 4)
+                return Avx2.PermuteVar8x32(x.AsInt32(), Vector256.Create(7, 6, 5, 4, 3, 2, 1, 0)).As<int, T>();
+            var order = sizeof(T) == 1
+                ? Vector128.Create((byte)15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0)
+                : Vector128.Create((byte)14, 15, 12, 13, 10, 11, 8, 9, 6, 7, 4, 5, 2, 3, 0, 1);
+            var halves = Avx2.Shuffle(x.AsByte(), Vector256.Create(order, order));
+            return Avx2.Permute4x64(halves.AsUInt64(), 0x4e).As<ulong, T>();
+        }
+
+        private static unsafe Half VecdotHalf(Half* a, long sa, Half* b, long sb, long n)
+            => DotHalfValues(a, b, sa, sb, n);
+
+        private static unsafe void VecdotRows(NDArray a, NDArray b, NDArray result, long n, long[] dims)
+        {
+            var s1 = LoopStrides(a, dims.Length);
+            var s2 = LoopStrides(b, dims.Length);
+            switch (a.typecode)
+            {
+                case NPTypeCode.Boolean: Walk<bool>(&BoolDot); break;
+                case NPTypeCode.Half: Walk<Half>(&VecdotHalf); break;
+                case NPTypeCode.Byte:
+                case NPTypeCode.SByte: Walk<byte>(&VecdotInteger<byte>); break;
+                case NPTypeCode.Int16:
+                case NPTypeCode.UInt16: Walk<ushort>(&VecdotInteger<ushort>); break;
+                case NPTypeCode.Int32:
+                case NPTypeCode.UInt32: Walk<uint>(&VecdotInteger<uint>); break;
+                case NPTypeCode.Int64:
+                case NPTypeCode.UInt64: Walk<ulong>(&VecdotInteger<ulong>); break;
+                default: throw new NotSupportedException();
+            }
+
+            void Walk<T>(delegate*<T*, long, T*, long, long, T> dot) where T : unmanaged
+                => VecdotWalk((T*)a.Address + a.Shape.offset, a.Shape.strides[^1],
+                    (T*)b.Address + b.Shape.offset, b.Shape.strides[^1], (T*)result.Address,
+                    n, dims, s1, s2, dot, null);
+        }
+
         /// <inheritdoc/>
         /// <remarks>
         ///     <para>float32, float64 and complex128 loops run NumPy's <c>FLOAT_vecdot</c> / <c>DOUBLE_vecdot</c> /
@@ -28,10 +130,9 @@ namespace NumSharp.Backends
         ///     <c>npyiter_new_temp_array</c>), and stride 0 for a core of one element (NumPy forces it, so the own loop runs:
         ///     a complex infinite imaginary part leaves the real part alone there). The outputs are written in C order over
         ///     the broadcast loop axes, which the gufunc member relabels into NumPy's layout.</para>
-        ///     <para>Every other loop takes the base composition, whose values are NumPy's: the integers' dot functions
-        ///     wrap as the in-dtype product and sum do, bool's ORs the ANDs, float16 runs HALF_dot through the matmul
-        ///     kernel. So does a direct engine call the gufunc checks would refuse (0-d operands, unequal core lengths,
-        ///     loop axes that do not broadcast), which keeps the composition's answer or error.</para>
+        ///     <para>Same-dtype integer, bool and float16 inputs share the broadcast walk and use their own
+        ///     dot functions. Other mixed pairs and direct calls the gufunc would refuse use the base composition
+        ///     (0-d operands, unequal core lengths or incompatible loop axes).</para>
         /// </remarks>
         /// <exception cref="IncorrectShapeException">Through the base composition only: loop axes that do not broadcast
         ///     (a direct call np.vecdot's checks did not validate).</exception>
@@ -42,15 +143,21 @@ namespace NumSharp.Backends
             // numeric dtypes (no decimal, char or text, whose answers the composition owns) take part.
             if (!IsVecdotOperand(x1.typecode) || !IsVecdotOperand(x2.typecode) || x1.ndim == 0 || x2.ndim == 0)
                 return base.Vecdot(x1, x2);
+
             var loop = x1.typecode == x2.typecode
                 ? x1.typecode
                 : DTypePromotion.PromoteTypes(x1.dtype, x2.dtype).GetTypeCode();
-            if (loop != NPTypeCode.Single && loop != NPTypeCode.Double && loop != NPTypeCode.Complex)
+            var blas = Blas;
+            bool rows = loop is not (NPTypeCode.Single or NPTypeCode.Double or NPTypeCode.Complex);
+            if (rows && (x1.typecode != x2.typecode || blas != null))
                 return base.Vecdot(x1, x2);
 
             long n = x1.Shape.dimensions[x1.ndim - 1];
             if (x2.Shape.dimensions[x2.ndim - 1] != n)
                 return base.Vecdot(x1, x2);
+
+            if (rows && x1.ndim == 1 && x2.ndim == 1 && n > 0)
+                return DotFunction1D(x1, x2);
 
             // The broadcast loop axes, right-aligned as the gufunc iterator aligns them (an axis an operand lacks, or
             // has with length 1, broadcasts). Validated before the Blas hook so a refused shape keeps the base's error.
@@ -65,7 +172,6 @@ namespace NumSharp.Backends
                 dims[i] = d1 == 1 ? d2 : d1;
             }
 
-            var blas = Blas;
             if (blas != null && blas.TryVecdot(x1, x2, out var accelerated))
                 return accelerated;
 
@@ -74,6 +180,12 @@ namespace NumSharp.Backends
             var result = NewArray(loop, new Shape(dims, copy: false), n == 0);
             if (result.size == 0 || n == 0)
                 return result;
+
+            if (rows)
+            {
+                VecdotRows(x1, x2, result, n, dims);
+                return result;
+            }
 
             // A core of one element: NumPy forces both core strides to 0 ("so that broadcasting works right"), so every
             // dot function takes its own loop, whose one term is an elementwise operation (VecdotOneWalk).

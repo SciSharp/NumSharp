@@ -5,6 +5,8 @@ using System.Globalization;
 using System.Linq;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 using NumSharp.Backends;
 using NumSharp.Backends.Iteration;
 using NumSharp.Backends.Strings;
@@ -133,6 +135,7 @@ namespace NumSharp
             // Shape validation: all inputs must have same ndim and match on
             // non-axis dimensions. Accumulate axis size for the result.
             long axisSize = 0;
+            bool allC = true;
             var firstShape = (long[])first.Shape.dimensions.Clone();
             for (int k = 0; k < workArrays.Length; k++)
             {
@@ -152,6 +155,7 @@ namespace NumSharp
                             $"but along dimension {j}, the array at index 0 has size {firstShape[j]} and the array at index {k} has size {srcShape[j]}"));
                 }
 
+                allC &= src.Shape.IsContiguous;
                 axisSize += srcShape[effectiveAxis];
             }
 
@@ -182,7 +186,14 @@ namespace NumSharp
             {
                 // np.result_type's computation: an operand may be a subclass object (np.bmat's blocks, np.r_'s matrix
                 // entries), which the public function would take its subclass path for.
-                resultDescr = np.ResultTypeOf(workArrays);
+                // Two identical numeric descriptors already identify
+                // the common DType. Keep the class (including a
+                // lane-sharing C type) instead of round-tripping a code.
+                var descriptor = first.dtype;
+                resultDescr = workArrays.Length == 2 && ReferenceEquals(descriptor, workArrays[1].dtype) &&
+                              !descriptor.Meta._parametric
+                    ? descriptor.Meta.default_descr()
+                    : np.ResultTypeOf(workArrays);
                 resultType = resultDescr.GetTypeCode();
             }
 
@@ -228,10 +239,20 @@ namespace NumSharp
                 // probed NumPy 2.4.2. The general copy path below writes through dst slice
                 // views, so any perm layout fills correctly; the memcpy/cast fast paths gate
                 // on contiguity and simply decline the exotic ones.
-                var inputShapes = new Shape[workArrays.Length];
-                for (int k = 0; k < workArrays.Length; k++)
-                    inputShapes[k] = workArrays[k].Shape;
-                var retShape = Shape.ConcatOutputShape(firstShape, inputShapes);
+                Shape retShape;
+                if (allC || ndim == 1)
+                {
+                    // Already in the identity permutation. firstShape
+                    // is the private dimensions array created above.
+                    retShape = new Shape(firstShape, copy: false);
+                }
+                else
+                {
+                    var inputShapes = new Shape[workArrays.Length];
+                    for (int k = 0; k < workArrays.Length; k++)
+                        inputShapes[k] = workArrays[k].Shape;
+                    retShape = Shape.ConcatOutputShape(firstShape, inputShapes);
+                }
                 // fillZeros: false — every byte is overwritten below.
                 dst = new NDArray(resultType, retShape, fillZeros: false);
                 // The fresh output takes the result's lane-sharing C-type class, if it is one (a no-op otherwise).
@@ -259,6 +280,10 @@ namespace NumSharp
             // amortize over many small calls (count_1024) or compound
             // across many copy operations.
             if (TryDirectMemcpyConcat(dst, workArrays, effectiveAxis, ndim, resultType))
+                return dst;
+
+            if (@out is null && (TryInterleaveViews(dst, workArrays, effectiveAxis, ndim, resultType) ||
+                                  TryJoinMatrices(dst, workArrays, effectiveAxis, ndim, resultType)))
                 return dst;
 
             if (TryDirectCastConcat(dst, workArrays, effectiveAxis, ndim, resultType))
@@ -379,6 +404,28 @@ namespace NumSharp
             // Account for sliced/aliased output via Shape.offset (offset is in elements for unmanaged storage).
             long dstOffsetBytes = dst.Shape.Offset * elemSize;
 
+            // The common two-input case needs only the two source
+            // pointers and slab widths. Preserve the row-major copy
+            // order for explicit outputs, including overlapping views.
+            if (sources.Length == 2)
+            {
+                var a = sources[0];
+                var b = sources[1];
+                long left = a.Shape.dimensions[axis] * innerStride * elemSize;
+                long right = dstRowBytes - left;
+                byte* pa = a.Storage.Address + a.Shape.offset * elemSize;
+                byte* pb = b.Storage.Address + b.Shape.offset * elemSize;
+                byte* dstRow = dstBase + dstOffsetBytes;
+                for (long row = 0; row < outerCount; row++, dstRow += dstRowBytes, pa += left, pb += right)
+                {
+                    if (left != 0) Buffer.MemoryCopy(pa, dstRow, left, left);
+                    if (right != 0) Buffer.MemoryCopy(pb, dstRow + left, right, right);
+                }
+                GC.KeepAlive(sources);
+                GC.KeepAlive(dst);
+                return true;
+            }
+
             // Pre-compute each source's per-outer slab size in bytes.
             // For axis=0, outerCount==1 so this is the entire source.
             // For axis=last, slabBytes is one element-row worth.
@@ -440,6 +487,27 @@ namespace NumSharp
             for (int k = 0; k < nsrc; k++)
                 srcPtrs[k] = sources[k].Storage.Address + sources[k].Shape.Offset * elemSize;
 
+            if (nsrc == 2 && outerCount >= 32)
+            {
+                // An explicit out can overlap a source. Preserve the existing
+                // scalar traversal in that case, including partial overlaps.
+                long bytes = outerCount * slab;
+                byte* end = dRow + 2 * bytes;
+                if ((srcPtrs[0] + bytes <= dRow || end <= srcPtrs[0]) &&
+                    (srcPtrs[1] + bytes <= dRow || end <= srcPtrs[1]))
+                {
+                    switch (slab)
+                    {
+                        case 1: InterleavePair<byte>(srcPtrs[0], srcPtrs[1], dRow, outerCount); break;
+                        case 2: InterleavePair<ushort>(srcPtrs[0], srcPtrs[1], dRow, outerCount); break;
+                        case 4: InterleavePair<uint>(srcPtrs[0], srcPtrs[1], dRow, outerCount); break;
+                        case 8: InterleavePair<ulong>(srcPtrs[0], srcPtrs[1], dRow, outerCount); break;
+                        case 16: InterleavePair<Vector128<byte>>(srcPtrs[0], srcPtrs[1], dRow, outerCount); break;
+                    }
+                    return true;
+                }
+            }
+
             switch (slab)
             {
                 case 1:
@@ -495,6 +563,137 @@ namespace NumSharp
             }
 
             return true;
+        }
+
+        // Concatenating two matrices either stacks their rows or
+        // places them side by side. Inserting an axis of length one
+        // for stack leaves the same two-dimensional source traversals.
+        private static unsafe bool TryJoinMatrices(
+            NDArray dst, NDArray[] sources, int axis, int ndim, NPTypeCode type)
+        {
+            if (sources.Length != 2 || ndim is not (2 or 3) || axis > 1 || dst.size < 512 ||
+                !dst.Shape.IsContiguous || sources[0].typecode != type || sources[1].typecode != type ||
+                !Backends.Kernels.DirectILKernelGenerator.Enabled) return false;
+            if (ndim == 3 && (sources[0].Shape.dimensions[axis] != 1 || sources[1].Shape.dimensions[axis] != 1))
+                return false;
+
+            int size = type.SizeOf();
+            int row = ndim == 2 || axis == 1 ? 0 : 1;
+            long pitch = dst.Shape.strides[row];
+            long advance = dst.Shape.strides[axis] * size;
+            byte* target = (byte*)dst.Address;
+            foreach (var src in sources)
+            {
+                var s = src.Shape;
+                Backends.Kernels.MatrixCopy.Copy((byte*)src.Address + s.offset * size, s.strides[row], s.strides[^1],
+                    target, pitch, s.dimensions[row], s.dimensions[^1], type);
+                target += advance * s.dimensions[axis];
+            }
+            GC.KeepAlive(sources);
+            return true;
+        }
+
+        // A pair of (n,1) or (m,n,1) views concatenated along the
+        // last axis forms adjacent pairs. Writing both outputs at once
+        // avoids strided stores and two walks over each destination row.
+        // This route is only for fresh outputs, never explicit aliases.
+        private static unsafe bool TryInterleaveViews(
+            NDArray dst, NDArray[] sources, int axis, int ndim, NPTypeCode type)
+        {
+            if (sources.Length != 2 || ndim is not (2 or 3) || axis != ndim - 1 ||
+                !dst.Shape.IsContiguous || dst.size < 64 ||
+                sources[0].typecode != type || sources[1].typecode != type ||
+                sources[0].Shape.dimensions[axis] != 1 || sources[1].Shape.dimensions[axis] != 1)
+                return false;
+            switch (type.SizeOf())
+            {
+                case 1: InterleaveRows<byte>(sources[0], sources[1], dst); break;
+                case 2: InterleaveRows<ushort>(sources[0], sources[1], dst); break;
+                case 4: InterleaveRows<uint>(sources[0], sources[1], dst); break;
+                case 8: InterleaveRows<ulong>(sources[0], sources[1], dst); break;
+                case 16: InterleaveRows<Vector128<byte>>(sources[0], sources[1], dst); break;
+                default: return false;
+            }
+            GC.KeepAlive(sources);
+            return true;
+        }
+
+        private static unsafe void InterleaveRows<T>(NDArray a, NDArray b, NDArray dst) where T : unmanaged
+        {
+            var sa = a.Shape;
+            var sb = b.Shape;
+            var x = (T*)a.Address + sa.offset;
+            var y = (T*)b.Address + sb.offset;
+            var p = (T*)dst.Address;
+            long n = sa.dimensions[^2], rows = dst.size / 2 / n;
+            long sx = sa.strides[^2], sy = sb.strides[^2];
+            for (long row = 0; row < rows; row++)
+            {
+                T* left = x + row * sa.strides[0];
+                T* right = y + row * sb.strides[0];
+                if (sx == 1 && sy == 1)
+                    InterleavePair<T>((byte*)left, (byte*)right, (byte*)p, n);
+                else
+                {
+                    for (long i = 0; i < n; i++, left += sx, right += sy)
+                    {
+                        System.Runtime.CompilerServices.Unsafe.WriteUnaligned(p + i * 2, System.Runtime.CompilerServices.Unsafe.ReadUnaligned<T>(left));
+                        System.Runtime.CompilerServices.Unsafe.WriteUnaligned(p + i * 2 + 1, System.Runtime.CompilerServices.Unsafe.ReadUnaligned<T>(right));
+                    }
+                }
+                p += n * 2;
+            }
+        }
+
+        // NumPy's two sliding destination views together form a dense
+        // stream. Unpack within both register halves and put the pairs
+        // back in physical order. T describes the slab, not the dtype.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe void InterleavePair<T>(byte* a, byte* b, byte* dst, long n) where T : unmanaged
+        {
+            long i = 0;
+            if (Avx2.IsSupported && sizeof(T) <= 8)
+            {
+                const int bytes = 32;
+                int width = bytes / sizeof(T);
+                for (; i <= n - width; i += width)
+                {
+                    var x = Vector256.Load(a + i * sizeof(T));
+                    var y = Vector256.Load(b + i * sizeof(T));
+                    Vector256<byte> lo, hi;
+                    if (sizeof(T) == 1)
+                    {
+                        lo = Avx2.UnpackLow(x, y);
+                        hi = Avx2.UnpackHigh(x, y);
+                    }
+                    else if (sizeof(T) == 2)
+                    {
+                        lo = Avx2.UnpackLow(x.AsUInt16(), y.AsUInt16()).AsByte();
+                        hi = Avx2.UnpackHigh(x.AsUInt16(), y.AsUInt16()).AsByte();
+                    }
+                    else if (sizeof(T) == 4)
+                    {
+                        lo = Avx2.UnpackLow(x.AsUInt32(), y.AsUInt32()).AsByte();
+                        hi = Avx2.UnpackHigh(x.AsUInt32(), y.AsUInt32()).AsByte();
+                    }
+                    else
+                    {
+                        lo = Avx2.UnpackLow(x.AsUInt64(), y.AsUInt64()).AsByte();
+                        hi = Avx2.UnpackHigh(x.AsUInt64(), y.AsUInt64()).AsByte();
+                    }
+                    byte* target = dst + 2 * i * sizeof(T);
+                    Avx2.Permute2x128(lo, hi, 0x20).Store(target);
+                    Avx2.Permute2x128(lo, hi, 0x31).Store(target + bytes);
+                }
+            }
+            for (; i < n; i++)
+            {
+                var p = dst + 2 * i * sizeof(T);
+                System.Runtime.CompilerServices.Unsafe.WriteUnaligned(p,
+                    System.Runtime.CompilerServices.Unsafe.ReadUnaligned<T>(a + i * sizeof(T)));
+                System.Runtime.CompilerServices.Unsafe.WriteUnaligned(p + sizeof(T),
+                    System.Runtime.CompilerServices.Unsafe.ReadUnaligned<T>(b + i * sizeof(T)));
+            }
         }
 
         /// <summary>

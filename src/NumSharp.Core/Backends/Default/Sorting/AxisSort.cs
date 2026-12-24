@@ -265,7 +265,7 @@ namespace NumSharp.Backends.Sorting
                 return ArgSortText(a, axis, stable);
             if (axis == null)
             {
-                var flat = a.Shape.IsContiguous ? a.reshape(a.size) : a.ravel().copy('C');
+                using var flat = a.ravel();
                 var outFlat = a.TensorEngine.NewArray(NPTypeCode.Int64, Shape.Vector(a.size), false);
                 ArgSortInto(flat, outFlat, 0);
                 return outFlat;
@@ -278,9 +278,9 @@ namespace NumSharp.Backends.Sorting
                 ArgSortInto(first, order, 0);
                 return RepeatLine(a, ax, order, indices: true);
             }
-            var src = a.Shape.IsContiguous ? a : a.copy('C');
+            // The input stride is already part of the line context.
             var ret = a.TensorEngine.NewArray(NPTypeCode.Int64, new Shape(a.Shape.dimensions, copy: false), false);
-            ArgSortInto(src, ret, ax);
+            ArgSortInto(a, ret, ax);
             return ret;
         }
 
@@ -509,6 +509,30 @@ namespace NumSharp.Backends.Sorting
             // and the key column are both element-sized and would otherwise cap at ~2^31). The scalar
             // BCL argsort path (Decimal, w==0) allocates its own managed buffers and so cannot exceed
             // int range. float16 and complex128 argsort by radix too (ArgKeyWidth).
+            // Each element on a broadcast axis compares equal. Stable
+            // argsort is the same index vector on every line, including
+            // complex and NaN inputs. No radix workspace is needed.
+            if (ctx.inStride == 0 && dst.Shape.IsContiguous)
+            {
+                long* target = (long*)dst.Address + dst.Shape.offset;
+                long width = dst.Shape.strides[axis];
+                if (width == 1)
+                {
+                    for (long i = 0; i < N; i++) target[i] = i;
+                    long bytes = N * sizeof(long);
+                    for (long row = N; row < dst.size; row += N)
+                        Buffer.MemoryCopy(target, target + row, bytes, bytes);
+                    return;
+                }
+                if (width > 1)
+                {
+                    for (long row = 0; row < dst.size; row += N * width)
+                        for (long i = 0; i < N; i++)
+                            NumPyMinMaxReduce.FillRun(target + row + i * width, 1, i, width);
+                    return;
+                }
+            }
+
             int w = ArgKeyWidth(tc);
 
             if (w == 0)
@@ -666,8 +690,9 @@ namespace NumSharp.Backends.Sorting
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static void ArgLine32<T, K>(byte* inLine, byte* outLine, LineCtx* c) where T : unmanaged where K : struct, IKey32<T>
+        private static void ArgLine32<T, K>(byte* inLine, byte* outLine, LineCtx* c) where T : unmanaged, IBinaryInteger<T>, IMinMaxValue<T> where K : struct, IKey32<T>
         {
+            if (TryCountingArg<T>(inLine, outLine, c)) return;
             K k = default; long n = c->n; long si = c->inStride, so = c->outStride;
             for (long i = 0; i < n; i++) { c->k32[i] = k.To(*(T*)(inLine + i * si)); c->idx[i] = i; }
             long* r = RadixSort.ArgSortU32(c->k32, c->t32, c->idx, c->it, n, k.Bytes, c->count);
@@ -675,8 +700,9 @@ namespace NumSharp.Backends.Sorting
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static void ArgLine64<T, K>(byte* inLine, byte* outLine, LineCtx* c) where T : unmanaged where K : struct, IKey64<T>
+        private static void ArgLine64<T, K>(byte* inLine, byte* outLine, LineCtx* c) where T : unmanaged, IBinaryInteger<T>, IMinMaxValue<T> where K : struct, IKey64<T>
         {
+            if (TryCountingArg<T>(inLine, outLine, c)) return;
             K k = default; long n = c->n; long si = c->inStride, so = c->outStride;
             for (long i = 0; i < n; i++) { c->k64[i] = k.To(*(T*)(inLine + i * si)); c->idx[i] = i; }
             long* r = RadixSort.ArgSortU64(c->k64, c->t64, c->idx, c->it, n, c->count);
@@ -988,10 +1014,12 @@ namespace NumSharp.Backends.Sorting
         /// </remarks>
         private static void ArgLineF32(byte* inLine, byte* outLine, LineCtx* c)
         {
+            if (TryPackedOrder<float>(inLine, outLine, c)) return;
             long n = c->n; long si = c->inStride, so = c->outStride; long m = 0;
             for (long i = 0; i < n; i++) { float v = *(float*)(inLine + i * si); if (!float.IsNaN(v)) { c->k32[m] = FArgKey32(v); c->idx[m] = i; m++; } }
             long* r = RadixSort.ArgSortU32(c->k32, c->t32, c->idx, c->it, m, 4, c->count);
             for (long i = 0; i < m; i++) *(long*)(outLine + i * so) = r[i];
+            if (m == n) return;
             long q = m; for (long i = 0; i < n; i++) if (float.IsNaN(*(float*)(inLine + i * si))) *(long*)(outLine + (q++) * so) = i;
         }
 
@@ -1004,10 +1032,12 @@ namespace NumSharp.Backends.Sorting
         /// <param name="c">The line context: length, strides and the radix scratch buffers.</param>
         private static void ArgLineF64(byte* inLine, byte* outLine, LineCtx* c)
         {
+            if (TryPackedOrder<double>(inLine, outLine, c)) return;
             long n = c->n; long si = c->inStride, so = c->outStride; long m = 0;
             for (long i = 0; i < n; i++) { double v = *(double*)(inLine + i * si); if (!double.IsNaN(v)) { c->k64[m] = FArgKey64(v); c->idx[m] = i; m++; } }
             long* r = RadixSort.ArgSortU64(c->k64, c->t64, c->idx, c->it, m, c->count);
             for (long i = 0; i < m; i++) *(long*)(outLine + i * so) = r[i];
+            if (m == n) return;
             long q = m; for (long i = 0; i < n; i++) if (double.IsNaN(*(double*)(inLine + i * si))) *(long*)(outLine + (q++) * so) = i;
         }
 
@@ -1237,7 +1267,7 @@ namespace NumSharp.Backends.Sorting
             NPTypeCode.SByte => static (p, s, c, a) => ArgLine32<sbyte, KI8>((byte*)p[0], (byte*)p[1], (LineCtx*)a),
             NPTypeCode.Int16 => static (p, s, c, a) => ArgLine32<short, KI16>((byte*)p[0], (byte*)p[1], (LineCtx*)a),
             NPTypeCode.UInt16 => static (p, s, c, a) => ArgLine32<ushort, KU16>((byte*)p[0], (byte*)p[1], (LineCtx*)a),
-            NPTypeCode.Char => static (p, s, c, a) => ArgLine32<char, KChar>((byte*)p[0], (byte*)p[1], (LineCtx*)a),
+            NPTypeCode.Char => static (p, s, c, a) => ArgLine32<ushort, KU16>((byte*)p[0], (byte*)p[1], (LineCtx*)a),
             NPTypeCode.Int32 => static (p, s, c, a) => ArgLine32<int, KI32>((byte*)p[0], (byte*)p[1], (LineCtx*)a),
             NPTypeCode.UInt32 => static (p, s, c, a) => ArgLine32<uint, KU32>((byte*)p[0], (byte*)p[1], (LineCtx*)a),
             NPTypeCode.Int64 => static (p, s, c, a) => ArgLine64<long, KI64>((byte*)p[0], (byte*)p[1], (LineCtx*)a),

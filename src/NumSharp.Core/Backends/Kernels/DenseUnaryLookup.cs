@@ -231,15 +231,20 @@ namespace NumSharp.Backends.Kernels
                 }
                 return true;
             }
+            if (input == NPTypeCode.Single && input == output && SingleAngles.Supports(_op))
+            {
+                if (total >= 4096 && n <= int.MaxValue && _op != UnaryOp.Cos &&
+                    Runs((uint*)src, (uint*)dst, (int)n, kernel))
+                    return true;
+                return SingleAngles.TryApply((float*)src, (float*)dst, n, _op);
+            }
             if (input == output && Exponentials.Supported(_op, input))
             {
                 if (n <= int.MaxValue && (total >= 4096 || _op == UnaryOp.Expm1) &&
                     (input == NPTypeCode.Single ? Runs((uint*)src, (uint*)dst, (int)n, kernel)
                                                : Runs((ulong*)src, (ulong*)dst, (int)n, kernel)))
                     return true;
-                // The ordinary contiguous float32 exp and exp2 loops already
-                // use AVX2. Override only when a wider register is available.
-                if (input == NPTypeCode.Single && _op != UnaryOp.Expm1 && !Avx512F.IsSupported)
+                if (input == NPTypeCode.Single && _op != UnaryOp.Expm1 && !Avx512F.IsSupported && n < 64)
                     return false;
                 return input == NPTypeCode.Single
                     ? Exponentials.Worthwhile((float*)src, n, 1, _op) &&
@@ -481,13 +486,18 @@ namespace NumSharp.Backends.Kernels
             kernel(src, dst, &stride, &n, 1, n);
         }
 
+        /// <summary>Whether the function is an angle, the inverse of one or an inverse hyperbolic one: each costs so much for an element that
+        ///     its tables pay from fewer elements on.</summary>
+        private bool AngleOrInverse => _op is UnaryOp.Sin or UnaryOp.Cos or UnaryOp.Tan or
+            UnaryOp.ASin or UnaryOp.ACos or UnaryOp.ATan or UnaryOp.Asinh or UnaryOp.Acosh or UnaryOp.Atanh;
+
         /// <summary>Whether a call over 32- or 64-bit integers reads a table of the function (<see cref="ApplyWide"/>).</summary>
         /// <param name="total">The elements of the whole call.</param>
         /// <returns>False when building the table would cost more than the call.</returns>
         internal bool CanUseWide(long total) => _op != UnaryOp.Sign && total >= 512 &&
             (total >= 4096 || _wide.IsValueCreated ||
              (Avx2.IsSupported && (_op is UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Tanh ||
-                                   _op == UnaryOp.Cbrt || Logarithms.IsLog(_op) || Exponentials.IsExp(_op))));
+                                   AngleOrInverse || _op == UnaryOp.Cbrt || Logarithms.IsLog(_op) || Exponentials.IsExp(_op))));
 
         // Use the same tables for noncontiguous, unmasked 1-D and 2-D inputs.
         // The caller owns a fresh C-order destination. A miss discards the
@@ -621,6 +631,40 @@ namespace NumSharp.Backends.Kernels
             }
         }
 
+        // For compact integer ranges the lookup fits in two registers.
+        // Test all lanes before each store. A wider input resumes at the
+        // first incomplete vector using the regular table or scalar path.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static long RegisterLookup<T>(T* src, double* dst, long n, double* center)
+            where T : unmanaged, IBinaryInteger<T>
+        {
+            int bias = T.IsNegative(T.AllBitsSet) ? 8 : 0;
+            var low = Vector512.Load(center - bias);
+            var high = Vector512.Load(center - bias + 8);
+            long i = 0;
+            if (sizeof(T) == 4)
+            {
+                var delta = Vector256.Create(bias);
+                for (; i <= n - 8; i += 8)
+                {
+                    var index = Vector256.Load((int*)src + i) + delta;
+                    if (Vector256.GreaterThanAny(index.AsUInt32(), Vector256.Create(15u))) break;
+                    Avx512F.PermuteVar8x64x2(low, Avx512F.ConvertToVector512Int64(index), high).Store(dst + i);
+                }
+            }
+            else
+            {
+                var delta = Vector512.Create((long)bias);
+                for (; i <= n - 8; i += 8)
+                {
+                    var index = Vector512.Load((long*)src + i) + delta;
+                    if (Vector512.GreaterThanAny(index.AsUInt64(), Vector512.Create(15UL))) break;
+                    Avx512F.PermuteVar8x64x2(low, index, high).Store(dst + i);
+                }
+            }
+            return i;
+        }
+
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private long Wide<T>(T* src, double* dst, long n) where T : unmanaged, IBinaryInteger<T>
         {
@@ -630,12 +674,14 @@ namespace NumSharp.Backends.Kernels
                 fixed (double* values = _wide.Value)
                 {
                     long i = 0;
-                    if (Avx2.IsSupported && (_op == UnaryOp.Cbrt || Logarithms.IsLog(_op)))
+                    if (Avx2.IsSupported && (AngleOrInverse || _op == UnaryOp.Cbrt || Logarithms.IsLog(_op)))
                     {
                         // Shift only signed inputs. Biasing unsigned indices
                         // could wrap their largest values into the table.
                         int bias = T.IsNegative(T.AllBitsSet) ? Radius : 0;
                         double* center = values + Radius;
+                        if (Avx512F.IsSupported)
+                            i = RegisterLookup(src, dst, n, center);
                         if (sizeof(T) == 4)
                         {
                             var limit = Vector128.Create((uint)(Radius + bias - 1));
@@ -684,7 +730,7 @@ namespace NumSharp.Backends.Kernels
                     // Reading a large array in full before filling the result
                     // costs more than streaming the lookup and stores together.
                     if (Avx2.IsSupported && (_op is UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Tanh ||
-                        Exponentials.IsExp(_op)) && n <= 262144 &&
+                        AngleOrInverse || Exponentials.IsExp(_op)) && n <= 262144 &&
                         src[0] == src[1] && src[0] == src[15])
                     {
                         int end = new ReadOnlySpan<T>(src, (int)n).IndexOfAnyExcept(src[0]);
@@ -696,6 +742,8 @@ namespace NumSharp.Backends.Kernels
                             i = end;
                         }
                     }
+                    if (Avx512F.IsSupported && i == 0)
+                        i = RegisterLookup(src, dst, n, values + radius);
                     if (HasConstantTails && Avx2.IsSupported)
                     {
                         // Clamp in the input type before treating the indices

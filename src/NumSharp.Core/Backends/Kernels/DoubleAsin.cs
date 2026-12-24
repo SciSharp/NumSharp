@@ -95,7 +95,7 @@ internal static unsafe class DoubleAsin
             if (Avx512F.IsSupported && OperatingSystem.IsLinux())
             {
                 for (int j = 0; j < 32; j += 8)
-                    uncertain |= Eight(src + i + j, dst + i + j) << j;
+                    uncertain |= Eight(src + i + j, dst + i + j, cosine: false) << j;
             }
             else
             {
@@ -196,6 +196,36 @@ internal static unsafe class DoubleAsin
         return ~safe.ExtractMostSignificantBits() & 15;
     }
 
+    internal static bool SupportsAcos => Avx512DQ.IsSupported && OperatingSystem.IsLinux() && Supported;
+
+    internal static bool TryAcos(double* src, double* dst, long count)
+    {
+        if (count >= 8)
+        {
+            var a = Vector512.Abs(Vector512.Load(src));
+            if (Vector512.LessThanAll(a, W(1e-6)) ||
+                BitOperations.PopCount(Vector512.GreaterThanOrEqual(a, W(1)).ExtractMostSignificantBits()) > 2)
+                return false;
+        }
+        long i = 0;
+        for (; i <= count - 8; i += 8)
+        {
+            uint mask = Eight(src + i, dst + i, cosine: true);
+            if (BitOperations.PopCount(mask) > 6)
+            {
+                if (i == 0) return false;
+                break;
+            }
+            for (; mask != 0; mask &= mask - 1)
+            {
+                long at = i + BitOperations.TrailingZeroCount(mask);
+                dst[at] = Math.Acos(src[at]);
+            }
+        }
+        for (; i < count; i++) dst[i] = Math.Acos(src[i]);
+        return true;
+    }
+
     // The Linux AVX-512 loop mirrors Four. The approximate reciprocal
     // multiplies only the low residual of the square root, never the root itself.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -210,7 +240,7 @@ internal static unsafe class DoubleAsin
         => Vector512.ConditionalSelect(mask, yes, no);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static uint Eight(double* src, double* dst)
+    private static uint Eight(double* src, double* dst, bool cosine)
     {
         var input = Vector512.Load(src);
         var a = Vector512.Abs(input);
@@ -221,12 +251,23 @@ internal static unsafe class DoubleAsin
         var dr = dz * Avx512F.Reciprocal14(r);
         var t = Select(high, r * -2.0, r);
         var pi = high & W(Math.PI / 2);
+        // acos(x) = pi/2 - asin(x). Combine the constant terms
+        // before rounding. The upper branch reduces to twice the
+        // small angle for positive x and its supplement for negative x.
+        var tail = high & W(HalfPiLow);
+        var sign = ~input & W(-0.0);
+        if (cosine)
+        {
+            pi = W(Math.PI / 2) + (pi ^ sign);
+            tail = W(HalfPiLow) + (tail ^ sign);
+            t ^= sign;
+        }
         var b = pi + t;
         var u = z * t;
         var sixth = W(1.0 / 6);
         var v = u * sixth;
         var h = b + v;
-        var e = ((b - h) + v) + (((pi - b) + t) + (high & W(HalfPiLow)));
+        var e = ((b - h) + v) + (((pi - b) + t) + tail);
 
         var z2 = z * z;
         var z4 = z2 * z2;
@@ -239,6 +280,7 @@ internal static unsafe class DoubleAsin
         var correction = Select(high, dr * M(z, sixth + q, W(1)), dz * (r * M(W(2), q, sixth)));
         var vError = Avx512F.FusedMultiplySubtract(u, sixth, v) +
                      M(u, W(SixthLow), Avx512F.FusedMultiplySubtract(z, t, u) * (sixth + q));
+        if (cosine) correction ^= sign;
         var delta = M(u, q, (e + vError) - correction);
         var sum = h + delta;
         var rem = (h - sum) + delta;
@@ -246,7 +288,7 @@ internal static unsafe class DoubleAsin
         var result = sum;
         var safe = Vector512.LessThan(Vector512.Abs(rem), binade * W(15.0 / (1L << 57)));
         safe &= Vector512.LessThan(a, W(1)) & Vector512.GreaterThan(a, W(1e-30));
-        (result | (input & W(-0.0))).Store(dst);
+        (cosine ? result : result | (input & W(-0.0))).Store(dst);
         return ~(uint)safe.ExtractMostSignificantBits() & 255;
     }
 }

@@ -11,6 +11,7 @@ sealed class Probe : IDisposable
 {
     readonly Stack<NDArray> inputs = new();
     Func<NDArray> call;
+    NDArray source;
 
     NDArray Keep(NDArray x)
     {
@@ -21,6 +22,7 @@ sealed class Probe : IDisposable
     public void Dispose()
     {
         call = null;
+        source = null;
         while (inputs.TryPop(out var x))
             x.Dispose();
     }
@@ -76,6 +78,7 @@ sealed class Probe : IDisposable
             _ => root
         };
         var b = c.Right == null ? null : Input("b.bin", type, c.Right, "C");
+        source = a;
         var before = Describe(a);
         var right = b is null ? null : Describe(b);
         int k = c.K;
@@ -158,6 +161,49 @@ sealed class Probe : IDisposable
             "negative" => () => np.negative(a),
             "copy" => () => np.copy(a),
             "unique_values" => () => np.unique_values(a),
+            "unique_counts" => () =>
+            {
+                var (values, counts) = np.unique_counts(a);
+                if (k == 1) { values.Dispose(); return counts; }
+                counts.Dispose();
+                return values;
+            },
+            "union1d" => () => np.union1d(a, b),
+            "setdiff1d" => () => np.setdiff1d(a, b),
+            "setxor1d" => () => np.setxor1d(a, b),
+            "meshgrid" => () =>
+            {
+                var (xx, yy) = np.meshgrid(a, b);
+                if (k == 1) { xx.Dispose(); return yy; }
+                yy.Dispose();
+                return xx;
+            },
+            "indices" => () => np.indices(new Shape(k, k), dtype: type),
+            "array" => () => np.array(a),
+            "ascontiguousarray" => () => np.ascontiguousarray(a),
+            "asfortranarray" => () => np.asfortranarray(a),
+            "asarray_chkfinite" => () => np.asarray_chkfinite(a),
+            "require" => () => np.require(a, requirements: "C"),
+            "byteswap" => () => a.byteswap(),
+            "subtract" => () => np.subtract(a, b),
+            "divide" => () => np.divide(a, b),
+            "floor_divide" => () => np.floor_divide(a, b),
+            "mod" => () => np.mod(a, b),
+            "append" => () => np.append(a, b),
+            "dstack" => () => np.dstack(a, b),
+            "hstack" => () => np.hstack(a, b),
+            "vstack" => () => np.vstack(a, b),
+            "column_stack" => () => np.column_stack(a, b),
+            "block" => () => np.block(new object[] { a, b }),
+            "c_" => () => np.c_[a, b],
+            "r_" => () => np.r_[a, b],
+            "inner" => () => np.inner(a, b),
+            "outer" => () => np.outer(a, b),
+            "dot" => () => np.dot(a, b),
+            "cross" => () => np.cross(a, b),
+            "kron" => () => np.kron(a, b),
+            "stack-last" => () => np.stack(new[] { a, b }, axis: 1),
+            "join-last" => () => np.concatenate((a, b), axis: 1),
             "mean" => () => np.mean(a),
             "var" => () => np.var(a),
             "std" => () => np.std(a),
@@ -189,6 +235,7 @@ sealed class Probe : IDisposable
             "flatten" => () => a.flatten(),
             "unique" => () => np.unique(a).values,
             "intersect1d" => () => np.intersect1d(a, b).values,
+            "lexsort-primary" => () => np.lexsort(new[] { b, a }),
             "lexsort" => () => np.lexsort(new[] { a, b }),
             "stack" => () => np.stack(new[] { a, b }),
             "concatenate" => () => np.concatenate((a, b)),
@@ -200,7 +247,8 @@ sealed class Probe : IDisposable
         };
 
         long start = Stopwatch.GetTimestamp();
-        using var y = call();
+        var y = call();
+        using var owned = ReferenceEquals(y, source) ? null : y;
         long elapsed = Stopwatch.GetTimestamp() - start;
         File.WriteAllBytes("out.bin", Bytes(y));
         if (JsonSerializer.Serialize(before) != JsonSerializer.Serialize(Describe(a)) ||
@@ -223,7 +271,8 @@ sealed class Probe : IDisposable
         long start = Stopwatch.GetTimestamp();
         for (int i = 0; i < calls; i++)
         {
-            using var output = call();
+            var output = call();
+            if (!ReferenceEquals(output, source)) output.Dispose();
         }
         long ticks = Stopwatch.GetTimestamp() - start;
         return new { ns = ticks * (1e9 / Stopwatch.Frequency),

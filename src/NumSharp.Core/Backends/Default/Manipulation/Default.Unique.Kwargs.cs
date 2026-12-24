@@ -134,6 +134,15 @@ namespace NumSharp.Backends
             if (return_index || return_inverse || typeof(T) == typeof(Half))
                 return uniqueFlatArgsorted<T>(a, n, return_index, return_inverse, return_counts, equal_nan);
 
+            if (n >= 512 && n <= 1L << 28)
+            {
+                var small = typeof(T) == typeof(double)
+                    ? UniqueInterval<double>(a, return_counts)
+                    : UniqueInterval<float>(a, return_counts);
+                if (small.values is not null)
+                    return return_counts ? new[] { small.values, small.counts } : new[] { small.values };
+            }
+
             var sorted = a.flatten();
             SortUniqueFloats(sorted);
             return EmitOutputs<T>(sorted, null, false, false, return_counts, equal_nan);
@@ -374,14 +383,14 @@ namespace NumSharp.Backends
         {
             int outCount = 1 + (return_index ? 1 : 0) + (return_inverse ? 1 : 0) + (return_counts ? 1 : 0);
             var results = new NDArray[outCount];
-            results[0] = new NDArray(new ArraySlice<T>(new UnmanagedMemoryBlock<T>(0)), Shape.Vector(0)) { TensorEngine = this };
+            results[0] = NewArray(NumSharp.Utilities.InfoOf<T>.NPTypeCode, Shape.Vector(0), false);
             int pos = 1;
             if (return_index)
-                results[pos++] = new NDArray(new ArraySlice<long>(new UnmanagedMemoryBlock<long>(0)), Shape.Vector(0)) { TensorEngine = this };
+                results[pos++] = NewArray(NPTypeCode.Int64, Shape.Vector(0), false);
             if (return_inverse)
-                results[pos++] = new NDArray(new ArraySlice<long>(new UnmanagedMemoryBlock<long>(0)), Shape.Vector(0)) { TensorEngine = this };
+                results[pos++] = NewArray(NPTypeCode.Int64, Shape.Vector(0), false);
             if (return_counts)
-                results[pos++] = new NDArray(new ArraySlice<long>(new UnmanagedMemoryBlock<long>(0)), Shape.Vector(0)) { TensorEngine = this };
+                results[pos++] = NewArray(NPTypeCode.Int64, Shape.Vector(0), false);
             return results;
         }
 

@@ -30,7 +30,7 @@ namespace NumSharp.Backends.Kernels
             var dst = (double*)result;
             long i = 0;
             if (count >= 128 && (y + count <= dst || dst + count <= y) && (x + count <= dst || dst + count <= x))
-                i = WritePrefix(y, x, dst, count);
+                i = SupportsWide ? WidePrefix(y, x, dst, count) : WritePrefix(y, x, dst, count);
             for (; i < count; i++)
                 dst[i] = Math.Atan2(y[i], x[i]);
         }
@@ -61,6 +61,85 @@ namespace NumSharp.Backends.Kernels
             }
 
             return i;
+        }
+
+        // In the unary case x = 1. The reduction, lookup and error
+        // bounds are the same. Math.Atan and Math.Atan2 can differ
+        // on the last bit, so repair with the corresponding function.
+        internal static bool SupportsWide => Avx512DQ.IsSupported && OperatingSystem.IsLinux() && DoubleAsin.Supported;
+
+        internal static bool TryAtan(double* src, double* dst, long n)
+        {
+            if (n >= 8 && BitOperations.PopCount(Vector512.LessThan(Vector512.Abs(Vector512.Load(src)),
+                    Vector512.Create(1.0 / 16)).ExtractMostSignificantBits()) > 3)
+                return false;
+            long i = WidePrefix(src, null, dst, n);
+            if (i == 0) return false;
+            for (; i < n; i++) dst[i] = Math.Atan(src[i]);
+            return true;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static long WidePrefix(double* y, double* x, double* dst, long count)
+        {
+            long i = 0;
+            fixed (double* high = High, low = Low)
+            {
+                for (; i <= count - 32; i += 32)
+                {
+                    uint uncertain = 0;
+                    for (int j = 0; j < 32; j += 8)
+                        uncertain |= ArcTan8(y + i + j, x == null ? null : x + i + j, dst + i + j, high, low) << j;
+                    if (BitOperations.PopCount(uncertain) > 24)
+                        return x == null ? i : i + AxisPrefix(y + i, x + i, dst + i, count - i);
+                    while (uncertain != 0)
+                    {
+                        long at = i + BitOperations.TrailingZeroCount(uncertain);
+                        dst[at] = x == null ? Math.Atan(y[at]) : Math.Atan2(y[at], x[at]);
+                        uncertain &= uncertain - 1;
+                    }
+                }
+            }
+            return i;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector512<double> Gather(double* table, Vector256<int> index) =>
+            Vector512.Create(Avx2.GatherVector256(table, index.GetLower(), 8),
+                             Avx2.GatherVector256(table, index.GetUpper(), 8));
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static uint ArcTan8(double* sy, double* sx, double* dst, double* high, double* low)
+        {
+            var y = Vector512.Load(sy);
+            var x = sx == null ? Vector512.Create(1.0) : Vector512.Load(sx);
+            var ay = Vector512.Abs(y);
+            var ax = Vector512.Abs(x);
+            var a = Avx512F.Min(ay, ax);
+            var b = Avx512F.Max(ay, ax);
+            var r = a / b;
+            var index = Avx512F.ConvertToVector256Int32(Avx512F.Min(r, Vector512.Create(1.0)) * Vector512.Create(256.0));
+            var c = Avx512F.ConvertToVector512Double(index) * Vector512.Create(1.0 / 256);
+            var t = Avx512F.FusedMultiplyAddNegated(c, b, a) / Avx512F.FusedMultiplyAdd(c, a, b);
+            var swapped = Vector512.GreaterThan(ay, ax);
+            var negativeX = sx == null ? Vector512<double>.Zero : Vector512.LessThan(x, Vector512<double>.Zero);
+            var sign = (swapped ^ x) & Vector512.Create(-0.0);
+            var hi = Vector512.ConditionalSelect(swapped, Vector512.Create(PiHi / 2), negativeX & Vector512.Create(PiHi)) + (Gather(high, index) ^ sign);
+            var lo = Vector512.ConditionalSelect(swapped, Vector512.Create(PiLo / 2), negativeX & Vector512.Create(PiLo)) + (Gather(low, index) ^ sign);
+            var u = t * t;
+            var p = Avx512F.FusedMultiplyAdd(u, Vector512.Create(-1.0 / 7), Vector512.Create(1.0 / 5));
+            p = Avx512F.FusedMultiplyAdd(p, u, Vector512.Create(-1.0 / 3));
+            var step = Avx512F.FusedMultiplyAdd(p * u, t ^ sign, lo) + (t ^ sign);
+            var sum = hi + step;
+            (sum ^ (y & Vector512.Create(-0.0))).Store(dst);
+            var error = Vector512.Abs((sum - hi) - step);
+            var binade = ((sum.AsInt64() - Vector512.Create(1L)) & Vector512.Create(0x7ff0000000000000L)).AsDouble();
+            var margin = Vector512.ConditionalSelect(Vector512.GreaterThanOrEqual(r, Vector512.Create(1.0 / 16)),
+                Vector512.Create(1.0 / (1L << 58)), Vector512.Create(1.0 / (1L << 56)));
+            var limit = Avx512F.FusedMultiplySubtract(binade, Vector512.Create(1.0 / (1L << 53)), margin);
+            var safe = Vector512.LessThan(error, limit) & Vector512.GreaterThan(a, Vector512.Create(1e-150)) &
+                       Vector512.LessThan(ay + ax, Vector512.Create(1e150));
+            return ~(uint)safe.ExtractMostSignificantBits() & 255;
         }
 
         // NumPy npy_atan2 handles y == 0 before x == 0. Thus even for

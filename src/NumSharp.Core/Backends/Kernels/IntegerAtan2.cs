@@ -1,6 +1,8 @@
 using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 
 namespace NumSharp.Backends.Kernels
 {
@@ -111,6 +113,41 @@ namespace NumSharp.Backends.Kernels
             };
         }
 
+        // The two indices select a row and a column of a 16 x 16
+        // table. Validate them as unsigned offsets before gathering.
+        // The first wider pair resumes in the ordinary scalar loop.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static long Gather<T>(T* y, T* x, double* dst, long n, double* table)
+            where T : unmanaged, IBinaryInteger<T>
+        {
+            long i = 0;
+            int bias = T.IsNegative(T.AllBitsSet) ? Radius : 0;
+            int origin = (Radius - bias) * (Width + 1);
+            if (sizeof(T) == 4)
+            {
+                var shift = Vector128.Create(bias);
+                for (; i <= n - 4; i += 4)
+                {
+                    var a = Vector128.Load((int*)y + i) + shift;
+                    var b = Vector128.Load((int*)x + i) + shift;
+                    if (Vector128.GreaterThanAny((a | b).AsUInt32(), Vector128.Create((uint)(Radius + bias - 1)))) break;
+                    Avx2.GatherVector256(table + origin, (a << 4) | b, 8).Store(dst + i);
+                }
+            }
+            else
+            {
+                var shift = Vector256.Create((long)bias);
+                for (; i <= n - 4; i += 4)
+                {
+                    var a = Vector256.Load((long*)y + i) + shift;
+                    var b = Vector256.Load((long*)x + i) + shift;
+                    if (Vector256.GreaterThanAny((a | b).AsUInt64(), Vector256.Create((ulong)(Radius + bias - 1)))) break;
+                    Avx2.GatherVector256(table + origin, (a << 4) | b, 8).Store(dst + i);
+                }
+            }
+            return i;
+        }
+
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static long Lookup<T, TResult>(T* y, T* x, TResult* dst, long n, Lazy<TResult[]> table,
             int maximum = Radius - 1)
@@ -123,7 +160,11 @@ namespace NumSharp.Backends.Kernels
                 return 0;
 
             var values = table.Value;
-            for (long i = 0; i < n; i++)
+            long start = 0;
+            if (typeof(TResult) == typeof(double) && Avx2.IsSupported && n >= 128)
+                fixed (TResult* ptr = values)
+                    start = Gather(y, x, (double*)dst, n, (double*)ptr);
+            for (long i = start; i < n; i++)
             {
                 T a = y[i], b = x[i];
                 // Range-check in the original width, including UInt64, before narrowing.

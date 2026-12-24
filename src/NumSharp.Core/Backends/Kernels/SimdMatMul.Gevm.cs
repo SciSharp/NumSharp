@@ -55,6 +55,67 @@ namespace NumSharp.Backends.Kernels
             return true;
         }
 
+        // A single row against a reversed, stepped, or broadcast matrix.
+        // Like the packed edge kernels, fuse complete vectors and
+        // round the scalar suffix separately. On NaN, use the packed loop
+        // to preserve its choice of payload.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe bool TryStridedGevm<T>(T* x, long inc, T* b, long pitch, long step,
+            T* output, long n, long k) where T : unmanaged, System.Numerics.IFloatingPointIeee754<T>
+        {
+            int width = Vector256<T>.Count;
+            long full = n - n % width;
+            if (step == 0)
+            {
+                T value = T.Zero;
+                for (long i = 0; i < k; i++)
+                    value = T.FusedMultiplyAdd(x[i * inc], b[i * pitch], value);
+                if (T.IsNaN(value)) return false;
+                var repeated = Vector256.Create(value);
+                for (long j = 0; j < full; j += width) repeated.Store(output + j);
+            }
+            else
+            {
+                for (long j = 0; j < full; j += width)
+                {
+                    var sum = Vector256<T>.Zero;
+                    T* row = b + j * step;
+                    for (long i = 0; i < k; i++, row += pitch)
+                    {
+                        var left = Vector256.Create(x[i * inc]);
+                        // The two loads for step 2 overlap at one element.
+                        // The last byte read belongs to the last selected lane.
+                        if (typeof(T) == typeof(float))
+                        {
+                            var v = step == -1
+                                ? Avx2.PermuteVar8x32(Vector256.Load((float*)row - 7), Vector256.Create(7, 6, 5, 4, 3, 2, 1, 0))
+                                : Avx2.Permute4x64(Avx.Shuffle(Vector256.Load((float*)row),
+                                    Vector256.Load((float*)row + 7), 0xD8).AsInt64(), 0xD8).AsSingle();
+                            sum = Fma.MultiplyAdd(left.AsSingle(), v, sum.AsSingle()).As<float, T>();
+                        }
+                        else
+                        {
+                            var v = step == -1
+                                ? Avx2.Permute4x64(Vector256.Load((double*)row - 3), 0x1B)
+                                : Avx2.Permute4x64(Avx.Shuffle(Vector256.Load((double*)row),
+                                    Vector256.Load((double*)row + 3), 0xA), 0xD8);
+                            sum = Fma.MultiplyAdd(left.AsDouble(), v, sum.AsDouble()).As<double, T>();
+                        }
+                    }
+                    if (!Vector256.EqualsAll(sum, sum)) return false;
+                    sum.Store(output + j);
+                }
+            }
+            for (long j = full; j < n; j++)
+            {
+                T value = T.Zero;
+                for (long i = 0; i < k; i++) value += x[i * inc] * b[i * pitch + j * step];
+                if (T.IsNaN(value)) return false;
+                output[j] = value;
+            }
+            return true;
+        }
+
         // One vector on the left, contiguous columns on the right. Transpose
         // register-sized tiles while reading them, without packing a GEMM panel.
         // Preserve the packed edge kernel's increasing depth, fused full vectors

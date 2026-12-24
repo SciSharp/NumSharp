@@ -1,5 +1,7 @@
 using System;
 using System.Numerics;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 
 namespace NumSharp.Backends.Kernels
 {
@@ -38,11 +40,61 @@ namespace NumSharp.Backends.Kernels
             }
         }
 
+        // For a positive-zero start and unit step the indices are
+        // exactly the requested values, up to the binary32 precision
+        // boundary. Two independent sequences avoid a dependency per
+        // store. Starting at zero keeps the stores aligned.
+        private static void UnitRange(float* dst, long n)
+        {
+            var first = Vector256.Create(0f, 1, 2, 3, 4, 5, 6, 7);
+            var second = first + Vector256.Create(8f);
+            long i = 0;
+            if (Avx512F.IsSupported && n <= 1L << 20)
+            {
+                var lo = Vector512.Create(first, second);
+                var hi = lo + Vector512.Create(16f);
+                var step = Vector512.Create(32f);
+                for (; i <= n - 32; i += 32)
+                {
+                    lo.Store(dst + i);
+                    hi.Store(dst + i + 16);
+                    lo += step;
+                    hi += step;
+                }
+            }
+            else
+            {
+                var step = Vector256.Create(16f);
+                for (; i <= n - 16; i += 16)
+                {
+                    first.Store(dst + i);
+                    second.Store(dst + i + 8);
+                    first += step;
+                    second += step;
+                }
+            }
+            for (; i < n; i++) dst[i] = i;
+        }
+
         // Only the indices advance by addition. Never accumulate the rounded
         // floating step, and keep the multiply separate from the final add.
         internal static void Real<T>(T* dst, long n) where T : unmanaged, IFloatingPointIeee754<T>
         {
             T start = dst[0], delta = dst[1] - start;
+            // The .NET 10 general loop keeps up once the range spills
+            // beyond 4 MiB. On .NET 8 the two sequences still win, using
+            // 256-bit stores for the larger buffers.
+#if NET10_0_OR_GREATER
+            const long unitLimit = 1L << 20;
+#else
+            const long unitLimit = 1L << 24;
+#endif
+            if (typeof(T) == typeof(float) && Avx2.IsSupported && n >= 64 && n <= unitLimit &&
+                start == T.Zero && !T.IsNegative(start) && delta == T.One)
+            {
+                UnitRange((float*)dst, n);
+                return;
+            }
             long i = 2;
             if (Vector.IsHardwareAccelerated && n >= 64 && T.IsFinite(start) && T.IsFinite(delta))
             {

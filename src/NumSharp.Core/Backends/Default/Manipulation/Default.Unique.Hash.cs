@@ -5,6 +5,7 @@ using System.Runtime.CompilerServices;
 using NumSharp.Backends;
 using NumSharp.Backends.Sorting;
 using NumSharp.Backends.Unmanaged;
+using NumSharp.Backends.Unmanaged.Pooling;
 using SysUnsafe = System.Runtime.CompilerServices.Unsafe;
 
 namespace NumSharp.Backends
@@ -108,9 +109,9 @@ namespace NumSharp.Backends
             long n = a.size;
             if (n == 0)
             {
-                var emptyV = new NDArray(new ArraySlice<T>(new UnmanagedMemoryBlock<T>(0)), Shape.Vector(0)) { TensorEngine = this };
+                var emptyV = NewArray(a.typecode, Shape.Vector(0), false);
                 var emptyC = wantCounts
-                    ? new NDArray(new ArraySlice<long>(new UnmanagedMemoryBlock<long>(0)), Shape.Vector(0)) { TensorEngine = this }
+                    ? NewArray(NPTypeCode.Int64, Shape.Vector(0), false)
                     : null;
                 return (emptyV, emptyC);
             }
@@ -121,6 +122,23 @@ namespace NumSharp.Backends
             {
                 var r = UniqueCompute(a, false, false, wantCounts, axis: null, equal_nan: false);
                 return (r[0], wantCounts ? r[1] : null);
+            }
+
+            // A direct table can count an integer interval without hashing
+            // or sorting. Establish the whole interval before allocating.
+            if (sizeof(T) > 1 && n >= 512)
+            {
+                var small = a.typecode switch
+                {
+                    NPTypeCode.Int16 => UniqueInterval<short>(a, wantCounts),
+                    NPTypeCode.UInt16 or NPTypeCode.Char => UniqueInterval<ushort>(a, wantCounts),
+                    NPTypeCode.Int32 => UniqueInterval<int>(a, wantCounts),
+                    NPTypeCode.UInt32 => UniqueInterval<uint>(a, wantCounts),
+                    NPTypeCode.Int64 => UniqueInterval<long>(a, wantCounts),
+                    NPTypeCode.UInt64 => UniqueInterval<ulong>(a, wantCounts),
+                    _ => default
+                };
+                if (small.values is not null) return small;
             }
 
             // A ravel owns or retains its buffer through the whole scan, including offset views.
@@ -242,6 +260,146 @@ namespace NumSharp.Backends
             return (values, counts);
         }
 
+        // Count an exact integer interval. The float specializations require
+        // an integer at every position and reject negative zero before any
+        // conversion, so all accepted keys round-trip to the original bits.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool IntervalKey<T>(T value, ulong bias, out ulong key)
+            where T : unmanaged, INumber<T>, IMinMaxValue<T>
+        {
+            if (typeof(T) == typeof(double) || typeof(T) == typeof(float))
+            {
+                double x = double.CreateChecked(value);
+                int k = unchecked((int)x);
+                key = unchecked((ulong)(long)k - bias);
+                return k == x && BitConverter.DoubleToInt64Bits(x) != long.MinValue;
+            }
+            key = unchecked(ulong.CreateTruncating(value) - bias);
+            return true;
+        }
+
+        // Sorted values and counts are independent of traversal order.
+        // Scan dense F order linearly and count repeated axes just once.
+        // Unusual inputs fall back before an output is allocated.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private unsafe (NDArray values, NDArray counts) UniqueInterval<T>(NDArray a, bool wantCounts)
+            where T : unmanaged, INumber<T>, IMinMaxValue<T>
+        {
+            var shape = a.Shape;
+            int cols = (int)shape.size, rows = 1, multiple = 1;
+            long inner = 1, outer = 0;
+            bool multiAxis = false;
+            if (!shape.IsContiguous && !shape.IsFContiguous)
+            {
+                cols = (int)shape.dimensions[^1];
+                inner = shape.strides[^1];
+                multiAxis = a.ndim > 2;
+                if (multiAxis && (cols < 32 || typeof(T) == typeof(float) || typeof(T) == typeof(double)))
+                    return default;
+                for (int d = 0; d < a.ndim - 1; d++)
+                {
+                    if (shape.strides[d] == 0) multiple *= (int)shape.dimensions[d];
+                    else rows *= (int)shape.dimensions[d];
+                }
+                if (a.ndim == 2) outer = shape.strides[0];
+                if (inner == 0)
+                {
+                    multiple *= cols;
+                    cols = 1;
+                }
+            }
+
+            T* data = (T*)a.Address + shape.offset;
+            bool real = typeof(T) == typeof(double) || typeof(T) == typeof(float);
+            ulong bias = real ? 1UL << 63 : ulong.CreateTruncating(T.MinValue);
+            if (!IntervalKey(data[0], bias, out ulong low)) return default;
+            // Include both ends before committing to a histogram. Prefixes
+            // alone underestimate the interval of a sorted or reversed view.
+            long end = multiAxis ? IntervalRowOffset(shape, rows - 1) : (rows - 1) * outer;
+            if (!IntervalKey(data[end + (cols - 1) * inner], bias, out ulong lastKey)) return default;
+            ulong high = System.Math.Max(lastKey, low);
+            low = System.Math.Min(lastKey, low);
+            int capacity = System.Math.Min(System.Math.Max(rows * cols, 512), 1 << 20);
+            if (high - low >= (ulong)capacity) return default;
+            for (int i = 1; i < System.Math.Min(64, cols); i++)
+            {
+                if (!IntervalKey(data[i * inner], bias, out ulong key)) return default;
+                low = System.Math.Min(low, key);
+                high = System.Math.Max(high, key);
+                if (high - low >= (ulong)capacity) return default;
+            }
+
+            int bins = high - low < 256 ? 512 : capacity;
+            // Prefer a zero origin when the sample is nonnegative and
+            // fits. Otherwise center the window on the observed range.
+            ulong zero = unchecked(0UL - bias);
+            if (low >= zero && high - zero < (ulong)bins)
+                low = zero >= 128 && high - zero < 128 ? zero - 128 : zero;
+            else
+            {
+                ulong pad = ((ulong)bins - 1 - (high - low)) >> 1;
+                low = System.Math.Min(low - System.Math.Min(pad, low), ulong.MaxValue - ((ulong)bins - 1));
+            }
+
+            long bytes = (long)bins * sizeof(int);
+            IntPtr buffer = bins <= 512 ? IntPtr.Zero : SizeBucketedBufferPool.Take(bytes);
+            try
+            {
+                Span<int> freq = bins <= 512 ? stackalloc int[bins] : new Span<int>((void*)buffer, bins);
+                freq.Clear();
+                ulong origin = unchecked(low + bias);
+                int last = 0;
+                int first = bins;
+                for (int row = 0; row < rows; row++)
+                {
+                    T* ptr = data + (multiAxis ? IntervalRowOffset(shape, row) : row * outer);
+                    for (int i = 0; i < cols; i++, ptr += inner)
+                    {
+                        if (!IntervalKey(*ptr, origin, out ulong key) || key >= (ulong)bins)
+                            return default;
+                        freq[(int)key]++;
+                        if (multiple > 1) first = System.Math.Min(first, (int)key);
+                        last = System.Math.Max(last, (int)key);
+                    }
+                }
+                int distinct = 0;
+                if (multiple == 1) first = 0;
+                for (int i = first; i <= last; i++) distinct += freq[i] != 0 ? 1 : 0;
+                var values = NDArray.ForOverwrite(a.typecode, Shape.Vector(distinct), this);
+                var counts = wantCounts ? NDArray.ForOverwrite(NPTypeCode.Int64, Shape.Vector(distinct), this) : null;
+                T* dst = (T*)values.Address;
+                long* sizes = wantCounts ? (long*)counts.Address : null;
+                for (int i = first, j = 0; i <= last; i++)
+                {
+                    if (freq[i] == 0) continue;
+                    ulong bits = unchecked(origin + (uint)i);
+                    dst[j] = real ? T.CreateTruncating(unchecked((long)bits)) : T.CreateTruncating(bits);
+                    if (wantCounts) sizes[j] = (long)freq[i] * multiple;
+                    j++;
+                }
+                return (values, counts);
+            }
+            finally
+            {
+                if (buffer != IntPtr.Zero) SizeBucketedBufferPool.Return(buffer, bytes);
+            }
+        }
+
+        // A zero-stride axis was folded into the multiplicity above,
+        // so it contributes neither a coordinate nor an offset here.
+        private static long IntervalRowOffset(in Shape shape, int row)
+        {
+            long offset = 0;
+            for (int d = shape.NDim - 2; d >= 0 && row != 0; d--)
+            {
+                if (shape.strides[d] == 0) continue;
+                int extent = (int)shape.dimensions[d];
+                offset += (row % extent) * shape.strides[d];
+                row /= extent;
+            }
+            return offset;
+        }
+
         /// <summary>
         ///     Hashes an integer-family value by its raw bits (a bijection with the value, so it is
         ///     consistent with <see cref="IEquatable{T}"/> equality) through the splitmix64 finalizer.
@@ -321,8 +479,8 @@ namespace NumSharp.Backends
             long n = a.size;
             if (n == 0)
             {
-                var ev = new NDArray(new ArraySlice<Complex>(new UnmanagedMemoryBlock<Complex>(0)), Shape.Vector(0)) { TensorEngine = this };
-                var ec = wantCounts ? new NDArray(new ArraySlice<long>(new UnmanagedMemoryBlock<long>(0)), Shape.Vector(0)) { TensorEngine = this } : null;
+                var ev = NewArray(NPTypeCode.Complex, Shape.Vector(0), false);
+                var ec = wantCounts ? NewArray(NPTypeCode.Int64, Shape.Vector(0), false) : null;
                 return (ev, ec);
             }
             if (n > (1L << 28))

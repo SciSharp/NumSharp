@@ -969,18 +969,12 @@ namespace NumSharp.Backends
             ulong urange = unchecked((ulong)(maxI - minI));
             if (urange > 6UL * (ulong)(elemT.size + testT.size))
                 return null;                                       // range too wide -> sort path
-            long range = (long)urange;
-
-            NDArray table = NewArray(NPTypeCode.Boolean, new Shape(range + 1), true);
-            table[testT - minS] = (NDArray)true;                   // scatter: mark each present value
-
-            // Stay in the operands' own dtype (no widening of the large element array). Out-of-range
-            // elements clamp to a valid slot via take(mode='clip') and are then forced False by the
-            // range mask regardless of the (possibly wrapped) offset — so no explicit bounds check.
-            NDArray offset = elemT - minS;
-            NDArray gathered = UnmanagedStorage.TakeFrom(table, offset, null, null, ClipModes.ClipModeClip);   // np.take(..., mode='clip')
-            NDArray inRange = (elemT >= minS) & (elemT <= maxS);
-            return gathered & inRange;
+            // The lossless sort route may still have a narrow table
+            // even when the range exceeds the signed dtype's maximum.
+            // A subtraction in that dtype wraps, turning valid positive
+            // offsets into negative indices. The fused table widens
+            // before subtraction or uses the whole byte/word domain.
+            return TableMembership(elemT, testT, minI, (long)urange, invert: false);
         }
 
         /// <summary>

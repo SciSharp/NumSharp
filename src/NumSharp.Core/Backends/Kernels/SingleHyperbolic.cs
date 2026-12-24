@@ -43,12 +43,21 @@ internal static unsafe class SingleHyperbolic
     private const long Mask = (Halfway << 1) - 1;
     private const long Margin = 32;
 
+    // Specialize the wide loop so its constants and the choice of
+    // the even or odd final term are determined when the JIT runs.
+    private readonly struct Even { }
+    private readonly struct Odd { }
+
     internal static long Prefix(float* src, float* dst, long n, bool cosh)
-        => Avx512F.IsSupported ? Eight(src, dst, n, cosh) : Four(src, dst, n, cosh);
+    {
+        if (!Avx512F.IsSupported) return Four(src, dst, n, cosh);
+        return cosh ? Eight<Even>(src, dst, n) : Eight<Odd>(src, dst, n);
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static long Eight(float* src, float* dst, long n, bool cosh)
+    private static long Eight<T>(float* src, float* dst, long n) where T : struct
     {
+        bool cosh = typeof(T) == typeof(Even);
         var c1 = Vector512.Create(cosh ? 0.5 : 1.0 / 6);
         var c2 = Vector512.Create(cosh ? 1.0 / 24 : 1.0 / 120);
         var c3 = Vector512.Create(cosh ? 1.0 / 720 : 1.0 / 5040);

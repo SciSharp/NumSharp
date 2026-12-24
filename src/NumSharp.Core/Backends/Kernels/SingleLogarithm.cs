@@ -46,8 +46,11 @@ internal static unsafe class SingleLogarithm
         // NumPy's own float32 log polynomial differs from the scalar
         // library used inside log1p. Keep its NaN and subnormal handling.
         long i = 0;
-        for (; i <= n - 16; i += 16)
-            NDFloatMath.Log(Vector512.Load(src + i)).Store(dst + i);
+        if (Avx512F.IsSupported)
+            for (; i <= n - 16; i += 16)
+                NDFloatMath.LogPositive(Vector512.Load(src + i)).Store(dst + i);
+        for (; i <= n - 8; i += 8)
+            NDFloatMath.LogPositive(Vector256.Load(src + i)).Store(dst + i);
         for (; i < n; i++) dst[i] = NDFloatMath.Log(src[i]);
     }
 
@@ -55,8 +58,8 @@ internal static unsafe class SingleLogarithm
     // logarithm rounded to float. Around a midpoint (bit 28 of the 29
     // discarded bits), restore with MathF. Windows accepts [4,128] with
     // a 1/128-float-ulp guard. Linux log10f accepts [0.5,128] with a
-    // 1024-double-ulp guard. The guards were checked exhaustively on
-    // those intervals. Other libraries stay on the scalar route.
+    // 1024-double-ulp guard. The wide Linux loop also covers the
+    // other positive normal floats. Other libraries use scalar math.
     internal static void Run(float* src, float* dst, long n, UnaryOp op)
     {
         switch (op)
@@ -135,7 +138,8 @@ internal static unsafe class SingleLogarithm
                     long guard = windows ? 1L << 22 : 1024;
                     var distance = (y.AsInt64() + Vector512.Create(guard - (1L << 28))) & Vector512.Create(0x1fffffffL);
                     retry = (uint)Vector512.LessThan(distance, Vector512.Create(2 * guard + 1)).ExtractMostSignificantBits();
-                    retry |= Vector256.GreaterThan((bits - Vector256.Create(windows ? 0x40800000 : 0x3f000000)).AsUInt32(), Vector256.Create(windows ? 0x02800000u : 0x04000000u)).ExtractMostSignificantBits();
+                    retry |= Vector256.GreaterThan((bits - Vector256.Create(windows ? 0x40800000 : 0x00800000)).AsUInt32(),
+                        Vector256.Create(windows ? 0x02800000u : 0x7effffffu)).ExtractMostSignificantBits();
                 }
                 var result = Avx512F.ConvertToVector256Single(y);
                 if (plus)

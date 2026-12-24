@@ -526,3 +526,59 @@ CPU IDs to the host. The report describes how the control IDs were split over di
 CPU sets. The test `python -B -m unittest test_implementation15.py`
 checks the 1K input hashes. Compare the 10M input hashes to the report. A `changed` field suppresses timings even when both
 implementations pass the numerical comparison against NumPy.
+
+## Post-partition priority measurements
+
+The [plan and results](../../../docs/plans/journey5-fresh15.md) use two independent sets of IDs.
+The original screen identifies a call by its `pair` (operation spelling, dtype and size tier).
+A layout ID indexes `fresh15.campaign()`. Only use that ID with `--fresh15`. The layout timings
+do not change the original priorities or group weights.
+
+From this directory, use the repository's pinned NumPy version. Use two copies of the same
+Release GroupProbe as above. Keep the original library from `45e8d06e` in `before` and the
+candidate library in `after`. Repeat with the other target framework. Use new output
+filenames for every invocation. The commands below use the Windows CPU sets.
+
+```powershell
+python -B -m unittest test_rank15.py test_implementation15.py test_fresh15.py
+python -B summarize_fresh15.py
+python -B fresh15_replay.py
+python -B fresh15_layouts.py
+
+python -B -c "from fresh15 import campaign; print(' '.join(str(i) for i,r in enumerate(campaign()) if r[0]!='official' or r[4][0]<1000000))" | Set-Content -Encoding ascii guards.txt
+python -B -c "from fresh15 import campaign; print(' '.join(str(i) for i,r in enumerate(campaign()) if r[0] in ('view', 'constructor', 'broadcast', 'higher-rank')))" | Set-Content -Encoding ascii views.txt
+$pair = @('--fresh15','--dll','after/GroupProbe.dll','--previous','before/GroupProbe.dll')
+$env:NUMSHARP_DEBUG_GUARD_PAGES = '1'
+python -B confirm15.py guards.jsonl @pair --cpus 2 4 --ids guards.txt --check-only
+python -B fresh15_math.py after/GroupProbe.dll math.csv --cpus 2 4
+$env:NUMSHARP_DEBUG_GUARD_PAGES = $null
+python -B confirm15.py views-a.jsonl @pair --cpus 2 4 --ids views.txt --rounds 7 --ms 4
+python -B confirm15.py views-b.jsonl @pair --cpus 6 8 --ids views.txt --rounds 7 --ms 4 --reverse
+```
+
+For parallel workers split the ID list round-robin across disjoint CPU sets and rotate the sets on the
+reverse pass. The extra rank-three and rank-four cases are at the end of the campaign. They exercise
+a stepped or reversed final axis, a broadcast on the second axis, and a reversed axis permutation.
+In the higher-rank cases `stack-last` and `join-last` keep their two-dimensional axis argument of 1,
+so they also test an interior axis. The math checker compares the full output for every distinct
+ranked stream, including the 10M tier. Use `--parts N --part I` with zero-based I to divide it by
+operation and dtype. It checks the signs of zeros and nonfinite classes before measuring ULP distance.
+
+Use clean paired rounds only. A compilation in any timed window invalidates that whole round.
+Apply the host monitor to the worker2 windows first. Require at least three rounds per order.
+For each side take the minimum nanoseconds per call across both orders. Also inspect each order
+independently and the median of same-round speedups. The result files flag losses when all four
+speedup measures fall below 0.95. The aggregated before and after scores use the same NumPy
+time for each workload. Decimal has a float64 reference and Char uses uint16.
+
+The two result readers validate the published CSVs. `fresh15_replay.py` checks every paired call
+against its discovery identity, retained samples, result hash and three measured times.
+`fresh15_layouts.py` checks that the separate grid has exactly the expected 19,801 IDs on
+each framework, including the untimed rows. It prints both the full comparison and the native
+comparison, which omits the two proxy dtypes. The declared grouping order is group, member,
+dtype and layout. A row flagged only in the first measurement remains in the primary numbers.
+Inspect the repeat columns to tell a confirmed regression from an unstable result.
+
+The signed and unsigned byte crossover compares two optimized builds on worker2 .NET 10.
+Use that ledger only for the size cutoff. For improvement over the starting engine use the
+ranked replay or the independent view measurements.

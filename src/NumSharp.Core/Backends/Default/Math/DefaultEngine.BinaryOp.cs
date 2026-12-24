@@ -264,6 +264,19 @@ namespace NumSharp.Backends
                 }
             }
 
+            // A scalar that needs casting into an otherwise unchanged
+            // arithmetic loop fits in a local slot. The Python-integer
+            // range and weak-scalar checks have already run. Keep rank-
+            // changing size-one arrays on the normal broadcast route.
+            if (lhsType != rhsType && op is (BinaryOp.Add or BinaryOp.Subtract or BinaryOp.Multiply or
+                BinaryOp.Divide or BinaryOp.FloorDivide or BinaryOp.Mod) &&
+                ((lhs.Shape.IsScalar && rhsType == resultType) || (rhs.Shape.IsScalar && lhsType == resultType)))
+            {
+                bool right = rhs.Shape.IsScalar;
+                var fast = TryScalarBroadcastBinaryOp(lhs, rhs, op, resultType, right ? lhs : rhs, right, castScalar: true);
+                if (fast is not null) return fast;
+            }
+
             // NEP50 weak-scalar fast-path enablement. A Python-scalar literal arrives wrapped at
             // its OWN dtype (`a * 2` -> int32 0-d; `a * 2.0` -> float64 0-d), so `f32[] * 2`
             // reaches here as f32×int32. resultType already reflects NumPy's weak promotion (here
@@ -385,7 +398,7 @@ namespace NumSharp.Backends
                 : cleanShape;
 
             // Allocate result
-            var result = NewBroadcastResult(op, resultType, resultShape, leftShape.IsBroadcasted || rightShape.IsBroadcasted);
+            var result = NewBinaryResult(op, resultType, resultShape);
 
             // Empty broadcast result: no elements to compute. The kernels below assume
             // >= 1 element and walk stride-0 broadcast dims as if non-empty, corrupting
@@ -561,7 +574,7 @@ namespace NumSharp.Backends
                 ? new Shape(cleanShape.dimensions, 'F', copy: false)
                 : cleanShape;
 
-            var result = NewBroadcastResult(op, resultType, resultShape, leftShape.IsBroadcasted || rightShape.IsBroadcasted);
+            var result = NewBinaryResult(op, resultType, resultShape);
 
             // Empty broadcast result (a stride-0 broadcast dim alongside a zero-size
             // dim, e.g. (3,1,1) op (1,0,2) -> (3,0,2)): there is nothing to compute.
@@ -757,7 +770,7 @@ namespace NumSharp.Backends
             // instead of cloning dims + reconstructing strides/flags. bothF implies
             // strictly column-major ls (1-D would have satisfied bothC first).
             Shape resultShape = CanonicalResultShape(ls, bothF);
-            var result = NewArray(resultType, resultShape, false);
+            var result = NewBinaryResult(op, resultType, resultShape);
 
             // Empty result: nothing to compute (the kernel assumes >= 1 element).
             if (result.size == 0)
@@ -783,7 +796,7 @@ namespace NumSharp.Backends
         /// </summary>
         private unsafe NDArray? TryScalarBroadcastBinaryOp(
             NDArray lhs, NDArray rhs, BinaryOp op, NPTypeCode resultType,
-            NDArray array, bool scalarIsRhs)
+            NDArray array, bool scalarIsRhs, bool castScalar = false)
         {
             var arrShape = array.Shape;
             if (arrShape.IsBroadcasted)
@@ -808,23 +821,52 @@ namespace NumSharp.Backends
             if (kernel == null)
                 return null;
 
+            // A scalar can be a slice of a larger allocation. Preserve
+            // its element offset while converting it exactly once with
+            // the ordinary cast kernel, before allocating the output.
+            System.Runtime.Intrinsics.Vector128<byte> slot = default;
+            if (castScalar)
+            {
+                var scalar = scalarIsRhs ? rhs : lhs;
+                var cast = DirectILKernelGenerator.TryGetCastKernel(scalar.typecode, resultType);
+                if (cast is null) return null;
+                cast((byte*)scalar.Address + scalar.Shape.offset * scalar.dtypesize, &slot, 1);
+            }
+
             Shape resultShape = CanonicalResultShape(arrShape, isF);
-            var result = NewBroadcastResult(op, resultType, resultShape, true);
+            var result = NewBinaryResult(op, resultType, resultShape);
             if (result.size == 0)
                 return result;
 
             // lhs/rhs keep their original operand positions; the SimdScalarRight/Left
             // kernel reads the scalar side once and walks the array side linearly.
-            ExecuteKernel(kernel, lhs, rhs, result, lhs.Shape, rhs.Shape);
+            if (castScalar)
+            {
+                var data = (byte*)array.Address + arrShape.offset * array.dtypesize;
+                fixed (long* stride = arrShape.strides)
+                fixed (long* dims = resultShape.dimensions)
+                {
+                    if (scalarIsRhs)
+                        kernel(data, &slot, result.Address, stride, null, dims, result.ndim, result.size);
+                    else
+                        kernel(&slot, data, result.Address, null, stride, dims, result.ndim, result.size);
+                }
+                GC.KeepAlive(lhs);
+                GC.KeepAlive(rhs);
+            }
+            else
+                ExecuteKernel(kernel, lhs, rhs, result, lhs.Shape, rhs.Shape);
             return result;
         }
 
         // The fresh arithmetic destinations above are fully overwritten.
         // A supplied out or where goes through its own write-back path.
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private NDArray NewBroadcastResult(BinaryOp op, NPTypeCode type, Shape shape, bool broadcast)
-            => broadcast && type == NPTypeCode.Double && op is BinaryOp.Add or BinaryOp.Multiply
-                ? NDArray.NewDoubleOverwriteBuffer(shape, this)
+        private NDArray NewBinaryResult(BinaryOp op, NPTypeCode type, Shape shape)
+            => shape.size >= Unmanaged.Pooling.SizeBucketedBufferPool.MaxPoolableBytes / 16 &&
+               op is BinaryOp.Add or BinaryOp.Subtract or BinaryOp.Multiply or BinaryOp.Divide or
+                     BinaryOp.Mod or BinaryOp.FloorDivide or BinaryOp.ATan2
+                ? NDArray.NewNumericOverwriteBuffer(type, shape, this)
                 : NewArray(type, shape, false);
 
         /// <summary>
