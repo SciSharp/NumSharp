@@ -820,7 +820,7 @@ namespace NumSharp.Backends.Sorting
             if (!keep && m < n)
                 SimdNaNTail32(line, s, n, n - m, c->k32 + m);
             // The radix reads and writes slots [0, m) of k32 and t32 only, so the NaN bits above stay put.
-            uint* r = m is >= 128 and <= 4096 && TryTwoPass(c->k32, c->t32, (int)m, (int*)c->count)
+            uint* r = m is >= 128 and <= 4096 && !SortNetwork.WideEnabled(m) && TryTwoPass(c->k32, c->t32, (int)m, (int*)c->count)
                 ? c->k32
                 : SortNetwork.SortOrRadix(c->k32, c->t32, m, 4, c->count);
             long restored = s == sizeof(float) ? FloatValues((int*)line, (int*)r, m) : 0;
@@ -870,7 +870,8 @@ namespace NumSharp.Backends.Sorting
             // The default kind's NaN order, read from the untouched line before the write-back; slots [m, n) are free.
             if (!keep && m < n)
                 SimdNaNTail64(line, s, n, n - m, c->k64 + m);
-            if (m == n && n is >= 8 and <= 64 && System.Runtime.Intrinsics.X86.Avx.IsSupported)
+            if (m == n && (n is >= 8 and <= 64 || SortNetwork.WideEnabled(n)) &&
+                System.Runtime.Intrinsics.X86.Avx.IsSupported)
             {
                 // After the key scan every lane compares numerically and no
                 // equal values have different bits. Reuse the free key column.

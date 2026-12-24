@@ -5,6 +5,8 @@ using System.Numerics;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 
 // =============================================================================
 // DirectILKernelGenerator.Clip — IL-generated clip kernels
@@ -98,6 +100,12 @@ namespace NumSharp.Backends.Kernels
             NPTypeCode dtype, ClipMode mode, ClipBoundsKind kind,
             void* src, void* dst, long size, void* lo, void* hi)
         {
+            if (dtype == NPTypeCode.Complex && mode == ClipMode.BothBounds && kind == ClipBoundsKind.Scalar &&
+                size >= 16 && Avx.IsSupported && !ComplexIsNaN(*(Complex*)lo) && !ComplexIsNaN(*(Complex*)hi))
+            {
+                ClipComplexPairs((Complex*)src, (Complex*)dst, size, *(Complex*)lo, *(Complex*)hi);
+                return;
+            }
             dtype = ClipLane(dtype, mode);
             // Bit 24 = the streaming-store variant (Complex = 128 occupies bit 23 of the dtype field, so no collision).
             bool streaming = UseClipStreamingStores(dtype, src, dst, size);
@@ -120,6 +128,36 @@ namespace NumSharp.Backends.Kernels
         /// L3, so they keep plain stores.
         /// </remarks>
         internal const long ClipStreamingMinBytes = 16L << 20;
+
+        // Two independent (real, imaginary) pairs. NumPy clip uses strict
+        // lexicographic comparisons, so a tie selects the bound, including
+        // its zero signs. Either NaN component preserves the whole input.
+        private static unsafe void ClipComplexPairs(Complex* src, Complex* dst, long n, Complex lo, Complex hi)
+        {
+            var low = Vector256.Create(lo.Real, lo.Imaginary, lo.Real, lo.Imaginary);
+            var high = Vector256.Create(hi.Real, hi.Imaginary, hi.Real, hi.Imaginary);
+            long i = 0;
+            for (; i <= n - 2; i += 2)
+            {
+                var z = Avx.LoadVector256((double*)(src + i));
+                var nan = Avx.CompareUnordered(z, z);
+                var preserve = nan | Avx.Permute(nan, 5);
+                var above = GreaterPairs(z, low);
+                var x = Avx.BlendVariable(low, z, above);
+                var below = GreaterPairs(high, x);
+                var y = Avx.BlendVariable(high, x, below);
+                Avx.Store((double*)(dst + i), Avx.BlendVariable(y, z, preserve));
+            }
+            if (i < n) dst[i] = ComplexClipMin(ComplexClipMax(src[i], lo), hi);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector256<double> GreaterPairs(Vector256<double> a, Vector256<double> b)
+        {
+            var gt = Avx.CompareGreaterThan(a, b);
+            var eq = Avx.CompareEqual(a, b);
+            return Avx.UnpackLow(gt, gt) | (Avx.UnpackLow(eq, eq) & Avx.UnpackHigh(gt, gt));
+        }
 
         /// <summary>
         /// Test hook: forces the streaming-store variant on (<c>true</c>) or off (<c>false</c>) whatever the size; <c>null</c>

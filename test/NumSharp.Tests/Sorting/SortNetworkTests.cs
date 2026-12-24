@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Numerics;
 using System.Runtime.InteropServices;
 
 namespace NumSharp.Tests.Sorting;
@@ -25,7 +26,7 @@ public class SortNetworkTests
     public void RandomRowsAndSentinelsAtTheLastElement()
     {
         var random = new System.Random(426);
-        for (int n = 7; n <= 65; n++)
+        foreach (int n in Enumerable.Range(7, 123).Concat(new[] { 255, 256, 257, 511, 512, 513 }))
         {
             int[] a = Enumerable.Range(0, n).Select(i => random.Next(-31000, 31000)).ToArray();
             a[1] = int.MinValue;
@@ -43,6 +44,24 @@ public class SortNetworkTests
             tail.sort();
             CollectionAssert.AreEqual(new[] { -123.75 }.Concat(values.OrderBy(v => v)).ToArray(),
                 buffer.ToArray<double>());
+        }
+    }
+
+    [TestMethod]
+    public void ComplexLateExceptionKeepsTheWholeRow()
+    {
+        foreach (int n in new[] { 8, 31, 64 })
+        foreach (Complex last in new Complex[] { new(-1, 0), new(1, -1), new(-0.0, -0.0), new(double.NaN, 0) })
+        {
+            var data = Enumerable.Range(0, n - 1).Select(i => new Complex(i % 3, 0)).Append(last).ToArray();
+            // np.argsort(a, stable=True) puts the late -0-0j immediately
+            // after the last 0+0j, and 1-1j immediately before the first 1+0j.
+            var expected = data.Take(n - 1).OrderBy(v => v.Real).ToList();
+            expected.Insert(double.IsNaN(last.Real) ? n - 1 : last.Real < 0 ? 0 : (n + 1) / 3, last);
+            using var array = np.array(data);
+            using var result = np.sort(array, stable: true);
+            CollectionAssert.AreEqual(MemoryMarshal.AsBytes(expected.ToArray().AsSpan()).ToArray(), result.tobytes());
+            CollectionAssert.AreEqual(MemoryMarshal.AsBytes(data.AsSpan()).ToArray(), array.tobytes());
         }
     }
 

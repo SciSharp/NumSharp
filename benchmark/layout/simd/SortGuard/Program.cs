@@ -41,13 +41,18 @@ static class Program
                 NPTypeCode.Int64, NPTypeCode.UInt64, NPTypeCode.Half, NPTypeCode.Single,
                 NPTypeCode.Double, NPTypeCode.Complex, NPTypeCode.Char, NPTypeCode.Decimal })
             {
+                if (args is ["--rows"])
+                {
+                    Console.WriteLine($"{t},{CheckRows(t, start, capacity)}");
+                    continue;
+                }
                 if (args is ["--unary" or "--angles"])
                 {
                     Console.WriteLine($"{t},{CheckUnary(t, start, capacity, args[0] == "--angles")}");
                     continue;
                 }
                 int count = 0;
-                foreach (int n in Enumerable.Range(7, 59).Concat(new[] { 120, 121, 127, 128, 129, 257, 1000, 4095, 4096, 4097 }))
+                foreach (int n in Enumerable.Range(7, 59).Concat(new[] { 120, 121, 127, 128, 129, 255, 256, 257, 511, 512, 513, 1000, 4095, 4096, 4097 }))
                     count += Check(t, n, start, capacity);
                 Console.WriteLine($"{t},{count}");
             }
@@ -90,6 +95,62 @@ static class Program
 
     // Compare each fresh output with an independent contiguous operand
     // using out=, which goes through the ordinary iterator loop.
+    static int CheckRows(NPTypeCode type, nint start, int capacity)
+    {
+        using var lo = np.zeros(new Shape(1), type);
+        using var hi = np.ones(new Shape(1), type);
+        int count = 0;
+        foreach (int cols in new[] { 63, 64, 65, 129, 257 })
+        foreach (int stride in new[] { 2, -1, -2 })
+        {
+            int width = (cols - 1) * Math.Abs(stride) + 1;
+            int n = 9 * width;
+            using var source = np.array(Enumerable.Range(0, n).Select(i => (i * 7) % 113).ToArray());
+            using var input = source.astype(type);
+            byte[] bytes = input.tobytes();
+            foreach (bool end in new[] { false, true })
+            {
+                nint ptr = end ? start + capacity - bytes.Length : start;
+                Marshal.Copy(bytes, 0, ptr, bytes.Length);
+                if (mprotect(start, (nuint)capacity, 1) != 0) throw new InvalidOperationException();
+                try
+                {
+                    using var storage = np.frombuffer(ptr, bytes.Length, type);
+                    using var rows = storage.reshape(9, width);
+                    using var view = rows[$":,::{stride}"];
+                    using var row = view["-1:"];
+                    using var col = view[":,-1:"];
+                    using var repeatedRow = np.broadcast_to(row, new Shape(9, cols));
+                    using var repeatedCol = np.broadcast_to(col, new Shape(9, cols));
+                    foreach (var x in new[] { view, repeatedRow, repeatedCol })
+                    {
+                        using var dense = x.copy();
+                        for (int op = 0; op < 4; ++op)
+                        {
+                            if (op == 1 && type == NPTypeCode.Boolean) continue;
+                            NDArray Call(NDArray a) => op switch
+                            {
+                                0 => np.rint(a), 1 => np.negative(a), 2 => np.conjugate(a),
+                                _ => np.clip(a, lo, hi)
+                            };
+                            using var expected = Call(dense);
+                            using var actual = Call(x);
+                            if (actual.typecode != expected.typecode ||
+                                !actual.tobytes().AsSpan().SequenceEqual(expected.tobytes()))
+                                throw new InvalidOperationException($"Row {op} {type} {cols} {stride} {end}");
+                            count++;
+                        }
+                    }
+                }
+                finally
+                {
+                    if (mprotect(start, (nuint)capacity, 3) != 0) throw new InvalidOperationException();
+                }
+            }
+        }
+        return count;
+    }
+
     static int CheckUnary(NPTypeCode type, nint start, int capacity, bool angles)
     {
         int count = 0;

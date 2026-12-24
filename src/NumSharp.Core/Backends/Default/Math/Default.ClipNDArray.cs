@@ -391,6 +391,80 @@ namespace NumSharp.Backends
         // The flat route
         // =============================================================================
 
+        private unsafe bool TryClipRows(NDArray lhs, NDArray min, NDArray max, NDArray @out, NPTypeCode outType,
+                                        DirectILKernelGenerator.ClipMode mode, long[] dims, out NDArray result)
+        {
+            // A new C result can double as the packed operand. For zero strides
+            // clip only the distinct row or column and replicate the result.
+            if (@out is null && lhs.ndim == 2 && lhs.size >= 512 && dims.Length == 2 &&
+                // Short repeated integer columns are cheaper in the iterator
+                // than dispatching a flat kernel once per scalar.
+                (lhs.Shape.strides[1] is 2 or -1 || lhs.Shape.strides[0] == 0 ||
+                 lhs.Shape.strides[1] == 0 && (lhs.dtypesize >= 8 || outType == NPTypeCode.Half) ||
+                 outType == NPTypeCode.Half && lhs.Shape.strides[1] == 1 &&
+                    (lhs.Shape.offset != 0 || lhs.Shape.strides[0] < 0) ||
+                 outType == NPTypeCode.Complex && System.Runtime.Intrinsics.X86.Avx.IsSupported) &&
+                lhs.typecode == outType && outType != NPTypeCode.Decimal &&
+                min is not null && max is not null && min.size == 1 && max.size == 1 &&
+                min.typecode == outType && max.typecode == outType &&
+                SameLongs(lhs.Shape.dimensions, dims) && DirectILKernelGenerator.Enabled &&
+                (outType is not (NPTypeCode.Single or NPTypeCode.Double) ||
+                 NumPyClipRunsConstLoop(lhs, min, max, null, null, outType, dims)))
+            {
+                Shape target = ClipResultLayout(dims, lhs, min, max, null, outType);
+                bool dense = target.IsContiguous && lhs.Shape.IsContiguous ||
+                             target.IsFContiguous && lhs.Shape.IsFContiguous;
+                if (target.IsContiguous || dense)
+                {
+                    var packed = NewArray(outType, target, false);
+                    var s = lhs.Shape;
+                    int width = lhs.dtypesize;
+                    byte* p = (byte*)lhs.Address + s.offset * width;
+                    byte* q = (byte*)packed.Address;
+                    byte* lo = (byte*)min.Address + min.Shape.offset * width;
+                    byte* hi = (byte*)max.Address + max.Shape.offset * width;
+                    long runs = s.strides[0] == 0 ? 1 : dims[0];
+                    long cols = dims[1];
+                    if (outType is NPTypeCode.Single or NPTypeCode.Double &&
+                        (ValueIsNaN(lo, outType) || ValueIsNaN(hi, outType)))
+                        FillWithNaNBound(packed, ValueIsNaN(lo, outType) ? lo : hi, outType);
+                    else
+                    {
+                        if (s.strides[1] == 0)
+                        {
+                            for (long row = 0; row < runs; row++)
+                            {
+                                byte* dest = q + row * cols * width;
+                                DirectILKernelGenerator.Clip(outType, mode, DirectILKernelGenerator.ClipBoundsKind.Scalar,
+                                    p + row * s.strides[0] * width, dest, 1, lo, hi);
+                                ILKernelGenerator.ReplicateFirstElement(dest, cols, width);
+                            }
+                        }
+                        else
+                        {
+                            if (!dense)
+                            {
+                                MatrixCopy.Copy(p, s.strides[0], s.strides[1], q, cols, runs, cols, outType);
+                                p = q;
+                            }
+                            DirectILKernelGenerator.Clip(outType, mode, DirectILKernelGenerator.ClipBoundsKind.Scalar,
+                                p, q, runs * cols, lo, hi);
+                        }
+                        if (runs == 1 && dims[0] > 1)
+                            NDIterRef.RepeatContiguousRow(q, cols * width, dims[0]);
+                    }
+                    GC.KeepAlive(lhs);
+                    GC.KeepAlive(min);
+                    GC.KeepAlive(max);
+                    result = packed;
+                    return true;
+                }
+            }
+
+            result = null;
+            return false;
+        }
+
         /// <summary>
         /// Runs the whole-array IL kernel when every operand can be walked as one C-contiguous run: the array and each
         /// array bound cover the whole iteration, and, with their axes put in the result's memory order, the array, the
@@ -423,6 +497,9 @@ namespace NumSharp.Backends
                                         DirectILKernelGenerator.ClipMode mode, long[] dims, out NDArray result)
         {
             result = null;
+
+            if (TryClipRows(lhs, min, max, @out, outType, mode, dims, out result))
+                return true;
 
             // Every operand must cover the whole iteration: a broadcast operand is not one flat run.
             if (lhs.Shape.IsBroadcasted || !SameLongs(lhs.Shape.dimensions, dims))

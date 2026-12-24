@@ -732,6 +732,18 @@ namespace NumSharp.Backends
                 ? NPY_ORDER.NPY_FORTRANORDER
                 : NPY_ORDER.NPY_CORDER;
 
+            // The iteration order has already been resolved. Keep the ufunc's
+            // fresh result layout, even when a broadcast copy would choose
+            // a different order for the zero-stride axes.
+            if (op is UnaryOp.Round or UnaryOp.Negate or UnaryOp.Conjugate &&
+                nd.ndim is 1 or 2 && nd.size >= 512 && resultShape.IsContiguous &&
+                DirectILKernelGenerator.Enabled && TrySimpleUnaryRows(nd, result, op))
+            {
+                GC.KeepAlive(nd);
+                GC.KeepAlive(result);
+                return result;
+            }
+
             if (nd.size >= 4096 && nd.ndim is 1 or 2 && !nd.Shape.IsBroadcasted && !inputStrictF &&
                 resultShape.IsContiguous && DirectILKernelGenerator.Enabled &&
                 (inputType != outputType || inputType == NPTypeCode.Half ||
@@ -975,6 +987,71 @@ namespace NumSharp.Backends
                             (DoubleAtan2.SupportsAtan && DoubleAtan2.TryAtan(src, dst, n)),
             _ => DoubleInverseHyperbolic.TryApply(src, dst, n, op, first)
         };
+
+        // A strided integer rint needs only the cast to its floating loop.
+        // For a same-width transformation the fresh destination doubles as
+        // the packed input. Never do this with out=, a mask or a live alias.
+        private static unsafe bool TrySimpleUnaryRows(NDArray src, NDArray dst, UnaryOp op)
+        {
+            var shape = src.Shape;
+            long cols = shape.dimensions[^1];
+            if (cols < 64) return false;
+
+            var input = src.typecode;
+            var output = dst.typecode;
+            bool promote = op == UnaryOp.Round && IsNumPyIntegerKind(input) &&
+                output is NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Double;
+            if (input != output && !promote &&
+                !(op == UnaryOp.Conjugate && input == NPTypeCode.Boolean && output == NPTypeCode.SByte))
+                return false;
+
+            long rows = shape.size / cols;
+            long rs = rows == 1 ? 0 : shape.strides[0];
+            long cs = shape.strides[^1];
+            // AVX2 already has an efficient single-pass reverse loop on
+            // 32-bit and 64-bit lanes. Packing adds a second memory pass.
+            if (op == UnaryOp.Negate && cs == -1 && src.dtypesize is 4 or 8 &&
+                System.Runtime.Intrinsics.X86.Avx2.IsSupported)
+                return false;
+            if (cs is not (0 or 1) && input != output)
+            {
+                if (!promote) return false;
+                NDIter.Copy(dst, src);
+                return true;
+            }
+
+            var kernel = DirectILKernelGenerator.GetUnaryKernel(new UnaryKernelKey(input, output, op, true));
+            if (kernel == null) return false;
+            int width = src.dtypesize, outWidth = dst.dtypesize;
+            byte* p = (byte*)src.Address + shape.offset * width;
+            byte* q = (byte*)dst.Address;
+            if (cs == 0)
+            {
+                if (rs == 0) { cols = shape.size; rows = 1; }
+                for (long row = 0; row < rows; row++, p += rs * width, q += cols * outWidth)
+                {
+                    kernel(p, q, null, null, 0, 1);
+                    ILKernelGenerator.ReplicateFirstElement(q, cols, outWidth);
+                }
+                return true;
+            }
+
+            if (cs == 1)
+            {
+                long runs = rs == 0 ? 1 : rows;
+                for (long row = 0; row < runs; row++)
+                    kernel(p + row * rs * width, q + row * cols * outWidth, null, null, 0, cols);
+            }
+            else
+            {
+                long runs = rs == 0 ? 1 : rows;
+                MatrixCopy.Copy(p, rs, cs, q, cols, runs, cols, input);
+                if (op != UnaryOp.Conjugate || input == NPTypeCode.Complex)
+                    kernel(q, q, null, null, 0, runs * cols);
+            }
+            if (rs == 0 && rows > 1) NDIterRef.RepeatContiguousRow(q, cols * outWidth, rows);
+            return true;
+        }
 
         // Only the allocating, unmasked path above can reuse a result. The unbuffered
         // inner loop includes any scalar conversion. Buffered casts keep their own schedule.

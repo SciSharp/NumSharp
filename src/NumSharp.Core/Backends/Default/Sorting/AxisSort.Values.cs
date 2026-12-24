@@ -297,6 +297,13 @@ namespace NumSharp.Backends.Sorting
         private static bool TryIntegerLine<T>(byte* line, LineCtx* c)
             where T : unmanaged, IBinaryInteger<T>, IMinMaxValue<T>
         {
+            if (sizeof(T) == 4 && c->inStride == 4 && SortNetwork.WideEnabled(c->n))
+            {
+                if (TryMonotone<T>(line, c, strict: false)) return true;
+                if (typeof(T) == typeof(int)) SortNetwork.SortSigned((int*)line, (int)c->n);
+                else SortNetwork.Sort((uint*)line, (int)c->n);
+                return true;
+            }
             if (sizeof(T) <= 4 && SortNetwork.Enabled(c->n))
                 return TryMonotone<T>(line, c, strict: false);
             if (c->n <= 16 && c->inStride == sizeof(T))
@@ -609,9 +616,31 @@ namespace NumSharp.Backends.Sorting
         private const int ComplexRadixMin = 128;
         private const int DecimalRadixMin = 256;
 
+        // A real-valued complex row has the same order as its real parts.
+        // Reject a nonzero imaginary bit pattern, NaN or negative real zero
+        // before writing anything. Equal admitted values have identical bits.
+        [SkipLocalsInit]
+        private static bool TryShortRealComplex(byte* line, long stride, int n)
+        {
+            double* real = stackalloc double[64];
+            for (int i = 0; i < n; i++)
+            {
+                Complex v = *(Complex*)(line + i * stride);
+                if (BitConverter.DoubleToUInt64Bits(v.Imaginary) != 0 || ExceptionalDouble(v.Real))
+                    return false;
+                real[i] = v.Real;
+            }
+            SortNetwork.SortDoubles(real, n);
+            for (int i = 0; i < n; i++)
+                *(Complex*)(line + i * stride) = new Complex(real[i], 0.0);
+            return true;
+        }
+
         private static void SortLineComplex(byte* line, LineCtx* c)
         {
             int n = (int)c->n;
+            if (n is >= 8 and <= 64 && System.Runtime.Intrinsics.X86.Avx.IsSupported &&
+                TryShortRealComplex(line, c->inStride, n)) return;
             if (n < ComplexRadixMin && !c->stable)
             {
                 SortLineScalar<Complex, ComplexCmp>(line, c);
