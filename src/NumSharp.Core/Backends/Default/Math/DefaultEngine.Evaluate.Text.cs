@@ -223,7 +223,8 @@ namespace NumSharp.Backends
         ///     <c>where=</c> or would stretch <paramref name="out"/>; a reduction's <paramref name="out"/> of the wrong
         ///     rank; a non-bool <c>where=</c>.</exception>
         /// <exception cref="ValueError">A text result that does not parse into a numeric <paramref name="out"/> /
-        ///     <c>dtype=</c> (NumPy's parse, possible only under <c>casting='unsafe'</c> or an explicit dtype).</exception>
+        ///     <c>dtype=</c> (NumPy's parse, possible only under <c>casting='unsafe'</c> or an explicit dtype); an
+        ///     <paramref name="out"/> of another shape than np.argmax's result.</exception>
         private NDArray FinishResult(NDArray natural, bool owned, NDArray @out, in NDEvaluateOptions options, NDArray[] operands,
                                      ReductionOut reduction)
         {
@@ -265,8 +266,11 @@ namespace NumSharp.Backends
                         // the rule the numeric reductions apply); an axis reduction's extents are checked by the copy. The
                         // flat result stands in for the child here (0-d, or its rank of 1s under keepdims): the rank check
                         // and its text are NumPy's, an out of the right rank and another size is refused by the reduction
-                        // checks against the 1s rather than the child's extents.
-                        if (reduction.Flat)
+                        // checks against the 1s rather than the child's extents. np.argmax is no ufunc's reduction: it asks for
+                        // its result's exact shape, along an axis too, and in its own words.
+                        if (reduction.Ufunc is "argmax" or "argmin")
+                            ValidateArgOutShape(@out, current.Shape.dimensions, reduction.Ufunc);
+                        else if (reduction.Flat)
                             ValidateFlatReduceOut(@out, current.Shape.dimensions, reduction.Keepdims, reduction.Ufunc);
                     }
                     else

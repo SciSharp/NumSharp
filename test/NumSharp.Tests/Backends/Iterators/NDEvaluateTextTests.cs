@@ -778,8 +778,19 @@ namespace NumSharp.Tests.Backends.Iterators
             var index = np.zeros(Shape.NewScalar(), np.int64);
             np.evaluate(NDExpr.ArgMax(U()), @out: index).Should().BeSameAs(index);
             ((long)index).Should().Be(6);
-            new Action(() => np.evaluate(NDExpr.ArgMax(U()), @out: np.zeros(new Shape(3), np.int64))).Should().Throw<ArgumentException>()
-                .WithMessage("output parameter for reduction operation argmax has the wrong number of dimensions: Found 1 but expected 0");
+            // np.argmax wants an out= of its result's exact shape and says so itself, over S / U and StringDType, whatever the axis.
+            foreach (var x in new[] { U(), t })
+                foreach (var (name, tree, shape) in new (string, NDExpr, Shape)[]
+                         {
+                             ("argmax", NDExpr.ArgMax(x), new Shape(3)), ("argmax", NDExpr.ArgMax(x), new Shape(1)), ("argmin", NDExpr.ArgMin(x, 0), new Shape(1)), ("argmax", NDExpr.ArgMax(x, null, true), Shape.NewScalar()),
+                             ("argmax", NDExpr.ArgMax(NDExpr.Arr(x.reshape(3, 3)), 1), new Shape(3, 1)), ("argmax", NDExpr.NanArgMax(x), new Shape(1)),
+                         })
+                    new Action(() => np.evaluate(tree, @out: np.zeros(shape, np.int64))).Should().Throw<ValueError>().WithMessage($"output array does not match result of np.{name}.");
+            var kept = np.zeros(new Shape(1), np.int64);
+            np.evaluate(NDExpr.ArgMax(U(), null, true), @out: kept).Should().BeSameAs(kept);
+            kept.ToArray<long>().Should().Equal(6);
+            var columns = np.zeros(new Shape(3), np.int64);
+            np.evaluate(NDExpr.ArgMax(NDExpr.Arr(t33), 0), @out: columns).ToArray<long>().Should().Equal(2, 1, 1);
         }
 
         /// <summary>
