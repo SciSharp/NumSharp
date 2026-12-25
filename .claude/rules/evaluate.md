@@ -43,7 +43,8 @@ reduction streams, described, and any run of it; `.Stream.cs`, `.Stream.Product.
 `.MinMaxAxis.cs` the streams' schedules; `.Trivial.cs`; `.Text.cs`). The kernels' loops: `Backends/Kernels/Direct/DirectILKernelGenerator.FusedLoop.cs`; the engine's
 functions as inner loops: `DefaultEngine.InnerLoops.cs`, over any strides through `Backends/Kernels/StagedLoop.cs`. What hands
 short rows to them: `Backends/Iterators/NDIter.Execution.Runs.cs`, `Backends/Kernels/RowCopy.cs`. Semantics
-are pinned in `NDEvaluateTests.cs`.
+are pinned in `NDEvaluateTests.cs`. After a change to the engine, run random expressions too: `test/oracle/ndexpr_tree_fuzz`
+(the commands stand in its `replay.cs`) compares each with NumPy's statements and with itself on every internal route.
 
 ## Nodes: one value, however many read it
 

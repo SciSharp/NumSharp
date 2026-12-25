@@ -580,18 +580,20 @@ def gen_case(rng, cid, profile):
                 red["ddof"] = rng.choice([0, 0, 1, 2])
                 rr = G._EV_REDUCE[kind](r, axis, keepdims, red["ddof"])
             elif kind == "average":
+                rs = np.shape(r)
                 wroot = None
-                for _ in range(10):
+                for _ in range(20):
                     wroot = tg.gen(rng.choice([0, 1, 2]), allow_lit=False)
-                    if not wroot.lit and ok_value(wroot.v):
+                    # np.average takes weights of the values' shape, or 1-D ones along the axis, and refuses the rest. Trees over
+                    # random operands rarely fit, so one that does not is kept only now and then, as an error case.
+                    fits = np.shape(wroot.v) == rs or (axis is not None and np.shape(wroot.v) == (rs[axis],))
+                    if not wroot.lit and ok_value(wroot.v) and (fits or rng.random() < 0.05):
                         break
                     wroot = None
                 if wroot is None:
                     return None
                 red["weights"] = wroot.s
-                # np.average wants equal shapes (or 1-D weights along the axis): broadcast the two trees first
-                vb, wb = np.broadcast_arrays(np.asarray(r), np.asarray(wroot.v))
-                rr = np.average(vb, axis=axis, weights=wb, keepdims=keepdims)
+                rr = np.average(np.asarray(r), axis=axis, weights=np.asarray(wroot.v), keepdims=keepdims)
             else:
                 rr = G._EV_REDUCE[kind](r, axis, keepdims)
             if not ok_value(rr):
@@ -675,10 +677,10 @@ def gen_case(rng, cid, profile):
     case["operands"] = descs
     case["expected"] = arr_expected(r)
     plain = not any(k in case for k in ("reduce", "out", "where", "dtype", "order"))
-    if computed and plain:
-        # Only a computed, keyword-free result is a fresh array in NumPy whose layout the fused result should have
-        # (a bare leaf is the operand itself there, np.real of a real array a view).
-        ra = np.asarray(r)
+    ra = np.asarray(r)
+    if computed and plain and not any(np.may_share_memory(ra, b) for b in bases):
+        # Only a computed, keyword-free result is a fresh array in NumPy whose layout the fused result should have. A bare
+        # leaf is the operand itself there, and np.real of a real array or np.imag of a complex one a view of it.
         case["np_flags"] = {"c": bool(ra.flags.c_contiguous), "f": bool(ra.flags.f_contiguous)}
     return case
 
