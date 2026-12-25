@@ -114,16 +114,20 @@ test/NumSharp.Tests.Oracle/Fuzz/      C# replay harness (no Python)
   first; the host's own profile is the in-process run, or a child too with `NUMSHARP_CPU_PROFILE_HOST=1`; unreachable
   profiles (AVX-512 without it, arm64 on x64, x64-v1 on .NET 11+) are Inconclusive with the reason (the runner lottery:
   an AVX-512 runner or worker2 adds the v4 profiles by itself).
-- CI replays them in the job `oracle-cpu-profiles`, not in `Test Oracle`: the oracle's tests run one after the other, so
-  children started among them add their time to them. A leg per framework on Windows (it alone has the tiers pinned to
-  the UCRT), one for both on Ubuntu and on macOS, 35 minutes at most each. Its runner may have another CPU than `test`'s,
-  hence `NUMSHARP_CPU_PROFILE_HOST=1` there.
+- CI replays the x64 profiles in the job `oracle-cpu-profiles`, not in `Test Oracle`: the oracle's tests run one after the
+  other, so children started among them add their time to them. A leg per framework on Windows (it alone has the tiers
+  pinned to the UCRT) and one for both on Ubuntu, 35 minutes at most each. Its runner may have another CPU than `test`'s,
+  hence `NUMSHARP_CPU_PROFILE_HOST=1` there. `arm64-scalar` is a step of `test (macos-latest)`: a leg would take a third
+  macOS runner, and GitHub gave up on two of three such jobs on 2026-12-26 ("not acquired by Runner of type hosted").
+  Both call `.github/scripts/replay_cpu_profiles.sh`. A Linux Arm64 runner (`ubuntu-24.04-arm`) cannot take that step yet:
+  the references for glibc's math are recorded for `linux-x64` only (`libm.linux-x64.json`, `ctan.linux-x64.json`,
+  `buffer_linux_x64`).
 - Trust only a guarded child: `CpuProfileGuardTests` runs in every child and fails on a VectorBits / ISA mismatch,
   because a switch is a silent no-op when a runtime ignores it (.NET 10 ignores `DOTNET_EnableFMA=0`; .NET 8's
   `DOTNET_EnableAVX2=0` alone keeps FMA; .NET 11 cannot leave x86-64-v2). `CpuProfileRunnerSelfTests` proves the runner
   reports a guard failure and a failing test.
 - A child runs every test that compares a number with NumPy's. It skips `Layering` (source scans), the replay class itself
-  (no recursion) and, unless its profile has no SIMD, the ownership sweeps (category `OwnershipSweep`:
+  (no recursion) and, unless it is `x64-scalar`, the ownership sweeps (category `OwnershipSweep`:
   `LifetimeOracleTests`, `LeakSurfaceCoverageTests`, `UndisposedIntermediateTests`, the two `..._LibraryNeverReaches...`):
   three quarters of a child's time on Linux, and no CPU path changes their answer but by taking another route. A new test
   is in every child unless it carries that category. Knobs: `NUMSHARP_CPU_PROFILES` (`none` or a list),

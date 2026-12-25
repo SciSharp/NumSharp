@@ -87,7 +87,7 @@ namespace NumSharp.Tests.Fuzz.Cpu
     ///         does (every corpus tier, the string and text-I/O oracles, the self-tests), so no tier can silently drop out of
     ///         the profile coverage, and a test added later is covered without touching this file. The one group that is left
     ///         out has to say so itself: the ownership sweeps (<see cref="SweepCategory"/>), which compare no number, run only
-    ///         in the children without SIMD.
+    ///         in the x64 child without SIMD.
     ///     </para>
     ///     <para>
     ///         The profile's variables reach only the child's TEST HOST (through the runsettings' <c>EnvironmentVariables</c>),
@@ -104,7 +104,7 @@ namespace NumSharp.Tests.Fuzz.Cpu
         /// </summary>
         /// <remarks>
         ///     Give it to a new test only when it compares no number with NumPy's. A test that carries it is replayed by the ordinary run
-        ///     and by the profiles without SIMD (<see cref="CpuProfile.RunsTheSweeps"/>), so a wrong mark takes a test of values out of
+        ///     and by <c>x64-scalar</c> (<see cref="CpuProfile.RunsTheSweeps"/>), so a wrong mark takes a test of values out of
         ///     every other CPU path.
         /// </remarks>
         internal const string SweepCategory = "OwnershipSweep";
@@ -146,9 +146,9 @@ namespace NumSharp.Tests.Fuzz.Cpu
                 : TimeSpan.FromTicks(Timeout.Ticks / 2);
 
         /// <summary>
-        ///     The test filter a child runs: CI's oracle filter minus the source-scanning <c>Layering</c> tests and, with SIMD, the
-        ///     ownership sweeps (or <c>NUMSHARP_CPU_PROFILE_FILTER</c>), never the profile replay tests themselves, and always the
-        ///     identity guard.
+        ///     The test filter a child runs: CI's oracle filter minus the source-scanning <c>Layering</c> tests and, except in
+        ///     <c>x64-scalar</c>, the ownership sweeps (or <c>NUMSHARP_CPU_PROFILE_FILTER</c>), never the profile replay tests
+        ///     themselves, and always the identity guard.
         /// </summary>
         /// <param name="profile">The child's profile; it decides whether the sweeps run.</param>
         /// <returns>A VSTest <c>--filter</c> expression.</returns>

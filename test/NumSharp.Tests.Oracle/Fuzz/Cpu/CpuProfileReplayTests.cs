@@ -30,7 +30,7 @@ namespace NumSharp.Tests.Fuzz.Cpu
     ///     <para>
     ///         The children start when this class initializes, at most <see cref="Parallelism"/> at a time and the slowest first,
     ///         and the per-profile tests wait for their own child. The rest of the suite waits with them, because its tests run
-    ///         one after the other: that is why CI replays the profiles in jobs of their own (<c>oracle-cpu-profiles</c> in
+    ///         one after the other: that is why CI replays the x64 profiles in a job of their own (<c>oracle-cpu-profiles</c> in
     ///         <c>build-and-release.yml</c>), beside the ordinary run and not after it.
     ///         Environment knobs: <c>NUMSHARP_CPU_PROFILES</c> (<c>none</c>, or a comma list of profile names),
     ///         <c>NUMSHARP_CPU_PROFILE_HOST</c> (<see cref="HostVariable"/>), <c>NUMSHARP_CPU_PROFILE_PARALLEL</c>,
@@ -90,7 +90,7 @@ namespace NumSharp.Tests.Fuzz.Cpu
         /// <remarks>
         ///     Nothing starts inside a profile child (no recursion) or when the class is filtered out of the run, because
         ///     MSTest calls this only before one of the class's tests runs. The narrowest profiles start first. They take
-        ///     longest, the ones without SIMD because they also run the sweeps, and a slow child that starts last runs alone at
+        ///     longest, <c>x64-scalar</c> because it also runs the sweeps, and a slow child that starts last runs alone at
         ///     the end while the other processors wait for it.
         /// </remarks>
         [ClassInitialize]

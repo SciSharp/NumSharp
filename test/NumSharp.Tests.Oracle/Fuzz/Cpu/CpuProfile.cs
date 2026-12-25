@@ -72,15 +72,16 @@ namespace NumSharp.Tests.Fuzz.Cpu
 
         /// <summary>
         ///     Whether a child in this profile also repeats the ownership sweeps (<see cref="CpuProfileChild.SweepCategory"/>).
-        ///     Only a profile without SIMD does.
+        ///     Only <c>x64-scalar</c> does.
         /// </summary>
         /// <remarks>
         ///     The sweeps ask who disposes, owns and keeps alive what, and compare no number. They are most of the suite's time: 3.5
         ///     of 4.9 minutes on CI's Ubuntu runner, 4.3 of 7.9 on its Windows runner (2026-12-25). A CPU changes their answer only by
         ///     sending a call down another route of the C# code. Between the ordinary run and a process without SIMD, where every
-        ///     kernel falls back, all routes are covered; the profiles in between change the width of the same kernels.
+        ///     kernel falls back, all routes are covered; the profiles in between change the width of the same kernels. Without SIMD
+        ///     an Arm64 process takes the routes of an x64 one, so <c>arm64-scalar</c> does not repeat them.
         /// </remarks>
-        public bool RunsTheSweeps => VectorBits == 0;
+        public bool RunsTheSweeps => VectorBits == 0 && Architecture == Architecture.X64;
 
         /// <summary>Creates a profile; see the properties for the meaning of each argument.</summary>
         /// <param name="name">The profile's name.</param>

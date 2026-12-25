@@ -209,11 +209,12 @@ A child runs every test that compares a number with NumPy's: CI's filter minus t
 tests and minus the ownership sweeps (`OwnershipSweep`: lifetimes, leaks, undisposed temporaries, the library's own calls
 that must reach no subclass rule). The sweeps take 7 to 8.5 minutes of a child's 9.5 to 11.5 on Linux (worker2, 2026-12-25)
 and compare no number. A CPU changes their answer only by sending a call down another route of the C# code, so the
-ordinary run and the profiles without SIMD, where every kernel falls back, keep them. All of them passed under every
-x64 profile on 2026-12-25 before the other children dropped them.
+ordinary run and `x64-scalar`, where every kernel falls back, keep them. All of them passed under every x64 profile on
+2026-12-25 before the other children dropped them.
 
-CI replays the profiles in a job of its own, `oracle-cpu-profiles`, beside the ordinary run: the oracle runs its tests
+CI replays the x64 profiles in a job of their own, `oracle-cpu-profiles`, beside the ordinary run: the oracle runs its tests
 one after the other, so children started among them would add their time to them. A leg takes 35 minutes at most.
+`arm64-scalar` is a step of `test (macos-latest)`, because macOS runners are scarce.
 
 | profile | switches (one set serves net8.0 and net10.0) | VectorBits | stands for |
 |---|---|---:|---|

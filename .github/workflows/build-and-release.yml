@@ -149,7 +149,8 @@ jobs:
     # keeps the two suites symmetric.
     #
     # The replays under the other CPU profiles (CpuProfileReplay) are left to the job oracle-cpu-profiles, which runs beside
-    # this one: in here they would come on top of these steps, because the oracle runs its tests one after the other.
+    # this one: in here they would come on top of these steps, because the oracle runs its tests one after the other. The one
+    # exception is the step after these two.
     - name: Test Oracle (net8.0)
       if: ${{ !cancelled() && steps.build_oracle.outcome == 'success' }}
       shell: bash
@@ -175,6 +176,19 @@ jobs:
         dotnet test test/NumSharp.Tests.Oracle/NumSharp.Tests.Oracle.csproj \
           --configuration Release --no-build --framework net10.0 \
           --filter "$FILTER" --logger "trx"
+
+    # Arm64 without SIMD: the one path that a Mac can take besides the path of the two steps above. It is a step here, not a leg of
+    # oracle-cpu-profiles, because a leg would need a third macOS runner for a few minutes of work. The organisation has 5 of them for
+    # all its repositories, and GitHub is short of them at times: on 2026-12-26 it gave up on two of a run's three macOS jobs
+    # ("not acquired by Runner of type hosted even after multiple attempts"). interop-test stays the longest macOS job.
+    - name: Replay the oracle without SIMD (arm64)
+      if: ${{ !cancelled() && matrix.os == 'macos-latest' && steps.build_oracle.outcome == 'success' }}
+      shell: bash
+      timeout-minutes: 20
+      env:
+        NUMSHARP_CPU_PROFILE_PARALLEL: '1'
+        NUMSHARP_CPU_PROFILE_TIMEOUT_MINUTES: '15'
+      run: bash .github/scripts/replay_cpu_profiles.sh net8.0 net10.0
 
     # The analyzer gate. AnalyzerBuild is excluded: that one test spawns `dotnet build` to exercise the
     # MSBuild NDW013 warning (also covered by tools/verify_build_package.sh step 17); the in-process
@@ -259,43 +273,44 @@ jobs:
       if: always()
       with:
         name: test-results-${{ matrix.os }}
-        path: ${{ github.workspace }}/**/TestResults/**/*.trx
+        path: |
+          ${{ github.workspace }}/**/TestResults/**/*.trx
+          ${{ github.workspace }}/**/TestResults/**/child.log
         retention-days: 5
 
-  # ── The oracle under every CPU profile ─────────────────────────────────────────────────────────
+  # ── The oracle under every x64 CPU profile ─────────────────────────────────────────────────────────
   #
   # NumSharp picks its kernels from the CPU it runs on, so the "Test Oracle" steps above prove one path, their runner's.
   # This job replays the oracle in one child `dotnet test` per CPU profile that its runner can reach (CpuProfileReplayTests;
-  # .claude/rules/oracle.md, "CPU profiles"): on x64 AVX2 at 256 and at 128 bits, AVX only, SSE4.2, SSE2 and no SIMD, and two more
-  # on a runner with AVX-512; on macOS arm64 without SIMD.
+  # .claude/rules/oracle.md, "CPU profiles"): AVX2 at 256 and at 128 bits, AVX only, SSE4.2, SSE2 and no SIMD, and two more on a
+  # runner with AVX-512. Arm64 without SIMD is a step of `test (macos-latest)`.
   #
   # Time: every leg has to end within 35 minutes, and the legs run beside `test` and `interop-test`, so the run gets no longer.
   #   - The children run every test that compares a number with NumPy's. The ownership sweeps (lifetimes, leaks, undisposed
-  #     temporaries), which are more than half of the suite's time, run in `test` and in the children without SIMD.
+  #     temporaries), which are more than half of the suite's time, run in `test` and in the child without SIMD.
   #   - The slowest child starts first, one child per processor. A child takes 2.2 GB.
   #   - Windows gets a leg per framework: it has the most to replay, because the tiers pinned to its math library (np.evaluate, the
   #     unary functions, the FFT) are skipped elsewhere.
   #   - A child that hangs is ended after 25 minutes and its test named, before the leg's own limit would hide it.
   #
   # NUMSHARP_CPU_PROFILE_HOST=1 replays this runner's own profile too: the runner of `test`, which covers one profile without a
-  # child, may have another CPU. Not on macOS, whose runners are all alike.
+  # child, may have another CPU.
   #
-  # Slots: four legs, one of them on macOS. The SciSharp org has 20 jobs at once for all its repositories, 5 of them on macOS.
+  # Slots: three legs. The SciSharp org has 20 jobs at once for all its repositories.
   oracle-cpu-profiles:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-latest, frameworks: 'net8.0',         host: '1', parallel: '4' }
-          - { os: windows-latest, frameworks: 'net10.0',        host: '1', parallel: '4' }
-          - { os: ubuntu-latest,  frameworks: 'net8.0 net10.0', host: '1', parallel: '2' }
-          - { os: macos-latest,   frameworks: 'net8.0 net10.0', host: '0', parallel: '1' }
+          - { os: windows-latest, frameworks: 'net8.0',         parallel: '4' }
+          - { os: windows-latest, frameworks: 'net10.0',        parallel: '4' }
+          - { os: ubuntu-latest,  frameworks: 'net8.0 net10.0', parallel: '2' }
 
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
 
     env:
-      NUMSHARP_CPU_PROFILE_HOST: ${{ matrix.host }}
+      NUMSHARP_CPU_PROFILE_HOST: '1'
       NUMSHARP_CPU_PROFILE_PARALLEL: ${{ matrix.parallel }}
       NUMSHARP_CPU_PROFILE_TIMEOUT_MINUTES: '25'
 
@@ -316,25 +331,9 @@ jobs:
           dotnet build test/NumSharp.Tests.Oracle/NumSharp.Tests.Oracle.csproj --configuration Release --framework $framework -p:NoWarn=${{ env.DOTNET_NOWARN }}
         done
 
-    # The frameworks run side by side, each line of the log marked with its own. The detailed logger prints what each child
-    # did and, from CoveredProfiles_AreListed, which profiles this runner covered.
     - name: Replay the oracle under every CPU profile
       shell: bash
-      run: |
-        set -o pipefail
-        replay() {
-          dotnet test test/NumSharp.Tests.Oracle/NumSharp.Tests.Oracle.csproj \
-            --configuration Release --no-build --framework $1 \
-            --filter "TestCategory=CpuProfileReplay" --logger "trx" --logger "console;verbosity=detailed" 2>&1 \
-            | tee "$RUNNER_TEMP/replay-$1.log" | awk -v framework=$1 '{ print framework ": " $0; fflush() }'
-          # dotnet test also succeeds when it finds no test to run, so ask for the one that only a replay prints.
-          grep -q "Passed CoveredProfiles_AreListed" "$RUNNER_TEMP/replay-$1.log" || { echo "::error::$1: no CPU profile was replayed"; return 1; }
-        }
-        pids=()
-        for framework in ${{ matrix.frameworks }}; do replay $framework & pids+=($!); done
-        status=0
-        for pid in "${pids[@]}"; do wait $pid || status=1; done
-        exit $status
+      run: bash .github/scripts/replay_cpu_profiles.sh ${{ matrix.frameworks }}
 
     # A failed child's own result file and log are attached to its test, so they are among these.
     - name: Upload Test Results
