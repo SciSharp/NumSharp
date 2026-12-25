@@ -6,6 +6,7 @@ using System.Numerics;
 using System.Text;
 using NumSharp.Backends;
 using NumSharp.Backends.Iteration;
+using NumSharp.Backends.Kernels;
 using NumSharp.Backends.Printing;
 using NumSharp.Backends.Strings;
 using NumSharp.Generic;
@@ -673,28 +674,28 @@ namespace NumSharp
         public static NDMaskedArray operator /(NDArray a, NDMaskedArray b) => np.ma.divide(a, b);
         /// <summary>Masked less-than with an NDArray operand.</summary>
         /// <param name="a">Left.</param><param name="b">Right.</param><returns>a&lt;b, masked bool.</returns>
-        public static NDMaskedArray operator <(NDMaskedArray a, NDArray b) => np.ma.ComparisonOperator(a, b, (x, y) => np.less(x, y));
+        public static NDMaskedArray operator <(NDMaskedArray a, NDArray b) => np.ma.ComparisonOperator(ComparisonOp.Less, a, b);
         /// <summary>Masked less-than with an NDArray left operand.</summary>
         /// <param name="a">Left NDArray.</param><param name="b">Right masked array.</param><returns>a&lt;b, masked bool.</returns>
-        public static NDMaskedArray operator <(NDArray a, NDMaskedArray b) => np.ma.ComparisonOperator(b, a, (x, y) => np.greater(x, y));
+        public static NDMaskedArray operator <(NDArray a, NDMaskedArray b) => np.ma.ComparisonOperator(ComparisonOp.Less, a, b);
         /// <summary>Masked greater-than with an NDArray operand.</summary>
         /// <param name="a">Left.</param><param name="b">Right.</param><returns>a&gt;b, masked bool.</returns>
-        public static NDMaskedArray operator >(NDMaskedArray a, NDArray b) => np.ma.ComparisonOperator(a, b, (x, y) => np.greater(x, y));
+        public static NDMaskedArray operator >(NDMaskedArray a, NDArray b) => np.ma.ComparisonOperator(ComparisonOp.Greater, a, b);
         /// <summary>Masked greater-than with an NDArray left operand.</summary>
         /// <param name="a">Left NDArray.</param><param name="b">Right masked array.</param><returns>a&gt;b, masked bool.</returns>
-        public static NDMaskedArray operator >(NDArray a, NDMaskedArray b) => np.ma.ComparisonOperator(b, a, (x, y) => np.less(x, y));
+        public static NDMaskedArray operator >(NDArray a, NDMaskedArray b) => np.ma.ComparisonOperator(ComparisonOp.Greater, a, b);
         /// <summary>Masked less-or-equal with an NDArray operand.</summary>
         /// <param name="a">Left.</param><param name="b">Right.</param><returns>a&lt;=b, masked bool.</returns>
-        public static NDMaskedArray operator <=(NDMaskedArray a, NDArray b) => np.ma.ComparisonOperator(a, b, (x, y) => np.less_equal(x, y));
+        public static NDMaskedArray operator <=(NDMaskedArray a, NDArray b) => np.ma.ComparisonOperator(ComparisonOp.LessEqual, a, b);
         /// <summary>Masked less-or-equal with an NDArray left operand.</summary>
         /// <param name="a">Left NDArray.</param><param name="b">Right masked array.</param><returns>a&lt;=b, masked bool.</returns>
-        public static NDMaskedArray operator <=(NDArray a, NDMaskedArray b) => np.ma.ComparisonOperator(b, a, (x, y) => np.greater_equal(x, y));
+        public static NDMaskedArray operator <=(NDArray a, NDMaskedArray b) => np.ma.ComparisonOperator(ComparisonOp.LessEqual, a, b);
         /// <summary>Masked greater-or-equal with an NDArray operand.</summary>
         /// <param name="a">Left.</param><param name="b">Right.</param><returns>a&gt;=b, masked bool.</returns>
-        public static NDMaskedArray operator >=(NDMaskedArray a, NDArray b) => np.ma.ComparisonOperator(a, b, (x, y) => np.greater_equal(x, y));
+        public static NDMaskedArray operator >=(NDMaskedArray a, NDArray b) => np.ma.ComparisonOperator(ComparisonOp.GreaterEqual, a, b);
         /// <summary>Masked greater-or-equal with an NDArray left operand.</summary>
         /// <param name="a">Left NDArray.</param><param name="b">Right masked array.</param><returns>a&gt;=b, masked bool.</returns>
-        public static NDMaskedArray operator >=(NDArray a, NDMaskedArray b) => np.ma.ComparisonOperator(b, a, (x, y) => np.less_equal(x, y));
+        public static NDMaskedArray operator >=(NDArray a, NDMaskedArray b) => np.ma.ComparisonOperator(ComparisonOp.GreaterEqual, a, b);
 
         /// <summary>
         ///     Casts the DATA to <paramref name="dtype"/>, PRESERVING the mask (NumPy's <c>MaskedArray.astype</c>, which is
@@ -842,45 +843,46 @@ namespace NumSharp
 
         // ── Ordering operators — NumPy's MaskedArray._comparison (MaskedArrayModule.ComparisonOperator): the data is
         //    the plain comparison (no fill-back), the mask a COPY of the OR shrunk to nomask, the fill value cast to
-        //    bool; `scalar < x` is x's reflected `__gt__`. ==/!= are deliberately NOT overloaded (they would shadow
+        //    bool; `scalar < x` is x's reflected `__gt__`, and null is Python's None, with which nothing is ordered (a
+        //    TypeError). ==/!= are deliberately NOT overloaded (they would shadow
         //    reference equality and trip the `== null` elementwise trap); use np.ma.equal / np.ma.not_equal for
         //    element-wise (in)equality. ──
         /// <summary>Masked element-wise less-than.</summary>
         /// <param name="a">Left.</param><param name="b">Right.</param><returns>a&lt;b, masked bool.</returns>
-        public static NDMaskedArray operator <(NDMaskedArray a, NDMaskedArray b) => np.ma.ComparisonOperator(a, b, (x, y) => np.less(x, y));
+        public static NDMaskedArray operator <(NDMaskedArray a, NDMaskedArray b) => np.ma.ComparisonOperator(ComparisonOp.Less, a, b);
         /// <summary>Masked less-than against a scalar/array-like.</summary>
         /// <param name="a">Left masked array.</param><param name="b">Right scalar/array-like.</param><returns>a&lt;b, masked bool.</returns>
-        public static NDMaskedArray operator <(NDMaskedArray a, object b) => np.ma.ComparisonOperator(a, b, (x, y) => np.less(x, y));
+        public static NDMaskedArray operator <(NDMaskedArray a, object b) => np.ma.ComparisonOperator(ComparisonOp.Less, a, b);
         /// <summary>Masked less-than with a scalar/array-like left operand.</summary>
         /// <param name="a">Left scalar/array-like.</param><param name="b">Right masked array.</param><returns>a&lt;b, masked bool.</returns>
-        public static NDMaskedArray operator <(object a, NDMaskedArray b) => np.ma.ComparisonOperator(b, a, (x, y) => np.greater(x, y));
+        public static NDMaskedArray operator <(object a, NDMaskedArray b) => np.ma.ComparisonOperator(ComparisonOp.Less, a, b);
         /// <summary>Masked element-wise greater-than.</summary>
         /// <param name="a">Left.</param><param name="b">Right.</param><returns>a&gt;b, masked bool.</returns>
-        public static NDMaskedArray operator >(NDMaskedArray a, NDMaskedArray b) => np.ma.ComparisonOperator(a, b, (x, y) => np.greater(x, y));
+        public static NDMaskedArray operator >(NDMaskedArray a, NDMaskedArray b) => np.ma.ComparisonOperator(ComparisonOp.Greater, a, b);
         /// <summary>Masked greater-than against a scalar/array-like.</summary>
         /// <param name="a">Left masked array.</param><param name="b">Right scalar/array-like.</param><returns>a&gt;b, masked bool.</returns>
-        public static NDMaskedArray operator >(NDMaskedArray a, object b) => np.ma.ComparisonOperator(a, b, (x, y) => np.greater(x, y));
+        public static NDMaskedArray operator >(NDMaskedArray a, object b) => np.ma.ComparisonOperator(ComparisonOp.Greater, a, b);
         /// <summary>Masked greater-than with a scalar/array-like left operand.</summary>
         /// <param name="a">Left scalar/array-like.</param><param name="b">Right masked array.</param><returns>a&gt;b, masked bool.</returns>
-        public static NDMaskedArray operator >(object a, NDMaskedArray b) => np.ma.ComparisonOperator(b, a, (x, y) => np.less(x, y));
+        public static NDMaskedArray operator >(object a, NDMaskedArray b) => np.ma.ComparisonOperator(ComparisonOp.Greater, a, b);
         /// <summary>Masked element-wise less-or-equal.</summary>
         /// <param name="a">Left.</param><param name="b">Right.</param><returns>a&lt;=b, masked bool.</returns>
-        public static NDMaskedArray operator <=(NDMaskedArray a, NDMaskedArray b) => np.ma.ComparisonOperator(a, b, (x, y) => np.less_equal(x, y));
+        public static NDMaskedArray operator <=(NDMaskedArray a, NDMaskedArray b) => np.ma.ComparisonOperator(ComparisonOp.LessEqual, a, b);
         /// <summary>Masked less-or-equal against a scalar/array-like.</summary>
         /// <param name="a">Left masked array.</param><param name="b">Right scalar/array-like.</param><returns>a&lt;=b, masked bool.</returns>
-        public static NDMaskedArray operator <=(NDMaskedArray a, object b) => np.ma.ComparisonOperator(a, b, (x, y) => np.less_equal(x, y));
+        public static NDMaskedArray operator <=(NDMaskedArray a, object b) => np.ma.ComparisonOperator(ComparisonOp.LessEqual, a, b);
         /// <summary>Masked less-or-equal with a scalar/array-like left operand.</summary>
         /// <param name="a">Left scalar/array-like.</param><param name="b">Right masked array.</param><returns>a&lt;=b, masked bool.</returns>
-        public static NDMaskedArray operator <=(object a, NDMaskedArray b) => np.ma.ComparisonOperator(b, a, (x, y) => np.greater_equal(x, y));
+        public static NDMaskedArray operator <=(object a, NDMaskedArray b) => np.ma.ComparisonOperator(ComparisonOp.LessEqual, a, b);
         /// <summary>Masked element-wise greater-or-equal.</summary>
         /// <param name="a">Left.</param><param name="b">Right.</param><returns>a&gt;=b, masked bool.</returns>
-        public static NDMaskedArray operator >=(NDMaskedArray a, NDMaskedArray b) => np.ma.ComparisonOperator(a, b, (x, y) => np.greater_equal(x, y));
+        public static NDMaskedArray operator >=(NDMaskedArray a, NDMaskedArray b) => np.ma.ComparisonOperator(ComparisonOp.GreaterEqual, a, b);
         /// <summary>Masked greater-or-equal against a scalar/array-like.</summary>
         /// <param name="a">Left masked array.</param><param name="b">Right scalar/array-like.</param><returns>a&gt;=b, masked bool.</returns>
-        public static NDMaskedArray operator >=(NDMaskedArray a, object b) => np.ma.ComparisonOperator(a, b, (x, y) => np.greater_equal(x, y));
+        public static NDMaskedArray operator >=(NDMaskedArray a, object b) => np.ma.ComparisonOperator(ComparisonOp.GreaterEqual, a, b);
         /// <summary>Masked greater-or-equal with a scalar/array-like left operand.</summary>
         /// <param name="a">Left scalar/array-like.</param><param name="b">Right masked array.</param><returns>a&gt;=b, masked bool.</returns>
-        public static NDMaskedArray operator >=(object a, NDMaskedArray b) => np.ma.ComparisonOperator(b, a, (x, y) => np.less_equal(x, y));
+        public static NDMaskedArray operator >=(object a, NDMaskedArray b) => np.ma.ComparisonOperator(ComparisonOp.GreaterEqual, a, b);
 
         // ── Instance reduction methods (NumPy's a.sum()/a.mean()/… — delegate to the np.ma.* funcs). ──
         /// <summary>Sum over the unmasked elements — NumPy's <c>MaskedArray.sum(axis=None, dtype=None, out=None, keepdims)</c>.</summary>
@@ -4764,28 +4766,38 @@ namespace NumSharp
         ///     getdata(other))</c> with NO fill-back (a masked slot holds the comparison of its data, where the <c>ma.less</c>
         ///     function writes the minuend's data back) and <c>getdata</c> making a C# number a STRONG default-width array
         ///     (a float32 array compares with <c>0.1</c> in float64); a 0-d result is <c>masked</c> or the plain value; the
-        ///     result takes <paramref name="self"/>'s hard mask and its fill value CAST TO BOOL (<c>_check_fill_value(fill,
+        ///     result takes that operand's hard mask and its fill value CAST TO BOOL (<c>_check_fill_value(fill,
         ///     np.bool)</c>: <c>0.0</c> → False, NaN or any other number → True, text by non-emptiness).
         /// </summary>
-        /// <param name="self">The masked operand whose method runs: the left one, or the right one of a reflected
-        ///     comparison (<c>1 &lt; x</c> is <c>x.__gt__(1)</c>).</param>
-        /// <param name="other">The other operand.</param>
-        /// <param name="compare">The comparison, applied as <c>compare(self.data, other)</c>.</param>
+        /// <param name="op">The ordering as it is written.</param>
+        /// <param name="left">The left operand; null is Python's <c>None</c>. The masked one's method runs, the left one's when both
+        ///     are.</param>
+        /// <param name="right">The right operand, or null; the method of a masked one beside a plain left operand is the mirrored
+        ///     ordering (<c>1 &lt; x</c> is <c>x.__gt__(1)</c>).</param>
         /// <returns>The masked boolean result, a 0-d unmasked one, or <see cref="NDMasked"/>.</returns>
-        /// <exception cref="TypeError">No comparison loop for the pair (NumPy's text).</exception>
+        /// <exception cref="TypeError">No comparison loop for the pair (NumPy's text), or null beside an array with elements
+        ///     (<c>'&lt;' not supported between instances of 'float' and 'NoneType'</c>).</exception>
         /// <remarks>Scoped by hand: the strong operand conversions and the combined mask's intermediates are reclaimed; only
         /// the result's data and mask leave.</remarks>
-        internal NDMaskedArray ComparisonOperator(NDMaskedArray self, object other, Func<NDArray, NDArray, NDArray> compare)
+        internal NDMaskedArray ComparisonOperator(ComparisonOp op, object left, object right)
         {
             using var scope = NDScope.Open();
+            var self = left as NDMaskedArray;
+            object other = right;
+            if (self is null && right is NDMaskedArray reflected)
+                (self, other, op) = (reflected, left, NDArray.Mirrored(op));
+            // The operand of the masked type is null: None beside a plain operand, whose own comparison it is.
+            if (self is null)
+                return Yield(scope, (NDMaskedArray)NDArray.CompareWithNone(op, NDArray.ComparisonOperand(left), NDArray.ComparisonOperand(right)));
             // `mask = mask_or(smask, omask, copy=True)`: the comparison's mask is a copy, never an operand's own mask object.
             var mo = mask_or(self._mask is null ? nomask : self._mask, getmask(other), copy: true);
             NDArray mask = ReferenceEquals(mo, nomask) ? null : mo;
             var sdata = self._data;
-            var odata = AsData(other);
-            // `getdata(other)`: a C# number becomes NumPy's strong default-width array, promoted with the data.
-            PromoteMaScalar(self, other, ref sdata, ref odata, strongOperand: true);
-            var check = compare(sdata, odata);
+            // `getdata(other)`: a C# number becomes NumPy's strong default-width array, promoted with the data; None stays None.
+            var odata = other is null ? null : AsData(other);
+            if (odata is not null)
+                PromoteMaScalar(self, other, ref sdata, ref odata, strongOperand: true);
+            NDArray check = NDArray.Comparison(op, sdata, odata);
             // `if isinstance(check, (np.bool, bool)): return masked if mask else check`.
             if (check.ndim == 0)
                 return Yield(scope, mask is not null && mask.GetBoolean() ? NDMasked : new NDMaskedArray(check, null));
@@ -5003,6 +5015,8 @@ namespace NumSharp
         ///     default-width array (<see cref="PromoteMaScalar"/>).</param>
         /// <param name="strongOperand">True for the six comparison ufuncs and the float-only <c>arctan2</c> /
         ///     <c>hypot</c>: the scalar or 0-d side becomes a strong one-element operand instead of widening both sides.</param>
+        /// <param name="isComparison">True for the six comparison ufuncs, to which a null operand is Python's <c>None</c>; to any
+        ///     other a null operand is a missing argument.</param>
         /// <returns>The masked result, or the <see cref="NDMasked"/> constant for a fully-masked 0-D result (a 0-D result
         ///     that is not masked is <paramref name="out"/> itself when one was given). An array result takes the fill value
         ///     (raw) and hard-mask flag of <paramref name="a"/> when it is a masked array, else of <paramref name="b"/> — never
@@ -5015,17 +5029,17 @@ namespace NumSharp
         /// scalar are reclaimed; only the result's data and mask leave (an out's data is the caller's, never this
         /// scope's).</remarks>
         private NDMaskedArray Binary(Func<NDArray, NDArray, NDArray, NDArray> f, object a, object b, NDMaskedArray @out, bool promoteScalar = true,
-                                     bool strongOperand = false)
+                                     bool strongOperand = false, bool isComparison = false)
         {
             using var scope = NDScope.Open();
-            var da = AsData(a);
-            var db = AsData(b);
+            var da = a is null && isComparison ? null : AsData(a);
+            var db = b is null && isComparison ? null : AsData(b);
             // numpy.ma treats a bare scalar as a STRONG default-width array (int→int64, float→float64), so a
             // binary op with a scalar operand widens like NumPy's ma rather than NumSharp's weak-scalar np path.
             // EXCEPTION: left_shift/right_shift are plain functions in numpy.ma (NOT _MaskedBinaryOperation), so
             // they do NOT wrap the shift-count scalar as strong — they keep the array's dtype
-            // (ma.left_shift(int16, 1) → int16, not int64). Those callers pass promoteScalar:false.
-            if (promoteScalar)
+            // (ma.left_shift(int16, 1) → int16, not int64). Those callers pass promoteScalar:false. None has no dtype to promote.
+            if (promoteScalar && da is not null && db is not null)
                 PromoteMaScalar(a, b, ref da, ref db, strongOperand);
             // `result = self.f(da, db, *args, **kwargs)`: with an out the ufunc writes the out's data and hands it back.
             var result = f(da, db, @out?._data);
@@ -5037,7 +5051,8 @@ namespace NumSharp
             var ma0 = (a as NDMaskedArray)?._mask;
             var mb0 = (b as NDMaskedArray)?._mask;
             var m = ma0 is null && mb0 is null ? null : np.logical_or(ma0 ?? NDArray.Scalar(false), mb0 ?? NDArray.Scalar(false));
-            return Yield(scope, InheritFromOperands(Wrap(result, m, da, @out: @out), a, b));
+            // `np.copyto(result, da, casting='unsafe', where=m)` writes bool(None), False, where the first operand is None.
+            return Yield(scope, InheritFromOperands(Wrap(result, m, da ?? NDArray.Scalar(false), @out: @out), a, b));
         }
 
         /// <summary>
@@ -6229,7 +6244,7 @@ namespace NumSharp
             => Binary((x, y, o) => np.hypot(x, y, o, where, dtype), a, b, @out, strongOperand: true);
 
         /// <summary>Element-wise equality; masked where either operand was.</summary>
-        /// <param name="a">Left operand.</param><param name="b">Right operand.</param>
+        /// <param name="a">Left operand; null is Python's <c>None</c>: False for every element.</param><param name="b">Right operand, or null.</param>
         /// <returns>A masked boolean array of a==b.</returns>
         /// <param name="out">NumPy's <c>out</c>: the ufunc writes its result into it, the masked slots get the input's
         ///     data back, and the call returns a NEW masked array over that data (the out itself only for a 0-d result).
@@ -6245,10 +6260,10 @@ namespace NumSharp
         /// <exception cref="ValueError">The operands, <paramref name="out"/> or <paramref name="where"/> do not broadcast
         ///     together.</exception>
         public NDMaskedArray equal(object a, object b, NDMaskedArray @out = null, NDArray where = null, DType dtype = null)
-            => Binary((x, y, o) => np.equal(x, y, o, where, dtype), a, b, @out, strongOperand: true);
+            => Binary((x, y, o) => np.equal(x, y, o, where, dtype), a, b, @out, strongOperand: true, isComparison: true);
 
         /// <summary>Element-wise inequality; masked where either operand was.</summary>
-        /// <param name="a">Left operand.</param><param name="b">Right operand.</param>
+        /// <param name="a">Left operand; null is Python's <c>None</c>: True for every element.</param><param name="b">Right operand, or null.</param>
         /// <returns>A masked boolean array of a!=b.</returns>
         /// <param name="out">NumPy's <c>out</c>: the ufunc writes its result into it, the masked slots get the input's
         ///     data back, and the call returns a NEW masked array over that data (the out itself only for a 0-d result).
@@ -6264,10 +6279,10 @@ namespace NumSharp
         /// <exception cref="ValueError">The operands, <paramref name="out"/> or <paramref name="where"/> do not broadcast
         ///     together.</exception>
         public NDMaskedArray not_equal(object a, object b, NDMaskedArray @out = null, NDArray where = null, DType dtype = null)
-            => Binary((x, y, o) => np.not_equal(x, y, o, where, dtype), a, b, @out, strongOperand: true);
+            => Binary((x, y, o) => np.not_equal(x, y, o, where, dtype), a, b, @out, strongOperand: true, isComparison: true);
 
         /// <summary>Element-wise less-than; masked where either operand was.</summary>
-        /// <param name="a">Left operand.</param><param name="b">Right operand.</param>
+        /// <param name="a">Left operand; null is Python's <c>None</c>: a TypeError for the first element that is compared.</param><param name="b">Right operand, or null.</param>
         /// <returns>A masked boolean array of a&lt;b.</returns>
         /// <param name="out">NumPy's <c>out</c>: the ufunc writes its result into it, the masked slots get the input's
         ///     data back, and the call returns a NEW masked array over that data (the out itself only for a 0-d result).
@@ -6283,10 +6298,10 @@ namespace NumSharp
         /// <exception cref="ValueError">The operands, <paramref name="out"/> or <paramref name="where"/> do not broadcast
         ///     together.</exception>
         public NDMaskedArray less(object a, object b, NDMaskedArray @out = null, NDArray where = null, DType dtype = null)
-            => Binary((x, y, o) => np.less(x, y, o, where, dtype), a, b, @out, strongOperand: true);
+            => Binary((x, y, o) => np.less(x, y, o, where, dtype), a, b, @out, strongOperand: true, isComparison: true);
 
         /// <summary>Element-wise less-or-equal; masked where either operand was.</summary>
-        /// <param name="a">Left operand.</param><param name="b">Right operand.</param>
+        /// <param name="a">Left operand; null is Python's <c>None</c>: a TypeError for the first element that is compared.</param><param name="b">Right operand, or null.</param>
         /// <returns>A masked boolean array of a&lt;=b.</returns>
         /// <param name="out">NumPy's <c>out</c>: the ufunc writes its result into it, the masked slots get the input's
         ///     data back, and the call returns a NEW masked array over that data (the out itself only for a 0-d result).
@@ -6302,10 +6317,10 @@ namespace NumSharp
         /// <exception cref="ValueError">The operands, <paramref name="out"/> or <paramref name="where"/> do not broadcast
         ///     together.</exception>
         public NDMaskedArray less_equal(object a, object b, NDMaskedArray @out = null, NDArray where = null, DType dtype = null)
-            => Binary((x, y, o) => np.less_equal(x, y, o, where, dtype), a, b, @out, strongOperand: true);
+            => Binary((x, y, o) => np.less_equal(x, y, o, where, dtype), a, b, @out, strongOperand: true, isComparison: true);
 
         /// <summary>Element-wise greater-than; masked where either operand was.</summary>
-        /// <param name="a">Left operand.</param><param name="b">Right operand.</param>
+        /// <param name="a">Left operand; null is Python's <c>None</c>: a TypeError for the first element that is compared.</param><param name="b">Right operand, or null.</param>
         /// <returns>A masked boolean array of a&gt;b.</returns>
         /// <param name="out">NumPy's <c>out</c>: the ufunc writes its result into it, the masked slots get the input's
         ///     data back, and the call returns a NEW masked array over that data (the out itself only for a 0-d result).
@@ -6321,10 +6336,10 @@ namespace NumSharp
         /// <exception cref="ValueError">The operands, <paramref name="out"/> or <paramref name="where"/> do not broadcast
         ///     together.</exception>
         public NDMaskedArray greater(object a, object b, NDMaskedArray @out = null, NDArray where = null, DType dtype = null)
-            => Binary((x, y, o) => np.greater(x, y, o, where, dtype), a, b, @out, strongOperand: true);
+            => Binary((x, y, o) => np.greater(x, y, o, where, dtype), a, b, @out, strongOperand: true, isComparison: true);
 
         /// <summary>Element-wise greater-or-equal; masked where either operand was.</summary>
-        /// <param name="a">Left operand.</param><param name="b">Right operand.</param>
+        /// <param name="a">Left operand; null is Python's <c>None</c>: a TypeError for the first element that is compared.</param><param name="b">Right operand, or null.</param>
         /// <returns>A masked boolean array of a&gt;=b.</returns>
         /// <param name="out">NumPy's <c>out</c>: the ufunc writes its result into it, the masked slots get the input's
         ///     data back, and the call returns a NEW masked array over that data (the out itself only for a 0-d result).
@@ -6340,7 +6355,7 @@ namespace NumSharp
         /// <exception cref="ValueError">The operands, <paramref name="out"/> or <paramref name="where"/> do not broadcast
         ///     together.</exception>
         public NDMaskedArray greater_equal(object a, object b, NDMaskedArray @out = null, NDArray where = null, DType dtype = null)
-            => Binary((x, y, o) => np.greater_equal(x, y, o, where, dtype), a, b, @out, strongOperand: true);
+            => Binary((x, y, o) => np.greater_equal(x, y, o, where, dtype), a, b, @out, strongOperand: true, isComparison: true);
 
         /// <summary>Logical AND; masked where either operand was.</summary>
         /// <param name="a">Left operand.</param><param name="b">Right operand.</param>

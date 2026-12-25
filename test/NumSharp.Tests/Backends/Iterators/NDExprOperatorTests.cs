@@ -208,13 +208,21 @@ namespace NumSharp.Tests.Backends.Iterators
             refused.Should().BeEquivalentTo(expected, "what does not compile is known");
         }
 
+        /// <summary>The comparisons, each with the one Python asks of an array on the right of None.</summary>
+        private static readonly Dictionary<string, string> Mirrored = new()
+        {
+            ["op_LessThan"] = "op_GreaterThan", ["op_GreaterThan"] = "op_LessThan", ["op_LessThanOrEqual"] = "op_GreaterThanOrEqual", ["op_GreaterThanOrEqual"] = "op_LessThanOrEqual", ["op_Equality"] = "op_Equality", ["op_Inequality"] = "op_Inequality",
+        };
+
         /// <summary>
-        ///     A null operand is refused where the operator is written, not when the expression runs; so is a disposed array.
+        ///     A null operand is refused where the operator is written, not when the expression runs; so is a disposed array. To a
+        ///     comparison null is Python's None: its overload gives the statement's answer, class and refusal.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception when an overload builds a node over one.</exception>
+        /// <exception cref="Exception">The assertion framework's failure exception when an overload builds a node over a missing or a
+        ///     disposed operand, or compares with None as NumPy does not.</exception>
         [NDScoped]
         [TestMethod]
-        public void NullAndDisposedOperands_AreRefusedByEveryOverload()
+        public void NullAndDisposedOperands_OfEveryOverload()
         {
             NDArray live = np.array(new[] { 1, 2, 3, 4 }).reshape(2, 2);
             using var scope = new AssertionScope();
@@ -227,7 +235,16 @@ namespace NumSharp.Tests.Backends.Iterators
                         continue;
                     var operands = new[] { OperandOf(types[0], live).Operand, OperandOf(types[1], live).Operand };
                     operands[k] = null;
-                    Refusal(overload, operands).Should().BeOfType<ArgumentNullException>("{0} with null for its {1} operand, {2}", overload.Name, k == 0 ? "left" : "right", types[k].Name);
+                    if (Mirrored.TryGetValue(overload.Name, out var mirrored))
+                    {
+                        // None asks an array on its right for the mirrored comparison; a number answers None no better than None does.
+                        var other = OperandOf(types[1 - k], live).Argument;
+                        Func<NDArray> statement = k == 1 ? () => Functions[overload.Name](other(), null) : types[1].IsValueType ? () => Functions[overload.Name](null, other()) : () => Functions[mirrored](other(), null);
+                        Outcome(() => np.evaluate((NDExpr)overload.Invoke(null, operands))).Should().Be(Outcome(statement), "{0} with None for its {1} operand, {2}, beside {3}", overload.Name, k == 0 ? "left" : "right", types[k].Name, types[1 - k].Name);
+                    }
+                    else
+                        Refusal(overload, operands).Should().BeOfType<ArgumentNullException>("{0} with null for its {1} operand, {2}", overload.Name, k == 0 ? "left" : "right", types[k].Name);
+
                     if (types[k] == typeof(NDExpr))
                         continue;
                     NDArray gone = types[k] == typeof(NDMatrix) ? np.asmatrix(live.copy()) : live.copy();

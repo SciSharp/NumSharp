@@ -617,7 +617,6 @@ The C# type of the variable decides which operators and members run, as for `NDM
 
 Other differences from NumPy:
 
-- `c == null` and `c != null` are reference tests that return a 0-d `False` and `True`. NumPy's `c == None` raises `TypeError: comparison of non-string arrays`.
 - `np.squeeze` of a chararray with no axis of length 1 returns a new chararray view. NumPy returns the same object.
 - A view of an element (`np.atleast_2d(c[0])`) is read-only, because the element is a read-only 0-d chararray. NumPy makes a writeable array from the Python `str`.
 - `c + t` with a `StringDType` array `t` of two or more dimensions raises `NotSupportedException`, because NumPy's result is a plain `StringDType` array and the `+` of `NDCharArray` returns a chararray. Call `np.add(c, t)` for NumPy's result.

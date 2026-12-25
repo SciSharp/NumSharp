@@ -410,6 +410,12 @@ namespace NumSharp.Backends.Iteration
             };
         }
 
+        /// <summary><see cref="OfArgument"/> for a comparison, to which null is Python's <c>None</c>.</summary>
+        /// <param name="value">The argument, or null.</param>
+        /// <returns>The expression, or null.</returns>
+        /// <exception cref="ObjectDisposedException">It is an array that was disposed.</exception>
+        internal static NDExpr OfArgumentOrNone(NDArray value) => value is null ? null : OfArgument(value);
+
         /// <summary><see cref="OfArgument"/> of each of some arguments.</summary>
         /// <param name="values">The arguments.</param>
         /// <returns>The expressions.</returns>

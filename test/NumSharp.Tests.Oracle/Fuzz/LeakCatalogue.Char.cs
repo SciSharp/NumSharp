@@ -1397,8 +1397,8 @@ namespace NumSharp.Tests.Fuzz
         /// <summary>
         ///     The entries of one comparison operator: the stripping route (a chararray on each side), the reflected route (a
         ///     plain array on the left), a C# string, Python's fallback for an S / U mix of two chararrays (a 0-d bool for
-        ///     <c>==</c> / <c>!=</c>, NumPy's TypeError for an ordering), and the C# <c>null</c> literal (a reference test for
-        ///     <c>==</c> / <c>!=</c>, the TypeError of an ordering against None).
+        ///     <c>==</c> / <c>!=</c>, NumPy's TypeError for an ordering), and the C# <c>null</c>, Python's <c>None</c> (NumPy's
+        ///     TypeError for each of the six).
         /// </summary>
         /// <param name="l">The entry list.</param>
         /// <param name="api">The operator's inventory id.</param>
@@ -1406,8 +1406,8 @@ namespace NumSharp.Tests.Fuzz
         /// <param name="reflected">The operator with a plain array on the left.</param>
         /// <param name="str">The operator against a C# string.</param>
         /// <param name="mixed">The operator over a <c>U</c> and an <c>S</c> chararray.</param>
-        /// <param name="none">The operator against the C# null literal.</param>
-        /// <param name="ordering">True for <c>&lt;</c>, <c>&lt;=</c>, <c>&gt;</c>, <c>&gt;=</c>: the mix and null routes raise.</param>
+        /// <param name="none">The operator against the C# null literal, which raises.</param>
+        /// <param name="ordering">True for <c>&lt;</c>, <c>&lt;=</c>, <c>&gt;</c>, <c>&gt;=</c>: the mix route raises.</param>
         private static void AddCharArrayComparison(List<LeakCase> l, string api, Func<NDCharArray, NDCharArray, NDArray> chars,
             Func<NDArray, NDCharArray, NDArray> reflected, Func<NDCharArray, NDArray> str,
             Func<NDCharArray, NDCharArray, NDArray> mixed, Func<NDCharArray, NDArray> none, bool ordering)
@@ -1428,18 +1428,17 @@ namespace NumSharp.Tests.Fuzz
                     catch (TypeError)
                     {
                     }
-                    try
-                    {
-                        none(c);
-                    }
-                    catch (TypeError)
-                    {
-                    }
                 }
                 else
                 {
                     using var fallback = mixed(c, s);
-                    using var reference = none(c);
+                }
+                try
+                {
+                    none(c);
+                }
+                catch (TypeError)
+                {
                 }
                 return chars(c, c);
             });

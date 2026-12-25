@@ -441,8 +441,11 @@ namespace NumSharp.Backends
         // NumPy raises the no-loop TypeError for any non-bool dtype= (probed
         // 2.4.2: equal(a, b, dtype=f64/i32) raises; dtype=bool is a no-op).
 
+        /// <inheritdoc/>
         public override NDArray Compare(NDArray lhs, NDArray rhs, DType dtype = null, NDArray @out = null, NDArray where = null)
         {
+            if (lhs is null || rhs is null)
+                return CompareWithNone(ComparisonOp.Equal, lhs, rhs, dtype, @out, where);
             NPTypeCode? typeCode = UfuncLoopCode(dtype, "equal", lhs, rhs, @out, where);
             ValidateBoolLoopDtype(typeCode, "equal", lhs, rhs);
             // Two strings of one class compare their text (NDStringComparison's kernels, through the guard); any other pair
@@ -452,8 +455,11 @@ namespace NumSharp.Backends
             return ExecuteComparison(lhs, rhs, ComparisonOp.Equal, @out, where);
         }
 
+        /// <inheritdoc/>
         public override NDArray NotEqual(NDArray lhs, NDArray rhs, DType dtype = null, NDArray @out = null, NDArray where = null)
         {
+            if (lhs is null || rhs is null)
+                return CompareWithNone(ComparisonOp.NotEqual, lhs, rhs, dtype, @out, where);
             NPTypeCode? typeCode = UfuncLoopCode(dtype, "not_equal", lhs, rhs, @out, where);
             ValidateBoolLoopDtype(typeCode, "not_equal", lhs, rhs);
             // Two strings of one class compare their text (NDStringComparison's kernels, through the guard); any other pair
@@ -463,8 +469,11 @@ namespace NumSharp.Backends
             return ExecuteComparison(lhs, rhs, ComparisonOp.NotEqual, @out, where);
         }
 
+        /// <inheritdoc/>
         public override NDArray Less(NDArray lhs, NDArray rhs, DType dtype = null, NDArray @out = null, NDArray where = null)
         {
+            if (lhs is null || rhs is null)
+                return CompareWithNone(ComparisonOp.Less, lhs, rhs, dtype, @out, where);
             NPTypeCode? typeCode = UfuncLoopCode(dtype, "less", lhs, rhs, @out, where);
             ValidateBoolLoopDtype(typeCode, "less", lhs, rhs);
             // Two strings of one class compare their text (NDStringComparison's kernels, through the guard); any other pair
@@ -474,8 +483,11 @@ namespace NumSharp.Backends
             return ExecuteComparison(lhs, rhs, ComparisonOp.Less, @out, where);
         }
 
+        /// <inheritdoc/>
         public override NDArray LessEqual(NDArray lhs, NDArray rhs, DType dtype = null, NDArray @out = null, NDArray where = null)
         {
+            if (lhs is null || rhs is null)
+                return CompareWithNone(ComparisonOp.LessEqual, lhs, rhs, dtype, @out, where);
             NPTypeCode? typeCode = UfuncLoopCode(dtype, "less_equal", lhs, rhs, @out, where);
             ValidateBoolLoopDtype(typeCode, "less_equal", lhs, rhs);
             // Two strings of one class compare their text (NDStringComparison's kernels, through the guard); any other pair
@@ -485,8 +497,11 @@ namespace NumSharp.Backends
             return ExecuteComparison(lhs, rhs, ComparisonOp.LessEqual, @out, where);
         }
 
+        /// <inheritdoc/>
         public override NDArray Greater(NDArray lhs, NDArray rhs, DType dtype = null, NDArray @out = null, NDArray where = null)
         {
+            if (lhs is null || rhs is null)
+                return CompareWithNone(ComparisonOp.Greater, lhs, rhs, dtype, @out, where);
             NPTypeCode? typeCode = UfuncLoopCode(dtype, "greater", lhs, rhs, @out, where);
             ValidateBoolLoopDtype(typeCode, "greater", lhs, rhs);
             // Two strings of one class compare their text (NDStringComparison's kernels, through the guard); any other pair
@@ -496,8 +511,11 @@ namespace NumSharp.Backends
             return ExecuteComparison(lhs, rhs, ComparisonOp.Greater, @out, where);
         }
 
+        /// <inheritdoc/>
         public override NDArray GreaterEqual(NDArray lhs, NDArray rhs, DType dtype = null, NDArray @out = null, NDArray where = null)
         {
+            if (lhs is null || rhs is null)
+                return CompareWithNone(ComparisonOp.GreaterEqual, lhs, rhs, dtype, @out, where);
             NPTypeCode? typeCode = UfuncLoopCode(dtype, "greater_equal", lhs, rhs, @out, where);
             ValidateBoolLoopDtype(typeCode, "greater_equal", lhs, rhs);
             // Two strings of one class compare their text (NDStringComparison's kernels, through the guard); any other pair

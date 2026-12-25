@@ -760,139 +760,139 @@ namespace NumSharp
         /// <param name="x1">The first operand.</param>
         /// <param name="x2">The second; a C# number is a literal of its type.</param>
         /// <returns>The node.</returns>
-        /// <exception cref="ArgumentNullException">One of the two is null.</exception>
+        /// <remarks>null is Python's <c>None</c>, which no element equals. Whether there is an expression at all is <c>x1 is null</c>.</remarks>
         public static NDExpr equal(NDExpr x1, NDExpr x2) => NDExpr.Equal(x1, x2);
 
         /// <summary><c>np.equal</c> of an expression: whether they are equal.</summary>
         /// <param name="x1">The first operand.</param>
         /// <param name="x2">The second operand, an array or a number.</param>
         /// <returns>The node.</returns>
-        /// <exception cref="ArgumentNullException">One of the two is null.</exception>
         /// <exception cref="ObjectDisposedException">An array was disposed.</exception>
-        public static NDExpr equal(NDExpr x1, NDArray x2) => NDExpr.Equal(x1, NDExpr.OfArgument(x2));
+        /// <remarks>null is Python's <c>None</c>, which no element equals. Whether there is an expression at all is <c>x1 is null</c>.</remarks>
+        public static NDExpr equal(NDExpr x1, NDArray x2) => NDExpr.Equal(x1, NDExpr.OfArgumentOrNone(x2));
 
         /// <summary><c>np.equal</c> of an expression: whether they are equal.</summary>
         /// <param name="x1">The first operand, an array or a number.</param>
         /// <param name="x2">The second; a C# number is a literal of its type.</param>
         /// <returns>The node.</returns>
-        /// <exception cref="ArgumentNullException">One of the two is null.</exception>
         /// <exception cref="ObjectDisposedException">An array was disposed.</exception>
-        public static NDExpr equal(NDArray x1, NDExpr x2) => NDExpr.Equal(NDExpr.OfArgument(x1), x2);
+        /// <remarks>null is Python's <c>None</c>, which no element equals. Whether there is an expression at all is <c>x1 is null</c>.</remarks>
+        public static NDExpr equal(NDArray x1, NDExpr x2) => NDExpr.Equal(NDExpr.OfArgumentOrNone(x1), x2);
 
         /// <summary><c>np.not_equal</c> of an expression: whether they differ.</summary>
         /// <param name="x1">The first operand.</param>
         /// <param name="x2">The second; a C# number is a literal of its type.</param>
         /// <returns>The node.</returns>
-        /// <exception cref="ArgumentNullException">One of the two is null.</exception>
+        /// <remarks>null is Python's <c>None</c>, from which every element differs. Whether there is an expression at all is <c>x1 is not null</c>.</remarks>
         public static NDExpr not_equal(NDExpr x1, NDExpr x2) => NDExpr.NotEqual(x1, x2);
 
         /// <summary><c>np.not_equal</c> of an expression: whether they differ.</summary>
         /// <param name="x1">The first operand.</param>
         /// <param name="x2">The second operand, an array or a number.</param>
         /// <returns>The node.</returns>
-        /// <exception cref="ArgumentNullException">One of the two is null.</exception>
         /// <exception cref="ObjectDisposedException">An array was disposed.</exception>
-        public static NDExpr not_equal(NDExpr x1, NDArray x2) => NDExpr.NotEqual(x1, NDExpr.OfArgument(x2));
+        /// <remarks>null is Python's <c>None</c>, from which every element differs. Whether there is an expression at all is <c>x1 is not null</c>.</remarks>
+        public static NDExpr not_equal(NDExpr x1, NDArray x2) => NDExpr.NotEqual(x1, NDExpr.OfArgumentOrNone(x2));
 
         /// <summary><c>np.not_equal</c> of an expression: whether they differ.</summary>
         /// <param name="x1">The first operand, an array or a number.</param>
         /// <param name="x2">The second; a C# number is a literal of its type.</param>
         /// <returns>The node.</returns>
-        /// <exception cref="ArgumentNullException">One of the two is null.</exception>
         /// <exception cref="ObjectDisposedException">An array was disposed.</exception>
-        public static NDExpr not_equal(NDArray x1, NDExpr x2) => NDExpr.NotEqual(NDExpr.OfArgument(x1), x2);
+        /// <remarks>null is Python's <c>None</c>, from which every element differs. Whether there is an expression at all is <c>x1 is not null</c>.</remarks>
+        public static NDExpr not_equal(NDArray x1, NDExpr x2) => NDExpr.NotEqual(NDExpr.OfArgumentOrNone(x1), x2);
 
         /// <summary><c>np.less</c> of an expression: whether the first is less.</summary>
         /// <param name="x1">The first operand.</param>
         /// <param name="x2">The second; a C# number is a literal of its type.</param>
         /// <returns>The node.</returns>
-        /// <exception cref="ArgumentNullException">One of the two is null.</exception>
+        /// <remarks>null is Python's <c>None</c>: the evaluation raises a TypeError for the first element that is compared with it.</remarks>
         public static NDExpr less(NDExpr x1, NDExpr x2) => NDExpr.Less(x1, x2);
 
         /// <summary><c>np.less</c> of an expression: whether the first is less.</summary>
         /// <param name="x1">The first operand.</param>
         /// <param name="x2">The second operand, an array or a number.</param>
         /// <returns>The node.</returns>
-        /// <exception cref="ArgumentNullException">One of the two is null.</exception>
         /// <exception cref="ObjectDisposedException">An array was disposed.</exception>
-        public static NDExpr less(NDExpr x1, NDArray x2) => NDExpr.Less(x1, NDExpr.OfArgument(x2));
+        /// <remarks>null is Python's <c>None</c>: the evaluation raises a TypeError for the first element that is compared with it.</remarks>
+        public static NDExpr less(NDExpr x1, NDArray x2) => NDExpr.Less(x1, NDExpr.OfArgumentOrNone(x2));
 
         /// <summary><c>np.less</c> of an expression: whether the first is less.</summary>
         /// <param name="x1">The first operand, an array or a number.</param>
         /// <param name="x2">The second; a C# number is a literal of its type.</param>
         /// <returns>The node.</returns>
-        /// <exception cref="ArgumentNullException">One of the two is null.</exception>
         /// <exception cref="ObjectDisposedException">An array was disposed.</exception>
-        public static NDExpr less(NDArray x1, NDExpr x2) => NDExpr.Less(NDExpr.OfArgument(x1), x2);
+        /// <remarks>null is Python's <c>None</c>: the evaluation raises a TypeError for the first element that is compared with it.</remarks>
+        public static NDExpr less(NDArray x1, NDExpr x2) => NDExpr.Less(NDExpr.OfArgumentOrNone(x1), x2);
 
         /// <summary><c>np.less_equal</c> of an expression: whether the first is less or equal.</summary>
         /// <param name="x1">The first operand.</param>
         /// <param name="x2">The second; a C# number is a literal of its type.</param>
         /// <returns>The node.</returns>
-        /// <exception cref="ArgumentNullException">One of the two is null.</exception>
+        /// <remarks>null is Python's <c>None</c>: the evaluation raises a TypeError for the first element that is compared with it.</remarks>
         public static NDExpr less_equal(NDExpr x1, NDExpr x2) => NDExpr.LessEqual(x1, x2);
 
         /// <summary><c>np.less_equal</c> of an expression: whether the first is less or equal.</summary>
         /// <param name="x1">The first operand.</param>
         /// <param name="x2">The second operand, an array or a number.</param>
         /// <returns>The node.</returns>
-        /// <exception cref="ArgumentNullException">One of the two is null.</exception>
         /// <exception cref="ObjectDisposedException">An array was disposed.</exception>
-        public static NDExpr less_equal(NDExpr x1, NDArray x2) => NDExpr.LessEqual(x1, NDExpr.OfArgument(x2));
+        /// <remarks>null is Python's <c>None</c>: the evaluation raises a TypeError for the first element that is compared with it.</remarks>
+        public static NDExpr less_equal(NDExpr x1, NDArray x2) => NDExpr.LessEqual(x1, NDExpr.OfArgumentOrNone(x2));
 
         /// <summary><c>np.less_equal</c> of an expression: whether the first is less or equal.</summary>
         /// <param name="x1">The first operand, an array or a number.</param>
         /// <param name="x2">The second; a C# number is a literal of its type.</param>
         /// <returns>The node.</returns>
-        /// <exception cref="ArgumentNullException">One of the two is null.</exception>
         /// <exception cref="ObjectDisposedException">An array was disposed.</exception>
-        public static NDExpr less_equal(NDArray x1, NDExpr x2) => NDExpr.LessEqual(NDExpr.OfArgument(x1), x2);
+        /// <remarks>null is Python's <c>None</c>: the evaluation raises a TypeError for the first element that is compared with it.</remarks>
+        public static NDExpr less_equal(NDArray x1, NDExpr x2) => NDExpr.LessEqual(NDExpr.OfArgumentOrNone(x1), x2);
 
         /// <summary><c>np.greater</c> of an expression: whether the first is greater.</summary>
         /// <param name="x1">The first operand.</param>
         /// <param name="x2">The second; a C# number is a literal of its type.</param>
         /// <returns>The node.</returns>
-        /// <exception cref="ArgumentNullException">One of the two is null.</exception>
+        /// <remarks>null is Python's <c>None</c>: the evaluation raises a TypeError for the first element that is compared with it.</remarks>
         public static NDExpr greater(NDExpr x1, NDExpr x2) => NDExpr.Greater(x1, x2);
 
         /// <summary><c>np.greater</c> of an expression: whether the first is greater.</summary>
         /// <param name="x1">The first operand.</param>
         /// <param name="x2">The second operand, an array or a number.</param>
         /// <returns>The node.</returns>
-        /// <exception cref="ArgumentNullException">One of the two is null.</exception>
         /// <exception cref="ObjectDisposedException">An array was disposed.</exception>
-        public static NDExpr greater(NDExpr x1, NDArray x2) => NDExpr.Greater(x1, NDExpr.OfArgument(x2));
+        /// <remarks>null is Python's <c>None</c>: the evaluation raises a TypeError for the first element that is compared with it.</remarks>
+        public static NDExpr greater(NDExpr x1, NDArray x2) => NDExpr.Greater(x1, NDExpr.OfArgumentOrNone(x2));
 
         /// <summary><c>np.greater</c> of an expression: whether the first is greater.</summary>
         /// <param name="x1">The first operand, an array or a number.</param>
         /// <param name="x2">The second; a C# number is a literal of its type.</param>
         /// <returns>The node.</returns>
-        /// <exception cref="ArgumentNullException">One of the two is null.</exception>
         /// <exception cref="ObjectDisposedException">An array was disposed.</exception>
-        public static NDExpr greater(NDArray x1, NDExpr x2) => NDExpr.Greater(NDExpr.OfArgument(x1), x2);
+        /// <remarks>null is Python's <c>None</c>: the evaluation raises a TypeError for the first element that is compared with it.</remarks>
+        public static NDExpr greater(NDArray x1, NDExpr x2) => NDExpr.Greater(NDExpr.OfArgumentOrNone(x1), x2);
 
         /// <summary><c>np.greater_equal</c> of an expression: whether the first is greater or equal.</summary>
         /// <param name="x1">The first operand.</param>
         /// <param name="x2">The second; a C# number is a literal of its type.</param>
         /// <returns>The node.</returns>
-        /// <exception cref="ArgumentNullException">One of the two is null.</exception>
+        /// <remarks>null is Python's <c>None</c>: the evaluation raises a TypeError for the first element that is compared with it.</remarks>
         public static NDExpr greater_equal(NDExpr x1, NDExpr x2) => NDExpr.GreaterEqual(x1, x2);
 
         /// <summary><c>np.greater_equal</c> of an expression: whether the first is greater or equal.</summary>
         /// <param name="x1">The first operand.</param>
         /// <param name="x2">The second operand, an array or a number.</param>
         /// <returns>The node.</returns>
-        /// <exception cref="ArgumentNullException">One of the two is null.</exception>
         /// <exception cref="ObjectDisposedException">An array was disposed.</exception>
-        public static NDExpr greater_equal(NDExpr x1, NDArray x2) => NDExpr.GreaterEqual(x1, NDExpr.OfArgument(x2));
+        /// <remarks>null is Python's <c>None</c>: the evaluation raises a TypeError for the first element that is compared with it.</remarks>
+        public static NDExpr greater_equal(NDExpr x1, NDArray x2) => NDExpr.GreaterEqual(x1, NDExpr.OfArgumentOrNone(x2));
 
         /// <summary><c>np.greater_equal</c> of an expression: whether the first is greater or equal.</summary>
         /// <param name="x1">The first operand, an array or a number.</param>
         /// <param name="x2">The second; a C# number is a literal of its type.</param>
         /// <returns>The node.</returns>
-        /// <exception cref="ArgumentNullException">One of the two is null.</exception>
         /// <exception cref="ObjectDisposedException">An array was disposed.</exception>
-        public static NDExpr greater_equal(NDArray x1, NDExpr x2) => NDExpr.GreaterEqual(NDExpr.OfArgument(x1), x2);
+        /// <remarks>null is Python's <c>None</c>: the evaluation raises a TypeError for the first element that is compared with it.</remarks>
+        public static NDExpr greater_equal(NDArray x1, NDExpr x2) => NDExpr.GreaterEqual(NDExpr.OfArgumentOrNone(x1), x2);
 
         /// <summary><c>np.divmod</c> of an expression: the quotient rounded down and the remainder.</summary>
         /// <param name="x1">The first operand.</param>
@@ -932,8 +932,7 @@ namespace NumSharp
         /// <param name="y">What is taken where it is false.</param>
         /// <returns>The node.</returns>
         /// <exception cref="ArgumentNullException">One of the three is null.</exception>
-        /// <remarks>Both values are computed for every element, as NumPy computes them before the call: one that raises does so although it
-        ///     is not chosen. Choose before the operation to keep a value from it: <c>np.power(b, np.where(e &gt;= 0, e, 0))</c>.</remarks>
+        /// <remarks>Both values are computed for every element, as NumPy computes them before the call: one that raises does so although it is not chosen. Choose before the operation to keep a value from it: <c>np.power(b, np.where(e &gt;= 0, e, 0))</c>.</remarks>
         public static NDExpr where(NDExpr condition, NDExpr x, NDExpr y) => NDExpr.Where(condition, x, y);
 
         /// <summary><c>np.where</c> of an expression: one of two values for each element.</summary>
@@ -2314,42 +2313,42 @@ namespace NumSharp
             /// <param name="x1">The first operand.</param>
             /// <param name="x2">The second.</param>
             /// <returns>The node: NumPy's function over the whole text, computed before the numbers that read it.</returns>
-            /// <exception cref="ArgumentNullException">One of the two is null.</exception>
+            /// <remarks>null is Python's <c>None</c>, which no element equals. Whether there is an expression at all is <c>x1 is null</c>.</remarks>
             public static NDExpr equal(NDExpr x1, NDExpr x2) => NDExpr.Equal(x1, x2);
 
             /// <summary><c>np.strings.not_equal</c> of an expression: whether they differ.</summary>
             /// <param name="x1">The first operand.</param>
             /// <param name="x2">The second.</param>
             /// <returns>The node: NumPy's function over the whole text, computed before the numbers that read it.</returns>
-            /// <exception cref="ArgumentNullException">One of the two is null.</exception>
+            /// <remarks>null is Python's <c>None</c>, from which every element differs. Whether there is an expression at all is <c>x1 is not null</c>.</remarks>
             public static NDExpr not_equal(NDExpr x1, NDExpr x2) => NDExpr.NotEqual(x1, x2);
 
             /// <summary><c>np.strings.less</c> of an expression: whether the first stands before the second.</summary>
             /// <param name="x1">The first operand.</param>
             /// <param name="x2">The second.</param>
             /// <returns>The node: NumPy's function over the whole text, computed before the numbers that read it.</returns>
-            /// <exception cref="ArgumentNullException">One of the two is null.</exception>
+            /// <remarks>null is Python's <c>None</c>: the evaluation raises a TypeError for the first element that is compared with it.</remarks>
             public static NDExpr less(NDExpr x1, NDExpr x2) => NDExpr.Less(x1, x2);
 
             /// <summary><c>np.strings.less_equal</c> of an expression: whether the first does not stand behind the second.</summary>
             /// <param name="x1">The first operand.</param>
             /// <param name="x2">The second.</param>
             /// <returns>The node: NumPy's function over the whole text, computed before the numbers that read it.</returns>
-            /// <exception cref="ArgumentNullException">One of the two is null.</exception>
+            /// <remarks>null is Python's <c>None</c>: the evaluation raises a TypeError for the first element that is compared with it.</remarks>
             public static NDExpr less_equal(NDExpr x1, NDExpr x2) => NDExpr.LessEqual(x1, x2);
 
             /// <summary><c>np.strings.greater</c> of an expression: whether the first stands behind the second.</summary>
             /// <param name="x1">The first operand.</param>
             /// <param name="x2">The second.</param>
             /// <returns>The node: NumPy's function over the whole text, computed before the numbers that read it.</returns>
-            /// <exception cref="ArgumentNullException">One of the two is null.</exception>
+            /// <remarks>null is Python's <c>None</c>: the evaluation raises a TypeError for the first element that is compared with it.</remarks>
             public static NDExpr greater(NDExpr x1, NDExpr x2) => NDExpr.Greater(x1, x2);
 
             /// <summary><c>np.strings.greater_equal</c> of an expression: whether the first does not stand before the second.</summary>
             /// <param name="x1">The first operand.</param>
             /// <param name="x2">The second.</param>
             /// <returns>The node: NumPy's function over the whole text, computed before the numbers that read it.</returns>
-            /// <exception cref="ArgumentNullException">One of the two is null.</exception>
+            /// <remarks>null is Python's <c>None</c>: the evaluation raises a TypeError for the first element that is compared with it.</remarks>
             public static NDExpr greater_equal(NDExpr x1, NDExpr x2) => NDExpr.GreaterEqual(x1, x2);
         }
     }

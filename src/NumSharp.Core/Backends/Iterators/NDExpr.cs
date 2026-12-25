@@ -947,12 +947,62 @@ namespace NumSharp.Backends.Iteration
         // Comparison factories (produce 0/1 at output dtype)
         // ===================================================================
 
-        public static NDExpr Equal(NDExpr a, NDExpr b) => new ComparisonNode(ComparisonOp.Equal, a, b);
-        public static NDExpr NotEqual(NDExpr a, NDExpr b) => new ComparisonNode(ComparisonOp.NotEqual, a, b);
-        public static NDExpr Less(NDExpr a, NDExpr b) => new ComparisonNode(ComparisonOp.Less, a, b);
-        public static NDExpr LessEqual(NDExpr a, NDExpr b) => new ComparisonNode(ComparisonOp.LessEqual, a, b);
-        public static NDExpr Greater(NDExpr a, NDExpr b) => new ComparisonNode(ComparisonOp.Greater, a, b);
-        public static NDExpr GreaterEqual(NDExpr a, NDExpr b) => new ComparisonNode(ComparisonOp.GreaterEqual, a, b);
+        /// <summary>One of the six comparison ufuncs, the function and not the operator.</summary>
+        /// <param name="op">The comparison.</param>
+        /// <param name="a">The first operand; null is Python's <c>None</c>.</param>
+        /// <param name="b">The second operand; null is Python's <c>None</c>.</param>
+        /// <returns>The node, a bool.</returns>
+        /// <exception cref="TypeError">An ordering of two nulls.</exception>
+        private static NDExpr Comparison(ComparisonOp op, NDExpr a, NDExpr b)
+            => a is null || b is null ? NDExprCompareWithNone.Of(op, a, b) : new ComparisonNode(op, a, b);
+
+        /// <summary><c>np.equal</c>: whether two elements are equal, False beside None.</summary>
+        /// <param name="a">The first operand; null is Python's <c>None</c>.</param>
+        /// <param name="b">The second operand; null is Python's <c>None</c>.</param>
+        /// <returns>The node, a bool.</returns>
+        /// <remarks>Text beside numbers is refused when the expression is evaluated; the operator answers there. Whether there is an
+        ///     expression at all is <c>a is null</c>.</remarks>
+        public static NDExpr Equal(NDExpr a, NDExpr b) => Comparison(ComparisonOp.Equal, a, b);
+
+        /// <summary><c>np.not_equal</c>: whether two elements differ, True beside None.</summary>
+        /// <param name="a">The first operand; null is Python's <c>None</c>.</param>
+        /// <param name="b">The second operand; null is Python's <c>None</c>.</param>
+        /// <returns>The node, a bool.</returns>
+        /// <remarks>Text beside numbers is refused when the expression is evaluated; the operator answers there. Whether there is an
+        ///     expression at all is <c>a is null</c>.</remarks>
+        public static NDExpr NotEqual(NDExpr a, NDExpr b) => Comparison(ComparisonOp.NotEqual, a, b);
+
+        /// <summary><c>np.less</c>: whether an element is less than the other.</summary>
+        /// <param name="a">The first operand; null is Python's <c>None</c>.</param>
+        /// <param name="b">The second operand; null is Python's <c>None</c>.</param>
+        /// <returns>The node, a bool.</returns>
+        /// <exception cref="TypeError">Both operands are null. One null is refused when the expression is evaluated, for the first
+        ///     element that is compared with it.</exception>
+        public static NDExpr Less(NDExpr a, NDExpr b) => Comparison(ComparisonOp.Less, a, b);
+
+        /// <summary><c>np.less_equal</c>: whether an element is at most the other.</summary>
+        /// <param name="a">The first operand; null is Python's <c>None</c>.</param>
+        /// <param name="b">The second operand; null is Python's <c>None</c>.</param>
+        /// <returns>The node, a bool.</returns>
+        /// <exception cref="TypeError">Both operands are null. One null is refused when the expression is evaluated, for the first
+        ///     element that is compared with it.</exception>
+        public static NDExpr LessEqual(NDExpr a, NDExpr b) => Comparison(ComparisonOp.LessEqual, a, b);
+
+        /// <summary><c>np.greater</c>: whether an element is greater than the other.</summary>
+        /// <param name="a">The first operand; null is Python's <c>None</c>.</param>
+        /// <param name="b">The second operand; null is Python's <c>None</c>.</param>
+        /// <returns>The node, a bool.</returns>
+        /// <exception cref="TypeError">Both operands are null. One null is refused when the expression is evaluated, for the first
+        ///     element that is compared with it.</exception>
+        public static NDExpr Greater(NDExpr a, NDExpr b) => Comparison(ComparisonOp.Greater, a, b);
+
+        /// <summary><c>np.greater_equal</c>: whether an element is at least the other.</summary>
+        /// <param name="a">The first operand; null is Python's <c>None</c>.</param>
+        /// <param name="b">The second operand; null is Python's <c>None</c>.</param>
+        /// <returns>The node, a bool.</returns>
+        /// <exception cref="TypeError">Both operands are null. One null is refused when the expression is evaluated, for the first
+        ///     element that is compared with it.</exception>
+        public static NDExpr GreaterEqual(NDExpr a, NDExpr b) => Comparison(ComparisonOp.GreaterEqual, a, b);
 
         // ===================================================================
         // Call — invoke an arbitrary .NET delegate or MethodInfo per element.
@@ -3497,6 +3547,7 @@ namespace NumSharp.Backends.Iteration
         private readonly NDExpr[] _args;
         private readonly Signature _signature;
         private readonly bool _isOfLibrary;  // a function without memory or effect, not the caller's code
+        private readonly bool _raises;       // ... that raises for some elements, or for all
 
         /// <summary>Whether the call runs code of the caller, so that how often it runs, for which elements and in which order
         ///     shows; false for a function of the library (<see cref="OfLibrary"/>).</summary>
@@ -3510,14 +3561,26 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The node. Unlike a caller's method it may be computed twice for an element, for one that a mask leaves out, and
         ///     for none that a where does not need it for, so it holds no <see cref="NDExprContent.Call"/>.</returns>
         /// <exception cref="ArgumentNullException">An argument is null.</exception>
-        internal static CallNode OfLibrary(System.Reflection.MethodInfo method, params NDExpr[] args) => new(method, args);
+        internal static CallNode OfLibrary(System.Reflection.MethodInfo method, params NDExpr[] args) => new(method, args, raises: false);
 
-        /// <summary>Builds what <see cref="OfLibrary"/> returns.</summary>
+        /// <summary>
+        ///     <see cref="OfLibrary"/> for a method that raises for some elements, or for all. NumPy computes a statement for every
+        ///     element it selects, so this one runs for each of those and for no other.
+        /// </summary>
+        /// <param name="method">The method, static.</param>
+        /// <param name="args">One expression per parameter.</param>
+        /// <returns>The node.</returns>
+        /// <exception cref="ArgumentNullException">An argument is null.</exception>
+        internal static CallNode OfLibraryThatRaises(System.Reflection.MethodInfo method, params NDExpr[] args) => new(method, args, raises: true);
+
+        /// <summary>Builds what <see cref="OfLibrary"/> and <see cref="OfLibraryThatRaises"/> return.</summary>
         /// <param name="method">The method.</param>
         /// <param name="args">Its arguments.</param>
-        private CallNode(System.Reflection.MethodInfo method, NDExpr[] args)
+        /// <param name="raises">Whether it raises for some elements.</param>
+        private CallNode(System.Reflection.MethodInfo method, NDExpr[] args, bool raises)
         {
             _isOfLibrary = true;
+            _raises = raises;
             _kind = Kind.StaticMethod;
             _method = method;
             _number = -1;
@@ -3630,6 +3693,7 @@ namespace NumSharp.Backends.Iteration
         private CallNode(CallNode source, NDExpr[] args, int number)
         {
             _isOfLibrary = source._isOfLibrary;
+            _raises = source._raises;
             _kind = source._kind;
             _method = source._method;
             _calleeType = source._calleeType;
@@ -3638,6 +3702,9 @@ namespace NumSharp.Backends.Iteration
             _callee = number < 0 ? source._callee : null;
             _args = ReadsAll(args, holdsCallee: number >= 0 || _callee is not null);
         }
+
+        /// <inheritdoc/>
+        internal override bool MayRaise(IReadOnlyDictionary<NDExpr, NPTypeCode> types) => _raises || base.MayRaise(types);
 
         /// <summary>Whether invoking a delegate runs one method and nothing else.</summary>
         /// <param name="func">The delegate.</param>

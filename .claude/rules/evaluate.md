@@ -436,6 +436,11 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
   (`NDExprComparisonForm.Operator`): text beside numbers is unequal everywhere, where the function has no loop. Nodes are
   compared by reference in code (`is null`, `ReferenceEquals`). A number or string on the left of a comparison is Python's
   reflected one. `array << expr` is declared by NDArray and NDMatrix.
+- null IN A COMPARISON is Python's None (`NDExpr.CompareWithNone.cs`; the arrays' rule is in `comparison.md`), one function of the
+  operand that is there, by operator (`Compare`, `OrNone`), factory (`NDExpr.Comparison`) and np.* (`OfArgumentOrNone`): equality is
+  `(x == x) & False`, whose operand is computed; an ordering is a library call that raises for each element
+  (`CallNode.OfLibraryThatRaises`, `NDExprFunction.MayRaise`, so it `Shows`), hence for none of an empty array or of elements that the
+  ordering's own mask leaves out. Any other null operand is a missing one, refused where the node is built.
 - Not compiling on purpose: `expr * matrix` (NumPy's is the matrix product), a chararray's own operators (they strip).
 - An expression given for an `object` operand is its value (`NDArray.asanyarray`, numpy.ma's `AsData`).
 - THE CLASS of the result (`APIs/np.evaluate.Subclass.cs`): np.evaluate is `[SubclassAware]`, not woven. An elementwise result is

@@ -378,8 +378,9 @@ namespace NumSharp.Tests.Backends.Iterators
             }
 
             ((Action)(() => np.sqrt((NDExpr)null))).Should().Throw<ArgumentNullException>();
-            ((Action)(() => np.equal(x, (NDArray)null))).Should().Throw<ArgumentNullException>();
+            ((Action)(() => np.fmod((NDArray)null, x))).Should().Throw<ArgumentNullException>();
             ((Action)(() => np.where((NDArray)null, x, x))).Should().Throw<ArgumentNullException>();
+            np.evaluate(np.equal(x, (NDArray)null)).ToArray<bool>().Should().Equal(new[] { false, false, false }, "to a comparison null is Python's None, no missing operand");
             var gone = np.arange(3.0);
             gone.Dispose();
             ((Action)(() => np.equal(x, gone))).Should().Throw<ObjectDisposedException>();

@@ -458,12 +458,73 @@ namespace NumSharp
         // to all of them), so the static return type is plain NDArray.
         // CONTRACT: a plain call (out == null && where == null) must return an
         // NDArray<bool> instance — the C# comparison operators rely on it for
-        // their zero-alloc AsGeneric<bool>() typed sugar.
-        public abstract NDArray Compare(NDArray lhs, NDArray rhs, DType dtype = null, NDArray @out = null, NDArray where = null);  // Equal
+        // their zero-alloc AsGeneric<bool>() typed sugar. An operand may be null, Python's None: the operators and the
+        // functions hand it on, and DefaultEngine answers in Default.CompareWithNone.cs.
+        /// <summary><c>np.equal</c>: whether two elements are equal.</summary>
+        /// <param name="lhs">The first operand; null is Python's <c>None</c>: beside None it is False for every element.</param>
+        /// <param name="rhs">The second operand; null is Python's <c>None</c>.</param>
+        /// <param name="dtype">The loop's dtype, bool or null.</param>
+        /// <param name="out">The array to write into, or null for a new one.</param>
+        /// <param name="where">The mask, or null for none.</param>
+        /// <returns><paramref name="out"/>, or an <c>NDArray&lt;bool&gt;</c> in the broadcast shape.</returns>
+        /// <exception cref="TypeError">No loop for the pair of dtypes, text beside numbers.</exception>
+        /// <exception cref="IncorrectShapeException">The operands, <paramref name="out"/> or <paramref name="where"/> do not
+        ///     broadcast.</exception>
+        public abstract NDArray Compare(NDArray lhs, NDArray rhs, DType dtype = null, NDArray @out = null, NDArray where = null);
+        /// <summary><c>np.not_equal</c>: whether two elements differ.</summary>
+        /// <param name="lhs">The first operand; null is Python's <c>None</c>: beside None it is True for every element.</param>
+        /// <param name="rhs">The second operand; null is Python's <c>None</c>.</param>
+        /// <param name="dtype">The loop's dtype, bool or null.</param>
+        /// <param name="out">The array to write into, or null for a new one.</param>
+        /// <param name="where">The mask, or null for none.</param>
+        /// <returns><paramref name="out"/>, or an <c>NDArray&lt;bool&gt;</c> in the broadcast shape.</returns>
+        /// <exception cref="TypeError">No loop for the pair of dtypes, text beside numbers.</exception>
+        /// <exception cref="IncorrectShapeException">The operands, <paramref name="out"/> or <paramref name="where"/> do not
+        ///     broadcast.</exception>
         public abstract NDArray NotEqual(NDArray lhs, NDArray rhs, DType dtype = null, NDArray @out = null, NDArray where = null);
+        /// <summary><c>np.less</c>: whether an element is less than the other.</summary>
+        /// <param name="lhs">The first operand; null is Python's <c>None</c>: beside None it raises for the first element it compares.</param>
+        /// <param name="rhs">The second operand; null is Python's <c>None</c>.</param>
+        /// <param name="dtype">The loop's dtype, bool or null.</param>
+        /// <param name="out">The array to write into, or null for a new one.</param>
+        /// <param name="where">The mask, or null for none.</param>
+        /// <returns><paramref name="out"/>, or an <c>NDArray&lt;bool&gt;</c> in the broadcast shape.</returns>
+        /// <exception cref="TypeError">No loop for the pair of dtypes, text beside numbers; an element beside null (<c>'&lt;' not supported between instances of 'float' and 'NoneType'</c>).</exception>
+        /// <exception cref="IncorrectShapeException">The operands, <paramref name="out"/> or <paramref name="where"/> do not
+        ///     broadcast.</exception>
         public abstract NDArray Less(NDArray lhs, NDArray rhs, DType dtype = null, NDArray @out = null, NDArray where = null);
+        /// <summary><c>np.less_equal</c>: whether an element is at most the other.</summary>
+        /// <param name="lhs">The first operand; null is Python's <c>None</c>: beside None it raises for the first element it compares.</param>
+        /// <param name="rhs">The second operand; null is Python's <c>None</c>.</param>
+        /// <param name="dtype">The loop's dtype, bool or null.</param>
+        /// <param name="out">The array to write into, or null for a new one.</param>
+        /// <param name="where">The mask, or null for none.</param>
+        /// <returns><paramref name="out"/>, or an <c>NDArray&lt;bool&gt;</c> in the broadcast shape.</returns>
+        /// <exception cref="TypeError">No loop for the pair of dtypes, text beside numbers; an element beside null (<c>'&lt;=' not supported between instances of 'float' and 'NoneType'</c>).</exception>
+        /// <exception cref="IncorrectShapeException">The operands, <paramref name="out"/> or <paramref name="where"/> do not
+        ///     broadcast.</exception>
         public abstract NDArray LessEqual(NDArray lhs, NDArray rhs, DType dtype = null, NDArray @out = null, NDArray where = null);
+        /// <summary><c>np.greater</c>: whether an element is greater than the other.</summary>
+        /// <param name="lhs">The first operand; null is Python's <c>None</c>: beside None it raises for the first element it compares.</param>
+        /// <param name="rhs">The second operand; null is Python's <c>None</c>.</param>
+        /// <param name="dtype">The loop's dtype, bool or null.</param>
+        /// <param name="out">The array to write into, or null for a new one.</param>
+        /// <param name="where">The mask, or null for none.</param>
+        /// <returns><paramref name="out"/>, or an <c>NDArray&lt;bool&gt;</c> in the broadcast shape.</returns>
+        /// <exception cref="TypeError">No loop for the pair of dtypes, text beside numbers; an element beside null (<c>'>' not supported between instances of 'float' and 'NoneType'</c>).</exception>
+        /// <exception cref="IncorrectShapeException">The operands, <paramref name="out"/> or <paramref name="where"/> do not
+        ///     broadcast.</exception>
         public abstract NDArray Greater(NDArray lhs, NDArray rhs, DType dtype = null, NDArray @out = null, NDArray where = null);
+        /// <summary><c>np.greater_equal</c>: whether an element is at least the other.</summary>
+        /// <param name="lhs">The first operand; null is Python's <c>None</c>: beside None it raises for the first element it compares.</param>
+        /// <param name="rhs">The second operand; null is Python's <c>None</c>.</param>
+        /// <param name="dtype">The loop's dtype, bool or null.</param>
+        /// <param name="out">The array to write into, or null for a new one.</param>
+        /// <param name="where">The mask, or null for none.</param>
+        /// <returns><paramref name="out"/>, or an <c>NDArray&lt;bool&gt;</c> in the broadcast shape.</returns>
+        /// <exception cref="TypeError">No loop for the pair of dtypes, text beside numbers; an element beside null (<c>'>=' not supported between instances of 'float' and 'NoneType'</c>).</exception>
+        /// <exception cref="IncorrectShapeException">The operands, <paramref name="out"/> or <paramref name="where"/> do not
+        ///     broadcast.</exception>
         public abstract NDArray GreaterEqual(NDArray lhs, NDArray rhs, DType dtype = null, NDArray @out = null, NDArray where = null);
 
         // Bitwise operations — dtype (ufunc dtype=) selects the loop among

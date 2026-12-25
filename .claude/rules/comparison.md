@@ -148,6 +148,17 @@ of the two dtypes (`ComparisonKernelKey.GetComparisonType` → `np._FindCommonSc
 exactly). The binary ufuncs' weak Python int is checked against the loop dtype the same way (`ufuncs.md`). Gates: the
 `weak_scalar` tier (zero excuses), `Logic/np.comparison.WeakScalar.Test.cs`, `Ma/np.ma.StrongScalar.Test.cs`.
 
+null in a comparison is Python's `None`, in all three spellings (the six engine members take a null operand;
+`Default.CompareWithNone.cs`). NumPy compares the elements as Python objects, so `a == null` is False and `a != null` True for
+every element, and an ordering is `TypeError: '<' not supported between instances of 'float' and 'NoneType'` for the first element
+it compares: none in an empty array or under a mask that selects nothing, and `out=` is untouched. The loop runs over a bool per
+element, "is this None", in the operand's ufunc layout, so shapes, `out=`, `where=` and `dtype=` are checked as in any call. An
+OPERATOR with null on its left is the array's mirrored one (`null < a` names `'>'`, `NDArray.CompareWithNone`), a FUNCTION keeps
+its order (`np.less(null, a)` names `'<' … 'NoneType' and 'float'`), and a C# number or string beside a null array is Python's own
+pair (not mirrored). Two nulls are a 0-d True. A matrix gives a matrix, a chararray refuses all six (`comparison of non-string
+arrays`), a list array compares as the object array it is, numpy.ma's orderings and its six functions take null, and a masked
+array has no `==`. A null check is `a is null`. Gate: `Logic/ComparisonWithNullTests.cs`.
+
 The logical ufuncs `np.logical_and` / `np.logical_or` / `np.logical_xor` / `np.logical_not` are `TensorEngine.LogicalAnd`
 / `LogicalOr` / `LogicalXor` / `LogicalNot` (`Backends/Default/Logic/Default.Logical.cs`); the facades keep the
 numpy.matrix and numpy.char.chararray boundaries. NumPy's loops are bool-output only (a non-bool `dtype=` has no loop,

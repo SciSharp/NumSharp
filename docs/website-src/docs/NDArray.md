@@ -242,7 +242,7 @@ c[0] = 0;
 a[2];                        // still 999
 ```
 
-Detect views with `arr.@base is not null` (use the C# `is` pattern, not `!= null` - NDArray's `==`/`!=` operators are element-wise and return an array, not a bool). Force a copy with `.copy()` or `np.copy(arr)`.
+Detect views with `arr.@base is not null` (use the C# `is` pattern, not `!= null` - NDArray's `==`/`!=` operators are element-wise and return an array of answers, not a bool). Force a copy with `.copy()` or `np.copy(arr)`.
 
 Broadcasted arrays are a special case: they're views with stride=0 dimensions, and they're **read-only** (`Shape.IsWriteable == false`) to prevent cross-row corruption. See [Broadcasting](broadcasting.md#memory-behavior).
 
@@ -289,6 +289,8 @@ Each takes `NDArray × NDArray`, `NDArray × object`, and `object × NDArray` - 
 | `a >= b` | `a >= b` | `NDArray<bool>` |
 
 Comparisons with `NaN` return `False` (IEEE 754), just like NumPy.
+
+`null` is Python's `None`, which NumPy compares with every element: `a == null` is `False` and `a != null` is `True` for each of them, and `a < null` raises NumPy's `TypeError`. To ask whether there is an array, write `a is null`.
 
 ### Logical
 

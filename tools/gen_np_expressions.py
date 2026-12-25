@@ -52,6 +52,11 @@ namespace NumSharp
 NULL = "ArgumentNullException"
 GONE = "ObjectDisposedException"
 
+# What null, Python's None, is to a comparison: to equal and not_equal an answer, to an ordering a refusal.
+BESIDE_NONE = {"equal": "null is Python's <c>None</c>, which no element equals. Whether there is an expression at all is <c>x1 is null</c>.",
+               "not_equal": "null is Python's <c>None</c>, from which every element differs. Whether there is an expression at all is <c>x1 is not null</c>."}
+UNORDERED = "null is Python's <c>None</c>: the evaluation raises a TypeError for the first element that is compared with it."
+
 # name, factory, what it is: ufuncs and functions of one expression.
 UNARY = [
     ("absolute", "Abs", "the absolute value"), ("abs", "Abs", "the absolute value, <c>np.absolute</c> by its short name"), ("fabs", "Fabs", "the absolute value in floating point"), ("negative", "Negate", "the negated value"),
@@ -242,12 +247,16 @@ def build():
     both = ((NULL, "One of the two is null."), (GONE, "An array was disposed."))
     left, right = expression("x1", "The first operand."), expression("x2", "The second; a C# number is a literal of its type.")
     for name, factory, what, *objects in BINARY:
-        out.append(method(name, what, [left, right], f"NDExpr.{factory}(x1, x2)", throws=both[:1]))
+        # a comparison, the only function of two that takes an object on either side, has an answer beside null as well
+        compares = objects == ["lr"]
+        none = dict(remarks=BESIDE_NONE.get(name, UNORDERED), throws=()) if compares else dict(throws=both[:1])
+        out.append(method(name, what, [left, right], f"NDExpr.{factory}(x1, x2)", **none))
+        of_argument = "NDExpr.OfArgumentOrNone" if compares else "NDExpr.OfArgument"
         for side in objects[0] if objects else "":
             kind = ("NDArray", "x1", None, "The first operand, an array or a number.") if side == "r" else ("NDArray", "x2", None, "The second operand, an array or a number.")
             parameters = [kind, right] if side == "r" else [left, kind]
-            body = f"NDExpr.{factory}(NDExpr.OfArgument(x1), x2)" if side == "r" else f"NDExpr.{factory}(x1, NDExpr.OfArgument(x2))"
-            out.append(method(name, what, parameters, body, throws=both))
+            body = f"NDExpr.{factory}({of_argument}(x1), x2)" if side == "r" else f"NDExpr.{factory}(x1, {of_argument}(x2))"
+            out.append(method(name, what, parameters, body, **dict(none, throws=both[1:] if compares else both)))
     out.append(method("divmod", "the quotient rounded down and the remainder", [left, right], "NDExpr.Divmod(x1, x2)", "Two nodes: <c>var (q, r) = np.evaluate(np.divmod(x, y))</c> computes both in one pass.", "(NDExpr Quotient, NDExpr Remainder)", both[:1]))
     out.append(method("isclose", "whether they are equal within a tolerance", [expression("a", "What is compared."), expression("b", "What it is compared with; the relative tolerance is a part of it."), ("double", "rtol", "1.0E-5", "The relative tolerance."),
                                                                             ("double", "atol", "1.0E-8", "The absolute tolerance."), ("bool", "equal_nan", "false", "Whether two NaNs are close.")], "NDExpr.IsClose(a, b, rtol, atol, equal_nan)", throws=both[:1]))
@@ -261,7 +270,9 @@ def build():
     for kinds in (("NDExpr", "NDExpr", "NDExpr"), ("NDArray", "NDExpr", "NDExpr"), ("NDArray", "NDExpr", "NDArray"), ("NDArray", "NDArray", "NDExpr")):
         parameters = [(kind, n, None, text) for kind, (n, text) in zip(kinds, [condition] + either)]
         body = ", ".join(n if kind == "NDExpr" else f"NDExpr.OfArgument({n})" for kind, n, _, _ in parameters)
-        out.append(method("where", "one of two values for each element", parameters, f"NDExpr.Where({body})", throws=((NULL, "One of the three is null."),) + (() if kinds[0] == "NDExpr" else both[1:])))
+        out.append(method("where", "one of two values for each element", parameters, f"NDExpr.Where({body})", throws=((NULL, "One of the three is null."),) + (() if kinds[0] == "NDExpr" else both[1:]),
+                          remarks="Both values are computed for every element, as NumPy computes them before the call: one that raises does so although it is not chosen. Choose before the operation to keep a value from it: "
+                                  "<c>np.power(b, np.where(e &gt;= 0, e, 0))</c>." if kinds[0] == "NDExpr" else "Both values are computed for every element (see <see cref=\"where(NDExpr, NDExpr, NDExpr)\"/>)."))
     for conditions in ("NDExpr[]", "NDArray[]"):
         parameters = [(conditions, "condlist", None, "The conditions; the first that is true decides."), ("NDExpr[]", "choicelist", None, "What each of them chooses."), ("NDExpr", "@default", "null", "What is taken where none is true; null for 0.")]
         list_ = "condlist" if conditions == "NDExpr[]" else "NDExpr.OfArguments(condlist)"
@@ -308,7 +319,8 @@ def build():
     pieces = [method(name, what, [expression("x", "The text.")], f"NDExpr.{factory}(x)", **inner) for name, factory, what in STRINGS_UNARY]
     pieces += [method(name, what, [expression("a", "The text."), expression(sub, "What is looked for."), expression("start", "Where to begin; null for the beginning.", "null"), expression("end", "Where to stop; null for the end.", "null")], f"NDExpr.{factory}(a, {sub}, start, end)",
                       throws=((NULL, "The text or what is looked for is null."),), **inner) for name, factory, sub, what in STRINGS_SEARCH]
-    pieces += [method(name, what, [expression(a, "The first operand."), expression(b, "The second.")], f"NDExpr.{factory}({a}, {b})", throws=both[:1], **inner) for name, factory, what, a, b in STRINGS_BINARY]
+    pieces += [method(name, what, [expression(a, "The first operand."), expression(b, "The second.")], f"NDExpr.{factory}({a}, {b})",
+                      **(dict(throws=both[:1]) if name in ("add", "multiply") else dict(throws=(), remarks=BESIDE_NONE.get(name, UNORDERED))), **inner) for name, factory, what, a, b in STRINGS_BINARY]
     out.append("\n".join(pieces).rstrip("\n"))
     out.append("        }")
     return HEADER + "\n".join(out) + "\n    }\n}\n"

@@ -75,6 +75,11 @@ namespace NumSharp.Backends.Iteration
         /// <exception cref="Exception">NumPy's refusal.</exception>
         internal abstract NDArray OverText(DefaultEngine engine, NDArray[] operands);
 
+        /// <summary>Whether the nodes of <see cref="Expand"/> raise for some elements, or for all, whatever the dtypes are: the function
+        ///     is then computed for the elements NumPy computes it for, whether or not something reads them
+        ///     (<see cref="NDExpr.MayRaise"/>).</summary>
+        internal virtual bool MayRaise => false;
+
         /// <summary>The dtype of <see cref="OverText"/>'s answer; text when it never gives one.</summary>
         internal virtual NPTypeCode TextResult => NPTypeCode.String;
 
@@ -156,6 +161,9 @@ namespace NumSharp.Backends.Iteration
 
         /// <inheritdoc/>
         internal override bool KeepsSubclass(NDArray[] operands) => Function.KeepsSubclass(_operands[0], operands);
+
+        /// <inheritdoc/>
+        internal override bool MayRaise(IReadOnlyDictionary<NDExpr, NPTypeCode> types) => Function.MayRaise || base.MayRaise(types);
 
         /// <summary>The same call over other operands.</summary>
         /// <param name="operands">What takes the place of each, by position.</param>

@@ -1249,7 +1249,8 @@ NDArray kept = np.evaluate(NDExpr.Where(((NDExpr)a > b) & (names != "n/a"), a, 0
 
 Every operator builds the node of its NumPy function: `+ - * / %`, `& | ^`, `<< >>`, the comparisons `< > <= >= == !=`, and the unary `- + ~ !`. The other operand is an expression, an array, a matrix, a string or any C# number, on either side.
 
-- `==` and `!=` compare elements, as an array's do. Ask `expr is null` for null; `if (expr == null)` does not compile. For text beside numbers the operators answer that every element differs, where `NDExpr.Equal` raises NumPy's `TypeError`.
+- `==` and `!=` compare elements, as an array's do. For text beside numbers they answer that every element differs, where `NDExpr.Equal` raises NumPy's `TypeError`.
+- `null` is Python's `None` to a comparison: `expr == null` is `False` for every element, and `expr < null` raises NumPy's `TypeError` when it is evaluated. Ask `expr is null` whether there is an expression; `if (expr == null)` does not compile.
 - A C# number has the dtype it has beside an array: `int`, `long`, `double` and `Complex` are Python's numbers and adopt the array's dtype (`uint8 + 2` is `uint8`), and where the array is of a lower kind the narrower types keep their width (`uint8 * 0.5f` is `float32`, `uint8 * 0.5` `float64`). So does a number alone: `NDExpr.Sqrt(0.5f)` is a `float32`. `Half`, `char` and `decimal` promote like an array of their dtype.
 - A number may change from call to call without compiling anything: `np.evaluate((NDExpr)w - rate * g)` has one kernel for every `rate`. Only an integer that divides or shifts is compiled in (`x % k`, `x << k`), which makes the division two to six times faster; pass one that changes as a 0-d array.
 - `expr * matrix` does not compile: NumPy's `*` is the matrix product there, and `*` is `np.multiply` everywhere else in an expression. Write `NDExpr.Multiply(expr, m)`.

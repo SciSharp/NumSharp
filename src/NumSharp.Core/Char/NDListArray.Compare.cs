@@ -1,6 +1,7 @@
 using System;
 using NumSharp.Backends;
 using NumSharp.Backends.Iteration;
+using NumSharp.Backends.Kernels;
 using NumSharp.Backends.Strings;
 using NumSharp.Generic;
 
@@ -17,8 +18,8 @@ using NumSharp.Generic;
 // as one pair is compared (an empty broadcast compares nothing and gives an empty result). With the value on the LEFT,
 // Python's reflected operator runs (1 < lists is lists > 1), whose TypeError names '>'. A chararray beside a list array
 // is the chararray's own operator (a subclass's reflected method goes first): NumPy's "comparison of non-string
-// arrays". The C# null keeps NDArray's reference test for == / != (a 0-d bool), and an ordering against it is the
-// TypeError against None.
+// arrays". The C# null is Python's None: == / != are False / True for every list, and an ordering is the TypeError
+// against None.
 //
 // Truth. A Python list is true when it is not empty, so all / any / nonzero / astype(bool) read the lists' lengths:
 // NumPy's object reductions convert each element with PyObject_IsTrue, and their results are the bool reductions of
@@ -41,9 +42,9 @@ namespace NumSharp
 
         /// <summary>NumPy's <c>a == b</c> of two object arrays of lists: each pair compared as Python lists (equal lengths
         ///     and equal items), broadcast together.</summary>
-        /// <param name="left">The left list array (null: NDArray's reference test).</param>
-        /// <param name="right">The right list array (null: NDArray's reference test).</param>
-        /// <returns>The bool result (a 0-d one for a null operand).</returns>
+        /// <param name="left">The left list array (null: Python's <c>None</c>, which no list equals).</param>
+        /// <param name="right">The right list array (null: <c>None</c>).</param>
+        /// <returns>The bool result (a 0-d True for two nulls).</returns>
         /// <exception cref="IncorrectShapeException">The shapes do not broadcast (NumPy's ValueError text).</exception>
         public static NDArray<bool> operator ==(NDListArray left, NDListArray right) => CompareListArrays(PyCompareOp.Eq, left, right);
 
@@ -184,7 +185,7 @@ namespace NumSharp
         public static NDArray<bool> operator >=(NDArray left, NDListArray right) => CompareValue(PyCompareOp.Ge, right, left, reflected: true);
 
         /// <summary>NumPy's <c>lists == x</c> with a C# value (a <c>byte[]</c> is Python bytes, a string a Python str,
-        ///     <c>null</c> NDArray's reference test).</summary>
+        ///     <c>null</c> Python's <c>None</c>).</summary>
         /// <param name="left">The list array.</param>
         /// <param name="right">The value.</param>
         /// <returns>The bool result.</returns>
@@ -577,8 +578,8 @@ namespace NumSharp
         }
 
         /// <summary>
-        ///     The elementwise comparison of two list arrays (np.less's object loop over the broadcast operands), with
-        ///     NDArray's null rule.
+        ///     The elementwise comparison of two list arrays (np.less's object loop over the broadcast operands); null is
+        ///     Python's <c>None</c>.
         /// </summary>
         /// <param name="op">The operator.</param>
         /// <param name="left">The left operand (null: see the operators).</param>
@@ -588,15 +589,9 @@ namespace NumSharp
         /// <exception cref="TypeError">An unorderable item pair, or an ordering against null.</exception>
         private static unsafe NDArray<bool> CompareListArrays(PyCompareOp op, NDListArray left, NDListArray right)
         {
+            // The list array's elements against Python's None, or None against None.
             if (left is null || right is null)
-            {
-                if (op == PyCompareOp.Eq || op == PyCompareOp.Ne)
-                    return BoolScalar(ReferenceEquals(left, right) == (op == PyCompareOp.Eq));
-                // An ordering against None: the list array's elements against Python's None.
-                return left is null
-                    ? CompareObject(op, right, null, reflected: true)
-                    : CompareObject(op, left, null, reflected: false);
-            }
+                return left is null ? CompareNone(op, right, reflected: true) : CompareNone(op, left, reflected: false);
             left.ThrowIfDisposed();
             right.ThrowIfDisposed();
             // A Python list (a stand-in) facing an ARRAY is np.asarray'd into its items by the ufunc; two lists compare as
@@ -666,7 +661,7 @@ namespace NumSharp
         }
 
         /// <summary>
-        ///     A list array compared with a C# value (null is Python's None; == / != with null is NDArray's reference test).
+        ///     A list array compared with a C# value (null is Python's None).
         /// </summary>
         /// <param name="op">The operator as written.</param>
         /// <param name="lists">The list array.</param>
@@ -686,9 +681,6 @@ namespace NumSharp
                     throw NonStringComparison();
                 case NDArray array:
                     return CompareValue(op, lists, array, reflected);
-                case null when op == PyCompareOp.Eq || op == PyCompareOp.Ne:
-                    // NDArray's rule for the C# null: a reference test, a 0-d bool.
-                    return BoolScalar(ReferenceEquals(lists, null) == (op == PyCompareOp.Eq));
                 case null:
                     return CompareNone(op, lists, reflected);
             }
@@ -706,18 +698,14 @@ namespace NumSharp
         /// <param name="reflected">True when the array was the LEFT operand (Python's reflected comparison runs).</param>
         /// <returns>The bool result.</returns>
         /// <exception cref="IncorrectShapeException">The shapes do not broadcast.</exception>
-        /// <exception cref="TypeError">The first pair's ordering.</exception>
-        /// <exception cref="ArgumentNullException">An ordering with a null list array.</exception>
+        /// <exception cref="TypeError">The first pair's ordering, a null operand's (<c>None</c>) included.</exception>
         private static NDArray<bool> CompareValue(PyCompareOp op, NDListArray lists, NDArray array, bool reflected)
         {
+            // A null list array is None, and None beside an array is the array's own comparison.
             if (lists is null)
-            {
-                // A null list array beside an array: NDArray's rule for the C# null, a reference test (never equal to an
-                // array), and no ordering.
-                if (op == PyCompareOp.Eq || op == PyCompareOp.Ne)
-                    return BoolScalar((array is null) == (op == PyCompareOp.Eq));
-                throw new ArgumentNullException(nameof(lists));
-            }
+                return reflected ? NDArray.CompareWithNone(NumPyOp(op), array, null) : NDArray.CompareWithNone(NumPyOp(op), null, array);
+            if (array is null)
+                return CompareNone(op, lists, reflected);
             if (array is NDCharArray)
                 throw NonStringComparison();
             lists.ThrowIfDisposed();
@@ -781,18 +769,25 @@ namespace NumSharp
             return result.IntoGeneric<bool>();
         }
 
-        /// <summary>A list array ordered against Python's None (the C# null): CPython's TypeError for the first element, an
-        ///     empty result for an empty array.</summary>
+        /// <summary>A list array against Python's None (the C# null): no list equals it, and an ordering is CPython's TypeError for
+        ///     the first element, an empty result for an empty array.</summary>
         /// <param name="op">The operator as written.</param>
-        /// <param name="lists">The list array.</param>
+        /// <param name="lists">The list array, or null for None on both sides.</param>
         /// <param name="reflected">True when None was the LEFT operand.</param>
-        /// <returns>An empty bool result.</returns>
+        /// <returns>The bool result: False (<c>==</c>) or True (<c>!=</c>) for every element, 0-d for two nulls.</returns>
         /// <exception cref="TypeError">The first element's ordering.</exception>
         private static NDArray<bool> CompareNone(PyCompareOp op, NDListArray lists, bool reflected)
         {
+            if (lists is null)
+                return NDArray.CompareWithNone(NumPyOp(op), null, null);
             lists.ThrowIfDisposed();
-            if (lists.size == 0)
-                return new NDArray<bool>(lists.Ids.Shape.KeepOrder(), false);
+            if (op == PyCompareOp.Eq || op == PyCompareOp.Ne || lists.size == 0)
+            {
+                var result = new NDArray<bool>(lists.Ids.Shape.KeepOrder(), false);
+                if (lists.size > 0)
+                    result.fill(op == PyCompareOp.Ne);
+                return result;
+            }
             var called = reflected ? Reflected(op) : op;
             throw new TypeError($"'{Symbol(called)}' not supported between instances of 'list' and 'NoneType'");
         }
@@ -801,15 +796,17 @@ namespace NumSharp
         /// <returns>The exception.</returns>
         private static TypeError NonStringComparison() => new TypeError("comparison of non-string arrays");
 
-        /// <summary>A fresh 0-d bool array holding <paramref name="value"/> (the result of NDArray's null rule), created typed
-        ///     so no untyped wrapper is left holding a reference.</summary>
-        /// <param name="value">The value.</param>
-        /// <returns>The 0-d array.</returns>
-        private static NDArray<bool> BoolScalar(bool value)
+        /// <summary>The ufunc of a Python comparison, for a pair in which no list takes part.</summary>
+        /// <param name="op">The operator.</param>
+        /// <returns>The same comparison as the engine names it.</returns>
+        private static ComparisonOp NumPyOp(PyCompareOp op) => op switch
         {
-            var result = new NDArray<bool>(Shape.NewScalar(), false);
-            result.fill(value);
-            return result;
-        }
+            PyCompareOp.Eq => ComparisonOp.Equal,
+            PyCompareOp.Ne => ComparisonOp.NotEqual,
+            PyCompareOp.Lt => ComparisonOp.Less,
+            PyCompareOp.Le => ComparisonOp.LessEqual,
+            PyCompareOp.Gt => ComparisonOp.Greater,
+            _ => ComparisonOp.GreaterEqual,
+        };
     }
 }
