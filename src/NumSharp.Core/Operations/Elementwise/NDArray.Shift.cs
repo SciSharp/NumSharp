@@ -23,9 +23,21 @@ namespace NumSharp
         /// Shifts bits of <paramref name="lhs"/> left by <paramref name="rhs"/>.
         /// Broadcast-aware.
         /// </summary>
+        /// <param name="lhs">The values.</param>
+        /// <param name="rhs">The shift counts.</param>
+        /// <returns>A new array in the operands' common dtype; an <see cref="NDMatrix"/> when the counts are one, as NumPy's
+        ///     <c>a &lt;&lt; m</c>.</returns>
+        /// <exception cref="TypeError">An operand is not of integers.</exception>
+        /// <exception cref="IncorrectShapeException">The operands do not broadcast.</exception>
+        /// <exception cref="ValueError">The counts are a matrix and the result has more than two axes longer than 1 (<c>shape too large
+        ///     to be a matrix.</c>).</exception>
+        /// <remarks>The matrix is found at run time, as np.* functions find it, where every other operator has an overload for one:
+        ///     <c>array &lt;&lt; matrix</c> has to be declared here, and beside such an overload <c>array &lt;&lt; 2</c> would bind to it, because
+        ///     C# converts a number to a matrix as readily as to an array.</remarks>
+        [SubclassAware]
         public static NDArray operator <<(NDArray lhs, NDArray rhs)
         {
-            return lhs.TensorEngine.LeftShift(lhs, rhs);
+            return rhs is NDMatrix ? np.left_shift(lhs, rhs) : lhs.TensorEngine.LeftShift(lhs, rhs);
         }
 
         /// <summary>
@@ -70,9 +82,17 @@ namespace NumSharp
         /// Logical shift for unsigned types, arithmetic shift for signed types.
         /// Broadcast-aware.
         /// </summary>
+        /// <param name="lhs">The values.</param>
+        /// <param name="rhs">The shift counts.</param>
+        /// <returns>A new array in the operands' common dtype; an <see cref="NDMatrix"/> when the counts are one
+        ///     (<see cref="operator &lt;&lt;(NDArray, NDArray)"/> says why at run time).</returns>
+        /// <exception cref="TypeError">An operand is not of integers.</exception>
+        /// <exception cref="IncorrectShapeException">The operands do not broadcast.</exception>
+        /// <exception cref="ValueError">The counts are a matrix and the result has more than two axes longer than 1.</exception>
+        [SubclassAware]
         public static NDArray operator >>(NDArray lhs, NDArray rhs)
         {
-            return lhs.TensorEngine.RightShift(lhs, rhs);
+            return rhs is NDMatrix ? np.right_shift(lhs, rhs) : lhs.TensorEngine.RightShift(lhs, rhs);
         }
 
         /// <summary>

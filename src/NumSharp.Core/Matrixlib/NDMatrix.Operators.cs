@@ -832,19 +832,19 @@ namespace NumSharp
         public static NDMatrix operator !(NDMatrix operand) => Elementwise(!(NDArray)operand, operand);
 
         /// <summary>Elementwise left shift with broadcasting, returned as a matrix (NumPy's <c>matrix &lt;&lt; x</c>).
-        ///     C# requires the left operand of a shift operator to be the declaring type, so there is no
-        ///     (array, matrix) form: write <c>np.asmatrix(np.left_shift(a, m))</c>.</summary>
+        ///     C# requires the left operand of a shift operator to be the declaring type, so <c>array &lt;&lt; matrix</c> is
+        ///     <see cref="NDArray"/>'s operator: it gives a matrix too, in a variable of the type NDArray.</summary>
         /// <param name="left">The values.</param>
         /// <param name="right">The shift counts.</param>
         /// <returns>The result as a matrix (a view of the computed array).</returns>
         /// <exception cref="IncorrectShapeException">The operands do not broadcast.</exception>
         /// <exception cref="ValueError">The broadcast result has more than two axes longer than 1.</exception>
         [NDScoped]
-        public static NDMatrix operator <<(NDMatrix left, NDMatrix right) => Elementwise((NDArray)left << (NDArray)right, left, right);
+        public static NDMatrix operator <<(NDMatrix left, NDMatrix right) => Elementwise(left.TensorEngine.LeftShift(left, right), left, right);
 
         /// <inheritdoc cref="operator &lt;&lt;(NDMatrix, NDMatrix)"/>
         [NDScoped]
-        public static NDMatrix operator <<(NDMatrix left, NDArray right) => Elementwise((NDArray)left << right, left, right);
+        public static NDMatrix operator <<(NDMatrix left, NDArray right) => Elementwise(left.TensorEngine.LeftShift(left, right), left, right);
 
         /// <inheritdoc cref="operator &lt;&lt;(NDMatrix, NDMatrix)"/>
         [NDScoped]
@@ -858,11 +858,11 @@ namespace NumSharp
         /// <exception cref="IncorrectShapeException">The operands do not broadcast.</exception>
         /// <exception cref="ValueError">The broadcast result has more than two axes longer than 1.</exception>
         [NDScoped]
-        public static NDMatrix operator >>(NDMatrix left, NDMatrix right) => Elementwise((NDArray)left >> (NDArray)right, left, right);
+        public static NDMatrix operator >>(NDMatrix left, NDMatrix right) => Elementwise(left.TensorEngine.RightShift(left, right), left, right);
 
         /// <inheritdoc cref="operator &gt;&gt;(NDMatrix, NDMatrix)"/>
         [NDScoped]
-        public static NDMatrix operator >>(NDMatrix left, NDArray right) => Elementwise((NDArray)left >> right, left, right);
+        public static NDMatrix operator >>(NDMatrix left, NDArray right) => Elementwise(left.TensorEngine.RightShift(left, right), left, right);
 
         /// <inheritdoc cref="operator &gt;&gt;(NDMatrix, NDMatrix)"/>
         [NDScoped]
