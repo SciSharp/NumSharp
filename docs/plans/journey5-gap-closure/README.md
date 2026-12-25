@@ -58,7 +58,7 @@ Of the 790 candidate wins on historical inputs, 586 were losses for the paired b
 
 ## Repeatability and remaining performance gaps
 
-Of the 186 primary calls below 1×, **110 also lost in the reverse-order check**. Of those 110, 93 were sorts, seven were `cbrt`, five were `conjugate`, two each were `clip` and `rint`, and one was `negative`. The worst repeated result was the Windows .NET 8 sort of 16,384 float64 values drawn from a small set (0.298× and 0.299×). Full-width 32-bit integers and low-cardinality float arrays are the next sorting targets.
+Of the 186 primary calls below 1×, **110 also lost in the reverse-order check**. Of those 110, 93 were sorts, seven were `cbrt`, five were `conjugate`, two each were `clip` and `rint`, and one was `negative`. The worst repeated result was the Windows .NET 8 sort of 16,384 float64 values drawn from a small set (0.298× and 0.299×). The [sorting follow-up](../journey5-sort93/README.md) replays all 93 with the same input hashes and tracks the remaining cases.
 
 The final confirmation covered 489 native calls. It included every call below NumPy and every gain below 0.82×, using 13 rounds of at least 4 ms target duration in reverse traversal. **15 also measured below 0.82× baseline in this repeat.** All 15 beat NumPy in both runs. These include reversed float64 `rint` and Boolean `conjugate` on Fortran and transposed views. The measurements also flagged paths outside the changed kernels. A follow-up needs isolated, interleaved timings to attribute those differences. Filter [controls.csv](controls.csv) on both `after` and `confirm_ratio` below 1 for the repeated losses to NumPy, or both `gain` and `confirm_gain` below 0.82 for the regression flags.
 
