@@ -11,8 +11,8 @@ NumSharp 0.82.0 speeds up the default engine from a single broadcast row to a so
 - **Casts out of an `NDArray`** - `(double[])a`, `(int[][])a`, `(float[,])a`, `(List<List<double>>)a`, `(Span<float>)a` and `(NDArray[])a`, with numbers converted as `astype` converts them and text kept as text.
 - **Formulas in NumPy's spelling** - given `NDExpr x = a`, standardize a whole array with `np.evaluate((x - np.mean(x)) / np.std(x))`. A reduction can stand anywhere in the formula. An expression can return several arrays and share work between them.
 - **New documentation** - the Articles section with the whole NumSharp series (eight articles), Karpathy's microGPT side by side with its C# twin, the new home page and a Casts and conversions page.
-- **11 breaking changes** across the 478 commits on the release branch since 0.81.0. If you call `NDExpr.Var(x, 1)` or `NDExpr.Std(x, 1)`, read the migration notes below - `1` now names the axis.
-- **1,160,489 NumPy 2.5.4 oracle test cases** (0.81.0 had 1,122,248) and **22,333 test methods** (0.81.0 had 21,115).
+- **15 breaking changes** across the 493 commits on the release branch since 0.81.0. Comparing an array with `null` and calling a function on plain C# numbers now follow NumPy. If you call `NDExpr.Var(x, 1)` or `NDExpr.Std(x, 1)`, read the migration notes below - `1` now names the axis.
+- **1,160,489 NumPy 2.5.4 oracle test cases** (0.81.0 had 1,122,248) and **22,374 test methods** (0.81.0 had 21,115).
 
 #### 🪶 More speed, fewer managed bytes
 
@@ -81,7 +81,7 @@ The next two tables show NumPy time divided by NumSharp time, before → after. 
 ### 📊 Dashboards & Docs
 
 - **[Supported Features Dashboard](https://scisharp.github.io/NumSharp/docs/coverage-support-dashboard.html)** - 538 / 559 headline APIs available (96.2%), 539 with oracle evidence, and 2,747 / 3,908 across the whole catalog (70.3%). The dashboard counts an extra overload as a signature difference. Adding `NDExpr` overloads to 143 previously exact matches brings the exact-signature count from 368 to 225.
-- **[Tests & Oracle Dashboard](https://scisharp.github.io/NumSharp/docs/tests-oracle-dashboard.html)** - 1,160,489 committed NumPy 2.5.4 oracle test cases over 1,455 operations and 22,333 test method declarations.
+- **[Tests & Oracle Dashboard](https://scisharp.github.io/NumSharp/docs/tests-oracle-dashboard.html)** - 1,160,489 committed NumPy 2.5.4 oracle test cases over 1,455 operations and 22,374 test method declarations.
 - **[Benchmark Dashboard](https://scisharp.github.io/NumSharp/docs/benchmarks-dashboard.html)** - benchmark evidence for 441 of 520 benchmarkable APIs, as in 0.81.0.
 - **[Documentation site](https://scisharp.github.io/NumSharp/)** - new pages and sections.
   - [Home page](https://scisharp.github.io/NumSharp/) - "Write NumPy in C#." over a NumPy / C# editor whose Pick / Crazier picker steps through real programs by topic, each pair printing the same bytes under NumPy and NumSharp, then the interactive integrations picture and a documentation map.
@@ -319,8 +319,8 @@ The next two tables show NumPy time divided by NumSharp time, before → after. 
 <summary>How to read the numbers and reproduce the comparisons</summary>
 
 - **Ratios.** Groups use geometric means. Arrows show before → after. A range such as 1.35×–2.47× spans different results. Individual calls can trail NumPy even if their group leads.
-- **Overview.** The [1,034-call replay](https://github.com/SciSharp/NumSharp/blob/78ee35aaf9b214d665f9b604e7eae733d936b2bd/docs/plans/journey5-fresh15.md#paired-results) compared two builds during development, `45e8d06e` and `ee6721bf`. Each of the 15 groups, two machines and two runtimes has equal weight in the 1.38× → 2.40× result. The layout sweep is separate.
-- **Memory.** The [43-operation study](https://github.com/SciSharp/NumSharp/blob/78ee35aaf9b214d665f9b604e7eae733d936b2bd/docs/plans/cross-host-kernel-cases.csv) uses 2,651 Windows cases measured on both runtimes. The [37-operation study](https://github.com/SciSharp/NumSharp/blob/78ee35aaf9b214d665f9b604e7eae733d936b2bd/docs/plans/cross-host-optimization-timings.csv) uses 1,482 qualifying cases per configuration, excluding rechecks. Each operation contributes equally after averaging its cases geometrically. Both compare earlier and revised kernels in the same study. Managed bytes cover the timing thread and exclude native buffers.
+- **Overview.** The [1,034-call replay](https://github.com/SciSharp/NumSharp/blob/47ddb53edf6967702b9fde387555a8e215a90c81/docs/plans/journey5-fresh15.md#paired-results) compared two builds during development, `45e8d06e` and `ee6721bf`. Each of the 15 groups, two machines and two runtimes has equal weight in the 1.38× → 2.40× result. The layout sweep is separate.
+- **Memory.** The [43-operation study](https://github.com/SciSharp/NumSharp/blob/47ddb53edf6967702b9fde387555a8e215a90c81/docs/plans/cross-host-kernel-cases.csv) uses 2,651 Windows cases measured on both runtimes. The [37-operation study](https://github.com/SciSharp/NumSharp/blob/47ddb53edf6967702b9fde387555a8e215a90c81/docs/plans/cross-host-optimization-timings.csv) uses 1,482 qualifying cases per configuration, excluding rechecks. Each operation contributes equally after averaging its cases geometrically. Both compare earlier and revised kernels in the same study. Managed bytes cover the timing thread and exclude native buffers.
 - **Hardware.** Windows used a Core i9-13900K. Linux used a Xeon Platinum 8269CY. AVX denotes a second Linux machine, a Xeon E5-2690 v2 without AVX2 or FMA. Function timings below use .NET 10 on Linux unless marked otherwise.
 
 </details>
@@ -334,6 +334,7 @@ The next two tables show NumPy time divided by NumSharp time, before → after. 
   - `Min` / `Max` along an empty axis raise NumPy's `ValueError` and `Mean` is NaN (they returned the fold's seed).
   - Axis and flat reductions check the shape of `out=` with NumPy's reduction texts and honour `casting=` (a (2, 4) `out` received four sums twice).
   - Nodes with no NumPy loop raise `TypeError`, and `np.real` / `np.imag` of a literal stay weak (`np.real(7) + uint8` is uint8).
+  - `argmax` and `argmin` of text check the exact shape of `out=` and raise NumPy's error.
 - Text to decimal parses the exact decimal on every route (`astype`, `np.array(texts, decimal)`, element stores, the `(decimal)` cast of a text scalar). "0.3" is 0.3 (it was 0.2999999999999999888977697537), "1.50" keeps its scale and `decimal.MaxValue`'s text parses (it raised `OverflowException`).
 - A disposed array refuses every conversion out of it - the new casts, `(Array)`, `(string)` and the implicit `NDArray<T>` to `ArraySlice<T>`, `NDArray` to `NDMaskedArray` and to `NDExpr` - with `ObjectDisposedException` (they read whatever array reused the buffer). The scalar casts stay unchecked for speed.
 - Machines without AVX or SIMD - float sums and means keep NumPy's pairwise tree (`np.nansum` of a long run of 1e20, 1, -1e20, ... is NumPy's 306), integer sums and products along an axis wrap at the integer's width (they accumulated in double, saturating on overflow and losing bits past 2^53), shifts and the polynomial helpers run their scalar loops, and `np.square` of a complex NaN keeps NumPy's sign and payload. The oracle passes with AVX-512 off, 512-bit vectors preferred, AVX off and hardware intrinsics off.
@@ -353,6 +354,10 @@ The next two tables show NumPy time divided by NumSharp time, before → after. 
 - `np.nan_to_num` leaves an infinity supplied as the replacement for a NaN alone. `np.quantile` and `np.percentile` with a 0-d `q` preserve a float16 or float32 input NaN's dtype and bits.
 - `np.expm1` and `np.log10` near complex cancellation - all 60 Windows `expm1` discrepancies now match NumPy byte for byte. The eight Linux `log10` cases are within four ULP (up to 345 before).
 - `np.nditer` in `K` order walks the right axis when only some operands are reversed. `np.logical_and`, `np.logical_or`, `np.logical_xor` and `np.power(x, 1)` preserve NumPy's output order.
+- `ndarray.resize` works right after a view was dropped without `Dispose()`. When the buffer still counts as shared, `resize` asks the garbage collector whether anything uses it and refuses only while a view is in use, as NumPy does. 0.81.0 refused until a collection had run. Asking costs 0.16 ms or more, so dispose the views in a loop that resizes. In a Debug build .NET keeps a method's temporaries until it returns, so a view dropped by the method that resizes still counts there.
+- `np.einsum` calls that sum nothing follow NumPy's own loop bit for bit. `-0.0 * 1.0` gives `0.0`, complex products are rounded one by one and three float16 operands are multiplied in float32.
+- `array << matrix` and `array >> matrix` give a matrix. `np.array_repr`, `np.array_str` and `np.array2string` print a matrix as `matrix(...)` and a chararray without its trailing blanks.
+- `np.gcd` and `np.lcm` name a C# number's class as NumPy does when they have no loop for the other operand (`_PyLongDType`, it was `Int32DType`).
 - **NumSharp.Interop.OpenBLAS** - `np.dot`, `np.inner` and the other products keep a copied or cast operand alive until the native call returns. A collection during a product with a reversed input could silently change the answer.
 - `NDArray` - one finalizer per owned buffer, none per view. `Dispose()` still releases a reference immediately. With eight threads creating transpose views under workstation GC, throughput rose from 1,870 to 61,650 views per millisecond.
 
@@ -375,6 +380,10 @@ The next two tables show NumPy time divided by NumSharp time, before → after. 
 - `np.evaluate` follows the C# operand types of the separate calls. An int8 array times `2f` now gives float32 (it was float64). Use `2.0` for double precision. `NDExpr.Select` requires Boolean conditions, so compare a numeric condition with zero first.
 - `NumSharp.Backends.Iteration.DelegateSlots` is removed. An expression keeps its own delegates. Remove calls to register, count or clear global slots.
 - Results combining a Fortran-order array with a stepped or reversed C-order view can now be C-contiguous. This changes strides, flags and the order of `ravel('K')`. Choose `'C'` or `'F'` explicitly when the reading order matters.
-- `resize(refcheck: true)` can still refuse after a view goes out of scope. Dispose views before resizing their owner. Waiting for a collection no longer releases a dropped view's counted reference.
+- C# numbers without an array are NumPy scalars under NEP 50. `int`, `long`, `double` and `Complex` count as Python's numbers, `2.5f` as `np.float32(2.5)` and `(short)3` as `np.int16(3)`. `np.square(100000)` is 10000000000 in int64 (it was 1410065408 in int32), `np.add(2.5f, 1)` is float32 (it was float64) and `np.equal(0.1f, 0.1)` is True (it was False). A number beside an array is unchanged.
+- `np.mod(NDArray, float)` and `np.remainder(NDArray, float)` are removed, so `np.mod(ints, 3)` keeps the integer dtype (it was float64). A call with a `float` still compiles.
+- Comparing an array with `null` follows Python's `None`. `a == null` is False for each element (it was a single False), `a < null` raises `TypeError` (it was False) and `np.equal(a, null)` answers per element (it threw `NullReferenceException`). Check a variable with `a is null`.
+- `np.evaluate` computes both values of a choice for every element, as NumPy's statements do. This covers `np.where`, `np.select`, `NDExpr.Where`, `If`, `Switch`, `Coalesce` and the others. An integer raised to a negative power raises even where it is not chosen, and a delegate runs for every element. Guard the value first, as in `np.where(e >= 0, np.power(b, np.where(e >= 0, e, 0)), 0)`. A `where=` of the call masks only the last operation.
+- An operator in an expression belongs to the class of its operands. `(NDExpr)m * q` over a matrix is the matrix product (it was the product of the elements) and `(NDExpr)t * 2` over a chararray repeats its text (it raised `TypeError`). Use `NDExpr.Multiply(m, q)` for the elements. An expression over a matrix returns a matrix (it returned a plain array).
 
 </details>
