@@ -245,14 +245,15 @@ namespace NumSharp.Backends
         /// <param name="y">The first operand.</param>
         /// <param name="x">The second operand.</param>
         /// <returns>The float loop dtype (decimal for a decimal operand, NumSharp's extension).</returns>
-        /// <remarks>Two strong operands — arrays, strong 0-d arrays (an element read, <c>np.array(x)</c>), or two literals —
+        /// <remarks>Two strong operands — arrays, strong 0-d arrays (an element read, <c>np.array(x)</c>), or two C# numbers of
+        ///     which Python's own is neither or each (<see cref="NDArray.WeakOperands"/>) —
         ///     take NumPy's loop-list rule: the first float loop BOTH inputs cast to safely (<c>uint8 × int8</c> is the
         ///     <c>ee->e</c> float16 loop, where <c>result_type</c>'s int16 would give float32; the oracle's arctan2 cells
         ///     and the relayout tier's 0-d views pin it).</remarks>
         private static NPTypeCode PromoteATan2Binary(NDArray y, NDArray x)
         {
             // Only a lone weak literal adopts the strong operand's dtype-kind; any other pair keeps the loop-list rule.
-            bool yw = y.WasPythonLiteral, xw = x.WasPythonLiteral;
+            var (yw, xw) = NDArray.WeakOperands(y, x);
             if (yw == xw)
                 return PromoteATan2Binary(y.GetTypeCode, x.GetTypeCode);
             return PromoteATan2Single(np._FindCommonType(y, x));

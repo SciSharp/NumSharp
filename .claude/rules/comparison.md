@@ -138,8 +138,9 @@ the float16 / float32 narrow (an int past 2^53 rounds twice, overflow is inf), c
 `np.greater(f32 [0.1, 0.5], 0.1)` is `[False, True]` and `== 0.1` `[True, False]`, and `np.float32(0.1) > 0.1` is False,
 as NumPy's. Every other 0-d operand is a NumPy scalar or 0-d array and compares STRONG: an element read, a reduction
 result, `np.array(0.1)` (`np.greater(f32, np.array(0.1))` is `[True, True]`), `NDArray.Scalar`, a `Half` / `char` /
-`decimal` value; a bool literal is a Python bool (strong, the lowest kind, so no answer changes); two literals keep the
-strong promotion of their C# dtypes. The `object` operator overloads read a boxed C# number as the literal
+`decimal` value; a bool literal is a Python bool (strong, the lowest kind, so no answer changes). Of two C# numbers `int`,
+`long`, `double` and `Complex` are the weak ones (`NDArray.WeakOperands`, `ufuncs.md`: `np.equal(0.1f, 0.1)` is True). The `object`
+operator overloads read a boxed C# number as the literal
 (`NDArray.OperatorOperand`: `x > (object)0.1` is `x > 0.1`). An integer array against an in-range integer 0-d operand of
 another width is re-packed into the array's dtype (NumPy's `special_integer_comparisons` in-range branch for a Python
 int, the exact promoted compare's answers for a strong one: values unchanged, the same-dtype kernel runs). numpy.ma stays

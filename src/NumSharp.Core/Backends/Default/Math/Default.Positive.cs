@@ -25,7 +25,7 @@ namespace NumSharp.Backends
         ///     broadcast.</exception>
         public override NDArray Positive(NDArray nd, DType dtype = null, NDArray @out = null, NDArray where = null)
         {
-            NPTypeCode? typeCode = UfuncLoopCode(dtype, "positive", nd, null, @out, where);
+            NPTypeCode? typeCode = UfuncLoopCode(dtype ?? NDArray.LoopOfInt(nd), "positive", nd, null, @out, where);
             // positive has no string loop; the identity copy below would otherwise hand a string array back.
             Strings.NDStringUfuncs.ThrowIfUnary("positive", nd, typeCode);
             ValidatePositiveLoop(nd.GetTypeCode, typeCode);

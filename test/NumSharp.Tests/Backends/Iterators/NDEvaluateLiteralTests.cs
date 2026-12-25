@@ -193,14 +193,11 @@ namespace NumSharp.Tests.Backends.Iterators
         }
 
         /// <summary>
-        ///     A literal that nothing beside it gives a dtype has the one of its C# type, as in the statement: 1.5f * 1.5f and
-        ///     sqrt(1.5f) are float32, and leave a float32 array one. An int past int64 is Python's there: no loop takes it beside
-        ///     another int.
+        ///     Numbers alone have the dtype of the statement: 1.5f * 1.5f and sqrt(1.5f) are float32, and leave a float32 array one, and
+        ///     so does 1.5f * 2, since <c>int</c> and <c>double</c> are Python's numbers, which take the other's dtype.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception when a number alone is widened to int64 or
-        ///     float64.</exception>
-        /// <remarks>NumPy has <c>int</c> and <c>double</c> alone, whose own dtypes are int64 and float64. <c>np.add(5, 2**64 - 1)</c> is
-        ///     its OverflowError.</remarks>
+        /// <exception cref="Exception">The assertion framework's failure exception for a pair whose expression is another dtype, value or
+        ///     refusal than its statement (<c>NumbersWithoutAnArrayTests</c> holds the statements to NumPy).</exception>
         [NDScoped]
         [TestMethod]
         public void ANumberAlone_HasTheDtypeOfItsStatement()
@@ -230,7 +227,9 @@ namespace NumSharp.Tests.Backends.Iterators
             NDArray f4 = np.array(new[] { 0.5f, 1.5f, 2.5f });
             float k = 0.5f;
             np.evaluate(NDExpr.Sqrt(k) * f4 + (NDExpr)k * k).dtype.Should().Be(np.float32, "a formula of float numbers over a float32 array");
-            Outcome(() => np.evaluate((NDExpr)5 + ulong.MaxValue)).Should().Be("OverflowError: Python int too large to convert to C long");
+            np.evaluate((NDExpr)k * 2 * f4).dtype.Should().Be(np.float32, "np.float32(0.5) * 2 is a float32");
+            Outcome(() => np.evaluate((NDExpr)5 + ulong.MaxValue)).Should().Be(Outcome(() => np.add(5, ulong.MaxValue)), "np.add(5, np.uint64(2**64 - 1)) is uint64, and 4");
+            Outcome(() => np.evaluate((NDExpr)(sbyte)3 + 1000)).Should().Be("OverflowError: Python integer 1000 out of bounds for int8");
         }
 
         /// <summary>

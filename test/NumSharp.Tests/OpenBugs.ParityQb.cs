@@ -854,16 +854,17 @@ namespace NumSharp.Tests
         // ------------------------------------------------------------------
 
         /// <summary>
-        ///     C#'s better-conversion rule prefers <c>float</c> over <c>double</c> (and over a user-defined conversion to
-        ///     <c>NDArray</c>) for an <c>int</c> / <c>long</c> / <c>uint</c> / <c>short</c> / <c>byte</c> argument, so the
-        ///     <c>float</c> overloads <c>np.mod(NDArray, float)</c> and <c>np.remainder(NDArray, float)</c> capture every
-        ///     integer literal: <c>np.mod(np.array([7, -7]), 3)</c> is float64 <c>[1.0, 2.0]</c> (NumPy: int64 <c>[1, 2]</c>,
-        ///     the Python int is weak); int8 / uint8 / bool arrays give float32; <c>np.mod([5], 0)</c> is NaN (NumPy's integer
-        ///     loop: 0); <c>np.mod([16777217, 33554435], 16777217)</c> is <c>[1.0, 3.0]</c> (NumPy <c>[0, 1]</c>: the divisor
-        ///     rounded to 16777216f). The <c>%</c> operator is right. (np.arange's float overload is QB-02; np.linspace has
+        ///     Regression pin (fixed 2026-12-25): <c>np.mod(NDArray, float)</c> and <c>np.remainder(NDArray, float)</c> are gone, one
+        ///     NumPy signature each. C#'s better-conversion rule prefers <c>float</c> over <c>double</c> (and over a user-defined
+        ///     conversion to <c>NDArray</c>) for an <c>int</c> / <c>long</c> / <c>uint</c> / <c>short</c> / <c>byte</c> argument, so
+        ///     they captured every integer literal: <c>np.mod(np.array([7, -7]), 3)</c> was float64 <c>[1.0, 2.0]</c> (NumPy: int64
+        ///     <c>[1, 2]</c>, the Python int is weak); int8 / uint8 / bool arrays gave float32; <c>np.mod([5], 0)</c> was NaN (NumPy's
+        ///     integer loop: 0); <c>np.mod([16777217, 33554435], 16777217)</c> was <c>[1.0, 3.0]</c> (NumPy <c>[0, 1]</c>: the divisor
+        ///     rounded to 16777216f). The <c>%</c> operator was right. (np.arange's float overload was QB-02; np.linspace has
         ///     no float overload, so its integer literals stay exact Python ints: <c>np_linspace_ArrayBounds_Test</c>.)
+        ///     More of it: <c>NumbersWithoutAnArrayTests.Mod_TakesAnInteger</c>.
         /// </summary>
-        [TestMethod, OpenBugs(IssueUrl = "parity-qa-QB29")]
+        [TestMethod]
         public void ParityQb_QB29_IntegerLiterals_DoNotBindTheFloatOverloads()
         {
             using var a = np.array(new long[] { 7, -7 });

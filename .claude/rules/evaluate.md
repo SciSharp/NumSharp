@@ -425,8 +425,9 @@ ambiguity text). `Real` / `Imag` of a weak
 literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, as `np.real(7)` is the Python int 7:
 `np.real(7) + uint8` is uint8); of a strong literal (float16, decimal, char) it stays a node.
 
-- A LITERAL KEEPS ITS C# TYPE (`ConstNode.Own`; `int` counts as int64). It matters where the array's kind is lower, so that there
-  is no dtype to adopt: the two-operand ufuncs' table gives the number its own width (`bool * (short)2` int16, `int8 * 2f`
+- A LITERAL KEEPS ITS C# TYPE (`ConstNode.Own`; `int` counts as int64). Between two literals the types decide
+  (`NDExprTypeInfo.IsNumber`, `np.CommonNumberType`: `1.5f * 2` is float32, `ufuncs.md`). Beside an array it matters where the array's
+  kind is lower, so that there is no dtype to adopt: the two-operand ufuncs' table gives the number its own width (`bool * (short)2` int16, `int8 * 2f`
   float32), and `BinaryNode` / `MinMaxNode` read that table (`NDExprTypeRules.PromoteUfunc`); `np.where`, `np.clip` and
   `np.select` use np.result_type, `int64` and `float64` (`PromoteMixed`). An int past int64 is refused beside a bool array in
   every two-operand ufunc, comparisons included (`CheckIntBesideBool`).

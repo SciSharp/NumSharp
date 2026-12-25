@@ -1180,8 +1180,11 @@ namespace NumSharp
         ///     <para>
         ///     Library code that means a Python number must pass a literal-marked operand (a C# number through the implicit
         ///     conversion, or <see cref="NDArray.PythonLiteral{T}(T)"/>), never <see cref="NDArray.Scalar{T}(T)"/>, which is
-        ///     a strong NumPy scalar. Two C# literals promote between their own C# dtypes (NumSharp's reading: NumPy would
-        ///     give its default int64 / float64 / complex128 for two Python scalars).
+        ///     a strong NumPy scalar.
+        ///     </para>
+        ///     <para>
+        ///     Two C# numbers have no array to decide for them, and their types do (<see cref="CommonNumberType"/>):
+        ///     <c>np.add(int.MaxValue, 1)</c> is an int64, <c>np.add(2.5f, 1)</c> a float32.
         ///     </para>
         /// </remarks>
         [MethodImpl(Optimize)]
@@ -1189,6 +1192,9 @@ namespace NumSharp
         {
             var lscalar = firstNDArray.Shape.IsScalar;
             var rscalar = secondNDArray.Shape.IsScalar;
+            if (firstNDArray.WasNumber && secondNDArray.WasNumber)
+                return CommonNumberType(firstNDArray.GetTypeCode, secondNDArray.GetTypeCode);
+
             // NEP 50: only a Python scalar is weak. The literal mark is set on 0-d arrays only, by the implicit conversions
             // of the C# number types; any other 0-d array is a NumPy scalar or 0-d array, which NumPy 2 promotes strongly.
             var lweak = lscalar && firstNDArray.WasPythonLiteral;
@@ -1201,11 +1207,34 @@ namespace NumSharp
                     ? _FindCommonArrayScalarType(secondNDArray.GetTypeCode, firstNDArray.GetTypeCode)
                     : _FindCommonArrayScalarType(firstNDArray.GetTypeCode, secondNDArray.GetTypeCode);
             else if (lscalar && rscalar)
-                // Two strong 0-d arrays, or two C# literals: the strong table with the 0-d key order it always used.
+                // Two strong 0-d arrays: the strong table with the 0-d key order it always used.
                 result = _FindCommonScalarType(firstNDArray.GetTypeCode, secondNDArray.GetTypeCode);
             else
                 result = _FindCommonArrayType(firstNDArray.GetTypeCode, secondNDArray.GetTypeCode);
             return result;
+        }
+
+        /// <summary>
+        ///     The dtype two C# numbers promote to with no array among the operands, by NEP 50: <c>int</c>, <c>long</c>,
+        ///     <c>double</c> and <see cref="System.Numerics.Complex"/> are Python's numbers, which take the dtype of a number of
+        ///     another type, the NumPy scalar of that type; two of Python's give its default dtype, int64, float64 or complex128.
+        /// </summary>
+        /// <param name="first">The first number's dtype.</param>
+        /// <param name="second">The second number's dtype.</param>
+        /// <returns>The dtype, <c>np.result_type(np.float32(2.5), 1)</c> for <c>2.5f</c> and <c>1</c>.</returns>
+        /// <remarks>A bool is weaker than every number: beside one it gives the number's own dtype, an int64 for an <c>int</c>.</remarks>
+        internal static NPTypeCode CommonNumberType(NPTypeCode first, NPTypeCode second)
+        {
+            // Python has one int, and it is an int64.
+            if (first == NPTypeCode.Int32)
+                first = NPTypeCode.Int64;
+            if (second == NPTypeCode.Int32)
+                second = NPTypeCode.Int64;
+            bool isFirstWeak = NDArray.IsPythonsOwn(first), isSecondWeak = NDArray.IsPythonsOwn(second);
+            // Two of Python's numbers: their default dtypes promote to the default of the higher kind.
+            return isFirstWeak == isSecondWeak ? _FindCommonScalarType(first, second)
+                : isFirstWeak ? _FindCommonArrayScalarType(second, first)
+                : _FindCommonArrayScalarType(first, second);
         }
 
         #region Private of find_common_type

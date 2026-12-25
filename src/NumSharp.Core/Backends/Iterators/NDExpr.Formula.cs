@@ -27,8 +27,9 @@ using NumSharp.Backends.Strings;
 //              np.add(1, 2) over numbers alone, which Python would add itself, to a number that adopts another's dtype.
 //   NUMBERS    are Python's: C#'s int, double, bool and Complex are nothing else. Its float and its short integers have a width that
 //              a ufunc sees (NDExprTypeRules.PromoteUfunc): uint8 / 255f is float32, and so the text is a0 / np.float32(255.0). An
-//              integer keeps its width only among numbers, np.sqrt(np.int16(4)); beside a bool array, where the engine keeps it
-//              too, and for a float beside float16, whose dtype it takes, there is no such text in NumPy.
+//              integer keeps its width only among numbers, where each is what it was written as: np.sqrt(np.int16(4)),
+//              np.add(np.int8(3), 1). Beside a bool array, where the engine keeps it too, and for a float beside float16, whose
+//              dtype it takes, there is no such text in NumPy.
 //   A PART THAT SEVERAL OTHERS READ is written once and named, (t0 := a0 + a1) * t0. That is what an evaluation does (it is
 //              computed once), and it keeps the text as long as the expression: written out at each reader a recurrence of 25
 //              steps would be 33 million formulas long. Python evaluates left to right, as the text is written, so the name is
@@ -84,7 +85,7 @@ namespace NumSharp.Backends.Iteration
         /// <summary>Beside an operand of a ufunc: a <c>float</c> with its dtype, <c>np.float32(0.1)</c>, all others as numbers.</summary>
         BesideAnOperand,
 
-        /// <summary>With the dtype of its C# type, <c>np.int16(4)</c>.</summary>
+        /// <summary>Among numbers alone, whose C# types decide: a number that is not Python's own with its dtype, <c>np.int16(4)</c>.</summary>
         Typed,
     }
 
@@ -194,23 +195,19 @@ namespace NumSharp.Backends.Iteration
 
         /// <summary>What the numbers of a ufunc's operand list are written as.</summary>
         /// <param name="operands">The operands.</param>
-        /// <returns>Beside an operand a number adopts its dtype, a <c>float</c> aside; numbers alone have their own, which is worth
-        ///     writing where one of them is not Python's.</returns>
-        private static NDExprLiteralText AloneText(params NDExpr[] operands)
-        {
-            bool isTyped = false;
-            foreach (var operand in operands)
-            {
-                if (operand is not ConstNode { IsPythonNumber: true } number)
-                    return NDExprLiteralText.BesideAnOperand;
-                // Among numbers an int past int64 is Python's, which no int64 loop takes: the OverflowError is part of the statement.
-                if (number.IsPastInt64)
-                    return NDExprLiteralText.Number;
-                isTyped |= number.Own is not (NPTypeCode.Boolean or NPTypeCode.Int64 or NPTypeCode.Double or NPTypeCode.Complex);
-            }
+        /// <returns>Beside an operand a number adopts its dtype, a <c>float</c> aside; numbers alone have their own.</returns>
+        private static NDExprLiteralText AloneText(params NDExpr[] operands) => AreNumbers(operands) ? NDExprLiteralText.Typed : NDExprLiteralText.BesideAnOperand;
 
-            return isTyped ? NDExprLiteralText.Typed : NDExprLiteralText.Number;
-        }
+        /// <summary>What the numbers of a comparison are written as.</summary>
+        /// <param name="left">The first operand.</param>
+        /// <param name="right">The second operand.</param>
+        /// <returns>Beside an operand Python's number, whatever type it was written in; two numbers have their own.</returns>
+        internal static NDExprLiteralText ComparedText(NDExpr left, NDExpr right) => AreNumbers(left, right) ? NDExprLiteralText.Typed : NDExprLiteralText.Number;
+
+        /// <summary>Whether operands are numbers alone.</summary>
+        /// <param name="operands">The operands.</param>
+        /// <returns>False when an array or anything computed is among them.</returns>
+        private static bool AreNumbers(params NDExpr[] operands) => System.Array.TrueForAll(operands, operand => operand is ConstNode);
 
         /// <summary>Appends text as it stands.</summary>
         /// <param name="text">The text.</param>
@@ -267,10 +264,10 @@ namespace NumSharp.Backends.Iteration
         /// <exception cref="InsufficientExecutionStackException">See <see cref="Operand"/>.</exception>
         internal void Infix(NDExpr left, string symbol, NDExpr right, NDExprBinding binding)
         {
-            // A comparison beside a comparison would be read as a chain on either side. It compares with Python's number, whatever
-            // C# type that was written in (ComparisonNode's typing).
+            // A comparison beside a comparison would be read as a chain on either side. It compares an array with Python's number,
+            // whatever C# type that was written in (ComparisonNode's typing).
             bool isComparison = binding == NDExprBinding.Comparison;
-            var number = isComparison ? NDExprLiteralText.Number : NDExprLiteralText.BesideAnOperand;
+            var number = isComparison ? ComparedText(left, right) : AloneText(left, right);
             Operand(left, isComparison ? binding + 1 : binding, number);
             _text.Append(' ').Append(symbol).Append(' ');
             Operand(right, binding + 1, number);
@@ -282,11 +279,18 @@ namespace NumSharp.Backends.Iteration
         /// <exception cref="InsufficientExecutionStackException">See <see cref="Operand"/>.</exception>
         internal void Ufunc(string function, params NDExpr[] operands) => Items(function + "(", operands, ')', AloneText(operands));
 
-        /// <summary>Writes a call to which a number is Python's: of a comparison, np.where, np.clip or a delegate.</summary>
+        /// <summary>Writes a call to which a number is Python's: of np.where, np.clip or a delegate.</summary>
         /// <param name="function">The function.</param>
         /// <param name="arguments">The arguments; a null one is Python's <c>None</c>.</param>
         /// <exception cref="InsufficientExecutionStackException">See <see cref="Operand"/>.</exception>
-        internal void Call(string function, params NDExpr[] arguments) => Items(function + "(", arguments, ')', NDExprLiteralText.Number);
+        internal void Call(string function, params NDExpr[] arguments) => Call(function, NDExprLiteralText.Number, arguments);
+
+        /// <summary>Writes a call.</summary>
+        /// <param name="function">The function.</param>
+        /// <param name="number">What a number among the arguments is written as.</param>
+        /// <param name="arguments">The arguments; a null one is Python's <c>None</c>.</param>
+        /// <exception cref="InsufficientExecutionStackException">See <see cref="Operand"/>.</exception>
+        internal void Call(string function, NDExprLiteralText number, params NDExpr[] arguments) => Items(function + "(", arguments, ')', number);
 
         /// <summary>Writes a list of operands, <c>[a0, a1]</c>.</summary>
         /// <param name="nodes">The operands.</param>
@@ -497,24 +501,21 @@ namespace NumSharp.Backends.Iteration
         /// scalars with one.</summary>
         internal bool IsPythonNumber => Shown.Kind is not (NDExprLiteralKind.Half or NDExprLiteralKind.Char or NDExprLiteralKind.Decimal);
 
-        /// <summary>Whether it is an integer that only uint64 holds.</summary>
-        internal bool IsPastInt64 => Shown.Kind == NDExprLiteralKind.UInt64;
-
         /// <summary>The number in Python.</summary>
         /// <param name="form">Whether its C# type shows.</param>
         /// <returns>The text.</returns>
         internal string Text(NDExprLiteralText form)
         {
             var value = Shown;
-            if (form == NDExprLiteralText.Typed || form == NDExprLiteralText.BesideAnOperand && Own == NPTypeCode.Single)
+            // A half, a char and a decimal are written with their type below, wherever they stand.
+            bool isTyped = form == NDExprLiteralText.Typed && IsPythonNumber && Own != NPTypeCode.Boolean && !NDArray.IsPythonsOwn(Own);
+            if (isTyped || form == NDExprLiteralText.BesideAnOperand && Own == NPTypeCode.Single)
             {
                 // Boxed one by one: in one expression a float would be widened to the double beside it.
                 object typed = value.Kind switch
                 {
-                    NDExprLiteralKind.Bool => (object)value.AsBoolean(),
-                    NDExprLiteralKind.Float when Own == NPTypeCode.Single => (object)(float)value.AsDouble(),
-                    NDExprLiteralKind.Float => (object)value.AsDouble(),
-                    NDExprLiteralKind.Complex => (object)value.AsComplex(),
+                    NDExprLiteralKind.Float => (object)(float)value.AsDouble(),
+                    NDExprLiteralKind.UInt64 => (object)(ulong)value.AsInt64(),
                     _ => (object)value.AsInt64(),
                 };
                 return NDExprFormula.Scalar(typed, Own);
@@ -665,7 +666,7 @@ namespace NumSharp.Backends.Iteration
                 _ => (">=", "np.greater_equal"),
             };
             if (IsFunctionIn(formula))
-                formula.Call(function, _left, _right);
+                formula.Call(function, NDExprFormula.ComparedText(_left, _right), _left, _right);
             else
                 formula.Infix(_left, symbol, _right, NDExprBinding.Comparison);
         }
@@ -697,8 +698,18 @@ namespace NumSharp.Backends.Iteration
     internal sealed partial class ClipNode
     {
         /// <inheritdoc/>
-        /// <remarks>An absent bound is Python's <c>None</c>, which is what np.clip takes for it.</remarks>
-        internal override void WriteFormula(NDExprFormula formula) => formula.Call("np.clip", _x, _lo, _hi);
+        /// <remarks>An absent bound is Python's <c>None</c>, which is what np.clip takes for it. A number that is clipped has a dtype, that
+        ///     of its C# type; one that is a bound is Python's.</remarks>
+        internal override void WriteFormula(NDExprFormula formula)
+        {
+            formula.Write("np.clip(");
+            formula.Argument(_x, NDExprLiteralText.Typed);
+            formula.Write(", ");
+            formula.Argument(_lo);
+            formula.Write(", ");
+            formula.Argument(_hi);
+            formula.Write(")");
+        }
     }
 
     internal sealed partial class SelectNode

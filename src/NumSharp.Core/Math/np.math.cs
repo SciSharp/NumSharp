@@ -72,9 +72,6 @@ namespace NumSharp
         public static NDArray mod(NDArray x1, NDArray x2, NDArray @out = null, NDArray where = null, DType dtype = null)
             => x1.TensorEngine.Mod(x1, x2, dtype, @out, where);
 
-        public static NDArray mod(NDArray x1, float x2)
-            => x1.TensorEngine.Mod(x1, x2);
-
         /// <summary>
         /// Return element-wise remainder of division (the floored remainder — result has the same
         /// sign as the divisor, Python's <c>%</c>). In NumPy <c>remainder</c> IS <c>mod</c> (the same
@@ -95,9 +92,6 @@ namespace NumSharp
         ///     remainder</c> (parity QA-53).</exception>
         public static NDArray remainder(NDArray x1, NDArray x2, NDArray @out = null, NDArray where = null, DType dtype = null)
             => x1.TensorEngine.Mod(x1, x2, dtype, @out, where);
-
-        public static NDArray remainder(NDArray x1, float x2)
-            => x1.TensorEngine.Mod(x1, x2);
 
         /// <summary>
         /// Return the element-wise C-library remainder of division. Unlike

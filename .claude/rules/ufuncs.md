@@ -138,9 +138,16 @@ Supported on the binary ufuncs `add`/`subtract`/`multiply`/`divide`/`true_divide
   a strong 0-d array alike (`np._FindCommonType(NDArray, NDArray)`: `uint8 + 100` is uint8, `np.uint8(10) + 5` uint8).
   Every other 0-d operand is a NumPy scalar or 0-d array and promotes STRONGLY, as in NumPy 2: an element read
   (`uint8 + i64[1]` is int64), a reduction result (`f16 * f32.mean()` is float32), `np.array(x)`, `NDArray.Scalar(x)`,
-  a `Half` / `char` / `decimal` value. Two literals promote between their own C# dtypes (NumPy would give its default
-  int64 / float64 / complex128). Library code that means a Python number passes a literal-marked operand
+  a `Half` / `char` / `decimal` value. Library code that means a Python number passes a literal-marked operand
   (`NDArray.PythonLiteral(x)`, `NDArray.FromPythonOperand(value)`), never `NDArray.Scalar`.
+- C# numbers and NO array: their types decide (`NDArray.WasNumber`, `IsPythonsOwn`, `WeakOperands`; `np.CommonNumberType`).
+  `int`, `long`, `double` and `Complex` are Python's numbers, a number of any other type is the NumPy scalar of its type:
+  `np.add(2.5f, 1)` is float32, `np.add((sbyte)3, 1000)` the OverflowError of `np.int8(3) + 1000`, `np.add(int.MaxValue, 1)` int64. A
+  lone C# `int` is an int64 to the ufuncs that keep an integer's dtype (`NDArray.LoopOfInt` names the loop, `AsPythonInt` converts
+  where a function is more than one loop): `np.square(100000)` is 10000000000. Every new binary ufunc with a promotion of its own
+  asks `WeakOperands`, never the marks. The functions that promote with np.result_type (np.where, np.select, np.choose, np.clip's
+  bounds) read each number as Python's whatever its type, and an array of a number has its C# dtype (`np.array(5)` is int32). Still
+  apart from NumPy: complex64 (one complex dtype), np.ldexp of an int and a narrow integer. Gate: `Math/NumbersWithoutAnArrayTests.cs`.
 - A weak Python int (a C# integer literal) is range-checked against the FINAL loop dtype before any kernel runs
   (`ExecuteBinaryOp` → `CheckWeakPyIntOperand`: `np.maximum(int8, 1000)` and `np.int8(1) + 1000` are NumPy's
   `OverflowError: Python integer 1000 out of bounds for int8`; a bool array meets the int in the int64 loop; np.power

@@ -240,18 +240,19 @@ namespace NumSharp.Tests.Backends.Iterators
 
         /// <summary>
         ///     A C# <c>float</c> or a short integer has a width that a ufunc sees, and the text gives it the same one:
-        ///     <c>uint8 / 255f</c> is float32, where Python's <c>uint8 / 255.0</c> is float64. To a comparison, np.where, np.clip and
-        ///     np.select every number is Python's.
+        ///     <c>uint8 / 255f</c> is float32, where Python's <c>uint8 / 255.0</c> is float64. Among numbers alone each has the type it was
+        ///     written in, Python's own none but Python's. To np.where, np.select and the bounds of np.clip every number is Python's, and to a
+        ///     comparison with an array.
         /// </summary>
         [TestMethod]
         public void NumbersOfOtherWidths_KeepThem() => Prints(
             ("a float beside an operand", x / 255f, "in0 / np.float32(255.0)"), ("on the left", 0.1f * x, "np.float32(0.1) * in0"), ("in a function", NDExpr.Hypot(x, 0.5f), "np.hypot(in0, np.float32(0.5))"),
             ("in np.maximum", NDExpr.Maximum(x, 0.5f), "np.maximum(in0, np.float32(0.5))"), ("a short integer beside an operand adopts its dtype", x * (short)3, "in0 * 3"), ("a byte", x + (byte)200, "in0 + 200"),
             ("a float alone", x * NDExpr.Sqrt(0.5f), "in0 * np.sqrt(np.float32(0.5))"), ("a short alone", NDExpr.Sqrt((short)4), "np.sqrt(np.int16(4))"), ("a sign", -NDExpr.Const(0.5f), "np.negative(np.float32(0.5))"),
-            ("two floats", NDExpr.Const(1.5f) * 0.5f, "np.multiply(np.float32(1.5), np.float32(0.5))"), ("a float and an int", NDExpr.Const(1.5f) * 2, "np.multiply(np.float32(1.5), np.int64(2))"),
-            ("a short and a bool", NDExpr.Const((short)5) + true, "np.add(np.int16(5), np.True_)"), ("a uint and a double", NDExpr.Const(5u) * 0.5, "np.multiply(np.uint32(5), np.float64(0.5))"),
-            ("a small ulong", NDExpr.Sqrt(5UL), "np.sqrt(np.uint64(5))"), ("an int past int64, which Python refuses beside another", NDExpr.Const((short)5) + ulong.MaxValue, "np.add(5, 18446744073709551615)"), ("and alone", NDExpr.Sqrt(ulong.MaxValue), "np.sqrt(18446744073709551615)"),
-            ("a comparison", x > 0.1f, "in0 > 0.10000000149011612"), ("of numbers", NDExpr.Const(0.1f) < 0.1, "np.less(0.10000000149011612, 0.1)"), ("np.where", NDExpr.Where(x, 0.5f, y), "np.where(in0, 0.5, in1)"),
+            ("two floats", NDExpr.Const(1.5f) * 0.5f, "np.multiply(np.float32(1.5), np.float32(0.5))"), ("a float and an int", NDExpr.Const(1.5f) * 2, "np.multiply(np.float32(1.5), 2)"),
+            ("a short and a bool", NDExpr.Const((short)5) + true, "np.add(np.int16(5), True)"), ("a uint and a double", NDExpr.Const(5u) * 0.5, "np.multiply(np.uint32(5), 0.5)"), ("a short and a half", NDExpr.Const((short)5) + (Half)0.5, "np.int16(5) + np.float16(0.5)"),
+            ("a small ulong", NDExpr.Sqrt(5UL), "np.sqrt(np.uint64(5))"), ("a ulong past int64", NDExpr.Const((short)5) + ulong.MaxValue, "np.add(np.int16(5), np.uint64(18446744073709551615))"), ("and alone", NDExpr.Sqrt(ulong.MaxValue), "np.sqrt(np.uint64(18446744073709551615))"),
+            ("a comparison", x > 0.1f, "in0 > 0.10000000149011612"), ("of numbers", NDExpr.Const(0.1f) < 0.1, "np.less(np.float32(0.1), 0.1)"), ("a float that is clipped", NDExpr.Clip(0.5f, 0, 1f), "np.clip(np.float32(0.5), 0, 1.0)"), ("np.where", NDExpr.Where(x, 0.5f, y), "np.where(in0, 0.5, in1)"),
             ("np.clip", NDExpr.Clip(x, 0f, 255f), "np.clip(in0, 0.0, 255.0)"), ("np.select", NDExpr.Select(new[] { x }, new[] { y }, 0.5f), "np.select([in0], [in1], 0.5)"),
             ("a cast", NDExpr.Cast(0.1f, "U9"), "np.asarray(np.float32(0.1)).astype(np.dtype('<U9'))"), ("np.round", NDExpr.Round(0.25f, 1), "np.round(np.float32(0.25), 1)"), ("a reduction", NDExpr.Sum(0.5f), "np.sum(np.float32(0.5))"),
             ("a keyword, which is cast", NDExpr.Sum(x, 0, initial: 0.5f), "np.sum(in0, axis=0, initial=0.5)"), ("the number itself", NDExpr.Const(0.1f), "np.float32(0.1)"));

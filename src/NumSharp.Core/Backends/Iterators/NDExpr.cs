@@ -2925,8 +2925,8 @@ namespace NumSharp.Backends.Iteration
                 ? ctx.OutputType
                 : NDExprTypeRules.ComparisonType(lT, rT);
 
-            EmitOperandAt(il, ctx, _left, lT, rT, cmpType);
-            EmitOperandAt(il, ctx, _right, rT, lT, cmpType);
+            EmitOperandAt(il, ctx, _left, lT, WidthOf(_right, rT), cmpType);
+            EmitOperandAt(il, ctx, _right, rT, WidthOf(_left, lT), cmpType);
             DirectILKernelGenerator.EmitComparisonOperation(il, _op, cmpType);
             // EmitComparisonOperation leaves an I4 (0 or 1) on the stack.
             DirectILKernelGenerator.EmitConvertTo(il, NPTypeCode.Int32, my);
@@ -2977,7 +2977,14 @@ namespace NumSharp.Backends.Iteration
         /// <param name="types">The typing pass's table.</param>
         /// <returns>The literal, or null.</returns>
         internal ConstNode LiteralAtComplex64(IReadOnlyDictionary<NDExpr, NPTypeCode> types)
-            => IsAtComplex64(_left, types[_right]) ? (ConstNode)_left : IsAtComplex64(_right, types[_left]) ? (ConstNode)_right : null;
+            => IsAtComplex64(_left, WidthOf(_right, types[_right])) ? (ConstNode)_left : IsAtComplex64(_right, WidthOf(_left, types[_left])) ? (ConstNode)_right : null;
+
+        /// <summary>The dtype of the operand beside a complex literal as it decides the width of that one. The table has complex128 for a
+        /// number, which it is compared at; the type it was written in is what counts, <c>2.5f</c> being an np.float32.</summary>
+        /// <param name="operand">The operand.</param>
+        /// <param name="type">Its dtype in the typing pass's table.</param>
+        /// <returns>The dtype.</returns>
+        private static NPTypeCode WidthOf(NDExpr operand, NPTypeCode type) => operand is ConstNode number ? number.Own : type;
 
         public override void EmitVector(ILGenerator il, NDExprCompileContext ctx)
         {

@@ -12,7 +12,7 @@ namespace NumSharp.Backends
         /// </summary>
         public override NDArray Abs(NDArray nd, DType dtype = null, NDArray @out = null, NDArray where = null)
         {
-            NPTypeCode? typeCode = UfuncLoopCode(dtype, "absolute", nd, null, @out, where);
+            NPTypeCode? typeCode = UfuncLoopCode(dtype ?? NDArray.LoopOfInt(nd), "absolute", nd, null, @out, where);
             // absolute has no string loop (NumPy's class-named UFuncTypeError); checked before the dtype-specific rules.
             Strings.NDStringUfuncs.ThrowIfUnary("absolute", nd, typeCode);
             var inputType = nd.GetTypeCode;

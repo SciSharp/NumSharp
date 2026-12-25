@@ -21,6 +21,7 @@ namespace NumSharp.Backends
             // selects the loop instead, exactly as NumPy does (e.g. conjugate(bool, dtype: Double) -> float64).
             if (nd.typecode == NPTypeCode.Boolean)
                 dtype ??= np.int8;
+            dtype ??= NDArray.LoopOfInt(nd);
             NPTypeCode? typeCode = UfuncLoopCode(dtype, "conjugate", nd, null, @out, where);
             // Every other dtype has a loop (unlike negative, which rejects bool), so there is no dtype
             // rejection here. dtype= (when given) selects the loop and preserves that dtype.

@@ -262,16 +262,10 @@ namespace NumSharp.Tests.Backends.Iterators
             r.typecode.Should().Be(NPTypeCode.Int64);
             r.ToArray<long>().Should().Equal(5, -1, 0);
 
-            // A ufunc cannot pack such an integer: np.add(5, 2**64 - 1) is an OverflowError, and np.where(c, 5, 2**64 - 1) too.
-            foreach (var (what, tree) in new (string, NDExpr)[]
-                     {
-                         ("add", NDExpr.Where(c, (NDExpr)5 + ulong.MaxValue, 0)), ("maximum", NDExpr.Where(c, NDExpr.Max(5, ulong.MaxValue), 0)),
-                         ("where", NDExpr.Where(c, 5, ulong.MaxValue)),
-                     })
-            {
-                Action act = () => np.evaluate(tree).Dispose();
-                act.Should().Throw<OverflowError>("{0}", what).WithMessage("Python int too large to convert to C long");
-            }
+            // np.where cannot pack such an integer: np.where(c, 5, 2**64 - 1) is an OverflowError. To a ufunc a C# ulong is an np.uint64,
+            // and np.maximum(5, np.uint64(2**64 - 1)) is that number.
+            ((Action)(() => np.evaluate(NDExpr.Where(c, 5, ulong.MaxValue)).Dispose())).Should().Throw<OverflowError>().WithMessage("Python int too large to convert to C long");
+            np.evaluate(NDExpr.Where(c, NDExpr.Max(5, ulong.MaxValue), 0)).ToArray<ulong>().Should().Equal(ulong.MaxValue, 0, 0);
 
             // A comparison does not pack: np.greater(2**64 - 1, -1) is True.
             np.evaluate(NDExpr.Where(c, NDExpr.Greater(ulong.MaxValue, -1), c)).ToArray<bool>().Should().Equal(true, false, false);

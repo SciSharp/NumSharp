@@ -32,6 +32,7 @@ namespace NumSharp.Backends
         /// selects no rint loop.</exception>
         public override NDArray Round(NDArray nd, DType dtype = null, NDArray @out = null, NDArray where = null)
         {
+            nd = NDArray.AsPythonInt(nd);
             NPTypeCode? typeCode = UfuncLoopCode(dtype, "rint", nd, null, @out, where);
             ValidateWhereMask(where);
             // round with decimals == 0 is the rint ufunc, which has no string loop.
@@ -103,6 +104,7 @@ namespace NumSharp.Backends
         /// be broadcast together with shapes (3,4) () (4,3) </c>; the house type of a ufunc out's shape refusal).</exception>
         public override NDArray Round(NDArray nd, int decimals, DType dtype = null, NDArray @out = null)
         {
+            nd = NDArray.AsPythonInt(nd);
             // PyArray_Round's first statement: an out of another SIZE (not shape) is refused before anything else, with its
             // own ValueError (parity QA-31; the ufunc routes below used to report their broadcast texts instead).
             if (@out is not null && @out.size != nd.size)

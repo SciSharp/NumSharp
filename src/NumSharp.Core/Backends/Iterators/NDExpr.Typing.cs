@@ -74,15 +74,21 @@ namespace NumSharp.Backends.Iteration
         /// </summary>
         public readonly NPTypeCode Own;
 
+        /// <summary>Whether this is a number as it was written, a literal of whatever C# type. Between two of them no array decides the
+        /// loop of a ufunc, and their types do (<see cref="np.CommonNumberType"/>).</summary>
+        internal readonly bool IsNumber;
+
         /// <summary>A typing result.</summary>
         /// <param name="code">The dtype, or a weak literal's default.</param>
         /// <param name="weak">The kind of a weak literal, or none.</param>
         /// <param name="own">The dtype of a literal's C# type.</param>
-        private NDExprTypeInfo(NPTypeCode code, NDExprWeak weak, NPTypeCode own)
+        /// <param name="isNumber">Whether it is a literal.</param>
+        private NDExprTypeInfo(NPTypeCode code, NDExprWeak weak, NPTypeCode own, bool isNumber)
         {
             Code = code;
             Weak = weak;
             Own = own;
+            IsNumber = isNumber;
         }
 
         /// <summary>Whether this is a literal that adopts another operand's dtype.</summary>
@@ -98,7 +104,12 @@ namespace NumSharp.Backends.Iteration
         /// <summary>A node with a dtype of its own.</summary>
         /// <param name="code">The dtype.</param>
         /// <returns>The typing result.</returns>
-        public static NDExprTypeInfo Strong(NPTypeCode code) => new(code, NDExprWeak.None, code);
+        public static NDExprTypeInfo Strong(NPTypeCode code) => new(code, NDExprWeak.None, code, isNumber: false);
+
+        /// <summary>A literal of a C# type that Python has no number for, beside an array too: <see cref="Half"/>, <c>char</c>, <c>decimal</c>.</summary>
+        /// <param name="own">The dtype of its C# type.</param>
+        /// <returns>The typing result, strong.</returns>
+        internal static NDExprTypeInfo StrongNumber(NPTypeCode own) => new(own, NDExprWeak.None, own, isNumber: true);
 
         /// <summary>A weak literal.</summary>
         /// <param name="kind">Its kind.</param>
@@ -106,7 +117,7 @@ namespace NumSharp.Backends.Iteration
         /// <param name="pastInt64">Whether it is an integer that only uint64 holds, which is what decides the dtype it has alone.</param>
         /// <returns>The typing result.</returns>
         internal static NDExprTypeInfo Literal(NDExprWeak kind, NPTypeCode own, bool pastInt64 = false)
-            => new(pastInt64 ? NPTypeCode.UInt64 : NDExprTypeRules.DefaultOf(kind), kind, own);
+            => new(pastInt64 ? NPTypeCode.UInt64 : NDExprTypeRules.DefaultOf(kind), kind, own, isNumber: true);
 
         /// <summary>The weak scalar a C# number stands for as an operand: Python's int, float or complex.</summary>
         /// <param name="clr">The number's own dtype: an integer one, float32, float64 or complex128
@@ -323,7 +334,7 @@ namespace NumSharp.Backends.Iteration
         /// when either side is a literal: weak int adopts the strong dtype
         /// (bool → int64); weak float forces float kind but adopts float width
         /// (ints/bool → float64, f2 stays f2). Two weak operands resolve to the
-        /// NEP50 defaults (a ufunc call materializes them — np.add(2,3) → i64).
+        /// NEP50 defaults (np.where(c, 2, 3) → i64).
         /// </summary>
         /// <param name="l">The first operand.</param>
         /// <param name="r">The second operand.</param>
@@ -372,21 +383,28 @@ namespace NumSharp.Backends.Iteration
         /// expression and its statements cannot come apart. NumPy has no such literals: <c>int</c> and <c>double</c>, its int and
         /// float, are typed alike by both rules.
         /// <para>
-        /// Two literals are two operands of their own dtypes: <c>1.5f * 1.5f</c> is a float32, which then leaves a float32 array
-        /// one. Only an int past int64 is Python's, for whom no loop but uint64's takes it (<c>np.add(5, 2**64 - 1)</c> is an
-        /// OverflowError).
+        /// Two literals are NumPy scalars, or Python's numbers for <c>int</c>, <c>long</c>, <c>double</c> and Complex
+        /// (<see cref="np.CommonNumberType"/>): <c>1.5f * 2</c> is a float32, which then leaves a float32 array one.
         /// </para>
         /// </remarks>
         internal static NPTypeCode PromoteUfunc(in NDExprTypeInfo l, in NDExprTypeInfo r)
         {
-            if (l.IsWeak && r.IsWeak && !l.IsPastInt64 && !r.IsPastInt64)
-                return PromoteStrong(l.Own, r.Own);
-            if (l.IsWeak == r.IsWeak)
-                return PromoteMixed(l, r);
+            if (l.IsNumber && r.IsNumber)
+                return np.CommonNumberType(l.Own, r.Own);
+            if (!l.IsWeak && !r.IsWeak)
+                return PromoteStrong(l.Code, r.Code);
             var weak = l.IsWeak ? l : r;
             var strong = l.IsWeak ? r.Code : l.Code;
             return np._FindCommonArrayScalarType(strong, weak.Own);
         }
+
+        /// <summary>Whether an operand takes its dtype from the other one alone, as <see cref="NDArray.WeakOperands"/> tells it of the
+        /// statement's operands: a literal beside an array, or one of Python's own numbers beside a number of another type.</summary>
+        /// <param name="operand">The operand.</param>
+        /// <param name="other">The operand beside it.</param>
+        /// <returns>False for two of Python's numbers, which meet at its default dtype.</returns>
+        internal static bool IsWeakBeside(in NDExprTypeInfo operand, in NDExprTypeInfo other)
+            => operand.IsWeak && (!other.IsNumber || NDArray.IsPythonsOwn(operand.Own) && !NDArray.IsPythonsOwn(other.Own));
 
         /// <summary>
         /// The one range check of a literal that the loop's dtype does not show. NumPy meets a bool array and a Python int in the
@@ -939,7 +957,7 @@ namespace NumSharp.Backends.Iteration
                     // Half / decimal / char: a NumPy-scalar-like STRONG literal — records itself like
                     // any strong node and takes part in promotion as a 0-d array of its dtype.
                     nodeTypes[this] = Own;
-                    return NDExprTypeInfo.Strong(Own);
+                    return NDExprTypeInfo.StrongNumber(Own);
             }
         }
 
@@ -1003,7 +1021,7 @@ namespace NumSharp.Backends.Iteration
                 // arctan2's ee/ff/dd loop set exactly (probed 2.4.2).
                 (BinaryOp.ATan2 or BinaryOp.CopySign or BinaryOp.NextAfter or BinaryOp.LogAddExp
                     or BinaryOp.LogAddExp2 or BinaryOp.Hypot or BinaryOp.Heaviside) when intish
-                    => WidestFloatTier(lt.IsWeak && !rt.IsWeak ? common : lt.Own, rt.IsWeak && !lt.IsWeak ? common : rt.Own),
+                    => WidestFloatTier(NDExprTypeRules.IsWeakBeside(lt, rt) ? common : lt.Own, NDExprTypeRules.IsWeakBeside(rt, lt) ? common : rt.Own),
 
                 // The same float-only family (and fmod) has NO complex loop: NumPy raises the
                 // coercion TypeError (recorded verbatim in the evaluate oracle's error tier).
@@ -1359,7 +1377,7 @@ namespace NumSharp.Backends.Iteration
         {
             var lt = _left.InferType(inputTypes, nodeTypes);
             var rt = _right.InferType(inputTypes, nodeTypes);
-            var common = NDExprTypeRules.PromoteMixed(lt, rt);
+            var common = lt.IsNumber && rt.IsNumber ? np.CommonNumberType(lt.Own, rt.Own) : NDExprTypeRules.PromoteMixed(lt, rt);
 
             // NumPy 2.x compares an OUT-OF-RANGE Python int exactly instead of raising the
             // OverflowError arithmetic gives (probed: uint64 > -1 is True, int8 > 300 is False,

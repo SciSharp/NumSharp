@@ -88,6 +88,9 @@ namespace NumSharp.Backends
             //      wins over the OverflowError, the dtype= cast errors and the broadcast error; a read-only out wins over it).
             ValidateWhereMask(where);
 
+            // ---- A C# int that is clipped is Python's, an int64.
+            lhs = NDArray.AsPythonInt(lhs);
+
             // ---- numpy/_core/_methods.py::_clip, block 1. On an integer array a Python-int bound at or
             //      past the dtype's limit cannot clip any element, so NumPy drops it (sets it to None)
             //      before the ufunc runs. Kept, it would have to be packed into the array's dtype, where it

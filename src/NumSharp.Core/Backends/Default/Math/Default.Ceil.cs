@@ -11,7 +11,7 @@ namespace NumSharp.Backends
         /// </summary>
         public override NDArray Ceil(NDArray nd, DType dtype = null, NDArray @out = null, NDArray where = null)
         {
-            NPTypeCode? typeCode = UfuncLoopCode(dtype, "ceil", nd, null, @out, where);
+            NPTypeCode? typeCode = UfuncLoopCode(dtype ?? NDArray.LoopOfInt(nd), "ceil", nd, null, @out, where);
             ValidateWhereMask(where);
             // ceil has no string loop: NumPy's legacy-resolver refusal (or the dtype= input-cast text), raised before the
             // integer-identity shortcut below reads the input's type code.
