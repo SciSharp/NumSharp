@@ -23,8 +23,8 @@ Geometric means by operation on .NET 8 and 10, each against its study’s earlie
 - **Casts out of an `NDArray`** - `(double[])a`, `(int[][])a`, `(float[,])a`, `(List<List<double>>)a`, `(Span<float>)a` and `(NDArray[])a`, with numbers converted as `astype` converts them and text kept as text.
 - **Formulas in NumPy's spelling** - given `NDExpr x = a`, standardize a whole array with `np.evaluate((x - np.mean(x)) / np.std(x))`. A reduction can stand anywhere in the formula. An expression can return several arrays and share work between them.
 - **New documentation** - the Articles section with the whole NumSharp series (eight articles), Karpathy's microGPT side by side with its C# twin, the new home page and a Casts and conversions page.
-- **11 breaking changes** across the 464 commits covered since 0.81.0. If you call `NDExpr.Var(x, 1)` or `NDExpr.Std(x, 1)`, read the migration notes below - `1` now names the axis.
-- **1,160,489 NumPy 2.5.4 oracle test cases** (0.81.0 had 1,122,248) and **22,332 test methods** (0.81.0 had 21,115).
+- **11 breaking changes** across the 474 commits on the release branch since 0.81.0. If you call `NDExpr.Var(x, 1)` or `NDExpr.Std(x, 1)`, read the migration notes below - `1` now names the axis.
+- **1,160,489 NumPy 2.5.4 oracle test cases** (0.81.0 had 1,122,248) and **22,333 test methods** (0.81.0 had 21,115).
 
 ### 🧩 ndarray surface
 - Explicit casts out of an `NDArray` - one cast per C# target, numbers converted as `astype` converts them, text kept as text, the rank checked before any element is read.
@@ -42,7 +42,7 @@ Geometric means by operation on .NET 8 and 10, each against its study’s earlie
 ### 📊 Dashboards & Docs
 
 - **[Supported Features Dashboard](https://scisharp.github.io/NumSharp/docs/coverage-support-dashboard.html)** - 538 / 559 headline APIs available (96.2%), 539 with oracle evidence, and 2,747 / 3,908 across the whole catalog (70.3%). The dashboard counts an extra overload as a signature difference. Adding `NDExpr` overloads to 143 previously exact matches brings the exact-signature count from 368 to 225.
-- **[Tests & Oracle Dashboard](https://scisharp.github.io/NumSharp/docs/tests-oracle-dashboard.html)** - 1,160,489 committed NumPy 2.5.4 oracle test cases over 1,455 operations and 22,332 test method declarations.
+- **[Tests & Oracle Dashboard](https://scisharp.github.io/NumSharp/docs/tests-oracle-dashboard.html)** - 1,160,489 committed NumPy 2.5.4 oracle test cases over 1,455 operations and 22,333 test method declarations.
 - **[Benchmark Dashboard](https://scisharp.github.io/NumSharp/docs/benchmarks-dashboard.html)** - benchmark evidence for 441 of 520 benchmarkable APIs, as in 0.81.0.
 - **[Documentation site](https://scisharp.github.io/NumSharp/)** - new pages and sections.
   - [Home page](https://scisharp.github.io/NumSharp/) - "Write NumPy in C#." over a NumPy / C# editor whose Pick / Crazier picker steps through real programs by topic, each pair printing the same bytes under NumPy and NumSharp, then the interactive integrations picture and a documentation map.
@@ -302,13 +302,14 @@ Geometric means by operation on .NET 8 and 10, each against its study’s earlie
 - `np.tri` with a text dtype spells NumPy's `True` / `False` at the requested width (the dtype was reduced to its storage type).
 - `np.isnan`, `np.isinf` and `np.isfinite` of an integer array with length-1 axes give the fresh result NumPy's C strides (an F-allocated (2, 1, 1) input passed its singleton strides on).
 - `np.evaluate` - shared nodes, including calls to user code, are evaluated once. A large formula no longer doubles in size each time it reads the same subexpression twice.
+  - On .NET 8 Arm64, comparing a shared Boolean mask with itself using `<` or `>` now returns false in every lane. A fused comparison could return the mask itself.
   - A saved expression or compiled handle refuses a disposed array and uses the current dtype after `ReplaceData`. Unused positional operands no longer change the broadcast shape.
   - Reductions use the summation order, dtype and empty-axis rules of their `np.*` functions.
   - `NDExpr.IsClose` compares unsigned integers without wrapping the difference. `NDExpr.Select` finds one result dtype across all choices. Nested integer conditions keep their branches when the JIT inlines a comparison or a complement.
 - `np.vectorize` calls a function returning several outputs once per input element. A counter or a random draw now gives all parts of the same call.
 - `np.clip` promotes the values and both bounds together. With int8 values, a literal `1.5` and a float16 bound the result is float16 (it was float64).
 - `np.result_type` of an int8 array and the literal `300` is int8. `np.select`, `np.choose` and `np.r_` follow NumPy's integer literal and overflow rules.
-- `np.sum`, `np.mean`, `np.var` and `np.std` cast long rows one buffer at a time, preserving NumPy's rounding past 8,192 elements. Sums and means of real inputs with several NaNs preserve the selected NaN's sign and payload on the tested flat and last-axis scans.
+- `np.sum`, `np.mean`, `np.var` and `np.std` cast long rows one buffer at a time, preserving NumPy's rounding past 8,192 elements. Sums and means of real inputs with several NaNs preserve the selected NaN's sign and payload on the tested flat and last-axis scans, including Arm64 and the scalar fallback.
 - `np.prod` and `np.nanprod` include the identity even for a single complex number, preserving NumPy's zero signs. `np.sign` and `np.cross` of complex numbers follow NumPy's magnitude and multiplication rules.
 - `np.nan_to_num` leaves an infinity supplied as the replacement for a NaN alone. `np.quantile` and `np.percentile` with a 0-d `q` preserve a float16 or float32 input NaN's dtype and bits.
 - `np.expm1` and `np.log10` near complex cancellation - all 60 Windows `expm1` discrepancies now match NumPy byte for byte. The eight Linux `log10` cases are within four ULP (up to 345 before).
