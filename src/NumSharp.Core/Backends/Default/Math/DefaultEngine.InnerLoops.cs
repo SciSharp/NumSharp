@@ -30,7 +30,27 @@ namespace NumSharp.Backends
         private const int DenseProbe = 32;
 
         /// <summary>The elements a call needs for them: below, choosing costs more than it saves.</summary>
-        private const int DenseMinimum = 512;
+        internal const int DenseMinimum = 512;
+
+        /// <summary>
+        ///     Whether the engine computes a function in registers twice as wide as those of the emitted kernels. .NET keeps its vectors to
+        ///     256 bits on processors that run slower under wider ones (Skylake and Cascade Lake servers), and the engine's functions take
+        ///     the 512 that are there: what they save in instructions is more than the clock loses. An expression with such a function
+        ///     leaves it to them (NDExpr.Routes.cs).
+        /// </summary>
+        /// <param name="op">The function.</param>
+        /// <param name="type">The dtype it is computed in.</param>
+        /// <returns>True for the float32 functions that have a vector body in a kernel and a faster loop here. False without AVX-512, where
+        ///     both take the same time, and where the kernels have 512 bits themselves.</returns>
+        internal static bool HasWiderLoop(UnaryOp op, NPTypeCode type)
+            => Avx512F.IsSupported && type == NPTypeCode.Single && DirectILKernelGenerator.VectorBits == 256 && DirectILKernelGenerator.Enabled && op switch
+            {
+                UnaryOp.Tanh => DenseUnaryLookup.CanVectorizeHyperbolic(op, type),
+                UnaryOp.Exp or UnaryOp.Exp2 => Exponentials.Supported(op, type),
+                UnaryOp.Log => Logarithms.Supported(op, type),
+                UnaryOp.Sin or UnaryOp.Cos => SingleAngles.Supports(op),
+                _ => false,
+            };
 
         // ---------------------------------------------------------------------------------------------------------
         //  One dense run of a unary function

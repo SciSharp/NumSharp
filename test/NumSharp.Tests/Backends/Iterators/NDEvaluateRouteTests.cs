@@ -378,6 +378,105 @@ namespace NumSharp.Tests.Backends.Iterators
                 WaysOf(tree).Should().Be(ways, "{0}", name);
         }
 
+        /// <summary>
+        ///     A float32 expression that one vector kernel holds stays in it, but for the functions that the engine computes in wider
+        ///     registers than the kernels have: those are parts of their own, for inner loops long enough that this pays. Of the parts and
+        ///     of the kernel for shorter ones each is compiled as itself, whatever else was compiled under the same signature.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception for another division.</exception>
+        [NDScoped]
+        [TestMethod]
+        public void WiderRegisters_TakeTheFunctions()
+        {
+            var rng = new System.Random(9);
+            NDArray x = Values(NPTypeCode.Single, rng, 5000), y = Values(NPTypeCode.Single, rng, 5000), wide = Values(NPTypeCode.Double, rng, 5000);
+            bool leaves = DefaultEngine.HasWiderLoop(UnaryOp.Tanh, NPTypeCode.Single), vectors = DirectILKernelGenerator.NumPyFloatKernelSimdAvailable(UnaryOp.Tanh, NPTypeCode.Single);
+            leaves.Should().Be(Avx512F.IsSupported && DirectILKernelGenerator.VectorBits == 256);
+            if (!vectors)
+                Assert.Inconclusive("without vectors the engine computes every function");
+            using var scope = new AssertionScope();
+            NDExpr inner = (NDExpr)x * y + 1;
+            foreach (var (name, tree, parts) in new (string, NDExpr, string)[]
+                     {
+                         ("tanh(x * y + 1) * y", NDExpr.Tanh(inner) * y, leaves ? "VEV" : "V"), ("tanh(x) + y", NDExpr.Tanh(x) + y, leaves ? "EV" : "V"), ("tanh(x * y + 1)", NDExpr.Tanh(inner), leaves ? "VE" : "V"),
+                         ("exp(tanh(x)) * tanh(x), more than one kernel holds either way", NDExpr.Exp(NDExpr.Tanh(x)) * NDExpr.Tanh(x), leaves ? "EEV" : "VV"), ("sqrt(x * y + 1) * y, which has an instruction", NDExpr.Sqrt(inner) * y, "V"),
+                         ("where(x > 0, tanh(x), y)", NDExpr.Where((NDExpr)x > 0, NDExpr.Tanh(x), y), leaves ? "EV" : "V"),
+                     })
+                WaysOf(tree).Should().Be(parts, "{0}", name);
+
+            if (!leaves)
+                return;
+            var loop = (NDExprBlockLoop)(NDExpr.Tanh(inner) * y).GetProgram(null).Kernel.Target;
+            loop.Fewest.Should().Be(DefaultEngine.DenseMinimum, "a tanh pays wherever the engine has the wide loop");
+            ((NDExprBlockLoop)(NDExpr.Log(x) + y).GetProgram(null).Kernel.Target).Fewest.Should().BeInRange(1000, 2048, "a logarithm saves less");
+
+            // The kernel for short loops under the signature of the expression, and the parts of a large one that hold a function: neither may
+            // be taken for the expression itself, whichever is compiled first.
+            Text(np.evaluate(NDExpr.Tanh((NDExpr)x[":40"] * y[":40"] + 1) * y[":40"])).Should().Be(Text(np.multiply(np.tanh(np.add(np.multiply(x[":40"], y[":40"]), 1)), y[":40"])));
+            WaysOf(NDExpr.Tanh(inner) * y).Should().Be("VEV", "after its kernel for short loops was compiled");
+            NDExpr large = x;
+            for (int i = 0; i < 6; i++)
+                large = NDExpr.Tanh(large * y + 1) * y + large;
+            WaysOf(large).Count(way => way == 'E').Should().Be(6);
+            WaysOf(large).Should().NotContain("s");
+
+            // Everything beside such a loop gets slower, so an exponential among sixty operations stays with them, alone and in a call of
+            // several expressions, where all of them count.
+            NDExpr chain = x;
+            for (int i = 0; i < 30; i++)
+                chain = chain * y + 1;
+            WaysOf(NDExpr.Exp(chain)).Should().NotContain("E").And.Contain("V");
+            WaysOf(NDExpr.Exp(inner)).Should().Be("VE");
+            WaysOf(new TupleNode(new[] { NDExpr.Exp(inner), chain })).Should().NotContain("E", "the chain is evaluated beside it");
+            WaysOf(new TupleNode(new[] { NDExpr.Exp(inner), inner * 2 })).Should().Contain("E");
+            long before = NDExprCosts.ClockLoss;
+            before.Should().BeInRange(50, 200, "an operation beside a wide loop takes a quarter longer, and five times the estimate");
+        }
+
+        /// <summary>
+        ///     Expressions around every function that has a wider loop, over lengths on both sides of what is worth it, dense, stepped and
+        ///     reversed: the bytes do not say whether the function was computed in the kernel or by the engine.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception for another byte.</exception>
+        [NDScoped]
+        [TestMethod, DoNotParallelize]
+        public void WiderRegisters_DoNotShow()
+        {
+            var rng = new System.Random(12);
+            NDArray x = Values(NPTypeCode.Single, rng, 9000), y = Values(NPTypeCode.Single, rng, 9000);
+            var functions = new (string Name, Func<NDExpr, NDExpr> Tree, Func<NDArray, NDArray> Run)[]
+            {
+                ("tanh", a => NDExpr.Tanh(a), a => np.tanh(a)), ("exp", a => NDExpr.Exp(a), a => np.exp(a)), ("exp2", a => NDExpr.Exp2(a), a => np.exp2(a)), ("log", a => NDExpr.Log(a), a => np.log(a)),
+                ("sin", a => NDExpr.Sin(a), a => np.sin(a)), ("cos", a => NDExpr.Cos(a), a => np.cos(a)),
+            };
+            int loss = NDExprCosts.ClockLoss;
+            using var scope = new AssertionScope();
+            try
+            {
+                foreach (int most in new[] { 0, loss, int.MaxValue })
+                {
+                    NDExprCosts.ClockLoss = most;
+                    NDExprProgramCache.Clear();
+                    DirectILKernelGenerator._fusedLoopCache.Clear();
+                    foreach (var (name, tree, run) in functions)
+                        foreach (string slice in new[] { ":1", ":7", ":300", ":511", ":513", ":1500", ":4097", ":", "::2", "::-1", "5::3" })
+                        {
+                            NDArray a = x[slice], b = y[slice];
+                            Text(np.evaluate(tree((NDExpr)a * b + 1) * b)).Should().Be(Text(np.multiply(run(np.add(np.multiply(a, b), 1)), b)), "{0} of [{1}] at a loss of {2}", name, slice, most);
+                            var (first, second) = np.evaluate((tree(a) + b, (NDExpr)a * tree(a)));
+                            Text(first).Should().Be(Text(np.add(run(a), b)), "{0} of [{1}] at a loss of {2}, the first of two", name, slice, most);
+                            Text(second).Should().Be(Text(np.multiply(a, run(a))), "{0} of [{1}] at a loss of {2}, the second of two", name, slice, most);
+                        }
+                }
+            }
+            finally
+            {
+                NDExprCosts.ClockLoss = loss;
+                NDExprProgramCache.Clear();
+                DirectILKernelGenerator._fusedLoopCache.Clear();
+            }
+        }
+
         // ---------------------------------------------------------------------
         // Values: random expressions
         // ---------------------------------------------------------------------
@@ -551,6 +650,12 @@ namespace NumSharp.Tests.Backends.Iterators
             NDArray i4 = V(NPTypeCode.Int32), j4 = V(NPTypeCode.Int32), i2 = V(NPTypeCode.Int16), j2 = V(NPTypeCode.Int16), u1 = V(NPTypeCode.Byte), v1 = V(NPTypeCode.Byte), z = V(NPTypeCode.Complex), w = V(NPTypeCode.Complex), b = V(NPTypeCode.Boolean);
             yield return ("a sign", () => NDExpr.Sign(f4) + g4, () => np.add(np.sign(f4), g4));
             yield return ("a logarithm", () => NDExpr.Log2(f4) + g4, () => np.add(np.log2(f4), g4));
+            // Functions with a vector body, which a processor's wider registers take out of the kernel (DefaultEngine.HasWiderLoop).
+            yield return ("a float32 tanh", () => NDExpr.Tanh((NDExpr)f4 * g4) + g4, () => np.add(np.tanh(np.multiply(f4, g4)), g4));
+            yield return ("a float32 exponential", () => 1 / (1 + NDExpr.Exp(-(NDExpr)f4)), () => np.divide(1, np.add(1, np.exp(np.negative(f4)))));
+            yield return ("a float32 power of two", () => NDExpr.Exp2(f4) - g4, () => np.subtract(np.exp2(f4), g4));
+            yield return ("a float32 logarithm", () => NDExpr.Log(NDExpr.Abs(f4)) * g4, () => np.multiply(np.log(np.abs(f4)), g4));
+            yield return ("a float32 sine and cosine", () => NDExpr.Sin(f4) * NDExpr.Cos(g4) + NDExpr.Sin(g4), () => np.add(np.multiply(np.sin(f4), np.cos(g4)), np.sin(g4)));
             yield return ("a table of small integers", () => NDExpr.Exp(u1) + f2, () => np.add(np.exp(u1), f2));
             yield return ("a table of a range of integers", () => NDExpr.Sin(i4) + f8, () => np.add(np.sin(i4), f8));
             yield return ("a table of float16", () => NDExpr.Exp(f2) + g2, () => np.add(np.exp(f2), g2));

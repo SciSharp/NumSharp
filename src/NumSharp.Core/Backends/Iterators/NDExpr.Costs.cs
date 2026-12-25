@@ -33,6 +33,63 @@ namespace NumSharp.Backends.Iteration
         private const int Function = 3000;
 
         /// <summary>
+        ///     What a float32 function costs in a kernel's vectors and as a loop of the engine, its load and its store included, where the
+        ///     engine's registers are the wider ones (<see cref="DefaultEngine.HasWiderLoop"/>). Measured per element as part of
+        ///     <c>f(x) + x * c</c>, 16,384 elements, on a Cascade Lake. Everywhere else the two take the same time.
+        /// </summary>
+        /// <param name="op">One of the functions that have a vector body.</param>
+        /// <returns>Picoseconds per element in vectors of 256 bits, and by the engine.</returns>
+        private static (int InVectors, int ByEngine) SingleFunction(UnaryOp op) => op switch
+        {
+            UnaryOp.Exp => (800, 490),
+            UnaryOp.Exp2 => (1400, 920),
+            UnaryOp.Log => (650, 480),
+            UnaryOp.Tanh => (1340, 380),
+            _ => (750, 570),   // sin, cos
+        };
+
+        /// <summary>
+        ///     What everything else loses that runs between loops of 512 bits, in percent of what it is estimated at (<see cref="InVectors"/>).
+        ///     The processors on which .NET keeps its vectors to 256 bits lower their clock for such loops, and stay there for most of a
+        ///     millisecond: an operation takes a quarter to a fifth longer. And it takes some five times what one vector instruction does,
+        ///     which is the estimate.
+        /// </summary>
+        /// <remarks>
+        ///     Measured on a Cascade Lake with one function in a chain of k additions and multiplications: an exponential, a logarithm and a
+        ///     sine are worth their wide loop up to some 10 operations beside them (percent gained at 4, 8, 16 and 64: 20, 9, -8, -13), a
+        ///     tanh up to some 60 (130, 95, 40, 8). Not a constant, for the tests and the measurements that move it: 0 takes every function
+        ///     out of the kernels that has a wider loop, and the largest number none.
+        /// </remarks>
+        internal static int ClockLoss = 80;
+
+        /// <summary>
+        ///     Whether the functions that the engine computes in wider registers (<see cref="DefaultEngine.HasWiderLoop"/>) save an
+        ///     expression more than all else in it loses to the clock.
+        /// </summary>
+        /// <param name="types">The typing pass's table of the whole expression, or of all that are evaluated together: the loss is
+        ///     everybody's, so no part can decide it for itself.</param>
+        /// <returns>False for an expression without such a function, and for one that is mostly arithmetic: with the wide loops of its three
+        ///     functions, a formula of 150 other operations took 8 percent longer.</returns>
+        internal static bool GainInWiderRegisters(Dictionary<NDExpr, NPTypeCode> types)
+        {
+            long gain = 0, rest = 0;
+            foreach (var (node, type) in types)
+            {
+                if (node.IsLeaf || node is TupleNode)
+                    continue;
+                if (type == NPTypeCode.Single && node is UnaryNode function && DefaultEngine.HasWiderLoop(function.Op, type))
+                {
+                    var (inVectors, byEngine) = SingleFunction(function.Op);
+                    gain += inVectors - byEngine;
+                }
+                else
+                    rest += InVectors(node, types);
+            }
+
+            return gain > rest * ClockLoss / 100;
+        }
+
+        /// <summary>
         ///     The elements an inner loop needs for a division to pay: below, its element kernel is faster. Entering the block loop
         ///     and each of its parts costs some 9 ns, however few the elements.
         /// </summary>
@@ -40,6 +97,17 @@ namespace NumSharp.Backends.Iteration
         /// <param name="saving">What they save per element, in picoseconds.</param>
         /// <returns>From 8, where a function of the C library has paid for it, to 64.</returns>
         internal static int FewestElements(int parts, long saving) => (int)Math.Clamp(9000 * (1 + parts) / Math.Max(1, saving), 8, 64);
+
+        /// <summary>
+        ///     The same where a vector kernel is what the division has to beat, by the engine's wide loops. Those look at the run before they
+        ///     choose a route, and enter and leave 512-bit code: some 180 ns a call beside the kernel that holds everything.
+        /// </summary>
+        /// <param name="functions">The parts that are such a loop.</param>
+        /// <param name="saving">What the division saves per element, in picoseconds.</param>
+        /// <returns>From <see cref="DefaultEngine.DenseMinimum"/>, below which the engine has no wide loop, where a tanh has paid for it, to
+        ///     some 1,500 for a lone logarithm.</returns>
+        internal static int FewestForWiderLoops(int functions, long saving)
+            => (int)Math.Clamp(180_000L * functions / Math.Max(1, saving), DefaultEngine.DenseMinimum, 4 * DefaultEngine.DenseMinimum);
 
         /// <summary>What an element kernel costs besides its nodes: a turn of its loop, and a load or a store per operand.</summary>
         /// <param name="streams">Its inputs and its output.</param>
@@ -159,6 +227,8 @@ namespace NumSharp.Backends.Iteration
                     bytes = Math.Max(bytes, DirectILKernelGenerator.GetTypeSize(t));
             if (my != NPTypeCode.Boolean)
                 bytes = DirectILKernelGenerator.GetTypeSize(my);
+            if (node is UnaryNode function && DefaultEngine.HasWiderLoop(function.Op, my))
+                return SingleFunction(function.Op).InVectors;
             int instructions = node switch
             {
                 BinaryNode { Op: BinaryOp.Multiply } when my is NPTypeCode.Int64 or NPTypeCode.UInt64 or NPTypeCode.SByte or NPTypeCode.Byte => 4,   // no instruction of its own
@@ -174,6 +244,8 @@ namespace NumSharp.Backends.Iteration
         /// <returns>Picoseconds per element.</returns>
         internal static int ByEngine(NDExpr node, IReadOnlyDictionary<NDExpr, NPTypeCode> types)
         {
+            if (node is UnaryNode function && DefaultEngine.HasWiderLoop(function.Op, types[node]))
+                return SingleFunction(function.Op).ByEngine;
             int bytes = DirectILKernelGenerator.GetTypeSize(types[node]);
             for (int k = 0; k < node.OperandCount; k++)
                 if (types.TryGetValue(node.OperandAt(k), out var t))

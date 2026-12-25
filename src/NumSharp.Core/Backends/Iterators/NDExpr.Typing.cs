@@ -732,12 +732,14 @@ namespace NumSharp.Backends.Iteration
         /// <param name="cacheKey">An explicit kernel cache key, or null to derive one from the tree.</param>
         /// <param name="divide">Whether a tree too large for one kernel becomes several (<see cref="NDExprParts"/>); false for
         /// the parts themselves.</param>
+        /// <param name="inVectors">Whether the functions stay in the vectors of a kernel where the engine has wider registers: what this
+        /// tree is a part of would lose more by them than it gains.</param>
         /// <returns>The compiled (cached) fused inner loop over the iterator operands.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="inputTypes"/> is null.</exception>
         /// <exception cref="InsufficientExecutionStackException">The tree is too deep for this thread
         /// (<see cref="NDExprStack"/>).</exception>
         internal NDInnerLoopFunc CompileNumPy(NPTypeCode[] inputTypes, bool[]? isParam, out NPTypeCode resolvedType,
-            out NDExprLiteralSlot[] literals, string? cacheKey = null, bool divide = true)
+            out NDExprLiteralSlot[] literals, string? cacheKey = null, bool divide = true, bool inVectors = false)
         {
             if (inputTypes is null) throw new ArgumentNullException(nameof(inputTypes));
 
@@ -749,7 +751,7 @@ namespace NumSharp.Backends.Iteration
                 var expanded = SelectNode.Expand(this, nodeTypes, made: made);
                 expanded.ResolveNumPyTypes(inputTypes, out var again, isParam);
                 SelectNode.CheckExpansions(made, again);
-                return expanded.CompileNumPy(inputTypes, isParam, out _, out literals, cacheKey, divide);
+                return expanded.CompileNumPy(inputTypes, isParam, out _, out literals, cacheKey, divide, inVectors);
             }
 
             // Of the whole tree, before the formulas are taken out of it: the prologue that computes them reads their literals.
@@ -766,9 +768,9 @@ namespace NumSharp.Backends.Iteration
             // A formula of numbers is computed before the loop, which reads it like a 0-d operand (NDExpr.Numbers.cs).
             var numbers = NDExprNumbers.Of(this, inputTypes, isParam, nodeTypes);
             if (numbers is null)
-                return CompileLoop(inputTypes, isParam, nodeTypes, resolved, key, divide, ForceScalar, null, literals, hoisted);
+                return CompileLoop(inputTypes, isParam, nodeTypes, resolved, key, divide, ForceScalar, null, literals, hoisted, inVectors);
             numbers.Tree.ResolveNumPyTypes(numbers.Types, out nodeTypes, numbers.IsParam);
-            return numbers.Tree.CompileLoop(numbers.Types, numbers.IsParam, nodeTypes, resolved, key, divide, ForceScalar, numbers, literals, hoisted);
+            return numbers.Tree.CompileLoop(numbers.Types, numbers.IsParam, nodeTypes, resolved, key, divide, ForceScalar, numbers, literals, hoisted, inVectors);
         }
 
         /// <summary>The rest of <see cref="CompileNumPy(NPTypeCode[], bool[], out NPTypeCode, out NDExprLiteralSlot[], string, bool)"/>:
@@ -783,16 +785,23 @@ namespace NumSharp.Backends.Iteration
         /// <param name="numbers">The formulas, or null.</param>
         /// <param name="literals">The numbered literals of the tree and of its formulas.</param>
         /// <param name="hoisted">How many slots of the aux block come before theirs: the hoisted 0-d operands.</param>
+        /// <param name="inVectors">Whether the functions stay in the vectors of the kernel where the engine has wider ones: in inner loops
+        /// too short for the engine to gain anything, and as a part of what would lose by them.</param>
         /// <returns>The compiled (cached) fused inner loop over the iterator operands.</returns>
         /// <exception cref="InsufficientExecutionStackException">The tree is too deep for this thread
         /// (<see cref="NDExprStack"/>).</exception>
         private NDInnerLoopFunc CompileLoop(NPTypeCode[] inputTypes, bool[]? isParam, Dictionary<NDExpr, NPTypeCode> nodeTypes,
-            NPTypeCode resolved, string key, bool divide, bool byElement, NDExprNumbers? numbers, NDExprLiteralSlot[] literals, int hoisted)
+            NPTypeCode resolved, string key, bool divide, bool byElement, NDExprNumbers? numbers, NDExprLiteralSlot[] literals, int hoisted, bool inVectors = false)
         {
+            // Where the engine has wider registers than the kernels, its functions pay when they save this tree more than all else in it loses by
+            // them. The parts of the tree follow what is decided here.
+            bool hasWider = NDExprRoutes.HasWiderFunction(nodeTypes), takesWider = hasWider && !inVectors && (Kernels == NDExprKernels.Divided || NDExprCosts.GainInWiderRegisters(nodeTypes));
+
             // Several expressions: each compiled as it would be alone, and run block by block.
             if (this is TupleNode tuple)
                 return DirectILKernelGenerator.CachedFusedLoop(key, NDExprParts.CompileTuple(tuple, inputTypes, isParam, nodeTypes,
-                    static (part, types, isParam) => new(part.CompileNumPy(types, isParam, out _, out var its), its), numbers, literals, hoisted));
+                    hasWider && !takesWider ? static (part, types, isParam) => new(part.CompileNumPy(types, isParam, out _, out var its, inVectors: true), its)
+                        : static (part, types, isParam) => new(part.CompileNumPy(types, isParam, out _, out var its), its), numbers, literals, hoisted));
 
             var plan = NDExprParamPlan.Create(inputTypes, isParam);
             int nOps = plan.OperandCount;
@@ -831,10 +840,18 @@ namespace NumSharp.Backends.Iteration
                 looksAtSteps |= node.StepOperands(nodeTypes) != 0;
             }
 
+            // A tree that one vector kernel holds is divided at those functions, and is that kernel for short inner loops, and as a part of what
+            // loses by them: another one than its own under the same signature.
+            string own = key;
+            if (hasWider && (inVectors || !divide))
+                key += "|v";
+            Func<NDInnerLoopFunc>? undivided = wantSimd
+                ? !takesWider || mixedWidth || sameWidth ? null
+                    : () => CompileLoop(inputTypes, isParam, nodeTypes, resolved, own, divide: true, byElement: false, numbers, literals, hoisted, inVectors: true)
+                : byElement ? null : () => CompileLoop(inputTypes, isParam, nodeTypes, resolved, own + "|e", divide: true, byElement: true, numbers, literals, hoisted);
             if (divide && NDExprParts.TryCompile(this, inputTypes, isParam, nodeTypes, wantSimd, work,
                     static (part, types, isParam) => new(part.CompileNumPy(types, isParam, out _, out var its, divide: false), its),
-                    numbers, literals, hoisted,
-                    byElement ? null : () => CompileLoop(inputTypes, isParam, nodeTypes, resolved, key + "|e", divide: true, byElement: true, numbers, literals, hoisted)) is { } loop)
+                    numbers, literals, hoisted, undivided, takesWider) is { } loop)
                 return DirectILKernelGenerator.CachedFusedLoop(key, loop);
 
             // The nodes that several others read, each kept in a local once computed (NDExpr.SharedNodes.cs); null for the

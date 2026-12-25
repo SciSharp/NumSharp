@@ -1,5 +1,6 @@
 using System;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
 
@@ -9,51 +10,83 @@ namespace NumSharp.Utilities
     {
         // The interval index selects one of 32 floats or 16 doubles. A pair
         // of ZMM registers holds one coefficient for all intervals, so a
-        // two-source permute replaces the per-input transpose. Build each
-        // coefficient column from the original NumPy tables only on demand.
-        private static class TanhColumns
-        {
-            internal static readonly float[] Single = Columns(TanhLutF32, 32, 8);
-            internal static readonly double[] Double = Columns(TanhLutF64, 16, 18);
+        // two-source permute replaces the per-input transpose. Each
+        // coefficient column is built from the original NumPy tables at startup
+        // (TanhColumnsF32 and TanhColumnsF64, behind the tables).
 
-            private static T[] Columns<T>(T[] rows, int count, int width)
-            {
-                var columns = new T[count * width];
-                for (int i = 0; i < count; i++)
-                    for (int j = 0; j < width; j++)
-                        columns[j * count + i] = rows[i * width + j];
-                return columns;
-            }
+        /// <summary>Lays a table of rows out by columns, on a cache line.</summary>
+        /// <typeparam name="T">The numbers' type.</typeparam>
+        /// <param name="rows">The table, one interval's coefficients after another's.</param>
+        /// <param name="count">The intervals.</param>
+        /// <param name="width">The coefficients of one.</param>
+        /// <returns>The columns' address, in memory that is never given back.</returns>
+        private static unsafe T* TanhColumns<T>(T[] rows, int count, int width) where T : unmanaged
+        {
+            var columns = (T*)NativeMemory.AlignedAlloc((nuint)(count * width * sizeof(T)), 64);
+            for (int i = 0; i < count; i++)
+                for (int j = 0; j < width; j++)
+                    columns[j * count + i] = rows[i * width + j];
+            return columns;
         }
 
+        /// <summary>One coefficient for each of sixteen lanes.</summary>
+        /// <param name="p">Its column.</param>
+        /// <param name="i">Per lane, the interval; bits above the fifth are not looked at.</param>
+        /// <returns>The coefficients.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static unsafe Vector512<float> Pick(float* p, Vector512<int> i)
-            => Avx512F.PermuteVar16x32x2(Vector512.Load(p), i, Vector512.Load(p + 16));
+            => Avx512F.PermuteVar16x32x2(Vector512.LoadAligned(p), i, Vector512.LoadAligned(p + 16));
 
+        /// <summary>One coefficient for each of eight lanes, with permutes of 256 bits that reach 16 intervals each.</summary>
+        /// <param name="p">Its column.</param>
+        /// <param name="i">Per lane, the interval.</param>
+        /// <param name="isUpper">Per lane, whether the interval is one of the last 16.</param>
+        /// <returns>The coefficients.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static unsafe Vector256<float> Pick(float* p, Vector256<int> i, Vector256<float> isUpper)
+            => Vector256.ConditionalSelect(isUpper,
+                Avx512F.VL.PermuteVar8x32x2(Vector256.LoadAligned(p + 16), i, Vector256.LoadAligned(p + 24)),
+                Avx512F.VL.PermuteVar8x32x2(Vector256.LoadAligned(p), i, Vector256.LoadAligned(p + 8)));
+
+        /// <summary>One coefficient for each of eight lanes.</summary>
+        /// <param name="p">Its column.</param>
+        /// <param name="i">Per lane, the interval; bits above the fourth are not looked at.</param>
+        /// <returns>The coefficients.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static unsafe Vector512<double> Pick(double* p, Vector512<long> i)
-            => Avx512F.PermuteVar8x64x2(Vector512.Load(p), i, Vector512.Load(p + 8));
+            => Avx512F.PermuteVar8x64x2(Vector512.LoadAligned(p), i, Vector512.LoadAligned(p + 8));
 
+        /// <summary>The float32 tanh of a run, sixteen lanes at a time, with the bits of <see cref="Tanh(float)"/>.</summary>
+        /// <param name="src">The first operand.</param>
+        /// <param name="dst">The first result; the operand's address, or memory apart from it.</param>
+        /// <param name="n">The number of elements.</param>
+        /// <remarks>Needs AVX-512. The sixteen registers that hold the table keep it for the whole run: nothing tells the compiler that a
+        /// result does not go into the table, so it would load all of it again for every sixteen elements.</remarks>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static unsafe void TanhWide(float* src, float* dst, long n)
         {
             long i = 0;
-            fixed (float* p = TanhColumns.Single)
+            if (n >= 16)
             {
+                float* p = TanhColumnsF32;
+                Vector512<float> a = Vector512.LoadAligned(p), a2 = Vector512.LoadAligned(p + 16), b = Vector512.LoadAligned(p + 1 * 32), b2 = Vector512.LoadAligned(p + 1 * 32 + 16),
+                    c = Vector512.LoadAligned(p + 2 * 32), c2 = Vector512.LoadAligned(p + 2 * 32 + 16), d = Vector512.LoadAligned(p + 3 * 32), d2 = Vector512.LoadAligned(p + 3 * 32 + 16),
+                    e = Vector512.LoadAligned(p + 4 * 32), e2 = Vector512.LoadAligned(p + 4 * 32 + 16), f = Vector512.LoadAligned(p + 5 * 32), f2 = Vector512.LoadAligned(p + 5 * 32 + 16),
+                    g = Vector512.LoadAligned(p + 6 * 32), g2 = Vector512.LoadAligned(p + 6 * 32 + 16), h = Vector512.LoadAligned(p + 7 * 32), h2 = Vector512.LoadAligned(p + 7 * 32 + 16);
                 for (; i <= n - 16; i += 16)
                 {
                     var x = Vector512.Load(src + i);
                     var bits = x.AsInt32() & Vector512.Create((int)TanhNdNanMaskF32);
                     var key = Vector512.Min(Vector512.Max(bits - Vector512.Create(TanhIndexBiasF32),
                         Vector512<int>.Zero), Vector512.Create(TanhIndexClampF32)) >> 21;
-                    var y = Vector512.Abs(x) - Pick(p + 7 * 32, key);
-                    var r = Pick(p, key);
-                    r = Avx512F.FusedMultiplyAdd(r, y, Pick(p + 1 * 32, key));
-                    r = Avx512F.FusedMultiplyAdd(r, y, Pick(p + 2 * 32, key));
-                    r = Avx512F.FusedMultiplyAdd(r, y, Pick(p + 3 * 32, key));
-                    r = Avx512F.FusedMultiplyAdd(r, y, Pick(p + 4 * 32, key));
-                    r = Avx512F.FusedMultiplyAdd(r, y, Pick(p + 5 * 32, key));
-                    r = Avx512F.FusedMultiplyAdd(r, y, Pick(p + 6 * 32, key));
+                    var y = Vector512.Abs(x) - Avx512F.PermuteVar16x32x2(h, key, h2);
+                    var r = Avx512F.PermuteVar16x32x2(a, key, a2);
+                    r = Avx512F.FusedMultiplyAdd(r, y, Avx512F.PermuteVar16x32x2(b, key, b2));
+                    r = Avx512F.FusedMultiplyAdd(r, y, Avx512F.PermuteVar16x32x2(c, key, c2));
+                    r = Avx512F.FusedMultiplyAdd(r, y, Avx512F.PermuteVar16x32x2(d, key, d2));
+                    r = Avx512F.FusedMultiplyAdd(r, y, Avx512F.PermuteVar16x32x2(e, key, e2));
+                    r = Avx512F.FusedMultiplyAdd(r, y, Avx512F.PermuteVar16x32x2(f, key, f2));
+                    r = Avx512F.FusedMultiplyAdd(r, y, Avx512F.PermuteVar16x32x2(g, key, g2));
                     if (Vector512.GreaterThanAny(bits, Vector512.Create(TanhSaturatedF32)))
                     {
                         var saturated = Vector512.GreaterThan(bits, Vector512.Create(TanhSaturatedF32));
@@ -70,11 +103,16 @@ namespace NumSharp.Utilities
             for (; i < n; i++) dst[i] = Tanh(src[i]);
         }
 
+        /// <summary>The float64 tanh of a run, eight lanes at a time, with the bits of <see cref="Tanh(double)"/>.</summary>
+        /// <param name="src">The first operand.</param>
+        /// <param name="dst">The first result; the operand's address, or memory apart from it.</param>
+        /// <param name="n">The number of elements.</param>
+        /// <remarks>Needs AVX-512. Its table is 36 registers long, more than there are.</remarks>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static unsafe void TanhWide(double* src, double* dst, long n)
         {
             long i = 0;
-            fixed (double* p = TanhColumns.Double)
+            double* p = TanhColumnsF64;
             {
                 for (; i <= n - 8; i += 8)
                 {

@@ -165,6 +165,15 @@ are pinned in `NDEvaluateTests.cs`. After a change to the engine, run random exp
   its conversions stored and loaded again. And an inner loop of fewer than `NDExprBlockLoop.Fewest` elements (8 to 64) goes to an
   element kernel of the whole tree, compiled when the first one is met. So a node needs its scalar body besides, with the same
   bytes.
+- WIDER REGISTERS (`DefaultEngine.HasWiderLoop`): where .NET keeps its vectors to 256 bits though the processor has 512, the
+  engine's float32 tanh, exp, exp2, log, sin and cos are faster than the bodies of a kernel (tanh 0.38 ns an element against 1.34),
+  so a tree that one vector kernel holds is divided at them as well. NOT EVERYWHERE: such a processor lowers its clock for 512-bit
+  code, and EVERYTHING ELSE that runs between the wide loops takes a quarter to a fifth longer. So the whole of what is evaluated
+  together decides (`NDExprCosts.GainInWiderRegisters`, all expressions of a tuple), and its parts follow
+  (`CompileNumPy(inVectors:)`): an exponential goes out with up to some 10 operations beside it, a tanh with some 50. Inner loops
+  under `FewestForWiderLoops` (512 to 2,048 elements) take the undivided kernel, whose cache key ends in `|v`, because the same
+  signature names both. Measure such a thing on ONE calm core, in CPU time, and run each variant for some milliseconds before its
+  turn counts: the clock stays low for most of one after the last wide loop.
 - Between two masks emit with `ctx.MaskElement`: a float16 lane has no vector type, and an operation emitted for `Half` ends the
   process when it runs.
 - `NDExpr.Kernels` (`Planned`, `ByElement`, `Divided`) is the tests' hook and part of every cache key. A new way is tested with

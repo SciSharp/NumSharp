@@ -216,21 +216,28 @@ namespace NumSharp.Backends.Iteration
         /// <param name="literals">The numbers of the expression's literals, as they lie in the caller's parameter block; null for a
         ///     raw compile, whose literals are constants.</param>
         /// <param name="firstLiteral">The slots of the block before them: the hoisted 0-d operands.</param>
-        /// <param name="byElement">Compiles the whole expression to compute one element after another, for the inner loops that are
-        ///     too short for blocks; null where the nodes may not go ways of their own.</param>
+        /// <param name="undivided">Compiles the whole expression without ways of its own for each node, for the inner loops that are too
+        ///     short for them: to compute one element after another, or in vectors when it has a vector body. Null where the nodes may
+        ///     not go ways of their own, and for an expression with a vector body none of whose nodes has a better one.</param>
+        /// <param name="takesWider">Whether functions go to the engine for its wider registers.</param>
         /// <returns>The loop over the parts, or null when one kernel does better.</returns>
         internal static unsafe NDInnerLoopFunc TryCompile(NDExpr root, NPTypeCode[] inputTypes, bool[] isParam,
             Dictionary<NDExpr, NPTypeCode> types, bool vector, int work, Func<NDExpr, NPTypeCode[], bool[], Compiled> compile,
-            NDExprNumbers numbers = null, NDExprLiteralSlot[] literals = null, int firstLiteral = 0, Func<NDInnerLoopFunc> byElement = null)
+            NDExprNumbers numbers = null, NDExprLiteralSlot[] literals = null, int firstLiteral = 0, Func<NDInnerLoopFunc> undivided = null, bool takesWider = false)
         {
             var division = new NDExprParts(root, inputTypes, isParam, types, vector, numbers, literals, firstLiteral);
-            if (!vector && byElement is not null && division.TryPlanRoutes())
+            if (undivided is not null && division.TryPlanRoutes(takesWider))
             {
                 var routed = division.Divide(0, 0);
                 long saving = LastSaving = division.Saving(routed);
                 bool forced = NDExpr.Kernels == NDExprKernels.Divided;
                 if (saving >= NDExprCosts.WorthDividing || forced)
-                    return division.Compile(routed, compile, byElement, forced ? 1 : NDExprCosts.FewestElements(routed.Count, saving)).Run;
+                {
+                    int fewest = vector ? NDExprCosts.FewestForWiderLoops(routed.FindAll(part => part.Way.Route == NDExprRoute.Engine).Count, saving)
+                        : NDExprCosts.FewestElements(routed.Count, saving);
+                    return division.Compile(routed, compile, undivided, forced ? 1 : fewest).Run;
+                }
+
                 division = new NDExprParts(root, inputTypes, isParam, types, vector, numbers, literals, firstLiteral);
             }
 
@@ -264,13 +271,14 @@ namespace NumSharp.Backends.Iteration
         }
 
         /// <summary>
-        ///     Plans the ways of the nodes, when some of them have a better one than a kernel that computes one element after another.
+        ///     Plans the ways of the nodes, when some of them have a better one than the kernel that holds them all.
         /// </summary>
+        /// <param name="takesWider">Whether functions go to the engine for its wider registers.</param>
         /// <returns>False when the expression stays as it is.</returns>
-        private bool TryPlanRoutes()
+        private bool TryPlanRoutes(bool takesWider)
         {
             Collect();
-            if (NDExprRoutes.TryPlan(_root, _inputTypes, _isParam, _types) is not { } routes)
+            if (NDExprRoutes.TryPlan(_root, _inputTypes, _isParam, _types, takesWider) is not { } routes)
                 return false;
             _routes = routes;
             _root = routes.Tree;
@@ -279,13 +287,25 @@ namespace NumSharp.Backends.Iteration
         }
 
         /// <summary>
-        ///     What a division saves per element of a long inner loop, against one kernel that computes element by element
-        ///     (<see cref="NDExprCosts"/>).
+        ///     What a division saves per element of a long inner loop, against one kernel that computes element by element, or in vectors
+        ///     when the expression has a vector body (<see cref="NDExprCosts"/>).
         /// </summary>
         /// <param name="parts">The parts.</param>
         /// <returns>Picoseconds; negative when that kernel is the cheaper one.</returns>
         private long Saving(List<Part> parts)
         {
+            if (_vector)
+            {
+                // The rest stays what it is, in vectors, and a large expression is cut without this too. The functions become cheaper, and each
+                // costs a store before it and a load behind it.
+                long functions = 0;
+                foreach (var part in parts)
+                    if (part.Way.Route == NDExprRoute.Engine)
+                        functions += NDExprCosts.InVectors(part.Root, _types) - NDExprCosts.ByEngine(part.Root, _types)
+                                     - NDExprCosts.VectorLoop(2, DirectILKernelGenerator.GetTypeSize(_types[part.Root]));
+                return functions;
+            }
+
             // The node a value passes through is counted by the part that stores it and by the one that loads it.
             long divided = 0;
             foreach (var part in parts)
@@ -442,7 +462,7 @@ namespace NumSharp.Backends.Iteration
         /// <summary>Compiles the parts and gives the values that pass between them their buffers.</summary>
         /// <param name="parts">The parts, each before the parts it reads.</param>
         /// <param name="compile">Compiles one part.</param>
-        /// <param name="byElement">Compiles the expression for short inner loops, or null when the blocks serve those too.</param>
+        /// <param name="undivided">Compiles the expression for short inner loops, or null when the blocks serve those too.</param>
         /// <param name="fewest">The elements an inner loop needs for the blocks.</param>
         /// <returns>The loop.</returns>
         /// <remarks>
@@ -451,7 +471,7 @@ namespace NumSharp.Backends.Iteration
         ///     whole call is one block long, for which none of them builds a table or tries its vectors. Only where the inner loops of a call
         ///     are too short for its blocks does it stay whole, because it has a kernel of its own for those.
         /// </remarks>
-        private unsafe NDExprBlockLoop Compile(List<Part> parts, Func<NDExpr, NPTypeCode[], bool[], Compiled> compile, Func<NDInnerLoopFunc> byElement, int fewest)
+        private unsafe NDExprBlockLoop Compile(List<Part> parts, Func<NDExpr, NPTypeCode[], bool[], Compiled> compile, Func<NDInnerLoopFunc> undivided, int fewest)
         {
             // They run in the opposite order: what a part reads has run before it.
             parts.Reverse();
@@ -501,8 +521,8 @@ namespace NumSharp.Backends.Iteration
             }
 
             // The same kernels in another row for the short loops, so nothing is compiled twice.
-            return fewestInside == 0 || byElement is not null
-                ? row.LayOut(keepsDivided: false, byElement, fewest)
+            return fewestInside == 0 || undivided is not null
+                ? row.LayOut(keepsDivided: false, undivided, fewest)
                 : row.LayOut(keepsDivided: false, () => row.LayOut(keepsDivided: true, null, 0).Run, fewestInside);
         }
 
@@ -867,13 +887,13 @@ namespace NumSharp.Backends.Iteration
         /// <summary>The elements of a block; no limit where nothing passes from one part to another.</summary>
         internal long BlockElements => _block;
 
-        /// <summary>The elements an inner loop needs for the parts; a shorter one is computed one element after another, by a kernel
-        ///     compiled when the first is met. 0 where the parts serve every length.</summary>
-        internal int Fewest => _byElement is null ? 0 : _fewest;
+        /// <summary>The elements an inner loop needs for the parts; a shorter one is computed by a kernel that is not divided, compiled
+        ///     when the first is met. 0 where the parts serve every length.</summary>
+        internal int Fewest => _undivided is null ? 0 : _fewest;
 
         private readonly Step[] _steps;
         private readonly Cell[] _cells;
-        private readonly Lazy<NDInnerLoopFunc> _byElement;   // for inner loops too short for blocks; null when there is no such kernel
+        private readonly Lazy<NDInnerLoopFunc> _undivided;   // for inner loops too short for blocks; null when there is no such kernel
         private readonly int _fewest;          // the elements that are not too few
         private readonly int[] _bufferBytes;   // per buffer, the size of its elements
         private readonly long _block;
@@ -889,18 +909,18 @@ namespace NumSharp.Backends.Iteration
         ///     expressions' its own.</param>
         /// <param name="bufferBytes">Per buffer, the size of its elements.</param>
         /// <param name="cells">The numbers that the engine's loops among the parts read.</param>
-        /// <param name="byElement">Compiles the kernel for short inner loops; null when the blocks serve those too.</param>
+        /// <param name="undivided">Compiles the kernel for short inner loops; null when the blocks serve those too.</param>
         /// <param name="fewest">The elements an inner loop needs for the blocks; ignored without such a kernel.</param>
         /// <param name="streams">For several expressions, the bytes of one element of every array they read and write; 0 for one
         ///     expression.</param>
-        internal NDExprBlockLoop(Step[] steps, int[] bufferBytes, Cell[] cells, Func<NDInnerLoopFunc> byElement, int fewest, int streams = 0)
+        internal NDExprBlockLoop(Step[] steps, int[] bufferBytes, Cell[] cells, Func<NDInnerLoopFunc> undivided, int fewest, int streams = 0)
         {
             _fewest = fewest;
             _steps = steps;
             _bufferBytes = bufferBytes;
             _cells = cells;
             // It may be compiled on whichever thread meets the first short loop, with little stack left.
-            _byElement = byElement is null ? null : new Lazy<NDInnerLoopFunc>(() => NDExprStack.WithRoom(byElement));
+            _undivided = undivided is null ? null : new Lazy<NDInnerLoopFunc>(() => NDExprStack.WithRoom(undivided));
             int element = streams;   // the bytes that one element takes in all of them
             foreach (int size in bufferBytes)
                 element += size;
@@ -967,9 +987,9 @@ namespace NumSharp.Backends.Iteration
         {
             if (count <= 0)
                 return;
-            if (count < _fewest && _byElement is not null)
+            if (count < _fewest && _undivided is not null)
             {
-                _byElement.Value(dataptrs, strides, count, aux);
+                _undivided.Value(dataptrs, strides, count, aux);
                 return;
             }
 

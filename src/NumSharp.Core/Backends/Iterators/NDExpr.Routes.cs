@@ -23,6 +23,10 @@ using NumSharp.Backends.Kernels;
 // The parts run one after the other over blocks of a first-level cache (NDExpr.Blocks.cs), so nothing is stored that a statement
 // would not store, and only a few KB of it at a time.
 //
+// WIDER REGISTERS. An expression that one vector kernel does hold is divided too, where the engine computes one of its functions in
+// 512 bits and the kernels have 256 (DefaultEngine.HasWiderLoop). A float32 tanh then takes 0.4 ns an element and not 0.9, an
+// exponential 0.5 and not 0.8. Inner loops too short for the engine's wide loops keep the whole kernel.
+//
 // CONVERSIONS. A node converts its operands to its own dtype, which the element kernel does on the way. A vector kernel or an engine
 // loop reads one dtype per operand, so the plan writes those conversions out: the operand becomes a Cast node, which has the engine's
 // astype loop. Two readers that need one conversion share it. The dtypes of everything else stay what they were; the plan checks that
@@ -78,9 +82,17 @@ namespace NumSharp.Backends.Iteration
     {
         private readonly Dictionary<NDExpr, NPTypeCode> _types;
 
+        /// <summary>Whether a function with a vector body goes to the engine where that has wider registers than the kernels.</summary>
+        internal readonly bool TakesWider;
+
         /// <summary>Collects it.</summary>
         /// <param name="types">The typing pass's table.</param>
-        internal NDExprRouting(Dictionary<NDExpr, NPTypeCode> types) => _types = types;
+        /// <param name="takesWider">Whether functions go to the engine for its wider registers.</param>
+        internal NDExprRouting(Dictionary<NDExpr, NPTypeCode> types, bool takesWider)
+        {
+            _types = types;
+            TakesWider = takesWider;
+        }
 
         /// <summary>A node's dtype.</summary>
         /// <param name="node">The node, or an operand of one.</param>
@@ -121,6 +133,18 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The way.</returns>
         internal NDExprWay Of(NDExpr node) => _ways.TryGet(node, out var way) ? way : NDExprWay.ByElement;
 
+        /// <summary>Whether some function of an expression is computed by the engine in wider registers than a kernel has.</summary>
+        /// <param name="types">The typing pass's table of the expression.</param>
+        /// <returns>True when dividing the expression there may pay, however well one vector kernel holds it
+        ///     (<see cref="NDExprCosts.GainInWiderRegisters"/>).</returns>
+        internal static bool HasWiderFunction(Dictionary<NDExpr, NPTypeCode> types)
+        {
+            foreach (var (node, type) in types)
+                if (type == NPTypeCode.Single && node is UnaryNode unary && DefaultEngine.HasWiderLoop(unary.Op, type))
+                    return true;
+            return false;
+        }
+
         /// <summary>
         ///     Plans an expression.
         /// </summary>
@@ -128,13 +152,14 @@ namespace NumSharp.Backends.Iteration
         /// <param name="inputTypes">Every input's dtype, parameters included.</param>
         /// <param name="isParam">Per input, whether it is a hoisted 0-d parameter; null for none.</param>
         /// <param name="types">The typing pass's table.</param>
+        /// <param name="takesWider">Whether functions go to the engine for its wider registers.</param>
         /// <returns>The plan, or null when every node is computed one element after another.</returns>
         /// <exception cref="InsufficientExecutionStackException">The tree is too deep for this thread
         /// (<see cref="NDExprStack"/>).</exception>
-        internal static NDExprRoutes TryPlan(NDExpr root, NPTypeCode[] inputTypes, bool[] isParam, Dictionary<NDExpr, NPTypeCode> types)
+        internal static NDExprRoutes TryPlan(NDExpr root, NPTypeCode[] inputTypes, bool[] isParam, Dictionary<NDExpr, NPTypeCode> types, bool takesWider)
         {
             var still = NDExprStillValues.Of(root, isParam);
-            var routing = new NDExprRouting(types);
+            var routing = new NDExprRouting(types, takesWider);
             var asked = new List<(NDExpr Node, NDExprWay Way)>();
             var ways = new NDExprNodeMap<NDExprWay>();
             bool divides = false;
@@ -268,7 +293,7 @@ namespace NumSharp.Backends.Iteration
             if (child != my && (child == NPTypeCode.Complex || _op is UnaryOp.Angle or UnaryOp.BitwiseCount))
                 return NDExprWay.ByElement;
             if (IsIdentityAt(my) && (HasVectors(my) || my == NPTypeCode.Half && DirectILKernelGenerator.FusedHalfArithAvailable)
-                || HasVectors(my) && IsSimdUnaryAt(_op, my))
+                || HasVectors(my) && IsSimdUnaryAt(_op, my) && !(routing.TakesWider && DefaultEngine.HasWiderLoop(_op, my)))
                 return NDExprWay.InVectors(my, my);
             // np.rint is the engine's round.
             return NDExprWay.ByEngine(DefaultEngine.UnaryInnerLoop(_op == UnaryOp.Rint ? UnaryOp.Round : _op, my, my), my);

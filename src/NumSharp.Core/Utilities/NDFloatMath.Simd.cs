@@ -1056,9 +1056,14 @@ namespace NumSharp.Utilities
         /// differently, permuting a pre-transposed table; its layout is chosen to suit AVX-512's
         /// two-table lookup, which this host does not have.)</para>
         /// </summary>
+        /// <param name="x">The operands.</param>
+        /// <returns>The results.</returns>
+        /// <remarks>A processor with AVX-512 has NumPy's permute for 256 bits too (<see cref="TanhByPermutes"/>).</remarks>
         [MethodImpl(MethodImplOptions.AggressiveOptimization | MethodImplOptions.AggressiveInlining)]
         public static unsafe Vector256<float> Tanh(Vector256<float> x)
         {
+            if (Avx512F.VL.IsSupported)
+                return TanhByPermutes(x);
             if (!Avx2.IsSupported)
                 return SoftwareTanh(x);
 
@@ -1129,16 +1134,63 @@ namespace NumSharp.Utilities
         }
 
         /// <summary>
-        /// NumPy 2.4.2's float32 tanh, 16 lanes at a time — <b>composed from two 8-lane halves</b>
-        /// rather than written against AVX-512 gathers. Every lane is independent here, so splitting
-        /// the register is an identity, and it means the 512-bit width runs exactly the code path
-        /// that was verified exhaustively rather than an untested transcription of it. The AVX-512
-        /// gather would save one instruction per coefficient and is not worth an unverifiable kernel.
-        /// See <see cref="Tanh(float)"/>.
+        /// Eight lanes of tanh with NumPy's lookup: the table stands by columns, and permutes give each lane its own coefficient, out of
+        /// the first 16 intervals or the other 16. 1.34 ns an element where the eight rows and their transpose take 1.76 (a Cascade Lake;
+        /// the engine's loop over sixteen lanes takes 0.36).
         /// </summary>
+        /// <param name="x">The operands.</param>
+        /// <returns>The results, the bits of <see cref="Tanh(float)"/>.</returns>
+        /// <remarks>Needs AVX-512 for 256 bits. One permute of 512 bits would hold a whole column, 0.93 ns, and slow down everything else in
+        /// the kernel and around it: the processors on which .NET keeps to 256 bits lower their clock for that
+        /// (<c>NDExprCosts.ClockLoss</c>).</remarks>
         [MethodImpl(MethodImplOptions.AggressiveOptimization | MethodImplOptions.AggressiveInlining)]
-        public static Vector512<float> Tanh(Vector512<float> x)
-            => Vector512.Create(Tanh(x.GetLower()), Tanh(x.GetUpper()));
+        private static unsafe Vector256<float> TanhByPermutes(Vector256<float> x)
+        {
+            var ndnan = x.AsInt32() & Vector256.Create(unchecked((int)TanhNdNanMaskF32));
+            var index = Vector256.Min(Vector256.Max(ndnan - Vector256.Create(TanhIndexBiasF32), Vector256<int>.Zero), Vector256.Create(TanhIndexClampF32));
+            var key = Vector256.ShiftRightLogical(index, 21);
+            var isUpper = Vector256.GreaterThan(key, Vector256.Create(15)).AsSingle();
+            float* p = TanhColumnsF32;
+            var y = Vector256.Abs(x) - Pick(p + 7 * 32, key, isUpper);
+            var r = MulAdd(Pick(p, key, isUpper), y, Pick(p + 1 * 32, key, isUpper));
+            r = MulAdd(r, y, Pick(p + 2 * 32, key, isUpper));
+            r = MulAdd(r, y, Pick(p + 3 * 32, key, isUpper));
+            r = MulAdd(r, y, Pick(p + 4 * 32, key, isUpper));
+            r = MulAdd(r, y, Pick(p + 5 * 32, key, isUpper));
+            r = MulAdd(r, y, Pick(p + 6 * 32, key, isUpper));
+            r = Vector256.ConditionalSelect(Vector256.GreaterThan(ndnan, Vector256.Create(TanhSaturatedF32)).AsSingle(), Vector256.Create(1.0f), r);
+            r = (r.AsInt32() | (x.AsInt32() & Vector256.Create(unchecked((int)0x80000000)))).AsSingle();
+            return Vector256.ConditionalSelect(~Vector256.Equals(x, x), Vector256.Create(CanonicalNaN), r);
+        }
+
+        /// <summary>
+        /// NumPy 2.4.2's float32 tanh, 16 lanes at a time, with NumPy's own AVX-512 lookup: two registers hold a coefficient of all 32
+        /// intervals. It was two 8-lane halves with a transpose each until there was a machine to check it on: 3.3 ns an element inside a
+        /// kernel where this takes 0.5. Compared with <see cref="Tanh(float)"/> for all 2^32 inputs.
+        /// </summary>
+        /// <param name="x">The operands.</param>
+        /// <returns>The results. Without AVX-512, where only a test asks, those of the two halves.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization | MethodImplOptions.AggressiveInlining)]
+        public static unsafe Vector512<float> Tanh(Vector512<float> x)
+        {
+            if (!Avx512F.IsSupported)
+                return Vector512.Create(Tanh(x.GetLower()), Tanh(x.GetUpper()));
+
+            var ndnan = x.AsInt32() & Vector512.Create(unchecked((int)TanhNdNanMaskF32));
+            var index = Vector512.Min(Vector512.Max(ndnan - Vector512.Create(TanhIndexBiasF32), Vector512<int>.Zero), Vector512.Create(TanhIndexClampF32));
+            var key = Vector512.ShiftRightLogical(index, 21);
+            float* p = TanhColumnsF32;
+            var y = Vector512.Abs(x) - Pick(p + 7 * 32, key);
+            var r = MulAdd(Pick(p, key), y, Pick(p + 1 * 32, key));
+            r = MulAdd(r, y, Pick(p + 2 * 32, key));
+            r = MulAdd(r, y, Pick(p + 3 * 32, key));
+            r = MulAdd(r, y, Pick(p + 4 * 32, key));
+            r = MulAdd(r, y, Pick(p + 5 * 32, key));
+            r = MulAdd(r, y, Pick(p + 6 * 32, key));
+            r = Vector512.ConditionalSelect(Vector512.GreaterThan(ndnan, Vector512.Create(TanhSaturatedF32)).AsSingle(), Vector512.Create(1.0f), r);
+            r = (r.AsInt32() | (x.AsInt32() & Vector512.Create(unchecked((int)0x80000000)))).AsSingle();
+            return Vector512.ConditionalSelect(~Vector512.Equals(x, x), Vector512.Create(CanonicalNaN), r);
+        }
 
         // Per-lane fallbacks so every width stays callable — and therefore testable — on a host
         // without the gather. Not a shipping path: IsTanhVectorAccelerated keeps them off the hot

@@ -156,9 +156,12 @@ sine polynomial), so `MathF.Exp`/`Log`/`Sin`/`Cos` differ from NumPy on many inp
   multiply-add. Verified over all 2³² float32 inputs and, at float64, every sign × exponent × 2²⁰ mantissa prefix plus
   random full-width patterns. Gates: `numpy_f32_kernels.jsonl`, `numpy_f64_kernels.jsonl`, with tanh carved out of the
   unary-ULP excuse at both widths (`NumPyPortedFloat64Kernels`).
-- The tanh coefficient fetch is a transpose, not a gather: a subinterval's 8 float32 coefficients are 8 consecutive
+- The tanh coefficient fetch is a transpose on AVX2, not a gather: a subinterval's 8 float32 coefficients are 8 consecutive
   floats (one `Vector256`), so the whole table read is 8 contiguous row loads and an 8×8 transpose, where a gather per
-  coefficient issues 8 `vgatherdps`. The float32 `Vector512` is composed from two verified `Vector256` halves.
+  coefficient issues 8 `vgatherdps`. With AVX-512 it is NumPy's permute over the table by COLUMNS (`TanhColumnsF32`, on a cache
+  line): `Vector512` picks a coefficient of all 32 subintervals at once, `Vector256` with two permutes and a blend, never with one
+  of 512 bits, which lowers the clock of everything around it. The scalar finds its subinterval with one compare and keeps the
+  sign in the vector register, for its latency: a recurrence waits for every tanh. All forms were compared over all 2³² operands.
   Dense fresh float64 results of at least 512 elements can take `NDFloatMath.TanhDense` on AVX2/FMA.
   It transposes four rows of 18 doubles in groups of four, using two adjacent values per row for the
   offset and constant coefficient. This preserves the scalar Horner order without 18 gathers. A block
