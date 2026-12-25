@@ -45,6 +45,23 @@ namespace NumSharp.Backends.Sorting
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static int CountDoublePrefixes(double* p, int n, double centre, ulong first, int* low, int* high)
         {
+            if (!Vector256.IsHardwareAccelerated)
+            {
+                // Expose two independent indices at a time on machines without
+                // vector integer shifts. A pair can still hit the same bin.
+                int j = 0;
+                for (; j <= n - 2; j += 2)
+                {
+                    double a = p[j], b = p[j + 1];
+                    ulong u = BitConverter.DoubleToUInt64Bits(a + centre) - first;
+                    ulong v = BitConverter.DoubleToUInt64Bits(b + centre) - first;
+                    if ((u | v) >= (1UL << 17) || BitConverter.DoubleToUInt64Bits(a) == (1UL << 63) ||
+                        BitConverter.DoubleToUInt64Bits(b) == (1UL << 63)) return -1;
+                    Count((uint)u, low, high);
+                    Count((uint)v, low, high);
+                }
+                return j;
+            }
             var offset = Vector256.Create(centre);
             var origin = Vector256.Create(first);
             var limit = Vector256.Create(1UL << 17);
@@ -74,6 +91,19 @@ namespace NumSharp.Backends.Sorting
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static int ScatterDoubleDigit(double* source, double* dest, int n, double centre, int* next, int shift, int mask)
         {
+            if (!Vector256.IsHardwareAccelerated)
+            {
+                int j = 0;
+                for (; j <= n - 2; j += 2)
+                {
+                    double a = source[j], b = source[j + 1];
+                    int u = (int)BitConverter.DoubleToUInt64Bits(a + centre);
+                    int v = (int)BitConverter.DoubleToUInt64Bits(b + centre);
+                    dest[next[(u >> shift) & mask]++] = a;
+                    dest[next[(v >> shift) & mask]++] = b;
+                }
+                return j;
+            }
             int i = 0;
             var offset = Vector256.Create(centre);
             for (; i <= n - 4; i += 4)
@@ -112,7 +142,7 @@ namespace NumSharp.Backends.Sorting
             int* high = counts + bins;
             new Span<int>(counts, bins + highBins).Clear();
             ulong sign = 1UL << (sizeof(T) * 8 - 1);
-            int done = typeof(T) == typeof(double) && stride == 1 && Vector256.IsHardwareAccelerated
+            int done = typeof(T) == typeof(double) && stride == 1
                 ? CountDoublePrefixes((double*)source, n, double.CreateChecked(centre), first, counts, high) : 0;
             if (done < 0) return false;
             for (int i = done; i < n; i++)
@@ -147,14 +177,14 @@ namespace NumSharp.Backends.Sorting
             int bits = sizeof(T) == 4 ? 6 : 8;
             int bins = 1 << bits, highMask = sizeof(T) == 4 ? 63 : 511;
             int* high = low + bins;
-            bool vector = typeof(T) == typeof(double) && stride == 1 && Vector256.IsHardwareAccelerated;
-            int done = vector ? ScatterDoubleDigit((double*)source, (double*)tmp, n, double.CreateChecked(centre), low, 0, 255) : 0;
+            bool denseDouble = typeof(T) == typeof(double) && stride == 1;
+            int done = denseDouble ? ScatterDoubleDigit((double*)source, (double*)tmp, n, double.CreateChecked(centre), low, 0, 255) : 0;
             for (int i = done; i < n; i++)
             {
                 T x = source[i * stride];
                 tmp[low[(int)FloatBits(x + centre) & (bins - 1)]++] = x;
             }
-            done = vector ? ScatterDoubleDigit((double*)tmp, (double*)dest, n, double.CreateChecked(centre), high, 8, 511) : 0;
+            done = denseDouble ? ScatterDoubleDigit((double*)tmp, (double*)dest, n, double.CreateChecked(centre), high, 8, 511) : 0;
             for (int i = done; i < n; i++)
             {
                 T x = tmp[i];
