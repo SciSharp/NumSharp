@@ -274,13 +274,14 @@ namespace NumSharp.Tests.Interop
             differ.Should().Equal("Complex beside float16", "Complex beside float32", "byte beside bool", "float beside float16", "sbyte beside bool", "short beside bool", "uint beside bool", "ulong beside bool", "ushort beside bool");
         }
 
-        /// <summary>Over a matrix the text calls functions, because <c>*</c> would be the matrix product.</summary>
+        /// <summary>Over a matrix an operator and its function are two statements. The text says which one an expression is, and NumPy
+        ///     computes from it what np.evaluate does: the matrix product, or the product of the elements.</summary>
         [TestMethod]
-        public void OverAMatrix_TheTextIsElementwise()
+        public void OverAMatrix_TheTextTellsTheTwoProductsApart()
         {
             using var plain = np.array(new double[,] { { 1, 2 }, { 3, 4 } });
             using var matrix = np.asmatrix(plain);
-            var expression = (NDExpr)matrix * plain + 1;
+            NDExpr m = matrix;
             using (Gil())
             {
                 Scope.Exec(Outcome);
@@ -292,10 +293,14 @@ namespace NumSharp.Tests.Interop
                     names["a1"] = exported;
                 }
 
-                string expected = InNumPy("np.asarray(a0) * a1 + 1", names);
-                InNumPy(expression.ToString(), names).Should().Be(expected);
-                InNumPy("a0 * a1 + 1", names).Should().NotBe(expected, "the operators mean something else there");
-                InNumSharp(expression, null).Should().Be(expected);
+                string product = InNumPy("np.dot(np.asarray(a0), a1) + 1", names), elements = InNumPy("np.asarray(a0) * a1 + 1", names);
+                product.Should().NotBe(elements);
+                foreach (var (expression, text, expected) in new[] { (m * plain + 1, "a0 * a1 + 1", product), (np.multiply(m, plain) + 1, "np.multiply(a0, a1) + 1", elements) })
+                {
+                    expression.ToString().Should().Be(text);
+                    InNumPy(text, names).Should().Be(expected, "of {0}", text);
+                    InNumSharp(expression, null).Should().Be(expected, "of {0}", text);
+                }
             }
         }
 
