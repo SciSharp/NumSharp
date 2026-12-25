@@ -1,0 +1,17 @@
+host,net,gate,passed,failed,skipped,total
+windows,8,FuzzMatrix,362,0,1,363
+windows,8,Sorting hardware,332,0,0,332
+windows,8,Sorting scalar,332,0,0,332
+windows,8,Release suite,25617,0,9,25626
+windows,8,Clean sorting rebuild,332,0,0,332
+windows,10,FuzzMatrix,362,0,1,363
+windows,10,Sorting hardware,332,0,0,332
+windows,10,Sorting scalar,332,0,0,332
+windows,10,Release suite,25623,0,9,25632
+windows,10,Clean sorting rebuild,332,0,0,332
+worker1,8,FuzzMatrix,323,0,40,363
+worker1,8,Sorting hardware,332,0,0,332
+worker1,8,Sorting scalar,332,0,0,332
+worker1,10,FuzzMatrix,323,0,40,363
+worker1,10,Sorting hardware,332,0,0,332
+worker1,10,Sorting scalar,332,0,0,332
