@@ -1113,7 +1113,7 @@ namespace NumSharp.Backends.Iteration
         private static NPTypeCode GcdLcmResult(BinaryOp op, NPTypeCode common, in NDExprTypeInfo lt, in NDExprTypeInfo rt)
         {
             if (NDExprTypeRules.IsIntegerKind(common)) return common;
-            throw NoLoopDidNotContain(op, lt.Own, rt.Own);
+            throw NoLoopDidNotContain(op, lt, rt);
         }
 
         /// <summary>The coercion-form no-loop refusal NumPy's legacy type resolver raises for shift/fmod/copysign-family
@@ -1125,14 +1125,19 @@ namespace NumSharp.Backends.Iteration
                    "be safely coerced to any supported types according to the casting rule ''safe''");
 
         /// <summary>The signature-specific no-loop refusal NumPy raises for gcd/lcm (its
-        /// <see cref="UFuncNoLoopError"/>), carrying the two INPUT dtype classes (e.g. <c>(Float32DType, Float64DType)
+        /// <see cref="UFuncNoLoopError"/>), carrying the two INPUT dtype classes (e.g. <c>(Float32DType, _PyFloatDType)
         /// -> None</c>).</summary>
         /// <param name="op">The binary operation.</param>
-        /// <param name="l">The left input's dtype.</param>
-        /// <param name="r">The right input's dtype.</param>
+        /// <param name="l">The left input.</param>
+        /// <param name="r">The right input.</param>
         /// <returns>The exception (not thrown).</returns>
-        private static UFuncNoLoopError NoLoopDidNotContain(BinaryOp op, NPTypeCode l, NPTypeCode r)
-            => new(UfuncName(op), 2, ((DType)l).Meta, ((DType)r).Meta, null);
+        private static UFuncNoLoopError NoLoopDidNotContain(BinaryOp op, in NDExprTypeInfo l, in NDExprTypeInfo r)
+        {
+            // Two of Python's numbers are both named as such, though neither takes its dtype from the other.
+            static DTypeMeta ClassOf(in NDExprTypeInfo operand, in NDExprTypeInfo other)
+                => DefaultEngine.OperandClass(operand.Own, operand.IsWeak && (!other.IsNumber || NDArray.IsPythonsOwn(operand.Own)));
+            return new(UfuncName(op), 2, ClassOf(l, r), ClassOf(r, l), null);
+        }
 
         /// <summary>NumPy's ufunc name for the Phase-4 binary ops (used only in the no-loop error texts).</summary>
         /// <param name="op">The binary operation.</param>

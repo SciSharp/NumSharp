@@ -367,6 +367,8 @@ one helper per integer dtype including Char), so they inherit every layout, out=
   (`lcm(int16 21000, 14000) == -23536`).
 - No SIMD (a data-dependent loop), like NumPy: there is no vector integer division or vector TZCNT, and binary/Stein's
   GCD is slower than division-based Euclid on x86. Parity is the speed ceiling.
+- The no-loop refusal names the operands' classes (`DefaultEngine.OperandClass`): a C# number beside an array by NEP 50's abstract
+  class (`_PyLongDType`), between two numbers by it only when it is Python's own (`NDArray.WeakOperands`). Expressions say the same.
 - Gates: `Math/np.gcd.Test.cs`, the `gcd` tier.
 
 ## Bitwise
