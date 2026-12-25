@@ -55,8 +55,9 @@ namespace NumSharp.Tests
         /// <remarks>
         ///     A call writes some 3.5 KB for every formula, most of it the managed calls above the kernel. The loop over the parts of a
         ///     large formula, while the JIT has not optimized it, calls into the runtime now and then, which saves all registers: 7 KB
-        ///     more. The JIT puts that off as long as other tests compile new methods, so the test runs alone and evaluates often enough
-        ///     first. A garbage collection or a refill of the buffer pool on the measuring thread writes deeper, never less deep, so
+        ///     more. The JIT puts that off as long as other tests compile new methods and has their methods to optimize before, so the
+        ///     test runs alone, evaluates often enough first, and gives a formula that is still above its limit up to five seconds
+        ///     more. A garbage collection or a refill of the buffer pool on the measuring thread writes deeper, never less deep, so
         ///     the smallest of a few measurements is the call's own. Each formula is compared with a small tree of its own form, since
         ///     a streamed reduction stacks its block buffers too, and the numbers of its literals, 16 bytes each and written once, are
         ///     not the kernel's. The arrays are long enough for the blocks of a divided formula to come from the buffer pool: those of
@@ -78,9 +79,21 @@ namespace NumSharp.Tests
                     layers = NDExpr.Gelu(layers * singles[1] + 0.5f);
                 long Stack(NDExpr tree, long enough = 0)
                 {
+                    const int Some = 6, More = 40;
                     long least = long.MaxValue;
-                    for (int i = 0; i < 6 && least > enough; i++)
+                    for (int i = 0; i < (enough == 0 ? Some : More) && least > enough; i++)
+                    {
+                        if (i >= Some)
+                        {
+                            // Not enough yet: code that is still to be optimized, or vectors on the stack, which no waiting changes.
+                            for (int k = 0; k < 30; k++)
+                                np.evaluate(tree).Dispose();
+                            System.Threading.Thread.Sleep(120);
+                        }
+
                         least = System.Math.Min(least, OpenBugsNDExprReviewTests.StackBytesWrittenBy(() => np.evaluate(tree).Dispose()));
+                    }
+
                     return least;
                 }
 
