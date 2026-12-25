@@ -23,6 +23,55 @@ public class SortValueGapTests
     }
 
     [TestMethod]
+    public void AdjacentRowNetworkPreservesPaddingAndReversedViews()
+    {
+        foreach (int width in new[] { 3, 4, 5, 7, 8, 9, 15, 16, 17, 129 })
+        foreach (int n in new[] { 8, 16, 32 })
+        {
+            int pitch = width + 3;
+            var data = Enumerable.Repeat(0xDEADBEEFu, pitch * n).ToArray();
+            for (int col = 0; col < width; col++)
+            for (int row = 0; row < n; row++)
+                data[row * pitch + 3 + col] = unchecked((uint)(row + col * 11) * 2654435761u);
+
+            using var owner = np.array((uint[])data.Clone());
+            using var source = owner.reshape(n, pitch);
+            using var region = source["::-1,:2:-1"];
+            using var lines = region.T;
+            lines.sort(descending: true);
+
+            var expected = (uint[])data.Clone();
+            for (int col = 3; col < pitch; col++)
+            {
+                var values = Enumerable.Range(0, n).Select(row => data[row * pitch + col]).Order().ToArray();
+                for (int row = 0; row < n; row++)
+                    expected[row * pitch + col] = values[row];
+            }
+            CollectionAssert.AreEqual(expected, owner.ToArray<uint>());
+        }
+    }
+
+    [TestMethod]
+    public void FlatDoubleSortChecksFullPrecisionWhenPrefixesTie()
+    {
+        // Reverse the order inside each group of nearly identical values.
+        // Adjacent groups are an exact power of two apart.
+        foreach (var (rows, cols) in new[] { (16, 256), (17, 241), (2, 2049), (3, 1369), (33, 257) })
+        {
+            int n = rows * cols;
+            var data = new double[n];
+            for (int i = 0; i < n; i++)
+                data[i] = 32 + (i * 37 % 128) / 8.0 + System.Math.ScaleB(n - i, -45);
+            using var owner = np.array((double[])data.Clone());
+            using var matrix = owner.reshape(cols, rows);
+            using var view = matrix.T;
+            using var actual = np.sort(view, axis: null, stable: true);
+            CollectionAssert.AreEqual(data.Order().ToArray(), actual.ToArray<double>());
+            CollectionAssert.AreEqual(data, owner.ToArray<double>());
+        }
+    }
+
+    [TestMethod]
     public void PackedWordsAndLongsKeepBoundaryValues()
     {
         foreach (int n in new[] { 8, 16, 29, 30, 31, 32 })

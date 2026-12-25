@@ -19,6 +19,28 @@ namespace NumSharp.Backends.Sorting
             long rows = shape.size / c->n;
             long step = target.ndim == 2 ? shape.strides[1 - axis] * (long)width : c->n * width;
             byte* start = (byte*)target.Address + shape.offset * width;
+            // A block of adjacent, disjoint lines is already laid out for a
+            // vertical sorting network. Walk negative outer strides in physical
+            // order. Reverse an integer sort by reversing the element stride.
+            if (target.ndim == 2 && c->n is 8 or 16 or 32 && target.GetTypeCode is NPTypeCode.UInt32 or NPTypeCode.Int32 &&
+                (step == width || step == -width) && rows >= Vector<uint>.Count && SortNetwork.Enabled(c->n))
+            {
+                long stride = shape.strides[axis];
+                if (stride >= rows || stride <= -rows)
+                {
+                    if (step < 0) start += (rows - 1) * step;
+                    if (reverse)
+                    {
+                        start += (c->n - 1) * c->inStride;
+                        stride = -stride;
+                    }
+                    if (target.GetTypeCode == NPTypeCode.UInt32)
+                        SortNetwork.SortAdjacentLines((uint*)start, stride, rows, (int)c->n);
+                    else
+                        SortNetwork.SortAdjacentLines((int*)start, stride, rows, (int)c->n);
+                    return;
+                }
+            }
             for (long i = 0; i < rows; i++)
             {
                 byte* line = start + i * step;

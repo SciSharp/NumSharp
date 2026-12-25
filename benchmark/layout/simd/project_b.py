@@ -159,6 +159,41 @@ def cases(suite):
                 yield item((3, n), "row", "wide" if numeric else "eight-bins", kind="desc")
             for n in (131071, 131072, 131073, 1048575, 1048576, 1048577):
                 yield item((n,), "offset", "random" if numeric else "wide", kind="stable")
+        elif suite == "adjacent":
+            if t in ("int32", "uint32"):
+                for n in (7, 8, 9, 15, 16, 17, 31, 32, 33):
+                    for width in (3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 33, 129):
+                        for layout in ("F", "T", "transpose-inner", "transpose-back",
+                                       "transpose-both", "transpose-padded"):
+                            yield item((width, n), layout, "wide", kind="stable", form="inplace")
+                        yield item((n, width), "both-reverse", "wide", axis=0, kind="desc", form="inplace")
+                        yield item((n, width), "unaligned", axis=0, form="inplace")
+                        yield item((n, width), "padded", "wide", axis=0, kind="stable-desc", form="inplace")
+                    for layout in ("C", "offset", "readonly", "align-off", "row", "column", "scalar-broadcast"):
+                        yield item((n, 33), layout, "wide", axis=0)
+            if t == "float64":
+                for shape in ((15, 273), (16, 256), (17, 241), (2, 2049), (3, 1369), (33, 257),
+                              (64, 256), (151, 217), (128, 256), (3, 10923)):
+                    for profile in ("random", "collisions", "wide", "few", "late-special"):
+                        for layout in ("T", "F"):
+                            yield item(shape, layout, profile, axis="flat", kind="stable")
+                    for layout in ("both-reverse", "unaligned-readonly", "offset", "column", "row"):
+                        yield item(shape, layout, axis="flat")
+        elif suite == "nearby":
+            if t in ("int32", "uint32"):
+                for n in (8, 16, 32):
+                    for width in (17, 129):
+                        for layout in ("F", "transpose-padded", "transpose-both"):
+                            yield item((width, n), layout, "wide", form="inplace")
+                        yield item((n, width), "C", axis=0, kind="stable", form="inplace")
+                        yield item((n, width), "padded", "wide", axis=0, kind="desc", form="inplace")
+                        yield item((width, n), "T", "wide", kind="stable")
+            if t == "float64":
+                for shape in ((16, 256), (17, 241), (2, 2049), (3, 1369), (33, 257), (64, 256),
+                              (151, 217), (128, 256)):
+                    for layout in ("T", "F"):
+                        yield item(shape, layout, axis="flat")
+                        yield item(shape, layout, axis="flat", kind="stable")
         elif suite == "short":
             if t in ("int16", "uint16", "int64", "uint64", "char"):
                 for n in (7, 8, 9, 15, 16, 17, 28, 29, 30, 31, 32, 33):
@@ -396,7 +431,7 @@ def main():
     p.add_argument("--dll", required=True, type=Path)
     p.add_argument("--baseline", type=Path)
     p.add_argument("--trace", type=Path, help="Instrumented copy, diagnostics only")
-    p.add_argument("--suite", choices=("dense", "grid", "rows", "values", "edges", "intervals", "large", "limits", "partitions", "buckets", "lines", "constants", "short"), required=True)
+    p.add_argument("--suite", choices=("dense", "grid", "rows", "values", "edges", "intervals", "large", "limits", "partitions", "buckets", "lines", "constants", "short", "adjacent", "nearby"), required=True)
     p.add_argument("--cpus", type=int, nargs=2, required=True)
     p.add_argument("--rounds", type=int, default=0)
     p.add_argument("--ms", type=float, default=2)

@@ -210,6 +210,100 @@ namespace NumSharp.Backends.Sorting
             return true;
         }
 
+        // Each SIMD lane belongs to a different line. The vector at p + i * stride
+        // holds element i of all these lines, so no horizontal shuffle is needed.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        internal static void SortAdjacentLines<T>(T* start, long stride, long rows, int n) where T : unmanaged
+        {
+            int lanes = Vector<T>.Count;
+            System.Diagnostics.Debug.Assert(rows >= lanes && n is 8 or 16 or 32);
+            for (long row = 0; ; row = Math.Min(row + lanes, rows - lanes))
+            {
+                T* p = start + row;
+                for (int i = 0; i < n; i += 8)
+                    SortEightPositions(p + i * stride, stride, false);
+                for (int size = 16; size <= n; size *= 2)
+                {
+                    for (int i = 0; i < n; i += size)
+                    {
+                        // Compare mirrored positions in the two ordered runs.
+                        // Each half is now bitonic. Halve the distance until
+                        // the last three stages fit in eight registers.
+                        T* a = p + i * stride;
+                        T* b = a + (size - 1) * stride;
+                        for (int j = 0; j < size / 2; j++)
+                            SplitAt(a + j * stride, b - j * stride);
+                        if (size == 32)
+                        {
+                            for (int j = 0; j < 8; j++)
+                            {
+                                SplitAt(a + j * stride, a + (j + 8) * stride);
+                                SplitAt(a + (j + 16) * stride, a + (j + 24) * stride);
+                            }
+                        }
+                    }
+                    for (int i = 0; i < n; i += 8)
+                        SortEightPositions(p + i * stride, stride, true);
+                }
+                // End at the last line. Repeating sorted integer lanes is safe.
+                if (row == rows - lanes) return;
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            static void SplitAt(T* p, T* q)
+            {
+                var a = Unsafe.ReadUnaligned<Vector<T>>(p);
+                var b = Unsafe.ReadUnaligned<Vector<T>>(q);
+                Unsafe.WriteUnaligned(p, Vector.Min(a, b));
+                Unsafe.WriteUnaligned(q, Vector.Max(a, b));
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static void SortEightPositions<T>(T* p, long stride, bool merge) where T : unmanaged
+        {
+            var a = Unsafe.ReadUnaligned<Vector<T>>(p);
+            var b = Unsafe.ReadUnaligned<Vector<T>>(p + stride);
+            var c = Unsafe.ReadUnaligned<Vector<T>>(p + 2 * stride);
+            var d = Unsafe.ReadUnaligned<Vector<T>>(p + 3 * stride);
+            var e = Unsafe.ReadUnaligned<Vector<T>>(p + 4 * stride);
+            var f = Unsafe.ReadUnaligned<Vector<T>>(p + 5 * stride);
+            var g = Unsafe.ReadUnaligned<Vector<T>>(p + 6 * stride);
+            var h = Unsafe.ReadUnaligned<Vector<T>>(p + 7 * stride);
+            if (!merge)
+            {
+                Split(ref a, ref c); Split(ref b, ref d); Split(ref e, ref g); Split(ref f, ref h);
+            }
+            Split(ref a, ref e); Split(ref b, ref f); Split(ref c, ref g); Split(ref d, ref h);
+            if (merge)
+            {
+                Split(ref a, ref c); Split(ref b, ref d); Split(ref e, ref g); Split(ref f, ref h);
+            }
+            Split(ref a, ref b); Split(ref c, ref d); Split(ref e, ref f); Split(ref g, ref h);
+            if (!merge)
+            {
+                Split(ref c, ref e); Split(ref d, ref f);
+                Split(ref b, ref e); Split(ref d, ref g);
+                Split(ref b, ref c); Split(ref d, ref e); Split(ref f, ref g);
+            }
+            Unsafe.WriteUnaligned(p, a);
+            Unsafe.WriteUnaligned(p + stride, b);
+            Unsafe.WriteUnaligned(p + 2 * stride, c);
+            Unsafe.WriteUnaligned(p + 3 * stride, d);
+            Unsafe.WriteUnaligned(p + 4 * stride, e);
+            Unsafe.WriteUnaligned(p + 5 * stride, f);
+            Unsafe.WriteUnaligned(p + 6 * stride, g);
+            Unsafe.WriteUnaligned(p + 7 * stride, h);
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            static void Split(ref Vector<T> v, ref Vector<T> w)
+            {
+                var low = Vector.Min(v, w);
+                w = Vector.Max(v, w);
+                v = low;
+            }
+        }
+
         // Keep full 16-bit rows in registers. Flipping the sign bit maps
         // signed order to unsigned without widening the input.
         internal static bool WordEnabled => Ssse3.IsSupported && Sse41.IsSupported;

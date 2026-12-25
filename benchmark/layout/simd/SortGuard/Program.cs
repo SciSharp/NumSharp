@@ -67,6 +67,7 @@ static class Program
                     count += CheckFloatBuckets(t, start, capacity, 1 << 20);
                 }
                 if (t == NPTypeCode.Double) count += CheckFlatDoubles(start, capacity);
+                if (t is NPTypeCode.Int32 or NPTypeCode.UInt32) count += CheckAdjacentLines(t, start, capacity);
                 if (t == NPTypeCode.Single)
                 {
                     count += CheckGridSingles(start, capacity);
@@ -85,11 +86,48 @@ static class Program
         }
     }
 
+    // Contiguous lanes across columns, complete and overlapping vector tails.
+    // Check the entire parent after sorting in both directions.
+    static int CheckAdjacentLines(NPTypeCode type, nint start, int capacity)
+    {
+        int placements = 0;
+        foreach (int width in new[] { 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 33, 129 })
+        foreach (int n in new[] { 8, 16, 32 })
+        {
+            var input = new uint[n * width];
+            for (int i = 0; i < input.Length; i++) input[i] = unchecked((uint)i * 2654435761u);
+            byte[] bytes = MemoryMarshal.AsBytes(input.AsSpan()).ToArray();
+            foreach (bool backwards in new[] { false, true })
+            {
+                uint bias = type == NPTypeCode.Int32 ? 0x80000000u : 0;
+                var sorted = new uint[input.Length];
+                for (int i = 0; i < width; i++)
+                {
+                    var lane = Enumerable.Range(0, n).Select(j => input[j * width + i]).OrderBy(v => v ^ bias).ToArray();
+                    for (int j = 0; j < n; j++) sorted[j * width + i] = lane[backwards ? n - 1 - j : j];
+                }
+                foreach (bool end in new[] { false, true })
+                {
+                    nint ptr = end ? start + capacity - bytes.Length : start;
+                    Marshal.Copy(bytes, 0, ptr, bytes.Length);
+                    using var owner = np.frombuffer(ptr, bytes.Length, type);
+                    using var matrix = owner.reshape(n, width);
+                    using var view = matrix[backwards ? "::-1,::-1" : ":,:"];
+                    view.sort(axis: 0, stable: end);
+                    if (!owner.tobytes().AsSpan().SequenceEqual(MemoryMarshal.AsBytes(sorted.AsSpan())))
+                        throw new InvalidOperationException($"adjacent {type} {n} {width} {end} {backwards}");
+                    placements++;
+                }
+            }
+        }
+        return placements;
+    }
+
     // Exercise both ends of the physical interval used by flat T views.
     static int CheckFlatDoubles(nint start, int capacity)
     {
         int placements = 0;
-        foreach (var (rows, cols) in new[] { (16, 256), (33, 257), (128, 256) })
+        foreach (var (rows, cols) in new[] { (16, 256), (17, 241), (2, 2049), (3, 1369), (33, 257), (128, 256) })
         {
             int n = rows * cols;
             var values = new double[n];

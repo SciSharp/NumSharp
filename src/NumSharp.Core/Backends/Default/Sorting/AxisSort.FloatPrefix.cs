@@ -1,5 +1,6 @@
 using System;
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
 using NumSharp.Backends.Unmanaged.Pooling;
 
 namespace NumSharp.Backends.Sorting
@@ -15,7 +16,7 @@ namespace NumSharp.Backends.Sorting
             result = null;
             int n = (int)a.size;
             double* source = (double*)a.Address + a.Shape.offset;
-            int* counts = stackalloc int[1024];
+            int* counts = stackalloc int[256 + 512];
             if (!TryNumericDigits(source, 1, n, counts, out double centre)) return false;
 
             result = a.TensorEngine.NewArray(a.typecode, Shape.Vector(n), false);
@@ -37,6 +38,55 @@ namespace NumSharp.Backends.Sorting
         private static ulong FloatBits<T>(T x) where T : unmanaged =>
             sizeof(T) == 4 ? Unsafe.BitCast<T, uint>(x) : Unsafe.BitCast<T, ulong>(x);
 
+        // A 256-bin low digit keeps the first scatter's active cache lines
+        // small. The second digit adds another nine bits before the exact
+        // finish. On AVX2 check four keys together, then update each counter
+        // separately because two or more lanes can share a bucket.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static int CountDoublePrefixes(double* p, int n, double centre, ulong first, int* low, int* high)
+        {
+            var offset = Vector256.Create(centre);
+            var origin = Vector256.Create(first);
+            var limit = Vector256.Create(1UL << 17);
+            var negativeZero = Vector256.Create(1UL << 63);
+            int i = 0;
+            for (; i <= n - 4; i += 4)
+            {
+                var v = Vector256.Load(p + i);
+                var keys = (v + offset).AsUInt64() - origin;
+                if (Vector256.GreaterThanOrEqualAny(keys, limit) || Vector256.EqualsAny(v.AsUInt64(), negativeZero))
+                    return -1;
+                Count((uint)keys.GetElement(0), low, high);
+                Count((uint)keys.GetElement(1), low, high);
+                Count((uint)keys.GetElement(2), low, high);
+                Count((uint)keys.GetElement(3), low, high);
+            }
+            return i;
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            static void Count(uint key, int* low, int* high)
+            {
+                low[key & 255]++;
+                high[key >> 8]++;
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static int ScatterDoubleDigit(double* source, double* dest, int n, double centre, int* next, int shift, int mask)
+        {
+            int i = 0;
+            var offset = Vector256.Create(centre);
+            for (; i <= n - 4; i += 4)
+            {
+                var keys = (Vector256.Load(source + i) + offset).AsUInt64();
+                dest[next[((int)keys.GetElement(0) >> shift) & mask]++] = source[i];
+                dest[next[((int)keys.GetElement(1) >> shift) & mask]++] = source[i + 1];
+                dest[next[((int)keys.GetElement(2) >> shift) & mask]++] = source[i + 2];
+                dest[next[((int)keys.GetElement(3) >> shift) & mask]++] = source[i + 3];
+            }
+            return i;
+        }
+
         // A constant exponent gives equally spaced prefixes. For a maximum
         // sampled exponent e and b prefix bits, choose a spacing of 2^(e+2-b).
         // Adding the centre is monotone. Test the whole encoded interval so
@@ -46,37 +96,45 @@ namespace NumSharp.Backends.Sorting
         private static bool TryNumericDigits<T>(T* source, long stride, int n, int* counts, out T centre)
             where T : unmanaged, System.Numerics.IFloatingPointIeee754<T>
         {
-            int bits = sizeof(T) == 4 ? 6 : 9;
-            int bins = 1 << bits;
+            int bits = sizeof(T) == 4 ? 6 : 8;
+            int totalBits = sizeof(T) == 4 ? 12 : 17;
+            int bins = 1 << bits, highBins = 1 << (totalBits - bits);
             centre = default;
             T max = T.Zero;
             for (int i = 0; i < 16; i++)
                 max = T.Max(max, T.Abs(source[i * stride]));
             int e = T.ILogB(max);
             if (sizeof(T) == 4 ? e is < -100 or > 100 : e is < -900 or > 900) return false;
-            T origin = T.ScaleB(T.CreateChecked(1.5), e + (sizeof(T) == 4 ? 25 : 54) - 2 * bits);
+            T origin = T.ScaleB(T.CreateChecked(1.5), e + (sizeof(T) == 4 ? 25 : 54) - totalBits);
             centre = origin + T.ScaleB(T.One, e + 1);
             ulong first = FloatBits(origin);
 
             int* high = counts + bins;
-            new Span<int>(counts, bins * 2).Clear();
+            new Span<int>(counts, bins + highBins).Clear();
             ulong sign = 1UL << (sizeof(T) * 8 - 1);
-            for (int i = 0; i < n; i++)
+            int done = typeof(T) == typeof(double) && stride == 1 && Vector256.IsHardwareAccelerated
+                ? CountDoublePrefixes((double*)source, n, double.CreateChecked(centre), first, counts, high) : 0;
+            if (done < 0) return false;
+            for (int i = done; i < n; i++)
             {
                 T x = source[i * stride];
                 ulong prefix = unchecked(FloatBits(x + centre) - first);
-                if (prefix >= (1u << (bits * 2)) || FloatBits(x) == sign) return false;
+                if (prefix >= (1u << totalBits) || FloatBits(x) == sign) return false;
                 counts[(int)prefix & (bins - 1)]++;
                 high[(int)prefix >> bits]++;
             }
             int l = 0, h = 0;
             for (int i = 0; i < bins; i++)
             {
-                int a = counts[i], b = high[i];
-                if (b > n / (sizeof(T) == 4 ? 4 : 16)) return false;
+                int a = counts[i];
                 counts[i] = l;
-                high[i] = h;
                 l += a;
+            }
+            for (int i = 0; i < highBins; i++)
+            {
+                int b = high[i];
+                if (b > n / (sizeof(T) == 4 ? 4 : 16)) return false;
+                high[i] = h;
                 h += b;
             }
             return true;
@@ -86,18 +144,21 @@ namespace NumSharp.Backends.Sorting
         private static void SortByDigits<T>(T* source, long stride, T* dest, T* tmp, int n, T centre, int* low)
             where T : unmanaged, System.Numerics.IFloatingPointIeee754<T>
         {
-            int bits = sizeof(T) == 4 ? 6 : 9;
-            int bins = 1 << bits;
+            int bits = sizeof(T) == 4 ? 6 : 8;
+            int bins = 1 << bits, highMask = sizeof(T) == 4 ? 63 : 511;
             int* high = low + bins;
-            for (int i = 0; i < n; i++)
+            bool vector = typeof(T) == typeof(double) && stride == 1 && Vector256.IsHardwareAccelerated;
+            int done = vector ? ScatterDoubleDigit((double*)source, (double*)tmp, n, double.CreateChecked(centre), low, 0, 255) : 0;
+            for (int i = done; i < n; i++)
             {
                 T x = source[i * stride];
                 tmp[low[(int)FloatBits(x + centre) & (bins - 1)]++] = x;
             }
-            for (int i = 0; i < n; i++)
+            done = vector ? ScatterDoubleDigit((double*)tmp, (double*)dest, n, double.CreateChecked(centre), high, 8, 511) : 0;
+            for (int i = done; i < n; i++)
             {
                 T x = tmp[i];
-                dest[high[((int)FloatBits(x + centre) >> bits) & (bins - 1)]++] = x;
+                dest[high[((int)FloatBits(x + centre) >> bits) & highMask]++] = x;
             }
             if (!TryFinishPrefix(dest, n)) new Span<T>(dest, n).Sort();
         }
@@ -153,6 +214,15 @@ namespace NumSharp.Backends.Sorting
             int budget = n;
             for (int i = 1; i < n; i++)
             {
+                // Most adjacent values are already ordered. Check four
+                // comparisons at a time, including the preceding element.
+                if (typeof(T) == typeof(double) && System.Runtime.Intrinsics.X86.Avx.IsSupported)
+                {
+                    while (i <= n - 4 && Vector256.LessThanOrEqualAll(
+                        Vector256.Load((double*)keys + i - 1), Vector256.Load((double*)keys + i)))
+                        i += 4;
+                    if (i == n) break;
+                }
                 T v = keys[i];
                 if (v >= keys[i - 1]) continue;
                 int j = i;

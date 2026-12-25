@@ -417,6 +417,77 @@ public class SortValueGapOracleTests
         Assert.AreEqual("C51FD4B27E986B25A5E86CE9771DF784A56D234506E6CF39C811B73EB470EDF4", Digest(hash));
     }
 
+    // Sort the columns of a doubly reversed slice and hash the complete
+    // parent (including the two untouched borders) in little-endian C order.
+    [TestMethod]
+    public void AdjacentIntegerLines()
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        foreach (int n in new[] { 8, 16, 32 })
+        foreach (int width in new[] { 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 33, 129 })
+        {
+            var x = new uint[n * (width + 2)];
+            for (int i = 0; i < x.Length; i++)
+                x[i] = unchecked((uint)i * 2654435761u + 71061u);
+            Array.Fill(x, uint.MaxValue, 0, width + 2);
+            Array.Fill(x, 0u, x.Length - width - 2, width + 2);
+            Array.Fill(x, 0x80000000u, x.Length / 2, width + 2);
+            Record(x);
+            Record(Array.ConvertAll(x, v => unchecked((int)v)));
+
+            void Record<T>(T[] data) where T : unmanaged
+            {
+                foreach (bool descending in new[] { false, true })
+                {
+                    using var owner = np.array((T[])data.Clone());
+                    using var matrix = owner.reshape(n, width + 2);
+                    using var view = matrix["::-1,-2:0:-1"];
+                    view.sort(axis: 0, stable: true, descending: descending);
+                    hash.AppendData(owner.tobytes());
+                }
+            }
+        }
+        Assert.AreEqual("41DCA2851E344A213C58F818F731A414343495435D916704425F8EFE3E6AD34C", Digest(hash));
+    }
+
+    // np.sort(x.reshape(cols, rows).T, axis=None, stable=True).tobytes()
+    // Include all four vector tails, collisions and every exceptional lane
+    // of the last complete vector before the tail.
+    [TestMethod]
+    public void FlatDoublePrefixesAndExceptionalLanes()
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        foreach (var (rows, cols) in new[] { (16, 256), (17, 241), (2, 2049), (3, 1369), (33, 257), (128, 256) })
+        foreach (bool dense in new[] { false, true })
+        {
+            int n = rows * cols;
+            var x = new double[n];
+            for (int i = 0; i < n; ++i)
+                x[i] = dense ? i * 37 % 64 - 32 + Math.ScaleB(n - i, -42)
+                    : (unchecked((int)((uint)i * 2654435761u + 71061u)) + 0.25) / 33554432;
+            if (dense) x[0] = -32;
+            foreach (double z in new[] { -63.999, 63.99999, -0.0, double.PositiveInfinity, double.NegativeInfinity,
+                         BitConverter.UInt64BitsToDouble(0x7ff8000000000000) })
+            for (int lane = 0; lane < 4; ++lane)
+            {
+                var edited = (double[])x.Clone();
+                edited[n - 4 - n % 4 + lane] = z;
+                Record(edited);
+            }
+            Record(x);
+
+            void Record(double[] data)
+            {
+                using var owner = np.array(data);
+                using var matrix = owner.reshape(cols, rows);
+                using var view = matrix.T;
+                using var result = np.sort(view, axis: null, stable: true);
+                hash.AppendData(result.tobytes());
+            }
+        }
+        Assert.AreEqual("BDFBA445303A7F865D8A06FB2CB64B5E6165FA98D37225D9CA185AD6954489ED", Digest(hash));
+    }
+
     private static void AppendInPlace<T>(IncrementalHash hash, T[] values) where T : unmanaged
     {
         using var source = np.array(values);
