@@ -107,12 +107,12 @@ def validate(root, host, tf, prior, ids, extra, targets, runs, controls):
                                 ahead=sum(r["after"] >= 1 for r in pair),
                                 faster=sum(r["gain"] > 1 for r in pair)))
 
-def windows_review(root, controls):
-    # Keep both longer, reversed-order measurements for the local controls
+def longer_review(root, host, controls):
+    # Keep both longer, reversed-order measurements for each host's controls
     # that were below NumPy in either pass or lost over 10% in both.
     ids = defaultdict(set)
     for r in controls:
-        if r["host"] == "windows" and r["reference"] == "native" and r["repeat_gain"] != "":
+        if r["host"] == host and r["reference"] == "native" and r["repeat_gain"] != "":
             if (r["gain"] < .90 and r["repeat_gain"] < .90) or r["after"] < 1 or r["repeat_after"] < 1:
                 ids[r["suite"]].add(r["id"])
     rows = []
@@ -123,7 +123,15 @@ def windows_review(root, controls):
                 records = read_timings(root, f"verified-{tf}-{phase}", suite, selected, 31)
                 for i, case in sorted(records.items()):
                     match(grid[i], case)
-                    rows.append(dict(**identity("windows", tf, suite, case), run=phase, **scores(case)))
+                    rows.append(dict(**identity(host, tf, suite, case), run=phase, **scores(case)))
+    if host == "worker1":
+        # The unaligned uint32 control was still slower on .NET 8 in both
+        # long repeats. Isolate the same input on two different CPU pairs.
+        grid = read_timings(root, "verified-8-all", "grid", range(SUITES["grid"]), 11)
+        for phase in ("isolated", "alternate"):
+            case = read_timings(root, f"verified-8-{phase}", "grid", {87}, 41)[87]
+            match(grid[87], case)
+            rows.append(dict(**identity(host, "8", "grid", case), run=phase, **scores(case)))
     return rows
 
 
@@ -134,7 +142,7 @@ def main():
     parser.add_argument("--select", choices=HOSTS, help="Prepare repeat IDs for one host")
     args = parser.parse_args()
     prior, ids = historical()
-    targets, runs, controls, dtypes = [], [], [], []
+    targets, runs, controls, dtypes, review = [], [], [], [], []
     args.output.mkdir(parents=True, exist_ok=True)
     for host in HOSTS:
         if args.select and host != args.select:
@@ -154,6 +162,7 @@ def main():
             for dtype in sorted({r["dtype"] for r in current}):
                 group = dict(host=host, net=tf, dtype=dtype, reference="proxy" if dtype in PROXIES else "native")
                 dtypes.append(summarize(group, [r for r in current if r["dtype"] == dtype]))
+        review.extend(longer_review(root, host, controls))
     if len(targets) != 28 or len(runs) != 124 or len(controls) != 2640 or len(dtypes) != 60:
         raise ValueError("Incomplete replay")
     for group in ("gap", "10M", "mirror"):
@@ -163,7 +172,7 @@ def main():
     save(args.output, "runs", runs)
     save(args.output, "controls", controls)
     save(args.output, "dtypes", dtypes)
-    save(args.output, "review", windows_review(args.root / "results", controls))
+    save(args.output, "review", review)
 
 
 if __name__ == "__main__":
