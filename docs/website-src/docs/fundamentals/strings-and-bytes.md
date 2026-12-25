@@ -613,7 +613,7 @@ np.unique(c, return_counts: true);             // values 'a ', 'ab', 'b' (a char
 np.unique(c);                                  // 'a ', 'ab', 'ab  ', 'b': without a flag, no strip
 ```
 
-The C# type of the variable decides which operators and members run, as for `NDMatrix`. A chararray in a variable of type `NDArray` uses the operators and members of `NDArray`: `==` does not strip, `+` returns a plain array, and `argmax()` returns the index. The `np.*` functions still find the chararray: `np.reshape(plainVariable, ...)` returns a chararray.
+The C# type of the variable decides which operators and members run, as for `NDMatrix`. A chararray in a variable of type `NDArray` uses the operators and members of `NDArray`: `==` does not strip, `+` returns a plain array, and `argmax()` returns the index. The `np.*` functions still find the chararray: `np.reshape(plainVariable, ...)` returns a chararray. So does an expression, whose operators go by the array: `np.evaluate((NDExpr)plainVariable == "a")` strips.
 
 Other differences from NumPy:
 

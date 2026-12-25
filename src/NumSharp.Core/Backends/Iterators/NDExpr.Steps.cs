@@ -102,24 +102,32 @@ namespace NumSharp.Backends.Iteration
         ///     arrays (<see cref="WithTheOtherLoop"/>).</summary>
         private readonly bool _exponentStandsStill;
 
-        /// <summary>A binary node, or a power whose loop is settled.</summary>
+        /// <summary>An operation with all that is known about it: how it was written, and for a power whether its loop is
+        ///     settled.</summary>
         /// <param name="op">The operation.</param>
         /// <param name="left">The first operand.</param>
         /// <param name="right">The second operand.</param>
+        /// <param name="isOperator">Whether it was written as an operator (<see cref="IsOperator"/>).</param>
         /// <param name="exponentStandsStill">Whether a power runs the loop for an exponent that stands still.</param>
         /// <exception cref="ArgumentNullException">An operand is null.</exception>
-        private BinaryNode(BinaryOp op, NDExpr left, NDExpr right, bool exponentStandsStill) : this(op, left, right)
-            => _exponentStandsStill = exponentStandsStill;
+        internal BinaryNode(BinaryOp op, NDExpr left, NDExpr right, bool isOperator, bool exponentStandsStill = false) : this(op, left, right)
+        {
+            IsOperator = isOperator;
+            _exponentStandsStill = exponentStandsStill;
+        }
 
         /// <inheritdoc/>
-        internal override NDExpr WithTheOtherLoop() => new BinaryNode(_op, _left, _right, exponentStandsStill: true);
+        internal override bool IsOperator { get; }
+
+        /// <inheritdoc/>
+        internal override NDExpr WithTheOtherLoop() => new BinaryNode(_op, _left, _right, IsOperator, exponentStandsStill: true);
 
         /// <summary>This operation over other operands.</summary>
         /// <param name="left">The first operand.</param>
         /// <param name="right">The second operand.</param>
         /// <returns>This node when neither changed.</returns>
         private BinaryNode Over(NDExpr left, NDExpr right)
-            => ReferenceEquals(left, _left) && ReferenceEquals(right, _right) ? this : new BinaryNode(_op, left, right, _exponentStandsStill);
+            => ReferenceEquals(left, _left) && ReferenceEquals(right, _right) ? this : new BinaryNode(_op, left, right, IsOperator, _exponentStandsStill);
 
         /// <summary>
         ///     The short form of this node, when it is a power by a literal that has one.

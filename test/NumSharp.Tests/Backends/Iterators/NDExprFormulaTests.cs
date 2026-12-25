@@ -390,18 +390,21 @@ namespace NumSharp.Tests.Backends.Iterators
         private static double Half(double v) => v / 2;
 
         /// <summary>
-        ///     Over a matrix or a chararray every operator is written as its function: an evaluation is elementwise, and
-        ///     <c>a0 * a1</c> of matrices is their product.
+        ///     Beside a matrix or a chararray an operator and its function are two statements, so each prints as it was written:
+        ///     <c>a0 * a1</c> is the matrix product, <c>np.multiply(a0, a1)</c> the product of the elements. Between plain arrays they
+        ///     are one, and print as the operator.
         /// </summary>
         [TestMethod]
-        public void SubclassOperands_TurnOperatorsIntoFunctions()
+        public void SubclassOperands_KeepOperatorsAndFunctionsApart()
         {
             using var plain = np.arange(4.0).reshape(2, 2);
             using var matrix = np.asmatrix(plain);
             NDExpr m = matrix, p = plain;
             Prints(
-                ("a product", m * p + 1, "np.add(np.multiply(a0, a1), 1)"), ("a comparison", (m > 1) & (p < 2), "np.bitwise_and(np.greater(a0, 1), np.less(a1, 2))"), ("equality", m == p, "np.equal(a0, a1)"),
-                ("a sign", -m * 2, "np.multiply(np.negative(a0), 2)"), ("a reduction", NDExpr.Sum(m * m, 0), "np.sum(np.multiply(a0, a0), axis=0)"), ("the plain array alone", p * p, "a0 * a0"));
+                ("a product", m * p + 1, "a0 * a1 + 1"), ("of elements", np.multiply(m, p) + 1, "np.multiply(a0, a1) + 1"), ("a comparison", (m > 1) & (p < 2), "(a0 > 1) & (a1 < 2)"), ("and its function", np.greater(m, 1) & (p < 2), "np.greater(a0, 1) & (a1 < 2)"),
+                ("equality", m == p, "a0 == a1"), ("and its function", np.equal(m, p), "np.equal(a0, a1)"), ("None", m == null, "a0 == None"), ("and its function", np.equal(m, null), "np.equal(a0, None)"),
+                ("a sign", -m * 2, "np.negative(a0) * 2"), ("a reduction", NDExpr.Sum(m * m, 0), "np.sum(a0 * a0, axis=0)"), ("a sum of products", (m + p) * (m - np.add(m, p)), "(a0 + a1) * (a0 - np.add(a0, a1))"),
+                ("plain arrays", p * p, "a0 * a0"), ("and their function", np.multiply(p, p) + 1, "a0 * a0 + 1"));
         }
 
         /// <summary>A handle prints its statement and, as a comment that Python skips, the dtypes it was compiled for.</summary>

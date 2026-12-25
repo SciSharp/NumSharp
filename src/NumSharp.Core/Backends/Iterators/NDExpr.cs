@@ -1752,6 +1752,12 @@ namespace NumSharp.Backends.Iteration
         private readonly NDExpr _left;
         private readonly NDExpr _right;
 
+        /// <summary>An operation as NumPy's function makes it, element by element for every class of arrays. The factories of
+        ///     <see cref="NDExpr"/> and its operators are the usual way to one.</summary>
+        /// <param name="op">The operation.</param>
+        /// <param name="left">The first operand.</param>
+        /// <param name="right">The second operand.</param>
+        /// <exception cref="ArgumentNullException"><paramref name="left"/> or <paramref name="right"/> is null.</exception>
         public BinaryNode(BinaryOp op, NDExpr left, NDExpr right)
         {
             _op = op;
@@ -2838,8 +2844,8 @@ namespace NumSharp.Backends.Iteration
         /// <summary>The ufunc (<c>np.equal</c>): a pair it has no loop for, text beside numbers, is its TypeError.</summary>
         Function,
 
-        /// <summary>The operator <c>==</c> or <c>!=</c>: such a pair is unequal everywhere, as <c>array_richcompare</c>
-        /// answers.</summary>
+        /// <summary>The operator. To <c>==</c> and <c>!=</c> such a pair is unequal everywhere, as <c>array_richcompare</c> answers; an
+        /// ordering is its function. A class of arrays may have an operator of its own (<see cref="NDExpr.IsOperator"/>).</summary>
         Operator,
 
         /// <summary>The reduction factories' truth test (<see cref="ComparisonNode.TruthTest"/>): <c>x != 0</c> as <c>Any</c>,
@@ -2853,7 +2859,8 @@ namespace NumSharp.Backends.Iteration
         private readonly NDExpr _left;
         private readonly NDExpr _right;
 
-        /// <summary>How it is written; part of the node's identity (structural hash and equality), not of its kernel's.</summary>
+        /// <summary>How it is written. Where the forms have two answers over plain arrays they are part of the node's identity
+        /// (structural hash and equality), and never of its kernel's.</summary>
         private readonly NDExprComparisonForm _form;
 
         /// <summary>A comparison as NumPy's function makes it.</summary>
@@ -2870,7 +2877,7 @@ namespace NumSharp.Backends.Iteration
         /// <param name="op">The comparison.</param>
         /// <param name="left">The first operand.</param>
         /// <param name="right">The second operand.</param>
-        /// <param name="form">The form; <see cref="NDExprComparisonForm.Operator"/> is for <c>==</c> and <c>!=</c> only.</param>
+        /// <param name="form">The form.</param>
         /// <exception cref="ArgumentNullException"><paramref name="left"/> or <paramref name="right"/> is null.</exception>
         internal ComparisonNode(ComparisonOp op, NDExpr left, NDExpr right, NDExprComparisonForm form)
         {
@@ -2892,8 +2899,15 @@ namespace NumSharp.Backends.Iteration
         /// <summary>Whether this node is the factories' truth test (see <see cref="TruthTest"/>).</summary>
         internal bool IsTruthTest => _form == NDExprComparisonForm.TruthTest;
 
-        /// <summary>Whether this node is an operator <c>==</c> or <c>!=</c> (<see cref="NDExprComparisonForm.Operator"/>).</summary>
-        internal bool IsOperator => _form == NDExprComparisonForm.Operator;
+        /// <summary>The comparison.</summary>
+        internal ComparisonOp Op => _op;
+
+        /// <inheritdoc/>
+        internal override bool IsOperator => _form == NDExprComparisonForm.Operator;
+
+        /// <summary>Whether a pair without a loop, text beside numbers, is unequal everywhere: the answer of the operators <c>==</c> and
+        /// <c>!=</c>, where their functions and every ordering refuse it.</summary>
+        internal bool AnswersWithoutLoop => IsOperator && _op is ComparisonOp.Equal or ComparisonOp.NotEqual;
 
         /// <summary>
         /// The tested operand <c>x</c> when this node is the reduction factories' nonzero test <c>x != 0</c> — a

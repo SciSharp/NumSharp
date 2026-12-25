@@ -12,7 +12,8 @@ namespace NumSharp.Tests.Backends.Iterators
 {
     /// <summary>
     ///     An operator of an expression means what it means on the arrays: every overload is its NumPy function, whatever the
-    ///     other operand is, a C# number has the dtype it has beside an array, and == compares elements.
+    ///     other operand is, and the matrix product beside a matrix; a C# number has the dtype it has beside an array, and ==
+    ///     compares elements.
     /// </summary>
     /// <remarks>
     ///     The overloads are walked by reflection, so a new one is tested by being there. Which of them C# chooses is asked through
@@ -21,10 +22,17 @@ namespace NumSharp.Tests.Backends.Iterators
     [TestClass]
     public class NDExprOperatorTests
     {
+        /// <summary>NumPy's <c>x * y</c>, which goes by the class of the values and not, as C#'s does, by the types of the
+        ///     variables.</summary>
+        /// <param name="x">The left operand.</param>
+        /// <param name="y">The right operand.</param>
+        /// <returns>The matrix product beside a matrix, else the product of the elements.</returns>
+        private static NDArray Times(NDArray x, NDArray y) => x is NDMatrix left ? left * y : y is NDMatrix right ? x * right : np.multiply(x, y);
+
         /// <summary>The function of every binary operator, by its metadata name.</summary>
         private static readonly Dictionary<string, Func<NDArray, NDArray, NDArray>> Functions = new()
         {
-            ["op_Addition"] = (x, y) => np.add(x, y), ["op_Subtraction"] = (x, y) => np.subtract(x, y), ["op_Multiply"] = (x, y) => np.multiply(x, y), ["op_Division"] = (x, y) => np.divide(x, y), ["op_Modulus"] = (x, y) => np.remainder(x, y),
+            ["op_Addition"] = (x, y) => np.add(x, y), ["op_Subtraction"] = (x, y) => np.subtract(x, y), ["op_Multiply"] = Times, ["op_Division"] = (x, y) => np.divide(x, y), ["op_Modulus"] = (x, y) => np.remainder(x, y),
             ["op_BitwiseAnd"] = (x, y) => np.bitwise_and(x, y), ["op_BitwiseOr"] = (x, y) => np.bitwise_or(x, y), ["op_ExclusiveOr"] = (x, y) => np.bitwise_xor(x, y), ["op_LeftShift"] = (x, y) => np.left_shift(x, y), ["op_RightShift"] = (x, y) => np.right_shift(x, y),
             ["op_LessThan"] = (x, y) => np.less(x, y), ["op_GreaterThan"] = (x, y) => np.greater(x, y), ["op_LessThanOrEqual"] = (x, y) => np.less_equal(x, y), ["op_GreaterThanOrEqual"] = (x, y) => np.greater_equal(x, y),
             ["op_Equality"] = (x, y) => np.equal(x, y), ["op_Inequality"] = (x, y) => np.not_equal(x, y),
@@ -129,7 +137,7 @@ namespace NumSharp.Tests.Backends.Iterators
             {
                 bool integral = name is "op_BitwiseAnd" or "op_BitwiseOr" or "op_ExclusiveOr" or "op_LeftShift" or "op_RightShift", shift = name.EndsWith("Shift");
                 var expected = new HashSet<(Type, Type)> { (typeof(NDExpr), typeof(NDExpr)) };
-                foreach (var other in (integral ? numbers.Take(10) : numbers).Append(typeof(NDArray)).Append(typeof(NDMatrix)).Where(t => name != "op_Multiply" || t != typeof(NDMatrix)))
+                foreach (var other in (integral ? numbers.Take(10) : numbers).Append(typeof(NDArray)).Append(typeof(NDMatrix)))
                 {
                     expected.Add((typeof(NDExpr), other));
                     if (!shift || !numbers.Contains(other))
@@ -142,8 +150,8 @@ namespace NumSharp.Tests.Backends.Iterators
 
         /// <summary>
         ///     C# finds one operator for every pair of operands, in both orders: the typed arrays, the integers of native size and
-        ///     strings, which have no overload of their own, included. It finds none for a matrix product, a chararray's own
-        ///     operators and what C#'s grammar excludes.
+        ///     strings, which have no overload of their own, included. It finds none for a chararray's own operators and what C#'s
+        ///     grammar excludes.
         /// </summary>
         /// <exception cref="Exception">The assertion framework's failure exception when a spelling is ambiguous, or computes
         ///     something else than the function.</exception>
@@ -202,10 +210,40 @@ namespace NumSharp.Tests.Backends.Iterators
 
             // The compiler refuses 2 << expr as well, which the binder takes: C# wants a shift's left operand to be the declaring
             // type.
-            var expected = new List<string> { "op_Multiply(expr, NDMatrix)", "op_Multiply(NDMatrix, expr)" };
+            var expected = new List<string>();
             foreach (var name in new[] { "op_Addition", "op_Multiply", "op_Modulus", "op_LessThan", "op_GreaterThan", "op_LessThanOrEqual", "op_GreaterThanOrEqual", "op_Equality", "op_Inequality" })
                 expected.AddRange(new[] { $"{name}(expr, NDCharArray)", $"{name}(NDCharArray, expr)" });
             refused.Should().BeEquivalentTo(expected, "what does not compile is known");
+        }
+
+        /// <summary>
+        ///     Over plain arrays an operator and its function are one program, so that a formula written both ways compiles once; and
+        ///     they are two where they answer differently, which is <c>==</c> and <c>!=</c> for text beside numbers.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception when how a node was written makes another program, or
+        ///     does not where it has to.</exception>
+        [NDScoped]
+        [TestMethod]
+        public void AnOperator_SharesTheProgramOfItsFunction()
+        {
+            NDExpr x = np.array(new[] { 1, 2, 3 }), y = np.array(new[] { 3, 2, 1 });
+            var functions = new Dictionary<string, Func<NDExpr, NDExpr, NDExpr>>
+            {
+                ["op_Addition"] = NDExpr.Add, ["op_Subtraction"] = NDExpr.Subtract, ["op_Multiply"] = NDExpr.Multiply, ["op_Division"] = NDExpr.Divide, ["op_Modulus"] = NDExpr.Mod, ["op_BitwiseAnd"] = NDExpr.BitwiseAnd, ["op_BitwiseOr"] = NDExpr.BitwiseOr,
+                ["op_ExclusiveOr"] = NDExpr.BitwiseXor, ["op_LeftShift"] = NDExpr.LeftShift, ["op_RightShift"] = NDExpr.RightShift, ["op_LessThan"] = NDExpr.Less, ["op_GreaterThan"] = NDExpr.Greater, ["op_LessThanOrEqual"] = NDExpr.LessEqual,
+                ["op_GreaterThanOrEqual"] = NDExpr.GreaterEqual, ["op_Equality"] = NDExpr.Equal, ["op_Inequality"] = NDExpr.NotEqual,
+            };
+            using var scope = new AssertionScope();
+            foreach (var (name, spell) in Spellings)
+            {
+                NDExpr written = (NDExpr)spell(x, y), called = functions[name](x, y);
+                (written.IsOperator, called.IsOperator).Should().Be((true, false), "{0}", name);
+                ReferenceEquals(written.GetProgram(null), called.GetProgram(null)).Should().Be(name is not ("op_Equality" or "op_Inequality"), "{0}", name);
+            }
+
+            NDExpr none = x < null, less = np.less(x, null);
+            (none.IsOperator, less.IsOperator).Should().Be((true, false));
+            none.GetProgram(null).Should().BeSameAs(less.GetProgram(null));
         }
 
         /// <summary>The comparisons, each with the one Python asks of an array on the right of None.</summary>

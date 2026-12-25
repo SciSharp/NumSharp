@@ -400,8 +400,8 @@ answer is the reference. `CompiledExpression.ToString()` adds the dtypes as a co
   (`np.float64(0.5)`; a text scalar with its dtype where `np.str_` would lose it); a node that several others read is written
   once, `(t0 := a0 + a1) * t0`.
 - What reads right and is another statement: `a ** 0.5` (np.sqrt, so powers print as `np.power`), an operator over numbers alone
-  (Python computes it, and the result adopts a dtype), `np.int8(300)` for a cast (it raises), `*` over a matrix
-  (`NDExprFormula.IsFunctionOf`).
+  (Python computes it, and the result adopts a dtype), `np.int8(300)` for a cast (it raises), and `a0 * a1` for `np.multiply(a0, a1)`
+  over a matrix, where each prints as it was written (`NDExprFormula.IsFunction`).
 - A number is written for who reads it (`NDExprLiteralText`), as it is typed: beside a ufunc's operand a C# `float` is
   `np.float32(0.1)`, numbers alone have the dtypes of their C# types, and a comparison, np.where, np.clip and np.select take
   Python's number.
@@ -442,14 +442,19 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
   `(x == x) & False`, whose operand is computed; an ordering is a library call that raises for each element
   (`CallNode.OfLibraryThatRaises`, `NDExprFunction.MayRaise`, so it `Shows`), hence for none of an empty array or of elements that the
   ordering's own mask leaves out. Any other null operand is a missing one, refused where the node is built.
-- Not compiling on purpose: `expr * matrix` (NumPy's is the matrix product), a chararray's own operators (they strip).
+- THE CLASS OF AN OPERAND may have the operator for itself (`np.evaluate.Subclass.cs`, `HasItsOwn`): the `*` of a matrix, a chararray's
+  comparisons, `+`, `*` and `%`. A node knows whether it was written as an operator (`NDExpr.IsOperator`: `BinaryNode`, `ComparisonNode`,
+  a comparison with null); over plain arrays that decides nothing and is no part of a program's identity. `OverItsStatements` calls the
+  class's operator (`CallOperator`) on the VALUES of the operands, whatever type the C# variable has, and the rest stays fused;
+  `MayHoldAnOperatorOfAClass` keeps every other evaluation over a matrix off that path. An operator between an expression and an
+  `NDCharArray` does not compile (ambiguous with its `(NDCharArray, object)` operators).
 - An expression given for an `object` operand is its value (`NDArray.asanyarray`, numpy.ma's `AsData`).
 - THE CLASS of the result (`APIs/np.evaluate.Subclass.cs`): np.evaluate is `[SubclassAware]`, not woven. An elementwise result is
   wrapped by the operand npy_find_array_wrap would pick, carried from node to node (`NDExpr.KeepsSubclass`: false for where,
   select and round with decimals); a reduction of a matrix calls the np.* function on the operand as a matrix. A new node whose
   function drops the class overrides `KeepsSubclass`; a new reduction kind gets an arm there too.
 - Gates: `NDExprOperatorTests` (every overload by reflection, every operand type through the binder, every number type beside
-  every dtype), `NDEvaluateMatrixTests`.
+  every dtype), `NDEvaluateMatrixTests` (the classes of the results, the operators of the classes).
 
 ## Text operands (plan `docs/plans/evaluate-text.md`)
 

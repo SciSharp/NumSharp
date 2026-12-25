@@ -20,9 +20,13 @@ using NumSharp.Backends.Kernels;
 //     short and a char into an int and a float into a double, and it finds a byte as close to a Half as to an int.
 //   • A string does go to (NDExpr, NDArray): its conversion to an array gives the leaf that its conversion to an expression does.
 //
-// `*` BETWEEN AN EXPRESSION AND A MATRIX DOES NOT COMPILE (CS9342, ambiguous). NumPy's `a * m` is the matrix product, and `*` is
-// np.multiply everywhere else in an expression, so either reading would surprise someone without a word. Write
-// NDExpr.Multiply(a, m), or multiply the evaluated matrices.
+// THE CLASS OF AN OPERAND MAY HAVE THE OPERATOR FOR ITSELF, as in NumPy: the `*` of a matrix is the matrix product, and a chararray
+// compares without trailing blanks, repeats its strings and formats them. Every node made here therefore knows that it was written as
+// an operator (NDExpr.IsOperator), and np.evaluate calls the class's own (np.evaluate.Subclass.cs). NDExpr.Multiply(a, m) is
+// np.multiply, element by element, whatever the operands are.
+//
+// A CHARARRAY BESIDE AN EXPRESSION DOES NOT COMPILE (CS0034, ambiguous: NDCharArray takes any object on the other side): write
+// (NDExpr)t.
 //
 // The shift operators take an expression, or an array (declared by NDArray and NDMatrix), on the left: C# asks for the declaring
 // type there, so a number is written (NDExpr)1 << x.
@@ -65,9 +69,10 @@ namespace NumSharp.Backends.Iteration
         /// <summary><c>np.add</c> of two expressions: the sum.</summary>
         /// <param name="a">The left operand.</param>
         /// <param name="b">The right operand; a C# number is a literal of its own type.</param>
-        /// <returns>The node, the one <see cref="Add"/> builds.</returns>
+        /// <returns>The node. Over plain arrays it computes what <see cref="Add"/> does.</returns>
         /// <exception cref="ArgumentNullException">An operand is null.</exception>
-        public static NDExpr operator +(NDExpr a, NDExpr b) => Add(a, b);
+        /// <remarks>A chararray's is its own, and gives a chararray.</remarks>
+        public static NDExpr operator +(NDExpr a, NDExpr b) => Operator(BinaryOp.Add, a, b);
 
         /// <summary><c>np.add</c> of an expression and an array.</summary>
         /// <param name="a">The expression.</param>
@@ -75,7 +80,7 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The node.</returns>
         /// <exception cref="ArgumentNullException">An operand is null.</exception>
         /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
-        public static NDExpr operator +(NDExpr a, NDArray b) => Add(a, (NDExpr)b);
+        public static NDExpr operator +(NDExpr a, NDArray b) => Operator(BinaryOp.Add, a, (NDExpr)b);
 
         /// <summary><c>np.add</c> of an array and an expression.</summary>
         /// <param name="a">The array, captured by reference: its elements are read when the expression is evaluated.</param>
@@ -83,7 +88,7 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The node.</returns>
         /// <exception cref="ArgumentNullException">An operand is null.</exception>
         /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
-        public static NDExpr operator +(NDArray a, NDExpr b) => Add((NDExpr)a, b);
+        public static NDExpr operator +(NDArray a, NDExpr b) => Operator(BinaryOp.Add, (NDExpr)a, b);
 
         /// <summary><c>np.add</c> of an expression and a matrix, element by element.</summary>
         /// <param name="a">The expression.</param>
@@ -91,7 +96,7 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The node.</returns>
         /// <exception cref="ArgumentNullException">An operand is null.</exception>
         /// <exception cref="ObjectDisposedException">The matrix was disposed.</exception>
-        public static NDExpr operator +(NDExpr a, NDMatrix b) => Add(a, (NDExpr)b);
+        public static NDExpr operator +(NDExpr a, NDMatrix b) => Operator(BinaryOp.Add, a, (NDExpr)b);
 
         /// <summary><c>np.add</c> of a matrix and an expression, element by element.</summary>
         /// <param name="a">The matrix, captured by reference: its elements are read when the expression is evaluated.</param>
@@ -99,97 +104,97 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The node.</returns>
         /// <exception cref="ArgumentNullException">An operand is null.</exception>
         /// <exception cref="ObjectDisposedException">The matrix was disposed.</exception>
-        public static NDExpr operator +(NDMatrix a, NDExpr b) => Add((NDExpr)a, b);
+        public static NDExpr operator +(NDMatrix a, NDExpr b) => Operator(BinaryOp.Add, (NDExpr)a, b);
 
         /// <inheritdoc cref="operator +(NDExpr, NDExpr)"/>
-        public static NDExpr operator +(NDExpr a, bool b) => Add(a, Const(b));
+        public static NDExpr operator +(NDExpr a, bool b) => Operator(BinaryOp.Add, a, Const(b));
 
         /// <inheritdoc cref="operator +(NDExpr, NDExpr)"/>
-        public static NDExpr operator +(bool a, NDExpr b) => Add(Const(a), b);
+        public static NDExpr operator +(bool a, NDExpr b) => Operator(BinaryOp.Add, Const(a), b);
 
         /// <inheritdoc cref="operator +(NDExpr, NDExpr)"/>
-        public static NDExpr operator +(NDExpr a, sbyte b) => Add(a, Const(b));
+        public static NDExpr operator +(NDExpr a, sbyte b) => Operator(BinaryOp.Add, a, Const(b));
 
         /// <inheritdoc cref="operator +(NDExpr, NDExpr)"/>
-        public static NDExpr operator +(sbyte a, NDExpr b) => Add(Const(a), b);
+        public static NDExpr operator +(sbyte a, NDExpr b) => Operator(BinaryOp.Add, Const(a), b);
 
         /// <inheritdoc cref="operator +(NDExpr, NDExpr)"/>
-        public static NDExpr operator +(NDExpr a, byte b) => Add(a, Const(b));
+        public static NDExpr operator +(NDExpr a, byte b) => Operator(BinaryOp.Add, a, Const(b));
 
         /// <inheritdoc cref="operator +(NDExpr, NDExpr)"/>
-        public static NDExpr operator +(byte a, NDExpr b) => Add(Const(a), b);
+        public static NDExpr operator +(byte a, NDExpr b) => Operator(BinaryOp.Add, Const(a), b);
 
         /// <inheritdoc cref="operator +(NDExpr, NDExpr)"/>
-        public static NDExpr operator +(NDExpr a, short b) => Add(a, Const(b));
+        public static NDExpr operator +(NDExpr a, short b) => Operator(BinaryOp.Add, a, Const(b));
 
         /// <inheritdoc cref="operator +(NDExpr, NDExpr)"/>
-        public static NDExpr operator +(short a, NDExpr b) => Add(Const(a), b);
+        public static NDExpr operator +(short a, NDExpr b) => Operator(BinaryOp.Add, Const(a), b);
 
         /// <inheritdoc cref="operator +(NDExpr, NDExpr)"/>
-        public static NDExpr operator +(NDExpr a, ushort b) => Add(a, Const(b));
+        public static NDExpr operator +(NDExpr a, ushort b) => Operator(BinaryOp.Add, a, Const(b));
 
         /// <inheritdoc cref="operator +(NDExpr, NDExpr)"/>
-        public static NDExpr operator +(ushort a, NDExpr b) => Add(Const(a), b);
+        public static NDExpr operator +(ushort a, NDExpr b) => Operator(BinaryOp.Add, Const(a), b);
 
         /// <inheritdoc cref="operator +(NDExpr, NDExpr)"/>
-        public static NDExpr operator +(NDExpr a, char b) => Add(a, Const(b));
+        public static NDExpr operator +(NDExpr a, char b) => Operator(BinaryOp.Add, a, Const(b));
 
         /// <inheritdoc cref="operator +(NDExpr, NDExpr)"/>
-        public static NDExpr operator +(char a, NDExpr b) => Add(Const(a), b);
+        public static NDExpr operator +(char a, NDExpr b) => Operator(BinaryOp.Add, Const(a), b);
 
         /// <inheritdoc cref="operator +(NDExpr, NDExpr)"/>
-        public static NDExpr operator +(NDExpr a, int b) => Add(a, Const(b));
+        public static NDExpr operator +(NDExpr a, int b) => Operator(BinaryOp.Add, a, Const(b));
 
         /// <inheritdoc cref="operator +(NDExpr, NDExpr)"/>
-        public static NDExpr operator +(int a, NDExpr b) => Add(Const(a), b);
+        public static NDExpr operator +(int a, NDExpr b) => Operator(BinaryOp.Add, Const(a), b);
 
         /// <inheritdoc cref="operator +(NDExpr, NDExpr)"/>
-        public static NDExpr operator +(NDExpr a, uint b) => Add(a, Const(b));
+        public static NDExpr operator +(NDExpr a, uint b) => Operator(BinaryOp.Add, a, Const(b));
 
         /// <inheritdoc cref="operator +(NDExpr, NDExpr)"/>
-        public static NDExpr operator +(uint a, NDExpr b) => Add(Const(a), b);
+        public static NDExpr operator +(uint a, NDExpr b) => Operator(BinaryOp.Add, Const(a), b);
 
         /// <inheritdoc cref="operator +(NDExpr, NDExpr)"/>
-        public static NDExpr operator +(NDExpr a, long b) => Add(a, Const(b));
+        public static NDExpr operator +(NDExpr a, long b) => Operator(BinaryOp.Add, a, Const(b));
 
         /// <inheritdoc cref="operator +(NDExpr, NDExpr)"/>
-        public static NDExpr operator +(long a, NDExpr b) => Add(Const(a), b);
+        public static NDExpr operator +(long a, NDExpr b) => Operator(BinaryOp.Add, Const(a), b);
 
         /// <inheritdoc cref="operator +(NDExpr, NDExpr)"/>
-        public static NDExpr operator +(NDExpr a, ulong b) => Add(a, Const(b));
+        public static NDExpr operator +(NDExpr a, ulong b) => Operator(BinaryOp.Add, a, Const(b));
 
         /// <inheritdoc cref="operator +(NDExpr, NDExpr)"/>
-        public static NDExpr operator +(ulong a, NDExpr b) => Add(Const(a), b);
+        public static NDExpr operator +(ulong a, NDExpr b) => Operator(BinaryOp.Add, Const(a), b);
 
         /// <inheritdoc cref="operator +(NDExpr, NDExpr)"/>
-        public static NDExpr operator +(NDExpr a, Half b) => Add(a, Const(b));
+        public static NDExpr operator +(NDExpr a, Half b) => Operator(BinaryOp.Add, a, Const(b));
 
         /// <inheritdoc cref="operator +(NDExpr, NDExpr)"/>
-        public static NDExpr operator +(Half a, NDExpr b) => Add(Const(a), b);
+        public static NDExpr operator +(Half a, NDExpr b) => Operator(BinaryOp.Add, Const(a), b);
 
         /// <inheritdoc cref="operator +(NDExpr, NDExpr)"/>
-        public static NDExpr operator +(NDExpr a, float b) => Add(a, Const(b));
+        public static NDExpr operator +(NDExpr a, float b) => Operator(BinaryOp.Add, a, Const(b));
 
         /// <inheritdoc cref="operator +(NDExpr, NDExpr)"/>
-        public static NDExpr operator +(float a, NDExpr b) => Add(Const(a), b);
+        public static NDExpr operator +(float a, NDExpr b) => Operator(BinaryOp.Add, Const(a), b);
 
         /// <inheritdoc cref="operator +(NDExpr, NDExpr)"/>
-        public static NDExpr operator +(NDExpr a, double b) => Add(a, Const(b));
+        public static NDExpr operator +(NDExpr a, double b) => Operator(BinaryOp.Add, a, Const(b));
 
         /// <inheritdoc cref="operator +(NDExpr, NDExpr)"/>
-        public static NDExpr operator +(double a, NDExpr b) => Add(Const(a), b);
+        public static NDExpr operator +(double a, NDExpr b) => Operator(BinaryOp.Add, Const(a), b);
 
         /// <inheritdoc cref="operator +(NDExpr, NDExpr)"/>
-        public static NDExpr operator +(NDExpr a, decimal b) => Add(a, Const(b));
+        public static NDExpr operator +(NDExpr a, decimal b) => Operator(BinaryOp.Add, a, Const(b));
 
         /// <inheritdoc cref="operator +(NDExpr, NDExpr)"/>
-        public static NDExpr operator +(decimal a, NDExpr b) => Add(Const(a), b);
+        public static NDExpr operator +(decimal a, NDExpr b) => Operator(BinaryOp.Add, Const(a), b);
 
         /// <inheritdoc cref="operator +(NDExpr, NDExpr)"/>
-        public static NDExpr operator +(NDExpr a, Complex b) => Add(a, Const(b));
+        public static NDExpr operator +(NDExpr a, Complex b) => Operator(BinaryOp.Add, a, Const(b));
 
         /// <inheritdoc cref="operator +(NDExpr, NDExpr)"/>
-        public static NDExpr operator +(Complex a, NDExpr b) => Add(Const(a), b);
+        public static NDExpr operator +(Complex a, NDExpr b) => Operator(BinaryOp.Add, Const(a), b);
 
         #endregion
 
@@ -198,9 +203,9 @@ namespace NumSharp.Backends.Iteration
         /// <summary><c>np.subtract</c> of two expressions: the difference.</summary>
         /// <param name="a">The left operand.</param>
         /// <param name="b">The right operand; a C# number is a literal of its own type.</param>
-        /// <returns>The node, the one <see cref="Subtract"/> builds.</returns>
+        /// <returns>The node. Over plain arrays it computes what <see cref="Subtract"/> does.</returns>
         /// <exception cref="ArgumentNullException">An operand is null.</exception>
-        public static NDExpr operator -(NDExpr a, NDExpr b) => Subtract(a, b);
+        public static NDExpr operator -(NDExpr a, NDExpr b) => Operator(BinaryOp.Subtract, a, b);
 
         /// <summary><c>np.subtract</c> of an expression and an array.</summary>
         /// <param name="a">The expression.</param>
@@ -208,7 +213,7 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The node.</returns>
         /// <exception cref="ArgumentNullException">An operand is null.</exception>
         /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
-        public static NDExpr operator -(NDExpr a, NDArray b) => Subtract(a, (NDExpr)b);
+        public static NDExpr operator -(NDExpr a, NDArray b) => Operator(BinaryOp.Subtract, a, (NDExpr)b);
 
         /// <summary><c>np.subtract</c> of an array and an expression.</summary>
         /// <param name="a">The array, captured by reference: its elements are read when the expression is evaluated.</param>
@@ -216,7 +221,7 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The node.</returns>
         /// <exception cref="ArgumentNullException">An operand is null.</exception>
         /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
-        public static NDExpr operator -(NDArray a, NDExpr b) => Subtract((NDExpr)a, b);
+        public static NDExpr operator -(NDArray a, NDExpr b) => Operator(BinaryOp.Subtract, (NDExpr)a, b);
 
         /// <summary><c>np.subtract</c> of an expression and a matrix, element by element.</summary>
         /// <param name="a">The expression.</param>
@@ -224,7 +229,7 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The node.</returns>
         /// <exception cref="ArgumentNullException">An operand is null.</exception>
         /// <exception cref="ObjectDisposedException">The matrix was disposed.</exception>
-        public static NDExpr operator -(NDExpr a, NDMatrix b) => Subtract(a, (NDExpr)b);
+        public static NDExpr operator -(NDExpr a, NDMatrix b) => Operator(BinaryOp.Subtract, a, (NDExpr)b);
 
         /// <summary><c>np.subtract</c> of a matrix and an expression, element by element.</summary>
         /// <param name="a">The matrix, captured by reference: its elements are read when the expression is evaluated.</param>
@@ -232,97 +237,97 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The node.</returns>
         /// <exception cref="ArgumentNullException">An operand is null.</exception>
         /// <exception cref="ObjectDisposedException">The matrix was disposed.</exception>
-        public static NDExpr operator -(NDMatrix a, NDExpr b) => Subtract((NDExpr)a, b);
+        public static NDExpr operator -(NDMatrix a, NDExpr b) => Operator(BinaryOp.Subtract, (NDExpr)a, b);
 
         /// <inheritdoc cref="operator -(NDExpr, NDExpr)"/>
-        public static NDExpr operator -(NDExpr a, bool b) => Subtract(a, Const(b));
+        public static NDExpr operator -(NDExpr a, bool b) => Operator(BinaryOp.Subtract, a, Const(b));
 
         /// <inheritdoc cref="operator -(NDExpr, NDExpr)"/>
-        public static NDExpr operator -(bool a, NDExpr b) => Subtract(Const(a), b);
+        public static NDExpr operator -(bool a, NDExpr b) => Operator(BinaryOp.Subtract, Const(a), b);
 
         /// <inheritdoc cref="operator -(NDExpr, NDExpr)"/>
-        public static NDExpr operator -(NDExpr a, sbyte b) => Subtract(a, Const(b));
+        public static NDExpr operator -(NDExpr a, sbyte b) => Operator(BinaryOp.Subtract, a, Const(b));
 
         /// <inheritdoc cref="operator -(NDExpr, NDExpr)"/>
-        public static NDExpr operator -(sbyte a, NDExpr b) => Subtract(Const(a), b);
+        public static NDExpr operator -(sbyte a, NDExpr b) => Operator(BinaryOp.Subtract, Const(a), b);
 
         /// <inheritdoc cref="operator -(NDExpr, NDExpr)"/>
-        public static NDExpr operator -(NDExpr a, byte b) => Subtract(a, Const(b));
+        public static NDExpr operator -(NDExpr a, byte b) => Operator(BinaryOp.Subtract, a, Const(b));
 
         /// <inheritdoc cref="operator -(NDExpr, NDExpr)"/>
-        public static NDExpr operator -(byte a, NDExpr b) => Subtract(Const(a), b);
+        public static NDExpr operator -(byte a, NDExpr b) => Operator(BinaryOp.Subtract, Const(a), b);
 
         /// <inheritdoc cref="operator -(NDExpr, NDExpr)"/>
-        public static NDExpr operator -(NDExpr a, short b) => Subtract(a, Const(b));
+        public static NDExpr operator -(NDExpr a, short b) => Operator(BinaryOp.Subtract, a, Const(b));
 
         /// <inheritdoc cref="operator -(NDExpr, NDExpr)"/>
-        public static NDExpr operator -(short a, NDExpr b) => Subtract(Const(a), b);
+        public static NDExpr operator -(short a, NDExpr b) => Operator(BinaryOp.Subtract, Const(a), b);
 
         /// <inheritdoc cref="operator -(NDExpr, NDExpr)"/>
-        public static NDExpr operator -(NDExpr a, ushort b) => Subtract(a, Const(b));
+        public static NDExpr operator -(NDExpr a, ushort b) => Operator(BinaryOp.Subtract, a, Const(b));
 
         /// <inheritdoc cref="operator -(NDExpr, NDExpr)"/>
-        public static NDExpr operator -(ushort a, NDExpr b) => Subtract(Const(a), b);
+        public static NDExpr operator -(ushort a, NDExpr b) => Operator(BinaryOp.Subtract, Const(a), b);
 
         /// <inheritdoc cref="operator -(NDExpr, NDExpr)"/>
-        public static NDExpr operator -(NDExpr a, char b) => Subtract(a, Const(b));
+        public static NDExpr operator -(NDExpr a, char b) => Operator(BinaryOp.Subtract, a, Const(b));
 
         /// <inheritdoc cref="operator -(NDExpr, NDExpr)"/>
-        public static NDExpr operator -(char a, NDExpr b) => Subtract(Const(a), b);
+        public static NDExpr operator -(char a, NDExpr b) => Operator(BinaryOp.Subtract, Const(a), b);
 
         /// <inheritdoc cref="operator -(NDExpr, NDExpr)"/>
-        public static NDExpr operator -(NDExpr a, int b) => Subtract(a, Const(b));
+        public static NDExpr operator -(NDExpr a, int b) => Operator(BinaryOp.Subtract, a, Const(b));
 
         /// <inheritdoc cref="operator -(NDExpr, NDExpr)"/>
-        public static NDExpr operator -(int a, NDExpr b) => Subtract(Const(a), b);
+        public static NDExpr operator -(int a, NDExpr b) => Operator(BinaryOp.Subtract, Const(a), b);
 
         /// <inheritdoc cref="operator -(NDExpr, NDExpr)"/>
-        public static NDExpr operator -(NDExpr a, uint b) => Subtract(a, Const(b));
+        public static NDExpr operator -(NDExpr a, uint b) => Operator(BinaryOp.Subtract, a, Const(b));
 
         /// <inheritdoc cref="operator -(NDExpr, NDExpr)"/>
-        public static NDExpr operator -(uint a, NDExpr b) => Subtract(Const(a), b);
+        public static NDExpr operator -(uint a, NDExpr b) => Operator(BinaryOp.Subtract, Const(a), b);
 
         /// <inheritdoc cref="operator -(NDExpr, NDExpr)"/>
-        public static NDExpr operator -(NDExpr a, long b) => Subtract(a, Const(b));
+        public static NDExpr operator -(NDExpr a, long b) => Operator(BinaryOp.Subtract, a, Const(b));
 
         /// <inheritdoc cref="operator -(NDExpr, NDExpr)"/>
-        public static NDExpr operator -(long a, NDExpr b) => Subtract(Const(a), b);
+        public static NDExpr operator -(long a, NDExpr b) => Operator(BinaryOp.Subtract, Const(a), b);
 
         /// <inheritdoc cref="operator -(NDExpr, NDExpr)"/>
-        public static NDExpr operator -(NDExpr a, ulong b) => Subtract(a, Const(b));
+        public static NDExpr operator -(NDExpr a, ulong b) => Operator(BinaryOp.Subtract, a, Const(b));
 
         /// <inheritdoc cref="operator -(NDExpr, NDExpr)"/>
-        public static NDExpr operator -(ulong a, NDExpr b) => Subtract(Const(a), b);
+        public static NDExpr operator -(ulong a, NDExpr b) => Operator(BinaryOp.Subtract, Const(a), b);
 
         /// <inheritdoc cref="operator -(NDExpr, NDExpr)"/>
-        public static NDExpr operator -(NDExpr a, Half b) => Subtract(a, Const(b));
+        public static NDExpr operator -(NDExpr a, Half b) => Operator(BinaryOp.Subtract, a, Const(b));
 
         /// <inheritdoc cref="operator -(NDExpr, NDExpr)"/>
-        public static NDExpr operator -(Half a, NDExpr b) => Subtract(Const(a), b);
+        public static NDExpr operator -(Half a, NDExpr b) => Operator(BinaryOp.Subtract, Const(a), b);
 
         /// <inheritdoc cref="operator -(NDExpr, NDExpr)"/>
-        public static NDExpr operator -(NDExpr a, float b) => Subtract(a, Const(b));
+        public static NDExpr operator -(NDExpr a, float b) => Operator(BinaryOp.Subtract, a, Const(b));
 
         /// <inheritdoc cref="operator -(NDExpr, NDExpr)"/>
-        public static NDExpr operator -(float a, NDExpr b) => Subtract(Const(a), b);
+        public static NDExpr operator -(float a, NDExpr b) => Operator(BinaryOp.Subtract, Const(a), b);
 
         /// <inheritdoc cref="operator -(NDExpr, NDExpr)"/>
-        public static NDExpr operator -(NDExpr a, double b) => Subtract(a, Const(b));
+        public static NDExpr operator -(NDExpr a, double b) => Operator(BinaryOp.Subtract, a, Const(b));
 
         /// <inheritdoc cref="operator -(NDExpr, NDExpr)"/>
-        public static NDExpr operator -(double a, NDExpr b) => Subtract(Const(a), b);
+        public static NDExpr operator -(double a, NDExpr b) => Operator(BinaryOp.Subtract, Const(a), b);
 
         /// <inheritdoc cref="operator -(NDExpr, NDExpr)"/>
-        public static NDExpr operator -(NDExpr a, decimal b) => Subtract(a, Const(b));
+        public static NDExpr operator -(NDExpr a, decimal b) => Operator(BinaryOp.Subtract, a, Const(b));
 
         /// <inheritdoc cref="operator -(NDExpr, NDExpr)"/>
-        public static NDExpr operator -(decimal a, NDExpr b) => Subtract(Const(a), b);
+        public static NDExpr operator -(decimal a, NDExpr b) => Operator(BinaryOp.Subtract, Const(a), b);
 
         /// <inheritdoc cref="operator -(NDExpr, NDExpr)"/>
-        public static NDExpr operator -(NDExpr a, Complex b) => Subtract(a, Const(b));
+        public static NDExpr operator -(NDExpr a, Complex b) => Operator(BinaryOp.Subtract, a, Const(b));
 
         /// <inheritdoc cref="operator -(NDExpr, NDExpr)"/>
-        public static NDExpr operator -(Complex a, NDExpr b) => Subtract(Const(a), b);
+        public static NDExpr operator -(Complex a, NDExpr b) => Operator(BinaryOp.Subtract, Const(a), b);
 
         #endregion
 
@@ -331,11 +336,11 @@ namespace NumSharp.Backends.Iteration
         /// <summary><c>np.multiply</c> of two expressions: the elementwise product.</summary>
         /// <param name="a">The left operand.</param>
         /// <param name="b">The right operand; a C# number is a literal of its own type.</param>
-        /// <returns>The node, the one <see cref="Multiply"/> builds.</returns>
+        /// <returns>The node. Over plain arrays it computes what <see cref="Multiply"/> does.</returns>
         /// <exception cref="ArgumentNullException">An operand is null.</exception>
-        /// <remarks>With a matrix it does not compile: NumPy's <c>a * m</c> is the matrix product. <see cref="Multiply"/> takes any
-        ///     two operands.</remarks>
-        public static NDExpr operator *(NDExpr a, NDExpr b) => Multiply(a, b);
+        /// <remarks>Where the value of an operand is a matrix this is the matrix product, as NumPy's <c>a * m</c> is, and a chararray
+        ///     repeats its strings. <see cref="Multiply"/> is element by element for every class.</remarks>
+        public static NDExpr operator *(NDExpr a, NDExpr b) => Operator(BinaryOp.Multiply, a, b);
 
         /// <summary><c>np.multiply</c> of an expression and an array.</summary>
         /// <param name="a">The expression.</param>
@@ -343,7 +348,7 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The node.</returns>
         /// <exception cref="ArgumentNullException">An operand is null.</exception>
         /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
-        public static NDExpr operator *(NDExpr a, NDArray b) => Multiply(a, (NDExpr)b);
+        public static NDExpr operator *(NDExpr a, NDArray b) => Operator(BinaryOp.Multiply, a, (NDExpr)b);
 
         /// <summary><c>np.multiply</c> of an array and an expression.</summary>
         /// <param name="a">The array, captured by reference: its elements are read when the expression is evaluated.</param>
@@ -351,97 +356,113 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The node.</returns>
         /// <exception cref="ArgumentNullException">An operand is null.</exception>
         /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
-        public static NDExpr operator *(NDArray a, NDExpr b) => Multiply((NDExpr)a, b);
+        public static NDExpr operator *(NDArray a, NDExpr b) => Operator(BinaryOp.Multiply, (NDExpr)a, b);
+
+        /// <summary>The matrix product of an expression and a matrix.</summary>
+        /// <param name="a">The expression.</param>
+        /// <param name="b">The matrix, captured by reference: its elements are read when the expression is evaluated.</param>
+        /// <returns>The node.</returns>
+        /// <exception cref="ArgumentNullException">An operand is null.</exception>
+        /// <exception cref="ObjectDisposedException">The matrix was disposed.</exception>
+        public static NDExpr operator *(NDExpr a, NDMatrix b) => Operator(BinaryOp.Multiply, a, (NDExpr)b);
+
+        /// <summary>The matrix product of a matrix and an expression.</summary>
+        /// <param name="a">The matrix, captured by reference: its elements are read when the expression is evaluated.</param>
+        /// <param name="b">The expression.</param>
+        /// <returns>The node.</returns>
+        /// <exception cref="ArgumentNullException">An operand is null.</exception>
+        /// <exception cref="ObjectDisposedException">The matrix was disposed.</exception>
+        public static NDExpr operator *(NDMatrix a, NDExpr b) => Operator(BinaryOp.Multiply, (NDExpr)a, b);
 
         /// <inheritdoc cref="operator *(NDExpr, NDExpr)"/>
-        public static NDExpr operator *(NDExpr a, bool b) => Multiply(a, Const(b));
+        public static NDExpr operator *(NDExpr a, bool b) => Operator(BinaryOp.Multiply, a, Const(b));
 
         /// <inheritdoc cref="operator *(NDExpr, NDExpr)"/>
-        public static NDExpr operator *(bool a, NDExpr b) => Multiply(Const(a), b);
+        public static NDExpr operator *(bool a, NDExpr b) => Operator(BinaryOp.Multiply, Const(a), b);
 
         /// <inheritdoc cref="operator *(NDExpr, NDExpr)"/>
-        public static NDExpr operator *(NDExpr a, sbyte b) => Multiply(a, Const(b));
+        public static NDExpr operator *(NDExpr a, sbyte b) => Operator(BinaryOp.Multiply, a, Const(b));
 
         /// <inheritdoc cref="operator *(NDExpr, NDExpr)"/>
-        public static NDExpr operator *(sbyte a, NDExpr b) => Multiply(Const(a), b);
+        public static NDExpr operator *(sbyte a, NDExpr b) => Operator(BinaryOp.Multiply, Const(a), b);
 
         /// <inheritdoc cref="operator *(NDExpr, NDExpr)"/>
-        public static NDExpr operator *(NDExpr a, byte b) => Multiply(a, Const(b));
+        public static NDExpr operator *(NDExpr a, byte b) => Operator(BinaryOp.Multiply, a, Const(b));
 
         /// <inheritdoc cref="operator *(NDExpr, NDExpr)"/>
-        public static NDExpr operator *(byte a, NDExpr b) => Multiply(Const(a), b);
+        public static NDExpr operator *(byte a, NDExpr b) => Operator(BinaryOp.Multiply, Const(a), b);
 
         /// <inheritdoc cref="operator *(NDExpr, NDExpr)"/>
-        public static NDExpr operator *(NDExpr a, short b) => Multiply(a, Const(b));
+        public static NDExpr operator *(NDExpr a, short b) => Operator(BinaryOp.Multiply, a, Const(b));
 
         /// <inheritdoc cref="operator *(NDExpr, NDExpr)"/>
-        public static NDExpr operator *(short a, NDExpr b) => Multiply(Const(a), b);
+        public static NDExpr operator *(short a, NDExpr b) => Operator(BinaryOp.Multiply, Const(a), b);
 
         /// <inheritdoc cref="operator *(NDExpr, NDExpr)"/>
-        public static NDExpr operator *(NDExpr a, ushort b) => Multiply(a, Const(b));
+        public static NDExpr operator *(NDExpr a, ushort b) => Operator(BinaryOp.Multiply, a, Const(b));
 
         /// <inheritdoc cref="operator *(NDExpr, NDExpr)"/>
-        public static NDExpr operator *(ushort a, NDExpr b) => Multiply(Const(a), b);
+        public static NDExpr operator *(ushort a, NDExpr b) => Operator(BinaryOp.Multiply, Const(a), b);
 
         /// <inheritdoc cref="operator *(NDExpr, NDExpr)"/>
-        public static NDExpr operator *(NDExpr a, char b) => Multiply(a, Const(b));
+        public static NDExpr operator *(NDExpr a, char b) => Operator(BinaryOp.Multiply, a, Const(b));
 
         /// <inheritdoc cref="operator *(NDExpr, NDExpr)"/>
-        public static NDExpr operator *(char a, NDExpr b) => Multiply(Const(a), b);
+        public static NDExpr operator *(char a, NDExpr b) => Operator(BinaryOp.Multiply, Const(a), b);
 
         /// <inheritdoc cref="operator *(NDExpr, NDExpr)"/>
-        public static NDExpr operator *(NDExpr a, int b) => Multiply(a, Const(b));
+        public static NDExpr operator *(NDExpr a, int b) => Operator(BinaryOp.Multiply, a, Const(b));
 
         /// <inheritdoc cref="operator *(NDExpr, NDExpr)"/>
-        public static NDExpr operator *(int a, NDExpr b) => Multiply(Const(a), b);
+        public static NDExpr operator *(int a, NDExpr b) => Operator(BinaryOp.Multiply, Const(a), b);
 
         /// <inheritdoc cref="operator *(NDExpr, NDExpr)"/>
-        public static NDExpr operator *(NDExpr a, uint b) => Multiply(a, Const(b));
+        public static NDExpr operator *(NDExpr a, uint b) => Operator(BinaryOp.Multiply, a, Const(b));
 
         /// <inheritdoc cref="operator *(NDExpr, NDExpr)"/>
-        public static NDExpr operator *(uint a, NDExpr b) => Multiply(Const(a), b);
+        public static NDExpr operator *(uint a, NDExpr b) => Operator(BinaryOp.Multiply, Const(a), b);
 
         /// <inheritdoc cref="operator *(NDExpr, NDExpr)"/>
-        public static NDExpr operator *(NDExpr a, long b) => Multiply(a, Const(b));
+        public static NDExpr operator *(NDExpr a, long b) => Operator(BinaryOp.Multiply, a, Const(b));
 
         /// <inheritdoc cref="operator *(NDExpr, NDExpr)"/>
-        public static NDExpr operator *(long a, NDExpr b) => Multiply(Const(a), b);
+        public static NDExpr operator *(long a, NDExpr b) => Operator(BinaryOp.Multiply, Const(a), b);
 
         /// <inheritdoc cref="operator *(NDExpr, NDExpr)"/>
-        public static NDExpr operator *(NDExpr a, ulong b) => Multiply(a, Const(b));
+        public static NDExpr operator *(NDExpr a, ulong b) => Operator(BinaryOp.Multiply, a, Const(b));
 
         /// <inheritdoc cref="operator *(NDExpr, NDExpr)"/>
-        public static NDExpr operator *(ulong a, NDExpr b) => Multiply(Const(a), b);
+        public static NDExpr operator *(ulong a, NDExpr b) => Operator(BinaryOp.Multiply, Const(a), b);
 
         /// <inheritdoc cref="operator *(NDExpr, NDExpr)"/>
-        public static NDExpr operator *(NDExpr a, Half b) => Multiply(a, Const(b));
+        public static NDExpr operator *(NDExpr a, Half b) => Operator(BinaryOp.Multiply, a, Const(b));
 
         /// <inheritdoc cref="operator *(NDExpr, NDExpr)"/>
-        public static NDExpr operator *(Half a, NDExpr b) => Multiply(Const(a), b);
+        public static NDExpr operator *(Half a, NDExpr b) => Operator(BinaryOp.Multiply, Const(a), b);
 
         /// <inheritdoc cref="operator *(NDExpr, NDExpr)"/>
-        public static NDExpr operator *(NDExpr a, float b) => Multiply(a, Const(b));
+        public static NDExpr operator *(NDExpr a, float b) => Operator(BinaryOp.Multiply, a, Const(b));
 
         /// <inheritdoc cref="operator *(NDExpr, NDExpr)"/>
-        public static NDExpr operator *(float a, NDExpr b) => Multiply(Const(a), b);
+        public static NDExpr operator *(float a, NDExpr b) => Operator(BinaryOp.Multiply, Const(a), b);
 
         /// <inheritdoc cref="operator *(NDExpr, NDExpr)"/>
-        public static NDExpr operator *(NDExpr a, double b) => Multiply(a, Const(b));
+        public static NDExpr operator *(NDExpr a, double b) => Operator(BinaryOp.Multiply, a, Const(b));
 
         /// <inheritdoc cref="operator *(NDExpr, NDExpr)"/>
-        public static NDExpr operator *(double a, NDExpr b) => Multiply(Const(a), b);
+        public static NDExpr operator *(double a, NDExpr b) => Operator(BinaryOp.Multiply, Const(a), b);
 
         /// <inheritdoc cref="operator *(NDExpr, NDExpr)"/>
-        public static NDExpr operator *(NDExpr a, decimal b) => Multiply(a, Const(b));
+        public static NDExpr operator *(NDExpr a, decimal b) => Operator(BinaryOp.Multiply, a, Const(b));
 
         /// <inheritdoc cref="operator *(NDExpr, NDExpr)"/>
-        public static NDExpr operator *(decimal a, NDExpr b) => Multiply(Const(a), b);
+        public static NDExpr operator *(decimal a, NDExpr b) => Operator(BinaryOp.Multiply, Const(a), b);
 
         /// <inheritdoc cref="operator *(NDExpr, NDExpr)"/>
-        public static NDExpr operator *(NDExpr a, Complex b) => Multiply(a, Const(b));
+        public static NDExpr operator *(NDExpr a, Complex b) => Operator(BinaryOp.Multiply, a, Const(b));
 
         /// <inheritdoc cref="operator *(NDExpr, NDExpr)"/>
-        public static NDExpr operator *(Complex a, NDExpr b) => Multiply(Const(a), b);
+        public static NDExpr operator *(Complex a, NDExpr b) => Operator(BinaryOp.Multiply, Const(a), b);
 
         #endregion
 
@@ -450,9 +471,9 @@ namespace NumSharp.Backends.Iteration
         /// <summary><c>np.divide</c> of two expressions: the true quotient (float64 for integers).</summary>
         /// <param name="a">The left operand.</param>
         /// <param name="b">The right operand; a C# number is a literal of its own type.</param>
-        /// <returns>The node, the one <see cref="Divide"/> builds.</returns>
+        /// <returns>The node. Over plain arrays it computes what <see cref="Divide"/> does.</returns>
         /// <exception cref="ArgumentNullException">An operand is null.</exception>
-        public static NDExpr operator /(NDExpr a, NDExpr b) => Divide(a, b);
+        public static NDExpr operator /(NDExpr a, NDExpr b) => Operator(BinaryOp.Divide, a, b);
 
         /// <summary><c>np.divide</c> of an expression and an array.</summary>
         /// <param name="a">The expression.</param>
@@ -460,7 +481,7 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The node.</returns>
         /// <exception cref="ArgumentNullException">An operand is null.</exception>
         /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
-        public static NDExpr operator /(NDExpr a, NDArray b) => Divide(a, (NDExpr)b);
+        public static NDExpr operator /(NDExpr a, NDArray b) => Operator(BinaryOp.Divide, a, (NDExpr)b);
 
         /// <summary><c>np.divide</c> of an array and an expression.</summary>
         /// <param name="a">The array, captured by reference: its elements are read when the expression is evaluated.</param>
@@ -468,7 +489,7 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The node.</returns>
         /// <exception cref="ArgumentNullException">An operand is null.</exception>
         /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
-        public static NDExpr operator /(NDArray a, NDExpr b) => Divide((NDExpr)a, b);
+        public static NDExpr operator /(NDArray a, NDExpr b) => Operator(BinaryOp.Divide, (NDExpr)a, b);
 
         /// <summary><c>np.divide</c> of an expression and a matrix, element by element.</summary>
         /// <param name="a">The expression.</param>
@@ -476,7 +497,7 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The node.</returns>
         /// <exception cref="ArgumentNullException">An operand is null.</exception>
         /// <exception cref="ObjectDisposedException">The matrix was disposed.</exception>
-        public static NDExpr operator /(NDExpr a, NDMatrix b) => Divide(a, (NDExpr)b);
+        public static NDExpr operator /(NDExpr a, NDMatrix b) => Operator(BinaryOp.Divide, a, (NDExpr)b);
 
         /// <summary><c>np.divide</c> of a matrix and an expression, element by element.</summary>
         /// <param name="a">The matrix, captured by reference: its elements are read when the expression is evaluated.</param>
@@ -484,97 +505,97 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The node.</returns>
         /// <exception cref="ArgumentNullException">An operand is null.</exception>
         /// <exception cref="ObjectDisposedException">The matrix was disposed.</exception>
-        public static NDExpr operator /(NDMatrix a, NDExpr b) => Divide((NDExpr)a, b);
+        public static NDExpr operator /(NDMatrix a, NDExpr b) => Operator(BinaryOp.Divide, (NDExpr)a, b);
 
         /// <inheritdoc cref="operator /(NDExpr, NDExpr)"/>
-        public static NDExpr operator /(NDExpr a, bool b) => Divide(a, Const(b));
+        public static NDExpr operator /(NDExpr a, bool b) => Operator(BinaryOp.Divide, a, Const(b));
 
         /// <inheritdoc cref="operator /(NDExpr, NDExpr)"/>
-        public static NDExpr operator /(bool a, NDExpr b) => Divide(Const(a), b);
+        public static NDExpr operator /(bool a, NDExpr b) => Operator(BinaryOp.Divide, Const(a), b);
 
         /// <inheritdoc cref="operator /(NDExpr, NDExpr)"/>
-        public static NDExpr operator /(NDExpr a, sbyte b) => Divide(a, Const(b));
+        public static NDExpr operator /(NDExpr a, sbyte b) => Operator(BinaryOp.Divide, a, Const(b));
 
         /// <inheritdoc cref="operator /(NDExpr, NDExpr)"/>
-        public static NDExpr operator /(sbyte a, NDExpr b) => Divide(Const(a), b);
+        public static NDExpr operator /(sbyte a, NDExpr b) => Operator(BinaryOp.Divide, Const(a), b);
 
         /// <inheritdoc cref="operator /(NDExpr, NDExpr)"/>
-        public static NDExpr operator /(NDExpr a, byte b) => Divide(a, Const(b));
+        public static NDExpr operator /(NDExpr a, byte b) => Operator(BinaryOp.Divide, a, Const(b));
 
         /// <inheritdoc cref="operator /(NDExpr, NDExpr)"/>
-        public static NDExpr operator /(byte a, NDExpr b) => Divide(Const(a), b);
+        public static NDExpr operator /(byte a, NDExpr b) => Operator(BinaryOp.Divide, Const(a), b);
 
         /// <inheritdoc cref="operator /(NDExpr, NDExpr)"/>
-        public static NDExpr operator /(NDExpr a, short b) => Divide(a, Const(b));
+        public static NDExpr operator /(NDExpr a, short b) => Operator(BinaryOp.Divide, a, Const(b));
 
         /// <inheritdoc cref="operator /(NDExpr, NDExpr)"/>
-        public static NDExpr operator /(short a, NDExpr b) => Divide(Const(a), b);
+        public static NDExpr operator /(short a, NDExpr b) => Operator(BinaryOp.Divide, Const(a), b);
 
         /// <inheritdoc cref="operator /(NDExpr, NDExpr)"/>
-        public static NDExpr operator /(NDExpr a, ushort b) => Divide(a, Const(b));
+        public static NDExpr operator /(NDExpr a, ushort b) => Operator(BinaryOp.Divide, a, Const(b));
 
         /// <inheritdoc cref="operator /(NDExpr, NDExpr)"/>
-        public static NDExpr operator /(ushort a, NDExpr b) => Divide(Const(a), b);
+        public static NDExpr operator /(ushort a, NDExpr b) => Operator(BinaryOp.Divide, Const(a), b);
 
         /// <inheritdoc cref="operator /(NDExpr, NDExpr)"/>
-        public static NDExpr operator /(NDExpr a, char b) => Divide(a, Const(b));
+        public static NDExpr operator /(NDExpr a, char b) => Operator(BinaryOp.Divide, a, Const(b));
 
         /// <inheritdoc cref="operator /(NDExpr, NDExpr)"/>
-        public static NDExpr operator /(char a, NDExpr b) => Divide(Const(a), b);
+        public static NDExpr operator /(char a, NDExpr b) => Operator(BinaryOp.Divide, Const(a), b);
 
         /// <inheritdoc cref="operator /(NDExpr, NDExpr)"/>
-        public static NDExpr operator /(NDExpr a, int b) => Divide(a, Const(b));
+        public static NDExpr operator /(NDExpr a, int b) => Operator(BinaryOp.Divide, a, Const(b));
 
         /// <inheritdoc cref="operator /(NDExpr, NDExpr)"/>
-        public static NDExpr operator /(int a, NDExpr b) => Divide(Const(a), b);
+        public static NDExpr operator /(int a, NDExpr b) => Operator(BinaryOp.Divide, Const(a), b);
 
         /// <inheritdoc cref="operator /(NDExpr, NDExpr)"/>
-        public static NDExpr operator /(NDExpr a, uint b) => Divide(a, Const(b));
+        public static NDExpr operator /(NDExpr a, uint b) => Operator(BinaryOp.Divide, a, Const(b));
 
         /// <inheritdoc cref="operator /(NDExpr, NDExpr)"/>
-        public static NDExpr operator /(uint a, NDExpr b) => Divide(Const(a), b);
+        public static NDExpr operator /(uint a, NDExpr b) => Operator(BinaryOp.Divide, Const(a), b);
 
         /// <inheritdoc cref="operator /(NDExpr, NDExpr)"/>
-        public static NDExpr operator /(NDExpr a, long b) => Divide(a, Const(b));
+        public static NDExpr operator /(NDExpr a, long b) => Operator(BinaryOp.Divide, a, Const(b));
 
         /// <inheritdoc cref="operator /(NDExpr, NDExpr)"/>
-        public static NDExpr operator /(long a, NDExpr b) => Divide(Const(a), b);
+        public static NDExpr operator /(long a, NDExpr b) => Operator(BinaryOp.Divide, Const(a), b);
 
         /// <inheritdoc cref="operator /(NDExpr, NDExpr)"/>
-        public static NDExpr operator /(NDExpr a, ulong b) => Divide(a, Const(b));
+        public static NDExpr operator /(NDExpr a, ulong b) => Operator(BinaryOp.Divide, a, Const(b));
 
         /// <inheritdoc cref="operator /(NDExpr, NDExpr)"/>
-        public static NDExpr operator /(ulong a, NDExpr b) => Divide(Const(a), b);
+        public static NDExpr operator /(ulong a, NDExpr b) => Operator(BinaryOp.Divide, Const(a), b);
 
         /// <inheritdoc cref="operator /(NDExpr, NDExpr)"/>
-        public static NDExpr operator /(NDExpr a, Half b) => Divide(a, Const(b));
+        public static NDExpr operator /(NDExpr a, Half b) => Operator(BinaryOp.Divide, a, Const(b));
 
         /// <inheritdoc cref="operator /(NDExpr, NDExpr)"/>
-        public static NDExpr operator /(Half a, NDExpr b) => Divide(Const(a), b);
+        public static NDExpr operator /(Half a, NDExpr b) => Operator(BinaryOp.Divide, Const(a), b);
 
         /// <inheritdoc cref="operator /(NDExpr, NDExpr)"/>
-        public static NDExpr operator /(NDExpr a, float b) => Divide(a, Const(b));
+        public static NDExpr operator /(NDExpr a, float b) => Operator(BinaryOp.Divide, a, Const(b));
 
         /// <inheritdoc cref="operator /(NDExpr, NDExpr)"/>
-        public static NDExpr operator /(float a, NDExpr b) => Divide(Const(a), b);
+        public static NDExpr operator /(float a, NDExpr b) => Operator(BinaryOp.Divide, Const(a), b);
 
         /// <inheritdoc cref="operator /(NDExpr, NDExpr)"/>
-        public static NDExpr operator /(NDExpr a, double b) => Divide(a, Const(b));
+        public static NDExpr operator /(NDExpr a, double b) => Operator(BinaryOp.Divide, a, Const(b));
 
         /// <inheritdoc cref="operator /(NDExpr, NDExpr)"/>
-        public static NDExpr operator /(double a, NDExpr b) => Divide(Const(a), b);
+        public static NDExpr operator /(double a, NDExpr b) => Operator(BinaryOp.Divide, Const(a), b);
 
         /// <inheritdoc cref="operator /(NDExpr, NDExpr)"/>
-        public static NDExpr operator /(NDExpr a, decimal b) => Divide(a, Const(b));
+        public static NDExpr operator /(NDExpr a, decimal b) => Operator(BinaryOp.Divide, a, Const(b));
 
         /// <inheritdoc cref="operator /(NDExpr, NDExpr)"/>
-        public static NDExpr operator /(decimal a, NDExpr b) => Divide(Const(a), b);
+        public static NDExpr operator /(decimal a, NDExpr b) => Operator(BinaryOp.Divide, Const(a), b);
 
         /// <inheritdoc cref="operator /(NDExpr, NDExpr)"/>
-        public static NDExpr operator /(NDExpr a, Complex b) => Divide(a, Const(b));
+        public static NDExpr operator /(NDExpr a, Complex b) => Operator(BinaryOp.Divide, a, Const(b));
 
         /// <inheritdoc cref="operator /(NDExpr, NDExpr)"/>
-        public static NDExpr operator /(Complex a, NDExpr b) => Divide(Const(a), b);
+        public static NDExpr operator /(Complex a, NDExpr b) => Operator(BinaryOp.Divide, Const(a), b);
 
         #endregion
 
@@ -583,9 +604,10 @@ namespace NumSharp.Backends.Iteration
         /// <summary><c>np.remainder</c> of two expressions: the remainder, with the divisor's sign.</summary>
         /// <param name="a">The left operand.</param>
         /// <param name="b">The right operand; a C# number is a literal of its own type.</param>
-        /// <returns>The node, the one <see cref="Mod"/> builds.</returns>
+        /// <returns>The node. Over plain arrays it computes what <see cref="Mod"/> does.</returns>
         /// <exception cref="ArgumentNullException">An operand is null.</exception>
-        public static NDExpr operator %(NDExpr a, NDExpr b) => Mod(a, b);
+        /// <remarks>A chararray's is its own: its strings are formats, <c>'%d' % x</c>.</remarks>
+        public static NDExpr operator %(NDExpr a, NDExpr b) => Operator(BinaryOp.Mod, a, b);
 
         /// <summary><c>np.remainder</c> of an expression and an array.</summary>
         /// <param name="a">The expression.</param>
@@ -593,7 +615,7 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The node.</returns>
         /// <exception cref="ArgumentNullException">An operand is null.</exception>
         /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
-        public static NDExpr operator %(NDExpr a, NDArray b) => Mod(a, (NDExpr)b);
+        public static NDExpr operator %(NDExpr a, NDArray b) => Operator(BinaryOp.Mod, a, (NDExpr)b);
 
         /// <summary><c>np.remainder</c> of an array and an expression.</summary>
         /// <param name="a">The array, captured by reference: its elements are read when the expression is evaluated.</param>
@@ -601,7 +623,7 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The node.</returns>
         /// <exception cref="ArgumentNullException">An operand is null.</exception>
         /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
-        public static NDExpr operator %(NDArray a, NDExpr b) => Mod((NDExpr)a, b);
+        public static NDExpr operator %(NDArray a, NDExpr b) => Operator(BinaryOp.Mod, (NDExpr)a, b);
 
         /// <summary><c>np.remainder</c> of an expression and a matrix, element by element.</summary>
         /// <param name="a">The expression.</param>
@@ -609,7 +631,7 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The node.</returns>
         /// <exception cref="ArgumentNullException">An operand is null.</exception>
         /// <exception cref="ObjectDisposedException">The matrix was disposed.</exception>
-        public static NDExpr operator %(NDExpr a, NDMatrix b) => Mod(a, (NDExpr)b);
+        public static NDExpr operator %(NDExpr a, NDMatrix b) => Operator(BinaryOp.Mod, a, (NDExpr)b);
 
         /// <summary><c>np.remainder</c> of a matrix and an expression, element by element.</summary>
         /// <param name="a">The matrix, captured by reference: its elements are read when the expression is evaluated.</param>
@@ -617,97 +639,97 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The node.</returns>
         /// <exception cref="ArgumentNullException">An operand is null.</exception>
         /// <exception cref="ObjectDisposedException">The matrix was disposed.</exception>
-        public static NDExpr operator %(NDMatrix a, NDExpr b) => Mod((NDExpr)a, b);
+        public static NDExpr operator %(NDMatrix a, NDExpr b) => Operator(BinaryOp.Mod, (NDExpr)a, b);
 
         /// <inheritdoc cref="operator %(NDExpr, NDExpr)"/>
-        public static NDExpr operator %(NDExpr a, bool b) => Mod(a, Const(b));
+        public static NDExpr operator %(NDExpr a, bool b) => Operator(BinaryOp.Mod, a, Const(b));
 
         /// <inheritdoc cref="operator %(NDExpr, NDExpr)"/>
-        public static NDExpr operator %(bool a, NDExpr b) => Mod(Const(a), b);
+        public static NDExpr operator %(bool a, NDExpr b) => Operator(BinaryOp.Mod, Const(a), b);
 
         /// <inheritdoc cref="operator %(NDExpr, NDExpr)"/>
-        public static NDExpr operator %(NDExpr a, sbyte b) => Mod(a, Const(b));
+        public static NDExpr operator %(NDExpr a, sbyte b) => Operator(BinaryOp.Mod, a, Const(b));
 
         /// <inheritdoc cref="operator %(NDExpr, NDExpr)"/>
-        public static NDExpr operator %(sbyte a, NDExpr b) => Mod(Const(a), b);
+        public static NDExpr operator %(sbyte a, NDExpr b) => Operator(BinaryOp.Mod, Const(a), b);
 
         /// <inheritdoc cref="operator %(NDExpr, NDExpr)"/>
-        public static NDExpr operator %(NDExpr a, byte b) => Mod(a, Const(b));
+        public static NDExpr operator %(NDExpr a, byte b) => Operator(BinaryOp.Mod, a, Const(b));
 
         /// <inheritdoc cref="operator %(NDExpr, NDExpr)"/>
-        public static NDExpr operator %(byte a, NDExpr b) => Mod(Const(a), b);
+        public static NDExpr operator %(byte a, NDExpr b) => Operator(BinaryOp.Mod, Const(a), b);
 
         /// <inheritdoc cref="operator %(NDExpr, NDExpr)"/>
-        public static NDExpr operator %(NDExpr a, short b) => Mod(a, Const(b));
+        public static NDExpr operator %(NDExpr a, short b) => Operator(BinaryOp.Mod, a, Const(b));
 
         /// <inheritdoc cref="operator %(NDExpr, NDExpr)"/>
-        public static NDExpr operator %(short a, NDExpr b) => Mod(Const(a), b);
+        public static NDExpr operator %(short a, NDExpr b) => Operator(BinaryOp.Mod, Const(a), b);
 
         /// <inheritdoc cref="operator %(NDExpr, NDExpr)"/>
-        public static NDExpr operator %(NDExpr a, ushort b) => Mod(a, Const(b));
+        public static NDExpr operator %(NDExpr a, ushort b) => Operator(BinaryOp.Mod, a, Const(b));
 
         /// <inheritdoc cref="operator %(NDExpr, NDExpr)"/>
-        public static NDExpr operator %(ushort a, NDExpr b) => Mod(Const(a), b);
+        public static NDExpr operator %(ushort a, NDExpr b) => Operator(BinaryOp.Mod, Const(a), b);
 
         /// <inheritdoc cref="operator %(NDExpr, NDExpr)"/>
-        public static NDExpr operator %(NDExpr a, char b) => Mod(a, Const(b));
+        public static NDExpr operator %(NDExpr a, char b) => Operator(BinaryOp.Mod, a, Const(b));
 
         /// <inheritdoc cref="operator %(NDExpr, NDExpr)"/>
-        public static NDExpr operator %(char a, NDExpr b) => Mod(Const(a), b);
+        public static NDExpr operator %(char a, NDExpr b) => Operator(BinaryOp.Mod, Const(a), b);
 
         /// <inheritdoc cref="operator %(NDExpr, NDExpr)"/>
-        public static NDExpr operator %(NDExpr a, int b) => Mod(a, Const(b));
+        public static NDExpr operator %(NDExpr a, int b) => Operator(BinaryOp.Mod, a, Const(b));
 
         /// <inheritdoc cref="operator %(NDExpr, NDExpr)"/>
-        public static NDExpr operator %(int a, NDExpr b) => Mod(Const(a), b);
+        public static NDExpr operator %(int a, NDExpr b) => Operator(BinaryOp.Mod, Const(a), b);
 
         /// <inheritdoc cref="operator %(NDExpr, NDExpr)"/>
-        public static NDExpr operator %(NDExpr a, uint b) => Mod(a, Const(b));
+        public static NDExpr operator %(NDExpr a, uint b) => Operator(BinaryOp.Mod, a, Const(b));
 
         /// <inheritdoc cref="operator %(NDExpr, NDExpr)"/>
-        public static NDExpr operator %(uint a, NDExpr b) => Mod(Const(a), b);
+        public static NDExpr operator %(uint a, NDExpr b) => Operator(BinaryOp.Mod, Const(a), b);
 
         /// <inheritdoc cref="operator %(NDExpr, NDExpr)"/>
-        public static NDExpr operator %(NDExpr a, long b) => Mod(a, Const(b));
+        public static NDExpr operator %(NDExpr a, long b) => Operator(BinaryOp.Mod, a, Const(b));
 
         /// <inheritdoc cref="operator %(NDExpr, NDExpr)"/>
-        public static NDExpr operator %(long a, NDExpr b) => Mod(Const(a), b);
+        public static NDExpr operator %(long a, NDExpr b) => Operator(BinaryOp.Mod, Const(a), b);
 
         /// <inheritdoc cref="operator %(NDExpr, NDExpr)"/>
-        public static NDExpr operator %(NDExpr a, ulong b) => Mod(a, Const(b));
+        public static NDExpr operator %(NDExpr a, ulong b) => Operator(BinaryOp.Mod, a, Const(b));
 
         /// <inheritdoc cref="operator %(NDExpr, NDExpr)"/>
-        public static NDExpr operator %(ulong a, NDExpr b) => Mod(Const(a), b);
+        public static NDExpr operator %(ulong a, NDExpr b) => Operator(BinaryOp.Mod, Const(a), b);
 
         /// <inheritdoc cref="operator %(NDExpr, NDExpr)"/>
-        public static NDExpr operator %(NDExpr a, Half b) => Mod(a, Const(b));
+        public static NDExpr operator %(NDExpr a, Half b) => Operator(BinaryOp.Mod, a, Const(b));
 
         /// <inheritdoc cref="operator %(NDExpr, NDExpr)"/>
-        public static NDExpr operator %(Half a, NDExpr b) => Mod(Const(a), b);
+        public static NDExpr operator %(Half a, NDExpr b) => Operator(BinaryOp.Mod, Const(a), b);
 
         /// <inheritdoc cref="operator %(NDExpr, NDExpr)"/>
-        public static NDExpr operator %(NDExpr a, float b) => Mod(a, Const(b));
+        public static NDExpr operator %(NDExpr a, float b) => Operator(BinaryOp.Mod, a, Const(b));
 
         /// <inheritdoc cref="operator %(NDExpr, NDExpr)"/>
-        public static NDExpr operator %(float a, NDExpr b) => Mod(Const(a), b);
+        public static NDExpr operator %(float a, NDExpr b) => Operator(BinaryOp.Mod, Const(a), b);
 
         /// <inheritdoc cref="operator %(NDExpr, NDExpr)"/>
-        public static NDExpr operator %(NDExpr a, double b) => Mod(a, Const(b));
+        public static NDExpr operator %(NDExpr a, double b) => Operator(BinaryOp.Mod, a, Const(b));
 
         /// <inheritdoc cref="operator %(NDExpr, NDExpr)"/>
-        public static NDExpr operator %(double a, NDExpr b) => Mod(Const(a), b);
+        public static NDExpr operator %(double a, NDExpr b) => Operator(BinaryOp.Mod, Const(a), b);
 
         /// <inheritdoc cref="operator %(NDExpr, NDExpr)"/>
-        public static NDExpr operator %(NDExpr a, decimal b) => Mod(a, Const(b));
+        public static NDExpr operator %(NDExpr a, decimal b) => Operator(BinaryOp.Mod, a, Const(b));
 
         /// <inheritdoc cref="operator %(NDExpr, NDExpr)"/>
-        public static NDExpr operator %(decimal a, NDExpr b) => Mod(Const(a), b);
+        public static NDExpr operator %(decimal a, NDExpr b) => Operator(BinaryOp.Mod, Const(a), b);
 
         /// <inheritdoc cref="operator %(NDExpr, NDExpr)"/>
-        public static NDExpr operator %(NDExpr a, Complex b) => Mod(a, Const(b));
+        public static NDExpr operator %(NDExpr a, Complex b) => Operator(BinaryOp.Mod, a, Const(b));
 
         /// <inheritdoc cref="operator %(NDExpr, NDExpr)"/>
-        public static NDExpr operator %(Complex a, NDExpr b) => Mod(Const(a), b);
+        public static NDExpr operator %(Complex a, NDExpr b) => Operator(BinaryOp.Mod, Const(a), b);
 
         #endregion
 
@@ -716,9 +738,9 @@ namespace NumSharp.Backends.Iteration
         /// <summary><c>np.bitwise_and</c> of two expressions: the bitwise and.</summary>
         /// <param name="a">The left operand.</param>
         /// <param name="b">The right operand; a C# number is a literal of its own type.</param>
-        /// <returns>The node, the one <see cref="BitwiseAnd"/> builds.</returns>
+        /// <returns>The node. Over plain arrays it computes what <see cref="BitwiseAnd"/> does.</returns>
         /// <exception cref="ArgumentNullException">An operand is null.</exception>
-        public static NDExpr operator &(NDExpr a, NDExpr b) => BitwiseAnd(a, b);
+        public static NDExpr operator &(NDExpr a, NDExpr b) => Operator(BinaryOp.BitwiseAnd, a, b);
 
         /// <summary><c>np.bitwise_and</c> of an expression and an array.</summary>
         /// <param name="a">The expression.</param>
@@ -726,7 +748,7 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The node.</returns>
         /// <exception cref="ArgumentNullException">An operand is null.</exception>
         /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
-        public static NDExpr operator &(NDExpr a, NDArray b) => BitwiseAnd(a, (NDExpr)b);
+        public static NDExpr operator &(NDExpr a, NDArray b) => Operator(BinaryOp.BitwiseAnd, a, (NDExpr)b);
 
         /// <summary><c>np.bitwise_and</c> of an array and an expression.</summary>
         /// <param name="a">The array, captured by reference: its elements are read when the expression is evaluated.</param>
@@ -734,7 +756,7 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The node.</returns>
         /// <exception cref="ArgumentNullException">An operand is null.</exception>
         /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
-        public static NDExpr operator &(NDArray a, NDExpr b) => BitwiseAnd((NDExpr)a, b);
+        public static NDExpr operator &(NDArray a, NDExpr b) => Operator(BinaryOp.BitwiseAnd, (NDExpr)a, b);
 
         /// <summary><c>np.bitwise_and</c> of an expression and a matrix, element by element.</summary>
         /// <param name="a">The expression.</param>
@@ -742,7 +764,7 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The node.</returns>
         /// <exception cref="ArgumentNullException">An operand is null.</exception>
         /// <exception cref="ObjectDisposedException">The matrix was disposed.</exception>
-        public static NDExpr operator &(NDExpr a, NDMatrix b) => BitwiseAnd(a, (NDExpr)b);
+        public static NDExpr operator &(NDExpr a, NDMatrix b) => Operator(BinaryOp.BitwiseAnd, a, (NDExpr)b);
 
         /// <summary><c>np.bitwise_and</c> of a matrix and an expression, element by element.</summary>
         /// <param name="a">The matrix, captured by reference: its elements are read when the expression is evaluated.</param>
@@ -750,67 +772,67 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The node.</returns>
         /// <exception cref="ArgumentNullException">An operand is null.</exception>
         /// <exception cref="ObjectDisposedException">The matrix was disposed.</exception>
-        public static NDExpr operator &(NDMatrix a, NDExpr b) => BitwiseAnd((NDExpr)a, b);
+        public static NDExpr operator &(NDMatrix a, NDExpr b) => Operator(BinaryOp.BitwiseAnd, (NDExpr)a, b);
 
         /// <inheritdoc cref="operator &amp;(NDExpr, NDExpr)"/>
-        public static NDExpr operator &(NDExpr a, bool b) => BitwiseAnd(a, Const(b));
+        public static NDExpr operator &(NDExpr a, bool b) => Operator(BinaryOp.BitwiseAnd, a, Const(b));
 
         /// <inheritdoc cref="operator &amp;(NDExpr, NDExpr)"/>
-        public static NDExpr operator &(bool a, NDExpr b) => BitwiseAnd(Const(a), b);
+        public static NDExpr operator &(bool a, NDExpr b) => Operator(BinaryOp.BitwiseAnd, Const(a), b);
 
         /// <inheritdoc cref="operator &amp;(NDExpr, NDExpr)"/>
-        public static NDExpr operator &(NDExpr a, sbyte b) => BitwiseAnd(a, Const(b));
+        public static NDExpr operator &(NDExpr a, sbyte b) => Operator(BinaryOp.BitwiseAnd, a, Const(b));
 
         /// <inheritdoc cref="operator &amp;(NDExpr, NDExpr)"/>
-        public static NDExpr operator &(sbyte a, NDExpr b) => BitwiseAnd(Const(a), b);
+        public static NDExpr operator &(sbyte a, NDExpr b) => Operator(BinaryOp.BitwiseAnd, Const(a), b);
 
         /// <inheritdoc cref="operator &amp;(NDExpr, NDExpr)"/>
-        public static NDExpr operator &(NDExpr a, byte b) => BitwiseAnd(a, Const(b));
+        public static NDExpr operator &(NDExpr a, byte b) => Operator(BinaryOp.BitwiseAnd, a, Const(b));
 
         /// <inheritdoc cref="operator &amp;(NDExpr, NDExpr)"/>
-        public static NDExpr operator &(byte a, NDExpr b) => BitwiseAnd(Const(a), b);
+        public static NDExpr operator &(byte a, NDExpr b) => Operator(BinaryOp.BitwiseAnd, Const(a), b);
 
         /// <inheritdoc cref="operator &amp;(NDExpr, NDExpr)"/>
-        public static NDExpr operator &(NDExpr a, short b) => BitwiseAnd(a, Const(b));
+        public static NDExpr operator &(NDExpr a, short b) => Operator(BinaryOp.BitwiseAnd, a, Const(b));
 
         /// <inheritdoc cref="operator &amp;(NDExpr, NDExpr)"/>
-        public static NDExpr operator &(short a, NDExpr b) => BitwiseAnd(Const(a), b);
+        public static NDExpr operator &(short a, NDExpr b) => Operator(BinaryOp.BitwiseAnd, Const(a), b);
 
         /// <inheritdoc cref="operator &amp;(NDExpr, NDExpr)"/>
-        public static NDExpr operator &(NDExpr a, ushort b) => BitwiseAnd(a, Const(b));
+        public static NDExpr operator &(NDExpr a, ushort b) => Operator(BinaryOp.BitwiseAnd, a, Const(b));
 
         /// <inheritdoc cref="operator &amp;(NDExpr, NDExpr)"/>
-        public static NDExpr operator &(ushort a, NDExpr b) => BitwiseAnd(Const(a), b);
+        public static NDExpr operator &(ushort a, NDExpr b) => Operator(BinaryOp.BitwiseAnd, Const(a), b);
 
         /// <inheritdoc cref="operator &amp;(NDExpr, NDExpr)"/>
-        public static NDExpr operator &(NDExpr a, char b) => BitwiseAnd(a, Const(b));
+        public static NDExpr operator &(NDExpr a, char b) => Operator(BinaryOp.BitwiseAnd, a, Const(b));
 
         /// <inheritdoc cref="operator &amp;(NDExpr, NDExpr)"/>
-        public static NDExpr operator &(char a, NDExpr b) => BitwiseAnd(Const(a), b);
+        public static NDExpr operator &(char a, NDExpr b) => Operator(BinaryOp.BitwiseAnd, Const(a), b);
 
         /// <inheritdoc cref="operator &amp;(NDExpr, NDExpr)"/>
-        public static NDExpr operator &(NDExpr a, int b) => BitwiseAnd(a, Const(b));
+        public static NDExpr operator &(NDExpr a, int b) => Operator(BinaryOp.BitwiseAnd, a, Const(b));
 
         /// <inheritdoc cref="operator &amp;(NDExpr, NDExpr)"/>
-        public static NDExpr operator &(int a, NDExpr b) => BitwiseAnd(Const(a), b);
+        public static NDExpr operator &(int a, NDExpr b) => Operator(BinaryOp.BitwiseAnd, Const(a), b);
 
         /// <inheritdoc cref="operator &amp;(NDExpr, NDExpr)"/>
-        public static NDExpr operator &(NDExpr a, uint b) => BitwiseAnd(a, Const(b));
+        public static NDExpr operator &(NDExpr a, uint b) => Operator(BinaryOp.BitwiseAnd, a, Const(b));
 
         /// <inheritdoc cref="operator &amp;(NDExpr, NDExpr)"/>
-        public static NDExpr operator &(uint a, NDExpr b) => BitwiseAnd(Const(a), b);
+        public static NDExpr operator &(uint a, NDExpr b) => Operator(BinaryOp.BitwiseAnd, Const(a), b);
 
         /// <inheritdoc cref="operator &amp;(NDExpr, NDExpr)"/>
-        public static NDExpr operator &(NDExpr a, long b) => BitwiseAnd(a, Const(b));
+        public static NDExpr operator &(NDExpr a, long b) => Operator(BinaryOp.BitwiseAnd, a, Const(b));
 
         /// <inheritdoc cref="operator &amp;(NDExpr, NDExpr)"/>
-        public static NDExpr operator &(long a, NDExpr b) => BitwiseAnd(Const(a), b);
+        public static NDExpr operator &(long a, NDExpr b) => Operator(BinaryOp.BitwiseAnd, Const(a), b);
 
         /// <inheritdoc cref="operator &amp;(NDExpr, NDExpr)"/>
-        public static NDExpr operator &(NDExpr a, ulong b) => BitwiseAnd(a, Const(b));
+        public static NDExpr operator &(NDExpr a, ulong b) => Operator(BinaryOp.BitwiseAnd, a, Const(b));
 
         /// <inheritdoc cref="operator &amp;(NDExpr, NDExpr)"/>
-        public static NDExpr operator &(ulong a, NDExpr b) => BitwiseAnd(Const(a), b);
+        public static NDExpr operator &(ulong a, NDExpr b) => Operator(BinaryOp.BitwiseAnd, Const(a), b);
 
         #endregion
 
@@ -819,9 +841,9 @@ namespace NumSharp.Backends.Iteration
         /// <summary><c>np.bitwise_or</c> of two expressions: the bitwise or.</summary>
         /// <param name="a">The left operand.</param>
         /// <param name="b">The right operand; a C# number is a literal of its own type.</param>
-        /// <returns>The node, the one <see cref="BitwiseOr"/> builds.</returns>
+        /// <returns>The node. Over plain arrays it computes what <see cref="BitwiseOr"/> does.</returns>
         /// <exception cref="ArgumentNullException">An operand is null.</exception>
-        public static NDExpr operator |(NDExpr a, NDExpr b) => BitwiseOr(a, b);
+        public static NDExpr operator |(NDExpr a, NDExpr b) => Operator(BinaryOp.BitwiseOr, a, b);
 
         /// <summary><c>np.bitwise_or</c> of an expression and an array.</summary>
         /// <param name="a">The expression.</param>
@@ -829,7 +851,7 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The node.</returns>
         /// <exception cref="ArgumentNullException">An operand is null.</exception>
         /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
-        public static NDExpr operator |(NDExpr a, NDArray b) => BitwiseOr(a, (NDExpr)b);
+        public static NDExpr operator |(NDExpr a, NDArray b) => Operator(BinaryOp.BitwiseOr, a, (NDExpr)b);
 
         /// <summary><c>np.bitwise_or</c> of an array and an expression.</summary>
         /// <param name="a">The array, captured by reference: its elements are read when the expression is evaluated.</param>
@@ -837,7 +859,7 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The node.</returns>
         /// <exception cref="ArgumentNullException">An operand is null.</exception>
         /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
-        public static NDExpr operator |(NDArray a, NDExpr b) => BitwiseOr((NDExpr)a, b);
+        public static NDExpr operator |(NDArray a, NDExpr b) => Operator(BinaryOp.BitwiseOr, (NDExpr)a, b);
 
         /// <summary><c>np.bitwise_or</c> of an expression and a matrix, element by element.</summary>
         /// <param name="a">The expression.</param>
@@ -845,7 +867,7 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The node.</returns>
         /// <exception cref="ArgumentNullException">An operand is null.</exception>
         /// <exception cref="ObjectDisposedException">The matrix was disposed.</exception>
-        public static NDExpr operator |(NDExpr a, NDMatrix b) => BitwiseOr(a, (NDExpr)b);
+        public static NDExpr operator |(NDExpr a, NDMatrix b) => Operator(BinaryOp.BitwiseOr, a, (NDExpr)b);
 
         /// <summary><c>np.bitwise_or</c> of a matrix and an expression, element by element.</summary>
         /// <param name="a">The matrix, captured by reference: its elements are read when the expression is evaluated.</param>
@@ -853,67 +875,67 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The node.</returns>
         /// <exception cref="ArgumentNullException">An operand is null.</exception>
         /// <exception cref="ObjectDisposedException">The matrix was disposed.</exception>
-        public static NDExpr operator |(NDMatrix a, NDExpr b) => BitwiseOr((NDExpr)a, b);
+        public static NDExpr operator |(NDMatrix a, NDExpr b) => Operator(BinaryOp.BitwiseOr, (NDExpr)a, b);
 
         /// <inheritdoc cref="operator |(NDExpr, NDExpr)"/>
-        public static NDExpr operator |(NDExpr a, bool b) => BitwiseOr(a, Const(b));
+        public static NDExpr operator |(NDExpr a, bool b) => Operator(BinaryOp.BitwiseOr, a, Const(b));
 
         /// <inheritdoc cref="operator |(NDExpr, NDExpr)"/>
-        public static NDExpr operator |(bool a, NDExpr b) => BitwiseOr(Const(a), b);
+        public static NDExpr operator |(bool a, NDExpr b) => Operator(BinaryOp.BitwiseOr, Const(a), b);
 
         /// <inheritdoc cref="operator |(NDExpr, NDExpr)"/>
-        public static NDExpr operator |(NDExpr a, sbyte b) => BitwiseOr(a, Const(b));
+        public static NDExpr operator |(NDExpr a, sbyte b) => Operator(BinaryOp.BitwiseOr, a, Const(b));
 
         /// <inheritdoc cref="operator |(NDExpr, NDExpr)"/>
-        public static NDExpr operator |(sbyte a, NDExpr b) => BitwiseOr(Const(a), b);
+        public static NDExpr operator |(sbyte a, NDExpr b) => Operator(BinaryOp.BitwiseOr, Const(a), b);
 
         /// <inheritdoc cref="operator |(NDExpr, NDExpr)"/>
-        public static NDExpr operator |(NDExpr a, byte b) => BitwiseOr(a, Const(b));
+        public static NDExpr operator |(NDExpr a, byte b) => Operator(BinaryOp.BitwiseOr, a, Const(b));
 
         /// <inheritdoc cref="operator |(NDExpr, NDExpr)"/>
-        public static NDExpr operator |(byte a, NDExpr b) => BitwiseOr(Const(a), b);
+        public static NDExpr operator |(byte a, NDExpr b) => Operator(BinaryOp.BitwiseOr, Const(a), b);
 
         /// <inheritdoc cref="operator |(NDExpr, NDExpr)"/>
-        public static NDExpr operator |(NDExpr a, short b) => BitwiseOr(a, Const(b));
+        public static NDExpr operator |(NDExpr a, short b) => Operator(BinaryOp.BitwiseOr, a, Const(b));
 
         /// <inheritdoc cref="operator |(NDExpr, NDExpr)"/>
-        public static NDExpr operator |(short a, NDExpr b) => BitwiseOr(Const(a), b);
+        public static NDExpr operator |(short a, NDExpr b) => Operator(BinaryOp.BitwiseOr, Const(a), b);
 
         /// <inheritdoc cref="operator |(NDExpr, NDExpr)"/>
-        public static NDExpr operator |(NDExpr a, ushort b) => BitwiseOr(a, Const(b));
+        public static NDExpr operator |(NDExpr a, ushort b) => Operator(BinaryOp.BitwiseOr, a, Const(b));
 
         /// <inheritdoc cref="operator |(NDExpr, NDExpr)"/>
-        public static NDExpr operator |(ushort a, NDExpr b) => BitwiseOr(Const(a), b);
+        public static NDExpr operator |(ushort a, NDExpr b) => Operator(BinaryOp.BitwiseOr, Const(a), b);
 
         /// <inheritdoc cref="operator |(NDExpr, NDExpr)"/>
-        public static NDExpr operator |(NDExpr a, char b) => BitwiseOr(a, Const(b));
+        public static NDExpr operator |(NDExpr a, char b) => Operator(BinaryOp.BitwiseOr, a, Const(b));
 
         /// <inheritdoc cref="operator |(NDExpr, NDExpr)"/>
-        public static NDExpr operator |(char a, NDExpr b) => BitwiseOr(Const(a), b);
+        public static NDExpr operator |(char a, NDExpr b) => Operator(BinaryOp.BitwiseOr, Const(a), b);
 
         /// <inheritdoc cref="operator |(NDExpr, NDExpr)"/>
-        public static NDExpr operator |(NDExpr a, int b) => BitwiseOr(a, Const(b));
+        public static NDExpr operator |(NDExpr a, int b) => Operator(BinaryOp.BitwiseOr, a, Const(b));
 
         /// <inheritdoc cref="operator |(NDExpr, NDExpr)"/>
-        public static NDExpr operator |(int a, NDExpr b) => BitwiseOr(Const(a), b);
+        public static NDExpr operator |(int a, NDExpr b) => Operator(BinaryOp.BitwiseOr, Const(a), b);
 
         /// <inheritdoc cref="operator |(NDExpr, NDExpr)"/>
-        public static NDExpr operator |(NDExpr a, uint b) => BitwiseOr(a, Const(b));
+        public static NDExpr operator |(NDExpr a, uint b) => Operator(BinaryOp.BitwiseOr, a, Const(b));
 
         /// <inheritdoc cref="operator |(NDExpr, NDExpr)"/>
-        public static NDExpr operator |(uint a, NDExpr b) => BitwiseOr(Const(a), b);
+        public static NDExpr operator |(uint a, NDExpr b) => Operator(BinaryOp.BitwiseOr, Const(a), b);
 
         /// <inheritdoc cref="operator |(NDExpr, NDExpr)"/>
-        public static NDExpr operator |(NDExpr a, long b) => BitwiseOr(a, Const(b));
+        public static NDExpr operator |(NDExpr a, long b) => Operator(BinaryOp.BitwiseOr, a, Const(b));
 
         /// <inheritdoc cref="operator |(NDExpr, NDExpr)"/>
-        public static NDExpr operator |(long a, NDExpr b) => BitwiseOr(Const(a), b);
+        public static NDExpr operator |(long a, NDExpr b) => Operator(BinaryOp.BitwiseOr, Const(a), b);
 
         /// <inheritdoc cref="operator |(NDExpr, NDExpr)"/>
-        public static NDExpr operator |(NDExpr a, ulong b) => BitwiseOr(a, Const(b));
+        public static NDExpr operator |(NDExpr a, ulong b) => Operator(BinaryOp.BitwiseOr, a, Const(b));
 
         /// <inheritdoc cref="operator |(NDExpr, NDExpr)"/>
-        public static NDExpr operator |(ulong a, NDExpr b) => BitwiseOr(Const(a), b);
+        public static NDExpr operator |(ulong a, NDExpr b) => Operator(BinaryOp.BitwiseOr, Const(a), b);
 
         #endregion
 
@@ -922,9 +944,9 @@ namespace NumSharp.Backends.Iteration
         /// <summary><c>np.bitwise_xor</c> of two expressions: the bitwise exclusive or.</summary>
         /// <param name="a">The left operand.</param>
         /// <param name="b">The right operand; a C# number is a literal of its own type.</param>
-        /// <returns>The node, the one <see cref="BitwiseXor"/> builds.</returns>
+        /// <returns>The node. Over plain arrays it computes what <see cref="BitwiseXor"/> does.</returns>
         /// <exception cref="ArgumentNullException">An operand is null.</exception>
-        public static NDExpr operator ^(NDExpr a, NDExpr b) => BitwiseXor(a, b);
+        public static NDExpr operator ^(NDExpr a, NDExpr b) => Operator(BinaryOp.BitwiseXor, a, b);
 
         /// <summary><c>np.bitwise_xor</c> of an expression and an array.</summary>
         /// <param name="a">The expression.</param>
@@ -932,7 +954,7 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The node.</returns>
         /// <exception cref="ArgumentNullException">An operand is null.</exception>
         /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
-        public static NDExpr operator ^(NDExpr a, NDArray b) => BitwiseXor(a, (NDExpr)b);
+        public static NDExpr operator ^(NDExpr a, NDArray b) => Operator(BinaryOp.BitwiseXor, a, (NDExpr)b);
 
         /// <summary><c>np.bitwise_xor</c> of an array and an expression.</summary>
         /// <param name="a">The array, captured by reference: its elements are read when the expression is evaluated.</param>
@@ -940,7 +962,7 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The node.</returns>
         /// <exception cref="ArgumentNullException">An operand is null.</exception>
         /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
-        public static NDExpr operator ^(NDArray a, NDExpr b) => BitwiseXor((NDExpr)a, b);
+        public static NDExpr operator ^(NDArray a, NDExpr b) => Operator(BinaryOp.BitwiseXor, (NDExpr)a, b);
 
         /// <summary><c>np.bitwise_xor</c> of an expression and a matrix, element by element.</summary>
         /// <param name="a">The expression.</param>
@@ -948,7 +970,7 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The node.</returns>
         /// <exception cref="ArgumentNullException">An operand is null.</exception>
         /// <exception cref="ObjectDisposedException">The matrix was disposed.</exception>
-        public static NDExpr operator ^(NDExpr a, NDMatrix b) => BitwiseXor(a, (NDExpr)b);
+        public static NDExpr operator ^(NDExpr a, NDMatrix b) => Operator(BinaryOp.BitwiseXor, a, (NDExpr)b);
 
         /// <summary><c>np.bitwise_xor</c> of a matrix and an expression, element by element.</summary>
         /// <param name="a">The matrix, captured by reference: its elements are read when the expression is evaluated.</param>
@@ -956,67 +978,67 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The node.</returns>
         /// <exception cref="ArgumentNullException">An operand is null.</exception>
         /// <exception cref="ObjectDisposedException">The matrix was disposed.</exception>
-        public static NDExpr operator ^(NDMatrix a, NDExpr b) => BitwiseXor((NDExpr)a, b);
+        public static NDExpr operator ^(NDMatrix a, NDExpr b) => Operator(BinaryOp.BitwiseXor, (NDExpr)a, b);
 
         /// <inheritdoc cref="operator ^(NDExpr, NDExpr)"/>
-        public static NDExpr operator ^(NDExpr a, bool b) => BitwiseXor(a, Const(b));
+        public static NDExpr operator ^(NDExpr a, bool b) => Operator(BinaryOp.BitwiseXor, a, Const(b));
 
         /// <inheritdoc cref="operator ^(NDExpr, NDExpr)"/>
-        public static NDExpr operator ^(bool a, NDExpr b) => BitwiseXor(Const(a), b);
+        public static NDExpr operator ^(bool a, NDExpr b) => Operator(BinaryOp.BitwiseXor, Const(a), b);
 
         /// <inheritdoc cref="operator ^(NDExpr, NDExpr)"/>
-        public static NDExpr operator ^(NDExpr a, sbyte b) => BitwiseXor(a, Const(b));
+        public static NDExpr operator ^(NDExpr a, sbyte b) => Operator(BinaryOp.BitwiseXor, a, Const(b));
 
         /// <inheritdoc cref="operator ^(NDExpr, NDExpr)"/>
-        public static NDExpr operator ^(sbyte a, NDExpr b) => BitwiseXor(Const(a), b);
+        public static NDExpr operator ^(sbyte a, NDExpr b) => Operator(BinaryOp.BitwiseXor, Const(a), b);
 
         /// <inheritdoc cref="operator ^(NDExpr, NDExpr)"/>
-        public static NDExpr operator ^(NDExpr a, byte b) => BitwiseXor(a, Const(b));
+        public static NDExpr operator ^(NDExpr a, byte b) => Operator(BinaryOp.BitwiseXor, a, Const(b));
 
         /// <inheritdoc cref="operator ^(NDExpr, NDExpr)"/>
-        public static NDExpr operator ^(byte a, NDExpr b) => BitwiseXor(Const(a), b);
+        public static NDExpr operator ^(byte a, NDExpr b) => Operator(BinaryOp.BitwiseXor, Const(a), b);
 
         /// <inheritdoc cref="operator ^(NDExpr, NDExpr)"/>
-        public static NDExpr operator ^(NDExpr a, short b) => BitwiseXor(a, Const(b));
+        public static NDExpr operator ^(NDExpr a, short b) => Operator(BinaryOp.BitwiseXor, a, Const(b));
 
         /// <inheritdoc cref="operator ^(NDExpr, NDExpr)"/>
-        public static NDExpr operator ^(short a, NDExpr b) => BitwiseXor(Const(a), b);
+        public static NDExpr operator ^(short a, NDExpr b) => Operator(BinaryOp.BitwiseXor, Const(a), b);
 
         /// <inheritdoc cref="operator ^(NDExpr, NDExpr)"/>
-        public static NDExpr operator ^(NDExpr a, ushort b) => BitwiseXor(a, Const(b));
+        public static NDExpr operator ^(NDExpr a, ushort b) => Operator(BinaryOp.BitwiseXor, a, Const(b));
 
         /// <inheritdoc cref="operator ^(NDExpr, NDExpr)"/>
-        public static NDExpr operator ^(ushort a, NDExpr b) => BitwiseXor(Const(a), b);
+        public static NDExpr operator ^(ushort a, NDExpr b) => Operator(BinaryOp.BitwiseXor, Const(a), b);
 
         /// <inheritdoc cref="operator ^(NDExpr, NDExpr)"/>
-        public static NDExpr operator ^(NDExpr a, char b) => BitwiseXor(a, Const(b));
+        public static NDExpr operator ^(NDExpr a, char b) => Operator(BinaryOp.BitwiseXor, a, Const(b));
 
         /// <inheritdoc cref="operator ^(NDExpr, NDExpr)"/>
-        public static NDExpr operator ^(char a, NDExpr b) => BitwiseXor(Const(a), b);
+        public static NDExpr operator ^(char a, NDExpr b) => Operator(BinaryOp.BitwiseXor, Const(a), b);
 
         /// <inheritdoc cref="operator ^(NDExpr, NDExpr)"/>
-        public static NDExpr operator ^(NDExpr a, int b) => BitwiseXor(a, Const(b));
+        public static NDExpr operator ^(NDExpr a, int b) => Operator(BinaryOp.BitwiseXor, a, Const(b));
 
         /// <inheritdoc cref="operator ^(NDExpr, NDExpr)"/>
-        public static NDExpr operator ^(int a, NDExpr b) => BitwiseXor(Const(a), b);
+        public static NDExpr operator ^(int a, NDExpr b) => Operator(BinaryOp.BitwiseXor, Const(a), b);
 
         /// <inheritdoc cref="operator ^(NDExpr, NDExpr)"/>
-        public static NDExpr operator ^(NDExpr a, uint b) => BitwiseXor(a, Const(b));
+        public static NDExpr operator ^(NDExpr a, uint b) => Operator(BinaryOp.BitwiseXor, a, Const(b));
 
         /// <inheritdoc cref="operator ^(NDExpr, NDExpr)"/>
-        public static NDExpr operator ^(uint a, NDExpr b) => BitwiseXor(Const(a), b);
+        public static NDExpr operator ^(uint a, NDExpr b) => Operator(BinaryOp.BitwiseXor, Const(a), b);
 
         /// <inheritdoc cref="operator ^(NDExpr, NDExpr)"/>
-        public static NDExpr operator ^(NDExpr a, long b) => BitwiseXor(a, Const(b));
+        public static NDExpr operator ^(NDExpr a, long b) => Operator(BinaryOp.BitwiseXor, a, Const(b));
 
         /// <inheritdoc cref="operator ^(NDExpr, NDExpr)"/>
-        public static NDExpr operator ^(long a, NDExpr b) => BitwiseXor(Const(a), b);
+        public static NDExpr operator ^(long a, NDExpr b) => Operator(BinaryOp.BitwiseXor, Const(a), b);
 
         /// <inheritdoc cref="operator ^(NDExpr, NDExpr)"/>
-        public static NDExpr operator ^(NDExpr a, ulong b) => BitwiseXor(a, Const(b));
+        public static NDExpr operator ^(NDExpr a, ulong b) => Operator(BinaryOp.BitwiseXor, a, Const(b));
 
         /// <inheritdoc cref="operator ^(NDExpr, NDExpr)"/>
-        public static NDExpr operator ^(ulong a, NDExpr b) => BitwiseXor(Const(a), b);
+        public static NDExpr operator ^(ulong a, NDExpr b) => Operator(BinaryOp.BitwiseXor, Const(a), b);
 
         #endregion
 
@@ -1025,9 +1047,9 @@ namespace NumSharp.Backends.Iteration
         /// <summary><c>np.left_shift</c> of two expressions: an integer shifted left.</summary>
         /// <param name="a">The left operand.</param>
         /// <param name="b">The right operand; a C# number is a literal of its own type.</param>
-        /// <returns>The node, the one <see cref="LeftShift"/> builds.</returns>
+        /// <returns>The node. Over plain arrays it computes what <see cref="LeftShift"/> does.</returns>
         /// <exception cref="ArgumentNullException">An operand is null.</exception>
-        public static NDExpr operator <<(NDExpr a, NDExpr b) => LeftShift(a, b);
+        public static NDExpr operator <<(NDExpr a, NDExpr b) => Operator(BinaryOp.LeftShift, a, b);
 
         /// <summary><c>np.left_shift</c> of an expression and an array.</summary>
         /// <param name="a">The expression.</param>
@@ -1035,7 +1057,7 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The node.</returns>
         /// <exception cref="ArgumentNullException">An operand is null.</exception>
         /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
-        public static NDExpr operator <<(NDExpr a, NDArray b) => LeftShift(a, (NDExpr)b);
+        public static NDExpr operator <<(NDExpr a, NDArray b) => Operator(BinaryOp.LeftShift, a, (NDExpr)b);
 
         /// <summary><c>np.left_shift</c> of an expression and a matrix, element by element.</summary>
         /// <param name="a">The expression.</param>
@@ -1043,37 +1065,37 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The node.</returns>
         /// <exception cref="ArgumentNullException">An operand is null.</exception>
         /// <exception cref="ObjectDisposedException">The matrix was disposed.</exception>
-        public static NDExpr operator <<(NDExpr a, NDMatrix b) => LeftShift(a, (NDExpr)b);
+        public static NDExpr operator <<(NDExpr a, NDMatrix b) => Operator(BinaryOp.LeftShift, a, (NDExpr)b);
 
         /// <inheritdoc cref="operator &lt;&lt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator <<(NDExpr a, bool b) => LeftShift(a, Const(b));
+        public static NDExpr operator <<(NDExpr a, bool b) => Operator(BinaryOp.LeftShift, a, Const(b));
 
         /// <inheritdoc cref="operator &lt;&lt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator <<(NDExpr a, sbyte b) => LeftShift(a, Const(b));
+        public static NDExpr operator <<(NDExpr a, sbyte b) => Operator(BinaryOp.LeftShift, a, Const(b));
 
         /// <inheritdoc cref="operator &lt;&lt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator <<(NDExpr a, byte b) => LeftShift(a, Const(b));
+        public static NDExpr operator <<(NDExpr a, byte b) => Operator(BinaryOp.LeftShift, a, Const(b));
 
         /// <inheritdoc cref="operator &lt;&lt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator <<(NDExpr a, short b) => LeftShift(a, Const(b));
+        public static NDExpr operator <<(NDExpr a, short b) => Operator(BinaryOp.LeftShift, a, Const(b));
 
         /// <inheritdoc cref="operator &lt;&lt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator <<(NDExpr a, ushort b) => LeftShift(a, Const(b));
+        public static NDExpr operator <<(NDExpr a, ushort b) => Operator(BinaryOp.LeftShift, a, Const(b));
 
         /// <inheritdoc cref="operator &lt;&lt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator <<(NDExpr a, char b) => LeftShift(a, Const(b));
+        public static NDExpr operator <<(NDExpr a, char b) => Operator(BinaryOp.LeftShift, a, Const(b));
 
         /// <inheritdoc cref="operator &lt;&lt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator <<(NDExpr a, int b) => LeftShift(a, Const(b));
+        public static NDExpr operator <<(NDExpr a, int b) => Operator(BinaryOp.LeftShift, a, Const(b));
 
         /// <inheritdoc cref="operator &lt;&lt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator <<(NDExpr a, uint b) => LeftShift(a, Const(b));
+        public static NDExpr operator <<(NDExpr a, uint b) => Operator(BinaryOp.LeftShift, a, Const(b));
 
         /// <inheritdoc cref="operator &lt;&lt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator <<(NDExpr a, long b) => LeftShift(a, Const(b));
+        public static NDExpr operator <<(NDExpr a, long b) => Operator(BinaryOp.LeftShift, a, Const(b));
 
         /// <inheritdoc cref="operator &lt;&lt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator <<(NDExpr a, ulong b) => LeftShift(a, Const(b));
+        public static NDExpr operator <<(NDExpr a, ulong b) => Operator(BinaryOp.LeftShift, a, Const(b));
 
         #endregion
 
@@ -1082,9 +1104,9 @@ namespace NumSharp.Backends.Iteration
         /// <summary><c>np.right_shift</c> of two expressions: an integer shifted right, keeping its sign.</summary>
         /// <param name="a">The left operand.</param>
         /// <param name="b">The right operand; a C# number is a literal of its own type.</param>
-        /// <returns>The node, the one <see cref="RightShift"/> builds.</returns>
+        /// <returns>The node. Over plain arrays it computes what <see cref="RightShift"/> does.</returns>
         /// <exception cref="ArgumentNullException">An operand is null.</exception>
-        public static NDExpr operator >>(NDExpr a, NDExpr b) => RightShift(a, b);
+        public static NDExpr operator >>(NDExpr a, NDExpr b) => Operator(BinaryOp.RightShift, a, b);
 
         /// <summary><c>np.right_shift</c> of an expression and an array.</summary>
         /// <param name="a">The expression.</param>
@@ -1092,7 +1114,7 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The node.</returns>
         /// <exception cref="ArgumentNullException">An operand is null.</exception>
         /// <exception cref="ObjectDisposedException">The array was disposed.</exception>
-        public static NDExpr operator >>(NDExpr a, NDArray b) => RightShift(a, (NDExpr)b);
+        public static NDExpr operator >>(NDExpr a, NDArray b) => Operator(BinaryOp.RightShift, a, (NDExpr)b);
 
         /// <summary><c>np.right_shift</c> of an expression and a matrix, element by element.</summary>
         /// <param name="a">The expression.</param>
@@ -1100,37 +1122,37 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The node.</returns>
         /// <exception cref="ArgumentNullException">An operand is null.</exception>
         /// <exception cref="ObjectDisposedException">The matrix was disposed.</exception>
-        public static NDExpr operator >>(NDExpr a, NDMatrix b) => RightShift(a, (NDExpr)b);
+        public static NDExpr operator >>(NDExpr a, NDMatrix b) => Operator(BinaryOp.RightShift, a, (NDExpr)b);
 
         /// <inheritdoc cref="operator &gt;&gt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator >>(NDExpr a, bool b) => RightShift(a, Const(b));
+        public static NDExpr operator >>(NDExpr a, bool b) => Operator(BinaryOp.RightShift, a, Const(b));
 
         /// <inheritdoc cref="operator &gt;&gt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator >>(NDExpr a, sbyte b) => RightShift(a, Const(b));
+        public static NDExpr operator >>(NDExpr a, sbyte b) => Operator(BinaryOp.RightShift, a, Const(b));
 
         /// <inheritdoc cref="operator &gt;&gt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator >>(NDExpr a, byte b) => RightShift(a, Const(b));
+        public static NDExpr operator >>(NDExpr a, byte b) => Operator(BinaryOp.RightShift, a, Const(b));
 
         /// <inheritdoc cref="operator &gt;&gt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator >>(NDExpr a, short b) => RightShift(a, Const(b));
+        public static NDExpr operator >>(NDExpr a, short b) => Operator(BinaryOp.RightShift, a, Const(b));
 
         /// <inheritdoc cref="operator &gt;&gt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator >>(NDExpr a, ushort b) => RightShift(a, Const(b));
+        public static NDExpr operator >>(NDExpr a, ushort b) => Operator(BinaryOp.RightShift, a, Const(b));
 
         /// <inheritdoc cref="operator &gt;&gt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator >>(NDExpr a, char b) => RightShift(a, Const(b));
+        public static NDExpr operator >>(NDExpr a, char b) => Operator(BinaryOp.RightShift, a, Const(b));
 
         /// <inheritdoc cref="operator &gt;&gt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator >>(NDExpr a, int b) => RightShift(a, Const(b));
+        public static NDExpr operator >>(NDExpr a, int b) => Operator(BinaryOp.RightShift, a, Const(b));
 
         /// <inheritdoc cref="operator &gt;&gt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator >>(NDExpr a, uint b) => RightShift(a, Const(b));
+        public static NDExpr operator >>(NDExpr a, uint b) => Operator(BinaryOp.RightShift, a, Const(b));
 
         /// <inheritdoc cref="operator &gt;&gt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator >>(NDExpr a, long b) => RightShift(a, Const(b));
+        public static NDExpr operator >>(NDExpr a, long b) => Operator(BinaryOp.RightShift, a, Const(b));
 
         /// <inheritdoc cref="operator &gt;&gt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator >>(NDExpr a, ulong b) => RightShift(a, Const(b));
+        public static NDExpr operator >>(NDExpr a, ulong b) => Operator(BinaryOp.RightShift, a, Const(b));
 
         #endregion
 
@@ -1139,11 +1161,12 @@ namespace NumSharp.Backends.Iteration
         /// <summary><c>np.less</c> of two expressions: whether an element is less.</summary>
         /// <param name="a">The left operand; null is Python's <c>None</c>.</param>
         /// <param name="b">The right operand; a C# number is a literal of its own type, null is <c>None</c>.</param>
-        /// <returns>The node, the one <see cref="Less"/> builds.</returns>
+        /// <returns>The node. Over plain arrays it computes what <see cref="Less"/> does.</returns>
         /// <exception cref="TypeError">Both operands are null.</exception>
         /// <remarks>The result is a bool expression, a condition for <see cref="Where"/> or a mask, and never a C# bool. A number, a
         ///     string or null on the left is Python's reflected comparison, <c>2 &lt; x</c> being <c>np.greater(x, 2)</c>, which a
-        ///     refusal then names. Nothing is ordered with null: the evaluation raises a TypeError for the first element it compares.</remarks>
+        ///     refusal then names. Nothing is ordered with null: the evaluation raises a TypeError for the first element it compares. A
+        ///     chararray orders its strings without their trailing blanks.</remarks>
         public static NDExpr operator <(NDExpr a, NDExpr b) => Compare(ComparisonOp.Less, a, b);
 
         /// <summary><c>np.less</c> of an expression and an array.</summary>
@@ -1179,91 +1202,91 @@ namespace NumSharp.Backends.Iteration
         public static NDExpr operator <(NDMatrix a, NDExpr b) => Compare(ComparisonOp.Less, OrNone(a), b);
 
         /// <inheritdoc cref="operator &lt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator <(NDExpr a, bool b) => Less(a, Const(b));
+        public static NDExpr operator <(NDExpr a, bool b) => Compare(ComparisonOp.Less, a, Const(b));
 
         /// <inheritdoc cref="operator &lt;(NDExpr, NDExpr)"/>
         public static NDExpr operator <(bool a, NDExpr b) => Reflected(ComparisonOp.Less, Const(a), b);
 
         /// <inheritdoc cref="operator &lt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator <(NDExpr a, sbyte b) => Less(a, Const(b));
+        public static NDExpr operator <(NDExpr a, sbyte b) => Compare(ComparisonOp.Less, a, Const(b));
 
         /// <inheritdoc cref="operator &lt;(NDExpr, NDExpr)"/>
         public static NDExpr operator <(sbyte a, NDExpr b) => Reflected(ComparisonOp.Less, Const(a), b);
 
         /// <inheritdoc cref="operator &lt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator <(NDExpr a, byte b) => Less(a, Const(b));
+        public static NDExpr operator <(NDExpr a, byte b) => Compare(ComparisonOp.Less, a, Const(b));
 
         /// <inheritdoc cref="operator &lt;(NDExpr, NDExpr)"/>
         public static NDExpr operator <(byte a, NDExpr b) => Reflected(ComparisonOp.Less, Const(a), b);
 
         /// <inheritdoc cref="operator &lt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator <(NDExpr a, short b) => Less(a, Const(b));
+        public static NDExpr operator <(NDExpr a, short b) => Compare(ComparisonOp.Less, a, Const(b));
 
         /// <inheritdoc cref="operator &lt;(NDExpr, NDExpr)"/>
         public static NDExpr operator <(short a, NDExpr b) => Reflected(ComparisonOp.Less, Const(a), b);
 
         /// <inheritdoc cref="operator &lt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator <(NDExpr a, ushort b) => Less(a, Const(b));
+        public static NDExpr operator <(NDExpr a, ushort b) => Compare(ComparisonOp.Less, a, Const(b));
 
         /// <inheritdoc cref="operator &lt;(NDExpr, NDExpr)"/>
         public static NDExpr operator <(ushort a, NDExpr b) => Reflected(ComparisonOp.Less, Const(a), b);
 
         /// <inheritdoc cref="operator &lt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator <(NDExpr a, char b) => Less(a, Const(b));
+        public static NDExpr operator <(NDExpr a, char b) => Compare(ComparisonOp.Less, a, Const(b));
 
         /// <inheritdoc cref="operator &lt;(NDExpr, NDExpr)"/>
         public static NDExpr operator <(char a, NDExpr b) => Reflected(ComparisonOp.Less, Const(a), b);
 
         /// <inheritdoc cref="operator &lt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator <(NDExpr a, int b) => Less(a, Const(b));
+        public static NDExpr operator <(NDExpr a, int b) => Compare(ComparisonOp.Less, a, Const(b));
 
         /// <inheritdoc cref="operator &lt;(NDExpr, NDExpr)"/>
         public static NDExpr operator <(int a, NDExpr b) => Reflected(ComparisonOp.Less, Const(a), b);
 
         /// <inheritdoc cref="operator &lt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator <(NDExpr a, uint b) => Less(a, Const(b));
+        public static NDExpr operator <(NDExpr a, uint b) => Compare(ComparisonOp.Less, a, Const(b));
 
         /// <inheritdoc cref="operator &lt;(NDExpr, NDExpr)"/>
         public static NDExpr operator <(uint a, NDExpr b) => Reflected(ComparisonOp.Less, Const(a), b);
 
         /// <inheritdoc cref="operator &lt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator <(NDExpr a, long b) => Less(a, Const(b));
+        public static NDExpr operator <(NDExpr a, long b) => Compare(ComparisonOp.Less, a, Const(b));
 
         /// <inheritdoc cref="operator &lt;(NDExpr, NDExpr)"/>
         public static NDExpr operator <(long a, NDExpr b) => Reflected(ComparisonOp.Less, Const(a), b);
 
         /// <inheritdoc cref="operator &lt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator <(NDExpr a, ulong b) => Less(a, Const(b));
+        public static NDExpr operator <(NDExpr a, ulong b) => Compare(ComparisonOp.Less, a, Const(b));
 
         /// <inheritdoc cref="operator &lt;(NDExpr, NDExpr)"/>
         public static NDExpr operator <(ulong a, NDExpr b) => Reflected(ComparisonOp.Less, Const(a), b);
 
         /// <inheritdoc cref="operator &lt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator <(NDExpr a, Half b) => Less(a, Const(b));
+        public static NDExpr operator <(NDExpr a, Half b) => Compare(ComparisonOp.Less, a, Const(b));
 
         /// <inheritdoc cref="operator &lt;(NDExpr, NDExpr)"/>
         public static NDExpr operator <(Half a, NDExpr b) => Reflected(ComparisonOp.Less, Const(a), b);
 
         /// <inheritdoc cref="operator &lt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator <(NDExpr a, float b) => Less(a, Const(b));
+        public static NDExpr operator <(NDExpr a, float b) => Compare(ComparisonOp.Less, a, Const(b));
 
         /// <inheritdoc cref="operator &lt;(NDExpr, NDExpr)"/>
         public static NDExpr operator <(float a, NDExpr b) => Reflected(ComparisonOp.Less, Const(a), b);
 
         /// <inheritdoc cref="operator &lt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator <(NDExpr a, double b) => Less(a, Const(b));
+        public static NDExpr operator <(NDExpr a, double b) => Compare(ComparisonOp.Less, a, Const(b));
 
         /// <inheritdoc cref="operator &lt;(NDExpr, NDExpr)"/>
         public static NDExpr operator <(double a, NDExpr b) => Reflected(ComparisonOp.Less, Const(a), b);
 
         /// <inheritdoc cref="operator &lt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator <(NDExpr a, decimal b) => Less(a, Const(b));
+        public static NDExpr operator <(NDExpr a, decimal b) => Compare(ComparisonOp.Less, a, Const(b));
 
         /// <inheritdoc cref="operator &lt;(NDExpr, NDExpr)"/>
         public static NDExpr operator <(decimal a, NDExpr b) => Reflected(ComparisonOp.Less, Const(a), b);
 
         /// <inheritdoc cref="operator &lt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator <(NDExpr a, Complex b) => Less(a, Const(b));
+        public static NDExpr operator <(NDExpr a, Complex b) => Compare(ComparisonOp.Less, a, Const(b));
 
         /// <inheritdoc cref="operator &lt;(NDExpr, NDExpr)"/>
         public static NDExpr operator <(Complex a, NDExpr b) => Reflected(ComparisonOp.Less, Const(a), b);
@@ -1275,11 +1298,12 @@ namespace NumSharp.Backends.Iteration
         /// <summary><c>np.greater</c> of two expressions: whether an element is greater.</summary>
         /// <param name="a">The left operand; null is Python's <c>None</c>.</param>
         /// <param name="b">The right operand; a C# number is a literal of its own type, null is <c>None</c>.</param>
-        /// <returns>The node, the one <see cref="Greater"/> builds.</returns>
+        /// <returns>The node. Over plain arrays it computes what <see cref="Greater"/> does.</returns>
         /// <exception cref="TypeError">Both operands are null.</exception>
         /// <remarks>The result is a bool expression, a condition for <see cref="Where"/> or a mask, and never a C# bool. A number, a
         ///     string or null on the left is Python's reflected comparison, <c>2 &lt; x</c> being <c>np.greater(x, 2)</c>, which a
-        ///     refusal then names. Nothing is ordered with null: the evaluation raises a TypeError for the first element it compares.</remarks>
+        ///     refusal then names. Nothing is ordered with null: the evaluation raises a TypeError for the first element it compares. A
+        ///     chararray orders its strings without their trailing blanks.</remarks>
         public static NDExpr operator >(NDExpr a, NDExpr b) => Compare(ComparisonOp.Greater, a, b);
 
         /// <summary><c>np.greater</c> of an expression and an array.</summary>
@@ -1315,91 +1339,91 @@ namespace NumSharp.Backends.Iteration
         public static NDExpr operator >(NDMatrix a, NDExpr b) => Compare(ComparisonOp.Greater, OrNone(a), b);
 
         /// <inheritdoc cref="operator &gt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator >(NDExpr a, bool b) => Greater(a, Const(b));
+        public static NDExpr operator >(NDExpr a, bool b) => Compare(ComparisonOp.Greater, a, Const(b));
 
         /// <inheritdoc cref="operator &gt;(NDExpr, NDExpr)"/>
         public static NDExpr operator >(bool a, NDExpr b) => Reflected(ComparisonOp.Greater, Const(a), b);
 
         /// <inheritdoc cref="operator &gt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator >(NDExpr a, sbyte b) => Greater(a, Const(b));
+        public static NDExpr operator >(NDExpr a, sbyte b) => Compare(ComparisonOp.Greater, a, Const(b));
 
         /// <inheritdoc cref="operator &gt;(NDExpr, NDExpr)"/>
         public static NDExpr operator >(sbyte a, NDExpr b) => Reflected(ComparisonOp.Greater, Const(a), b);
 
         /// <inheritdoc cref="operator &gt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator >(NDExpr a, byte b) => Greater(a, Const(b));
+        public static NDExpr operator >(NDExpr a, byte b) => Compare(ComparisonOp.Greater, a, Const(b));
 
         /// <inheritdoc cref="operator &gt;(NDExpr, NDExpr)"/>
         public static NDExpr operator >(byte a, NDExpr b) => Reflected(ComparisonOp.Greater, Const(a), b);
 
         /// <inheritdoc cref="operator &gt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator >(NDExpr a, short b) => Greater(a, Const(b));
+        public static NDExpr operator >(NDExpr a, short b) => Compare(ComparisonOp.Greater, a, Const(b));
 
         /// <inheritdoc cref="operator &gt;(NDExpr, NDExpr)"/>
         public static NDExpr operator >(short a, NDExpr b) => Reflected(ComparisonOp.Greater, Const(a), b);
 
         /// <inheritdoc cref="operator &gt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator >(NDExpr a, ushort b) => Greater(a, Const(b));
+        public static NDExpr operator >(NDExpr a, ushort b) => Compare(ComparisonOp.Greater, a, Const(b));
 
         /// <inheritdoc cref="operator &gt;(NDExpr, NDExpr)"/>
         public static NDExpr operator >(ushort a, NDExpr b) => Reflected(ComparisonOp.Greater, Const(a), b);
 
         /// <inheritdoc cref="operator &gt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator >(NDExpr a, char b) => Greater(a, Const(b));
+        public static NDExpr operator >(NDExpr a, char b) => Compare(ComparisonOp.Greater, a, Const(b));
 
         /// <inheritdoc cref="operator &gt;(NDExpr, NDExpr)"/>
         public static NDExpr operator >(char a, NDExpr b) => Reflected(ComparisonOp.Greater, Const(a), b);
 
         /// <inheritdoc cref="operator &gt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator >(NDExpr a, int b) => Greater(a, Const(b));
+        public static NDExpr operator >(NDExpr a, int b) => Compare(ComparisonOp.Greater, a, Const(b));
 
         /// <inheritdoc cref="operator &gt;(NDExpr, NDExpr)"/>
         public static NDExpr operator >(int a, NDExpr b) => Reflected(ComparisonOp.Greater, Const(a), b);
 
         /// <inheritdoc cref="operator &gt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator >(NDExpr a, uint b) => Greater(a, Const(b));
+        public static NDExpr operator >(NDExpr a, uint b) => Compare(ComparisonOp.Greater, a, Const(b));
 
         /// <inheritdoc cref="operator &gt;(NDExpr, NDExpr)"/>
         public static NDExpr operator >(uint a, NDExpr b) => Reflected(ComparisonOp.Greater, Const(a), b);
 
         /// <inheritdoc cref="operator &gt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator >(NDExpr a, long b) => Greater(a, Const(b));
+        public static NDExpr operator >(NDExpr a, long b) => Compare(ComparisonOp.Greater, a, Const(b));
 
         /// <inheritdoc cref="operator &gt;(NDExpr, NDExpr)"/>
         public static NDExpr operator >(long a, NDExpr b) => Reflected(ComparisonOp.Greater, Const(a), b);
 
         /// <inheritdoc cref="operator &gt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator >(NDExpr a, ulong b) => Greater(a, Const(b));
+        public static NDExpr operator >(NDExpr a, ulong b) => Compare(ComparisonOp.Greater, a, Const(b));
 
         /// <inheritdoc cref="operator &gt;(NDExpr, NDExpr)"/>
         public static NDExpr operator >(ulong a, NDExpr b) => Reflected(ComparisonOp.Greater, Const(a), b);
 
         /// <inheritdoc cref="operator &gt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator >(NDExpr a, Half b) => Greater(a, Const(b));
+        public static NDExpr operator >(NDExpr a, Half b) => Compare(ComparisonOp.Greater, a, Const(b));
 
         /// <inheritdoc cref="operator &gt;(NDExpr, NDExpr)"/>
         public static NDExpr operator >(Half a, NDExpr b) => Reflected(ComparisonOp.Greater, Const(a), b);
 
         /// <inheritdoc cref="operator &gt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator >(NDExpr a, float b) => Greater(a, Const(b));
+        public static NDExpr operator >(NDExpr a, float b) => Compare(ComparisonOp.Greater, a, Const(b));
 
         /// <inheritdoc cref="operator &gt;(NDExpr, NDExpr)"/>
         public static NDExpr operator >(float a, NDExpr b) => Reflected(ComparisonOp.Greater, Const(a), b);
 
         /// <inheritdoc cref="operator &gt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator >(NDExpr a, double b) => Greater(a, Const(b));
+        public static NDExpr operator >(NDExpr a, double b) => Compare(ComparisonOp.Greater, a, Const(b));
 
         /// <inheritdoc cref="operator &gt;(NDExpr, NDExpr)"/>
         public static NDExpr operator >(double a, NDExpr b) => Reflected(ComparisonOp.Greater, Const(a), b);
 
         /// <inheritdoc cref="operator &gt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator >(NDExpr a, decimal b) => Greater(a, Const(b));
+        public static NDExpr operator >(NDExpr a, decimal b) => Compare(ComparisonOp.Greater, a, Const(b));
 
         /// <inheritdoc cref="operator &gt;(NDExpr, NDExpr)"/>
         public static NDExpr operator >(decimal a, NDExpr b) => Reflected(ComparisonOp.Greater, Const(a), b);
 
         /// <inheritdoc cref="operator &gt;(NDExpr, NDExpr)"/>
-        public static NDExpr operator >(NDExpr a, Complex b) => Greater(a, Const(b));
+        public static NDExpr operator >(NDExpr a, Complex b) => Compare(ComparisonOp.Greater, a, Const(b));
 
         /// <inheritdoc cref="operator &gt;(NDExpr, NDExpr)"/>
         public static NDExpr operator >(Complex a, NDExpr b) => Reflected(ComparisonOp.Greater, Const(a), b);
@@ -1411,11 +1435,12 @@ namespace NumSharp.Backends.Iteration
         /// <summary><c>np.less_equal</c> of two expressions: whether an element is less or equal.</summary>
         /// <param name="a">The left operand; null is Python's <c>None</c>.</param>
         /// <param name="b">The right operand; a C# number is a literal of its own type, null is <c>None</c>.</param>
-        /// <returns>The node, the one <see cref="LessEqual"/> builds.</returns>
+        /// <returns>The node. Over plain arrays it computes what <see cref="LessEqual"/> does.</returns>
         /// <exception cref="TypeError">Both operands are null.</exception>
         /// <remarks>The result is a bool expression, a condition for <see cref="Where"/> or a mask, and never a C# bool. A number, a
         ///     string or null on the left is Python's reflected comparison, <c>2 &lt; x</c> being <c>np.greater(x, 2)</c>, which a
-        ///     refusal then names. Nothing is ordered with null: the evaluation raises a TypeError for the first element it compares.</remarks>
+        ///     refusal then names. Nothing is ordered with null: the evaluation raises a TypeError for the first element it compares. A
+        ///     chararray orders its strings without their trailing blanks.</remarks>
         public static NDExpr operator <=(NDExpr a, NDExpr b) => Compare(ComparisonOp.LessEqual, a, b);
 
         /// <summary><c>np.less_equal</c> of an expression and an array.</summary>
@@ -1451,91 +1476,91 @@ namespace NumSharp.Backends.Iteration
         public static NDExpr operator <=(NDMatrix a, NDExpr b) => Compare(ComparisonOp.LessEqual, OrNone(a), b);
 
         /// <inheritdoc cref="operator &lt;=(NDExpr, NDExpr)"/>
-        public static NDExpr operator <=(NDExpr a, bool b) => LessEqual(a, Const(b));
+        public static NDExpr operator <=(NDExpr a, bool b) => Compare(ComparisonOp.LessEqual, a, Const(b));
 
         /// <inheritdoc cref="operator &lt;=(NDExpr, NDExpr)"/>
         public static NDExpr operator <=(bool a, NDExpr b) => Reflected(ComparisonOp.LessEqual, Const(a), b);
 
         /// <inheritdoc cref="operator &lt;=(NDExpr, NDExpr)"/>
-        public static NDExpr operator <=(NDExpr a, sbyte b) => LessEqual(a, Const(b));
+        public static NDExpr operator <=(NDExpr a, sbyte b) => Compare(ComparisonOp.LessEqual, a, Const(b));
 
         /// <inheritdoc cref="operator &lt;=(NDExpr, NDExpr)"/>
         public static NDExpr operator <=(sbyte a, NDExpr b) => Reflected(ComparisonOp.LessEqual, Const(a), b);
 
         /// <inheritdoc cref="operator &lt;=(NDExpr, NDExpr)"/>
-        public static NDExpr operator <=(NDExpr a, byte b) => LessEqual(a, Const(b));
+        public static NDExpr operator <=(NDExpr a, byte b) => Compare(ComparisonOp.LessEqual, a, Const(b));
 
         /// <inheritdoc cref="operator &lt;=(NDExpr, NDExpr)"/>
         public static NDExpr operator <=(byte a, NDExpr b) => Reflected(ComparisonOp.LessEqual, Const(a), b);
 
         /// <inheritdoc cref="operator &lt;=(NDExpr, NDExpr)"/>
-        public static NDExpr operator <=(NDExpr a, short b) => LessEqual(a, Const(b));
+        public static NDExpr operator <=(NDExpr a, short b) => Compare(ComparisonOp.LessEqual, a, Const(b));
 
         /// <inheritdoc cref="operator &lt;=(NDExpr, NDExpr)"/>
         public static NDExpr operator <=(short a, NDExpr b) => Reflected(ComparisonOp.LessEqual, Const(a), b);
 
         /// <inheritdoc cref="operator &lt;=(NDExpr, NDExpr)"/>
-        public static NDExpr operator <=(NDExpr a, ushort b) => LessEqual(a, Const(b));
+        public static NDExpr operator <=(NDExpr a, ushort b) => Compare(ComparisonOp.LessEqual, a, Const(b));
 
         /// <inheritdoc cref="operator &lt;=(NDExpr, NDExpr)"/>
         public static NDExpr operator <=(ushort a, NDExpr b) => Reflected(ComparisonOp.LessEqual, Const(a), b);
 
         /// <inheritdoc cref="operator &lt;=(NDExpr, NDExpr)"/>
-        public static NDExpr operator <=(NDExpr a, char b) => LessEqual(a, Const(b));
+        public static NDExpr operator <=(NDExpr a, char b) => Compare(ComparisonOp.LessEqual, a, Const(b));
 
         /// <inheritdoc cref="operator &lt;=(NDExpr, NDExpr)"/>
         public static NDExpr operator <=(char a, NDExpr b) => Reflected(ComparisonOp.LessEqual, Const(a), b);
 
         /// <inheritdoc cref="operator &lt;=(NDExpr, NDExpr)"/>
-        public static NDExpr operator <=(NDExpr a, int b) => LessEqual(a, Const(b));
+        public static NDExpr operator <=(NDExpr a, int b) => Compare(ComparisonOp.LessEqual, a, Const(b));
 
         /// <inheritdoc cref="operator &lt;=(NDExpr, NDExpr)"/>
         public static NDExpr operator <=(int a, NDExpr b) => Reflected(ComparisonOp.LessEqual, Const(a), b);
 
         /// <inheritdoc cref="operator &lt;=(NDExpr, NDExpr)"/>
-        public static NDExpr operator <=(NDExpr a, uint b) => LessEqual(a, Const(b));
+        public static NDExpr operator <=(NDExpr a, uint b) => Compare(ComparisonOp.LessEqual, a, Const(b));
 
         /// <inheritdoc cref="operator &lt;=(NDExpr, NDExpr)"/>
         public static NDExpr operator <=(uint a, NDExpr b) => Reflected(ComparisonOp.LessEqual, Const(a), b);
 
         /// <inheritdoc cref="operator &lt;=(NDExpr, NDExpr)"/>
-        public static NDExpr operator <=(NDExpr a, long b) => LessEqual(a, Const(b));
+        public static NDExpr operator <=(NDExpr a, long b) => Compare(ComparisonOp.LessEqual, a, Const(b));
 
         /// <inheritdoc cref="operator &lt;=(NDExpr, NDExpr)"/>
         public static NDExpr operator <=(long a, NDExpr b) => Reflected(ComparisonOp.LessEqual, Const(a), b);
 
         /// <inheritdoc cref="operator &lt;=(NDExpr, NDExpr)"/>
-        public static NDExpr operator <=(NDExpr a, ulong b) => LessEqual(a, Const(b));
+        public static NDExpr operator <=(NDExpr a, ulong b) => Compare(ComparisonOp.LessEqual, a, Const(b));
 
         /// <inheritdoc cref="operator &lt;=(NDExpr, NDExpr)"/>
         public static NDExpr operator <=(ulong a, NDExpr b) => Reflected(ComparisonOp.LessEqual, Const(a), b);
 
         /// <inheritdoc cref="operator &lt;=(NDExpr, NDExpr)"/>
-        public static NDExpr operator <=(NDExpr a, Half b) => LessEqual(a, Const(b));
+        public static NDExpr operator <=(NDExpr a, Half b) => Compare(ComparisonOp.LessEqual, a, Const(b));
 
         /// <inheritdoc cref="operator &lt;=(NDExpr, NDExpr)"/>
         public static NDExpr operator <=(Half a, NDExpr b) => Reflected(ComparisonOp.LessEqual, Const(a), b);
 
         /// <inheritdoc cref="operator &lt;=(NDExpr, NDExpr)"/>
-        public static NDExpr operator <=(NDExpr a, float b) => LessEqual(a, Const(b));
+        public static NDExpr operator <=(NDExpr a, float b) => Compare(ComparisonOp.LessEqual, a, Const(b));
 
         /// <inheritdoc cref="operator &lt;=(NDExpr, NDExpr)"/>
         public static NDExpr operator <=(float a, NDExpr b) => Reflected(ComparisonOp.LessEqual, Const(a), b);
 
         /// <inheritdoc cref="operator &lt;=(NDExpr, NDExpr)"/>
-        public static NDExpr operator <=(NDExpr a, double b) => LessEqual(a, Const(b));
+        public static NDExpr operator <=(NDExpr a, double b) => Compare(ComparisonOp.LessEqual, a, Const(b));
 
         /// <inheritdoc cref="operator &lt;=(NDExpr, NDExpr)"/>
         public static NDExpr operator <=(double a, NDExpr b) => Reflected(ComparisonOp.LessEqual, Const(a), b);
 
         /// <inheritdoc cref="operator &lt;=(NDExpr, NDExpr)"/>
-        public static NDExpr operator <=(NDExpr a, decimal b) => LessEqual(a, Const(b));
+        public static NDExpr operator <=(NDExpr a, decimal b) => Compare(ComparisonOp.LessEqual, a, Const(b));
 
         /// <inheritdoc cref="operator &lt;=(NDExpr, NDExpr)"/>
         public static NDExpr operator <=(decimal a, NDExpr b) => Reflected(ComparisonOp.LessEqual, Const(a), b);
 
         /// <inheritdoc cref="operator &lt;=(NDExpr, NDExpr)"/>
-        public static NDExpr operator <=(NDExpr a, Complex b) => LessEqual(a, Const(b));
+        public static NDExpr operator <=(NDExpr a, Complex b) => Compare(ComparisonOp.LessEqual, a, Const(b));
 
         /// <inheritdoc cref="operator &lt;=(NDExpr, NDExpr)"/>
         public static NDExpr operator <=(Complex a, NDExpr b) => Reflected(ComparisonOp.LessEqual, Const(a), b);
@@ -1547,11 +1572,12 @@ namespace NumSharp.Backends.Iteration
         /// <summary><c>np.greater_equal</c> of two expressions: whether an element is greater or equal.</summary>
         /// <param name="a">The left operand; null is Python's <c>None</c>.</param>
         /// <param name="b">The right operand; a C# number is a literal of its own type, null is <c>None</c>.</param>
-        /// <returns>The node, the one <see cref="GreaterEqual"/> builds.</returns>
+        /// <returns>The node. Over plain arrays it computes what <see cref="GreaterEqual"/> does.</returns>
         /// <exception cref="TypeError">Both operands are null.</exception>
         /// <remarks>The result is a bool expression, a condition for <see cref="Where"/> or a mask, and never a C# bool. A number, a
         ///     string or null on the left is Python's reflected comparison, <c>2 &lt; x</c> being <c>np.greater(x, 2)</c>, which a
-        ///     refusal then names. Nothing is ordered with null: the evaluation raises a TypeError for the first element it compares.</remarks>
+        ///     refusal then names. Nothing is ordered with null: the evaluation raises a TypeError for the first element it compares. A
+        ///     chararray orders its strings without their trailing blanks.</remarks>
         public static NDExpr operator >=(NDExpr a, NDExpr b) => Compare(ComparisonOp.GreaterEqual, a, b);
 
         /// <summary><c>np.greater_equal</c> of an expression and an array.</summary>
@@ -1587,91 +1613,91 @@ namespace NumSharp.Backends.Iteration
         public static NDExpr operator >=(NDMatrix a, NDExpr b) => Compare(ComparisonOp.GreaterEqual, OrNone(a), b);
 
         /// <inheritdoc cref="operator &gt;=(NDExpr, NDExpr)"/>
-        public static NDExpr operator >=(NDExpr a, bool b) => GreaterEqual(a, Const(b));
+        public static NDExpr operator >=(NDExpr a, bool b) => Compare(ComparisonOp.GreaterEqual, a, Const(b));
 
         /// <inheritdoc cref="operator &gt;=(NDExpr, NDExpr)"/>
         public static NDExpr operator >=(bool a, NDExpr b) => Reflected(ComparisonOp.GreaterEqual, Const(a), b);
 
         /// <inheritdoc cref="operator &gt;=(NDExpr, NDExpr)"/>
-        public static NDExpr operator >=(NDExpr a, sbyte b) => GreaterEqual(a, Const(b));
+        public static NDExpr operator >=(NDExpr a, sbyte b) => Compare(ComparisonOp.GreaterEqual, a, Const(b));
 
         /// <inheritdoc cref="operator &gt;=(NDExpr, NDExpr)"/>
         public static NDExpr operator >=(sbyte a, NDExpr b) => Reflected(ComparisonOp.GreaterEqual, Const(a), b);
 
         /// <inheritdoc cref="operator &gt;=(NDExpr, NDExpr)"/>
-        public static NDExpr operator >=(NDExpr a, byte b) => GreaterEqual(a, Const(b));
+        public static NDExpr operator >=(NDExpr a, byte b) => Compare(ComparisonOp.GreaterEqual, a, Const(b));
 
         /// <inheritdoc cref="operator &gt;=(NDExpr, NDExpr)"/>
         public static NDExpr operator >=(byte a, NDExpr b) => Reflected(ComparisonOp.GreaterEqual, Const(a), b);
 
         /// <inheritdoc cref="operator &gt;=(NDExpr, NDExpr)"/>
-        public static NDExpr operator >=(NDExpr a, short b) => GreaterEqual(a, Const(b));
+        public static NDExpr operator >=(NDExpr a, short b) => Compare(ComparisonOp.GreaterEqual, a, Const(b));
 
         /// <inheritdoc cref="operator &gt;=(NDExpr, NDExpr)"/>
         public static NDExpr operator >=(short a, NDExpr b) => Reflected(ComparisonOp.GreaterEqual, Const(a), b);
 
         /// <inheritdoc cref="operator &gt;=(NDExpr, NDExpr)"/>
-        public static NDExpr operator >=(NDExpr a, ushort b) => GreaterEqual(a, Const(b));
+        public static NDExpr operator >=(NDExpr a, ushort b) => Compare(ComparisonOp.GreaterEqual, a, Const(b));
 
         /// <inheritdoc cref="operator &gt;=(NDExpr, NDExpr)"/>
         public static NDExpr operator >=(ushort a, NDExpr b) => Reflected(ComparisonOp.GreaterEqual, Const(a), b);
 
         /// <inheritdoc cref="operator &gt;=(NDExpr, NDExpr)"/>
-        public static NDExpr operator >=(NDExpr a, char b) => GreaterEqual(a, Const(b));
+        public static NDExpr operator >=(NDExpr a, char b) => Compare(ComparisonOp.GreaterEqual, a, Const(b));
 
         /// <inheritdoc cref="operator &gt;=(NDExpr, NDExpr)"/>
         public static NDExpr operator >=(char a, NDExpr b) => Reflected(ComparisonOp.GreaterEqual, Const(a), b);
 
         /// <inheritdoc cref="operator &gt;=(NDExpr, NDExpr)"/>
-        public static NDExpr operator >=(NDExpr a, int b) => GreaterEqual(a, Const(b));
+        public static NDExpr operator >=(NDExpr a, int b) => Compare(ComparisonOp.GreaterEqual, a, Const(b));
 
         /// <inheritdoc cref="operator &gt;=(NDExpr, NDExpr)"/>
         public static NDExpr operator >=(int a, NDExpr b) => Reflected(ComparisonOp.GreaterEqual, Const(a), b);
 
         /// <inheritdoc cref="operator &gt;=(NDExpr, NDExpr)"/>
-        public static NDExpr operator >=(NDExpr a, uint b) => GreaterEqual(a, Const(b));
+        public static NDExpr operator >=(NDExpr a, uint b) => Compare(ComparisonOp.GreaterEqual, a, Const(b));
 
         /// <inheritdoc cref="operator &gt;=(NDExpr, NDExpr)"/>
         public static NDExpr operator >=(uint a, NDExpr b) => Reflected(ComparisonOp.GreaterEqual, Const(a), b);
 
         /// <inheritdoc cref="operator &gt;=(NDExpr, NDExpr)"/>
-        public static NDExpr operator >=(NDExpr a, long b) => GreaterEqual(a, Const(b));
+        public static NDExpr operator >=(NDExpr a, long b) => Compare(ComparisonOp.GreaterEqual, a, Const(b));
 
         /// <inheritdoc cref="operator &gt;=(NDExpr, NDExpr)"/>
         public static NDExpr operator >=(long a, NDExpr b) => Reflected(ComparisonOp.GreaterEqual, Const(a), b);
 
         /// <inheritdoc cref="operator &gt;=(NDExpr, NDExpr)"/>
-        public static NDExpr operator >=(NDExpr a, ulong b) => GreaterEqual(a, Const(b));
+        public static NDExpr operator >=(NDExpr a, ulong b) => Compare(ComparisonOp.GreaterEqual, a, Const(b));
 
         /// <inheritdoc cref="operator &gt;=(NDExpr, NDExpr)"/>
         public static NDExpr operator >=(ulong a, NDExpr b) => Reflected(ComparisonOp.GreaterEqual, Const(a), b);
 
         /// <inheritdoc cref="operator &gt;=(NDExpr, NDExpr)"/>
-        public static NDExpr operator >=(NDExpr a, Half b) => GreaterEqual(a, Const(b));
+        public static NDExpr operator >=(NDExpr a, Half b) => Compare(ComparisonOp.GreaterEqual, a, Const(b));
 
         /// <inheritdoc cref="operator &gt;=(NDExpr, NDExpr)"/>
         public static NDExpr operator >=(Half a, NDExpr b) => Reflected(ComparisonOp.GreaterEqual, Const(a), b);
 
         /// <inheritdoc cref="operator &gt;=(NDExpr, NDExpr)"/>
-        public static NDExpr operator >=(NDExpr a, float b) => GreaterEqual(a, Const(b));
+        public static NDExpr operator >=(NDExpr a, float b) => Compare(ComparisonOp.GreaterEqual, a, Const(b));
 
         /// <inheritdoc cref="operator &gt;=(NDExpr, NDExpr)"/>
         public static NDExpr operator >=(float a, NDExpr b) => Reflected(ComparisonOp.GreaterEqual, Const(a), b);
 
         /// <inheritdoc cref="operator &gt;=(NDExpr, NDExpr)"/>
-        public static NDExpr operator >=(NDExpr a, double b) => GreaterEqual(a, Const(b));
+        public static NDExpr operator >=(NDExpr a, double b) => Compare(ComparisonOp.GreaterEqual, a, Const(b));
 
         /// <inheritdoc cref="operator &gt;=(NDExpr, NDExpr)"/>
         public static NDExpr operator >=(double a, NDExpr b) => Reflected(ComparisonOp.GreaterEqual, Const(a), b);
 
         /// <inheritdoc cref="operator &gt;=(NDExpr, NDExpr)"/>
-        public static NDExpr operator >=(NDExpr a, decimal b) => GreaterEqual(a, Const(b));
+        public static NDExpr operator >=(NDExpr a, decimal b) => Compare(ComparisonOp.GreaterEqual, a, Const(b));
 
         /// <inheritdoc cref="operator &gt;=(NDExpr, NDExpr)"/>
         public static NDExpr operator >=(decimal a, NDExpr b) => Reflected(ComparisonOp.GreaterEqual, Const(a), b);
 
         /// <inheritdoc cref="operator &gt;=(NDExpr, NDExpr)"/>
-        public static NDExpr operator >=(NDExpr a, Complex b) => GreaterEqual(a, Const(b));
+        public static NDExpr operator >=(NDExpr a, Complex b) => Compare(ComparisonOp.GreaterEqual, a, Const(b));
 
         /// <inheritdoc cref="operator &gt;=(NDExpr, NDExpr)"/>
         public static NDExpr operator >=(Complex a, NDExpr b) => Reflected(ComparisonOp.GreaterEqual, Const(a), b);
@@ -1683,11 +1709,12 @@ namespace NumSharp.Backends.Iteration
         /// <summary><c>np.equal</c> of two expressions: whether two elements are equal.</summary>
         /// <param name="a">The left operand; null is Python's <c>None</c>.</param>
         /// <param name="b">The right operand; a C# number is a literal of its own type, null is <c>None</c>.</param>
-        /// <returns>The node, the one <see cref="Equal"/> builds.</returns>
+        /// <returns>The node. Over plain arrays it computes what <see cref="Equal"/> does.</returns>
         /// <remarks>The elements are compared, as an array's operator does it, and never the two objects: <c>expr is null</c> asks
         ///     whether there is an expression, and <c>expr == null</c> is False for each of its elements, <c>!=</c> True. The result is
         ///     a bool expression. Where NumPy's function has no loop, for text beside numbers, the operator answers that every element
-        ///     differs, and <see cref="Equal"/> and <see cref="NotEqual"/> refuse it.</remarks>
+        ///     differs, and <see cref="Equal"/> and <see cref="NotEqual"/> refuse it. A chararray compares its strings without their
+        ///     trailing blanks.</remarks>
         public static NDExpr operator ==(NDExpr a, NDExpr b) => Compare(ComparisonOp.Equal, a, b);
 
         /// <summary><c>np.equal</c> of an expression and an array.</summary>
@@ -1815,11 +1842,12 @@ namespace NumSharp.Backends.Iteration
         /// <summary><c>np.not_equal</c> of two expressions: whether two elements differ.</summary>
         /// <param name="a">The left operand; null is Python's <c>None</c>.</param>
         /// <param name="b">The right operand; a C# number is a literal of its own type, null is <c>None</c>.</param>
-        /// <returns>The node, the one <see cref="NotEqual"/> builds.</returns>
+        /// <returns>The node. Over plain arrays it computes what <see cref="NotEqual"/> does.</returns>
         /// <remarks>The elements are compared, as an array's operator does it, and never the two objects: <c>expr is null</c> asks
         ///     whether there is an expression, and <c>expr == null</c> is False for each of its elements, <c>!=</c> True. The result is
         ///     a bool expression. Where NumPy's function has no loop, for text beside numbers, the operator answers that every element
-        ///     differs, and <see cref="Equal"/> and <see cref="NotEqual"/> refuse it.</remarks>
+        ///     differs, and <see cref="Equal"/> and <see cref="NotEqual"/> refuse it. A chararray compares its strings without their
+        ///     trailing blanks.</remarks>
         public static NDExpr operator !=(NDExpr a, NDExpr b) => Compare(ComparisonOp.NotEqual, a, b);
 
         /// <summary><c>np.not_equal</c> of an expression and an array.</summary>
@@ -1944,6 +1972,14 @@ namespace NumSharp.Backends.Iteration
 
         #region Identity
 
+        /// <summary>An arithmetic or a bitwise operation as an operator makes it.</summary>
+        /// <param name="op">The operation.</param>
+        /// <param name="a">The left operand.</param>
+        /// <param name="b">The right operand.</param>
+        /// <returns>The node.</returns>
+        /// <exception cref="ArgumentNullException">An operand is null.</exception>
+        private static NDExpr Operator(BinaryOp op, NDExpr a, NDExpr b) => new BinaryNode(op, a, b, isOperator: true);
+
         /// <summary>A comparison as an operator makes it.</summary>
         /// <param name="op">The operator as it is written.</param>
         /// <param name="a">The left operand, or null for Python's <c>None</c>.</param>
@@ -1952,12 +1988,11 @@ namespace NumSharp.Backends.Iteration
         /// <exception cref="TypeError">An ordering of two nulls.</exception>
         private static NDExpr Compare(ComparisonOp op, NDExpr a, NDExpr b)
         {
-            // None orders nothing itself, so Python asks the operand on its right for the mirrored comparison, which a refusal names.
-            if (a is null && b is not null)
-                return NDExprCompareWithNone.Of(NDArray.Mirrored(op), b, null);
-            if (b is null)
-                return NDExprCompareWithNone.Of(op, a, b);
-            return new ComparisonNode(op, a, b, op is ComparisonOp.Equal or ComparisonOp.NotEqual ? NDExprComparisonForm.Operator : NDExprComparisonForm.Function);
+            // None orders nothing itself, so Python asks the array on its right for the mirrored comparison, which a refusal names. A
+            // number answers no better than None does, and the refusal names the operator as it is written.
+            if (a is null && b is not (null or ConstNode))
+                return NDExprCompareWithNone.Of(NDArray.Mirrored(op), b, null, isOperator: true);
+            return a is null || b is null ? NDExprCompareWithNone.Of(op, a, b, isOperator: true) : new ComparisonNode(op, a, b, NDExprComparisonForm.Operator);
         }
 
         /// <summary>An ordering with a number or a string on its left. Python's own objects cannot answer an array, so it asks the array:
@@ -1967,7 +2002,7 @@ namespace NumSharp.Backends.Iteration
         /// <param name="x">The right operand; null is <c>None</c>, which answers no better, so the refusal names the operator as it is
         ///     written.</param>
         /// <returns>The node.</returns>
-        private static NDExpr Reflected(ComparisonOp op, NDExpr number, NDExpr x) => x is null ? Comparison(op, number, x) : Comparison(NDArray.Mirrored(op), x, number);
+        private static NDExpr Reflected(ComparisonOp op, NDExpr number, NDExpr x) => x is null ? Compare(op, number, x) : Compare(NDArray.Mirrored(op), x, number);
 
         /// <summary>An array as an operand of a comparison: null stays null, Python's <c>None</c>.</summary>
         /// <param name="array">The array, or null.</param>

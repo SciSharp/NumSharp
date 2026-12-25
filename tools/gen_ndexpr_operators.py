@@ -51,9 +51,13 @@ using NumSharp.Backends.Kernels;
 //     short and a char into an int and a float into a double, and it finds a byte as close to a Half as to an int.
 //   • A string does go to (NDExpr, NDArray): its conversion to an array gives the leaf that its conversion to an expression does.
 //
-// `*` BETWEEN AN EXPRESSION AND A MATRIX DOES NOT COMPILE (CS9342, ambiguous). NumPy's `a * m` is the matrix product, and `*` is
-// np.multiply everywhere else in an expression, so either reading would surprise someone without a word. Write
-// NDExpr.Multiply(a, m), or multiply the evaluated matrices.
+// THE CLASS OF AN OPERAND MAY HAVE THE OPERATOR FOR ITSELF, as in NumPy: the `*` of a matrix is the matrix product, and a chararray
+// compares without trailing blanks, repeats its strings and formats them. Every node made here therefore knows that it was written as
+// an operator (NDExpr.IsOperator), and np.evaluate calls the class's own (np.evaluate.Subclass.cs). NDExpr.Multiply(a, m) is
+// np.multiply, element by element, whatever the operands are.
+//
+// A CHARARRAY BESIDE AN EXPRESSION DOES NOT COMPILE (CS0034, ambiguous: NDCharArray takes any object on the other side): write
+// (NDExpr)t.
 //
 // The shift operators take an expression, or an array (declared by NDArray and NDMatrix), on the left: C# asks for the declaring
 // type there, so a number is written (NDExpr)1 << x.
@@ -75,27 +79,24 @@ SHIFT = [("<<", "LeftShift", "np.left_shift", "an integer shifted left"), (">>",
 ARRAY = "captured by reference: its elements are read when the expression is evaluated."
 
 
-def binary(symbol, factory, numpy, what, numbers, matrix=True, both=True, remarks=None, reflected=False, build=None, compares=False):
+def binary(symbol, factory, numpy, what, numbers, both=True, remarks=None, compares=False):
     """One binary operator: its overloads for an expression, the array classes and the C# numbers.
 
     symbol: the operator.
-    factory: the NDExpr method that makes its node.
-    numpy: the function it is, for the documentation.
+    factory: the NDExpr method that makes the node of its function; the operation has the same name.
+    numpy: the function it is over plain arrays, for the documentation.
     what: what the function computes, for the documentation.
     numbers: the C# number types that get an overload.
-    matrix: whether a matrix gets one.
     both: whether each type may stand on the left too.
     remarks: a documentation element for the overload of two expressions.
-    reflected: whether Python reflects the operator when a number is on the left, asking the array for the mirrored one.
-    build: build(a, b) writes how the node is made, where the operator is more than the factory.
     compares: whether it is a comparison, to which null is Python's None.
 
     Returns the region's text, in pieces to join by line ends.
     """
     s, out = xml(symbol), []
-    # a number is never None, and an ordering of one is the function of the literal; build says how every other operand is compared
-    number = (lambda a, b: f"{factory}({a}, {b})") if reflected else build or (lambda a, b: f"{factory}({a}, {b})")
-    build = build or number
+    build = (lambda a, b: f"Compare(ComparisonOp.{factory}, {a}, {b})") if compares else (lambda a, b: f"Operator(BinaryOp.{factory}, {a}, {b})")
+    # Python reflects an ordering whose left operand is a number: it asks the array for the mirrored one.
+    reflected = compares and symbol not in ("==", "!=")
     array = (lambda name: f"OrNone({name})") if compares else (lambda name: f"(NDExpr){name}")
     cref = f'operator {s}(NDExpr, NDExpr)'
     none = "; null is Python's <c>None</c>" if compares else ""
@@ -113,13 +114,18 @@ def binary(symbol, factory, numpy, what, numbers, matrix=True, both=True, remark
     out.append(f"""        /// <summary><c>{numpy}</c> of two expressions: {what}.</summary>
         /// <param name="a">The left operand{none}.</param>
         /// <param name="b">The right operand; a C# number is a literal of its own type{', null is <c>None</c>' if compares else ''}.</param>
-        /// <returns>The node, the one <see cref="{factory}"/> builds.</returns>{refusal}""")
+        /// <returns>The node. Over plain arrays it computes what <see cref="{factory}"/> does.</returns>{refusal}""")
     if remarks:
         out.append(remarks)
     out.append(f"        public static NDExpr operator {symbol}(NDExpr a, NDExpr b) => {build('a', 'b')};\n")
     captured = "or null for <c>None</c>. It is " + ARRAY if compares else ARRAY
-    for kind, noun in [("NDArray", "an array")] + ([("NDMatrix", "a matrix, element by element")] if matrix else []):
-        out.append(f"""        /// <summary><c>{numpy}</c> of an expression and {noun}.</summary>
+    for kind, noun in (("NDArray", "an array"), ("NDMatrix", "a matrix")):
+        # `*` is the one operator that a matrix has for itself
+        if kind == "NDMatrix" and symbol == "*":
+            of, tail = "The matrix product", ""
+        else:
+            of, tail = f"<c>{numpy}</c>", ", element by element" if kind == "NDMatrix" else ""
+        out.append(f"""        /// <summary>{of} of an expression and {noun}{tail}.</summary>
         /// <param name="a">The expression{none}.</param>
         /// <param name="b">The {'array' if kind == 'NDArray' else 'matrix'}, {captured}</param>
         /// <returns>The node.</returns>{refusal}
@@ -127,7 +133,7 @@ def binary(symbol, factory, numpy, what, numbers, matrix=True, both=True, remark
         public static NDExpr operator {symbol}(NDExpr a, {kind} b) => {build('a', array('b'))};
 """)
         if both:
-            out.append(f"""        /// <summary><c>{numpy}</c> of {noun.split(',')[0]} and an expression{', element by element' if kind == 'NDMatrix' else ''}.</summary>
+            out.append(f"""        /// <summary>{of} of {noun} and an expression{tail}.</summary>
         /// <param name="a">The {'array' if kind == 'NDArray' else 'matrix'}, {captured}</param>
         /// <param name="b">The expression{none}.</param>
         /// <returns>The node.</returns>{refusal}
@@ -136,11 +142,11 @@ def binary(symbol, factory, numpy, what, numbers, matrix=True, both=True, remark
 """)
     for t in numbers:
         out.append(f"""        /// <inheritdoc cref="{cref}"/>
-        public static NDExpr operator {symbol}(NDExpr a, {t} b) => {number('a', 'Const(b)')};""" + ("" if both else "\n"))
+        public static NDExpr operator {symbol}(NDExpr a, {t} b) => {build('a', 'Const(b)')};""" + ("" if both else "\n"))
         if both:
             out.append(f"""
         /// <inheritdoc cref="{cref}"/>
-        public static NDExpr operator {symbol}({t} a, NDExpr b) => {(f"Reflected(ComparisonOp.{factory}, Const(a), b)" if reflected else number('Const(a)', 'b'))};
+        public static NDExpr operator {symbol}({t} a, NDExpr b) => {(f"Reflected(ComparisonOp.{factory}, Const(a), b)" if reflected else build('Const(a)', 'b'))};
 """)
     out.append("        #endregion\n")
     return out
@@ -178,6 +184,14 @@ UNARY = """        #region Unary
 
 IDENTITY = """        #region Identity
 
+        /// <summary>An arithmetic or a bitwise operation as an operator makes it.</summary>
+        /// <param name="op">The operation.</param>
+        /// <param name="a">The left operand.</param>
+        /// <param name="b">The right operand.</param>
+        /// <returns>The node.</returns>
+        /// <exception cref="ArgumentNullException">An operand is null.</exception>
+        private static NDExpr Operator(BinaryOp op, NDExpr a, NDExpr b) => new BinaryNode(op, a, b, isOperator: true);
+
         /// <summary>A comparison as an operator makes it.</summary>
         /// <param name="op">The operator as it is written.</param>
         /// <param name="a">The left operand, or null for Python's <c>None</c>.</param>
@@ -186,12 +200,11 @@ IDENTITY = """        #region Identity
         /// <exception cref="TypeError">An ordering of two nulls.</exception>
         private static NDExpr Compare(ComparisonOp op, NDExpr a, NDExpr b)
         {
-            // None orders nothing itself, so Python asks the operand on its right for the mirrored comparison, which a refusal names.
-            if (a is null && b is not null)
-                return NDExprCompareWithNone.Of(NDArray.Mirrored(op), b, null);
-            if (b is null)
-                return NDExprCompareWithNone.Of(op, a, b);
-            return new ComparisonNode(op, a, b, op is ComparisonOp.Equal or ComparisonOp.NotEqual ? NDExprComparisonForm.Operator : NDExprComparisonForm.Function);
+            // None orders nothing itself, so Python asks the array on its right for the mirrored comparison, which a refusal names. A
+            // number answers no better than None does, and the refusal names the operator as it is written.
+            if (a is null && b is not (null or ConstNode))
+                return NDExprCompareWithNone.Of(NDArray.Mirrored(op), b, null, isOperator: true);
+            return a is null || b is null ? NDExprCompareWithNone.Of(op, a, b, isOperator: true) : new ComparisonNode(op, a, b, NDExprComparisonForm.Operator);
         }
 
         /// <summary>An ordering with a number or a string on its left. Python's own objects cannot answer an array, so it asks the array:
@@ -201,7 +214,7 @@ IDENTITY = """        #region Identity
         /// <param name="x">The right operand; null is <c>None</c>, which answers no better, so the refusal names the operator as it is
         ///     written.</param>
         /// <returns>The node.</returns>
-        private static NDExpr Reflected(ComparisonOp op, NDExpr number, NDExpr x) => x is null ? Comparison(op, number, x) : Comparison(NDArray.Mirrored(op), x, number);
+        private static NDExpr Reflected(ComparisonOp op, NDExpr number, NDExpr x) => x is null ? Compare(op, number, x) : Compare(NDArray.Mirrored(op), x, number);
 
         /// <summary>An array as an operand of a comparison: null stays null, Python's <c>None</c>.</summary>
         /// <param name="array">The array, or null.</param>
@@ -226,25 +239,30 @@ IDENTITY = """        #region Identity
 
 BOOL = """        /// <remarks>The result is a bool expression, a condition for <see cref="Where"/> or a mask, and never a C# bool. A number, a
         ///     string or null on the left is Python's reflected comparison, <c>2 &lt; x</c> being <c>np.greater(x, 2)</c>, which a
-        ///     refusal then names. Nothing is ordered with null: the evaluation raises a TypeError for the first element it compares.</remarks>"""
+        ///     refusal then names. Nothing is ordered with null: the evaluation raises a TypeError for the first element it compares. A
+        ///     chararray orders its strings without their trailing blanks.</remarks>"""
 EQUAL = """        /// <remarks>The elements are compared, as an array's operator does it, and never the two objects: <c>expr is null</c> asks
         ///     whether there is an expression, and <c>expr == null</c> is False for each of its elements, <c>!=</c> True. The result is
         ///     a bool expression. Where NumPy's function has no loop, for text beside numbers, the operator answers that every element
-        ///     differs, and <see cref="Equal"/> and <see cref="NotEqual"/> refuse it.</remarks>"""
-PRODUCT = """        /// <remarks>With a matrix it does not compile: NumPy's <c>a * m</c> is the matrix product. <see cref="Multiply"/> takes any
-        ///     two operands.</remarks>"""
+        ///     differs, and <see cref="Equal"/> and <see cref="NotEqual"/> refuse it. A chararray compares its strings without their
+        ///     trailing blanks.</remarks>"""
+# What a class of arrays makes of an operator of its own.
+OF_A_CLASS = {
+    "+": """        /// <remarks>A chararray's is its own, and gives a chararray.</remarks>""",
+    "*": """        /// <remarks>Where the value of an operand is a matrix this is the matrix product, as NumPy's <c>a * m</c> is, and a chararray
+        ///     repeats its strings. <see cref="Multiply"/> is element by element for every class.</remarks>""",
+    "%": """        /// <remarks>A chararray's is its own: its strings are formats, <c>'%d' % x</c>.</remarks>""",
+}
 
 lines = []
 for symbol, factory, numpy, what in ARITHMETIC:
-    lines += binary(symbol, factory, numpy, what, NUMBERS, matrix=symbol != "*", remarks=PRODUCT if symbol == "*" else None)
+    lines += binary(symbol, factory, numpy, what, NUMBERS, remarks=OF_A_CLASS.get(symbol))
 for symbol, factory, numpy, what in BITWISE:
     lines += binary(symbol, factory, numpy, what, INTEGERS)
 for symbol, factory, numpy, what in SHIFT:
     lines += binary(symbol, factory, numpy, what, INTEGERS, both=False)
 for symbol, factory, numpy, what in COMPARE:
-    is_ordering = symbol not in ("==", "!=")
-    lines += binary(symbol, factory, numpy, what, NUMBERS, remarks=BOOL if is_ordering else EQUAL, reflected=is_ordering,
-                    build=lambda a, b, f=factory: f"Compare(ComparisonOp.{f}, {a}, {b})", compares=True)
+    lines += binary(symbol, factory, numpy, what, NUMBERS, remarks=EQUAL if symbol in ("==", "!=") else BOOL, compares=True)
 
 text = HEADER + UNARY + "\n".join(lines) + "\n" + IDENTITY + "    }\n}\n"
 current = io.open(FILE, encoding="utf-8", newline="").read() if FILE.exists() else ""

@@ -279,6 +279,13 @@ namespace NumSharp.Backends.Iteration
         internal virtual bool KeepsSubclass(NDArray[] operands) => true;
 
         /// <summary>
+        ///     Whether this node was written as an operator, <c>a * b</c>, and not as its function, <c>np.multiply(a, b)</c>. Over plain
+        ///     arrays the two are one computation, with one program. A class of arrays may have an operator of its own, as a matrix has
+        ///     the matrix product, and np.evaluate calls that one (np.evaluate.Subclass.cs).
+        /// </summary>
+        internal virtual bool IsOperator => false;
+
+        /// <summary>
         ///     Takes <paramref name="operand"/> as an operand of the node being built, collecting what it holds. Every
         ///     constructor takes its operands through this: a node read around it would hide a delegate or a reduction from the
         ///     checks that ask for them.

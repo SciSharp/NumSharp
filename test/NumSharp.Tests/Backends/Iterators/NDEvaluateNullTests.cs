@@ -182,10 +182,12 @@ namespace NumSharp.Tests.Backends.Iterators
         {
             NDExpr x = np.arange(3.0);
             using var scope = new AssertionScope();
-            (x == null).ToString().Should().Be("np.equal(a0, None)");
+            (x == null).ToString().Should().Be("a0 == None");
+            np.equal(x, null).ToString().Should().Be("np.equal(a0, None)");
             np.less(None, x).ToString().Should().Be("np.less(None, a0)");
-            (null < x).ToString().Should().Be("np.greater(a0, None)", "what Python runs for None < a0");
-            (np.sqrt(x) != null & x > 1).ToString().Should().Be("np.not_equal(np.sqrt(a0), None) & (a0 > 1)");
+            (null < x).ToString().Should().Be("a0 > None", "what Python runs for None < a0");
+            (np.sqrt(x) != null & x > 1).ToString().Should().Be("(np.sqrt(a0) != None) & (a0 > 1)");
+            (x + 1 < null == x).ToString().Should().Be("(a0 + 1 < None) == a0");
         }
     }
 }

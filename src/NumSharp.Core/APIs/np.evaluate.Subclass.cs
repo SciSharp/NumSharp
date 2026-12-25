@@ -2,6 +2,7 @@ using System;
 using System.Runtime.CompilerServices;
 using NumSharp.Backends;
 using NumSharp.Backends.Iteration;
+using NumSharp.Backends.Kernels;
 
 // =============================================================================
 // np.evaluate.Subclass.cs — an expression over a matrix or a chararray
@@ -19,7 +20,10 @@ using NumSharp.Backends.Iteration;
 //     expression is evaluated first, for its shape decides the rest: m - mean(m, 1) of a square matrix takes the mean of each row
 //     from that row, where over a plain array the means line up with the columns;
 //   • a function over whole arrays (np.cumsum, np.take: NDExpr.ArrayFunctions.cs): the same. The engine calls its own member for plain
-//     arrays; np.* is called here, on arrays of their class.
+//     arrays; np.* is called here, on arrays of their class;
+//   • an operator that a class has for itself: the `*` of a matrix is the matrix product, and a chararray has its own comparisons, `+`,
+//     `*` and `%`. The class's operator is called here, on the values of its operands, and the rest of the expression stays one loop.
+//     Whether a node is an operator or its function, `m * q` or np.multiply(m, q), it knows itself (NDExpr.IsOperator).
 //
 // It lies above the engine because the functions' class rules are woven into np.* (Backends/Subclass). Plain operands pay a flag
 // of the expression and an exact type test per positional operand.
@@ -166,18 +170,26 @@ namespace NumSharp
         ///     matrix.</c>).</exception>
         /// <exception cref="TypeError">A reduction of a matrix has a keyword its method does not take (<c>matrix.sum() got an
         ///     unexpected keyword argument 'keepdims'</c>).</exception>
-        /// <exception cref="Exception">Whatever np.evaluate raises over plain arrays.</exception>
+        /// <exception cref="Exception">Whatever np.evaluate raises over plain arrays, and the operators of the classes.</exception>
         /// <remarks>The scope takes back the plain result a matrix is a view of, and the arrays a reduction was computed
         ///     from.</remarks>
         [NDScoped]
         private static NDArray WithClass(NDExpr expr, NDArray[] operands, NDArray @out, NDArray where, DType dtype, string casting, char order)
         {
             bool hasKeywords = where is not null || dtype is not null || order is not ('K' or 'k');
-            if (NDExprStatementPlan.ReducesInside(expr) || expr.Holds(NDExprContent.ArrayFunction) && (expr is not ArrayFunctionNode { Function.IsNumSharpsOwn: false } || hasKeywords))
+            bool ofAClass = MayHoldAnOperatorOfAClass(expr, operands);
+            if (ofAClass || NDExprStatementPlan.ReducesInside(expr) || expr.Holds(NDExprContent.ArrayFunction) && (expr is not ArrayFunctionNode { Function.IsNumSharpsOwn: false } || hasKeywords))
             {
-                _ = expr.GetProgram(operands);   // the refusals of the expression itself come before any part of it is computed
-                expr = OverItsStatements(expr, operands, withRoot: hasKeywords);
+                // The refusals of the expression itself come before any part of it is computed. An operator that belongs to a class has
+                // its own, so of an expression with one only the operand list is checked.
+                if (!ofAClass || operands is not null || expr.Holds(NDExprContent.Input))
+                    _ = expr.GetProgram(operands);
+                expr = OverItsStatements(expr, operands, withRoot: hasKeywords, ofAClass);
                 operands = null;
+
+                // The last statement was such an operator: its answer is the result, and has its class.
+                if (expr is ArrayNode { Array: var answer } && !hasKeywords && casting is null && @out is null)
+                    return answer;
             }
 
             // where=, dtype= and order= are refused for a reduction, by the engine.
@@ -200,34 +212,182 @@ namespace NumSharp
 
         /// <summary>
         ///     Evaluates the reductions and the functions over whole arrays inside an expression, each as np.evaluate would
-        ///     (<see cref="Evaluate"/>), and puts their answers in their places.
+        ///     (<see cref="Evaluate"/>), and the operators that a class has for itself, and puts their answers in their places.
         /// </summary>
         /// <param name="expr">The expression.</param>
         /// <param name="operands">The operands of a positional expression, or null.</param>
         /// <param name="withRoot">Whether a function over whole arrays at the root is one of them: its answer is still to be cast, masked or
         ///     laid out.</param>
-        /// <returns>The rest of the expression. It embeds its arrays, the answers among them.</returns>
-        /// <exception cref="Exception">Whatever a function raises.</exception>
+        /// <param name="ofAClass">Whether an operator, the root's included, may be a class's
+        ///     (<see cref="MayHoldAnOperatorOfAClass"/>).</param>
+        /// <returns>The rest of the expression. It embeds its arrays, the answers among them; an answer alone when the root was such an
+        ///     operator.</returns>
+        /// <exception cref="Exception">Whatever a function or an operator raises.</exception>
         /// <remarks>A value that calls a delegate and has several readers is evaluated here as well, so that they all read one
-        ///     array.</remarks>
-        private static NDExpr OverItsStatements(NDExpr expr, NDArray[] operands, bool withRoot)
+        ///     array. An operator counts as such a reader, whether or not it turns out to be a class's.</remarks>
+        private static NDExpr OverItsStatements(NDExpr expr, NDArray[] operands, bool withRoot, bool ofAClass = false)
         {
-            var once = NDExprStack.WithRoom(() => NDExprSharedNodes.CallsReadByStatements(expr, static node => node is ArrayFunctionNode or TupleNode));
+            var once = NDExprStack.WithRoom(() => NDExprSharedNodes.CallsReadByStatements(expr, static node => node is ArrayFunctionNode or TupleNode || node.IsOperator));
             var context = new NDExprBindContext { KeepsLeaves = true };
             if (operands is not null)
                 context.InputRewrite = leaf => NDExpr.Arr(operands[leaf.Index]);
 
+            // The classes of the values so far: of an answer its own, and of what is not computed yet the one its operands give it.
+            var kinds = ofAClass ? new NDExprNodeMap<NDSubclassKind>() : null;
+
             // The rebuilding may start over on a larger stack; an evaluation runs once.
             foreach (var node in NDExprStack.WithRoom(() => NDExprSharedNodes.OperandsFirst(expr, out _)))
             {
-                if (ReferenceEquals(node, expr) && !(withRoot && node is ArrayFunctionNode)
-                    || !(node is ReduceNode or WeightedAverageNode or ArrayFunctionNode || once is not null && once.Contains(node)))
-                    continue;
-                var over = NDExprStack.WithRoom(() => node.BindArrays(context));
-                context.Rebuilt.Set(node, NDExpr.Arr(Evaluate(over, null)));
+                var answer = kinds is not null && IsOfAClass(node) ? OfItsClass(node, context) : null;
+                if (answer is null && (node is ReduceNode or WeightedAverageNode or ArrayFunctionNode || once is not null && once.Contains(node))
+                    && (!ReferenceEquals(node, expr) || withRoot && node is ArrayFunctionNode))
+                {
+                    var over = NDExprStack.WithRoom(() => node.BindArrays(context));
+                    answer = Evaluate(over, null);
+                }
+
+                if (answer is not null)
+                    context.Rebuilt.Set(node, NDExpr.Arr(answer));
+                kinds?.Set(node, answer is not null ? NDSubclass.KindOf(answer) : KindOverOperands(node));
             }
 
             return NDExprStack.WithRoom(() => expr.BindArrays(context));
+
+            NDSubclassKind KindOf(NDExpr node) => node.IsLeaf ? NDSubclass.KindOf(LeafArray(node, operands)) : kinds.TryGet(node, out var kind) ? kind : NDSubclassKind.None;
+
+            bool IsOfAClass(NDExpr node)
+            {
+                if (node.IsOperator)
+                    for (int i = 0; i < node.OperandCount; i++)
+                        if (HasItsOwn(KindOf(node.OperandAt(i)), node))
+                            return true;
+                return false;
+            }
+
+            NDSubclassKind KindOverOperands(NDExpr node)
+            {
+                var kind = NDSubclassKind.None;
+                for (int i = 0; i < node.OperandCount; i++)
+                    kind = Wrapping(kind, KindOf(node.OperandAt(i)));
+                return kind == NDSubclassKind.None || node.KeepsSubclass(operands) ? kind : NDSubclassKind.None;
+            }
+        }
+
+        /// <summary>
+        ///     Whether an operator of an expression may belong to the class of an operand, so that it has to be looked for statement by
+        ///     statement (<see cref="OverItsStatements"/>).
+        /// </summary>
+        /// <param name="expr">The expression.</param>
+        /// <param name="operands">The operands of a positional expression, or null.</param>
+        /// <returns>False when none does. True when one was found, or when the expression is too large to look through here. A reduction and
+        ///     a function of a matrix count as matrices, and a chararray's comparison as a chararray, so what was found may turn out not to
+        ///     be one.</returns>
+        /// <remarks>Every evaluation over a matrix asks, so it allocates nothing: a node with several readers is visited by each of them,
+        ///     which the limit of the visits keeps short.</remarks>
+        private static bool MayHoldAnOperatorOfAClass(NDExpr expr, NDArray[] operands)
+        {
+            int visits = 256;
+            bool found = false;
+            KindOf(expr);
+            return found;
+
+            NDSubclassKind KindOf(NDExpr node)
+            {
+                if (node.IsLeaf)
+                    return NDSubclass.KindOf(LeafArray(node, operands));
+                found |= --visits < 0;
+                var kind = NDSubclassKind.None;
+                for (int i = 0; i < node.OperandCount && !found; i++)
+                {
+                    var operand = KindOf(node.OperandAt(i));
+                    found |= node.IsOperator && HasItsOwn(operand, node);
+                    kind = Wrapping(kind, operand);
+                }
+
+                return found || kind == NDSubclassKind.None || !node.KeepsSubclass(operands) ? NDSubclassKind.None : kind;
+            }
+        }
+
+        /// <summary>The class of the two that wraps the result of a ufunc: a matrix's priority is the higher one.</summary>
+        /// <param name="chosen">The class of the operands before.</param>
+        /// <param name="next">The class of the next operand.</param>
+        /// <returns>The class.</returns>
+        private static NDSubclassKind Wrapping(NDSubclassKind chosen, NDSubclassKind next) => chosen == NDSubclassKind.None || next == NDSubclassKind.Matrix ? next : chosen;
+
+        /// <summary>The answer of an operator that the class of an operand may have for itself.</summary>
+        /// <param name="node">The operator.</param>
+        /// <param name="context">The pass that rebuilds the expression. The values of the operands take their places in it, so whatever
+        ///     else reads one reads the same array.</param>
+        /// <returns>The answer; null where no value turns out to have such a class, as in <c>np.equal(t, "a") * 2</c> of a chararray: the
+        ///     operator is the function then, and stays in the expression.</returns>
+        /// <exception cref="ObjectDisposedException">An operand was disposed.</exception>
+        /// <exception cref="Exception">Whatever the operator or one of its operands raises.</exception>
+        private static NDArray OfItsClass(NDExpr node, NDExprBindContext context)
+        {
+            // A comparison with null has one operand, its left one, and the other value stays null: Python's None.
+            var values = new NDArray[2];
+            for (int i = 0; i < node.OperandCount; i++)
+            {
+                var operand = node.OperandAt(i);
+                var over = NDExprStack.WithRoom(() => operand.BindArrays(context));
+                var value = values[i] = ValueOf(over, null);
+                if (value.IsDisposed)
+                    throw DefaultEngine.OverADisposedArray("an operand of a matrix's or a chararray's operator");
+                if (!operand.IsLeaf)
+                    context.Rebuilt.Set(operand, NDExpr.Arr(value));
+            }
+
+            return HasItsOwn(NDSubclass.KindOf(values[0]), node) || HasItsOwn(NDSubclass.KindOf(values[1]), node) ? CallOperator(node, values[0], values[1]) : null;
+        }
+
+        /// <summary>Whether a class has an operator for itself.</summary>
+        /// <param name="kind">The class.</param>
+        /// <param name="node">The operator.</param>
+        /// <returns>True for the <c>*</c> of a matrix, and for a chararray's comparisons, <c>+</c>, <c>*</c> and <c>%</c>. All others are
+        ///     ndarray's, the ufuncs.</returns>
+        private static bool HasItsOwn(NDSubclassKind kind, NDExpr node) => kind switch
+        {
+            NDSubclassKind.Matrix => node is BinaryNode { Op: BinaryOp.Multiply },
+            NDSubclassKind.CharArray => node is not BinaryNode arithmetic || arithmetic.Op is BinaryOp.Add or BinaryOp.Multiply or BinaryOp.Mod,
+            _ => false,
+        };
+
+        /// <summary>Calls the operator of a class, the left operand's if both have one.</summary>
+        /// <param name="node">The operator.</param>
+        /// <param name="a">The value on its left.</param>
+        /// <param name="b">The value on its right, or null for <c>None</c>.</param>
+        /// <returns>The operator's answer.</returns>
+        /// <exception cref="Exception">Whatever the operator raises.</exception>
+        /// <remarks>C# finds an operator by the static types, so each is written out. Subclass-aware, with a stack frame of its own, like
+        ///     <see cref="Reduce"/>.</remarks>
+        [SubclassAware]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static NDArray CallOperator(NDExpr node, NDArray a, NDArray b)
+        {
+            bool isLeft = HasItsOwn(NDSubclass.KindOf(a), node);
+            if ((isLeft ? a : b) is NDMatrix)
+                return a is NDMatrix matrix ? matrix * b : a * (NDMatrix)b;
+
+            // A C# string is Python's str there, which has methods of its own, and not an array of one. (The cast keeps it a string: the
+            // two arms would otherwise meet in NDArray, which a string converts to.)
+            object x = a.WasPythonStr ? (object)a.PythonStrText : a, y = b is { WasPythonStr: true } ? (object)b.PythonStrText : b;
+            NDCharArray left = isLeft ? (NDCharArray)a : null, right = isLeft ? null : (NDCharArray)b;
+            if (node is BinaryNode binary)
+                return binary.Op switch
+                {
+                    BinaryOp.Add => left is not null ? left + y : x + right,
+                    BinaryOp.Multiply => left is not null ? left * y : x * right,
+                    _ => left is not null ? left % y : x % right,
+                };
+            return (node is ComparisonNode comparison ? comparison.Op : ((NDExprCompareWithNone)((FunctionNode)node).Function).Op) switch
+            {
+                ComparisonOp.Equal => left is not null ? left == y : x == right,
+                ComparisonOp.NotEqual => left is not null ? left != y : x != right,
+                ComparisonOp.Less => left is not null ? left < y : x < right,
+                ComparisonOp.LessEqual => left is not null ? left <= y : x <= right,
+                ComparisonOp.Greater => left is not null ? left > y : x > right,
+                _ => left is not null ? left >= y : x >= right,
+            };
         }
 
         /// <summary>The operand whose class the result of an elementwise expression has.</summary>

@@ -113,7 +113,8 @@ to `NumSharp.NDMatrix` (all members but `ctypes` / `dump` / `dumps`, which ndarr
     NumPy), `np.average(m, axis=1, weights=ndarray)` (an N × N matrix in NumPy), `np.apply_along_axis` when `func1d`
     depends on the slice's rank (NumPy hands it a 1 × N matrix).
   - `np.evaluate` reads the class itself (`[SubclassAware]`): its operands sit inside the expression, where a woven prologue
-    cannot see them (`evaluate.md`, Typing).
+    cannot see them (`evaluate.md`, Typing). Its `*` is the matrix product where the VALUE of an operand is a matrix, as in NumPy;
+    the statement's goes by the static type.
   - Cost: plain arrays pay one or two exact type tests per operand; a matrix operand pays the subclass path (the scope,
     the plain views, the second call, the matrix view), the same order as the `NDMatrix` operators.
 

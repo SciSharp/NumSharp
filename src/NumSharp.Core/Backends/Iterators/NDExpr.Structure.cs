@@ -732,27 +732,27 @@ namespace NumSharp.Backends.Iteration
     public sealed partial class ComparisonNode
     {
         /// <summary>
-        /// Folds this node into the structural hash: the comparison and its form (a function, an operator and a truth test lower
-        /// differently over text, so they must not share a cached program), then both children.
+        /// Folds this node into the structural hash: the comparison and what of its form decides an answer (a function, an operator
+        /// and a truth test lower differently over text, so they must not share a cached program), then both children.
         /// </summary>
         /// <param name="h">The running structural hash.</param>
         /// <param name="operands">The operand scratch the leaves record their slots in.</param>
         internal override void HashNode(ref NDExprStructureHasher h, NDExprOperandScratch operands)
         {
-            h.Add(NDExprNodeTag.Comparison, (long)_op | (long)_form << 8);
+            h.Add(NDExprNodeTag.Comparison, (long)_op | (AnswersWithoutLoop ? 1L << 8 : 0) | (IsTruthTest ? 1L << 9 : 0));
             _left.HashStructure(ref h, operands);
             _right.HashStructure(ref h, operands);
         }
 
         /// <summary>
-        /// Whether <paramref name="bound"/> (a cached bound tree) has this node's structure: a comparison of the same op and form
-        /// over structurally equal children. A hash hit is only trusted after this check.
+        /// Whether <paramref name="bound"/> (a cached bound tree) has this node's structure: a comparison of the same op, of forms with
+        /// one answer, over structurally equal children. A hash hit is only trusted after this check.
         /// </summary>
         /// <param name="bound">The cached bound tree's node at this position.</param>
         /// <param name="operands">The operand scratch the leaves compare their slots through.</param>
         /// <returns>True when the structures match node for node.</returns>
         internal override bool NodeEquals(NDExpr bound, NDExprOperandScratch operands)
-            => bound is ComparisonNode o && o._op == _op && o._form == _form
+            => bound is ComparisonNode o && o._op == _op && o.AnswersWithoutLoop == AnswersWithoutLoop && o.IsTruthTest == IsTruthTest
                && _left.StructureEquals(o._left, operands)
                && _right.StructureEquals(o._right, operands);
     }

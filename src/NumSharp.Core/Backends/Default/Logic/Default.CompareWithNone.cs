@@ -1,4 +1,5 @@
 using System;
+using NumSharp.Backends.Iteration;
 using NumSharp.Backends.Kernels;
 
 // =============================================================================
@@ -85,15 +86,6 @@ namespace NumSharp.Backends
         /// <param name="right">The Python type on its right.</param>
         /// <returns>The exception, for the caller to throw.</returns>
         internal static TypeError NotOrdered(ComparisonOp op, string left, string right)
-        {
-            string symbol = op switch
-            {
-                ComparisonOp.Less => "<",
-                ComparisonOp.LessEqual => "<=",
-                ComparisonOp.Greater => ">",
-                _ => ">=",
-            };
-            return new TypeError($"'{symbol}' not supported between instances of '{left}' and '{right}'");
-        }
+            => new($"'{ComparisonNode.Symbol(op)}' not supported between instances of '{left}' and '{right}'");
     }
 }

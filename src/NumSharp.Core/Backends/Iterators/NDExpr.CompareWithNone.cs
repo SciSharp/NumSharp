@@ -30,23 +30,33 @@ namespace NumSharp.Backends.Iteration
         /// <summary>Stores which comparison it is.</summary>
         /// <param name="op">The comparison.</param>
         /// <param name="isNoneFirst">Whether None is the first operand, which a refusal tells.</param>
-        private NDExprCompareWithNone(ComparisonOp op, bool isNoneFirst)
+        /// <param name="isOperator">Whether it was written as an operator. That is no part of its identity: over a plain array the
+        ///     operator is the function.</param>
+        private NDExprCompareWithNone(ComparisonOp op, bool isNoneFirst, bool isOperator)
             : base(ComparisonNode.UfuncName(op), ComparisonNode.UfuncName(op) + (isNoneFirst ? " None first" : " None second"))
         {
             _op = op;
             _isNoneFirst = isNoneFirst;
+            IsOperator = isOperator;
         }
+
+        /// <summary>The comparison.</summary>
+        internal ComparisonOp Op => _op;
+
+        /// <inheritdoc/>
+        internal override bool IsOperator { get; }
 
         /// <summary>A comparison of which at least one operand is null.</summary>
         /// <param name="op">The comparison.</param>
         /// <param name="a">The first operand, or null for None.</param>
         /// <param name="b">The second operand, or null for None.</param>
+        /// <param name="isOperator">Whether it is written as an operator, which a chararray has for itself.</param>
         /// <returns>The node; for two nulls the literal that <c>None == None</c> or <c>None != None</c> is.</returns>
         /// <exception cref="TypeError">An ordering of two nulls.</exception>
-        internal static NDExpr Of(ComparisonOp op, NDExpr a, NDExpr b)
+        internal static NDExpr Of(ComparisonOp op, NDExpr a, NDExpr b, bool isOperator = false)
         {
             if ((a ?? b) is { } value)
-                return new FunctionNode(new NDExprCompareWithNone(op, a is null), value);
+                return new FunctionNode(new NDExprCompareWithNone(op, a is null, isOperator), value);
             return op switch
             {
                 ComparisonOp.Equal => NDExpr.Const(true),
@@ -87,14 +97,25 @@ namespace NumSharp.Backends.Iteration
         }
 
         /// <inheritdoc/>
+        /// <remarks>A chararray of the caller's is refused as <c>np.equal(t, None)</c> refuses it, which wants it marked as a ufunc's
+        ///     input. Its operators never come here: they are its own (np.evaluate.Subclass.cs).</remarks>
         internal override NDArray OverText(DefaultEngine engine, NDArray[] operands)
-            => engine.CompareWithNone(_op, _isNoneFirst ? null : operands[0], _isNoneFirst ? operands[0] : null, null, null, null);
+        {
+            var x = NDSubclass.PlainUfuncInput(operands[0]);
+            return engine.CompareWithNone(_op, _isNoneFirst ? null : x, _isNoneFirst ? x : null, null, null, null);
+        }
 
         /// <inheritdoc/>
         internal override NPTypeCode TextResult => NPTypeCode.Boolean;
 
         /// <inheritdoc/>
         internal override void Write(NDExprFormula formula, NDExpr[] operands)
-            => formula.Call("np." + Name, _isNoneFirst ? null : operands[0], _isNoneFirst ? operands[0] : null);
+        {
+            NDExpr left = _isNoneFirst ? null : operands[0], right = _isNoneFirst ? operands[0] : null;
+            if (IsOperator)
+                formula.Infix(left, ComparisonNode.Symbol(_op), right, NDExprBinding.Comparison);
+            else
+                formula.Call("np." + Name, left, right);
+        }
     }
 }

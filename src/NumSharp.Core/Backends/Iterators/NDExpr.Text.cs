@@ -1017,7 +1017,7 @@ namespace NumSharp.Backends.Iteration
             if (IsTruthTest)
                 throw new InvalidOperationException(
                     "np.evaluate's truth test over text was not lowered by its reduction: a program-build bug.");
-            var stage = new NDExprComparisonStage(UfuncName(_op), ctx.Operand(l, _left), ctx.Operand(r, _right), IsOperator);
+            var stage = new NDExprComparisonStage(UfuncName(_op), ctx.Operand(l, _left), ctx.Operand(r, _right), AnswersWithoutLoop);
             return ctx.AddStage(stage);
         }
 

@@ -291,7 +291,7 @@ namespace NumSharp.Tests.Logic
             np.array_equal(a, nothing).Should().BeFalse();
             ((bool)(np.array(new[] { 1.0 }) == null)).Should().BeFalse("bool() of one element");
             ((Action)(() => _ = (bool)(a == null))).Should().Throw<Exception>("bool() of three").Which.Message.Should().Contain("ambiguous");
-            Bools(new NDArray(NPTypeCode.Int32) == null).Should().Be(Bools(new NDArray(NPTypeCode.Int32) == a), "an array without a shape compares to an empty result");
+            Bools(new NDArray(NPTypeCode.Int32) == null).Should().Be("() F", "an array without elements of its own is no null either");
 
             np.where(np.array(new[] { 1.0, double.NaN }) == null, 0.0, 7.0).ToArray<double>().Should().Equal(7, 7);
             a[a == null].size.Should().Be(0);

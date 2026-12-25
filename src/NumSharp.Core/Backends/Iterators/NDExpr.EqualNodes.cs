@@ -91,7 +91,7 @@ namespace NumSharp.Backends.Iteration
                     node.WriteNode(text, signature);
                     // a == b and Equal(a, b) have one kernel, and two answers for text beside numbers. A test for nonzero that a
                     // reduction asks of its operand (np.count_nonzero) is not the caller's own x != 0 (np.sum of it).
-                    if (node is ComparisonNode { IsOperator: true })
+                    if (node is ComparisonNode { AnswersWithoutLoop: true })
                         text.Append("op");
                     else if (node is ComparisonNode { IsTruthTest: true })
                         text.Append("truth");

@@ -22,9 +22,10 @@ using NumSharp.Backends.Strings;
 //              the text comes to them. A 0-d array is written as the scalar it is read as, np.float64(0.5).
 //   BRACKETS   where Python needs them to read the same tree back, and nowhere else. a + (b + c) keeps its own: another grouping
 //              rounds differently.
-//   OPERATORS  become functions where Python's would mean something else: np.multiply(a0, 2) when an array of the expression is a
-//              matrix or a chararray, whose classes have operators of their own (a matrix's * is the matrix product), and
-//              np.add(1, 2) over numbers alone, which Python would add itself, to a number that adopts another's dtype.
+//   OPERATORS  become functions where Python's would mean something else: np.add(1, 2) over numbers alone, which Python would add
+//              itself, to a number that adopts another's dtype. When an array of the expression is a matrix or a chararray, whose
+//              classes have operators of their own (a matrix's * is the matrix product), each is what it was written as: a0 * a1 or
+//              np.multiply(a0, a1).
 //   NUMBERS    are Python's: C#'s int, double, bool and Complex are nothing else. Its float and its short integers have a width that
 //              a ufunc sees (NDExprTypeRules.PromoteUfunc): uint8 / 255f is float32, and so the text is a0 / np.float32(255.0). An
 //              integer keeps its width only among numbers, where each is what it was written as: np.sqrt(np.int16(4)),
@@ -140,13 +141,13 @@ namespace NumSharp.Backends.Iteration
         /// <summary>The names given so far to the arrays.</summary>
         private readonly Dictionary<NDArray, int> _arrays = new(ReferenceEqualityComparer.Instance);
 
-        /// <summary>Whether every operator is written as its function: an array of the expression has a class with operators of its
-        /// own (the file header).</summary>
-        private readonly bool _asFunctions;
+        /// <summary>Whether an array of the expression has a class with operators of its own, so that an operator and its function are
+        /// two statements (the file header).</summary>
+        private readonly bool _hasClass;
 
         /// <summary>An empty text.</summary>
         /// <param name="root">The expression it is for.</param>
-        private NDExprFormula(NDExpr root) => _asFunctions = root.Holds(NDExprContent.Subclass);
+        private NDExprFormula(NDExpr root) => _hasClass = root.Holds(NDExprContent.Subclass);
 
         /// <summary>The statement of an expression.</summary>
         /// <param name="root">The expression.</param>
@@ -185,13 +186,17 @@ namespace NumSharp.Backends.Iteration
             }
         }
 
-        /// <summary>Whether an operator of these operands would mean something else in Python than its function does (the file
-        /// header).</summary>
-        /// <param name="left">The first operand, or the only one.</param>
-        /// <param name="right">The second operand, or null.</param>
-        /// <returns>True where the text has to call the function.</returns>
-        internal bool IsFunctionOf(NDExpr left, NDExpr right = null)
-            => _asFunctions || left is ConstNode { IsPythonNumber: true } && right is null or ConstNode { IsPythonNumber: true };
+        /// <summary>Whether Python's operator would be another statement than a node is (the file header).</summary>
+        /// <param name="node">A node that has an operator in Python.</param>
+        /// <returns>True where the text has to call the function: over numbers alone, and beside an array with a class for a node that
+        /// was not written as an operator.</returns>
+        internal bool IsFunction(NDExpr node)
+        {
+            for (int i = 0; i < node.OperandCount; i++)
+                if (node.OperandAt(i) is not ConstNode { IsPythonNumber: true })
+                    return _hasClass && !node.IsOperator;
+            return true;
+        }
 
         /// <summary>What the numbers of a ufunc's operand list are written as.</summary>
         /// <param name="operands">The operands.</param>
@@ -214,7 +219,7 @@ namespace NumSharp.Backends.Iteration
         internal void Write(string text) => _text.Append(text);
 
         /// <summary>Writes an operand at a place that asks for a binding: itself, in brackets, or its name.</summary>
-        /// <param name="node">The operand.</param>
+        /// <param name="node">The operand, or null for <c>None</c>.</param>
         /// <param name="atLeast">The loosest binding that needs no brackets there. A number needs none anywhere: a sign before it is
         ///     read with it, but before a point, where none is written (<see cref="CastNode"/>).</param>
         /// <param name="number">What it is written as if it is a number.</param>
@@ -223,6 +228,12 @@ namespace NumSharp.Backends.Iteration
         internal void Operand(NDExpr node, NDExprBinding atLeast, NDExprLiteralText number = NDExprLiteralText.Number)
         {
             NDExprStack.Descend();
+            if (node is null)
+            {
+                _text.Append("None");
+                return;
+            }
+
             if (node is ConstNode literal)
             {
                 _text.Append(literal.Text(number));
@@ -559,13 +570,13 @@ namespace NumSharp.Backends.Iteration
 
         /// <inheritdoc/>
         internal override NDExprBinding BindingIn(NDExprFormula formula)
-            => formula.IsFunctionOf(_left, _right) ? NDExprBinding.Call : Operator(_op).Binding;
+            => formula.IsFunction(this) ? NDExprBinding.Call : Operator(_op).Binding;
 
         /// <inheritdoc/>
         internal override void WriteFormula(NDExprFormula formula)
         {
             var (symbol, binding) = Operator(_op);
-            if (symbol is null || formula.IsFunctionOf(_left, _right))
+            if (symbol is null || formula.IsFunction(this))
             {
                 formula.Ufunc("np." + DefaultEngine.UfuncName(_op), _left, _right);
             }
@@ -581,7 +592,7 @@ namespace NumSharp.Backends.Iteration
         /// <summary>Python's operator of the operation in a text.</summary>
         /// <param name="formula">The text.</param>
         /// <returns>The sign, or null where the operation is written as a function.</returns>
-        private string SignIn(NDExprFormula formula) => formula.IsFunctionOf(_child)
+        private string SignIn(NDExprFormula formula) => formula.IsFunction(this)
             ? null
             : _op switch
             {
@@ -648,7 +659,20 @@ namespace NumSharp.Backends.Iteration
         /// <param name="formula">The text it stands in.</param>
         /// <returns>True for a function.</returns>
         private bool IsFunctionIn(NDExprFormula formula)
-            => formula.IsFunctionOf(_left, _right) || _form == NDExprComparisonForm.Function && _op is ComparisonOp.Equal or ComparisonOp.NotEqual;
+            => formula.IsFunction(this) || _form == NDExprComparisonForm.Function && _op is ComparisonOp.Equal or ComparisonOp.NotEqual;
+
+        /// <summary>Python's operator of a comparison.</summary>
+        /// <param name="op">The comparison.</param>
+        /// <returns>The operator.</returns>
+        internal static string Symbol(ComparisonOp op) => op switch
+        {
+            ComparisonOp.Equal => "==",
+            ComparisonOp.NotEqual => "!=",
+            ComparisonOp.Less => "<",
+            ComparisonOp.LessEqual => "<=",
+            ComparisonOp.Greater => ">",
+            _ => ">=",
+        };
 
         /// <inheritdoc/>
         internal override NDExprBinding BindingIn(NDExprFormula formula) => IsFunctionIn(formula) ? NDExprBinding.Call : NDExprBinding.Comparison;
@@ -656,19 +680,10 @@ namespace NumSharp.Backends.Iteration
         /// <inheritdoc/>
         internal override void WriteFormula(NDExprFormula formula)
         {
-            var (symbol, function) = _op switch
-            {
-                ComparisonOp.Equal => ("==", "np.equal"),
-                ComparisonOp.NotEqual => ("!=", "np.not_equal"),
-                ComparisonOp.Less => ("<", "np.less"),
-                ComparisonOp.LessEqual => ("<=", "np.less_equal"),
-                ComparisonOp.Greater => (">", "np.greater"),
-                _ => (">=", "np.greater_equal"),
-            };
             if (IsFunctionIn(formula))
-                formula.Call(function, NDExprFormula.ComparedText(_left, _right), _left, _right);
+                formula.Call("np." + UfuncName(_op), NDExprFormula.ComparedText(_left, _right), _left, _right);
             else
-                formula.Infix(_left, symbol, _right, NDExprBinding.Comparison);
+                formula.Infix(_left, Symbol(_op), _right, NDExprBinding.Comparison);
         }
     }
 

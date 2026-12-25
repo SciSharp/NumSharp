@@ -95,6 +95,10 @@ namespace NumSharp.Backends.Iteration
         ///     own.</returns>
         internal virtual bool KeepsSubclass(NDExpr first, NDArray[] operands) => true;
 
+        /// <summary>Whether the call was written as a comparison operator (<see cref="NDExpr.IsOperator"/>), which is how it prints
+        ///     then.</summary>
+        internal virtual bool IsOperator => false;
+
         /// <summary>Writes the call.</summary>
         /// <param name="formula">Receives the text.</param>
         /// <param name="operands">The operands.</param>
@@ -161,6 +165,9 @@ namespace NumSharp.Backends.Iteration
 
         /// <inheritdoc/>
         internal override bool KeepsSubclass(NDArray[] operands) => Function.KeepsSubclass(_operands[0], operands);
+
+        /// <inheritdoc/>
+        internal override bool IsOperator => Function.IsOperator;
 
         /// <inheritdoc/>
         internal override bool MayRaise(IReadOnlyDictionary<NDExpr, NPTypeCode> types) => Function.MayRaise || base.MayRaise(types);
@@ -265,6 +272,9 @@ namespace NumSharp.Backends.Iteration
 
             sb.Append(')');
         }
+
+        /// <inheritdoc/>
+        internal override NDExprBinding BindingIn(NDExprFormula formula) => IsOperator ? NDExprBinding.Comparison : NDExprBinding.Call;
 
         /// <inheritdoc/>
         internal override void WriteFormula(NDExprFormula formula) => Function.Write(formula, _operands);

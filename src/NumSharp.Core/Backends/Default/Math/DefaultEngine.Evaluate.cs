@@ -201,15 +201,18 @@ namespace NumSharp.Backends
         {
             for (int i = 0; i < operands.Length; i++)
                 if (operands[i].IsDisposed)
-                    throw Disposed(string.Create(CultureInfo.InvariantCulture, $"operand {i} (counted from 0, each array once)"));
+                    throw OverADisposedArray(string.Create(CultureInfo.InvariantCulture, $"operand {i} (counted from 0, each array once)"));
             if (@out is { IsDisposed: true })
-                throw Disposed("out=");
+                throw OverADisposedArray("out=");
             if (where is { IsDisposed: true })
-                throw Disposed("where=");
-
-            static ObjectDisposedException Disposed(string what)
-                => new(nameof(NDArray), $"Cannot evaluate over a disposed NDArray: {what} was disposed, and its buffer may already belong to another array.");
+                throw OverADisposedArray("where=");
         }
+
+        /// <summary>The refusal of an evaluation over a disposed array (<see cref="ThrowIfDisposed"/>).</summary>
+        /// <param name="what">Which array of the call it was.</param>
+        /// <returns>The exception, for the caller to throw.</returns>
+        internal static ObjectDisposedException OverADisposedArray(string what)
+            => new(nameof(NDArray), $"Cannot evaluate over a disposed NDArray: {what} was disposed, and its buffer may already belong to another array.");
 
         /// <summary>
         /// Evaluate a tree built over positional <see cref="NDExpr.Input"/>
