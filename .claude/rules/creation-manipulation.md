@@ -408,9 +408,8 @@ plain statements would not apply.
   an empty source or zero size gives zeros; always C-contiguous; any layout is raveled first). `ndarray.resize(new_shape,
   refcheck=true)` works in place: it grows with zeros, shrinks by truncation, and operates on the raw contiguous buffer
   (an F-contiguous resize relabels memory column-major). It mirrors NumPy's guards (`IncorrectShapeException`): single
-  segment only; when the byte size changes it must own its data and, under `refcheck`, not be shared
-  (`IArraySlice.IsUniquelyReferenced`, the ARC refcount, which counts a view that was dropped undisposed where NumPy's
-  is gone); `refcheck: false` bypasses. A same-size resize is a pure
+  segment only; when the byte size changes it must own its data and, under `refcheck`, no other array may use its buffer
+  (the ARC count says no, or the collector is asked: `memory-views.md`); `refcheck: false` bypasses. A same-size resize is a pure
   in-place reshape. `Manipulation/np.resize.cs` and `Manipulation/NDArray.resize.cs` are the facades over
   `UnmanagedStorage.ResizeRepeating` (`Backends/Unmanaged/UnmanagedStorage.ItemSelection.cs`) and
   `UnmanagedStorage.Resize` (`Backends/Unmanaged/UnmanagedStorage.Reshaping.cs`, NumPy's `PyArray_Resize`).

@@ -977,6 +977,12 @@ namespace NumSharp.Backends.Unmanaged
         /// </summary>
         public bool IsUniquelyReferenced => _disposer.IsUniquelyReferenced;
 
+        /// <summary>
+        ///     The object that gives this block's memory back, for an alias that of the block it aliases (see
+        ///     <see cref="IArraySlice.Owner"/>). Forwards to the inner <see cref="Disposer"/>.
+        /// </summary>
+        internal object Owner => _disposer.Owner;
+
         [MethodImpl(OptimizeAndInline)]
         public IEnumerator<T> GetEnumerator()
         {
@@ -1508,9 +1514,10 @@ namespace NumSharp.Backends.Unmanaged
             /// <summary>
             /// <c>true</c> when at most one logical reference is held (refcount &lt;= 1).
             /// Non-owning wraps are immortal (refcount is meaningless) and report
-            /// <c>true</c>. Used by resize's refcheck to detect buffer sharing. An array
-            /// that was dropped without <c>Dispose</c> still counts: <c>false</c> can mean
-            /// that nobody shares the buffer any more.
+            /// <c>true</c>. The first question of resize's refcheck. An array that was
+            /// dropped without <c>Dispose</c> still counts: <c>false</c> can mean that
+            /// nobody shares the buffer any more, which only the garbage collector knows
+            /// (UnmanagedStorage.References.cs).
             /// </summary>
             public bool IsUniquelyReferenced
             {
@@ -1518,6 +1525,9 @@ namespace NumSharp.Backends.Unmanaged
                 get => _type == AllocationType.Forward ? _forward.IsUniquelyReferenced
                     : _type == AllocationType.Wrap || Interlocked.Read(ref _refCount) <= 1;
             }
+
+            /// <summary>The disposer that gives the memory back: this one, or for an alias that of the block it aliases.</summary>
+            public object Owner => _type == AllocationType.Forward ? _forward.Owner : this;
 
             /// <summary>
             /// Backwards-compatible "force free" entry point. Maps to the

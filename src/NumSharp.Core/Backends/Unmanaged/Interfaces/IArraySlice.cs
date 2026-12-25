@@ -150,11 +150,20 @@ namespace NumSharp.Backends.Unmanaged
         ///     at most one logical reference (this owner), i.e. no other
         ///     <see cref="NDArray"/> / view shares its buffer. Non-owning wraps
         ///     (external / pinned memory) report <c>true</c> since their refcount is
-        ///     immortal and meaningless. Used by <c>ndarray.resize</c>'s refcheck to
-        ///     mirror NumPy's "references or is referenced by another array" guard. An
+        ///     immortal and meaningless. The first question of <c>ndarray.resize</c>'s
+        ///     refcheck, NumPy's "references or is referenced by another array" guard. An
         ///     array that was dropped without <see cref="NDArray.Dispose"/> still counts,
-        ///     so <c>false</c> does not prove that somebody uses the buffer.
+        ///     so <c>false</c> does not prove that somebody uses the buffer: resize then
+        ///     asks the garbage collector.
         /// </summary>
         bool IsUniquelyReferenced { get; }
+
+        /// <summary>
+        ///     The object that gives the memory back. Everything that can read the buffer reaches it, so what the garbage collector
+        ///     finds out about it holds for the buffer. For an alias of another element type it is the owner of the memory it
+        ///     aliases. Null for a slice from outside the library.
+        /// </summary>
+        /// <remarks>Never keep it: a reference to the owner keeps the memory.</remarks>
+        internal object Owner => null;
     }
 }

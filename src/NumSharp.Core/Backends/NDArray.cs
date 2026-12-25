@@ -62,7 +62,8 @@ namespace NumSharp
         // What it means: the reference of an array that was dropped without
         // Dispose stays counted. The buffer is then freed by a collection,
         // not by the Dispose of the last array that is still in use, and
-        // resize(refcheck) counts the dropped one (see Dispose).
+        // resize(refcheck) has to ask the collector whether the dropped one
+        // is there (UnmanagedStorage.References.cs).
         //
         // _disposed is int (not byte) because Interlocked.Exchange's
         // narrowest overload is int. Disposal is gated by a single CAS
@@ -117,10 +118,10 @@ namespace NumSharp
         /// </summary>
         /// <remarks>
         ///     Optional: the buffer of arrays that are simply dropped is freed by a garbage collection, once neither an array nor a
-        ///     view nor anything else reaches it. Two things need the views disposed too, because a dropped array's reference stays
+        ///     view nor anything else reaches it. Two things gain by disposing the views too, because a dropped array's reference stays
         ///     counted: the buffer is freed here and now only when no view of it was dropped before, and
-        ///     <see cref="resize(Shape, bool)"/> refuses, as NumPy does while another array uses the buffer, unless it is told
-        ///     <c>refcheck: false</c>.
+        ///     <see cref="resize(Shape, bool)"/>, which refuses while another array uses the buffer, does not have to run a
+        ///     collection to find out.
         /// </remarks>
         public void Dispose()
         {

@@ -430,6 +430,9 @@ namespace NumSharp.Backends.Unmanaged
         /// <inheritdoc/>
         public bool IsUniquelyReferenced => Bytes.IsUniquelyReferenced;
 
+        /// <inheritdoc/>
+        object IArraySlice.Owner => Bytes.MemoryBlock.Owner;
+
         /// <summary>Enumerates the elements as C# values (see <see cref="GetIndex(long)"/>).</summary>
         /// <returns>The enumerator.</returns>
         public IEnumerator GetEnumerator()

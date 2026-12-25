@@ -179,7 +179,7 @@ namespace NumSharp.Tests.Backends.Unmanaged
         /// <param name="count">The number of float64 elements, 0, 1, 2, ...</param>
         /// <returns>The array, the memory's only holder.</returns>
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private static unsafe NDArray OverObservedMemory(int[] freed, int count)
+        internal static unsafe NDArray OverObservedMemory(int[] freed, int count)
         {
             IntPtr memory = Marshal.AllocHGlobal(count * sizeof(double));
             for (int i = 0; i < count; i++)
@@ -267,35 +267,7 @@ namespace NumSharp.Tests.Backends.Unmanaged
 
         // ----- what the count still decides ----------------------------------
 
-        /// <summary>
-        ///     <c>ndarray.resize</c> refuses while another array counts on the buffer, and a dropped view does until the end of the
-        ///     buffer: NumPy's view would be gone, so it would resize. Disposing the view, or <c>refcheck: false</c>, resizes.
-        /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception when the check answers differently.</exception>
-        /// <remarks>NumPy 2.5.4: <c>a = np.arange(4.); a[1:3]; a.resize(6)</c> gives <c>[0., 1., 2., 3., 0., 0.]</c>; with
-        ///     <c>v = a[1:3]</c> alive it raises "cannot resize an array that references or is referenced...". The first reads the
-        ///     same here only when the view was disposed: nothing tells a dropped view from one that lives.</remarks>
-        [TestMethod]
-        [Misaligned]
-        public void Resize_CountsADroppedView()
-        {
-            var a = np.arange(4.0);
-            Drop(() => a["1:3"], 1);
-            GcQuiescence.CollectFull();
-            a.Invoking(x => x.resize(new Shape(6))).Should().Throw<IncorrectShapeException>()
-                .WithMessage("cannot resize an array that references or is referenced*set refcheck=False to disable this check");
-            a.ToArray<double>().Should().Equal(0, 1, 2, 3);
-
-            a.resize(new Shape(6), refcheck: false);
-            a.ToArray<double>().Should().Equal(0, 1, 2, 3, 0, 0);
-
-            var b = np.arange(4.0);
-            b["1:3"].Dispose();
-            b.resize(new Shape(6));
-            b.ToArray<double>().Should().Equal(0, 1, 2, 3, 0, 0);
-            a.Dispose();
-            b.Dispose();
-        }
+        // ndarray.resize, which has to know more than the count: ResizeReferenceTests.
 
         /// <summary>
         ///     <see cref="IArraySlice.Abandon"/>, what the finalizer of a holder that took a reference of its own calls (a bridge's

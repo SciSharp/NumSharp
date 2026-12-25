@@ -90,10 +90,17 @@ A view keeps its owner's buffer alive, and so does a byte-reinterpreting alias:
   `NDArray` has no finalizer. .NET registers a finalizable object under a lock of its heap, so a second one per array (or
   one per view) made eight threads slower in all than one. So the reference of a DROPPED array stays counted: the buffer
   goes with the last `Dispose` when every array over it was disposed, else with the collection that finds the `Disposer`
-  unreachable, and the count is an upper bound of the arrays alive (`resize(refcheck: true)` refuses because of a dropped
-  view). Never add a finalizer to `NDArray` or a view-like class; a holder that is no array and takes a reference of its own
-  (a bridge's lease) gives it back with `IArraySlice.Abandon` in its finalizer, never `Release`. Gates:
-  `Backends/Unmanaged/DroppedArrayTests.cs`, `ArcLifecycleTests.cs`.
+  unreachable, and the count is an upper bound of the arrays alive. Never add a finalizer to `NDArray` or a view-like class; a
+  holder that is no array and takes a reference of its own (a bridge's lease) gives it back with `IArraySlice.Abandon` in its
+  finalizer, never `Release`. Gates: `Backends/Unmanaged/DroppedArrayTests.cs`, `ArcLifecycleTests.cs`.
+- WHETHER A BUFFER IS SHARED (`ndarray.resize`'s refcheck, `UnmanagedStorage.References.cs`): a count of one is a no. A larger
+  one may be a dropped view's, and only the collector knows: `TryExchange` gives the array its new storage, takes its arrays
+  out of the thread's open scopes, collects, and asks a weak handle whether anything still reaches the old buffer's
+  `Owner`; if so, everything goes back. It costs nothing where nobody shared the buffer, 0.1 to 0.4 ms after a recent view and a
+  full collection after an old one or a refusal. Unoptimized code (a Debug build, a method's first calls) keeps a method's
+  temporaries until it returns, so a view that the resizing method dropped itself still counts there: `using`, or
+  `refcheck: false`. A method that runs before the collection and touches the old storage must have returned: `NoInlining`, and
+  no `self.Storage` in the caller. Gate: `ResizeReferenceTests.cs`.
 - A view that reinterprets the bytes as another element type (a complex array's real/imaginary lane through
   `np.real`/`np.imag`/`.real`/`.imag`, `view(dtype)`, `getfield`) gets a slice of its own from `ArraySlice.WrapShared`,
   with an `AllocationType.Forward` disposer that forwards `TryAddRef`/`Release`/`Abandon`/`IsReleased`/

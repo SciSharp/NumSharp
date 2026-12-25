@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using NumSharp.Backends;
@@ -422,6 +423,52 @@ namespace NumSharp
         /// </remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static void Anchor(object reference) => GC.KeepAlive(reference);
+
+        /// <summary>
+        ///     Takes the arrays over one buffer out of the scopes that are open on this thread, so that a collection shows whether
+        ///     anything else reaches them: a scope holds every array until it closes, also one that nobody can use any more.
+        /// </summary>
+        /// <param name="owner">The buffer's owner (<see cref="IArraySlice.Owner"/>).</param>
+        /// <returns>What was taken out, to be handed to <see cref="TakeBack"/> before anything else happens in the scopes; null when
+        ///     none of them holds such an array.</returns>
+        /// <remarks>Scopes of other threads, and the suspended one of an async method that awaits, keep what they have. An array that
+        ///     was disposed inside its scope stays on the list, and holds its storage like any other.</remarks>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static List<(NDScope Scope, int Index, GCHandle Array, bool IsCounted)> LetGoOfArraysOver(object owner)
+        {
+            List<(NDScope Scope, int Index, GCHandle Array, bool IsCounted)> taken = null;
+            for (var s = Current; s is not null; s = s._parent)
+                for (int i = 0; i < s._tracked.Count; i++)
+                    if (s._tracked[i] is { } nd && ReferenceEquals(nd.Storage?.InternalArray?.Owner, owner))
+                    {
+                        (taken ??= new()).Add((s, i, GCHandle.Alloc(nd, GCHandleType.Weak), !nd.IsDisposed));
+                        s._tracked[i] = null;
+                    }
+
+            return taken;
+        }
+
+        /// <summary>Puts those arrays back that something else has kept.</summary>
+        /// <param name="taken">What <see cref="LetGoOfArraysOver"/> gave out, or null.</param>
+        /// <returns>How many are gone that had not been disposed. Their scopes cannot dispose them any more, so the caller owes the
+        ///     buffer their references.</returns>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static int TakeBack(List<(NDScope Scope, int Index, GCHandle Array, bool IsCounted)> taken)
+        {
+            int owed = 0;
+            if (taken is null)
+                return owed;
+            foreach (var (scope, index, array, isCounted) in taken)
+            {
+                if (array.Target is NDArray nd)
+                    scope._tracked[index] = nd;
+                else if (isCounted)
+                    owed++;
+                array.Free();
+            }
+
+            return owed;
+        }
 
         /// <summary>Disposes every tracked non-yielded array and reinstates the parent scope.</summary>
         /// <remarks>
