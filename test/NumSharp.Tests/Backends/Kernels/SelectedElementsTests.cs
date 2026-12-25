@@ -26,6 +26,15 @@ namespace NumSharp.Tests.Backends.Kernels
         /// <summary>The lengths: every one up to a few groups of 32, and a longer one.</summary>
         private static readonly int[] Lengths = Enumerable.Range(0, 100).Append(500).ToArray();
 
+        /// <summary>Check the platform before any test constructs its first fenced region.</summary>
+        /// <exception cref="AssertInconclusiveException">The host cannot reserve the Windows guard pages.</exception>
+        [TestInitialize]
+        public void RequireFencedMemory()
+        {
+            if (!FencedMemory.IsSupported)
+                Assert.Inconclusive("needs Windows' VirtualAlloc");
+        }
+
         /// <summary>Masks of a length: none, all, sparse, dense and scattered ones, and runs.</summary>
         /// <param name="count">The number of elements.</param>
         /// <param name="seed">Of the random ones.</param>
@@ -71,12 +80,9 @@ namespace NumSharp.Tests.Backends.Kernels
         /// <summary>Runs a check over every width, length, mask and end of the region.</summary>
         /// <param name="check">Gets a width, a length, a mask, whether the operands end at the fence, and a text that names all
         ///     that.</param>
-        /// <exception cref="AssertInconclusiveException">The host is not Windows.</exception>
         /// <exception cref="Exception">Whatever <paramref name="check"/> throws.</exception>
         private static void Everywhere(Action<int, int, byte[], bool, string> check)
         {
-            if (!FencedMemory.IsSupported)
-                Assert.Inconclusive("needs Windows' VirtualAlloc");
             foreach (int size in Sizes)
                 foreach (int count in Lengths)
                     foreach (var (name, mask) in Masks(count, count + size))
@@ -220,8 +226,6 @@ namespace NumSharp.Tests.Backends.Kernels
         [TestMethod]
         public void AnElementThatIsNotSelected_IsNotWritten()
         {
-            if (!FencedMemory.IsSupported)
-                Assert.Inconclusive("needs Windows' VirtualAlloc");
             var draw = new System.Random(5);
             foreach (int size in Sizes)
                 foreach (bool firstPageOnly in new[] { true, false })

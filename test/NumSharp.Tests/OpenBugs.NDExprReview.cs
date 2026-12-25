@@ -89,9 +89,14 @@ namespace NumSharp.Tests
 
                 using (new AssertionScope())
                 {
-                    StackBytesWrittenBy(() => np.evaluate(sum).Dispose()).Should().BeLessThan(16 * 1024,
+                    // A stack probe can touch a full OS page below the frame. Compare to a
+                    // small expression on the same thread setup, including on 16 KiB pages.
+                    NDExpr small = NDExpr.Arr(arrays[0]) + NDExpr.Arr(arrays[1]);
+                    long baseline = StackBytesWrittenBy(() => np.evaluate(small).Dispose());
+                    long limit = System.Math.Max(16 * 1024L, baseline + 8 * 1024L);
+                    StackBytesWrittenBy(() => np.evaluate(sum).Dispose()).Should().BeLessThan(limit,
                         "a fused sum of 64 float64 arrays must fit a small frame; 90 operands overflowed the 1.5 MB default stack");
-                    StackBytesWrittenBy(() => np.evaluate(chain).Dispose()).Should().BeLessThan(16 * 1024,
+                    StackBytesWrittenBy(() => np.evaluate(chain).Dispose()).Should().BeLessThan(limit,
                         "a fused chain of 300 additions must fit a small frame; 600 overflowed the 1.5 MB default stack");
                 }
             }

@@ -228,7 +228,7 @@ public class WideDtypeTests
                 if (i == position)
                 {
                     Assert.AreEqual(double.PositiveInfinity, z.Real);
-                    Assert.AreEqual(0xfff8000000000000UL, BitConverter.DoubleToUInt64Bits(z.Imaginary));
+                    Assert.AreEqual(HostCpu.DefaultNaN64Bits, BitConverter.DoubleToUInt64Bits(z.Imaginary));
                 }
                 else Assert.AreEqual(new Complex(2, 6), z);
             }

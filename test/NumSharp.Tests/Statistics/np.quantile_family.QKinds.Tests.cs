@@ -164,7 +164,7 @@ public class np_quantile_family_QKinds_Tests
                     Text(np.percentile(data, q * 100, method: method)).Should().Be($"float32 () {expected}", method);
                 }
 
-        Text(np.quantile(Bits(Inf, Inf | 0x80000000), half)).Should().Be("float64 () 000000000000F8FF", "inf - inf is no NaN of the data");
+        Text(np.quantile(Bits(Inf, Inf | 0x80000000), half)).Should().Be("float64 () " + HostCpu.DefaultNaN64Hex.ToUpperInvariant(), "inf - inf generates the host's default NaN");
         Text(np.quantile(Bits(One, Two), half)).Should().Be("float64 () 000000000000F83F");
         using var halves = np.array(new ushort[] { 0x3c00, 0x7e00 }).view(np.float16);
         Text(np.quantile(halves, half)).Should().Be("float16 () 007E");

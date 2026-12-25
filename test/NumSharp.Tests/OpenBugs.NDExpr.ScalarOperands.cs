@@ -67,10 +67,10 @@ namespace NumSharp.Tests
                 foreach (var (x, exponent, numPyHex) in new[]
                          {
                              (f64, 2.0, "000000000000f07f0000000000000000c70a8cbb90782b418961fb07584120417e806b8c847d1441"),
-                             (f64, 0.5, "000000000000f8ff0000000000000080c5bb184359cd3e40fb4a612eef033b406987359d25123840"),
+                             (f64, 0.5, HostCpu.DefaultNaN64Hex + "0000000000000080c5bb184359cd3e40fb4a612eef033b406987359d25123840"),
                              (f64, -1.0, "0000000000000080000000000000f0ffa3c99b68c544513fd5e80191f572563f49b568e1f3465c3f"),
                              (f32, 2.0, "0000807f000000000b48c647467b2f4731563747"),
-                             (f32, 0.5, "0000c0ff00000080c8cc8e41c9ef684132806b41"),
+                             (f32, 0.5, HostCpu.DefaultNaN32Hex + "00000080c8cc8e41c9ef684132806b41"),
                              (f32, -1.0, "00000080000080ff85af4d3b089a9a3be240973b"),
                          })
                 {
@@ -96,7 +96,7 @@ namespace NumSharp.Tests
         [TestMethod]
         public void Power_EveryStepZeroExponent_IsNumPysShortForm()
         {
-            const string Roots = "000000000000f8ff0000000000000080c5bb184359cd3e40fb4a612eef033b406987359d25123840";
+            string roots = HostCpu.DefaultNaN64Hex + "0000000000000080c5bb184359cd3e40fb4a612eef033b406987359d25123840";
             using var x = np.array(new[] { double.NegativeInfinity, -0.0, 948.7720307338383, 729.8301278994721, 579.4075742763787 });
             using var quarter = NDArray.Scalar(0.25);
             using var oneElement = np.array(new[] { 0.5 });
@@ -108,14 +108,14 @@ namespace NumSharp.Tests
             using (new AssertionScope())
             {
                 using var computed = np.evaluate(NDExpr.Power(x, NDExpr.Arr(quarter) * 2));
-                OpenBugsNDExprReviewTests.BitsShouldBe(computed, Roots, "np.power(x, np.array(0.25) * 2)");
+                OpenBugsNDExprReviewTests.BitsShouldBe(computed, roots, "np.power(x, np.array(0.25) * 2)");
                 using var stretched = np.evaluate(NDExpr.Power(x, oneElement));
-                OpenBugsNDExprReviewTests.BitsShouldBe(stretched, Roots, "np.power(x, np.array([0.5]))");
+                OpenBugsNDExprReviewTests.BitsShouldBe(stretched, roots, "np.power(x, np.array([0.5]))");
                 using var wide = np.evaluate(NDExpr.Power(rows, column));
                 double.IsNaN((double)wide.GetAtIndex(0)).Should().BeTrue("np.power(np.full((2, 5000), -inf), np.full((2, 1), 0.5)) is all nan");
                 np.evaluate(NDExpr.Power(x, 0.5), @out: target, where: mask);
                 OpenBugsNDExprReviewTests.BitsShouldBe(target,
-                    "000000000000f8ff0000000000001c40c5bb184359cd3e400000000000001c406987359d25123840", "np.power(x, 0.5, out=o, where=mask)");
+                    HostCpu.DefaultNaN64Hex + "0000000000001c40c5bb184359cd3e400000000000001c406987359d25123840", "np.power(x, 0.5, out=o, where=mask)");
                 using var sum = np.evaluate(NDExpr.Sum(NDExpr.Power(x, 0.5)));
                 double.IsNaN((double)sum.GetAtIndex(0)).Should().BeTrue("np.sum(np.power(x, 0.5)) with a -inf base is nan");
             }
@@ -203,7 +203,9 @@ namespace NumSharp.Tests
                 NDExprVectorPlan.TryPlan(tree, types, nodeTypes, out _, out _, out _).Should().Be(
                     System.Runtime.Intrinsics.Vector128.IsHardwareAccelerated, "x ** 2 * y runs in vectors");
                 fused.ToArray<double>().Should().Equal(product.ToArray<double>(), "x ** 2 is x * x");
-                System.Math.Pow(757.7617475757002, 2).Should().NotBe(757.7617475757002 * 757.7617475757002, "the values tell the two apart");
+                // This witness distinguishes pow from multiplication on UCRT. Darwin's pow can itself square exactly.
+                if (OperatingSystem.IsWindows())
+                    System.Math.Pow(757.7617475757002, 2).Should().NotBe(757.7617475757002 * 757.7617475757002, "the values tell the two apart");
             }
         }
 

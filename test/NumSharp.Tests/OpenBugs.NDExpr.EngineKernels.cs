@@ -50,7 +50,9 @@ namespace NumSharp.Tests
             {
                 ShouldRunAs("EV", "float32 sign(x) + y", NDExpr.Sign(x4) + y4, () => np.add(np.sign(x4), y4));
                 ShouldRunAs("EV", "float32 hypot(x, y) + y", NDExpr.Hypot(x4, y4) + y4, () => np.add(np.hypot(x4, y4), y4));
-                ShouldRunAs("EV", "float32 sinh(x) + y", NDExpr.Sinh(x4) + y4, () => np.add(np.sinh(x4), y4));
+                // AVX2 alone is insufficient. The scalar library must also pass the sinhf/coshf rounding probes.
+                ShouldRunAs(NumSharp.Backends.Kernels.SingleHyperbolic.Supported ? "EV" : "s",
+                    "float32 sinh(x) + y", NDExpr.Sinh(x4) + y4, () => np.add(np.sinh(x4), y4));
                 ShouldRunAs("EV", "float64 hypot(x, y) + y", NDExpr.Hypot(x8, y8) + y8, () => np.add(np.hypot(x8, y8), y8));
                 if (!OperatingSystem.IsWindows())
                     return;   // the vector forms of these are of the Windows C library's functions

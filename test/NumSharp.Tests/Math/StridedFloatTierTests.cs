@@ -134,10 +134,15 @@ namespace NumSharp.Tests.Math
             using var x = np.array(new[] { 1f, 1f, -1f, -1f, 0f, 0f, float.NegativeInfinity, 0f });
             using var result = np.arctan2(y, x);
             var values = result.ToArray<float>();
-            // np.arctan2(y, x).view('uint32') for finite outputs.
-            CollectionAssert.AreEqual(new uint[] { 0, 0x80000000, 0x40490fdb, 0xc0490fdb, 0x3fc90fdb, 0xbfc90fdb, 0x4016cbe4 },
-                values.Take(7).Select(BitConverter.SingleToUInt32Bits).ToArray());
+            // np.arctan2(y, x).view('uint32') for finite outputs. Apple's atan2f
+            // rounds pi one bit lower. Check its exact scalar results for these quadrants.
+            uint[] expected = OperatingSystem.IsMacOS()
+                ? new[] { 0u, 0x80000000u, Bits(0f, -1f), Bits(-0f, -1f), Bits(1f, 0f), Bits(-1f, 0f), Bits(float.PositiveInfinity, float.NegativeInfinity) }
+                : new uint[] { 0, 0x80000000, 0x40490fdb, 0xc0490fdb, 0x3fc90fdb, 0xbfc90fdb, 0x4016cbe4 };
+            CollectionAssert.AreEqual(expected, values.Take(7).Select(BitConverter.SingleToUInt32Bits).ToArray());
             Assert.IsTrue(float.IsNaN(values[7]));
+
+            static uint Bits(float y, float x) => BitConverter.SingleToUInt32Bits(MathF.Atan2(y, x));
         }
 
         [TestMethod]

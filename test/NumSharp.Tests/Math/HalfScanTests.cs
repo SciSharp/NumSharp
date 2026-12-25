@@ -43,7 +43,7 @@ namespace NumSharp.Tests.Math
                   [1, 0, 0x8000, 0x8000, 0x8000]);
             Check([0x0400, 0x83ff, 0x8001, 0x8000], [0x0400, 1, 0, 0], [0x0400, 0x8000, 0, 0x8000]);
             Check([0x7bff, 0x4c00, 0x3800, 0, 0x3c00],
-                  [0x7bff, 0x7c00, 0x7c00, 0x7c00, 0x7c00], [0x7bff, 0x7c00, 0x7c00, 0xfe00, 0xfe00]);
+                  [0x7bff, 0x7c00, 0x7c00, 0x7c00, 0x7c00], [0x7bff, 0x7c00, 0x7c00, HostCpu.DefaultNaN16Bits, HostCpu.DefaultNaN16Bits]);
         }
 
         [TestMethod]
@@ -75,9 +75,16 @@ namespace NumSharp.Tests.Math
             using var rowsProd = np.cumprod(b, 0);
             static string Digest(NDArray x) => Convert.ToHexString(SHA256.HashData(x.tobytes())).ToLowerInvariant();
             Digest(sum).Should().Be("3473f01e50986fd6bb39267719339d8bf761a2a1e81d7524872ed75ab2c77e82");
-            Digest(prod).Should().Be("904c97015d709273ee20a0c85124d14b7dcdc38be5db344e3c9d30c9854f8c1d");
+            // In 8,304 rows the sixth factor multiplies infinity by -0. For the non-x86
+            // digests set p[np.isinf(p[:, 4]), 5] = np.nan in the NumPy reference p.
+            // This changes only newly generated NaNs. All propagated payloads stay pinned.
+            Digest(prod).Should().Be(HostCpu.IsX86
+                ? "904c97015d709273ee20a0c85124d14b7dcdc38be5db344e3c9d30c9854f8c1d"
+                : "f7b8cd1e9528af8950551a2056d96ecc08aa89e91f006ab0121d57b977d37f68");
             Digest(rowsSum).Should().Be("57a46ce669bb52048f14bc13cb1d918cd633dad312876fb467bc59945d9ec594");
-            Digest(rowsProd).Should().Be("5f1df5b8f7359c024d947404b5838f6e6e1ab76cf78f2b7e50a51e20a99719eb");
+            Digest(rowsProd).Should().Be(HostCpu.IsX86
+                ? "5f1df5b8f7359c024d947404b5838f6e6e1ab76cf78f2b7e50a51e20a99719eb"
+                : "ded7b9656b46c8504f120fe941df91373dfa16825355bec37b35448cbed26149");
         }
 
         [TestMethod]

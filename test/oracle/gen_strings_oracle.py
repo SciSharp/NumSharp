@@ -11961,6 +11961,12 @@ def add_clst(params, operands=(), layout=""):
         # A case that passes an ndarray out= ("shares") records whether the result shares each operand's memory: NumPy's
         # result IS that out.
         case["expected"] = _clst_expect(r, recv, views if params.get("shares") else ())
+        # NumPy 2.5.4 on Linux x64 takes glibc's csqrt of complex NaN for these empty
+        # reductions. Both components are positive quiet NaNs, including in out=.
+        # Keep the Windows buffer as recorded and pin the Linux bytes separately.
+        if (params.get("name") == "std" and recv.size == 0 and case["expected"].get("dtype") == "<c16"
+                and r.size):
+            case["expected"]["buffer_linux_x64"] = np.full(r.shape, complex(np.nan, np.nan), dtype="<c16").tobytes().hex()
     except Exception as e:  # noqa: BLE001 -- every NumPy exception is a recorded outcome
         case["error"] = err_info(e)
     CASES.append(case)

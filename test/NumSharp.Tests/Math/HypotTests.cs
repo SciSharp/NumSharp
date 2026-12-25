@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using AwesomeAssertions.Execution;
 using NumSharp.Backends.Iteration;
 
@@ -262,7 +263,7 @@ namespace NumSharp.Tests.Math
         /// sample of log1p and sqrt is bit-identical to NumPy.
         /// </summary>
         [TestMethod]
-        public void ComplexLog1pAndSqrt_UseUcrtsHypot_LikeNumPy()
+        public void ComplexLog1pAndSqrt_MatchNumPyOnThisHost()
         {
             using var z = np.array(new[] { new Complex(-1.3339345080004047e-16, 9.344550712680563e-07) });
 
@@ -273,8 +274,11 @@ namespace NumSharp.Tests.Math
             // both parts came out 1 ULP from NumPy (0x...588 / 0x...36f).
             using var w = np.array(new[] { new Complex(0.6441349919701778, -0.7410804937363649) });
             using var sqrt = np.sqrt(w);
-            BitConverter.DoubleToInt64Bits(sqrt.GetAtIndex<Complex>(0).Real).Should().Be(unchecked((long)0x3fecda8002ac9589UL));
-            BitConverter.DoubleToInt64Bits(sqrt.GetAtIndex<Complex>(0).Imaginary).Should().Be(unchecked((long)0xbfda4cf7dd94936eUL));
+            // NumPy 2.5.4 uses glibc csqrt on Linux x64. Pin both components there too.
+            bool glibc = RuntimeInformation.RuntimeIdentifier == "linux-x64";
+            var value = sqrt.GetAtIndex<Complex>(0);
+            BitConverter.DoubleToUInt64Bits(value.Real).Should().Be(glibc ? 0x3fecda8002ac9588UL : 0x3fecda8002ac9589UL);
+            BitConverter.DoubleToUInt64Bits(value.Imaginary).Should().Be(glibc ? 0xbfda4cf7dd94936fUL : 0xbfda4cf7dd94936eUL);
         }
 
         // ---------------------------------------------------------------- broadcasting

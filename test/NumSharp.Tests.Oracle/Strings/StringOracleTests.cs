@@ -2125,7 +2125,11 @@ namespace NumSharp.Tests.Strings
                 // A null buffer is data NumPy left uninitialized (an S chararray made without a buffer): only its
                 // descriptor, shape and layout are NumPy's.
                 var gotHex = Convert.ToHexString(StringOracleCorpus.CBytes(r)).ToLowerInvariant();
-                var wantHex = exp.GetProperty("buffer").GetString();
+                // glibc csqrt produces a different NaN sign for empty complex list-array std.
+                // Compare the recorded host bytes exactly, including for an out= result.
+                var wantHex = System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier == "linux-x64"
+                    && exp.TryGetProperty("buffer_linux_x64", out var linuxBuffer)
+                    ? linuxBuffer.GetString() : exp.GetProperty("buffer").GetString();
                 // Off x86 a float NaN slot is a token: its sign is the CPU's default NaN's (EqualWithNaNTokens).
                 if (gotHex != wantHex && (NanSignIsX86Reference || !EqualWithNaNTokens(gotHex, wantHex, r.typecode)))
                     diffs.Add($"{prefix}bytes {Shorten(gotHex)} != NumPy {Shorten(wantHex)} (as text: {Show(Text(r))})");

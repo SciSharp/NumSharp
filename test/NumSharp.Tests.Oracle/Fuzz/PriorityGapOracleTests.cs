@@ -1,5 +1,7 @@
 using System;
+using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
@@ -36,12 +38,43 @@ public class PriorityGapOracleTests
         {
             using var data = np.array(Enumerable.Range(0, 5 * n).Select(i => (long)(i % 37 - 18)).ToArray());
             using var a = data.reshape(5, n);
-            Digest(np.fft.fft(a), fft);
-            Digest(np.fft.ifft(a), ifft);
-            Digest(np.fft.rfft(a), rfft);
+            // NumPy 2.5.4, n=79: concatenate the four tobytes() results in call order.
+            // The existing hashes pin each slice of the fixture independently.
+            using var reference = n == 79
+                ? File.OpenRead(Path.Combine(AppContext.BaseDirectory, "Fuzz", "fft79.numpy.bin")) : null;
+            Check(np.fft.fft(a), fft, n);
+            Check(np.fft.ifft(a), ifft, n, inverse: true);
+            Check(np.fft.rfft(a), rfft, n / 2 + 1);
             using var view = a[$":, :{n / 2 + 1}"];
             using var half = view.astype(NPTypeCode.Complex);
-            Digest(np.fft.irfft(half, n: n), irfft);
+            Check(np.fft.irfft(half, n: n), irfft, n, inverse: true, real: true);
+            if (reference != null) Assert.AreEqual(reference.Length, reference.Position);
+
+            void Check(NDArray result, string expected, int columns, bool inverse = false, bool real = false)
+            {
+                using (result)
+                {
+                    Assert.AreEqual(real ? NPTypeCode.Double : NPTypeCode.Complex, result.typecode);
+                    CollectionAssert.AreEqual(new long[] { 5, columns }, result.shape);
+                    var actual = result.tobytes();
+                    if (reference == null || !OperatingSystem.IsMacOS())
+                        Assert.AreEqual(expected, Convert.ToHexString(SHA256.HashData(actual)).ToLowerInvariant());
+                    if (reference == null) return;
+
+                    var bytes = new byte[actual.Length];
+                    reference.ReadExactly(bytes);
+                    Assert.AreEqual(expected, Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant());
+                    // Apple's sin/cos round some 79-point twiddles differently. Check
+                    // every component against NumPy within roundoff scaled by the
+                    // input 1-norm bound (n samples of magnitude <= 18) and normalization.
+                    const double eps = 2.220446049250313e-16;
+                    double tolerance = 8 * eps * 18 * (inverse ? 1 : n);
+                    var want = MemoryMarshal.Cast<byte, double>(bytes.AsSpan());
+                    var got = MemoryMarshal.Cast<byte, double>(actual.AsSpan());
+                    for (int i = 0; i < want.Length; i++)
+                        Assert.AreEqual(want[i], got[i], tolerance, $"n={n}, inverse={inverse}, columns={columns}, component {i}");
+                }
+            }
         }
     }
 
