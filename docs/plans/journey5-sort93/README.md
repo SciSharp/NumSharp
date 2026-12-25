@@ -41,6 +41,8 @@ Times and ratios are geometric means across host, runtime, suite and case ID. Be
 
 ## Remaining work
 
+The [next sorting replay](../journey5-sort23/README.md) remeasures all 23 cases listed below and the corresponding worker1 inputs with the updated kernels.
+
 The **23 repeat losses** are all on Windows. Their geometric mean improved from 0.71× to 0.85×, a 1.20× gain. The case IDs below refer to [the measured inputs](gaps.csv).
 
 | Priority | Cases | Where NumPy still leads | Next investigation |

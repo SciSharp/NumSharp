@@ -10,12 +10,12 @@ import audit
 from matrix import Case, CODES, LAYOUTS, TYPES, np, prepare, values
 
 
-def inputs(shape, dtype, op, profile):
+def inputs(shape, dtype, op, profile, seed=None):
     if profile == "special":
         return values(shape, dtype, op, True)
     # TypedBenchmarkBase.CreateRandomArray. Decimal uses exact dyadic values
     # here so the exported double can be compared bit for bit.
-    gen = np.random.RandomState(42)
+    gen = np.random.RandomState(42 if seed is None else seed)
     t = np.dtype(TYPES.get(dtype, dtype))
     if profile in ("interval", "late-miss"):
         # Three compact windows, including the two ends of the type. Each
@@ -68,7 +68,7 @@ def inputs(shape, dtype, op, profile):
     if profile == "constant":
         x.fill(1)
     if profile == "few":
-        x = values(shape, dtype, "sort")
+        x = values(shape, dtype, "sort", seed=123 if seed is None else seed)
     return x
 
 
@@ -202,7 +202,7 @@ def reference(c, a):
 
 
 def compare(c, i, folder, engines, args):
-    req, before, _, a, _ = prepare(c, folder, lambda shape, t, op, _: inputs(shape, t, op, c.profile))
+    req, before, _, a, _ = prepare(c, folder, lambda shape, t, op, _: inputs(shape, t, op, c.profile, args.seed))
     call = reference(c, a)
     err = None
     try:
@@ -210,6 +210,8 @@ def compare(c, i, folder, engines, args):
     except (ValueError, IndexError, TypeError, RuntimeError) as ex:
         expected, err = None, ex
     result = dict(id=i, **c._asdict(), hash=before["hash"], flags=before["flags"], strides=before["strides"])
+    if args.seed is not None:
+        result["seed"] = args.seed
     for name, fn in engines.items():
         got = fn(req)
         sig = audit.signature(got)
@@ -269,6 +271,7 @@ def main():
     p.add_argument("--modes", nargs="+", choices=audit.OPTIONS, default=["stock"])
     p.add_argument("--reverse", action="store_true")
     p.add_argument("--only", type=Path)
+    p.add_argument("--seed", type=int, help="Override the random and few-value input seeds for sensitivity checks")
     args = p.parse_args()
     if np.__version__ != "2.5.4" or args.modes[0] != "stock":
         p.error("Use NumPy 2.5.4 and stock first")
