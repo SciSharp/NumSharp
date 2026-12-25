@@ -347,9 +347,8 @@ namespace NumSharp.Tests.Backends.Iterators
         }
 
         /// <summary>
-        ///     An integer power raises for a negative exponent, for the elements that are computed: none in the branch of a where that
-        ///     no element takes. A branch too large for one kernel is computed apart, for every element, where nothing in it can
-        ///     raise. So the kernels of 3 and of -3 are two.
+        ///     An integer power raises for a negative exponent, in the branch of a where that no element takes too, in one kernel and in
+        ///     several. So the kernels of 3 and of -3 are two.
         /// </summary>
         /// <exception cref="Exception">The assertion framework's failure exception when the exponent -3 runs the kernel that was made
         ///     for 3.</exception>
@@ -369,9 +368,10 @@ namespace NumSharp.Tests.Backends.Iterators
                     return Outcome(() => np.evaluate(NDExpr.Where((NDExpr)x > limit, branch, x)));
                 }
 
+                const string refusal = "ValueError: Integers to negative integer powers are not allowed.";
                 Branch(3, 1000).Should().Be(Outcome(() => x), "3, a branch that no element takes, {0} terms", terms);
-                Branch(-3, 1000).Should().Be(Outcome(() => x), "-3, a branch that no element takes, {0} terms", terms);
-                Branch(-3, 5).Should().Be("ValueError: Integers to negative integer powers are not allowed.", "-3, a branch that two elements take, {0} terms", terms);
+                Branch(-3, 1000).Should().Be(refusal, "-3, a branch that no element takes, {0} terms", terms);
+                Branch(-3, 5).Should().Be(refusal, "-3, a branch that two elements take, {0} terms", terms);
                 Branch(4, 5).Should().NotContain("Error", "4, the same branch, {0} terms", terms);
             }
         }

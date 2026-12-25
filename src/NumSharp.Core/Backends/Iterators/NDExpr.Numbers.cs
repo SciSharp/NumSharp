@@ -129,7 +129,7 @@ namespace NumSharp.Backends.Iteration
         {
             var formula = FormulaOf(input);
             var type = formula.ResolveNumPyTypes(Types, out var types, IsParam);
-            var shared = NDExprSharedLocals.For(NDExprSharedNodes.Of(formula));
+            var shared = NDExprSharedLocals.For(NDExprSharedNodes.Of(formula, types));
             shared?.BeginBody(il);
             new NDExprCompileContext(Types, type, Array.Empty<LocalBuilder>(), vectorMode: false, types, NPTypeCode.Empty, plan.Slots, plan.ParamIndex, values)
             {

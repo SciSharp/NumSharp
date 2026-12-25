@@ -469,13 +469,13 @@ namespace NumSharp.Tests.Backends.Iterators
 
         /// <summary>
         ///     In an expression large enough to be divided, a delegate still runs once per element for each place that writes it,
-        ///     in a <c>Where</c>'s branch only for the elements that take it, and without arguments once per evaluation.
+        ///     the branch of a <c>Where</c> included, and without arguments once per evaluation.
         /// </summary>
         /// <exception cref="Exception">The assertion framework's failure exception for a call too many or too few, or for a
         ///     wrong value.</exception>
         [NDScoped]
         [TestMethod]
-        public void Delegates_InALargeTree_RunWhereTheyDid()
+        public void Delegates_InALargeTree_RunOncePerElement()
         {
             using var x = np.arange(200).astype(NPTypeCode.Double) - 100;
             int branch = 0, always = 0, bare = 0;
@@ -508,7 +508,7 @@ namespace NumSharp.Tests.Backends.Iterators
                 var got = np.evaluate(tree).ToArray<double>();
                 using (new AssertionScope())
                 {
-                    branch.Should().Be(79, "the elements 21 to 99 take the branch");
+                    branch.Should().Be(200, "np.where's arguments are computed for every element");
                     always.Should().Be(200, "once per element");
                     bare.Should().Be(1, "it reads no element, so it is one number");
                     got.Should().Equal(Enumerable.Range(-100, 200).Select(e =>
@@ -518,37 +518,46 @@ namespace NumSharp.Tests.Backends.Iterators
         }
 
         /// <summary>
-        ///     What would raise in a branch does not raise for the elements that take the other one, wherever a large expression is
-        ///     cut: an integer power with a negative exponent, a decimal division by zero.
+        ///     What raises in a branch raises for the elements that take the other one too, as in np.where, wherever a large expression
+        ///     is cut: an integer power with a negative exponent, a decimal division by zero. An operand that is chosen before the
+        ///     operation keeps it from raising, NumPy's own way.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception when an element that does not take the branch
-        ///     raises, or one that does not.</exception>
+        /// <exception cref="Exception">The assertion framework's failure exception when the element that does not take the branch
+        ///     raises nothing, or a chosen operand does.</exception>
         [NDScoped]
         [TestMethod]
         public void BranchesThatRaise_InALargeTree()
         {
             using var n = np.arange(-50, 50).astype(NPTypeCode.Int64);
-            NDExpr power = NDExpr.Where((NDExpr)n >= 0, NDExpr.Power(2, NDExpr.Mod(n, 5) * NDExpr.Where((NDExpr)n >= 0, 1, -1) - 0), -1);
             using var d = np.arange(-50, 50).astype(NPTypeCode.Decimal);
-            NDExpr quotient = NDExpr.Where(NDExpr.NotEqual(d, 0), NDExpr.Divide(12, d), 7);
+            NDExpr exponents = NDExpr.Mod(n, 5) * NDExpr.Where((NDExpr)n >= 0, 1, -1);
+            NDExpr Power(NDExpr exponent) => NDExpr.Where((NDExpr)n >= 0, NDExpr.Power(2, exponent), -1);
+            NDExpr Quotient(NDExpr divisor) => NDExpr.Where(NDExpr.NotEqual(d, 0), NDExpr.Divide(12, divisor), 7);
             using (new AssertionScope())
             {
-                foreach (var (what, term, value) in new (string, NDExpr, NDArray)[]
+                foreach (var (what, raising, chosen, value, message) in new (string, NDExpr, NDExpr, NDArray, string)[]
                          {
-                             ("an integer power", power, np.array(Enumerable.Range(-50, 100).Select(e => e >= 0 ? 1L << e % 5 : -1L).ToArray())),
-                             ("a decimal quotient", quotient, np.array(Enumerable.Range(-50, 100).Select(e => e != 0 ? 12m / e : 7m).ToArray())),
+                             ("an integer power", Power(exponents), Power(NDExpr.Where((NDExpr)n >= 0, exponents, 0)),
+                                 np.array(Enumerable.Range(-50, 100).Select(e => e >= 0 ? 1L << e % 5 : -1L).ToArray()), "Integers to negative integer powers are not allowed."),
+                             ("a decimal quotient", Quotient(d), Quotient(NDExpr.Where(NDExpr.NotEqual(d, 0), d, 1)),
+                                 np.array(Enumerable.Range(-50, 100).Select(e => e != 0 ? 12m / e : 7m).ToArray()), "Attempted to divide by zero."),
                          })
                 {
                     // Terms on both sides of it, so that it lies in the middle of the cut.
-                    NDExpr tree = term;
-                    NDArray expected = value;
-                    for (int i = 0; i < 120; i++)
+                    NDExpr Long(NDExpr term)
                     {
-                        tree = i % 2 == 0 ? tree + term : term - tree;
-                        expected = i % 2 == 0 ? expected + value : value - expected;
+                        var tree = term;
+                        for (int i = 0; i < 120; i++)
+                            tree = i % 2 == 0 ? tree + term : term - tree;
+                        return tree;
                     }
 
-                    np.array_equal(np.evaluate(tree), expected).Should().BeTrue("{0} in {1} operations", what, 240);
+                    NDArray expected = value;
+                    for (int i = 0; i < 120; i++)
+                        expected = i % 2 == 0 ? expected + value : value - expected;
+                    np.array_equal(np.evaluate(Long(chosen)), expected).Should().BeTrue("{0} in {1} operations", what, 240);
+                    foreach (var (size, tree) in new[] { ("alone", raising), ("in 240 operations", Long(raising)) })
+                        new Action(() => np.evaluate(tree)).Should().Throw<Exception>("{0} {1}", what, size).WithMessage(message);
                 }
 
                 NDExpr raises = NDExpr.Power(2, n);

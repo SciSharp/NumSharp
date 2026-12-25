@@ -13,7 +13,10 @@ using System.Reflection.Emit;
 //     (NDExprSharedLocals). In a scalar kernel "first" needs care: NDExpr.Where BRANCHES per element there, so a value
 //     computed inside one branch does not exist for a reader outside it. Such a node is computed before the branch: in the
 //     innermost block of code that holds all its readers (NDExprSharedNodes). A node whose readers all sit in one branch
-//     stays in it, and is computed for the elements that take the branch, as before. The vector body has no branches.
+//     stays in it, and is computed for the elements that take the branch. The vector body has no branches.
+//   • WHERE A BRANCH SHOWS. NumPy computes both arguments of np.where for every element. Skipping the one an element does not take
+//     gives the same values, but not the same exceptions and calls: an integer to a negative power raises, a delegate sees the
+//     element. A node of that kind is computed before the choice, in the kernel's body, as if the code around the where read it too.
 //   • SEVERAL STATEMENTS. Some nodes are run by the engine's own functions over whole arrays (a float fmax, a text
 //     function, a reduction's where=). Each of their operands is evaluated on its own, so a node read by two of them is
 //     evaluated twice. For a pure node that is only work. For one that calls a DELEGATE it is another value, so it becomes
@@ -103,10 +106,10 @@ namespace NumSharp.Backends.Iteration
         /// <summary>The number of nodes that need a local.</summary>
         internal int Count => _slots.Count;
 
-        /// <summary>Whether a node has several readers in this expression.</summary>
+        /// <summary>Whether a node is kept in a local: several others read it, or it is computed before the branch that reads it.</summary>
         /// <param name="node">The node.</param>
         /// <param name="slot">Receives its number, below <see cref="Count"/>.</param>
-        /// <returns>False for a leaf, and for a node with one reader: it is computed in place.</returns>
+        /// <returns>False for a leaf, and for a node with one reader that is computed in place.</returns>
         internal bool TryGetSlot(NDExpr node, out int slot)
         {
             slot = -1;
@@ -114,20 +117,28 @@ namespace NumSharp.Backends.Iteration
         }
 
         /// <summary>
-        ///     The shared nodes the scalar kernel must have computed before it enters a branch of <paramref name="where"/>: a
-        ///     branch reads them, and so does code that runs whether or not that branch is taken.
+        ///     The nodes the scalar kernel must have computed before it enters a branch of <paramref name="where"/>: a branch reads
+        ///     them, and either code reads them too that runs whether or not that branch is taken, or not computing them would
+        ///     show.
         /// </summary>
         /// <param name="where">A where of the expression.</param>
-        /// <returns>The nodes, in no order that matters (computing one computes the ones it reads); null for none.</returns>
+        /// <returns>The nodes, each before those it reads and those of the second branch before those of the first: backwards is the
+        ///     order in which NumPy's statements compute them. Null for none.</returns>
         internal List<NDExpr> ComputedBefore(WhereNode where) => _before.TryGetValue(where, out var nodes) ? nodes : null;
 
-        /// <summary>Finds the shared nodes of an expression.</summary>
+        /// <summary>Finds the nodes of an expression that a kernel keeps in locals, and where it computes each.</summary>
         /// <param name="root">The expression's root.</param>
-        /// <returns>Their places, or null when every node has one reader: the usual expression.</returns>
-        internal static NDExprSharedNodes Of(NDExpr root)
+        /// <param name="types">The dtype of each node, by which it raises for some values or does not
+        ///     (<see cref="NDExpr.MayRaise"/>).</param>
+        /// <returns>Their places, or null for the usual expression: every node has one reader, and no branch of a where holds a node
+        ///     that calls a function or raises.</returns>
+        /// <exception cref="InsufficientExecutionStackException">The tree is too deep for this thread
+        /// (<see cref="NDExprStack"/>).</exception>
+        internal static NDExprSharedNodes Of(NDExpr root, IReadOnlyDictionary<NDExpr, NPTypeCode> types)
         {
             var order = OperandsFirst(root, out bool anyShared);
-            if (!anyShared)
+            var showing = ShowingInABranch(order, types);
+            if (!anyShared && showing is null)
                 return null;
 
             var body = new Block(null, null);
@@ -140,6 +151,9 @@ namespace NumSharp.Backends.Iteration
             {
                 var node = order[i];
                 readers.TryGet(node, out var known);
+                // NumPy's statement computes it for every element: the body is one of its readers, and the branch finds it computed.
+                if (showing is not null && !ReferenceEquals(known.Common, body) && showing.TryGet(node, out _))
+                    Read(node, body);
                 if (known.From.Count > 1)
                     shared.Add(node, known);
 
@@ -155,7 +169,8 @@ namespace NumSharp.Backends.Iteration
                     Read(node.OperandAt(k), then is null || k == 0 ? known.Common : k == 1 ? then : otherwise);
             }
 
-            return shared;
+            // What shows may stand outside every branch, and be read once: nothing to keep.
+            return shared.Count == 0 ? null : shared;
 
             void Read(NDExpr node, Block from)
             {
@@ -168,7 +183,23 @@ namespace NumSharp.Backends.Iteration
             }
         }
 
-        /// <summary>Records a node with several readers, and the where nodes it has to be computed before.</summary>
+        /// <summary>The nodes for which it shows whether they are computed for an element, in an expression that chooses.</summary>
+        /// <param name="order">The nodes of the expression (<see cref="OperandsFirst"/>).</param>
+        /// <param name="types">The dtype of each.</param>
+        /// <returns>The nodes that call a function of the caller or raise for some values (<see cref="NDExpr.Shows"/>); null when there
+        ///     is none, or no where whose branch it could be in.</returns>
+        private static NDExprNodeMap<bool> ShowingInABranch(List<NDExpr> order, IReadOnlyDictionary<NDExpr, NPTypeCode> types)
+        {
+            if (!order.Exists(static node => node is WhereNode))
+                return null;
+            NDExprNodeMap<bool> showing = null;
+            foreach (var node in order)
+                if (node.Shows(types))
+                    (showing ??= new NDExprNodeMap<bool>()).Set(node, true);
+            return showing;
+        }
+
+        /// <summary>Records a node that is kept in a local, and the where nodes it has to be computed before.</summary>
         /// <param name="node">The node.</param>
         /// <param name="known">Its readers.</param>
         private void Add(NDExpr node, Readers known)

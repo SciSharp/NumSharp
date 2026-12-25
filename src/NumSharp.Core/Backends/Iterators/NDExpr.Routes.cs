@@ -18,7 +18,7 @@ using NumSharp.Backends.Kernels;
 //                 functions, conversions, comparisons of two dtypes. No second implementation of them is kept here, and none
 //                 falls behind
 //     Elements    one element after another, together with its neighbours of the kind: what has no better loop anywhere, a
-//                 delegate, a decimal, and whatever a where computes only for the elements that take its branch
+//                 delegate, a decimal
 //
 // The parts run one after the other over blocks of a first-level cache (NDExpr.Blocks.cs), so nothing is stored that a statement
 // would not store, and only a few KB of it at a time.
@@ -77,16 +77,10 @@ namespace NumSharp.Backends.Iteration
     internal sealed class NDExprRouting
     {
         private readonly Dictionary<NDExpr, NPTypeCode> _types;
-        private readonly NDExprNodeMap<bool> _raises;
 
         /// <summary>Collects it.</summary>
         /// <param name="types">The typing pass's table.</param>
-        /// <param name="raises">The nodes that raise for some values, or read one that does.</param>
-        internal NDExprRouting(Dictionary<NDExpr, NPTypeCode> types, NDExprNodeMap<bool> raises)
-        {
-            _types = types;
-            _raises = raises;
-        }
+        internal NDExprRouting(Dictionary<NDExpr, NPTypeCode> types) => _types = types;
 
         /// <summary>A node's dtype.</summary>
         /// <param name="node">The node, or an operand of one.</param>
@@ -95,12 +89,6 @@ namespace NumSharp.Backends.Iteration
 
         /// <summary>The dtypes, for the questions a node already answers.</summary>
         internal IReadOnlyDictionary<NDExpr, NPTypeCode> Types => _types;
-
-        /// <summary>Whether a value may only be computed for the elements that need it: a delegate runs in it, or it raises for some
-        ///     values.</summary>
-        /// <param name="node">A branch of a where.</param>
-        /// <returns>True when computing it for every element would show.</returns>
-        internal bool OnlyWhereItIsTaken(NDExpr node) => node.Holds(NDExprContent.Call) || (!node.IsLeaf && _raises.TryGet(node, out _));
     }
 
     /// <summary>
@@ -140,15 +128,13 @@ namespace NumSharp.Backends.Iteration
         /// <param name="inputTypes">Every input's dtype, parameters included.</param>
         /// <param name="isParam">Per input, whether it is a hoisted 0-d parameter; null for none.</param>
         /// <param name="types">The typing pass's table.</param>
-        /// <param name="raises">The nodes that raise for some values, or read one that does.</param>
         /// <returns>The plan, or null when every node is computed one element after another.</returns>
         /// <exception cref="InsufficientExecutionStackException">The tree is too deep for this thread
         /// (<see cref="NDExprStack"/>).</exception>
-        internal static NDExprRoutes TryPlan(NDExpr root, NPTypeCode[] inputTypes, bool[] isParam, Dictionary<NDExpr, NPTypeCode> types,
-            NDExprNodeMap<bool> raises)
+        internal static NDExprRoutes TryPlan(NDExpr root, NPTypeCode[] inputTypes, bool[] isParam, Dictionary<NDExpr, NPTypeCode> types)
         {
             var still = NDExprStillValues.Of(root, isParam);
-            var routing = new NDExprRouting(types, raises);
+            var routing = new NDExprRouting(types);
             var asked = new List<(NDExpr Node, NDExprWay Way)>();
             var ways = new NDExprNodeMap<NDExprWay>();
             bool divides = false;
@@ -355,7 +341,7 @@ namespace NumSharp.Backends.Iteration
         {
             var my = routing[this];
             // The truth of a complex number is found element by element, which leaves nothing to win here.
-            if (my == NPTypeCode.Decimal || routing[_cond] == NPTypeCode.Complex || routing.OnlyWhereItIsTaken(_a) || routing.OnlyWhereItIsTaken(_b))
+            if (my == NPTypeCode.Decimal || routing[_cond] == NPTypeCode.Complex)
                 return NDExprWay.ByElement;
             var test = IsMaskOf(routing[_cond], my) ? NPTypeCode.Empty : NPTypeCode.Boolean;
             return my == NPTypeCode.Boolean || HasVectors(my)

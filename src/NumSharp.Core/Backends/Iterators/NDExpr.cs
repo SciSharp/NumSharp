@@ -193,7 +193,7 @@ namespace NumSharp.Backends.Iteration
 
             // The nodes that several others read, each kept in a local once computed (NDExpr.SharedNodes.cs); null for the
             // usual tree, which has none. The two bodies hold different types, so each has its own locals.
-            var shared = NDExprSharedNodes.Of(this);
+            var shared = NDExprSharedNodes.Of(this, types);
             var scalarShared = NDExprSharedLocals.For(shared);
             var vectorShared = wantSimd ? NDExprSharedLocals.For(shared) : null;
             var callees = Holds(NDExprContent.Callee) ? NDExprCalleeLocals.Of(types.Keys) : null;
@@ -368,6 +368,20 @@ namespace NumSharp.Backends.Iteration
         public static NDExpr Min(NDExpr a, NDExpr b) => new MinMaxNode(isMin: true, a, b);
         public static NDExpr Max(NDExpr a, NDExpr b) => new MinMaxNode(isMin: false, a, b);
         public static NDExpr Clamp(NDExpr x, NDExpr lo, NDExpr hi) => Min(Max(x, lo), hi);
+
+        /// <summary>
+        /// <c>np.where(cond, a, b)</c>: <paramref name="a"/> where <paramref name="cond"/> is true, else <paramref name="b"/>. Both
+        /// are computed for every element, as NumPy computes its arguments, so an integer to a negative power raises and a
+        /// function of yours is called although the value is not chosen. To keep a value away from an operation, choose
+        /// before it: <c>Power(x, Where(e &gt;= 0, e, 0))</c>.
+        /// </summary>
+        /// <param name="cond">The condition; a number is true when it is not 0, tested at its own dtype.</param>
+        /// <param name="a">The values where it holds.</param>
+        /// <param name="b">The values elsewhere.</param>
+        /// <returns>The choice, at the dtype that <paramref name="a"/> and <paramref name="b"/> promote to.</returns>
+        /// <exception cref="ArgumentNullException">An operand is null.</exception>
+        /// <remarks>What neither calls nor raises is computed only where it is needed when that is cheaper: nothing but the time it
+        /// takes tells.</remarks>
         public static NDExpr Where(NDExpr cond, NDExpr a, NDExpr b) => new WhereNode(cond, a, b);
 
         // ===================================================================
@@ -1198,19 +1212,20 @@ namespace NumSharp.Backends.Iteration
         }
 
         /// <summary>
-        /// Computes the shared nodes that a branch of <paramref name="where"/> reads and code outside the branch reads too.
-        /// Emitted before the test: a value computed inside a branch exists only for the elements that take it, so a later
-        /// reader would load what an earlier element left in the local.
+        /// Computes the nodes that a branch of <paramref name="where"/> reads and that every element needs: code outside the branch
+        /// reads them too, or it shows that NumPy computes them (<see cref="NDExpr.Shows"/>). A value computed inside a branch
+        /// exists only for the elements that take it, so a later reader would load what an earlier element left in the local.
         /// </summary>
         /// <param name="il">The kernel's IL stream; nothing is left on its stack.</param>
-        /// <param name="where">The where about to be emitted.</param>
+        /// <param name="where">The where whose condition is on the stack and whose branches are about to be emitted.</param>
         internal void EmitBeforeBranches(ILGenerator il, WhereNode where)
         {
             if (Shared?.Nodes.ComputedBefore(where) is not { } nodes)
                 return;
-            foreach (var node in nodes)
-                if (Shared.Nodes.TryGetSlot(node, out int slot) && !Shared.IsComputed(slot))
-                    EmitShared(il, node, slot);
+            // Backwards is the order of NumPy's statements: the first exception and the order of the calls show it.
+            for (int i = nodes.Count - 1; i >= 0; i--)
+                if (Shared.Nodes.TryGetSlot(nodes[i], out int slot) && !Shared.IsComputed(slot))
+                    EmitShared(il, nodes[i], slot);
         }
 
         /// <summary>Computes a shared node into its local.</summary>
@@ -3086,10 +3101,12 @@ namespace NumSharp.Backends.Iteration
     }
 
     // =========================================================================
-    // Node: Where(cond, a, b) — scalar-only ternary
+    // Node: Where(cond, a, b) — np.where(cond, a, b)
     //
-    // cond is evaluated at the output dtype. Non-zero means "true".
-    // Equivalent to np.where(cond, a, b), with cond coerced to bool.
+    // cond is tested at its own dtype: a number is true when it is not 0.
+    // NumPy computes a and b for every element. The vector body does so too; the
+    // scalar body skips what an element does not take, except where that shows
+    // (NDExpr.Shows): a function of the caller, a value that raises.
     // =========================================================================
 
     public sealed partial class WhereNode : NDExpr
@@ -3128,13 +3145,14 @@ namespace NumSharp.Backends.Iteration
         internal override bool HasSimd => false;
 
         /// <summary>
-        /// Emits the choice for one element: the condition, then only the branch it selects.
+        /// Emits the choice for one element: the condition, what every element needs of the branches, then the branch it selects.
         /// </summary>
         /// <param name="il">The kernel's IL stream; one value of this node's dtype is left on its stack.</param>
         /// <param name="ctx">The compile context holding the per-node dtypes.</param>
         /// <remarks>NumPy computes both branches for every element before np.where chooses. Computing one gives the same values and
-        /// less work, and is visible only through a delegate, which is not called for the elements that take the other branch. A
-        /// node that is also read outside the branches is computed first, whichever branch runs.</remarks>
+        /// less work. A node for which the difference shows (<see cref="NDExpr.Shows"/>) is computed first, whichever branch runs, and
+        /// so is one that is also read outside the branches. The condition comes before them, as np.where's first
+        /// argument.</remarks>
         public override void EmitScalar(ILGenerator il, NDExprCompileContext ctx)
         {
             var my = ctx.TypeOf(this);
@@ -3142,14 +3160,13 @@ namespace NumSharp.Backends.Iteration
             var lblElse = il.DefineLabel();
             var lblEnd = il.DefineLabel();
 
-            ctx.EmitBeforeBranches(il, this);
-
             // Evaluate cond at its own dtype (NumPy nonzero-tests the
             // condition without promoting it), then compare to zero so we
             // have a verifiable I4 0/1 on the stack before brfalse.
             ctx.EmitScalar(il, _cond);
             EmitTruth(il, condType);
 
+            ctx.EmitBeforeBranches(il, this);
             il.Emit(OpCodes.Brfalse, lblElse);
 
             ctx.EmitScalar(il, _a);
@@ -3481,13 +3498,17 @@ namespace NumSharp.Backends.Iteration
         private readonly Signature _signature;
         private readonly bool _isOfLibrary;  // a function without memory or effect, not the caller's code
 
+        /// <summary>Whether the call runs code of the caller, so that how often it runs, for which elements and in which order
+        ///     shows; false for a function of the library (<see cref="OfLibrary"/>).</summary>
+        internal bool RunsTheCallersCode => !_isOfLibrary;
+
         /// <summary>
         ///     A node that calls a scalar function of the library, for a node that is one (NDExpr.Functions.cs).
         /// </summary>
         /// <param name="method">The method, static. It has no memory and no effect.</param>
         /// <param name="args">One expression per parameter.</param>
-        /// <returns>The node. Unlike a caller's method it may be computed twice for an element, or for one that a mask or a where
-        ///     leaves out, so it holds no <see cref="NDExprContent.Call"/>.</returns>
+        /// <returns>The node. Unlike a caller's method it may be computed twice for an element, for one that a mask leaves out, and
+        ///     for none that a where does not need it for, so it holds no <see cref="NDExprContent.Call"/>.</returns>
         /// <exception cref="ArgumentNullException">An argument is null.</exception>
         internal static CallNode OfLibrary(System.Reflection.MethodInfo method, params NDExpr[] args) => new(method, args);
 

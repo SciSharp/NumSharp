@@ -103,7 +103,7 @@ namespace NumSharp.Tests.Backends.Iterators
         /// <param name="kernels">The way.</param>
         /// <param name="call">What to do meanwhile; it builds its tree itself, for a tree keeps its program.</param>
         /// <returns>The answer.</returns>
-        private static T With<T>(NDExprKernels kernels, Func<T> call)
+        internal static T With<T>(NDExprKernels kernels, Func<T> call)
         {
             (NDExpr.Kernels, NDExpr.DisableDirectOp) = (kernels, kernels != NDExprKernels.Planned);
             try { return call(); }
@@ -796,8 +796,7 @@ namespace NumSharp.Tests.Backends.Iterators
         // ---------------------------------------------------------------------
 
         /// <summary>
-        ///     Beside nodes that go to the engine, a delegate still runs once per element, and in a branch only for the elements that
-        ///     take it.
+        ///     Beside nodes that go to the engine, a delegate still runs once per element, in a branch too.
         /// </summary>
         /// <exception cref="Exception">The assertion framework's failure exception for a call too many or too few, or a wrong
         ///     value.</exception>
@@ -816,7 +815,7 @@ namespace NumSharp.Tests.Backends.Iterators
                 var tree = NDExpr.Sign(NDExpr.Call<double, double>(Always, x)) + NDExpr.Where((NDExpr)x > 0, NDExpr.Call<double, double>(InBranch, x), NDExpr.Heaviside(x, x)) + NDExpr.Hypot(x, x);
                 var got = With(kernels, () => np.evaluate(tree));
                 always.Should().Be(300, "{0}: once per element", kernels);
-                branch.Should().Be(199, "{0}: for the elements above 0", kernels);
+                branch.Should().Be(300, "{0}: np.where's arguments are computed for every element", kernels);
                 Text(got).Should().Be(Text(np.sign(np.multiply(x, 2)) + np.where(np.greater(x, 0), np.multiply(x, 3), np.heaviside(x, x)) + np.hypot(x, x)), "{0}", kernels);
             }
         }

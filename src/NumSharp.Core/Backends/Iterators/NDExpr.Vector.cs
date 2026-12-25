@@ -710,22 +710,32 @@ namespace NumSharp.Backends.Iteration
         internal virtual int VectorWork(IReadOnlyDictionary<NDExpr, NPTypeCode> types) => IsLeaf ? 0 : 1;
 
         /// <summary>
-        /// Whether computing this node, given its operands, raises for some of their values. A scalar kernel computes the branch
-        /// of a where that an element takes and no other, so such a node must not be computed for the elements that take the
-        /// other one (<see cref="NDExprParts"/>). A delegate may raise too; <see cref="NDExprContent.Call"/> marks those.
+        /// Whether computing this node, given its operands, raises for some of their values. An element that nobody asked for must
+        /// then not be computed for a <c>where=</c>, and one that NumPy's statement computes must be (<see cref="Shows"/>). A delegate
+        /// may raise too; <see cref="NDExprContent.Call"/> marks those.
         /// </summary>
-        /// <param name="types">The typing pass's node→dtype table.</param>
+        /// <param name="types">The typing pass's node→dtype table. A bound that np.clip drops is not in it, and raises for nothing.</param>
         /// <returns>True for a node that computes with or converts to decimal: System.Decimal has no infinity and no NaN, so an
         /// overflow, a division by zero and the conversion of either are exceptions.</returns>
         internal virtual bool MayRaise(IReadOnlyDictionary<NDExpr, NPTypeCode> types)
         {
-            if (types[this] == NPTypeCode.Decimal)
+            if (types.TryGetValue(this, out var own) && own == NPTypeCode.Decimal)
                 return true;
             for (int k = 0; k < OperandCount; k++)
-                if (types.TryGetValue(OperandAt(k), out var t) && t == NPTypeCode.Decimal)   // a bound np.clip drops has none
+                if (types.TryGetValue(OperandAt(k), out var t) && t == NPTypeCode.Decimal)
                     return true;
             return false;
         }
+
+        /// <summary>
+        /// Whether it shows that this node was computed for an element: a function of the caller runs in it, or it raises for some
+        /// values. NumPy computes every statement for every element, both arguments of np.where among them, so such a node is
+        /// computed whether or not the element takes the branch it stands in (<see cref="NDExprSharedNodes"/>), and before a
+        /// <c>where=</c> of the call (<see cref="NDExprProgram.BeforeTheMask"/>). Any other node a kernel may skip.
+        /// </summary>
+        /// <param name="types">The typing pass's node→dtype table.</param>
+        /// <returns>True for a call of the caller's code and for a node that <see cref="MayRaise"/>.</returns>
+        internal bool Shows(IReadOnlyDictionary<NDExpr, NPTypeCode> types) => this is CallNode { RunsTheCallersCode: true } || MayRaise(types);
 
         /// <summary>
         /// Emit <paramref name="child"/>'s vector converted to <paramref name="target"/> (lane or

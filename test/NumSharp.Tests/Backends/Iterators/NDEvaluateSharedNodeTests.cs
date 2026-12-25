@@ -203,7 +203,8 @@ namespace NumSharp.Tests.Backends.Iterators
                             nodes.Add(Node(s.Op, nodes[s.A], nodes[s.B], nodes[s.C]));
                         var graph = nodes[^1];
                         graphs++;
-                        shared += graph.EveryNode(_ => true) && NDExprSharedNodes.Of(graph) is not null ? 1 : 0;
+                        NDExprSharedNodes.OperandsFirst(graph, out bool anyShared);
+                        shared += anyShared ? 1 : 0;
 
                         string formula = $"{string.Join(",", dtypes)}, layout {round % 4}: {string.Join("; ", steps.Select((s, i) => $"{i + leaves.Length} = {s.Op}({string.Join(",", Reads(s))})"))}";
                         using var fused = np.evaluate(graph);
@@ -221,8 +222,8 @@ namespace NumSharp.Tests.Backends.Iterators
         /// <summary>
         ///     A delegate's value read from every place of a scalar kernel: before a <c>Where</c>, in its condition, in one branch,
         ///     in both, after it, in nested ones, through another shared node, and from the statements that run beside the
-        ///     kernel. Each reader sees the one value of its element, and the delegate is called once per element, or, where only
-        ///     one branch reads the value, once per element that takes the branch.
+        ///     kernel. Each reader sees the one value of its element, and the delegate is called once per element, whichever branch
+        ///     the element takes.
         /// </summary>
         /// <exception cref="Exception">The assertion framework's failure exception for a value computed twice, not at all, or
         ///     for another element.</exception>
@@ -231,33 +232,32 @@ namespace NumSharp.Tests.Backends.Iterators
         public void DelegateValue_IsOnePerElement_WhereverItIsRead()
         {
             static double W(bool c, double a, double b) => c ? a : b;
-            var all = new Func<bool, bool, bool>((_, _) => true);
-            var places = new (string Formula, Func<NDExpr, NDExpr, NDExpr, NDExpr, NDExpr> Tree, Func<double, double, bool, bool, double> Value, Func<bool, bool, bool> Read)[]
+            var places = new (string Formula, Func<NDExpr, NDExpr, NDExpr, NDExpr, NDExpr> Tree, Func<double, double, bool, bool, double> Value)[]
             {
-                ("v - v", (v, x, c, d) => v - v, (v, x, c, d) => 0, all),
-                ("v * v + v", (v, x, c, d) => v * v + v, (v, x, c, d) => v * v + v, all),
-                ("where(c, v, v + 1)", (v, x, c, d) => NDExpr.Where(c, v, v + 1), (v, x, c, d) => W(c, v, v + 1), all),
-                ("where(c, v, x) + v", (v, x, c, d) => NDExpr.Where(c, v, x) + v, (v, x, c, d) => W(c, v, x) + v, all),
-                ("v + where(c, v, x)", (v, x, c, d) => v + NDExpr.Where(c, v, x), (v, x, c, d) => v + W(c, v, x), all),
-                ("where(c, v * v, x)", (v, x, c, d) => NDExpr.Where(c, v * v, x), (v, x, c, d) => W(c, v * v, x), (c, d) => c),
-                ("where(c, x, v - v * 2)", (v, x, c, d) => NDExpr.Where(c, x, v - v * 2), (v, x, c, d) => W(c, x, v - v * 2), (c, d) => !c),
-                ("where(v > 9, v, -v)", (v, x, c, d) => NDExpr.Where(v > 9, v, -v), (v, x, c, d) => W(v > 9, v, -v), all),
-                ("where(c, where(d, v, v + 1), x)", (v, x, c, d) => NDExpr.Where(c, NDExpr.Where(d, v, v + 1), x), (v, x, c, d) => W(c, W(d, v, v + 1), x), (c, d) => c),
-                ("where(c, where(d, v, x), v)", (v, x, c, d) => NDExpr.Where(c, NDExpr.Where(d, v, x), v), (v, x, c, d) => W(c, W(d, v, x), v), all),
-                ("where(c, v, x) + where(d, v, x)", (v, x, c, d) => NDExpr.Where(c, v, x) + NDExpr.Where(d, v, x), (v, x, c, d) => W(c, v, x) + W(d, v, x), all),
-                ("s = where(c, v, x); s * s", (v, x, c, d) => { var s = NDExpr.Where(c, v, x); return s * s; }, (v, x, c, d) => W(c, v, x) * W(c, v, x), (c, d) => c),
-                ("s = where(c, v, x); s * s + v", (v, x, c, d) => { var s = NDExpr.Where(c, v, x); return s * s + v; }, (v, x, c, d) => W(c, v, x) * W(c, v, x) + v, all),
-                ("s = v + 1; where(c, s, x) * where(d, s, v)", (v, x, c, d) => { var s = v + 1; return NDExpr.Where(c, s, x) * NDExpr.Where(d, s, v); }, (v, x, c, d) => W(c, v + 1, x) * W(d, v + 1, v), all),
-                ("s = v * v; t = s + v; where(c, t * t, s)", (v, x, c, d) => { var s = v * v; var t = s + v; return NDExpr.Where(c, t * t, s); }, (v, x, c, d) => W(c, (v * v + v) * (v * v + v), v * v), all),
-                ("where(where(c, v, 0) > 9, x, v)", (v, x, c, d) => NDExpr.Where(NDExpr.Where(c, v, 0) > 9, x, v), (v, x, c, d) => W(W(c, v, 0) > 9, x, v), all),
-                ("select([c, d], [v, v * 2], x)", (v, x, c, d) => NDExpr.Select(new[] { c, d }, new[] { v, v * 2 }, x), (v, x, c, d) => c ? v : d ? v * 2 : x, all),
+                ("v - v", (v, x, c, d) => v - v, (v, x, c, d) => 0),
+                ("v * v + v", (v, x, c, d) => v * v + v, (v, x, c, d) => v * v + v),
+                ("where(c, v, v + 1)", (v, x, c, d) => NDExpr.Where(c, v, v + 1), (v, x, c, d) => W(c, v, v + 1)),
+                ("where(c, v, x) + v", (v, x, c, d) => NDExpr.Where(c, v, x) + v, (v, x, c, d) => W(c, v, x) + v),
+                ("v + where(c, v, x)", (v, x, c, d) => v + NDExpr.Where(c, v, x), (v, x, c, d) => v + W(c, v, x)),
+                ("where(c, v * v, x)", (v, x, c, d) => NDExpr.Where(c, v * v, x), (v, x, c, d) => W(c, v * v, x)),
+                ("where(c, x, v - v * 2)", (v, x, c, d) => NDExpr.Where(c, x, v - v * 2), (v, x, c, d) => W(c, x, v - v * 2)),
+                ("where(v > 9, v, -v)", (v, x, c, d) => NDExpr.Where(v > 9, v, -v), (v, x, c, d) => W(v > 9, v, -v)),
+                ("where(c, where(d, v, v + 1), x)", (v, x, c, d) => NDExpr.Where(c, NDExpr.Where(d, v, v + 1), x), (v, x, c, d) => W(c, W(d, v, v + 1), x)),
+                ("where(c, where(d, v, x), v)", (v, x, c, d) => NDExpr.Where(c, NDExpr.Where(d, v, x), v), (v, x, c, d) => W(c, W(d, v, x), v)),
+                ("where(c, v, x) + where(d, v, x)", (v, x, c, d) => NDExpr.Where(c, v, x) + NDExpr.Where(d, v, x), (v, x, c, d) => W(c, v, x) + W(d, v, x)),
+                ("s = where(c, v, x); s * s", (v, x, c, d) => { var s = NDExpr.Where(c, v, x); return s * s; }, (v, x, c, d) => W(c, v, x) * W(c, v, x)),
+                ("s = where(c, v, x); s * s + v", (v, x, c, d) => { var s = NDExpr.Where(c, v, x); return s * s + v; }, (v, x, c, d) => W(c, v, x) * W(c, v, x) + v),
+                ("s = v + 1; where(c, s, x) * where(d, s, v)", (v, x, c, d) => { var s = v + 1; return NDExpr.Where(c, s, x) * NDExpr.Where(d, s, v); }, (v, x, c, d) => W(c, v + 1, x) * W(d, v + 1, v)),
+                ("s = v * v; t = s + v; where(c, t * t, s)", (v, x, c, d) => { var s = v * v; var t = s + v; return NDExpr.Where(c, t * t, s); }, (v, x, c, d) => W(c, (v * v + v) * (v * v + v), v * v)),
+                ("where(where(c, v, 0) > 9, x, v)", (v, x, c, d) => NDExpr.Where(NDExpr.Where(c, v, 0) > 9, x, v), (v, x, c, d) => W(W(c, v, 0) > 9, x, v)),
+                ("select([c, d], [v, v * 2], x)", (v, x, c, d) => NDExpr.Select(new[] { c, d }, new[] { v, v * 2 }, x), (v, x, c, d) => c ? v : d ? v * 2 : x),
                 // Statements beside the kernel: every one of them reads the same array.
-                ("fmax(v, x) - fmin(v, x)", (v, x, c, d) => NDExpr.FMax(v, x) - NDExpr.FMin(v, x), (v, x, c, d) => System.Math.Max(v, x) - System.Math.Min(v, x), all),
-                ("fmax(v, v * 2)", (v, x, c, d) => NDExpr.FMax(v, v * 2), (v, x, c, d) => v * 2, all),
-                ("fmax(v, x) + where(c, v, 0)", (v, x, c, d) => NDExpr.FMax(v, x) + NDExpr.Where(c, v, 0), (v, x, c, d) => System.Math.Max(v, x) + W(c, v, 0), all),
-                ("m = fmax(v, x); m * m + v", (v, x, c, d) => { var m = NDExpr.FMax(v, x); return m * m + v; }, (v, x, c, d) => System.Math.Max(v, x) * System.Math.Max(v, x) + v, all),
-                ("s = v + 1; fmax(s, x) + s", (v, x, c, d) => { var s = v + 1; return NDExpr.FMax(s, x) + s; }, (v, x, c, d) => System.Math.Max(v + 1, x) + v + 1, all),
-                ("cast(v, float32) + v", (v, x, c, d) => NDExpr.Cast(v, np.float32) + v, (v, x, c, d) => (float)v + v, all),
+                ("fmax(v, x) - fmin(v, x)", (v, x, c, d) => NDExpr.FMax(v, x) - NDExpr.FMin(v, x), (v, x, c, d) => System.Math.Max(v, x) - System.Math.Min(v, x)),
+                ("fmax(v, v * 2)", (v, x, c, d) => NDExpr.FMax(v, v * 2), (v, x, c, d) => v * 2),
+                ("fmax(v, x) + where(c, v, 0)", (v, x, c, d) => NDExpr.FMax(v, x) + NDExpr.Where(c, v, 0), (v, x, c, d) => System.Math.Max(v, x) + W(c, v, 0)),
+                ("m = fmax(v, x); m * m + v", (v, x, c, d) => { var m = NDExpr.FMax(v, x); return m * m + v; }, (v, x, c, d) => System.Math.Max(v, x) * System.Math.Max(v, x) + v),
+                ("s = v + 1; fmax(s, x) + s", (v, x, c, d) => { var s = v + 1; return NDExpr.FMax(s, x) + s; }, (v, x, c, d) => System.Math.Max(v + 1, x) + v + 1),
+                ("cast(v, float32) + v", (v, x, c, d) => NDExpr.Cast(v, np.float32) + v, (v, x, c, d) => (float)v + v),
             };
 
             var rng = new System.Random(3);
@@ -275,24 +275,23 @@ namespace NumSharp.Tests.Backends.Iterators
                     NDArray x = of(flat), c = of(first), d = of(second);
                     double[] xs = x.ToArray<double>();
                     bool[] cs = c.ToArray<bool>(), ds = d.ToArray<bool>();
-                    foreach (var (formula, tree, value, read) in places)
+                    foreach (var (formula, tree, value) in places)
                     {
                         var f = new Once();
                         var built = tree(NDExpr.Call<double, double>(f.Of, NDExpr.Arr(x)), x, c, d);
-                        int reads = Enumerable.Range(0, xs.Length).Count(i => read(cs[i], ds[i]));
                         // Twice: the tree is kept, and its second evaluation asks for new values.
                         for (int evaluation = 1; evaluation <= 2; evaluation++)
                         {
                             var got = np.evaluate(built).ToArray<double>();
-                            f.Calls.Should().Be(evaluation * reads, "{0} over {1}, evaluation {2}", formula, layout, evaluation);
-                            got.Should().Equal(xs.Select((e, i) => value(read(cs[i], ds[i]) ? f[e] : double.NaN, e, cs[i], ds[i])).ToArray(),
+                            f.Calls.Should().Be(evaluation * xs.Length, "{0} over {1}, evaluation {2}", formula, layout, evaluation);
+                            got.Should().Equal(xs.Select((e, i) => value(f[e], e, cs[i], ds[i])).ToArray(),
                                 "{0} over {1}, evaluation {2}", formula, layout, evaluation);
                         }
 
                         // The handle runs the same program.
                         int before = f.Calls;
                         built.Compile().Evaluate();
-                        (f.Calls - before).Should().Be(reads, "{0} over {1}, compiled", formula, layout);
+                        (f.Calls - before).Should().Be(xs.Length, "{0} over {1}, compiled", formula, layout);
                     }
                 }
         }
@@ -481,12 +480,11 @@ namespace NumSharp.Tests.Backends.Iterators
                             continue;   // no loop for the dtype: another one has it, or the function is text's
                         }
 
+                        // The imaginary part of a real value is 0 whatever the value is, so nothing reads it, nor what is asked of that
+                        // part. Every other argument is computed, those of a choice too.
+                        bool isRead = factory.Name is not (nameof(NDExpr.Imag) or nameof(NDExpr.IsReal) or nameof(NDExpr.IsComplex));
                         for (int k = 0; k < count; k++)
-                            calls[k].Should().BeLessThanOrEqualTo(n, "{0} reads argument {1} once an element", name, k);
-                        // Where reads a branch for the elements that take it; the imaginary part of a real value is 0 whatever the
-                        // value is, so nothing reads it, nor what is asked of that part. Every other argument is read everywhere.
-                        if (factory.Name is not (nameof(NDExpr.Imag) or nameof(NDExpr.IsReal) or nameof(NDExpr.IsComplex)))
-                            calls.Take(count).Sum().Should().BeGreaterThan(0, name);
+                            calls[k].Should().BeInRange(isRead ? n : 0, n, "{0} reads argument {1} once an element", name, k);
                         var again = Made(factory, part, k => Seen(k, dtype), out _);
                         got.Should().Be(Text(np.evaluate(again)), "{0} over the values the delegates gave", name);
                         factories++;

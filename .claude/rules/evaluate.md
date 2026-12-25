@@ -57,7 +57,12 @@ are pinned in `NDEvaluateTests.cs`.
 - In a kernel, a body emits its operands through the context (`ctx.EmitScalar(il, _left)`, never `_left.EmitScalar(il, ctx)`):
   that is where a shared node becomes one local (`NDExprSharedLocals`). The scalar `Where` branches per element, so a node
   also read outside a branch is computed BEFORE the where (`EmitBeforeBranches`, placed by `NDExprSharedNodes`: the innermost
-  block that holds all readers); one read in a single branch stays lazy.
+  block that holds all readers); one read in a single branch is computed for the elements that take it.
+- NumPy computes both arguments of np.where, and every choice of np.select, for all elements. A kernel may skip what an element
+  does not take only while nobody can tell. A node that `Shows` (it runs the caller's code, or `MayRaise` for some values) is
+  computed in the kernel's body, after the condition and before the choice, in the order of the statements. `If`, `When`,
+  `Unless`, `Switch`, `Mux`, `NanTo`, `Coalesce` and the rest are the same node: no expression keeps a value from an operation
+  but one that chooses before it, NumPy's way (`Power(x, Where(e >= 0, e, 0))`).
 - Nodes are immutable, and none says it is shared: that is a fact about one tree. What a node carries is a process-wide unique
   serial number (`Serial`; consecutive within a thread, 0 for a leaf) and what its tree holds (`Holds(NDExprContent...)`: an
   array, a positional leaf, a reduction, a delegate, a text function), collected by the constructors, which take every operand
@@ -71,7 +76,9 @@ are pinned in `NDEvaluateTests.cs`.
   `where:`, an average's values and weights, text stages): `NDExprSharedNodes.CallsReadByStatements` finds those nodes, and
   each becomes a value evaluated into an array first. A pure node read by several statements is computed again.
 - Gates: `NDEvaluateSharedNodeTests` (random graphs against their statements, a counting delegate read from every place, every
-  factory of the library by reflection), corpus block C14, `OpenBugs.NDExpr.SharedNodes.cs` (kernel size, walks, stages).
+  factory of the library by reflection), `NDEvaluateBranchTests` (what raises or calls in a branch, a choice, before a mask;
+  random expressions of these against their statements), corpus block C14, `OpenBugs.NDExpr.SharedNodes.cs` (kernel size, walks,
+  stages).
 
 ## Work done once
 
@@ -111,9 +118,9 @@ are pinned in `NDEvaluateTests.cs`.
   (`NDExprParts`) into kernels of 16 that run one after the other over blocks whose temporaries stay in the L1 cache
   (`NDExprBlockLoop`, an `NDInnerLoopFunc` like any other, so no driver knows). It is faster besides: a chain of 128 operations
   waits for its own latency, eight `Exp` in a row cost four times one. A node class whose vector body is more than a few
-  instructions overrides `VectorWork`, and one that raises for some values overrides `MayRaise`: in an element-by-element kernel
-  such a node, or one that calls a delegate, stays with the `Where` whose branch it is in, because in a part of its own it
-  would run for every element.
+  instructions overrides `VectorWork`, and one that raises for some values overrides `MayRaise`: it is then computed for every
+  element that a statement computes, and for none that a mask leaves out. Its dtype table has no entry for a bound that np.clip
+  drops (`Clip(u8, -300, 40)`), so a pass that asks every operand asks with `TryGetValue`.
 - Every pass over a tree calls `NDExprStack.Descend()` before it calls itself, and whoever starts one catches
   `InsufficientExecutionStackException` and starts over with `NDExprStack.OnLargeStack`: a tree may be hundreds of thousands of
   levels deep, and a stack overflow ends the process.
@@ -137,8 +144,8 @@ are pinned in `NDEvaluateTests.cs`.
   beside anything but arithmetic) is divided by the way of each node. `NDExprRoutes.TryPlan` asks `node.WayOf`: VECTORS, with
   the neighbours whose vectors have as many lanes; ENGINE, the loop that the np.* function itself runs (`UnaryInnerLoop`,
   `BinaryInnerLoop`, `ComparisonInnerLoop`, `WhereInnerLoop`, `CastInnerLoop`, `RoundInnerLoop`, `HalfClipInnerLoop`);
-  ELEMENTS, for what has no better loop anywhere, a delegate, a decimal, a branch that calls or raises. The parts run over the
-  blocks of `NDExprBlockLoop`, like a large tree's.
+  ELEMENTS, for what has no better loop anywhere, a delegate, a decimal. The parts run over the blocks of `NDExprBlockLoop`, like a
+  large tree's.
 - A function that gets a fast route in the engine gets it as an inner loop too (`DenseUnaryLoop.TryCreate`, `BinaryInnerLoop`), or expressions
   become slower than the statements they stand for; the emitter never gets a second implementation.
   A new node class overrides `WayOf`. `NDEvaluateRouteTests.EveryFunction_HasAWayOfItsOwn` lists, per dtype, the functions
@@ -202,9 +209,12 @@ are pinned in `NDEvaluateTests.cs`.
   first. Nothing selected: nothing is read. Everything: as without a mask. Otherwise the cheapest of three ways: RUN BY RUN (a
   call per run of selected elements, in place), PACKED (the selected elements of each operand side by side, one call, the values
   put where they belong), ALL (the block is computed whole, the selected values are stored).
-- ALL computes elements nobody asked for. It is closed to a tree that holds a `Call` or may raise (`NDExpr.MayRaise`): then
-  `NDExprProgram.CostOfAnyElement` is `NDIterRef.OnlySelected`. A delegate sees the selected elements only, once each, in the
-  order of the iteration, however they are computed.
+- The mask is the LAST statement's: `np.add(np.power(a, b), 1, where=m)` computes the power for every element. So the operands of
+  the root in which something `Shows` are evaluated first and whole (`NDExprProgram.BeforeTheMask`, through the statement plan),
+  and the mask runs over the rest. Everything else is computed for the selected elements, which nobody can tell.
+- ALL computes elements nobody asked for. It is closed to a root that holds a `Call` or may raise (`NDExpr.MayRaise`): then
+  `NDExprProgram.CostOfAnyElement` is `NDIterRef.OnlySelected`. A delegate at the root sees the selected elements only, once each,
+  in the order of the iteration, however they are computed.
 - The estimates stand beside what they are for: `SelectedElements.PackCost` / `UnpackCost` / `StoreCost`, `NDIterRef.CallCost`
   (12 ns: the call, and the end of a run that no processor foresees), `NDExprCosts.OfAnyElement`. An operand whose run is one
   value (step 0) is not packed.

@@ -300,7 +300,7 @@ namespace NumSharp.Backends.Iteration
             {
                 if (done?.ContainsKey(node) == true || !seen.Add(node))
                     continue;
-                if (node is CallNode || node.MayRaise(types))
+                if (node.Shows(types))
                     return true;
                 for (int k = 0; k < node.OperandCount; k++)
                     open.Push(node.OperandAt(k));

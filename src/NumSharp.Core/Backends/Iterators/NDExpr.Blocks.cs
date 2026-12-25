@@ -141,12 +141,6 @@ namespace NumSharp.Backends.Iteration
             var lane => DirectILKernelGenerator.GetTypeSize(lane),
         };
 
-        /// <summary>What is known of a node when its turn comes: all its readers have had theirs.</summary>
-        /// <param name="Part">The part of its readers, or null when they are in several.</param>
-        /// <param name="Always">Whether one of them computes it for every element; false when all sit in branches of a
-        ///     where.</param>
-        private readonly record struct Readers(Part Part, bool Always);
-
         /// <summary>A part as an expression of its own.</summary>
         /// <param name="Tree">The expression, over inputs numbered from 0; null for a loop of the engine.</param>
         /// <param name="Types">Per input, its dtype.</param>
@@ -171,7 +165,6 @@ namespace NumSharp.Backends.Iteration
         private readonly int _firstLiteral;
         private NDExprRoutes _routes;                              // null in an expression whose nodes all go one way
         private readonly NDExprNodeMap<long> _workBelow = new();   // per node a part computes: its operations and those of all it reads
-        private readonly NDExprNodeMap<bool> _raises = new();      // the nodes that raise for some values, or read one that does
         private readonly NDExprNodeMap<Part> _partOf = new();
 
         /// <summary>Diagnostics: the last estimate this thread made, in picoseconds per element.</summary>
@@ -269,7 +262,7 @@ namespace NumSharp.Backends.Iteration
         private bool TryPlanRoutes()
         {
             Collect();
-            if (NDExprRoutes.TryPlan(_root, _inputTypes, _isParam, _types, _raises) is not { } routes)
+            if (NDExprRoutes.TryPlan(_root, _inputTypes, _isParam, _types) is not { } routes)
                 return false;
             _routes = routes;
             _root = routes.Tree;
@@ -334,36 +327,30 @@ namespace NumSharp.Backends.Iteration
             => (_routes is null ? _vector : _routes.Of(node).Route == NDExprRoute.Vectors) ? node.VectorWork(_types) : 1;
 
         /// <summary>
-        ///     Looks at every node once: what it and all below it cost, which values differ from element to element, and which raise.
+        ///     Looks at every node once: what it and all below it cost, and which values differ from element to element.
         /// </summary>
         /// <returns>The operations of the heaviest node.</returns>
         private int Collect()
         {
             int heaviest = 0;
             _workBelow.Clear();
-            _raises.Clear();
             foreach (var node in NDExprSharedNodes.OperandsFirst(_root, out _))
             {
                 int its = WorkOf(node);
                 heaviest = Math.Max(heaviest, its);
                 long below = its;
-                bool once = node.Holds(NDExprContent.Call), raises = node.MayRaise(_types);
+                bool once = node.Holds(NDExprContent.Call);
                 for (int k = 0; k < node.OperandCount; k++)
                 {
                     var operand = node.OperandAt(k);
                     once |= IsComputedOnce(operand);
-                    if (operand.IsLeaf)
-                        continue;
-                    raises |= _raises.TryGet(operand, out _);
-                    if (_workBelow.TryGet(operand, out long theirs))
+                    if (!operand.IsLeaf && _workBelow.TryGet(operand, out long theirs))
                         below += theirs;
                 }
 
                 // A node read twice counts twice here, so the sum doubles along a chain that shares; it only orders operands.
                 if (once)
                     _workBelow.Set(node, Math.Min(below, long.MaxValue / 8));
-                if (raises)
-                    _raises.Set(node, true);
             }
 
             return heaviest;
@@ -389,7 +376,9 @@ namespace NumSharp.Backends.Iteration
             // Small operands join before large ones: a chain of a thousand products then takes each product along with its
             // addition and is cut once per part, where the other order would fill a part with additions alone.
             var order = NDExprSharedNodes.OperandsFirst(_root, out _, LargestFirst);
-            var readers = new NDExprNodeMap<Readers>();
+            // Per node, the part of its readers; null when they are in several, and for one that begins a part whatever reads it.
+            // All of them have had their turn when the node's comes.
+            var readers = new NDExprNodeMap<Part>();
             var parts = new List<Part>();
             for (int i = order.Count - 1; i >= 0; i--)
             {
@@ -400,39 +389,27 @@ namespace NumSharp.Backends.Iteration
                 {
                     // Each of several expressions begins a part, one that another reads too.
                     for (int k = 0; k < node.OperandCount; k++)
-                        readers.Set(node.OperandAt(k), new Readers(null, Always: true));
+                        readers.Set(node.OperandAt(k), null);
                     continue;
                 }
 
                 int its = WorkOf(node);
                 var way = _routes?.Of(node);
-                if (!readers.TryGet(node, out var by))
-                    by = new Readers(null, Always: true);   // the root
-
                 // A mask costs more to store and to load than the comparison that made it, so it gets a little more room.
                 int room = way is null ? limit : way.Route == NDExprRoute.Vectors ? VectorOperations : ScalarOperations;
                 if (_types[node] == NPTypeCode.Boolean)
                     room += room / 4;
-                // A where of an element-by-element kernel computes the branch an element takes and not the other. In a part of
-                // its own a branch would be computed for every element: only a cost, unless a delegate or an exception shows it.
-                bool stays = !_vector && !by.Always && (node.Holds(NDExprContent.Call) || _raises.TryGet(node, out _));
-                var part = by.Part;
-                if (part is null || !(stays || part.IsFor(way) && part.HasRoomFor(node, its, room)))
-                {
+                // The branch of a where may be a part of its own. That computes it for every element, as NumPy does.
+                if (!readers.TryGet(node, out var part) || part is null || !(part.IsFor(way) && part.HasRoomFor(node, its, room)))
                     parts.Add(part = new Part(node, way));
-                    by = by with { Always = true };
-                }
 
                 part.Take(node, way, its);
                 _partOf.Set(node, part);
                 for (int k = 0; k < node.OperandCount; k++)
                 {
                     var operand = node.OperandAt(k);
-                    if (operand.IsLeaf)
-                        continue;
-                    var reader = new Readers(part, by.Always && !(node is WhereNode && k > 0));
-                    if (!readers.TryAdd(operand, reader, out var known))
-                        readers.Set(operand, new Readers(ReferenceEquals(known.Part, part) ? part : null, known.Always || reader.Always));
+                    if (!operand.IsLeaf && !readers.TryAdd(operand, part, out var known) && !ReferenceEquals(known, part))
+                        readers.Set(operand, null);
                 }
             }
 

@@ -462,12 +462,13 @@ namespace NumSharp.Tests.Backends.Iterators
         }
 
         /// <summary>
-        ///     An operation that raises for some values does so when one of them is selected, and not otherwise: an integer to a
-        ///     negative power, a product too large for a decimal. A conversion into <c>out=</c> never does: what is no decimal is
-        ///     0, as <c>astype</c> has it.
+        ///     The last operation, whose mask it is, raises when a value that makes it raise is selected, and not otherwise: an
+        ///     integer to a negative power, a product too large for a decimal. An operation before it computes every element, as NumPy's
+        ///     statement does (<c>np.add(np.power(a, b), 1, where=m)</c>), and raises whatever is selected. A conversion into
+        ///     <c>out=</c> never does: what is no decimal is 0, as <c>astype</c> has it.
         /// </summary>
-        /// <exception cref="Exception">The assertion framework's failure exception when an element that is not selected raises, or
-        ///     one that is does not.</exception>
+        /// <exception cref="Exception">The assertion framework's failure exception when an element raises that is not selected, or
+        ///     one does not that has to.</exception>
         /// <remarks>One element in two, seven, 33 and 500 is left out: were nothing known about the operation, the cheapest way for
         ///     some of these masks would be to compute them all.</remarks>
         [NDScoped]
@@ -483,16 +484,17 @@ namespace NumSharp.Tests.Backends.Iterators
                 more.SetAtIndex(true, 2 * every + 1);   // one of those that are left out
 
                 NDArray powers = np.where(some, np.array(3), np.array(-2)).astype(np.int32), integers = np.zeros(new Shape(n), np.int32);
-                np.evaluate(NDExpr.Power(numbers, powers) + 1, @out: integers, where: some);
-                Text(integers).Should().Be(Written(np.zeros(new Shape(n), np.int32), np.add(np.power(numbers, 3), 1).astype(np.int32), some), "powers, 1 in {0} left out", every);
-                var negative = () => np.evaluate(NDExpr.Power(numbers, powers) + 1, @out: integers, where: more);
-                negative.Should().Throw<ValueError>().WithMessage("Integers to negative integer powers are not allowed.");
+                np.evaluate(NDExpr.Power(numbers, powers), @out: integers, where: some);
+                Text(integers).Should().Be(Written(np.zeros(new Shape(n), np.int32), np.power(numbers, 3).astype(np.int32), some), "powers, 1 in {0} left out", every);
+                foreach (var (what, tree, mask) in new (string, NDExpr, NDArray)[] { ("selected", NDExpr.Power(numbers, powers), more), ("before the last operation", NDExpr.Power(numbers, powers) + 1, some) })
+                    new Action(() => np.evaluate(tree, @out: integers, where: mask)).Should().Throw<ValueError>("a negative exponent {0}, 1 in {1} left out", what, every)
+                        .WithMessage("Integers to negative integer powers are not allowed.");
 
                 NDArray large = np.where(some, np.array(7m), np.array(1e20m)), decimals = np.zeros(new Shape(n), np.dtype(typeof(decimal)));
-                np.evaluate((NDExpr)large * large + 1m, @out: decimals, where: some);
-                Text(decimals).Should().Be(Written(np.zeros_like(decimals), np.full(new Shape(n), 50m), some), "decimals, 1 in {0} left out", every);
-                var overflow = () => np.evaluate((NDExpr)large * large + 1m, @out: decimals, where: more);
-                overflow.Should().Throw<OverflowException>();
+                np.evaluate((NDExpr)large * large, @out: decimals, where: some);
+                Text(decimals).Should().Be(Written(np.zeros_like(decimals), np.full(new Shape(n), 49m), some), "decimals, 1 in {0} left out", every);
+                foreach (var (what, tree, mask) in new (string, NDExpr, NDArray)[] { ("selected", (NDExpr)large * large, more), ("before the last operation", (NDExpr)large * large + 1m, some) })
+                    new Action(() => np.evaluate(tree, @out: decimals, where: mask)).Should().Throw<OverflowException>("a product {0}, 1 in {1} left out", what, every);
 
                 NDArray doubles = np.where(some, np.array(2.5), np.array(double.NaN));
                 foreach (NDArray mask in new[] { some, more, Mask("all", n) })

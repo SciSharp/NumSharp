@@ -821,7 +821,7 @@ namespace NumSharp.Backends.Iteration
 
             // The nodes that several others read, each kept in a local once computed (NDExpr.SharedNodes.cs); null for the
             // usual tree, which has none. The two bodies hold different types, so each has its own locals.
-            var shared = NDExprSharedNodes.Of(this);
+            var shared = NDExprSharedNodes.Of(this, nodeTypes);
             var scalarShared = NDExprSharedLocals.For(shared);
             var vectorShared = wantSimd ? NDExprSharedLocals.For(shared) : null;
             // Which exponents and bounds read no array: they get NumPy's other loop (NDExpr.Steps.cs).

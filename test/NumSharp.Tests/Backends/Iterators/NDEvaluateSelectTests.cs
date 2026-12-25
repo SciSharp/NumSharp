@@ -505,8 +505,8 @@ namespace NumSharp.Tests.Backends.Iterators
         }
 
         /// <summary>
-        ///     A delegate in a choice is called for the elements that choice is taken for, one that reads no array once, and one
-        ///     that two choices read once per element.
+        ///     A delegate in a choice is called for every element, whatever is chosen, one that reads no array once, and one that two
+        ///     choices read once per element.
         /// </summary>
         /// <exception cref="Exception">The assertion framework's failure exception for another number of calls.</exception>
         [NDScoped]
@@ -524,14 +524,14 @@ namespace NumSharp.Tests.Backends.Iterators
             using var scope = new AssertionScope();
 
             Select(NDExpr.Call(tenfold, (NDExpr)x), x, 0).ToArray<double>().Should().Equal(15, 2.5, 0, 45);
-            calls.Should().Be(2, "the first choice is taken twice");
+            calls.Should().Be(4, "NumPy computes a choice before np.select looks at the conditions");
             calls = 0;
             Select(NDExpr.Call(tenfold, (NDExpr)k), x, 0).ToArray<double>().Should().Equal(20, 2.5, 0, 20);
             calls.Should().Be(1, "f(k) is one value");
             calls = 0;
             var shared = NDExpr.Call(tenfold, (NDExpr)x);
             Select(shared, shared + 1, 0).ToArray<double>().Should().Equal(15, 26, 0, 45);
-            calls.Should().BeInRange(3, 4, "one call per element that takes a choice, at most one per element");
+            calls.Should().Be(4, "one call per element, whose value both choices read");
         }
 
         /// <summary>

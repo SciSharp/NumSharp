@@ -393,6 +393,10 @@ namespace NumSharp.Backends
             if (program.StatementPlan is not null)
                 return EvaluateStatementPlan(program, program.StatementPlanFor(inputs), inputs, @out, options);
 
+            // The mask is the last ufunc's alone. What raises or calls a function before it does so for every element.
+            if (options.HasWhere && !program.IsReduction && program.BeforeTheMask is { } first)
+                return EvaluateStatementPlan(program, first, inputs, @out, options);
+
             // A part over an operand that this call repeats is a statement over that operand's own elements (NDExpr.Repeats.cs).
             if (PartsToEvaluateFirst(program, inputs) is { } parts)
                 return EvaluateStatementPlan(program, parts, inputs, @out, options);

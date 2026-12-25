@@ -56,8 +56,9 @@ namespace NumSharp.Backends.Iteration
 
         /// <summary>
         /// Inlined ternary: <paramref name="a"/> where <paramref name="cond"/> is nonzero, else
-        /// <paramref name="b"/> (== <c>cond ? a : b</c>, per element). An alias of
-        /// <see cref="Where"/> spelled as an if — the readable name for the most common selector.
+        /// <paramref name="b"/>, per element. An alias of <see cref="Where"/> spelled as an if — the readable name for the
+        /// most common selector. Unlike C#'s <c>cond ? a : b</c> it computes both values for every element, as np.where
+        /// does: one that raises does so although it is not chosen.
         /// </summary>
         /// <param name="cond">Selector; any nonzero value is "true" (NumPy nonzero-test at the condition's own dtype).</param>
         /// <param name="a">Value chosen where <paramref name="cond"/> is true.</param>

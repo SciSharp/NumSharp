@@ -226,6 +226,39 @@ namespace NumSharp.Backends.Iteration
             return _sharedValues?.PlanFor(this, inputs) ?? StatementPlan;
         }
 
+        private NDExprStatementPlan _beforeTheMask;
+        private bool _beforeTheMaskKnown;
+
+        /// <summary>
+        /// What a call with <c>where=</c> evaluates for every element first. The mask belongs to the last of NumPy's statements,
+        /// <c>np.add(np.power(a, b), 1, where=m)</c>, and those before it know nothing of it: the power raises for an element that
+        /// the mask leaves out. Null when no operand of the root holds a node for which that shows (<see cref="NDExpr.Shows"/>): the
+        /// kernel then computes what is selected and nothing else.
+        /// </summary>
+        /// <remarks>Found when a call first has a mask; a program is mostly used without one.</remarks>
+        internal NDExprStatementPlan BeforeTheMask
+        {
+            get
+            {
+                // Two threads may both make it, to the same effect. The Volatile pair publishes it before the flag.
+                if (Volatile.Read(ref _beforeTheMaskKnown))
+                    return _beforeTheMask;
+                _beforeTheMask = NDExprStack.WithRoom(Plan);
+                Volatile.Write(ref _beforeTheMaskKnown, true);
+                return _beforeTheMask;
+
+                NDExprStatementPlan Plan()
+                {
+                    var types = NodeTypes();
+                    HashSet<NDExpr> first = null;
+                    for (int k = 0; k < Bound.OperandCount; k++)
+                        if (Bound.OperandAt(k) is { IsLeaf: false } operand && NDExprTuplePlan.MayStop(operand, types))
+                            (first ??= new HashSet<NDExpr>(ReferenceEqualityComparer.Instance)).Add(operand);
+                    return first is null ? null : NDExprStatementPlan.EvaluatingFirst(Bound, InputTypes.Length, first, types);
+                }
+            }
+        }
+
         private NDExprLayouts _layouts;
 
         /// <summary>

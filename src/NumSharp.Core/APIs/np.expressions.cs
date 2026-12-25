@@ -932,6 +932,8 @@ namespace NumSharp
         /// <param name="y">What is taken where it is false.</param>
         /// <returns>The node.</returns>
         /// <exception cref="ArgumentNullException">One of the three is null.</exception>
+        /// <remarks>Both values are computed for every element, as NumPy computes them before the call: one that raises does so although it
+        ///     is not chosen. Choose before the operation to keep a value from it: <c>np.power(b, np.where(e &gt;= 0, e, 0))</c>.</remarks>
         public static NDExpr where(NDExpr condition, NDExpr x, NDExpr y) => NDExpr.Where(condition, x, y);
 
         /// <summary><c>np.where</c> of an expression: one of two values for each element.</summary>
@@ -941,6 +943,7 @@ namespace NumSharp
         /// <returns>The node.</returns>
         /// <exception cref="ArgumentNullException">One of the three is null.</exception>
         /// <exception cref="ObjectDisposedException">An array was disposed.</exception>
+        /// <remarks>Both values are computed for every element (see <see cref="where(NDExpr, NDExpr, NDExpr)"/>).</remarks>
         public static NDExpr where(NDArray condition, NDExpr x, NDExpr y) => NDExpr.Where(NDExpr.OfArgument(condition), x, y);
 
         /// <summary><c>np.where</c> of an expression: one of two values for each element.</summary>
@@ -950,6 +953,7 @@ namespace NumSharp
         /// <returns>The node.</returns>
         /// <exception cref="ArgumentNullException">One of the three is null.</exception>
         /// <exception cref="ObjectDisposedException">An array was disposed.</exception>
+        /// <remarks>Both values are computed for every element (see <see cref="where(NDExpr, NDExpr, NDExpr)"/>).</remarks>
         public static NDExpr where(NDArray condition, NDExpr x, NDArray y) => NDExpr.Where(NDExpr.OfArgument(condition), x, NDExpr.OfArgument(y));
 
         /// <summary><c>np.where</c> of an expression: one of two values for each element.</summary>
@@ -959,6 +963,7 @@ namespace NumSharp
         /// <returns>The node.</returns>
         /// <exception cref="ArgumentNullException">One of the three is null.</exception>
         /// <exception cref="ObjectDisposedException">An array was disposed.</exception>
+        /// <remarks>Both values are computed for every element (see <see cref="where(NDExpr, NDExpr, NDExpr)"/>).</remarks>
         public static NDExpr where(NDArray condition, NDArray x, NDExpr y) => NDExpr.Where(NDExpr.OfArgument(condition), NDExpr.OfArgument(x), y);
 
         /// <summary><c>np.select</c> of an expression: the value of the first condition that is true.</summary>
