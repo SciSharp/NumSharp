@@ -25,14 +25,13 @@ namespace NumSharp.Backends
             var t = lhs.GetTypeCode;
             if (t != rhs.GetTypeCode)
             {
-                // An int32 literal is exactly representable as a double, so the
-                // weak-int repack for int64/uint64 cannot apply. Check its range
-                // before casting, just as the full resolver does.
+                // Under NEP 50 a weak integer keeps every array dtype admitted
+                // below. Boolean promotes to intp and stays on the full path.
+                // Check the literal's range before casting, as the resolver does.
                 if (op is BinaryOp.Add or BinaryOp.Subtract or BinaryOp.Multiply &&
                     rhs.GetTypeCode == NPTypeCode.Int32 && rhs.WasPythonLiteral && rhs.ndim == 0 &&
                     lhs.ndim != 0 && lhs.Shape.IsContiguous && !lhs.WasPythonLiteral &&
-                    t is >= NPTypeCode.SByte and <= NPTypeCode.Double or NPTypeCode.Half or NPTypeCode.Complex &&
-                    np._FindCommonArrayScalarType(t, NPTypeCode.Int32) == t)
+                    t is >= NPTypeCode.SByte and <= NPTypeCode.Double or NPTypeCode.Half or NPTypeCode.Complex)
                 {
                     CheckWeakPyIntOperand(lhs, rhs, t, loopFromPromotion: true);
                     return TryScalarBroadcastBinaryOp(lhs, rhs, op, t, lhs, scalarIsRhs: true, castScalar: true);
