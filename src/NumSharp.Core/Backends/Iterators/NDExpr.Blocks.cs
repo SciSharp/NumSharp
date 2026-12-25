@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using NumSharp.Backends.Kernels;
 using NumSharp.Backends.Unmanaged.Pooling;
 
@@ -26,6 +28,12 @@ using NumSharp.Backends.Unmanaged.Pooling;
 //
 //     t = t*y + x, float64      16 operations   60 /  60     64  124 /  62     192   690 /  62
 //     t = exp(-t), float32       1 function    550 / 550      4 1275 / 605      12  2969 / 600
+//
+// HOW LONG A BLOCK IS. A part is called once a block and costs a call then, whatever it computes. A formula together with its
+// derivatives has 60 parts and passes 27 values between them. A share of the first-level cache left it 64 elements, eight vectors of
+// float32 a call, and the calls took longer than the arithmetic. So a block has at least the elements that are worth a call
+// (NDExprBlockLoop.WorthACall) as long as the second-level cache holds them easily. A million option prices with five derivatives,
+// ms: 42 -> 20 in float32, 89 -> 44 in float64.
 //
 // WHERE TO CUT (NDExprParts). Nodes are taken readers first. A node joins the part that reads it when all its readers are in
 // that one part and the part has room; otherwise it begins a part of its own, whose value the others read from memory. So a
@@ -437,6 +445,12 @@ namespace NumSharp.Backends.Iteration
         /// <param name="byElement">Compiles the expression for short inner loops, or null when the blocks serve those too.</param>
         /// <param name="fewest">The elements an inner loop needs for the blocks.</param>
         /// <returns>The loop.</returns>
+        /// <remarks>
+        ///     One of several expressions may have been divided itself. Its parts then stand in this loop's row in its place: as a loop inside
+        ///     the loop it would lay its blocks out anew for every block of this one, and tell the engine's loops among its parts that the
+        ///     whole call is one block long, for which none of them builds a table or tries its vectors. Only where the inner loops of a call
+        ///     are too short for its blocks does it stay whole, because it has a kernel of its own for those.
+        /// </remarks>
         private unsafe NDExprBlockLoop Compile(List<Part> parts, Func<NDExpr, NPTypeCode[], bool[], Compiled> compile, Func<NDInnerLoopFunc> byElement, int fewest)
         {
             // They run in the opposite order: what a part reads has run before it.
@@ -477,55 +491,169 @@ namespace NumSharp.Backends.Iteration
             else
                 writes[last] = plan.OperandCount;
 
-            var steps = new NDExprBlockLoop.Step[parts.Count];
-            var bufferOf = new int[parts.Count];
-            var bufferBytes = new List<int>();   // per buffer, the size of its elements
-            var free = new List<int>();
+            var row = new Row(this, parts, pieces, writes, readLastBy, cells, plan, streams);
+            int fewestInside = 0;
             for (int i = 0; i <= last; i++)
             {
-                var (_, _, isParam, from) = pieces[i];
-                bool engine = pieces[i].Tree is null;
-                var (kernel, parameters) = engine ? (parts[i].Way.Loop, Array.Empty<int>()) : Assemble(pieces[i], plan, compile);
-                var operands = new List<int>();
-                for (int k = 0; k < from.Length; k++)
-                {
-                    if (from[k] <= NDExprBlockLoop.FirstCell)
-                        operands.Add(from[k]);
-                    else if (from[k] < 0)
-                        operands.Add(writes[-1 - from[k]] is >= 0 and var written ? written : -1 - bufferOf[-1 - from[k]]);
-                    else if (isParam is null || !isParam[k])
-                        operands.Add(plan.Slots is null ? from[k] : plan.Slots[from[k]]);
-                }
-
-                if (writes[i] >= 0)
-                    operands.Add(writes[i]);
-                else
-                {
-                    // The result gets its buffer before this part's inputs give theirs up: a kernel must not write what it reads.
-                    int size = DirectILKernelGenerator.GetTypeSize(_types[parts[i].Root]);
-                    int at = free.FindIndex(b => bufferBytes[b] == size);
-                    if (at < 0)
-                    {
-                        bufferOf[i] = bufferBytes.Count;
-                        bufferBytes.Add(size);
-                    }
-                    else
-                    {
-                        bufferOf[i] = free[at];
-                        free.RemoveAt(at);
-                    }
-
-                    operands.Add(-1 - bufferOf[i]);
-                }
-
-                steps[i] = new NDExprBlockLoop.Step(kernel, operands.ToArray(), parameters, engine);
-                for (int k = 0; k < from.Length; k++)
-                    // An engine loop may read one value twice; its buffer is given up once.
-                    if (from[k] is < 0 and > NDExprBlockLoop.FirstCell && writes[-1 - from[k]] < 0 && readLastBy[-1 - from[k]] == i && Array.IndexOf(from, from[k]) == k)
-                        free.Add(bufferOf[-1 - from[k]]);
+                row.Kernels[i] = pieces[i].Tree is null ? (parts[i].Way.Loop, Array.Empty<int>()) : Assemble(pieces[i], plan, compile);
+                if (row.Kernels[i].Loop.Target is NDExprBlockLoop inside)
+                    fewestInside = Math.Max(fewestInside, inside.Fewest);
             }
 
-            return new NDExprBlockLoop(steps, bufferBytes.ToArray(), cells.ToArray(), byElement, fewest, streams);
+            // The same kernels in another row for the short loops, so nothing is compiled twice.
+            return fewestInside == 0 || byElement is not null
+                ? row.LayOut(keepsDivided: false, byElement, fewest)
+                : row.LayOut(keepsDivided: false, () => row.LayOut(keepsDivided: true, null, 0).Run, fewestInside);
+        }
+
+        /// <summary>
+        ///     The compiled parts in the order they run. Laying them out gives every value that passes between two of them a buffer.
+        /// </summary>
+        private sealed class Row
+        {
+            private readonly NDExprParts _division;
+            private readonly List<Part> _parts;
+            private readonly Piece[] _pieces;
+            private readonly int[] _writes;
+            private readonly int[] _readLastBy;
+            private readonly List<NDExprBlockLoop.Cell> _numbers;
+            private readonly NDExprParamPlan _plan;
+            private readonly int _streams;
+
+            /// <summary>Per part, its kernel, and the slots of the expression's parameter block that it reads.</summary>
+            internal readonly (NDInnerLoopFunc Loop, int[] Parameters)[] Kernels;
+
+            /// <summary>Collects what is known of the parts; <see cref="Kernels"/> is filled afterwards.</summary>
+            /// <param name="division">The division they belong to.</param>
+            /// <param name="parts">The parts, each behind the parts it reads.</param>
+            /// <param name="pieces">Per part, its expression and where its operands come from.</param>
+            /// <param name="writes">Per part, the operand of the iterator it writes, or -1.</param>
+            /// <param name="readLastBy">Per part, the last one that reads its value.</param>
+            /// <param name="numbers">The numbers that the engine's loops read.</param>
+            /// <param name="plan">The parameter plan of the expression's inputs.</param>
+            /// <param name="streams">For several expressions, the bytes of one element of every array they read and write; 0 for
+            ///     one.</param>
+            internal Row(NDExprParts division, List<Part> parts, Piece[] pieces, int[] writes, int[] readLastBy, List<NDExprBlockLoop.Cell> numbers,
+                NDExprParamPlan plan, int streams)
+            {
+                _division = division;
+                _parts = parts;
+                _pieces = pieces;
+                _writes = writes;
+                _readLastBy = readLastBy;
+                _numbers = numbers;
+                _plan = plan;
+                _streams = streams;
+                Kernels = new (NDInnerLoopFunc, int[])[parts.Count];
+            }
+
+            /// <summary>Lays the parts out as one loop.</summary>
+            /// <param name="keepsDivided">Whether a part that was divided itself stays a loop inside this one; otherwise its parts stand
+            ///     in the row in its place.</param>
+            /// <param name="forShort">Makes the loop for inner loops that are too short, or null when this one serves those too.</param>
+            /// <param name="fewest">The elements that are not too few.</param>
+            /// <returns>The loop.</returns>
+            internal NDExprBlockLoop LayOut(bool keepsDivided, Func<NDInnerLoopFunc> forShort, int fewest)
+            {
+                var steps = new List<NDExprBlockLoop.Step>();
+                var numbers = new List<NDExprBlockLoop.Cell>(_numbers);
+                var buffers = new Buffers();
+                var bufferOf = new int[_parts.Count];
+                for (int i = 0; i < _parts.Count; i++)
+                {
+                    var (_, _, isParam, from) = _pieces[i];
+                    var operands = new List<int>();
+                    for (int k = 0; k < from.Length; k++)
+                    {
+                        if (from[k] <= NDExprBlockLoop.FirstCell)
+                            operands.Add(from[k]);
+                        else if (from[k] < 0)
+                            operands.Add(_writes[-1 - from[k]] is >= 0 and var written ? written : -1 - bufferOf[-1 - from[k]]);
+                        else if (isParam is null || !isParam[k])
+                            operands.Add(_plan.Slots is null ? from[k] : _plan.Slots[from[k]]);
+                    }
+
+                    // The result gets its buffer before this part's inputs give theirs up: a kernel must not write what it reads.
+                    operands.Add(_writes[i] >= 0
+                        ? _writes[i]
+                        : -1 - (bufferOf[i] = buffers.Take(DirectILKernelGenerator.GetTypeSize(_division._types[_parts[i].Root]))));
+
+                    var (loop, parameters) = Kernels[i];
+                    if (!keepsDivided && loop.Target is NDExprBlockLoop divided)
+                        Insert(divided, operands, parameters, steps, numbers, buffers);
+                    else
+                        steps.Add(new NDExprBlockLoop.Step(loop, operands.ToArray(), parameters, _pieces[i].Tree is null));
+                    for (int k = 0; k < from.Length; k++)
+                        // An engine loop may read one value twice; its buffer is given up once.
+                        if (from[k] is < 0 and > NDExprBlockLoop.FirstCell && _writes[-1 - from[k]] < 0 && _readLastBy[-1 - from[k]] == i && Array.IndexOf(from, from[k]) == k)
+                            buffers.GiveUp(bufferOf[-1 - from[k]]);
+                }
+
+                return new NDExprBlockLoop(steps.ToArray(), buffers.Sizes, numbers.ToArray(), forShort, fewest, _streams);
+            }
+
+            /// <summary>Puts the parts of a divided part into the row in its place. Its operands, buffers, numbers and slots get the
+            ///     names they have there.</summary>
+            /// <param name="divided">The part's own loop.</param>
+            /// <param name="operands">What each of its iterator operands is in the row.</param>
+            /// <param name="parameters">What each slot of its parameter block is in the expression's.</param>
+            /// <param name="steps">The row; receives its parts.</param>
+            /// <param name="numbers">The numbers that the engine's loops read; receives its own.</param>
+            /// <param name="buffers">The buffers; its own are free again when its last part has run.</param>
+            private static void Insert(NDExprBlockLoop divided, List<int> operands, int[] parameters, List<NDExprBlockLoop.Step> steps, List<NDExprBlockLoop.Cell> numbers,
+                Buffers buffers)
+            {
+                var own = Array.ConvertAll(divided.BufferBytes.ToArray(), buffers.Take);
+                int firstNumber = numbers.Count;
+                foreach (var cell in divided.Cells)
+                    numbers.Add(cell with
+                    {
+                        // What computes a number is handed arrays that it never reads. A buffer has no address yet when it runs, so any array
+                        // of the iterator stands in for one.
+                        Operands = cell.Operands is null ? null : Array.ConvertAll(cell.Operands, operand => Math.Max(0, NameOf(operand))),
+                        Parameters = Array.ConvertAll(cell.Parameters, slot => parameters[slot]),
+                    });
+                foreach (var step in divided.Steps)
+                    steps.Add(step with { Operands = Array.ConvertAll(step.Operands, NameOf), Parameters = Array.ConvertAll(step.Parameters, slot => parameters[slot]) });
+                foreach (int buffer in own)
+                    buffers.GiveUp(buffer);
+
+                int NameOf(int operand) => operand >= 0 ? operands[operand]
+                    : operand <= NDExprBlockLoop.FirstCell ? operand - firstNumber
+                    : -1 - own[-1 - operand];
+            }
+        }
+
+        /// <summary>The buffers of a loop over blocks, each for values of one size, taken again when nothing reads them any more.</summary>
+        private sealed class Buffers
+        {
+            private readonly List<int> _bytes = new();   // per buffer, the size of its elements
+            private readonly List<int> _free = new();    // the one given up last stands last
+
+            /// <summary>Per buffer, the size of its elements.</summary>
+            internal int[] Sizes => _bytes.ToArray();
+
+            /// <summary>Takes a buffer.</summary>
+            /// <param name="size">The size of its elements.</param>
+            /// <returns>Its number: the free one that was given up last, which is most likely to be in the first-level cache still, or a
+            ///     new one.</returns>
+            internal int Take(int size)
+            {
+                int at = _free.FindLastIndex(buffer => _bytes[buffer] == size);
+                if (at < 0)
+                {
+                    _bytes.Add(size);
+                    return _bytes.Count - 1;
+                }
+
+                int buffer = _free[at];
+                _free.RemoveAt(at);
+                return buffer;
+            }
+
+            /// <summary>Gives a buffer up: everything that reads its value has run.</summary>
+            /// <param name="buffer">Its number.</param>
+            internal void GiveUp(int buffer) => _free.Add(buffer);
         }
 
         /// <summary>Compiles a part, and finds what its prologue loads in the expression's parameter block.</summary>
@@ -684,10 +812,26 @@ namespace NumSharp.Backends.Iteration
         /// <summary>How an operand names a cell: this for cell 0, one less for each further one. No buffer has such a number.</summary>
         internal const int FirstCell = -(1 << 24);
 
+        /// <summary>The loops that the parts' kernels have for one set of strides (<see cref="LoopsFor"/>).</summary>
+        /// <param name="Strides">Per operand of the iterator, the bytes from one element to the next.</param>
+        /// <param name="Loops">Per part, its loop.</param>
+        private sealed record Chosen(long[] Strides, NDInnerLoopFunc[] Loops);
 
         /// <summary>What the buffers of one block may take together: half of the smallest first-level cache, which the arrays the
         ///     expression reads want too. Anything from 4 to 64 KB measured the same.</summary>
         private const int ScratchBytes = 16384;
+
+        /// <summary>
+        ///     The elements a block has wherever the second-level cache holds them easily. A part is called once a block, which costs
+        ///     some 10 ns, and computes a float32 in 0.1: over the 64 elements that the values of a formula with 24 of them leave of the
+        ///     first-level cache, the calls took longer than the arithmetic. From here on they do not show: 512 to 2,048 elements take
+        ///     the same time, over arrays from memory and over ones in the caches.
+        /// </summary>
+        private const int WorthACall = 512;
+
+        /// <summary>What a block may take for the sake of <see cref="WorthACall"/>: a quarter of the smallest second-level cache. Most
+        ///     values are read soon after they were written, so few of them really come from there.</summary>
+        private const int NearBytes = 65536;
 
         /// <summary>The most elements of a block, however small they are.</summary>
         private const int MaxBlock = 2048;
@@ -714,6 +858,15 @@ namespace NumSharp.Backends.Iteration
         /// <summary>The parts in the order they run.</summary>
         internal ReadOnlySpan<Step> Steps => _steps;
 
+        /// <summary>Per buffer, the size of its elements.</summary>
+        internal ReadOnlySpan<int> BufferBytes => _bufferBytes;
+
+        /// <summary>The numbers that loops of the engine among the parts read.</summary>
+        internal ReadOnlySpan<Cell> Cells => _cells;
+
+        /// <summary>The elements of a block; no limit where nothing passes from one part to another.</summary>
+        internal long BlockElements => _block;
+
         /// <summary>The elements an inner loop needs for the parts; a shorter one is computed one element after another, by a kernel
         ///     compiled when the first is met. 0 where the parts serve every length.</summary>
         internal int Fewest => _byElement is null ? 0 : _fewest;
@@ -725,7 +878,10 @@ namespace NumSharp.Backends.Iteration
         private readonly int[] _bufferBytes;   // per buffer, the size of its elements
         private readonly long _block;
         private readonly int _operands;        // over all steps
-        private readonly int _parameters;      // the most one step or cell has
+        private readonly int _parameters;      // over all steps, or the most a cell has
+        private readonly int _arrays;          // the iterator's operands that a step names
+        private readonly (int Operand, int Parameter)[] _first;   // per step, where its operands and parameters begin; no parameter: a loop of the engine
+        private Chosen _chosen;
 
         /// <summary>Lays the blocks out.</summary>
         /// <param name="steps">The parts in the order they run; the last one writes the iterator's output, or each of several
@@ -744,16 +900,22 @@ namespace NumSharp.Backends.Iteration
             _cells = cells;
             // It may be compiled on whichever thread meets the first short loop, with little stack left.
             _byElement = byElement is null ? null : new Lazy<NDInnerLoopFunc>(() => NDExprStack.WithRoom(byElement));
-            int together = 0;
+            int element = streams;   // the bytes that one element takes in all of them
             foreach (int size in bufferBytes)
-                together += size;
+                element += size;
             // One loop of the engine has nothing to keep in the cache for the next one: it takes everything at once.
-            _block = together + streams == 0 ? long.MaxValue
-                : Math.Clamp((streams == 0 ? ScratchBytes : TupleBytes) / (together + streams), ElementGranularity, MaxBlock) / ElementGranularity * ElementGranularity;
-            foreach (var step in steps)
+            _block = element == 0 ? long.MaxValue
+                : Math.Clamp(Math.Max((streams == 0 ? ScratchBytes : TupleBytes) / element, Math.Min(WorthACall, NearBytes / element)), ElementGranularity, MaxBlock)
+                  / ElementGranularity * ElementGranularity;
+            _first = new (int, int)[steps.Length];
+            for (int s = 0; s < steps.Length; s++)
             {
+                var step = steps[s];
+                _first[s] = (_operands, step.IsEngine ? -1 : _parameters);
                 _operands += step.Operands.Length;
                 _parameters += step.Parameters.Length;
+                foreach (int operand in step.Operands)
+                    _arrays = Math.Max(_arrays, operand + 1);
             }
 
             foreach (var cell in cells)
@@ -841,6 +1003,29 @@ namespace NumSharp.Backends.Iteration
             RunBlocks(dataptrs, strides, count, aux, block, tables, (byte*)Align((long)scratch));
         }
 
+        /// <summary>
+        ///     The loop of each part. A kernel has one for every pattern of strides (DirectILKernelGenerator.FusedLoop.cs), and the
+        ///     strides are the same in all blocks of a call, and in nearly all calls, so it is chosen here once and not by every kernel
+        ///     for every block.
+        /// </summary>
+        /// <param name="strides">The strides of the iterator's operands.</param>
+        /// <param name="steps">The strides of every part's operands, one part after the other.</param>
+        /// <returns>Per part, its loop: the kernel itself for a loop of the engine.</returns>
+        private NDInnerLoopFunc[] LoopsFor(long* strides, long* steps)
+        {
+            var latest = Volatile.Read(ref _chosen);
+            var now = new ReadOnlySpan<long>(strides, _arrays);
+            if (latest is not null && now.SequenceEqual(latest.Strides))
+                return latest.Loops;
+
+            var loops = new NDInnerLoopFunc[_steps.Length];
+            for (int s = 0; s < loops.Length; s++)
+                loops[s] = _steps[s].Kernel.Target is DirectILKernelGenerator.FusedLoop fused ? fused.MethodFor(steps + _first[s].Operand) : _steps[s].Kernel;
+            // Two threads may both store theirs, and one is forgotten.
+            Volatile.Write(ref _chosen, new Chosen(now.ToArray(), loops));
+            return loops;
+        }
+
         /// <summary>Runs every part over every block.</summary>
         /// <param name="dataptrs">The operands' addresses.</param>
         /// <param name="strides">The operands' byte steps.</param>
@@ -859,8 +1044,17 @@ namespace NumSharp.Backends.Iteration
             for (int c = 0; c < _cells.Length; c++)
                 Fill(_cells[c], cells + c * (long)NDExprParamPlan.SlotBytes, dataptrs, aux, parameters);
 
+            // Where each buffer lies, added up once: hundreds of parts have as many buffers, and each is an operand of several.
+            Span<long> places = _bufferBytes.Length <= 64 ? stackalloc long[_bufferBytes.Length] : new long[_bufferBytes.Length];
+            long place = tables;
+            for (int b = 0; b < places.Length; b++)
+            {
+                places[b] = place;
+                place += Align(block * _bufferBytes[b]);
+            }
+
             int k = 0, p = 0;
-            foreach (var step in _steps)
+            foreach (ref readonly var step in _steps.AsSpan())
             {
                 foreach (int operand in step.Operands)
                 {
@@ -878,10 +1072,7 @@ namespace NumSharp.Backends.Iteration
                     else
                     {
                         int buffer = -1 - operand;
-                        long offset = tables;
-                        for (int b = 0; b < buffer; b++)
-                            offset += Align(block * _bufferBytes[b]);
-                        at[k] = scratch + offset;
+                        at[k] = scratch + places[buffer];
                         steps[k] = _bufferBytes[buffer];
                         advance[k] = 0;   // every block writes it anew
                     }
@@ -894,18 +1085,24 @@ namespace NumSharp.Backends.Iteration
                         (byte*)aux + (long)parameter * NDExprParamPlan.SlotBytes, NDExprParamPlan.SlotBytes);
             }
 
-            for (long done = 0; done < count; done += block)
+            var loops = LoopsFor(strides, steps);
+            var first = _first;
+            for (long done = 0; ;)
             {
                 long elements = Math.Min(block, count - done);
-                k = p = 0;
-                foreach (var step in _steps)
+                for (int s = 0; s < loops.Length; s++)
                 {
-                    step.Kernel(at + k, steps + k, elements, step.IsEngine ? &count : parameters + (long)p * NDExprParamPlan.SlotBytes);
-                    k += step.Operands.Length;
-                    p += step.Parameters.Length;
+                    var (operand, parameter) = first[s];
+                    loops[s](at + operand, steps + operand, elements, parameter < 0 ? &count : parameters + parameter * (long)NDExprParamPlan.SlotBytes);
                 }
 
-                for (k = 0; k < _operands; k++)
+                done += elements;
+                if (done >= count)
+                    return;
+                k = 0;
+                for (; k <= _operands - Vector<long>.Count; k += Vector<long>.Count)
+                    (Vector.Load((long*)at + k) + Vector.Load(advance + k)).Store((long*)at + k);
+                for (; k < _operands; k++)
                     at[k] = (byte*)at[k] + advance[k];
             }
         }

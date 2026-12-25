@@ -547,7 +547,12 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
 - NO KERNEL HAS TWO OUTPUTS. Each expression is a part with the kernel it would have alone, and so is every value that several of them
   read (`NDExprParts.CompileTuple`); the parts take turns over blocks (`NDExprBlockLoop`), and one may read another's result where it was
   written. A block takes a quarter of the first-level cache with ALL its streams (`TupleBytes`, measured: over arrays from memory that
-  is a fifth faster than most of the cache).
+  is a fifth faster than most of the cache), but never fewer elements than a call of a kernel is worth (`WorthACall`, 512) while they
+  take at most 64 KB (`NearBytes`).
+- THE PARTS STAND IN ONE ROW. An expression that was divided itself gives its parts to the row (`NDExprParts.Row.Insert`): as a loop inside
+  the loop it laid its blocks out again for every block, and told the engine's loops that the call is one block long, for which they try
+  neither tables nor vectors. It stays whole in a second row alone, for inner loops too short for its blocks (`Fewest`). The loop that a
+  kernel has for the strides is chosen once per call (`LoopsFor`, kept for the next call), not once per block.
 - An `out=` that is an operand is written in place when no part reads that operand afterwards (`MayWriteOver`); any other overlap gets an
   array that stands in for it until all is computed (`TupleCall.StandInFor`).
 - The order is NumPy's: the statements of the first expression, that expression, the statements of the next

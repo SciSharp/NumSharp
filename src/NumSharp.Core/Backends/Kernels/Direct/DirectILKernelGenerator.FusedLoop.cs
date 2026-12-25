@@ -164,10 +164,11 @@ namespace NumSharp.Backends.Kernels
             /// <param name="aux">The parameter block the prologue reads, or null.</param>
             internal void Run(void** dataptrs, long* strides, long count, void* aux) => MethodFor(strides)(dataptrs, strides, count, aux);
 
-            /// <summary>The method for a set of strides, compiled now if no call has needed it.</summary>
+            /// <summary>The method for a set of strides, compiled now if no call has needed it. Who calls the kernel many times over one
+            ///     set asks once and calls the method.</summary>
             /// <param name="strides">Per operand, the bytes from one element to the next.</param>
             /// <returns>A method that is right for these strides, and for others only by accident.</returns>
-            private NDInnerLoopFunc MethodFor(long* strides)
+            internal NDInnerLoopFunc MethodFor(long* strides)
             {
                 var run = _elementBytes;
                 int nIn = run.Length - 1;

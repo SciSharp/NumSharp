@@ -336,6 +336,161 @@ namespace NumSharp.Tests.Backends.Iterators
             Outcome(() => np.evaluate(Three(0.7))).Should().Be(Outcome(() => OneByOne(Three(0.7))));
         }
 
+        /// <summary>A formula of many values that read each other, like one with its derivatives.</summary>
+        /// <param name="rng">The source.</param>
+        /// <param name="leaves">What it reads, numbers of at most 2: none of its values overflows.</param>
+        /// <param name="values">How many values.</param>
+        /// <param name="results">How many of the last ones to give.</param>
+        /// <returns>Those.</returns>
+        private static NDExpr[] Formula(System.Random rng, NDExpr[] leaves, int values, int results)
+        {
+            var pool = new List<NDExpr>(leaves);
+            for (int i = 0; i < values; i++)
+            {
+                // Mostly recent ones, so that the formula is deep and its values are shared.
+                NDExpr a = pool[System.Math.Max(0, pool.Count - 1 - rng.Next(9))], b = pool[System.Math.Max(0, pool.Count - 1 - rng.Next(9))], leaf = leaves[rng.Next(leaves.Length)];
+                pool.Add(rng.Next(12) switch
+                {
+                    0 or 1 => a * leaf,
+                    2 => a + b,
+                    3 => a - leaf * (rng.Next(1, 40) * 0.07),
+                    4 => a / (NDExpr.Abs(b) + 1),
+                    5 => NDExpr.Exp(-NDExpr.Abs(a)),
+                    6 => NDExpr.Log(NDExpr.Abs(a) + 1),
+                    7 => NDExpr.Sqrt(NDExpr.Abs(b)),
+                    8 => NDExpr.Where(a > b, a, leaf * 2),
+                    9 => NDExpr.Tanh(a) * b,
+                    10 => NDExpr.Hypot(NDExpr.Log(NDExpr.Abs(b) + 1), rng.Next(1, 9) * 0.3),   // a number that a loop of the engine reads
+                    _ => NDExpr.Square(leaf) - a,
+                });
+            }
+
+            return pool.Skip(pool.Count - results).ToArray();
+        }
+
+        /// <summary>
+        ///     A formula with dozens of shared values is one row of kernels, those of an expression that was divided itself among them, and
+        ///     its blocks have the elements that a call of a kernel is worth. Loops inside the loop over 64 elements, which this was before,
+        ///     took twice as long as the arithmetic.
+        /// </summary>
+        /// <param name="type">The dtype: in float64 the engine computes the functions, so that every expression with one is divided.</param>
+        [NDScoped]
+        [TestMethod]
+        [DataRow(NPTypeCode.Single)]
+        [DataRow(NPTypeCode.Double)]
+        public void ALargeFormula_IsOneRowOfParts(NPTypeCode type)
+        {
+            NDArray Some(int k) => ((np.arange(3000) * (7 + k) % 101) / 51.0 - 1).astype(type);
+            var exprs = Formula(new System.Random(5), new NDExpr[] { Some(0), Some(1), Some(2), Some(3) }, 70, 6);
+            var loop = (NDExprBlockLoop)new TupleNode(exprs).GetProgram(null).Kernel.Target;
+            using var scope = new AssertionScope();
+            loop.Parts.Should().BeGreaterThan(25);
+            loop.Steps.ToArray().Should().NotContain(step => step.Kernel.Target is NDExprBlockLoop, "a loop inside would lay its blocks out anew for every block");
+            loop.Steps.ToArray().Count(step => step.IsEngine).Should().BeGreaterThan(type == NPTypeCode.Double ? 8 : 0, "np.hypot is a loop of the engine, in float64 every function");
+            loop.BlockElements.Should().BeInRange(256, 512, "of {0} buffers", loop.BufferBytes.Length);
+            loop.BufferBytes.Length.Should().BeLessThan(loop.Parts, "a buffer is taken again when nothing reads it any more");
+
+            // Two expressions with little between them stay in the first-level cache, which holds more of their elements than that.
+            var few = (NDExprBlockLoop)new TupleNode(new[] { (NDExpr)Some(0) + 1, (NDExpr)Some(1) * 2 }).GetProgram(null).Kernel.Target;
+            few.BlockElements.Should().BeGreaterThanOrEqualTo(12288 / (4 * type.SizeOf()) / 64 * 64);
+        }
+
+        /// <summary>
+        ///     Large formulas over every length around a vector, a block, and the few elements that a loop of its own is for; over dense
+        ///     arrays, steps, reversed ones and repeated numbers; into fresh arrays and over what they read.
+        /// </summary>
+        /// <param name="type">The dtype.</param>
+        [NDScoped]
+        [TestMethod]
+        [DataRow(NPTypeCode.Single)]
+        [DataRow(NPTypeCode.Double)]
+        public void LargeFormulas_AreTheirExpressionsAlone(NPTypeCode type)
+        {
+            var rng = new System.Random(77);
+            int passes = 0, inPlace = 0;
+            using var scope = new AssertionScope();
+            foreach (int n in new[] { 1, 2, 3, 7, 8, 9, 15, 16, 17, 25, 26, 27, 31, 63, 64, 65, 255, 383, 384, 385, 447, 448, 449, 511, 512, 513, 895, 1000, 1024, 1537, 5000 })
+                for (int round = 0; round < 6; round++)
+                {
+                    int seed = rng.Next(), values = rng.Next(12, 70), results = rng.Next(2, 7);
+                    NDArray Leaf(int k)
+                    {
+                        NDArray all = ((np.arange(2 * n) * (7 + k) % 101) / 51.0 - 1).astype(type);
+                        return round == 0 ? all[$":{n}"].copy() : rng.Next(6) switch
+                        {
+                            0 or 1 or 2 => all[$":{n}"].copy(),
+                            3 => all["::2"],
+                            4 => all[$":{n}"].copy()["::-1"],
+                            _ => np.broadcast_to(all["1:2"], new Shape(n)),
+                        };
+                    }
+
+                    NDArray[] leaves = Enumerable.Range(0, 4).Select(Leaf).ToArray();
+                    if (leaves.All(leaf => !leaf.Shape.IsWriteable))
+                        leaves[0] = np.array(leaves[0], copy: true);
+                    NDExpr[] Over() => Formula(new System.Random(seed), leaves.Select(leaf => (NDExpr)leaf).ToArray(), values, results);
+                    NDArray[] expected = OneByOne(Over());
+                    string what = $"{type}, {n} elements, round {round}, {values} values, seed {seed}";
+                    int before = NDExpr.TuplePasses;
+                    var fresh = np.evaluate(Over());
+                    passes += NDExpr.TuplePasses - before;
+                    for (int i = 0; i < results; i++)
+                        Text(fresh[i]).Should().Be(Text(expected[i]), "result {0} of {1}", i, what);
+
+                    // Over the arrays it reads, each at most once.
+                    NDArray[] into = leaves.Where(leaf => leaf.Shape.IsWriteable).Concat(new NDArray[results]).Take(results).ToArray();
+                    int standIns = NDExpr.TupleStandIns;
+                    np.evaluate(Over(), @out: into);
+                    inPlace += into.Count(array => array is not null) - (NDExpr.TupleStandIns - standIns);
+                    for (int i = 0; i < results; i++)
+                        if (into[i] is not null)
+                            into[i].copy('C').tobytes().Should().Equal(expected[i].copy('C').tobytes(), "out {0} of {1}", i, what);
+                }
+
+            passes.Should().BeGreaterThan(150);
+            inPlace.Should().BeGreaterThan(50, "some results are written while the rest is still computed");
+        }
+
+        /// <summary>
+        ///     The loop of each part is chosen for the strides of a call and kept for the next one. Threads that evaluate one program over
+        ///     arrays of different strides at the same time each get their own.
+        /// </summary>
+        [NDScoped]
+        [TestMethod]
+        public void Threads_WithOtherStrides_ShareAProgram()
+        {
+            const int n = 700;
+            NDExpr x = NDExpr.Input(0), y = NDExpr.Input(1), long1 = x;
+            for (int i = 0; i < 40; i++)
+                long1 = i % 3 == 0 ? long1 * 0.5 + y : long1 - x * y;
+            var exprs = new[] { long1, long1 * 2 - y, NDExpr.Sqrt(NDExpr.Abs(long1)) };
+            NDArray all = (np.arange(2 * n) * 7 % 101) / 51.0 - 1;
+            var layouts = new[]
+            {
+                new[] { all[$":{n}"].copy(), all[$"{n}:"].copy() }, new[] { all["::2"], all["1::2"] }, new[] { all[$":{n}"]["::-1"], all[$"{n}:"].copy() },
+                new[] { np.broadcast_to(all["3:4"], new Shape(n)), all[$"{n}:"].copy() },
+            };
+            string[] expected = layouts.Select(operands => string.Join("\n", np.evaluate(exprs, operands.Select(o => o.copy()).ToArray()).Select(r => Convert.ToHexString(r.tobytes())))).ToArray();
+            var wrong = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            var threads = Enumerable.Range(0, 6).Select(t => new System.Threading.Thread(() =>
+            {
+                for (int i = 0; i < 300; i++)
+                {
+                    int k = (i * (t + 1) + t) % layouts.Length;
+                    var results = np.evaluate(exprs, layouts[k]);
+                    if (string.Join("\n", results.Select(r => Convert.ToHexString(r.tobytes()))) != expected[k])
+                        wrong.Enqueue($"thread {t}, turn {i}, layout {k}");
+                    foreach (var result in results)
+                        result.Dispose();
+                }
+            })).ToArray();
+            foreach (var thread in threads)
+                thread.Start();
+            foreach (var thread in threads)
+                thread.Join();
+            wrong.Should().BeEmpty();
+        }
+
         /// <summary>
         ///     Expressions that are evaluated together again and again are one tuple, which knows its program. It is theirs in that order
         ///     alone, follows arrays that change under it, and keeps nobody's arrays alive: the first expression may outlive the others.
