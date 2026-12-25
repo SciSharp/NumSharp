@@ -1107,8 +1107,11 @@ namespace NumSharp.Tests
         ///     It reads below its own frame and must not make room there: while a <c>stackalloc</c> of the region goes down page
         ///     by page, a collection on another thread suspends this one, and what the runtime then puts on the stack looks like
         ///     a call that had written megabytes deep (one run in ten of the whole suite, before 2026-12-23).
+        ///     <para>It is optimized from its first call for the same reason: a loop that is not calls into the runtime now and then,
+        ///     which saves the registers in the region that the loop has yet to read (7 KB with AVX-512, twice what the measured
+        ///     calls wrote).</para>
         /// </remarks>
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
         private static unsafe long StackWritten(byte* region, int bytes)
         {
             // region[0] is the deepest byte: the first one that lost the sentinel bounds what the calls wrote.

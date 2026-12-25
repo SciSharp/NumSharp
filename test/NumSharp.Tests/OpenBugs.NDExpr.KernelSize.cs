@@ -53,14 +53,16 @@ namespace NumSharp.Tests
         /// <exception cref="Exception">The assertion framework's failure exception when a formula's vectors go to the
         ///     stack.</exception>
         /// <remarks>
-        ///     A call writes some 4.5 KB for every formula, most of it the managed calls above the kernel. A garbage collection or a
-        ///     refill of the buffer pool on the measuring thread writes deeper, never less deep, so the smallest of a few
-        ///     measurements is the call's own and does not depend on what other tests do meanwhile. Each formula is compared
-        ///     with a small tree of its own form, since a streamed reduction stacks its block buffers too, and the numbers of its
-        ///     literals, 16 bytes each and written once, are not the kernel's. The arrays are long enough for the blocks of a divided
-        ///     formula to come from the buffer pool: those of short rows are on the stack on purpose.
+        ///     A call writes some 3.5 KB for every formula, most of it the managed calls above the kernel. The loop over the parts of a
+        ///     large formula, while the JIT has not optimized it, calls into the runtime now and then, which saves all registers: 7 KB
+        ///     more. The JIT puts that off as long as other tests compile new methods, so the test runs alone and evaluates often enough
+        ///     first. A garbage collection or a refill of the buffer pool on the measuring thread writes deeper, never less deep, so
+        ///     the smallest of a few measurements is the call's own. Each formula is compared with a small tree of its own form, since
+        ///     a streamed reduction stacks its block buffers too, and the numbers of its literals, 16 bytes each and written once, are
+        ///     not the kernel's. The arrays are long enough for the blocks of a divided formula to come from the buffer pool: those of
+        ///     short rows are on the stack on purpose.
         /// </remarks>
-        [TestMethod]
+        [TestMethod, DoNotParallelize]
         public void EverydayFormula_KeepsItsVectorsInRegisters()
         {
             const int Slack = 1536;   // the buffer pool's calls among it: spilled vectors take 5 KB and more
@@ -80,6 +82,15 @@ namespace NumSharp.Tests
                     for (int i = 0; i < 6 && least > enough; i++)
                         least = System.Math.Min(least, OpenBugsNDExprReviewTests.StackBytesWrittenBy(() => np.evaluate(tree).Dispose()));
                     return least;
+                }
+
+                // A method is optimized after 30 calls, 30 more that count its branches, and each time 100 ms without a new method.
+                for (int turn = 0; turn < 4; turn++)
+                {
+                    foreach (var tree in new[] { SumOf(3), SumOf(32), NDExpr.Mean(v[0] * v[1]) })
+                        for (int i = 0; i < 40; i++)
+                            np.evaluate(tree).Dispose();
+                    System.Threading.Thread.Sleep(150);
                 }
 
                 long small = Stack(SumOf(3)), smallMean = Stack(NDExpr.Mean(v[0] * v[1])), smallFloat = Stack(NDExpr.Exp(singles[0]));
