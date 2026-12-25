@@ -14,7 +14,7 @@ With this update, NumSharp moves a giant leap towards stable and optimized paths
 - **Formulas in NumPy's spelling** - given `NDExpr x = a`, standardize a whole array with `np.evaluate((x - np.mean(x)) / np.std(x))`. A reduction can stand anywhere in the formula. An expression can return several arrays and share work between them.
 - **New documentation** - the Articles section with the whole NumSharp series (eight articles), Karpathy's microGPT side by side with its C# twin, the new home page and a Casts and conversions page.
 - **np.evaluate/NDExpr** - 265 overloads of `np` and `np.strings` build a formula when an operand is an `NDExpr`. Calls over arrays alone still compute immediately.
-- **1,160,489 NumPy 2.5.4 oracle test cases** (0.81.0 had 1,122,248) and **22,374 test methods** (0.81.0 had 21,115).
+- **1,177,500 NumPy 2.5.4 oracle test cases** (0.81.0 had 1,122,248) and **22,402 test methods** (0.81.0 had 21,115).
 
 #### Performance Improvements
 
@@ -85,7 +85,7 @@ Geometric means by operation on .NET 8 and 10, each against its study’s earlie
 ### 📊 Dashboards & Docs
 
 - **[Supported Features Dashboard](https://scisharp.github.io/NumSharp/docs/coverage-support-dashboard.html)** - 538 / 559 headline APIs available (96.2%), 539 with oracle evidence, and 2,747 / 3,908 across the whole catalog (70.3%). The dashboard counts an extra overload as a signature difference. Adding `NDExpr` overloads to 143 previously exact matches brings the exact-signature count from 368 to 225.
-- **[Tests & Oracle Dashboard](https://scisharp.github.io/NumSharp/docs/tests-oracle-dashboard.html)** - 1,160,489 committed NumPy 2.5.4 oracle test cases over 1,455 operations and 22,374 test method declarations.
+- **[Tests & Oracle Dashboard](https://scisharp.github.io/NumSharp/docs/tests-oracle-dashboard.html)** - 1,177,500 committed NumPy 2.5.4 oracle test cases over 1,455 operations and 22,402 test method declarations.
 - **[Benchmark Dashboard](https://scisharp.github.io/NumSharp/docs/benchmarks-dashboard.html)** - benchmark evidence for 441 of 520 benchmarkable APIs, as in 0.81.0.
 - **[Documentation site](https://scisharp.github.io/NumSharp/)** - new pages and sections.
   - [Home page](https://scisharp.github.io/NumSharp/) - "Write NumPy in C#." over a NumPy / C# editor whose Pick / Crazier picker steps through real programs by topic, each pair printing the same bytes under NumPy and NumSharp, then the interactive integrations picture and a documentation map.
@@ -341,7 +341,7 @@ Geometric means by operation on .NET 8 and 10, each against its study’s earlie
   - `argmax` and `argmin` of text check the exact shape of `out=` and raise NumPy's error.
 - Text to decimal parses the exact decimal on every route (`astype`, `np.array(texts, decimal)`, element stores, the `(decimal)` cast of a text scalar). "0.3" is 0.3 (it was 0.2999999999999999888977697537), "1.50" keeps its scale and `decimal.MaxValue`'s text parses (it raised `OverflowException`).
 - A disposed array refuses every conversion out of it - the new casts, `(Array)`, `(string)` and the implicit `NDArray<T>` to `ArraySlice<T>`, `NDArray` to `NDMaskedArray` and to `NDExpr` - with `ObjectDisposedException` (they read whatever array reused the buffer). The scalar casts stay unchecked for speed.
-- Machines without AVX or SIMD - float sums and means keep NumPy's pairwise tree (`np.nansum` of a long run of 1e20, 1, -1e20, ... is NumPy's 306), integer sums and products along an axis wrap at the integer's width (they accumulated in double, saturating on overflow and losing bits past 2^53), shifts and the polynomial helpers run their scalar loops, and `np.square` of a complex NaN keeps NumPy's sign and payload. The oracle passes with AVX-512 off, 512-bit vectors preferred, AVX off and hardware intrinsics off.
+- Machines without AVX or SIMD - float sums and means keep NumPy's pairwise tree (`np.nansum` of a long run of 1e20, 1, -1e20, ... is NumPy's 306), integer sums and products along an axis wrap at the integer's width (they accumulated in double, saturating on overflow and losing bits past 2^53), shifts and the polynomial helpers run their scalar loops, and `np.square` and `np.reciprocal` of a complex NaN keep NumPy's sign and payload. The oracle passes at every CPU level, from AVX-512 down to no SIMD.
 - float16 `np.log` of a negative number or -inf (and of the int8 inputs that promote to float16) is NumPy's NaN `0xfe00` on Linux .NET 8, where `Half.Log` returned `0x7e00`.
 - `np.tri` with a text dtype spells NumPy's `True` / `False` at the requested width (the dtype was reduced to its storage type).
 - `np.isnan`, `np.isinf` and `np.isfinite` of an integer array with length-1 axes give the fresh result NumPy's C strides (an F-allocated (2, 1, 1) input passed its singleton strides on).
@@ -362,6 +362,7 @@ Geometric means by operation on .NET 8 and 10, each against its study’s earlie
 - `np.einsum` calls that sum nothing follow NumPy's own loop bit for bit. `-0.0 * 1.0` gives `0.0`, complex products are rounded one by one and three float16 operands are multiplied in float32.
 - `array << matrix` and `array >> matrix` give a matrix. `np.array_repr`, `np.array_str` and `np.array2string` print a matrix as `matrix(...)` and a chararray without its trailing blanks.
 - `np.gcd` and `np.lcm` name a C# number's class as NumPy does when they have no loop for the other operand (`_PyLongDType`, it was `Int32DType`).
+- uint64 values from 2^63 on become float64 or float32 with a single rounding, as in NumPy. On .NET 8 they were rounded twice. `np.matmul` with a float operand, `np.arctan2` of two numbers, a uint64 number in `np.evaluate` and a list of numbers in `np.strings.mod` could be off by the last digit, and `np.mean` along an axis too on a CPU without AVX2.
 - **NumSharp.Interop.OpenBLAS** - `np.dot`, `np.inner` and the other products keep a copied or cast operand alive until the native call returns. A collection during a product with a reversed input could silently change the answer.
 - `NDArray` - one finalizer per owned buffer, none per view. `Dispose()` still releases a reference immediately. With eight threads creating transpose views under workstation GC, throughput rose from 1,870 to 61,650 views per millisecond.
 
@@ -369,6 +370,7 @@ Geometric means by operation on .NET 8 and 10, each against its study’s earlie
 - The first review added `[OpenBugs]` reproductions for library, analyzer and build issues. The later expression review added 80 checks for shared values, layout, lifetimes, error handling and code generation. The resolved cases now run as regression tests.
 - **NumSharp.Build** - `NDW032` warns when C# computes an array expression before `np.evaluate` sees it. Write `np.evaluate((NDExpr)a * b + c)` to fuse the multiply and add.
 - The expression oracle includes 22,024 statement cases covering reductions inside formulas, several results, neighbours and recurrences. The tests also run expressions printed as Python against NumPy 2.5.4.
+- CI replays the oracle at every CPU level its machines can reach - AVX-512, AVX2 at 256 and 128 bits, AVX, SSE4.2, SSE2 and no SIMD on x64, and no SIMD on Arm64. 17,011 new cases have rows long enough for every vector loop.
 - The SIMD audit covers 8,547 public overloads and exercises 60,065 cases per target. The performance records under `docs/plans` keep the paired timings, input layouts, CPU modes and oracle outcomes.
 - The final sorting checks cover 10,778 cases per host and runtime. All 601 new checks match exactly. Existing differences include error text, unstable signed-zero ties and unsupported non-native byte order.
 - The final sorting build passed 332 sorting tests with SIMD on and 332 with it off on each host and runtime. The full oracle had no failures on .NET 8 or 10, with 362 passed and one skipped on Windows, 323 passed and 40 skipped on AVX Linux.
