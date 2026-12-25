@@ -3,18 +3,29 @@
 // np.result_type, np.can_cast, np.copyto, np.diagonal, np.sum, np.transpose, np.reshape, np.matmul, np.multiply,
 // np.ascontiguousarray and np.asfortranarray; here they are the dtype layer's, the array object's and the operands'
 // engine members. The facade is LinearAlgebra/np.einsum.cs.
+//
+// Without optimize= NumPy's einsum is another program, c_einsum: ONE loop, out += a * b * c, over an output filled with zeros. What is
+// contracted goes through the matrix products here all the same (their speed, and a last bit that differs). Where nothing is summed
+// the loop's answer costs nothing more, and PureMultiplication gives it: the zero turns a product of -0.0 into +0.0, complex numbers
+// are multiplied with the plain formula, each product rounded, and three float16 numbers in float32, rounded once at the end.
 
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
 using NumSharp.Backends.Iteration;
+using NumSharp.Backends.Kernels;
+using NumSharp.Utilities;
 
 namespace NumSharp.Backends
 {
     public partial class DefaultEngine
     {
+        private static readonly MethodInfo s_textbookMultiply = typeof(NDComplexMath).GetMethod(nameof(NDComplexMath.TextbookMultiply), BindingFlags.Static | BindingFlags.NonPublic)
+            ?? throw new MissingMethodException(typeof(NDComplexMath).FullName, nameof(NDComplexMath.TextbookMultiply));
+
         // array_einsum calls PyArray_Return only without out=. A
         // zero-dimensional contraction may still be a reshaped view,
         // so copy its element just as NumPy copies it into a scalar.
@@ -155,10 +166,14 @@ namespace NumSharp.Backends
                         $"according to the rule '{casting}'"));
             }
 
+            // c_einsum's loop (the file header). Two float16 numbers have an exact float32 product, so their own loop rounds as often.
+            bool oneLoop = directive is null;
+            var loopType = oneLoop && computeType == NPTypeCode.Half && operands.Length > 2 && SumsNothing(inputTerms, outputTerm) ? NPTypeCode.Single : computeType;
+
             var terms = new List<(NDArray Array, string Term)>(operands.Length);
             for (int i = 0; i < operands.Length; i++)
             {
-                var a = operands[i].typecode == computeType ? operands[i] : operands[i].astype(computeType);
+                var a = operands[i].typecode == loopType ? operands[i] : operands[i].astype(loopType);
                 terms.Add((a, inputTerms[i]));
             }
 
@@ -166,6 +181,10 @@ namespace NumSharp.Backends
             if (terms.Count == 1)
             {
                 result = SingleTermEinsum(terms[0].Array, terms[0].Term, outputTerm, computeType);
+                // One operand is c_einsum's whatever optimize= says. Copied into out= it is added to the zeros there; a sum starts from
+                // its own.
+                if (HasNegativeZero(computeType) && SumsNothing(inputTerms, outputTerm))
+                    result = result.TensorEngine.Evaluate((NDExpr)result + 0.0);
             }
             else
             {
@@ -177,12 +196,14 @@ namespace NumSharp.Backends
                     var (a, ta) = terms[0];
                     var (b, tb) = terms[1];
                     string target = terms.Count == 2 ? outputTerm : SurvivingTerm(ta, tb, outputTerm, terms, 2);
-                    var contracted = PairwiseContract(a, ta, b, tb, target, computeType);
+                    var contracted = PairwiseContract(a, ta, b, tb, target, loopType, oneLoop, isLast: terms.Count == 2);
                     terms.RemoveRange(0, 2);
                     terms.Insert(0, (contracted, target));
                 }
 
                 result = terms[0].Array;
+                if (loopType != computeType)
+                    result = result.astype(computeType);
             }
 
             result = ApplyOrder(result, order, operands);
@@ -209,6 +230,44 @@ namespace NumSharp.Backends
 
             UnmanagedStorage.Copyto(@out, result, NPY_CASTING.NPY_UNSAFE_CASTING, null);   // np.copyto(out, result, 'unsafe')
             return @out;
+        }
+
+        /// <summary>Whether every label of the operands is in the output, so that each element of the result is one product.</summary>
+        /// <param name="inputTerms">The operands' labels.</param>
+        /// <param name="outputTerm">The output's labels.</param>
+        /// <returns>True when nothing is summed.</returns>
+        private static bool SumsNothing(string[] inputTerms, string outputTerm)
+            => Array.TrueForAll(inputTerms, term => term.AsSpan().IndexOfAnyExcept(outputTerm) < 0);
+
+        /// <summary>Whether <c>x + 0.0</c> is another number than x for some x of a dtype.</summary>
+        /// <param name="type">The dtype.</param>
+        /// <returns>True for the floats of IEEE and complex128.</returns>
+        private static bool HasNegativeZero(NPTypeCode type) => type is NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Double or NPTypeCode.Complex;
+
+        /// <summary>
+        ///     <c>r[i] = 0 + r[i]</c> in place: a <c>-0.0</c> becomes the <c>+0.0</c> it is where NumPy adds its products to an output of
+        ///     zeros, as <c>c_einsum</c> and <c>?axpy</c> do, and nothing else changes. For a result that a ufunc has just computed, in
+        ///     place of a fused pass that adds the zero as it multiplies: cheaper while the result stays in the first-level cache.
+        /// </summary>
+        /// <param name="result">An array of float32, float64 or complex128 that the caller just filled, dense in memory in whatever order
+        ///     and at offset 0.</param>
+        /// <remarks>It runs the affine kernel with scale 1 (<c>x * 1</c> is exact for every value and keeps a NaN's payload), so no 0-d
+        ///     zero is allocated and no ufunc is dispatched. A complex128 array goes as twice as many float64 values: adding <c>0+0j</c>
+        ///     adds <c>0.0</c> to each part.</remarks>
+        internal static unsafe void AddZeroInPlace(NDArray result)
+        {
+            if (result.typecode == NPTypeCode.Single)
+            {
+                float* r = (float*)result.Storage.Address;
+                DirectILKernelGenerator.PolyAffineSingle(r, result.size, 1f, 0f, r);
+            }
+            else
+            {
+                double* r = (double*)result.Storage.Address;
+                DirectILKernelGenerator.PolyAffineDouble(r, result.typecode == NPTypeCode.Complex ? result.size * 2 : result.size, 1.0, 0.0, r);
+            }
+
+            GC.KeepAlive(result);
         }
 
         /// <summary>
@@ -328,12 +387,15 @@ namespace NumSharp.Backends
         /// <param name="bTerm">Its labels.</param>
         /// <param name="outTerm">The labels the step keeps, in their order.</param>
         /// <param name="computeType">The loop dtype.</param>
+        /// <param name="oneLoop">Whether the call is <c>c_einsum</c>'s, without <c>optimize=</c>
+        ///     (<see cref="PureMultiplication"/>).</param>
+        /// <param name="isLast">Whether this step makes the result.</param>
         /// <returns>The contraction, labelled by <paramref name="outTerm"/>.</returns>
         /// <exception cref="ValueError">A label whose extents (both above 1) differ between the operands; the parse
         ///     rejects that first, so it is a guard.</exception>
         [NDScopedCovered] // only reached from [NDScoped] Einsum's fold (superseded left/right/ab stages are scope-reclaimed)
         private static NDArray PairwiseContract(NDArray a, string aTerm, NDArray b, string bTerm,
-            string outTerm, NPTypeCode computeType)
+            string outTerm, NPTypeCode computeType, bool oneLoop, bool isLast)
         {
             // One shared vector label and no surviving labels gives
             // exactly (1,n) @ (n,1). Keep the same multiplication and
@@ -428,7 +490,7 @@ namespace NumSharp.Backends
                     bKeep.Add(ix);
 
             if (con.Count == 0)
-                return PureMultiplication(a, aTerm, shapeA, b, bTerm, shapeB, outTerm, computeType);
+                return PureMultiplication(a, aTerm, shapeA, b, bTerm, shapeB, outTerm, computeType, oneLoop, isLast);
 
             // Only the size-1 output labels matter — they are re-introduced as length-1 axes at the end.
             var singletonsOut = new List<char>();
@@ -494,7 +556,8 @@ namespace NumSharp.Backends
         /// <summary>
         ///     The no-contraction case — an outer / Hadamard / broadcast product. Each operand is
         ///     transposed to the output's order and reshaped with length-1 axes wherever it lacks an
-        ///     output label, then a single broadcast <c>np.multiply</c> forms the result.
+        ///     output label, then a single broadcast pass forms the result: <c>np.multiply</c> as under
+        ///     NumPy's <c>optimize=</c>, or the product of <c>c_einsum</c>'s loop.
         /// </summary>
         /// <param name="a">The first operand.</param>
         /// <param name="aTerm">Its labels.</param>
@@ -504,10 +567,14 @@ namespace NumSharp.Backends
         /// <param name="shapeB">Its dimensions.</param>
         /// <param name="outTerm">The output labels, in their order.</param>
         /// <param name="computeType">The loop dtype.</param>
+        /// <param name="oneLoop">Whether the product is that of <c>c_einsum</c>'s loop, whose bits differ from np.multiply's for
+        ///     complex numbers.</param>
+        /// <param name="isLast">Whether the products are the result: the loop then adds them to its zeros, and a product of -0.0 is
+        ///     +0.0.</param>
         /// <returns>The broadcast product, labelled by <paramref name="outTerm"/>.</returns>
         [NDScopedCovered] // only reached from PairwiseContract ← [NDScoped] Einsum (superseded left/right stages are scope-reclaimed)
         private static NDArray PureMultiplication(NDArray a, string aTerm, long[] shapeA,
-            NDArray b, string bTerm, long[] shapeB, string outTerm, NPTypeCode computeType)
+            NDArray b, string bTerm, long[] shapeB, string outTerm, NPTypeCode computeType, bool oneLoop, bool isLast)
         {
             var desiredA = new StringBuilder();
             var desiredB = new StringBuilder();
@@ -546,7 +613,24 @@ namespace NumSharp.Backends
             var right = desiredB.ToString() != bTerm ? SingleTermEinsum(b, bTerm, desiredB.ToString(), computeType) : b;
             right = right.reshape(newShapeB);
 
-            return left.TensorEngine.Multiply(left, right);
+            bool isComplex = computeType == NPTypeCode.Complex;
+            if (!oneLoop || !isComplex && !(isLast && HasNegativeZero(computeType)))
+                return left.TensorEngine.Multiply(left, right);
+
+            // One pass that multiplies and adds the zero takes 1.3 us more to set up than np.multiply. Up to 64 KB it is cheaper to go over
+            // the result again; from about 96 KB on it is not (measured over 8 to 1,000,000 elements, both widths).
+            long bytes = computeType == NPTypeCode.Double ? sizeof(double) : sizeof(float);
+            for (int i = 0; i < newShapeA.Length; i++)
+                bytes *= Math.Max(newShapeA[i], newShapeB[i]);
+            if (computeType is NPTypeCode.Single or NPTypeCode.Double && bytes <= 1 << 16)
+            {
+                var products = left.TensorEngine.Multiply(left, right);
+                AddZeroInPlace(products);
+                return products;
+            }
+
+            NDExpr product = isComplex ? CallNode.OfLibrary(s_textbookMultiply, left, right) : NDExpr.Multiply(left, right);
+            return left.TensorEngine.Evaluate(isLast ? product + 0.0 : product);
         }
 
         /// <summary>Product of each group's label extents; null when every group is already a single axis.</summary>

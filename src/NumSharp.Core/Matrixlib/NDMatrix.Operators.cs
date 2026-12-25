@@ -251,7 +251,7 @@ namespace NumSharp
                 // An operand of another dtype (an integer matrix times 2.5), a small float one in another layout,
                 // or a host without dynamic code: the ufunc's loop, then the accumulator's addition in place.
                 np.multiply(NDSubclass.PlainView(array), NDSubclass.PlainView(scalar), @out: result, dtype: loop);
-                AddZeroInPlace(result, code);
+                Backends.DefaultEngine.AddZeroInPlace(result);
             }
 
             return From(result, left, right, scalarStaysScalar: true);
@@ -299,35 +299,6 @@ namespace NumSharp
             // without this the GC may finalize a temporary operand (and pool its buffer) while the kernel runs.
             GC.KeepAlive(array);
             GC.KeepAlive(scalar);
-            GC.KeepAlive(result);
-        }
-
-        /// <summary>
-        ///     The second pass of the two-pass route: <c>r[i] = 0 + r[i]</c> in place, which turns a <c>-0.0</c>
-        ///     product into NumPy's <c>+0.0</c> and changes nothing else. It runs the affine kernel with scale 1
-        ///     (<c>x * 1</c> is exact for every value and keeps a NaN's payload), so no 0-d zero is allocated and no
-        ///     ufunc is dispatched.
-        /// </summary>
-        /// <param name="result">A C-contiguous float32 / float64 / complex128 array at offset 0 that the caller
-        ///     just filled.</param>
-        /// <param name="code">The array's dtype: <see cref="NPTypeCode.Double"/>, <see cref="NPTypeCode.Single"/> or
-        ///     <see cref="NPTypeCode.Complex"/>.</param>
-        /// <remarks>A complex128 array is passed as twice as many float64 values: adding <c>0+0j</c> is adding
-        ///     <c>0.0</c> to each part, so the float64 kernel computes exactly NumPy's complex addition.</remarks>
-        private static unsafe void AddZeroInPlace(NDArray result, NPTypeCode code)
-        {
-            if (code == NPTypeCode.Single)
-            {
-                float* r = (float*)result.Storage.Address;
-                Backends.Kernels.DirectILKernelGenerator.PolyAffineSingle(r, result.size, 1f, 0f, r);
-            }
-            else
-            {
-                double* r = (double*)result.Storage.Address;
-                long parts = code == NPTypeCode.Complex ? result.size * 2 : result.size;
-                Backends.Kernels.DirectILKernelGenerator.PolyAffineDouble(r, parts, 1.0, 0.0, r);
-            }
-
             GC.KeepAlive(result);
         }
 

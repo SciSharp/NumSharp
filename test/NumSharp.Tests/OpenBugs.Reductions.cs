@@ -186,18 +186,15 @@ namespace NumSharp.Tests
         ///     NumPy's default <c>np.einsum</c> (<c>optimize=False</c>) adds every term into a ZERO-FILLED output,
         ///     so each output element is <c>+0.0 + terms</c>: even a bare elementwise product (<c>'i,i->i'</c>,
         ///     <c>'i,j->ij'</c>) of a <c>-0.0</c> comes out <c>+0.0</c>. NumSharp's contraction returns the bare
-        ///     product: <c>-0.0</c>, and for complex128 <c>(+0, -0)</c> where NumPy returns <c>(+0, +0)</c>. An ordinary
+        ///     product with <c>optimize=</c> only, as NumPy does: <c>-0.0</c>. An ordinary
         ///     operand shows it too: <c>np.einsum('i,i->i', [-0.0, 1.0], [1.0, 1.0])</c> is <c>[0.0, 1.0]</c>.
         /// </summary>
         /// <remarks>
         ///     <para>
-        ///     Root cause: <c>np.EinsumContract</c> (<c>LinearAlgebra/np.einsum.Contract.cs</c>) ports NumPy's
-        ///     <c>optimize=</c> structure and returns a contraction with nothing summed as a broadcast
-        ///     <c>np.multiply</c>. NumPy's DEFAULT einsum is <c>PyArray_EinsteinSum</c>: the output operand is zeroed
-        ///     and every <c>sum_of_products</c> loop computes <c>out += a * b</c>. NumPy's own <c>optimize=True</c>
-        ///     path gives <c>-0.0</c> for the bare products here (probed: <c>[-0., 1.]</c> for the ordinary case
-        ///     above), so the fix is to start each output from <c>+0.0</c> on the default path, not to change which
-        ///     kernels compose.
+        ///     NumPy's DEFAULT einsum is <c>PyArray_EinsteinSum</c>: the output operand is zeroed
+        ///     and every <c>sum_of_products</c> loop computes <c>out += a * b</c>, one operand into <c>out=</c> included, which
+        ///     goes there whatever <c>optimize=</c> says. Its <c>optimize=True</c>
+        ///     path multiplies two operands with <c>np.multiply</c>.
         ///     </para>
         ///     <para>
         ///     The probe's seven einsum cases that sum (<c>'ij->'</c>, <c>'ij->i'</c>, <c>'ii->'</c>, <c>'i,i->'</c>,
@@ -206,7 +203,7 @@ namespace NumSharp.Tests
         ///     feeds nonzero operands and so never meets this; the reduce_start tier gates every other einsum cell.
         ///     </para>
         /// </remarks>
-        [TestMethod, OpenBugs]
+        [TestMethod]
         public void Einsum_ZeroFilledAccumulator_GivesPositiveZero()
         {
             var fails = new List<string>();
@@ -219,20 +216,45 @@ namespace NumSharp.Tests
                   $"complex128 (3,) {z64} {z64} {z64} {z64} {z64} {z64}");
             Check(fails, "einsum i,i->i [-0,1].[1,1]", () => np.einsum("i,i->i", np.array(new[] { -0.0, 1.0 }), np.ones(2)),
                   $"float64 (2,) {z64} 3ff0000000000000");
+            Check(fails, "einsum i,i->i [-0,1].[1,1] optimize", () => np.einsum("i,i->i", new[] { np.array(new[] { -0.0, 1.0 }), np.ones(2) }, optimize: true),
+                  "float64 (2,) 8000000000000000 3ff0000000000000");
+            Check(fails, "einsum ,->", () => np.einsum(",->", NDArray.Scalar(-0.0), NDArray.Scalar(1.0)), $"float64 () {z64}");
+            Check(fails, "einsum i,i->i f32", () => np.einsum("i,i->i", F32(3), np.ones(3).astype(np.float32)), "float32 (3,) 00000000 00000000 00000000");
+
+            // One operand is copied into out= by the same loop.
+            var z = np.array(new[] { -0.0, 1.5, 2.0, -0.0 }).reshape(2, 2);
+            foreach (object optimize in new object[] { null, true })
+                Check(fails, $"einsum ij->ji out= optimize={optimize}", () => np.einsum("ij->ji", new[] { z }, @out: np.ones(new Shape(2, 2)), optimize: optimize),
+                      $"float64 (2,2) {z64} 4000000000000000 3ff8000000000000 {z64}");
+            Check(fails, "einsum ij->ji, a view", () => np.einsum("ij->ji", z), "float64 (2,2) 8000000000000000 4000000000000000 3ff8000000000000 8000000000000000");
+
+            // Both routes: the zero added in place to a small result, and in one pass to a large one.
+            foreach (int n in new[] { 1000, 30000 })
+                foreach (var type in new[] { NPTypeCode.Half, NPTypeCode.Single, NPTypeCode.Double, NPTypeCode.Complex })
+                {
+                    var products = np.einsum("i,j->ij", np.array(new[] { -0.0, 2.0 }).astype(type), np.ones(n).astype(type));
+                    if (np.any(np.signbit(products.real)) || !np.array_equal(products[0], np.zeros(n)) || !np.array_equal(products[1], np.full(n, 2.0)))
+                        fails.Add($"2 x {n} products of {type}");
+                }
             AssertNoMismatch(fails, "NumPy's default einsum adds every term into a zero-filled output");
         }
 
         /// <summary>
-        ///     The same bare products over complex numbers: NumPy's <c>sum_of_products</c> loops multiply with the plain formula, each
-        ///     product rounded on its own, where the broadcast <c>np.multiply</c> that NumSharp returns is fused. 1,695 of 4,000 random
-        ///     products of <c>'i,i->i'</c> and 954 of 2,000 of <c>'i,j->ij'</c> have another last bit (2026-12-24, NumPy 2.5.4).
+        ///     The bits of a bare product are those of the loop, not of the ufunc: over complex numbers NumPy's <c>sum_of_products</c>
+        ///     multiplies with the plain formula, each product rounded on its own, where <c>np.multiply</c> is fused (4 of 10 random
+        ///     products have another last bit), and over float16 it multiplies any number of operands in float32 and rounds once.
         /// </summary>
-        /// <remarks>A fix of the pin above for complex numbers is <c>0 + NDComplexMath.TextbookMultiply(a, b)</c>, which fixes this
-        ///     one with it.</remarks>
-        [TestMethod, OpenBugs]
+        [TestMethod]
         public void Einsum_BareComplexProducts_AreNotFused()
         {
             var fails = new List<string>();
+            NDArray a = np.array(new[] { new Complex(1.483, 0.776), new Complex(-0.892, 0.21) }), b = np.array(new[] { new Complex(-1.484, 0.959), new Complex(1.007, -0.203) }), c = np.array(new[] { new Complex(0.3, -1.1), new Complex(2.5, 0.7) });
+            Check(fails, "einsum i,i,i->i c128", () => np.einsum("i,i,i->i", a, b, c), "complex128 (2,) bfe2bef9db22d0e6 400a90a958537e2e c0034f7f64642da6 3fd879d17d35b5c4");
+            Check(fails, "einsum i,j->ji c128", () => np.einsum("i,j->ji", a, b),
+                "complex128 (2,2) c0078f4517614596 3fd151b93037d630 3ff1f518b0d0edc4 bff2ac4f7ec3547e 3ffa6a1f8e3ac0c6 3fdebe9856a37ac1 bfeb61309c7ffde6 3fd91f79420b3d4a");
+            NDArray h = np.array(new[] { 3.759765625, 8.3125 }).astype(np.float16), k = np.array(new[] { 0.7099609375, 3.9296875 }).astype(np.float16), l = np.array(new[] { 4.71875, 8.5625 }).astype(np.float16);
+            Check(fails, "einsum i,i,i->i f16", () => np.einsum("i,i,i->i", h, k, l), "float16 (2,) 4a4c 5c5f");
+            Check(fails, "h * k * l", () => h * k * l, "float16 (2,) 4a4d 5c5e");
             // np.multiply(a, b) has ...595, ...632, ...de6 and ...d4b here.
             Check(fails, "einsum i,i->i c128", () => np.einsum("i,i->i", np.array(new[] { new Complex(1.483, 0.776), new Complex(-0.892, 0.21) }),
                 np.array(new[] { new Complex(-1.484, 0.959), new Complex(1.007, -0.203) })), "complex128 (2,) c0078f4517614596 3fd151b93037d630 bfeb61309c7ffde6 3fd91f79420b3d4a");
