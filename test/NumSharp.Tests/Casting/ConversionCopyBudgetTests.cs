@@ -330,6 +330,16 @@ namespace NumSharp.Tests.Casting
             asarrayTakes.Should().Be(0);
             asarray.Should().BeLessThan(2048, "np.asarray of a C# array pins and wraps it");
 
+            // Small inputs always use the pool if a temporary is allocated. Large
+            // zeroed allocations can bypass its counters on some platforms.
+            var small = new double[4];
+            Measure(() => np.asarray(small)).Takes.Should().Be(0);
+            using var view = np.asarray(small);
+            small[1] = 2.5;
+            view.GetDouble(1).Should().Be(2.5);
+            view.SetAtIndex<double>(-7.5, 2);
+            small[2].Should().Be(-7.5);
+
             var bytes = new byte[N * 8];
             var (wrap, wrapTakes) = Measure(() => np.frombuffer(bytes, np.float64));
             wrapTakes.Should().Be(0);

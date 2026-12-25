@@ -64,11 +64,9 @@ namespace NumSharp
         ///     API-parity batch 8 (it was <c>data</c>, a name NumPy's <c>asarray</c> refuses as a keyword).
         /// </remarks>
         public static NDArray asarray<T>(T[] a, int ndim = 1) where T : struct
-        {
-            var nd = new NDArray(typeof(T), new Shape(a.Length));
-            nd.ReplaceData(a);
-            return nd;
-        }
+            // Wrap the pinned buffer directly. Allocating the destination first would
+            // take an entire array from the pool only to discard it in ReplaceData.
+            => new NDArray(a, Shape.Vector(a.Length));
 
         /// <summary>
         ///     Convert the input to an ndarray, matching NumPy 2.x semantics.
