@@ -11,7 +11,7 @@ NumSharp 0.82.0 speeds up the default engine from a single broadcast row to a so
 - **Casts out of an `NDArray`** - `(double[])a`, `(int[][])a`, `(float[,])a`, `(List<List<double>>)a`, `(Span<float>)a` and `(NDArray[])a`, with numbers converted as `astype` converts them and text kept as text.
 - **Formulas in NumPy's spelling** - given `NDExpr x = a`, standardize a whole array with `np.evaluate((x - np.mean(x)) / np.std(x))`. A reduction can stand anywhere in the formula. An expression can return several arrays and share work between them.
 - **New documentation** - the Articles section with the whole NumSharp series (eight articles), Karpathy's microGPT side by side with its C# twin, the new home page and a Casts and conversions page.
-- **11 breaking changes** across the 476 commits on the release branch since 0.81.0. If you call `NDExpr.Var(x, 1)` or `NDExpr.Std(x, 1)`, read the migration notes below - `1` now names the axis.
+- **11 breaking changes** across the 477 commits on the release branch since 0.81.0. If you call `NDExpr.Var(x, 1)` or `NDExpr.Std(x, 1)`, read the migration notes below - `1` now names the axis.
 - **1,160,489 NumPy 2.5.4 oracle test cases** (0.81.0 had 1,122,248) and **22,333 test methods** (0.81.0 had 21,115).
 
 #### 🪶 More speed, fewer managed bytes
