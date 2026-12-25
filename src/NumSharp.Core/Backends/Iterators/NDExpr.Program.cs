@@ -251,8 +251,9 @@ namespace NumSharp.Backends.Iteration
                 {
                     var types = NodeTypes();
                     HashSet<NDExpr> first = null;
+                    var harmless = new HashSet<NDExpr>(ReferenceEqualityComparer.Instance);
                     for (int k = 0; k < Bound.OperandCount; k++)
-                        if (Bound.OperandAt(k) is { IsLeaf: false } operand && NDExprTuplePlan.MayStop(operand, types))
+                        if (Bound.OperandAt(k) is { IsLeaf: false } operand && NDExprTuplePlan.MayStop(operand, types, harmless))
                             (first ??= new HashSet<NDExpr>(ReferenceEqualityComparer.Instance)).Add(operand);
                     return first is null ? null : NDExprStatementPlan.EvaluatingFirst(Bound, InputTypes.Length, first, types);
                 }

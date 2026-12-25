@@ -50,10 +50,8 @@ namespace NumSharp.Backends
                 return owned1 = operand.Literal.ToOperandArray();
 
             // (none for a computed sub-tree of literals, whose value is the 0-d array NumPy makes of the Python number)
-            var given = new NDArray[operand.Inputs.Length];
-            for (int i = 0; i < given.Length; i++)
-                given[i] = inputs[operand.Inputs[i]];
-            var program = operand.Tree.GetProgram(given, out var ops);
+            var part = operand.Part;
+            var program = part.Tree.GetProgram(part.OperandsIn(inputs), out var ops);
             if (program.Shifts is not null)
                 return ShiftedOperand(program.Shifts, ops, out owned1, out owned2);
             if (program.IsReduction || ops.Length == 0)
@@ -70,12 +68,12 @@ namespace NumSharp.Backends
                 if (whole.GetTypeCode != NPTypeCode.Complex && !operand.ViewsImaginaryParts)
                     return owned1 ??= new NDArray(whole.Storage.Alias()) { TensorEngine = whole.TensorEngine };
                 // (Real numbers get here by way of np.real(np.imag(x)): their imaginary part is a new array of zeros, and that is what is viewed.)
-                var part = operand.ViewsImaginaryParts ? whole.imag : whole.real;
+                var numbers = operand.ViewsImaginaryParts ? whole.imag : whole.real;
                 // The view keeps the memory. What it was taken from can go.
                 owned1?.Dispose();
                 owned2?.Dispose();
                 owned2 = null;
-                return owned1 = part;
+                return owned1 = numbers;
             }
 
             var view = MaterializeChildNumPyLayout(program, ops, program.IteratorOperands(ops), out var buffer);
@@ -97,14 +95,11 @@ namespace NumSharp.Backends
         {
             if (operand.Input >= 0)
                 return inputs[operand.Input].Shape.dimensions;
-            if (operand.Literal is not null || operand.Inputs.Length == 0)
+            if (operand.Literal is not null || operand.Part.Inputs.Length == 0)
                 return Array.Empty<long>();
 
             // Hoisted 0-d arrays are among the inputs a sub-tree reads and add no dimension to the broadcast.
-            var ops = new NDArray[operand.Inputs.Length];
-            for (int i = 0; i < ops.Length; i++)
-                ops[i] = inputs[operand.Inputs[i]];
-            return BroadcastInputDims(ops);
+            return BroadcastInputDims(operand.Part.OperandsIn(inputs));
         }
     }
 }

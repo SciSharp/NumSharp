@@ -610,5 +610,89 @@ namespace NumSharp.Tests.Backends.Iterators
                     Exactly(np.evaluate(tree, operands)).Should().Be(Exactly(expected), "short operands {0:X}", call);
             });
         }
+
+        // ---------------------------------------------------------------------
+        // Long graphs
+        // ---------------------------------------------------------------------
+
+        /// <summary>
+        ///     A value that two loops read is evaluated once, in a long graph like in a short one. The planner told 64 loops apart, and
+        ///     whatever stood behind them was computed again by every loop that read it.
+        /// </summary>
+        /// <param name="layers">The length: every layer has two loops, the running total's operand and the layer's result.</param>
+        /// <exception cref="Exception">The assertion framework's failure exception when a value is computed twice, or changes.</exception>
+        [NDScoped]
+        [TestMethod]
+        [DataRow(10)]
+        [DataRow(150)]
+        public void TheValuesOfALongGraph_AreComputedOnce(int layers)
+        {
+            NDArray x = Of(np.float64, 8, 128), w = Of(np.float64, 8, 128);
+            NDExpr h = x;
+            var exprs = new NDExpr[layers];
+            for (int i = 0; i < layers; i++)
+            {
+                h = NDExpr.Tanh(NDExpr.CumSum(h, 1) * w);
+                exprs[i] = h * h;
+            }
+
+            var program = new TupleNode(exprs).GetProgram(null, out var inputs, out _);
+            var plan = program.StatementPlanFor(inputs);
+            using var scope = new AssertionScope();
+            plan.Nodes.Count(Is(UnaryOp.Tanh)).Should().Be(layers - 1, "only its result reads the last layer");
+            plan.Nodes.Length.Should().Be(2 * layers - 1, "each running total is a statement, and nothing else is stored");
+            var operand = plan.Statements[1].Operands[0];
+            operand.IsComputed.Should().BeTrue("it is tanh(total * w)");
+            operand.Part.Should().BeSameAs(operand.Part, "the next call finds the operand compiled");
+
+            var results = np.evaluate(exprs);
+            NDArray value = x;
+            for (int i = 0; i < layers; i++)
+            {
+                value = np.tanh(np.multiply(np.cumsum(value, axis: 1), w));
+                Exactly(results[i]).Should().Be(Exactly(np.multiply(value, value)), "layer {0}", i);
+            }
+        }
+
+        /// <summary>
+        ///     The plan of a graph takes work in proportion to the graph: four times the layers, four times the work. A copy was made of
+        ///     everything below each operand of a statement, and everything below each result was walked again, so that the first evaluation
+        ///     of a graph of 14,000 nodes took eight seconds.
+        /// </summary>
+        /// <param name="stored">Whether every layer has a statement of its own, so that an operand holds one layer and a result all of
+        ///     them; else the operand of each statement holds all layers below it.</param>
+        /// <exception cref="Exception">The assertion framework's failure exception when the work grows faster than the graph.</exception>
+        /// <remarks>Counted in allocated bytes, which a busy machine does not change. On a large stack of its own: the passes over a deep
+        ///     graph would move to one in the middle, where this thread does not count.</remarks>
+        [NDScoped]
+        [TestMethod]
+        [DataRow(true)]
+        [DataRow(false)]
+        public void ThePlanOfALongGraph_TakesWorkInProportion(bool stored)
+        {
+            NDArray x = Of(np.float64, 8, 128), w = Of(np.float64, 8, 128);
+            long Bytes(int layers)
+            {
+                NDExpr h = x;
+                var exprs = new NDExpr[layers];
+                for (int i = 0; i < layers; i++)
+                {
+                    h = NDExpr.Tanh((stored ? NDExpr.CumSum(h, 1) : h) * w);
+                    exprs[i] = stored ? h * h : NDExpr.CumSum(h, 1) + 1;
+                }
+
+                return NDExprStack.OnLargeStack(() =>
+                {
+                    long before = GC.GetAllocatedBytesForCurrentThread();
+                    var program = new TupleNode(exprs).GetProgram(null, out var inputs, out _);
+                    program.StatementPlanFor(inputs);
+                    return GC.GetAllocatedBytesForCurrentThread() - before;
+                });
+            }
+
+            Bytes(20);   // what a first call sets up for all others
+            long some = Bytes(100);
+            Bytes(400).Should().BeLessThan(6 * some, "of {0:N0} bytes for a quarter of the layers", some);
+        }
     }
 }

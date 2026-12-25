@@ -578,6 +578,12 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
   for the call: `NDExprSharedValues` (`NDExpr.SharedValues.cs`) weighs its cost against an array of it, per call, by the sizes, and
   `NDExprProgram.StatementPlanFor` gives the plan. Never decide it at the build: over ten elements a store loses, over a
   thousand an exponential does. A value that calls a delegate is evaluated once in every plan.
+- PLANNING TAKES TIME IN PROPORTION TO THE GRAPH (`ThePlanOfALongGraph_TakesWorkInProportion`): a network and its gradient are thousands
+  of nodes, and nearly every one of its results holds nearly all of them. So `NDExprSharedValues.Choose` tells the loops apart however
+  many there are (a list per node, shared with its reader; there was a bit for each of 64). A question about many expressions in a row
+  (`TurnsOf`, `NDExprTuplePlan.MayStop`) hands ONE set of nodes that are answered to all of them. And an operand of a statement is copied
+  over inputs of its own when it is first evaluated (`NDExprPart.FirstUse`), because it holds everything below it and most calls run
+  another plan: ask `NDExprStatementOperand.IsComputed` what it is, `Part` only to evaluate it.
 - The operands of such a program need not broadcast together: a reduction's operand and `np.isin`'s keys have shapes of their
   own. Whatever broadcasts all inputs of a program (`ResolveInputShape(program.IteratorOperands(inputs))`) must not be asked of
   one with a `StatementPlan`; ask the remainder, or evaluate it (`order='A'` is resolved there, `ResolveStageOperand` evaluates).

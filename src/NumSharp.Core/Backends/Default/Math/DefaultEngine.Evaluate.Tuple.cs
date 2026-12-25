@@ -287,17 +287,17 @@ namespace NumSharp.Backends
 
                         // One that others read as well is there, but an out= is written under its function's own rule (np.sum adds in the
                         // dtype of its out=), so it is evaluated once more for that. A delegate is not called again.
-                        if (call.OutOf(i) is not null && turn.Item is InputNode && turn.Inputs[0] is var at && at >= n && !plan.Nodes[at - n].Holds(NDExprContent.Call))
+                        if (call.OutOf(i) is not null && turn.Value >= n && !plan.Nodes[turn.Value - n].Holds(NDExprContent.Call))
                             EvaluateItem(program.Bound.OperandAt(i), i, inputs, inputs, call);
                         else if (!turn.MayWait)
-                            EvaluateItem(turn.Item, i, Array.ConvertAll(turn.Inputs, k => all[k]), inputs, call);
+                            EvaluateItem(turn.Item.Tree, i, turn.Item.OperandsIn(all), inputs, call);
                     }
                     catch
                     {
                         // Some expressions before it may still wait. If one of them is refused as well, NumPy has come to that first.
                         for (int j = 0; j < i; j++)
                             if (call.Results[j] is null)
-                                EvaluateItem(plan.Turns[j].Item, j, Array.ConvertAll(plan.Turns[j].Inputs, k => all[k]), inputs, call);
+                                EvaluateItem(plan.Turns[j].Item.Tree, j, plan.Turns[j].Item.OperandsIn(all), inputs, call);
                         if (next < turn.Statements)
                             ThrowWhatComesFirst(program, inputs, null, null, before: plan.Nodes[next]);
                         throw;
@@ -307,7 +307,7 @@ namespace NumSharp.Backends
                 if (Array.TrueForAll(call.Results, result => result is not null))
                     return;
                 call.Made = Array.FindAll(all[n..], array => behind[Array.FindIndex(all, n, a => ReferenceEquals(a, array)) - n] is null);
-                var remainder = plan.Remainder.GetProgram(Array.ConvertAll(plan.RemainderInputs, i => all[i]), out var its);
+                var remainder = plan.Remainder.Tree.GetProgram(plan.Remainder.OperandsIn(all), out var its);
                 EvaluateTuple(remainder, its, call);
             }
             finally
@@ -339,7 +339,7 @@ namespace NumSharp.Backends
                 return null;
             var pass = program;
             if (plan.Pass is { } part)
-                pass = part.Tree.GetProgram(Array.ConvertAll(part.Inputs, i => inputs[i]), out its);
+                pass = part.Tree.GetProgram(part.OperandsIn(inputs), out its);
             if (pass.Kernel is null || !TryGetPassShape(pass, its, out shape) || PartsToEvaluateFirst(pass, its) is not null)
                 return null;
 

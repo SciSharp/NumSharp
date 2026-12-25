@@ -336,6 +336,24 @@ namespace NumSharp.Tests.Backends.Iterators
             Outcome(() => np.evaluate(Three(0.7))).Should().Be(Outcome(() => OneByOne(Three(0.7))));
         }
 
+        /// <summary>
+        ///     Whether an expression raises or calls the caller's code is found for each of several as if it were alone, though they are asked
+        ///     with one set of the nodes that are known: what one of them read on the way to such a node is not known by that.
+        /// </summary>
+        [NDScoped]
+        [TestMethod]
+        public void WhatMayStop_IsFoundForEachExpression()
+        {
+            NDArray n = np.arange(6), x = np.arange(6.0);
+            NDExpr power = NDExpr.Power(n, n), sum = (NDExpr)x + 1, call = NDExpr.Call((Func<double, double>)System.Math.Sqrt, sum);
+            var bound = new TupleNode(new[] { sum * 2, power + sum, power * 2, sum * sum, call - 1, (call - 1) * power, sum - 1 }).GetProgram(null);
+            var types = bound.NodeTypes();
+            var known = new HashSet<NDExpr>(ReferenceEqualityComparer.Instance);
+            var stops = Enumerable.Range(0, 7).Select(i => NDExprTuplePlan.MayStop(bound.Bound.OperandAt(i), types, known)).ToArray();
+            stops.Should().Equal(false, true, true, false, true, true, false);
+            Enumerable.Range(0, 7).Select(i => NDExprTuplePlan.MayStop(bound.Bound.OperandAt(i), types, new HashSet<NDExpr>(ReferenceEqualityComparer.Instance))).Should().Equal(stops);
+        }
+
         /// <summary>A formula of many values that read each other, like one with its derivatives.</summary>
         /// <param name="rng">The source.</param>
         /// <param name="leaves">What it reads, numbers of at most 2: none of its values overflows.</param>

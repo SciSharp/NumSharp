@@ -206,7 +206,7 @@ namespace NumSharp.Backends.Iteration
 
         /// <summary>The outputs as a tuple of their own, over the inputs that they read; null when the program is that tuple, and when
         ///     there is no pass.</summary>
-        internal readonly NDExprStatementOperand Pass;
+        internal readonly NDExprPart Pass;
 
         private readonly NPTypeCode[] _inputTypes;
         private readonly bool[] _isParam;
@@ -244,7 +244,7 @@ namespace NumSharp.Backends.Iteration
             _isParam = isParam;
             _lone = new Lone[outputs.Length];
             if (outputs.Length > 0 && !IsOnePass)
-                Pass = NDExprStatementOperand.Of(new TupleNode(outputs));
+                Pass = NDExprPart.Of(new TupleNode(outputs));
         }
 
         /// <summary>Decides how the expressions of a tuple are evaluated.</summary>
@@ -258,22 +258,19 @@ namespace NumSharp.Backends.Iteration
             var items = new NDExpr[tuple.OperandCount];
             var output = new int[items.Length];
             var outputs = new List<NDExpr>();
+            var number = new Dictionary<NDExpr, int>(ReferenceEqualityComparer.Instance);
+            var harmless = new HashSet<NDExpr>(ReferenceEqualityComparer.Instance);
             var still = types is null ? null : NDExprStillValues.Of(tuple, isParam);
             for (int i = 0; i < items.Length; i++)
             {
                 var item = items[i] = tuple.OperandAt(i);
                 output[i] = -1;
                 if (types is null || item.IsLeaf || still.Contains(item) || item is ReduceNode or WeightedAverageNode or ArrayFunctionNode
-                    || IsForTheEngine(item, isParam, types) || MayStop(item, types))
+                    || IsForTheEngine(item, isParam, types) || MayStop(item, types, harmless))
                     continue;
-                int at = outputs.FindIndex(known => ReferenceEquals(known, item));
-                if (at < 0)
-                {
-                    at = outputs.Count;
+                if (number.TryAdd(item, outputs.Count))
                     outputs.Add(item);
-                }
-
-                output[i] = at;
+                output[i] = number[item];
             }
 
             if (outputs.Count < 2)
@@ -288,20 +285,28 @@ namespace NumSharp.Backends.Iteration
         /// <summary>Whether the evaluation of an expression may end in the middle: it runs the caller's code, or refuses some values.</summary>
         /// <param name="item">The expression.</param>
         /// <param name="types">The typing pass's table.</param>
+        /// <param name="harmless">Nodes of which this is known not to be so, with all they read; receives this expression's when it is not
+        ///     so. Who asks for many expressions hands one set to all of them: those of a network hold the same nodes.</param>
         /// <param name="done">Nodes that are there before it is evaluated, with all they read; null for none.</param>
         /// <returns>True when it does. In a pass with others its exception would come before the one that NumPy's statements come to
         ///     first, and two delegates would be called in turns.</returns>
-        internal static bool MayStop(NDExpr item, IReadOnlyDictionary<NDExpr, NPTypeCode> types, Dictionary<NDExpr, int> done = null)
+        internal static bool MayStop(NDExpr item, IReadOnlyDictionary<NDExpr, NPTypeCode> types, HashSet<NDExpr> harmless, Dictionary<NDExpr, int> done = null)
         {
-            var seen = new HashSet<NDExpr>(ReferenceEqualityComparer.Instance);
+            var met = new List<NDExpr>();
             var open = new Stack<NDExpr>();
             open.Push(item);
             while (open.TryPop(out var node))
             {
-                if (done?.ContainsKey(node) == true || !seen.Add(node))
+                if (done?.ContainsKey(node) == true || !harmless.Add(node))
                     continue;
+                met.Add(node);
                 if (node.Shows(types))
+                {
+                    // What was met on the way may be a reader of this node.
+                    harmless.ExceptWith(met);
                     return true;
+                }
+
                 for (int k = 0; k < node.OperandCount; k++)
                     open.Push(node.OperandAt(k));
             }
@@ -328,9 +333,9 @@ namespace NumSharp.Backends.Iteration
             // Two threads may both make it, to the same effect.
             if (_lone[output] is { } known)
                 return known;
-            var operand = NDExprStatementOperand.Of(Outputs[output]);
-            return _lone[output] = new Lone(operand.Inputs, NDExprProgram.ForItsDescription(operand.Tree, Array.ConvertAll(operand.Inputs, i => _inputTypes[i]),
-                _isParam is null ? null : Array.ConvertAll(operand.Inputs, i => _isParam[i]), Types[output]));
+            var part = NDExprPart.Of(Outputs[output]);
+            return _lone[output] = new Lone(part.Inputs, NDExprProgram.ForItsDescription(part.Tree, Array.ConvertAll(part.Inputs, i => _inputTypes[i]),
+                _isParam is null ? null : Array.ConvertAll(part.Inputs, i => _isParam[i]), Types[output]));
         }
     }
 

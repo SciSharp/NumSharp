@@ -87,10 +87,7 @@ namespace NumSharp.Backends
                     && !options.HasExplicitOrder && HasEvaluateLayout(all[n + count - 1], program.IteratorOperands(inputs))))
                     return returned = all[n + count - 1];
 
-                var remainderOps = new NDArray[plan.RemainderInputs.Length];
-                for (int i = 0; i < remainderOps.Length; i++)
-                    remainderOps[i] = all[plan.RemainderInputs[i]];
-                var remainder = plan.Remainder.GetProgram(remainderOps, out var remainderInputs);
+                var remainder = plan.Remainder.Tree.GetProgram(plan.Remainder.OperandsIn(all), out var remainderInputs);
                 return returned = EvaluateCore(remainder, remainderInputs, @out, ResolveAnyOrder(remainder, remainderInputs, @out, keywords));
             }
             finally

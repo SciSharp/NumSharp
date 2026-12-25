@@ -138,6 +138,7 @@ namespace NumSharp.Backends
                 if (!read.Contains(fitting[i]))
                     open.Push(fitting[i]);
             var seen = new HashSet<NDExpr>(ReferenceEqualityComparer.Instance);
+            var harmless = new HashSet<NDExpr>(ReferenceEqualityComparer.Instance);
             while (open.TryPop(out var part))
             {
                 if (!seen.Add(part))
@@ -145,7 +146,7 @@ namespace NumSharp.Backends
                 if (part.Holds(NDExprContent.Call))
                     for (int k = part.OperandCount - 1; k >= 0; k--)
                         open.Push(part.OperandAt(k));
-                else if (NDExprTuplePlan.MayStop(part, types))
+                else if (NDExprTuplePlan.MayStop(part, types, harmless))
                     EvaluateCore(part.GetProgram(inputs, out var its), its, null).Dispose();
             }
 

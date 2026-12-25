@@ -136,26 +136,48 @@ namespace NumSharp.Backends.Iteration
         /// that NumPy runs before it may not fit either, and NumPy names that one.</summary>
         internal readonly NDExpr[] Nodes;
 
-        /// <summary>The tree with every lowered node replaced by the positional leaf of its result, renumbered over just
-        /// the operands it reads (<see cref="RemainderInputs"/>), so an input only the statements read joins neither its
-        /// broadcast nor its iterator.</summary>
-        internal readonly NDExpr Remainder;
+        private readonly NDExpr _remainder;   // over the plan's inputs
+        private NDExprPart _remainderPart;
+
+        /// <summary>The tree with every lowered node replaced by the positional leaf of its result, over just the plan's inputs that it
+        /// reads (an original input index, or <c>InputCount + k</c> for statement <c>k</c>'s result), so an input only the statements
+        /// read joins neither its broadcast nor its iterator.</summary>
+        internal NDExprPart Remainder => NDExprPart.FirstUse(ref _remainderPart, _remainder);
 
         /// <summary>The number of original inputs (statement <c>k</c>'s result is input <c>InputCount + k</c> of the plan).</summary>
         internal readonly int InputCount;
 
-        /// <summary>For each of the remainder's positional leaves, the plan's input behind it (an original
-        /// input index, or <c>InputCount + k</c> for statement <c>k</c>'s result).</summary>
-        internal readonly int[] RemainderInputs;
-
         /// <summary>One of several expressions, in the order in which NumPy computes them.</summary>
-        /// <param name="Statements">How many of the plan's statements are there when it is computed: its own, and those of the
-        ///     expressions before it.</param>
-        /// <param name="Item">What the statements leave of it, over leaves of its own.</param>
-        /// <param name="Inputs">The plan's input behind each of those leaves.</param>
-        /// <param name="MayWait">Whether nothing shows when it is computed after a later one: it runs none of the caller's code, and
-        ///     refuses nothing but its operands' shapes and its <c>out=</c>.</param>
-        internal sealed record Turn(int Statements, NDExpr Item, int[] Inputs, bool MayWait);
+        internal sealed class Turn
+        {
+            private readonly NDExpr _rest;   // over the plan's inputs
+            private NDExprPart _item;
+
+            /// <summary>How many of the plan's statements are there when it is computed: its own, and those of the expressions before
+            ///     it.</summary>
+            internal readonly int Statements;
+
+            /// <summary>Whether nothing shows when it is computed after a later one: it runs none of the caller's code, and refuses
+            ///     nothing but its operands' shapes and its <c>out=</c>.</summary>
+            internal readonly bool MayWait;
+
+            /// <summary>The plan's input that is the expression's value, or -1 when something is left to compute.</summary>
+            internal int Value => _rest is InputNode leaf ? leaf.Index : -1;
+
+            /// <summary>What the statements leave of it, over the plan's inputs that it reads.</summary>
+            internal NDExprPart Item => NDExprPart.FirstUse(ref _item, _rest);
+
+            /// <summary>Stores what is known of it.</summary>
+            /// <param name="statements">The statements before it.</param>
+            /// <param name="rest">What they leave of it, over the plan's inputs.</param>
+            /// <param name="mayWait">Whether it may be computed after a later one.</param>
+            internal Turn(int statements, NDExpr rest, bool mayWait)
+            {
+                Statements = statements;
+                _rest = rest;
+                MayWait = mayWait;
+            }
+        }
 
         /// <summary>For a program over several expressions, each of them; null for one.</summary>
         internal readonly Turn[] Turns;
@@ -163,29 +185,26 @@ namespace NumSharp.Backends.Iteration
         /// <summary>Stores a plan; only <see cref="Lower"/> builds one.</summary>
         /// <param name="statements">The statements.</param>
         /// <param name="nodes">The node each of them computes.</param>
-        /// <param name="remainder">The renumbered remainder tree.</param>
+        /// <param name="remainder">The remainder tree, over the plan's inputs.</param>
         /// <param name="inputCount">The original input count.</param>
-        /// <param name="remainderInputs">The remainder's input map.</param>
         /// <param name="turns">Several expressions one by one, or null for one.</param>
-        private NDExprStatementPlan(NDExprStatement[] statements, NDExpr[] nodes, NDExpr remainder, int inputCount, int[] remainderInputs, Turn[] turns)
+        private NDExprStatementPlan(NDExprStatement[] statements, NDExpr[] nodes, NDExpr remainder, int inputCount, Turn[] turns)
         {
             Turns = turns;
             Statements = statements;
             Nodes = nodes;
-            Remainder = remainder;
+            _remainder = remainder;
             InputCount = inputCount;
-            RemainderInputs = remainderInputs;
         }
 
         /// <summary>Whether the remainder's root is a reduction.</summary>
-        internal bool IsReduction => Remainder is ReduceNode or WeightedAverageNode;
+        internal bool IsReduction => _remainder is ReduceNode or WeightedAverageNode;
 
         /// <summary>
         /// Whether the remainder is just the LAST statement's result — the expression was one float fmax / fmin at its root, so
         /// that statement can take the call's out= / where= itself.
         /// </summary>
-        internal bool RootIsLastStatement
-            => Remainder is InputNode leaf && RemainderInputs[leaf.Index] == InputCount + Statements.Length - 1;
+        internal bool RootIsLastStatement => _remainder is InputNode leaf && leaf.Index == InputCount + Statements.Length - 1;
 
         /// <summary>
         /// Lowers a bound tree's reductions below the root, its float32 / float64 fmax / fmin nodes, the functions that need their
@@ -305,8 +324,7 @@ namespace NumSharp.Backends.Iteration
                 return null;
 
             var turns = bound is TupleNode ? TurnsOf(bound, remainder, nodes, nodeTypes) : null;
-            remainder = Renumbered(remainder, out var map);
-            return new NDExprStatementPlan(statements.ToArray(), nodes.ToArray(), remainder, inputCount, map, turns);
+            return new NDExprStatementPlan(statements.ToArray(), nodes.ToArray(), remainder, inputCount, turns);
         }
 
         /// <summary>Lists several expressions with what each needs before it is computed.</summary>
@@ -315,51 +333,41 @@ namespace NumSharp.Backends.Iteration
         /// <param name="nodes">The node of each statement.</param>
         /// <param name="nodeTypes">The typing pass's table of the tuple; null for expressions over text.</param>
         /// <returns>The expressions.</returns>
+        /// <remarks>Every node is looked at once, however many of the expressions read it: the gradients of a network are as many as its
+        ///     weights, and each holds the whole network.</remarks>
         private static Turn[] TurnsOf(NDExpr bound, NDExpr remainder, List<NDExpr> nodes, IReadOnlyDictionary<NDExpr, NPTypeCode> nodeTypes)
         {
             var number = new Dictionary<NDExpr, int>(ReferenceEqualityComparer.Instance);
             foreach (var node in nodes)
                 number.Add(node, number.Count);
             var turns = new Turn[bound.OperandCount];
-            // The statements stand in the order of the expressions that read them first.
+            // The statements stand in the order of the expressions that read them first. So what an earlier expression holds needs none
+            // that is not there already.
             int needed = 0;
+            var seen = new HashSet<NDExpr>(ReferenceEqualityComparer.Instance);
+            var harmless = new HashSet<NDExpr>(ReferenceEqualityComparer.Instance);
+            var open = new Stack<NDExpr>();
             for (int i = 0; i < turns.Length; i++)
             {
                 var item = bound.OperandAt(i);
-                foreach (var node in NDExprSharedNodes.OperandsFirst(item, out _))
+                open.Push(item);
+                while (open.TryPop(out var node))
+                {
+                    if (!seen.Add(node))
+                        continue;
                     if (number.TryGetValue(node, out int statement))
                         needed = Math.Max(needed, statement + 1);
-                var rest = Renumbered(remainder.OperandAt(i), out var inputs);
+                    for (int k = 0; k < node.OperandCount; k++)
+                        open.Push(node.OperandAt(k));
+                }
+
+                var rest = remainder.OperandAt(i);
                 bool mayWait = rest.IsLeaf || nodeTypes is not null && rest is not (ReduceNode or WeightedAverageNode or ArrayFunctionNode)
-                    && !NDExprTuplePlan.MayStop(item, nodeTypes, number);
-                turns[i] = new Turn(needed, rest, inputs, mayWait);
+                    && !NDExprTuplePlan.MayStop(item, nodeTypes, harmless, number);
+                turns[i] = new Turn(needed, rest, mayWait);
             }
 
             return turns;
-        }
-
-        /// <summary>A tree over just the inputs that it reads.</summary>
-        /// <param name="tree">The tree, over the plan's inputs.</param>
-        /// <param name="inputs">Receives the plan's input behind each of its leaves, in the order it reads them first.</param>
-        /// <returns>The tree with its leaves renumbered.</returns>
-        private static NDExpr Renumbered(NDExpr tree, out int[] inputs)
-        {
-            var map = new List<int>();
-            tree = tree.BindArrays(new NDExprBindContext
-            {
-                InputRewrite = node =>
-                {
-                    int k = map.IndexOf(node.Index);
-                    if (k < 0)
-                    {
-                        map.Add(node.Index);
-                        k = map.Count - 1;
-                    }
-                    return NDExpr.Input(k);
-                },
-            });
-            inputs = map.ToArray();
-            return tree;
         }
 
         /// <summary>

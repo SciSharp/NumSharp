@@ -107,7 +107,7 @@ namespace NumSharp.Tests
                     first.Should().NotBeNull("{0} repeats a row or a column", formula);
                     first?.Statements.Should().HaveCount(functions, "{0}", formula);
                     foreach (var statement in first?.Statements ?? System.Array.Empty<NDExprStatement>())
-                        foreach (int read in statement.Operands[0].Inputs)
+                        foreach (int read in statement.Operands[0].Part.Inputs)
                             inputs[read].size.Should().Be(256, "{0}: what is evaluated first reads the row or the column alone", formula);
                 }
             }

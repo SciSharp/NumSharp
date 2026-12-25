@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Numerics;
 
 // =============================================================================
 // NDExpr.SharedValues.cs — a value that several statements read is computed once where that is cheaper
@@ -32,8 +31,8 @@ namespace NumSharp.Backends.Iteration
         /// <summary>The plans a program keeps: one per set of values that some call evaluates first. More start over.</summary>
         private const int MostPlans = 16;
 
-        /// <summary>More loops than this are not told apart: each has a bit.</summary>
-        private const int MostLoops = 64;
+        /// <summary>The nodes whose lists are kept on the stack.</summary>
+        private const int NodesOnStack = 256;
 
         /// <summary>What <see cref="_operands"/> holds for a literal.</summary>
         private const int Number = int.MinValue;
@@ -115,8 +114,7 @@ namespace NumSharp.Backends.Iteration
             var values = new NDExprSharedValues(nodes, program.NodeTypes(), NDExprStillValues.Of(program.Bound, program.IsParam),
                 new HashSet<NDExpr>(program.StatementPlan.Nodes, ReferenceEqualityComparer.Instance));
             // As over arrays without end: what is not worth it there never is.
-            values.Choose(null, stackalloc int[Math.Min(nodes.Count, 256)], out bool any);
-            return any ? values : null;
+            return values.Choose(null, nodes.Count <= NodesOnStack ? stackalloc int[nodes.Count] : new int[nodes.Count]) > 0 ? values : null;
         }
 
         /// <summary>
@@ -138,8 +136,8 @@ namespace NumSharp.Backends.Iteration
             NDExprStatementPlan plan = null;
             if (elements * _most >= NDExprRepeats.WorthAnEvaluation && TryCountElements(inputs, out var counts))
             {
-                Span<int> chosen = stackalloc int[Math.Min(_nodes.Length, 256)];
-                int count = Choose(counts, chosen, out _);
+                Span<int> chosen = _nodes.Length <= NodesOnStack ? stackalloc int[_nodes.Length] : new int[_nodes.Length];
+                int count = Choose(counts, chosen);
                 if (count > 0)
                     plan = PlanOf(program, chosen[..count]);
             }
@@ -194,46 +192,60 @@ namespace NumSharp.Backends.Iteration
         ///     Chooses the values to evaluate first.
         /// </summary>
         /// <param name="counts">The elements of every node's value; null for as many as it takes.</param>
-        /// <param name="chosen">Receives the nodes, readers before what they read.</param>
-        /// <param name="any">Receives whether there is one, room for it in <paramref name="chosen"/> or not.</param>
-        /// <returns>How many were written.</returns>
-        /// <remarks>A value that is evaluated first is read by one loop from then on, and so is all that only it reads.</remarks>
-        private int Choose(long[] counts, Span<int> chosen, out bool any)
+        /// <param name="chosen">Receives the nodes, readers before what they read; as long as there are nodes.</param>
+        /// <returns>How many there are.</returns>
+        /// <remarks>
+        ///     A value that is evaluated first is read by one loop from then on, and so is all that only it reads. The loops are told apart
+        ///     however many there are: a network and its gradient have a few per layer. With a bit for each of the first 64, everything
+        ///     behind them was computed again by every loop that reads it, a chain of 500 layers in 2.9 s instead of 17 ms.
+        /// </remarks>
+        private int Choose(long[] counts, Span<int> chosen)
         {
             int n = _nodes.Length, loops = 1, count = 0;
-            any = false;
-            // Per node the loops that compute it, a bit each. Readers come before what they read.
-            Span<ulong> computedIn = n <= 256 ? stackalloc ulong[n] : new ulong[n];
-            computedIn.Clear();
-            computedIn[n - 1] = 1;
+            // Per node the loops that compute it, ascending. Readers come before what they read.
+            var computedIn = new int[n][];
+            computedIn[n - 1] = new[] { 0 };
             for (int i = n - 1; i >= 0; i--)
             {
-                ulong own = computedIn[i];
-                int again = BitOperations.PopCount(own) - 1;
+                var own = computedIn[i];
+                int again = own.Length - 1;
                 if (!_isApart[i] && i < n - 1 && again > 0 && IsWorthIt(i, again, counts))
                 {
-                    any = true;
-                    if (count < chosen.Length)
-                        chosen[count++] = i;
-                    if (loops == MostLoops)
-                        return count;
-                    own = 1UL << loops++;
+                    chosen[count++] = i;
+                    own = new[] { loops++ };
                 }
 
                 foreach (int operand in _operands[i])
-                {
-                    if (operand < 0)
-                        continue;
-                    if (!_isApart[i])
-                        computedIn[operand] |= own;
-                    else if (loops == MostLoops)
-                        return count;
-                    else
-                        computedIn[operand] |= 1UL << loops++;   // each operand of a statement is evaluated on its own
-                }
+                    if (operand >= 0)
+                        // Each operand of a statement is evaluated on its own.
+                        computedIn[operand] = Both(computedIn[operand], _isApart[i] ? new[] { loops++ } : own);
             }
 
             return count;
+        }
+
+        /// <summary>The loops of two readers together.</summary>
+        /// <param name="a">Some loops, ascending, or null for none.</param>
+        /// <param name="b">Others.</param>
+        /// <returns>All of them, ascending. One of the two arrays when it has all: most nodes are computed by the loop that computes
+        ///     their reader, and share its list.</returns>
+        private static int[] Both(int[] a, int[] b)
+        {
+            if (a is null || ReferenceEquals(a, b))
+                return b;
+            var all = new int[a.Length + b.Length];
+            int i = 0, k = 0, n = 0;
+            while (i < a.Length || k < b.Length)
+            {
+                int next = k == b.Length || i < a.Length && a[i] <= b[k] ? a[i] : b[k];
+                if (i < a.Length && a[i] == next)
+                    i++;
+                if (k < b.Length && b[k] == next)
+                    k++;
+                all[n++] = next;
+            }
+
+            return n == a.Length ? a : n == b.Length ? b : all[..n];
         }
 
         /// <summary>Whether evaluating a value first pays.</summary>

@@ -69,7 +69,7 @@ namespace NumSharp.Backends
 
             // A plain leaf has nothing to fuse: its function reads it in place, on every layout. An out of another dtype is
             // the function's too: NumPy picks the loop from it (add.reduce accumulates at promote_types(out, a)).
-            if (operand.Tree is not null && (@out is null || @out.typecode == program.ResultType))
+            if (operand.IsComputed && (@out is null || @out.typecode == program.ResultType))
             {
                 var streamed = TryStreamReduction(program, inputs, @out);
                 if (streamed is not null)
