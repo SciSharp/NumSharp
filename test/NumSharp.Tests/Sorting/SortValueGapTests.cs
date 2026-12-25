@@ -23,9 +23,71 @@ public class SortValueGapTests
     }
 
     [TestMethod]
+    public void WideBucketsAtLeafAndCapacityLimits()
+    {
+        // n=4096 uses 40 ranges. Fill ranges 1..39 evenly and put
+        // the entire first range at the end, including a late overflow.
+        const int n = 4096;
+        foreach (int count in new[] { 1, 7, 8, 16, 31, 32, 33, 64, 65, 127, 128, 129, 144, 145 })
+        {
+            var data = new uint[n];
+            for (int i = 0; i < n; i++)
+                data[i] = i >= n - count ? (uint)(n - i)
+                    : (uint)((((long)(i * 17 % 39 + 1) << 32) / 40) + i + 1);
+            Check(data, data.OrderBy(x => x).ToArray());
+            var signed = Array.ConvertAll(data, x => unchecked((int)(x ^ 0x80000000u)));
+            Check(signed, signed.OrderBy(x => x).ToArray());
+        }
+    }
+
+    [TestMethod]
+    public void ComplexCountsPreserveBothCoordinatesAndOrder()
+    {
+        foreach (int n in new[] { 8191, 8192, 8193 })
+        {
+            var z = new Complex[n];
+            for (int i = 0; i < n; i++)
+                z[i] = new Complex((i % 64 - 32) / 32.0, (i * 37 % 64 - 32) / 32.0);
+            var sorted = z.OrderBy(x => x.Real).ThenBy(x => x.Imaginary).ToArray();
+            using var input = np.array(z);
+            using var down = np.sort(input, descending: true);
+            CollectionAssert.AreEqual(Enumerable.Reverse(sorted).ToArray(), down.ToArray<Complex>());
+            Check(z, sorted);
+        }
+    }
+
+    [TestMethod]
+    public void LargeOffsetVectorPreservesZerosAndLateExceptions()
+    {
+        const int n = 1 << 22;
+        var data = new double[n + 1];
+        data[0] = -123.5;
+        for (int i = 0; i < n; ++i) data[i + 1] = (i * 17 % 128) - 64;
+        data[1] = -0.0;
+        data[2] = 0.0;
+        data[^3] = double.NegativeInfinity;
+        data[^2] = double.PositiveInfinity;
+        data[^1] = BitConverter.UInt64BitsToDouble(0x7ff8000000000042);
+        using var owner = np.array(data);
+        using var view = owner["1:"];
+        using var sorted = np.sort(view, stable: true);
+        var result = sorted.ToArray<double>();
+        Assert.AreEqual(n, result.Length);
+        Assert.AreEqual(double.NegativeInfinity, result[0]);
+        Assert.AreEqual(-64d, result[1]);
+        Assert.AreEqual(63d, result[^3]);
+        Assert.AreEqual(double.PositiveInfinity, result[^2]);
+        Assert.AreEqual(0x7ff8000000000042UL, BitConverter.DoubleToUInt64Bits(result[^1]));
+        int first = Array.IndexOf(result, 0d);
+        Assert.AreEqual(long.MinValue, BitConverter.DoubleToInt64Bits(result[first]));
+        Assert.AreEqual(0L, BitConverter.DoubleToInt64Bits(result[first + 1]));
+        Assert.IsTrue(owner.tobytes().AsSpan().SequenceEqual(MemoryMarshal.AsBytes(data.AsSpan())));
+    }
+
+    [TestMethod]
     public void PackedRowAtBufferEndPreservesGaps()
     {
-        foreach (int n in new[] { 32, 33, 40, 64, 96, 128, 129, 256, 260, 512, 513, 896, 1000, 1024 })
+        foreach (int n in new[] { 25, 26, 27, 28, 29, 30, 31, 32, 33, 40, 64, 96, 128, 129, 256, 260, 512, 513, 896, 1000, 1024 })
         foreach (int last in new[] { short.MinValue, short.MaxValue, int.MinValue, int.MaxValue })
         {
             var data = Enumerable.Range(0, n * 2).Select(i => (i & 1) == 0 ? 73017 : i * 271 % 65536 - 32768).ToArray();

@@ -51,7 +51,7 @@ namespace NumSharp.Backends.Sorting
         // every move stays within that run, even on a budget miss.
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static bool TryFinishPrefix<T>(T* keys, int n)
-            where T : unmanaged, System.Numerics.IBinaryInteger<T>
+            where T : unmanaged, System.Numerics.INumber<T>
         {
             int budget = n;
             for (int i = 1; i < n; i++)

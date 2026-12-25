@@ -93,9 +93,64 @@ namespace NumSharp.Backends.Sorting
                     ? Avx.MoveMask(Avx2.CompareGreaterThan(v.AsInt32(), cut.AsInt32()).AsSingle()) ^ 255
                     : Avx.MoveMask(Avx2.CompareEqual(Avx2.Min(v.AsUInt32(), cut.AsUInt32()), v.AsUInt32()).AsSingle());
 
+        // Give dispersed 32-bit keys one scatter before the network. A
+        // load of about 104 leaves room for variation around the 128-key
+        // leaf size. One extra cache line per block also spreads the write
+        // streams across L1 sets. A clustered input can abandon this pass
+        // at any point because only scratch has been touched.
+        private const int BlockKeys = 128 + 16;
+
+        private static int Blocks(int n) => n is >= 4096 and <= 32768 ? (n + 103) / 104 : 0;
+
+        internal static long CopyScratchBytes(int n)
+        {
+            int blocks = Blocks(n);
+            return (blocks == 0 ? n : (blocks + 1L) * BlockKeys) * sizeof(uint);
+        }
+
+        [SkipLocalsInit]
+        private static bool TryBlocks<T>(T* source, T* result, T* scratch, int n, int blocks)
+            where T : unmanaged, IEquatable<T>
+        {
+            int* next = stackalloc int[blocks];
+            for (int i = 0; i < blocks; i++) next[i] = i * BlockKeys;
+            uint sign = typeof(T) == typeof(int) ? 0x80000000u : 0;
+            for (int i = 0; i < n; i++)
+            {
+                uint key = ((uint*)source)[i] ^ sign;
+                uint block = (uint)(((ulong)key * (uint)blocks) >> 32);
+                int slot = next[block]++;
+                if (slot >= (block + 1) * BlockKeys) return false;
+                scratch[slot] = source[i];
+            }
+
+            // The last block of scratch is reserved for a single partition
+            // when a bucket is just larger than the network.
+            T* tmp = scratch + blocks * BlockKeys;
+            for (int i = 0; i < blocks; i++)
+            {
+                int length = next[i] - i * BlockKeys;
+                if (length == 0) continue;
+                T* p = scratch + i * BlockKeys;
+                if (length > 128) PartitionCopy(p, result, tmp, length);
+                else if (typeof(T) == typeof(int)) SortNetwork.SortLeaf((int*)p, (int*)result, length);
+                else SortNetwork.SortLeaf((uint*)p, (uint*)result, length);
+                result += length;
+            }
+            return true;
+        }
+
         // The initial partition can read a separate, immutable input. Every
         // subsequent exchange stays in the output or its scratch column.
         internal static void SortCopy<T>(T* source, T* result, T* scratch, int n)
+            where T : unmanaged, IEquatable<T>
+        {
+            int blocks = Blocks(n);
+            if (blocks > 0 && TryBlocks(source, result, scratch, n, blocks)) return;
+            PartitionCopy(source, result, scratch, n);
+        }
+
+        private static void PartitionCopy<T>(T* source, T* result, T* scratch, int n)
             where T : unmanaged, IEquatable<T>
         {
             int depth = 2 * BitOperations.Log2((uint)n);

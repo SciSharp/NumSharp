@@ -40,6 +40,64 @@ namespace NumSharp.Backends.Sorting
             return true;
         }
 
+        // The ends overlap for 8..15 bytes. Keep the first eight keys and
+        // pad just the duplicate lanes in the upper half with the largest key.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        internal static void SortBytes(byte* data, int n, bool signed)
+        {
+            var index = Vector128.Create(0x0706050403020100UL, 0x0f0e0d0c0b0a0908UL).AsByte();
+            var sign = Vector128.Create(signed ? (byte)128 : (byte)0);
+            var x = Vector128.Create(Unsafe.ReadUnaligned<ulong>(data),
+                Unsafe.ReadUnaligned<ulong>(data + n - 8)).AsByte() ^ sign;
+            var pad = Vector128.LessThan(index - Vector128.Create((byte)8), Vector128.Create((byte)(16 - n)));
+            x |= pad;
+            x = Stage(x, index, 1, 1);
+            x = Stage(x, index, 3, 2);
+            x = Stage(x, index, 1, 1);
+            x = Stage(x, index, 7, 4);
+            x = Stage(x, index, 2, 2);
+            x = Stage(x, index, 1, 1);
+            x = Stage(x, index, 15, 8);
+            x = Stage(x, index, 4, 4);
+            x = Stage(x, index, 2, 2);
+            x = Stage(x, index, 1, 1) ^ sign;
+            var end = Ssse3.Shuffle(x, index + Vector128.Create((byte)(n - 8)));
+            Unsafe.WriteUnaligned(data, x.AsUInt64().ToScalar());
+            Unsafe.WriteUnaligned(data + n - 8, end.AsUInt64().ToScalar());
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            static Vector128<byte> Stage(Vector128<byte> a, Vector128<byte> idx, byte swap, byte high)
+            {
+                var b = Ssse3.Shuffle(a, idx ^ Vector128.Create(swap));
+                var mask = Vector128.Equals(idx & Vector128.Create(high), Vector128.Create(high));
+                return Sse41.BlendVariable(Sse2.Min(a, b), Sse2.Max(a, b), mask);
+            }
+        }
+
+        // Keep two packed vectors in registers. Missing lanes are sentinels
+        // and the final access is masked on both sides of the network.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        internal static bool TryPackedPair(uint* values, int n, bool signed)
+        {
+            var mask = Avx2.CompareGreaterThan(Vector256.Create(n),
+                Vector256.Create(24, 25, 26, 27, 28, 29, 30, 31)).AsUInt32();
+            var bias = Vector256.Create(signed ? 32768u : 0u);
+            var a = Vector256.Load(values) + bias;
+            var b = Vector256.Load(values + 8) + bias;
+            var c = Vector256.Load(values + 16) + bias;
+            var d = Avx2.MaskLoad(values + 24, mask) + bias;
+            if (!Vector256.EqualsAll((a | b | c | d) >> 16, Vector256<uint>.Zero)) return false;
+            d |= Avx2.AndNot(mask, Vector256.Create(65535u));
+            var x = Avx2.PackUnsignedSaturate(a.AsInt32(), b.AsInt32());
+            var y = Avx2.PackUnsignedSaturate(c.AsInt32(), d.AsInt32());
+            Network<ushort, Vector256<ushort>, ShortLanes>.TwoVectors(ref x, ref y);
+            (Avx2.ConvertToVector256Int32(x.GetLower()).AsUInt32() - bias).Store(values);
+            (Avx2.ConvertToVector256Int32(x.GetUpper()).AsUInt32() - bias).Store(values + 8);
+            (Avx2.ConvertToVector256Int32(y.GetLower()).AsUInt32() - bias).Store(values + 16);
+            Avx2.MaskStore(values + 24, mask, Avx2.ConvertToVector256Int32(y.GetUpper()).AsUInt32() - bias);
+            return true;
+        }
+
         internal static bool PartitionEnabled(long n) => n is >= 4096 and <= 1048576 && Avx2.IsSupported;
 
         internal static uint* SortOrRadix(uint* keys, uint* tmp, long n, int bytes, long* hist)

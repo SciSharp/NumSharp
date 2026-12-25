@@ -25,7 +25,7 @@ static class Program
         if (!OperatingSystem.IsLinux() || RuntimeInformation.ProcessArchitecture != Architecture.X64)
             throw new PlatformNotSupportedException("Run this diagnostic on Linux x64.");
         int page = Environment.SystemPageSize;
-        int capacity = checked(((2 * 32769 - 1) * 16 + page - 1) / page * page);
+        int capacity = (1 << 22) * sizeof(double) + page;
         nuint total = (nuint)(capacity + 2 * page);
         const int privateAnonymous = 0x02 | 0x20, readWrite = 1 | 2;
         nint region = mmap(0, total, 0, privateAnonymous, -1, 0);
@@ -61,6 +61,8 @@ static class Program
                     foreach (int n in new[] { 4096, 4097, 4098, 4099, 4100, 4101, 4102, 4103, 16384,
                                  32767, 32768, 32769 })
                         count += Check(t, n, start, capacity, wide: true);
+                if (t is NPTypeCode.Single or NPTypeCode.Double)
+                    count += CheckFloatBuckets(t, start, capacity);
                 Console.WriteLine($"{t},{count}");
             }
         }
@@ -69,6 +71,40 @@ static class Program
             if (munmap(region, total) != 0)
                 throw new InvalidOperationException($"munmap: {Marshal.GetLastPInvokeError()}");
         }
+    }
+
+    // The odd multiplier permutes a power-of-two range. Each integer is
+    // exactly representable in both float types, including at the ends.
+    static int CheckFloatBuckets(NPTypeCode type, nint start, int capacity)
+    {
+        const int n = 1 << 22;
+        int size = type == NPTypeCode.Single ? 4 : 8;
+        byte[] data = new byte[size * n], expected = new byte[size * n];
+        if (type == NPTypeCode.Single) Fill<float>(data, expected);
+        else Fill<double>(data, expected);
+
+        static void Fill<T>(byte[] data, byte[] expected) where T : unmanaged, System.Numerics.INumber<T>
+        {
+            var x = MemoryMarshal.Cast<byte, T>(data.AsSpan());
+            var y = MemoryMarshal.Cast<byte, T>(expected.AsSpan());
+            for (int i = 0; i < n; i++)
+            {
+                int key = (int)(unchecked((uint)i * 2654435761u) & (n - 1));
+                x[i] = T.CreateChecked(key - n / 2);
+                y[i] = T.CreateChecked(i - n / 2);
+            }
+        }
+
+        foreach (bool end in new[] { false, true })
+        {
+            nint ptr = end ? start + capacity - data.Length : start;
+            Marshal.Copy(data, 0, ptr, data.Length);
+            using var input = np.frombuffer(ptr, data.Length, type);
+            using var output = np.sort(input, stable: end);
+            if (!output.tobytes().AsSpan().SequenceEqual(expected) || !input.tobytes().AsSpan().SequenceEqual(data))
+                throw new InvalidOperationException($"large {type} {end}");
+        }
+        return 2;
     }
 
     // Cover every binary32 input in [-8,8] plus one block at each end.
@@ -249,7 +285,7 @@ static class Program
     static int Check(NPTypeCode t, int n, nint start, int capacity, bool wide = false)
     {
         // All integers up through 1999 are exactly representable as Half.
-        int range = t switch { NPTypeCode.Boolean => 2, NPTypeCode.Byte or NPTypeCode.SByte => 127, _ => 2000 };
+        int range = t switch { NPTypeCode.Boolean => 2, NPTypeCode.Byte or NPTypeCode.SByte => 127, NPTypeCode.Complex when n >= 8192 => 32, _ => 2000 };
         // Force the full-width copy and partition paths. The order of
         // these nonnegative integers survives conversion to every target.
         var values = wide

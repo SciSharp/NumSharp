@@ -1,4 +1,5 @@
 using System;
+using System.Numerics;
 using System.Security.Cryptography;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
@@ -151,6 +152,92 @@ public class SortValueGapOracleTests
             Append(hash, a);
         }
         Assert.AreEqual("2E7CC296DA3C094443780157AC60497F79A4681F546303E5E4CD3AB0E7739A8F", Digest(hash));
+    }
+
+    // Append stable sorted bytes for each signed and unsigned pair. Include
+    // every overlapped end load and every possible failing packed lane.
+    [TestMethod]
+    public void PartialByteAndWordVectors()
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        for (int n = 8; n <= 16; n++)
+        for (int j = 0; j < 33; j++)
+        {
+            var x = new byte[n];
+            for (int i = 0; i < n; i++) x[i] = (byte)((i * 173 + j * 71 + n) & 255);
+            x[0] = 0;
+            x[^1] = 255;
+            Append(hash, x);
+            Append(hash, Array.ConvertAll(x, b => unchecked((sbyte)b)));
+        }
+        for (int n = 25; n <= 32; n++)
+        for (int j = -1; j < n; j++)
+        {
+            var x = new uint[n];
+            var y = new int[n];
+            for (int i = 0; i < n; i++)
+            {
+                x[i] = (uint)((i * 19717 + n) & 65535);
+                y[i] = (int)x[i] - 32768;
+            }
+            x[0] = 65535;
+            x[^1] = 0;
+            y[0] = 32767;
+            y[^1] = -32768;
+            if (j >= 0)
+            {
+                x[j] = 65536;
+                y[j] = -32769;
+            }
+            Append(hash, x);
+            Append(hash, y);
+        }
+        Assert.AreEqual("C24C091047B2D3DD7BA2A9EF8DE72ECE169A77E0D81108D0C07C5563F2841901", Digest(hash));
+    }
+
+    // i = np.arange(n)
+    // z = (i*47%64-32)/32 + 1j*((i*43//19)%64-32)/32
+    [TestMethod]
+    public void ComplexGridAndLastCoordinateMiss()
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        foreach (int n in new[] { 8191, 8192, 8193, 16384 })
+        {
+            var z = new Complex[n];
+            for (int i = 0; i < n; i++)
+                z[i] = new Complex((i * 47 % 64 - 32) / 32.0, (i * 43 / 19 % 64 - 32) / 32.0);
+            foreach (Complex value in new Complex[] { z[^1], new(-0.0, 0), new(0, -0.0), new(1.5, 0),
+                         new(BitConverter.UInt64BitsToDouble(0x7ff8000000000000), 0),
+                         new(0, double.PositiveInfinity), new(1.0 / 64, -0.5) })
+            {
+                z[^1] = value;
+                Append(hash, z);
+            }
+        }
+        Assert.AreEqual("DAF24A3EE2C52047A902F70F7518609622FFE32A3264EF218D9D598D0F5B1768", Digest(hash));
+    }
+
+    // w and y as in WholeKeysAndFractionalParts. For the last digest use
+    // x = 1. + (w & 63)/64 + (n-np.arange(n))*2.**-49 then x[::2] *= -1.
+    [TestMethod]
+    public void LargeFloatingBucketsAndPrefixCollisions()
+    {
+        const int n = (1 << 22) + 1;
+        var y = new double[n];
+        for (int i = 0; i < n; i++)
+            y[i] = (unchecked((int)((uint)i * 2654435761u + 71061u)) + 0.25) / 33554432;
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        Append(hash, Array.ConvertAll(y, value => (float)value));
+        Append(hash, y);
+        Assert.AreEqual("378B35DA6D5F47376184D19465C02870E321A121AA410C4BF918A39632CBF8D2", Digest(hash));
+        for (int i = 0; i < n; i++)
+        {
+            uint w = unchecked((uint)i * 2654435761u + 71061u);
+            double x = 1.0 + (w & 63) / 64.0 + Math.ScaleB(n - i, -49);
+            y[i] = (i & 1) == 0 ? -x : x;
+        }
+        Append(hash, y);
+        Assert.AreEqual("8E159C8259864D5D88C7950A5BF9A720EFD866CB0B40DBCC5F6F08B94EAAF258", Digest(hash));
     }
 
     private static void Append<T>(IncrementalHash hash, T[] values) where T : unmanaged

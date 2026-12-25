@@ -17,6 +17,23 @@ def inputs(shape, dtype, op, profile, seed=None):
     # here so the exported double can be compared bit for bit.
     gen = np.random.RandomState(42 if seed is None else seed)
     t = np.dtype(TYPES.get(dtype, dtype))
+    if profile.startswith("bucket-"):
+        n, count = shape[0], int(profile.split("-")[1])
+        blocks = max(2, (n + 103) // 104)
+        i = np.arange(n, dtype=np.uint64)
+        # All but the first interval receive roughly the same number of
+        # values. Fill the first one at the end to exercise a late overflow.
+        x = np.where(i >= n - count, n - i, (((i % (blocks - 1) + 1) << 32) // blocks) + i + 1)
+        x = x.astype("u4")
+        x[[1, 7]] = x[[7, 1]]
+        if t.kind == "i":
+            x ^= np.uint32(0x80000000)
+        return x.view(t)
+    if profile == "collisions":
+        i = np.arange(shape[0])
+        x = 1 + ((i * 37) % 64) / 64 + (shape[0] - i) * 2.**-49
+        x[::2] *= -1
+        return x.astype(t)
     if profile in ("interval", "late-miss"):
         # Three compact windows, including the two ends of the type. Each
         # starts at its midpoint, uses both endpoints and has many ties.
@@ -111,6 +128,31 @@ def cases(suite):
                 yield item((3, n), "row", "wide" if numeric else "eight-bins", kind="desc")
             for n in (131071, 131072, 131073, 1048575, 1048576, 1048577):
                 yield item((n,), "offset", "random" if numeric else "wide", kind="stable")
+        elif suite == "buckets":
+            if t in ("int8", "uint8", "int32", "uint32"):
+                widths = range(8, 17) if t.endswith("8") else range(25, 33)
+                for n in widths:
+                    yield item((7, n, 13), "permuted", axis=1)
+                    yield item((7, n), "step-unaligned", "wide", kind="stable", form="inplace")
+                    yield item((7, n), "offset", kind="desc")
+            if t in ("int32", "uint32"):
+                for n in (4095, 4096, 4097, 16384, 32767, 32768, 32769):
+                    for layout in ("offset", "unaligned-readonly"):
+                        yield item((n,), layout, "wide", kind="stable")
+                    if n <= 32768:
+                        for count in (1, 7, 8, 31, 32, 33, 64, 65, 127, 128, 129, 144, 145):
+                            yield item((n,), "C", f"bucket-{count}")
+            if t in ("float32", "float64"):
+                for n in (4194303, 4194304, 4194305):
+                    yield item((n,), "offset", kind="stable")
+                for profile in ("collisions", "late-special", "few", "wide"):
+                    yield item((4194305,), "unaligned-readonly", profile, kind="stable")
+            if t == "complex128":
+                for n in (8191, 8192, 8193, 16384):
+                    for layout in ("C", "F", "offset", "row", "step", "reverse", "unaligned-readonly"):
+                        yield item((3, n), layout, "few", kind="stable")
+                    yield item((3, n), "C", "few", kind="desc")
+                    yield item((n,), "offset", "late-special", kind="stable")
         elif suite == "limits":
             # Exercise private padding, the packed merge, and both sides
             # of every crossover without changing historical suite IDs.
@@ -264,7 +306,7 @@ def main():
     p.add_argument("--dll", required=True, type=Path)
     p.add_argument("--baseline", type=Path)
     p.add_argument("--trace", type=Path, help="Instrumented copy, diagnostics only")
-    p.add_argument("--suite", choices=("dense", "grid", "rows", "values", "edges", "intervals", "large", "limits", "partitions"), required=True)
+    p.add_argument("--suite", choices=("dense", "grid", "rows", "values", "edges", "intervals", "large", "limits", "partitions", "buckets"), required=True)
     p.add_argument("--cpus", type=int, nargs=2, required=True)
     p.add_argument("--rounds", type=int, default=0)
     p.add_argument("--ms", type=float, default=2)

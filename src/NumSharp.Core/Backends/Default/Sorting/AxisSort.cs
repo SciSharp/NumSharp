@@ -124,6 +124,11 @@ namespace NumSharp.Backends.Sorting
             if (!descending && a.ndim == 1 && a.Shape.IsContiguous && SortNetwork.PartitionEnabled(a.size) &&
                 a.typecode is NPTypeCode.Int32 or NPTypeCode.UInt32 && IsWideVector(a))
                 return SortWideVector(a);
+            if (!descending && a.ndim == 1 && a.Shape.IsContiguous && a.size is >= LargeFloatMin and <= int.MaxValue)
+            {
+                if (a.typecode == NPTypeCode.Single) return SortLargeFloat<float>(a, kind);
+                if (a.typecode == NPTypeCode.Double) return SortLargeFloat<double>(a, kind);
+            }
             var res = a.copy('K');
             SortInPlace(res, ax, kind);
             return res;

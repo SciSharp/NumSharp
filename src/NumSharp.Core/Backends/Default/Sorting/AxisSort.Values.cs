@@ -366,7 +366,7 @@ namespace NumSharp.Backends.Sorting
             int n = (int)a.size;
             var output = a.TensorEngine.NewArray(a.typecode, Shape.Vector(n), false);
             uint* source = (uint*)a.Address + a.Shape.offset;
-            long bytes = n * sizeof(uint);
+            long bytes = VectorKeySort.CopyScratchBytes(n);
             IntPtr scratch = SizeBucketedBufferPool.Take(bytes);
             try
             {
@@ -397,7 +397,8 @@ namespace NumSharp.Backends.Sorting
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static void SortContiguous32(uint* data, int n, bool signed)
         {
-            if (n >= 32 && SortNetwork.TryPacked(data, n, signed)) return;
+            if (n is >= 25 and <= 32 && SortNetwork.TryPackedPair(data, n, signed)) return;
+            if (n > 32 && SortNetwork.TryPacked(data, n, signed)) return;
             if (signed) SortNetwork.SortSigned((int*)data, n);
             else SortNetwork.Sort(data, n);
         }
@@ -407,6 +408,12 @@ namespace NumSharp.Backends.Sorting
         private static bool TryIntegerLine<T>(byte* line, LineCtx* c)
             where T : unmanaged, IBinaryInteger<T>, IMinMaxValue<T>
         {
+            if (sizeof(T) == 1 && c->n is >= 8 and <= 16 && c->inStride == 1 &&
+                System.Runtime.Intrinsics.X86.Ssse3.IsSupported && System.Runtime.Intrinsics.X86.Sse41.IsSupported)
+            {
+                SortNetwork.SortBytes(line, (int)c->n, typeof(T) == typeof(sbyte));
+                return true;
+            }
             if (sizeof(T) == 4 && SortNetwork.WideEnabled(c->n))
             {
                 if (TryMonotone<T>(line, c, strict: false)) return true;
@@ -704,6 +711,16 @@ namespace NumSharp.Backends.Sorting
             }
         }
 
+        // Count the fractional bits needed to encode this coordinate exactly.
+        private static bool IncludeFraction(double x, int limit, ref int bits)
+        {
+            if (x == 0) return true;
+            if (!double.IsFinite(x) || Math.Abs(x) > limit) return false;
+            int zeros = Math.Min(52, BitOperations.TrailingZeroCount(BitConverter.DoubleToUInt64Bits(x)));
+            bits = Math.Max(bits, 52 - Math.ILogB(x) - zeros);
+            return bits <= 30;
+        }
+
         // Detect a compact grid of exactly representable binary fractions.
         // The sample only chooses a scale. A full range and exactness check
         // precedes any write, so a late miss can take the usual radix path.
@@ -713,14 +730,7 @@ namespace NumSharp.Backends.Sorting
         {
             int bits = 0;
             for (int i = 0; i < 16; ++i)
-            {
-                double x = double.CreateTruncating(data[i]);
-                if (x == 0) continue;
-                if (!double.IsFinite(x) || Math.Abs(x) > 128) return false;
-                int zeros = Math.Min(52, BitOperations.TrailingZeroCount(BitConverter.DoubleToUInt64Bits(x)));
-                bits = Math.Max(bits, 52 - Math.ILogB(x) - zeros);
-                if (bits > 30) return false;
-            }
+                if (!IncludeFraction(double.CreateTruncating(data[i]), 128, ref bits)) return false;
             T scale = T.CreateChecked(1 << bits);
             int* counts = stackalloc int[256];
             new Span<int>(counts, 256).Clear();
@@ -883,7 +893,7 @@ namespace NumSharp.Backends.Sorting
                     }
                 }
                 for (; i < n; i++) if (ExceptionalDouble(src[i])) return false;
-                if (n >= 4096)
+                if (n >= 896)
                 {
                     PrepareKeys(line, c, sizeof(double));
                     VectorKeySort.Sort(src, (double*)c->k64, n);
@@ -939,10 +949,46 @@ namespace NumSharp.Backends.Sorting
             return true;
         }
 
+        // If both coordinates are exact multiples of one binary step, a
+        // six-bit digit per coordinate preserves NumPy's lexicographic order.
+        // Equal keys must be bit-identical, including the signs of both zeros.
+        [SkipLocalsInit]
+        private static bool TryComplexCounts(Complex* data, int n)
+        {
+            int bits = 0;
+            for (int i = 0; i < 16; ++i)
+                if (!IncludeFraction(data[i].Real, 32, ref bits) || !IncludeFraction(data[i].Imaginary, 32, ref bits))
+                    return false;
+
+            double scale = 1 << bits;
+            int* counts = stackalloc int[64 * 64];
+            new Span<int>(counts, 64 * 64).Clear();
+            for (int i = 0; i < n; ++i)
+            {
+                double real = data[i].Real * scale, imag = data[i].Imaginary * scale;
+                int x = (int)real, y = (int)imag;
+                if (unchecked((uint)(x + 32)) >= 64 || unchecked((uint)(y + 32)) >= 64 ||
+                    x != real || y != imag || (x == 0 && double.IsNegative(real)) ||
+                    (y == 0 && double.IsNegative(imag))) return false;
+                counts[(x + 32) * 64 + y + 32]++;
+            }
+            double step = 1 / scale;
+            for (int k = 0; k < 64 * 64; k++)
+            {
+                int count = counts[k];
+                if (count == 0) continue;
+                var value = new Complex(((k >> 6) - 32) * step, ((k & 63) - 32) * step);
+                new Span<Complex>(data, count).Fill(value);
+                data += count;
+            }
+            return true;
+        }
+
         private static void SortLineComplex(byte* line, LineCtx* c)
         {
             int n = (int)c->n;
             if (n >= 128 && c->inStride == sizeof(Complex) && OrderedComplex((Complex*)line, n)) return;
+            if (n >= 8192 && c->inStride == sizeof(Complex) && TryComplexCounts((Complex*)line, n)) return;
             if (n is >= 8 and <= 64 && System.Runtime.Intrinsics.X86.Avx.IsSupported &&
                 TryShortRealComplex(line, c->inStride, n)) return;
             if (n < ComplexRadixMin && !c->stable)
