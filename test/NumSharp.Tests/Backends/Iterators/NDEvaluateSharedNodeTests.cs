@@ -125,6 +125,25 @@ namespace NumSharp.Tests.Backends.Iterators
             _ => throw new ArgumentOutOfRangeException(nameof(op), op, null),
         };
 
+        /// <summary>Strict comparisons of a shared mask and of two different masks, including a scalar tail.</summary>
+        [TestMethod]
+        public void StrictComparisonsOfSharedMasksFollowNumPy()
+        {
+            using var a = np.array(new double[] { 0, 1, 0, 1, 0, 0, 1, 1, 0 });
+            using var b = np.array(new double[] { 0, 0, 1, 1, 0, 1, 0, 1, 1 });
+            var x = NDExpr.LogicalNot(a);
+            var y = NDExpr.LogicalNot(b);
+            // NumPy 2.5.4: x = np.logical_not(a), y = np.logical_not(b).
+            using var lessSelf = np.evaluate(NDExpr.Less(x, x));
+            using var greaterSelf = np.evaluate(NDExpr.Greater(x, x));
+            using var less = np.evaluate(x < y);
+            using var greater = np.evaluate(x > y);
+            CollectionAssert.AreEqual(new bool[9], lessSelf.ToArray<bool>());
+            CollectionAssert.AreEqual(new bool[9], greaterSelf.ToArray<bool>());
+            CollectionAssert.AreEqual(new[] { false, true, false, false, false, false, true, false, false }, less.ToArray<bool>());
+            CollectionAssert.AreEqual(new[] { false, false, true, false, false, true, false, false, true }, greater.ToArray<bool>());
+        }
+
         /// <summary>
         ///     Random graphs whose nodes read each other again and again, over uniform and mixed dtypes and every layout: the
         ///     vector kernel, the scalar kernel and the same formula written out without sharing give the same bytes, and the

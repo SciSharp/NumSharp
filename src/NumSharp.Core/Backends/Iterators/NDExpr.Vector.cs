@@ -154,7 +154,23 @@ namespace NumSharp.Backends.Iteration
 
         /// <summary>[a, b] → [a &amp; ~b].</summary>
         internal static void EmitAndNot(ILGenerator il, Type clr)
-            => il.EmitCall(OpCodes.Call, VectorMethodCache.Generic(Bits, "AndNot", clr, paramCount: 2), null);
+        {
+#if NET8_0
+            // On Arm64 .NET 8 can reduce AndNot(mask, mask) to mask when the two
+            // comparison operands share a vector. Use a & (a ^ b) for the same truth table.
+            if (System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.IsSupported)
+            {
+                var right = il.DeclareLocal(VectorMethodCache.V(Bits, clr));
+                il.Emit(OpCodes.Stloc, right);
+                il.Emit(OpCodes.Dup);
+                il.Emit(OpCodes.Ldloc, right);
+                EmitXor(il, clr);
+                EmitAnd(il, clr);
+                return;
+            }
+#endif
+            il.EmitCall(OpCodes.Call, VectorMethodCache.Generic(Bits, "AndNot", clr, paramCount: 2), null);
+        }
 
         /// <summary>[x(V&lt;W&gt;)] → [|x|] (generic Vector.Abs; identity for unsigned lanes).</summary>
         internal static void EmitAbs(ILGenerator il, NPTypeCode w)
