@@ -92,14 +92,25 @@ def measure(root, host, tf, prior, gaps, runs, anchors):
                     anchors.append(dict(**identity(host, tf, suite, case), build=build, **scores(case)))
 
 
-def pairs(folder):
+def pairs(folder, host, controls):
     for tf in NETS:
-        phases = {"focus": IDS, **{f"seed{s}": {"rows": {166}} for s in SEEDS},
-                  "anchor": {"rows": WORDS}, "old": {"rows": WORDS}}
+        if host == "windows":
+            phases = {"focus": IDS, **{f"seed{s}": {"rows": {166}} for s in SEEDS},
+                      "anchor": {"rows": WORDS}, "old": {"rows": WORDS}}
+        else:
+            phases = {"target": IDS, "control": review_ids(host, controls)}
+            # The NumPy proxies stay separate from the native review.
+            proxies = {}
+            for r in controls:
+                if (r["host"] == host and r["net"] == tf and r["reference"] == "proxy"
+                        and r["repeat_gain"] != "" and max(r["gain"], r["repeat_gain"]) < .90):
+                    proxies.setdefault(r["suite"], set()).add(r["id"])
+            if proxies:
+                phases["proxy"] = proxies
         for phase, suites in phases.items():
             for suite, ids in suites.items():
                 for i in sorted(ids):
-                    row = dict(net=tf, run=phase, suite=suite, id=i)
+                    row = dict(host=host, net=tf, run=phase, suite=suite, id=i)
                     for order in ("AB", "BA"):
                         path = folder / f"{tf}-{phase}-{suite}-{i}-{order}.csv"
                         with path.open(encoding="utf-8") as f:
@@ -173,9 +184,11 @@ def main():
                         match(grid[i], case)
                         review.append(dict(**identity(host, tf, suite, case), run=phase, **scores(case)))
     repeat_seeds(args.root / "results", runs)
+    paired = list(pairs(args.root / "pair", "windows", controls))
+    paired.extend(pairs(args.root / "worker" / "pairs", "worker1", controls))
     tables = {"targets": targets, "runs": runs, "anchors": anchors, "controls": controls, "dtypes": dtypes,
-              "paired": list(pairs(args.root / "pair"))}
-    if [len(v) for v in tables.values()] != [24, 126, 16, 2640, 60, 26]:
+              "paired": paired}
+    if [len(v) for v in tables.values()] != [24, 126, 16, 2640, 60, 60]:
         raise ValueError("Incomplete replay")
     if review:
         tables["review"] = review
