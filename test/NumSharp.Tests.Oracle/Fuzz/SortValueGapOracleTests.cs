@@ -240,6 +240,84 @@ public class SortValueGapOracleTests
         Assert.AreEqual("8E159C8259864D5D88C7950A5BF9A720EFD866CB0B40DBCC5F6F08B94EAAF258", Digest(hash));
     }
 
+    // i = np.arange(n, dtype='u8'). Append np.sort(x, stable=True)
+    // for each unsigned vector followed by its view('i8').
+    [TestMethod]
+    public void DispersedLongKeysAndCollidingPrefixes()
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        foreach (int n in new[] { 4095, 4096, 4097, 16384, 32767, 32768, 32769 })
+        {
+            var wide = new ulong[n];
+            var ties = new ulong[n];
+            for (int i = 0; i < n; i++)
+            {
+                wide[i] = unchecked((ulong)i * 0x9e3779b97f4a7c15UL + 0x123456789abcdUL);
+                ties[i] = ((ulong)(i % 16) << 60) + (ulong)(n - i);
+            }
+            foreach (ulong[] values in new[] { wide, ties })
+            {
+                Append(hash, values);
+                Append(hash, Array.ConvertAll(values, x => unchecked((long)x)));
+            }
+        }
+        Assert.AreEqual("0E35C41628F492C57EF877D9CE9D2B5C90C2402525D5B9263914D75089D8F450", Digest(hash));
+    }
+
+    // Same NumPy vectors as WholeKeysAndFractionalParts, sorted in place.
+    [TestMethod]
+    public void InPlaceFloatBucketsAtDispatchBounds()
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        foreach (int n in new[] { 524287, 524288, 524289, 1000000 })
+        {
+            var data = new double[n];
+            for (int i = 0; i < n; ++i)
+                data[i] = (unchecked((int)((uint)i * 2654435761u + 71061u)) + 0.25) / 33554432;
+            AppendInPlace(hash, Array.ConvertAll(data, x => (float)x));
+            AppendInPlace(hash, data);
+        }
+        Assert.AreEqual("FBCCAE5AEE1B46BE9DEACA2D4ECBC0A7851D832B7636CE93BCB850EB52BF17A5", Digest(hash));
+    }
+
+    // x = (1 + ((i*37)%64)/64 + (n-i)*2.**-49).astype(dtype)
+    // x[::2] *= -1. Repeat with signed zeros, infinities and a final NaN.
+    [TestMethod]
+    public void InPlaceBucketTiesAndExceptionalTail()
+    {
+        const int n = 524289;
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var data = new double[n];
+        for (int i = 0; i < n; i++)
+        {
+            double x = 1 + (i * 37 % 64) / 64.0 + Math.ScaleB(n - i, -49);
+            data[i] = (i & 1) == 0 ? -x : x;
+        }
+        var singles = Array.ConvertAll(data, x => (float)x);
+        AppendInPlace(hash, (float[])singles.Clone());
+        singles[4] = singles[6] = -0.0f;
+        singles[5] = 0f;
+        singles[^3] = float.PositiveInfinity;
+        singles[^2] = float.NegativeInfinity;
+        singles[^1] = BitConverter.UInt32BitsToSingle(0x7fc00000);
+        AppendInPlace(hash, singles);
+        AppendInPlace(hash, (double[])data.Clone());
+        data[4] = data[6] = -0.0;
+        data[5] = 0d;
+        data[^3] = double.PositiveInfinity;
+        data[^2] = double.NegativeInfinity;
+        data[^1] = BitConverter.UInt64BitsToDouble(0x7ff8000000000000);
+        AppendInPlace(hash, data);
+        Assert.AreEqual("2768781131AC9425BB55902115825BF68D7C8DCA2C3F8B12310D4113B01802B0", Digest(hash));
+    }
+
+    private static void AppendInPlace<T>(IncrementalHash hash, T[] values) where T : unmanaged
+    {
+        using var source = np.array(values);
+        source.sort(stable: true);
+        hash.AppendData(source.tobytes());
+    }
+
     private static void Append<T>(IncrementalHash hash, T[] values) where T : unmanaged
     {
         using var source = np.array(values);

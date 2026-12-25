@@ -62,7 +62,12 @@ static class Program
                                  32767, 32768, 32769 })
                         count += Check(t, n, start, capacity, wide: true);
                 if (t is NPTypeCode.Single or NPTypeCode.Double)
-                    count += CheckFloatBuckets(t, start, capacity);
+                {
+                    count += CheckFloatBuckets(t, start, capacity, 1 << 22);
+                    count += CheckFloatBuckets(t, start, capacity, 1 << 20);
+                }
+                if (t is NPTypeCode.Int64 or NPTypeCode.UInt64)
+                    count += CheckLongCopies(t, start, capacity);
                 Console.WriteLine($"{t},{count}");
             }
         }
@@ -73,11 +78,40 @@ static class Program
         }
     }
 
+    // Force constant, last-block miss and dispersed uint64 / int64 copies
+    // right up to an inaccessible page, including each possible SIMD tail.
+    static int CheckLongCopies(NPTypeCode type, nint start, int capacity)
+    {
+        int placements = 0;
+        foreach (int n in Enumerable.Range(511, 18).Append(16384).Append(16385))
+        foreach (int mode in new[] { 0, 1, 2 })
+        {
+            var keys = new ulong[n];
+            for (int i = 0; i < n; ++i)
+                keys[i] = mode == 2 ? unchecked((ulong)i * 0x9e3779b97f4a7c15UL + 17) : ulong.MaxValue;
+            if (mode == 1) keys[n - 2] = 0;
+            ulong bias = type == NPTypeCode.Int64 ? 1UL << 63 : 0;
+            var data = MemoryMarshal.AsBytes(Array.ConvertAll(keys, k => k ^ bias).AsSpan()).ToArray();
+            Array.Sort(keys);
+            var expected = MemoryMarshal.AsBytes(Array.ConvertAll(keys, k => k ^ bias).AsSpan()).ToArray();
+            foreach (bool end in new[] { false, true })
+            {
+                nint ptr = end ? start + capacity - data.Length : start;
+                Marshal.Copy(data, 0, ptr, data.Length);
+                using var input = np.frombuffer(ptr, data.Length, type);
+                using var output = np.sort(input, stable: end);
+                if (!output.tobytes().AsSpan().SequenceEqual(expected) || !input.tobytes().AsSpan().SequenceEqual(data))
+                    throw new InvalidOperationException($"integer copy {type} {n} {mode} {end}");
+                placements++;
+            }
+        }
+        return placements;
+    }
+
     // The odd multiplier permutes a power-of-two range. Each integer is
     // exactly representable in both float types, including at the ends.
-    static int CheckFloatBuckets(NPTypeCode type, nint start, int capacity)
+    static int CheckFloatBuckets(NPTypeCode type, nint start, int capacity, int n)
     {
-        const int n = 1 << 22;
         int size = type == NPTypeCode.Single ? 4 : 8;
         byte[] data = new byte[size * n], expected = new byte[size * n];
         if (type == NPTypeCode.Single) Fill<float>(data, expected);
@@ -87,11 +121,12 @@ static class Program
         {
             var x = MemoryMarshal.Cast<byte, T>(data.AsSpan());
             var y = MemoryMarshal.Cast<byte, T>(expected.AsSpan());
-            for (int i = 0; i < n; i++)
+            int count = x.Length;
+            for (int i = 0; i < count; i++)
             {
-                int key = (int)(unchecked((uint)i * 2654435761u) & (n - 1));
-                x[i] = T.CreateChecked(key - n / 2);
-                y[i] = T.CreateChecked(i - n / 2);
+                int key = (int)(unchecked((uint)i * 2654435761u) & (count - 1));
+                x[i] = T.CreateChecked(key - count / 2);
+                y[i] = T.CreateChecked(i - count / 2);
             }
         }
 
@@ -102,7 +137,13 @@ static class Program
             using var input = np.frombuffer(ptr, data.Length, type);
             using var output = np.sort(input, stable: end);
             if (!output.tobytes().AsSpan().SequenceEqual(expected) || !input.tobytes().AsSpan().SequenceEqual(data))
-                throw new InvalidOperationException($"large {type} {end}");
+                throw new InvalidOperationException($"large {type} {n} {end}");
+            if (n == 1 << 20)
+            {
+                input.sort(stable: end);
+                if (!input.tobytes().AsSpan().SequenceEqual(expected))
+                    throw new InvalidOperationException($"in-place {type} {n} {end}");
+            }
         }
         return 2;
     }

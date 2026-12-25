@@ -11,6 +11,9 @@ namespace NumSharp.Backends.Sorting
         // through memory. Scatter the sign, exponent and five fraction bits
         // directly into the result, then reuse scratch for one bucket at a time.
         private const int LargeFloatMin = 1 << 22;
+        // Below the large fresh-copy threshold the line sorter can
+        // stage medium-length runs in the already rented key column.
+        private const int BucketLineMin = 1 << 19;
 
         [NDScoped]
         private static NDArray SortLargeFloat<T>(NDArray a, NPY_SORTKIND kind)
@@ -21,7 +24,7 @@ namespace NumSharp.Backends.Sorting
             var output = a.TensorEngine.NewArray(a.typecode, Shape.Vector(n), false);
             try
             {
-                if (!TryFloatBuckets(source, (T*)output.Address, n))
+                if (!TryFloatBuckets(source, (T*)output.Address, (T*)output.Address, n))
                 {
                     long bytes = (long)n * sizeof(T);
                     Buffer.MemoryCopy(source, output.Address, bytes, bytes);
@@ -35,7 +38,10 @@ namespace NumSharp.Backends.Sorting
             }
         }
 
-        private static bool TryFloatBuckets<T>(T* source, T* dest, int n)
+        // A fresh sort can group values in the output itself. In place,
+        // group them in the existing key column first. The last scatter
+        // then writes directly to the original line, including its offset.
+        private static bool TryFloatBuckets<T>(T* source, T* stage, T* dest, int n)
             where T : unmanaged, IFloatingPointIeee754<T>
         {
             // Leave ordered runs and compact fixed-point inputs to the
@@ -71,28 +77,46 @@ namespace NumSharp.Backends.Sorting
                 // Exclude all-ones exponents and the bucket containing -0.
                 // The general sort preserves stable zero order and NaN payloads.
                 for (int i = 0; i < 32; ++i)
-                    if (ends[i] != 0 || ends[bins - 1 - i] != 0) return false;
-                if (ends[bins / 2 - 1] != 0) return false;
+                    if (ends[bins / 2 - 1 - i] != 0 || ends[bins - 1 - i] != 0) return false;
+                if (ends[bins / 2] != 0) return false;
 
                 int sum = 0, largest = 0, used = 0;
                 for (int i = 0; i < bins; ++i)
                 {
-                    int count = ends[i];
+                    int bucket = BucketInOrder(i, bins);
+                    int count = ends[bucket];
                     if (count > 0) used++;
                     largest = Math.Max(count, largest);
-                    ends[i] = sum;
+                    ends[bucket] = sum;
                     sum += count;
                 }
                 // Concentrated inputs and sparse, broad exponents favor the
                 // existing counting and full-column radix paths respectively.
                 if (largest > n / 4 || used > 2048) return false;
+                for (int i = 0; i < n; ++i)
+                    stage[ends[FloatBucket(source + i)]++] = source[i];
+                if (sizeof(T) == 4 && stage != dest && System.Runtime.Intrinsics.X86.Avx2.IsSupported)
+                {
+                    // Each run now has a single sign. Finite positive
+                    // bits increase with value and negative bits decrease.
+                    int first = 0;
+                    for (int j = 0; j < bins; ++j)
+                    {
+                        int end = ends[BucketInOrder(j, bins)];
+                        if (end == first) continue;
+                        uint* target = (uint*)dest + first;
+                        VectorKeySort.SortTo((uint*)stage + first, target, end - first);
+                        if (j < bins / 2) new Span<uint>(target, end - first).Reverse();
+                        first = end;
+                    }
+                    return true;
+                }
+
                 long scratchBytes = (long)largest * sizeof(T);
                 T* tmp = (T*)SizeBucketedBufferPool.Take(scratchBytes);
                 try
                 {
-                    for (int i = 0; i < n; ++i)
-                        dest[ends[FloatBucket(source + i)]++] = source[i];
-                    SortFloatBuckets(dest, tmp, ends, bins);
+                    SortFloatBuckets(stage, dest, tmp, ends, bins);
                     return true;
                 }
                 finally
@@ -107,12 +131,13 @@ namespace NumSharp.Backends.Sorting
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static int FloatBucket<T>(T* p) where T : unmanaged
-        {
-            uint word = TopWord(p);
-            uint ordered = word ^ ((uint)((int)word >> 31) | 0x80000000u);
-            return (int)(ordered >> (sizeof(T) == 4 ? 18 : 15));
-        }
+        private static int FloatBucket<T>(T* p) where T : unmanaged =>
+            (int)(TopWord(p) >> (sizeof(T) == 4 ? 18 : 15));
+
+        // Keep raw bits in the hot scatter. Visit negative buckets in
+        // descending bit order, followed by nonnegative ones in ascending order.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static int BucketInOrder(int i, int bins) => i < bins / 2 ? bins - 1 - i : i - bins / 2;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static int Fraction<T>(T* p) where T : unmanaged =>
@@ -122,26 +147,31 @@ namespace NumSharp.Backends.Sorting
         // For doubles, keep all 64 bits and finish ties on the original value.
         // Negative buckets have the opposite fraction order.
         [SkipLocalsInit]
-        private static void SortFloatBuckets<T>(T* dest, T* tmp, int* ends, int bins)
+        private static void SortFloatBuckets<T>(T* stage, T* dest, T* tmp, int* ends, int bins)
             where T : unmanaged, IFloatingPointIeee754<T>
         {
             int* low = stackalloc int[1024];
             int* high = low + 512;
+            int next = 0;
             for (int j = 0; j < bins; j++)
             {
-                int start = j == 0 ? 0 : ends[j - 1];
-                int length = ends[j] - start;
-                if (length < 2) continue;
+                int start = next;
+                next = ends[BucketInOrder(j, bins)];
+                int length = next - start;
+                if (length == 0) continue;
+                T* input = stage + start;
                 T* p = dest + start;
                 if (length < 128)
                 {
-                    new Span<T>(p, length).Sort();
+                    if (input != p)
+                        new ReadOnlySpan<T>(input, length).CopyTo(new Span<T>(p, length));
+                    if (length > 1) new Span<T>(p, length).Sort();
                     continue;
                 }
                 new Span<int>(low, 1024).Clear();
                 for (int i = 0; i < length; i++)
                 {
-                    int bits = Fraction(p + i);
+                    int bits = Fraction(input + i);
                     low[bits & 511]++;
                     high[(bits >> 9) & 511]++;
                 }
@@ -155,7 +185,7 @@ namespace NumSharp.Backends.Sorting
                     h += b;
                 }
                 for (int i = 0; i < length; i++)
-                    tmp[low[Fraction(p + i) & 511]++] = p[i];
+                    tmp[low[Fraction(input + i) & 511]++] = input[i];
                 if (j < bins / 2)
                 {
                     T* last = p + length - 1;

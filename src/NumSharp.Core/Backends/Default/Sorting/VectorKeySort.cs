@@ -43,6 +43,19 @@ namespace NumSharp.Backends.Sorting
                 Split(keys, tmp, n, 2 * BitOperations.Log2((uint)n), order, false);
         }
 
+        // The input is an expendable run in the staging column. Start
+        // the alternating split with the result on the other side.
+        internal static void SortTo(uint* source, uint* target, int n)
+        {
+            if (n <= 128)
+            {
+                SortNetwork.SortLeaf(source, target, n);
+                return;
+            }
+            fixed (Vector256<int>* order = s_words)
+                Split(source, target, n, 2 * BitOperations.Log2((uint)n), order, true);
+        }
+
         // Median of three medians from the beginning, middle and end.
         // Only the first three lanes participate in the final median.
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

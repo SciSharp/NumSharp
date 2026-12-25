@@ -121,13 +121,19 @@ namespace NumSharp.Backends.Sorting
                 SortInPlace(first, 0, kind);
                 return RepeatLine(a, ax, first, indices: false);
             }
-            if (!descending && a.ndim == 1 && a.Shape.IsContiguous && SortNetwork.PartitionEnabled(a.size) &&
-                a.typecode is NPTypeCode.Int32 or NPTypeCode.UInt32 && IsWideVector(a))
-                return SortWideVector(a);
-            if (!descending && a.ndim == 1 && a.Shape.IsContiguous && a.size is >= LargeFloatMin and <= int.MaxValue)
+            if (a.ndim == 1 && a.Shape.IsContiguous && a.size is >= 512 and <= int.MaxValue)
             {
-                if (a.typecode == NPTypeCode.Single) return SortLargeFloat<float>(a, kind);
-                if (a.typecode == NPTypeCode.Double) return SortLargeFloat<double>(a, kind);
+                if (a.typecode is NPTypeCode.Int64 or NPTypeCode.UInt64 &&
+                    Vector.IsHardwareAccelerated && SampleConstant64(a))
+                    return CopyMaybeConstant64(a, kind);
+                if (!descending && a.typecode is NPTypeCode.Int32 or NPTypeCode.UInt32 &&
+                    SortNetwork.PartitionEnabled(a.size) && IsWideVector(a))
+                    return SortWideVector(a);
+                if (!descending && a.size >= LargeFloatMin)
+                {
+                    if (a.typecode == NPTypeCode.Single) return SortLargeFloat<float>(a, kind);
+                    if (a.typecode == NPTypeCode.Double) return SortLargeFloat<double>(a, kind);
+                }
             }
             var res = a.copy('K');
             SortInPlace(res, ax, kind);
@@ -710,7 +716,11 @@ namespace NumSharp.Backends.Sorting
             PrepareKeys(line, c, 8);
             K k = default; long n = c->n; long s = c->inStride;
             for (long i = 0; i < n; i++) c->k64[i] = k.To(*(T*)(line + i * s));
-            ulong* r = RadixSort.SortValues64(c->k64, c->t64, n, c->count);
+            // Ordered keys retain all 64 bits. If the two leading digits
+            // collide too often, full radix can finish the same permutation.
+            ulong* r = n is >= 4096 and <= 32768 && TryWidePrefix(c->k64, c->t64, (int)n, (int*)c->count)
+                ? c->k64
+                : RadixSort.SortValues64(c->k64, c->t64, n, c->count);
             for (long i = 0; i < n; i++) *(T*)(line + i * s) = k.From(r[i]);
         }
 
@@ -824,6 +834,8 @@ namespace NumSharp.Backends.Sorting
                 TryFixedPoint((float*)line, (int)c->n)) return;
             PrepareKeys(line, c, 4);
             long n = c->n; long s = c->inStride; long q = 0;
+            if (s == sizeof(float) && n is >= BucketLineMin and < LargeFloatMin &&
+                TryFloatBuckets((float*)line, (float*)c->k32, (float*)line, (int)n)) return;
             if (s == sizeof(float) && SortNetwork.PartitionEnabled(n) &&
                 VectorKeySort.TrySingle((float*)line, c->k32, (int)n))
             {
@@ -889,6 +901,8 @@ namespace NumSharp.Backends.Sorting
                 TryDoubleNetwork(line, c)) return;
             PrepareKeys(line, c, 8);
             long n = c->n; long s = c->inStride; long q = 0;
+            if (s == sizeof(double) && n is >= BucketLineMin and < LargeFloatMin &&
+                TryFloatBuckets((double*)line, (double*)c->k64, (double*)line, (int)n)) return;
             long m = s == sizeof(double) ? FloatKeys((long*)line, (long*)c->k64, n, 0x7FF0000000000000L) : 0;
             bool keep = c->stable;
             // FKey64(-0.0): a -0.0 makes the raw key order wrong for the zero run, which the slower routine below fixes.

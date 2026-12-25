@@ -340,6 +340,51 @@ namespace NumSharp.Backends.Sorting
             return true;
         }
 
+        // Constant integer vectors only need a copy. Fuse the equality
+        // check with that copy so the hot path reads each cache line once.
+        // A late miss leaves an ordinary private copy ready for sorting.
+        [NDScoped]
+        private static NDArray CopyMaybeConstant64(NDArray a, NPY_SORTKIND kind)
+        {
+            int n = (int)a.size;
+            ulong* source = (ulong*)a.Address + a.Shape.offset;
+            var output = a.TensorEngine.NewArray(a.typecode, Shape.Vector(n), false);
+            ulong* dest = (ulong*)output.Address;
+            ulong value = source[0];
+            int width = Vector<ulong>.Count;
+            var expected = new Vector<ulong>(value);
+            var diff = Vector<ulong>.Zero;
+            int i = 0;
+            for (; i <= n - 4 * width; i += 4 * width)
+            {
+                var x = Unsafe.ReadUnaligned<Vector<ulong>>(source + i);
+                var y = Unsafe.ReadUnaligned<Vector<ulong>>(source + i + width);
+                var z = Unsafe.ReadUnaligned<Vector<ulong>>(source + i + 2 * width);
+                var w = Unsafe.ReadUnaligned<Vector<ulong>>(source + i + 3 * width);
+                Unsafe.WriteUnaligned(dest + i, x);
+                Unsafe.WriteUnaligned(dest + i + width, y);
+                Unsafe.WriteUnaligned(dest + i + 2 * width, z);
+                Unsafe.WriteUnaligned(dest + i + 3 * width, w);
+                diff |= ((x ^ expected) | (y ^ expected)) | ((z ^ expected) | (w ^ expected));
+            }
+            bool equal = diff == Vector<ulong>.Zero;
+            for (; i < n; i++)
+            {
+                ulong x = source[i];
+                dest[i] = x;
+                equal &= x == value;
+            }
+            GC.KeepAlive(a);
+            if (!equal) SortInPlace(output, 0, kind);
+            return output;
+        }
+
+        private static bool SampleConstant64(NDArray a)
+        {
+            ulong* p = (ulong*)a.Address + a.Shape.offset;
+            return p[0] == p[1] && p[0] == p[a.size / 2] && p[0] == p[a.size - 1];
+        }
+
         // Sample only to choose a route. Leave compact, constant and
         // monotone vectors on the counting and ordered-run paths.
         private static bool IsWideVector(NDArray a)

@@ -23,6 +23,57 @@ public class SortValueGapTests
     }
 
     [TestMethod]
+    public void LongCopyChecksEveryLaneBeforeSkippingSort()
+    {
+        foreach (int n in new[] { 511, 512, 513, 527, 528, 16384, 16385 })
+        foreach (int miss in new[] { -1, 2, 7, 8, 15, 16, n - 2 })
+        {
+            var raw = new ulong[n + 1];
+            Array.Fill(raw, ulong.MaxValue);
+            raw[0] = 73;
+            if (miss >= 0) raw[1 + miss] = 0;
+            Verify(raw);
+            Verify(Array.ConvertAll(raw, x => unchecked((long)(x ^ (1UL << 63)))));
+        }
+
+        static void Verify<T>(T[] values) where T : unmanaged
+        {
+            var expected = values.Skip(1).OrderBy(x => x).ToArray();
+            using var owner = np.array((T[])values.Clone());
+            using var view = owner["1:"];
+            view.setflags(write: false);
+            using var sorted = np.sort(view, stable: true);
+            Assert.IsTrue(sorted.flags.owndata && sorted.Shape.IsWriteable);
+            CollectionAssert.AreEqual(expected, sorted.ToArray<T>());
+            CollectionAssert.AreEqual(values, owner.ToArray<T>());
+        }
+    }
+
+    [TestMethod]
+    public void InPlaceFloatBucketsUseTheViewAndKeepNeighbouringValues()
+    {
+        // Odd multiplication permutes a power-of-two range. This covers
+        // positive and negative buckets with one exactly representable key
+        // of each value. Reverse the second line to exercise the ordered path.
+        const int n = 1 << 19;
+        var data = new float[2 * n + 2];
+        data[0] = -1.25f;
+        data[^1] = 6.75f;
+        for (int i = 0; i < n; i++)
+        {
+            data[1 + i] = (int)(unchecked((uint)i * 2654435761u) & (n - 1)) - n / 2;
+            data[n + 1 + i] = n / 2 - 1 - i;
+        }
+        using var owner = np.array((float[])data.Clone());
+        using var view = owner["1:-1"];
+        using var rows = view.reshape(2, n);
+        rows.sort();
+        for (int i = 0; i < n; i++)
+            data[1 + i] = data[1 + n + i] = i - n / 2;
+        Assert.IsTrue(owner.ToArray<float>().AsSpan().SequenceEqual(data));
+    }
+
+    [TestMethod]
     public void WideBucketsAtLeafAndCapacityLimits()
     {
         // n=4096 uses 40 ranges. Fill ranges 1..39 evenly and put

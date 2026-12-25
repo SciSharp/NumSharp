@@ -17,6 +17,20 @@ def inputs(shape, dtype, op, profile, seed=None):
     # here so the exported double can be compared bit for bit.
     gen = np.random.RandomState(42 if seed is None else seed)
     t = np.dtype(TYPES.get(dtype, dtype))
+    if profile in ("constant-low", "constant-high", "constant-interior"):
+        info = np.iinfo(t)
+        value = {"constant-low": info.min, "constant-high": info.max,
+                 "constant-interior": -17 if t.kind == "i" else 1 << 63}[profile]
+        return np.full(shape, value, dtype=t)
+    if profile == "constant-miss":
+        info = np.iinfo(t)
+        x = np.full(shape, info.max, dtype=t)
+        x[..., -2] = info.min
+        return x
+    if profile == "prefix-ties":
+        i = np.arange(shape[-1], dtype=np.uint64)
+        x = ((i % 16) << 60) + (shape[-1] - i)
+        return np.broadcast_to(x.view(t), shape).copy()
     if profile.startswith("bucket-"):
         n, count = shape[0], int(profile.split("-")[1])
         blocks = max(2, (n + 103) // 104)
@@ -128,6 +142,34 @@ def cases(suite):
                 yield item((3, n), "row", "wide" if numeric else "eight-bins", kind="desc")
             for n in (131071, 131072, 131073, 1048575, 1048576, 1048577):
                 yield item((n,), "offset", "random" if numeric else "wide", kind="stable")
+        elif suite == "constants":
+            if t in ("int64", "uint64"):
+                for profile in ("constant-low", "constant-high", "constant-interior"):
+                    yield item((16384,), profile=profile)
+        elif suite == "lines":
+            if t in ("float32", "float64"):
+                for n in (524287, 524288, 524289, 1_000_000, 1048577):
+                    yield item((n,), "offset", kind="stable", form="inplace")
+                    yield item((n,), "C", form="inplace")
+                for profile in ("collisions", "wide", "late-special", "sorted", "reversed", "few"):
+                    yield item((524289,), "offset", profile, kind="stable", form="inplace")
+                yield item((2, 524289), "C", kind="desc", form="inplace")
+                yield item((2, 524289), "row", kind="stable")
+                yield item((524289,), "unaligned-readonly", kind="stable")
+                yield item((524289,), "reverse", form="inplace")
+                yield item((524289,), "step", kind="stable", form="inplace")
+            if t in ("int64", "uint64"):
+                for n in (*range(511, 529), 16384, 16385):
+                    for profile in ("constant", "constant-miss"):
+                        yield item((n,), "offset", profile, kind="stable")
+                        yield item((n,), "unaligned-readonly", profile, kind="desc")
+                    yield item((n,), "step", "constant")
+                for n in (4095, 4096, 4097, 16384, 32767, 32768, 32769):
+                    for profile in ("wide", "prefix-ties"):
+                        yield item((n,), "C", profile)
+                        yield item((3, n), "reverse", profile, kind="stable", form="inplace")
+                        yield item((3, n), "row", profile, kind="desc")
+                        yield item((3, n), "step-unaligned", profile, form="inplace")
         elif suite == "buckets":
             if t in ("int8", "uint8", "int32", "uint32"):
                 widths = range(8, 17) if t.endswith("8") else range(25, 33)
@@ -306,7 +348,7 @@ def main():
     p.add_argument("--dll", required=True, type=Path)
     p.add_argument("--baseline", type=Path)
     p.add_argument("--trace", type=Path, help="Instrumented copy, diagnostics only")
-    p.add_argument("--suite", choices=("dense", "grid", "rows", "values", "edges", "intervals", "large", "limits", "partitions", "buckets"), required=True)
+    p.add_argument("--suite", choices=("dense", "grid", "rows", "values", "edges", "intervals", "large", "limits", "partitions", "buckets", "lines", "constants"), required=True)
     p.add_argument("--cpus", type=int, nargs=2, required=True)
     p.add_argument("--rounds", type=int, default=0)
     p.add_argument("--ms", type=float, default=2)
