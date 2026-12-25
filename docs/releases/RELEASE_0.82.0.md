@@ -7,6 +7,12 @@ NumSharp 0.82.0 speeds up the default engine from a single broadcast row to a so
 - ⚡ **1.38× → 2.40× NumPy’s speed** by geometric mean across 15 groups on Windows and Linux with .NET 8 and 10.
 - 🏆 **All 60 group scores beat NumPy 2.5.4.** Each configuration ran the same 1,034 calls across 72 operations.
 - 📈 **6.60× on Windows** for unique values and counts. **4.31× on Linux** for set operations. These led the .NET 10 groups.
+- **NumPy 2.x API coverage** - 96.2% of the headline catalog (538 / 559). The dashboard counts availability, exact signatures and oracle coverage separately.
+- **Casts out of an `NDArray`** - `(double[])a`, `(int[][])a`, `(float[,])a`, `(List<List<double>>)a`, `(Span<float>)a` and `(NDArray[])a`, with numbers converted as `astype` converts them and text kept as text.
+- **Formulas in NumPy's spelling** - given `NDExpr x = a`, standardize a whole array with `np.evaluate((x - np.mean(x)) / np.std(x))`. A reduction can stand anywhere in the formula. An expression can return several arrays and share work between them.
+- **New documentation** - the Articles section with the whole NumSharp series (eight articles), Karpathy's microGPT side by side with its C# twin, the new home page and a Casts and conversions page.
+- **11 breaking changes** across the 476 commits on the release branch since 0.81.0. If you call `NDExpr.Var(x, 1)` or `NDExpr.Std(x, 1)`, read the migration notes below - `1` now names the axis.
+- **1,160,489 NumPy 2.5.4 oracle test cases** (0.81.0 had 1,122,248) and **22,333 test methods** (0.81.0 had 21,115).
 
 #### 🪶 More speed, fewer managed bytes
 
@@ -17,14 +23,47 @@ Geometric means by operation on .NET 8 and 10, each against its study’s earlie
 | Windows · 43 operations | 2,651 | **5.30×** | **30.65%** |
 | Windows + Linux · 37 operations | 1,482 | **2.67×** | **7.62%** |
 
-#### Also in 0.82.0
+#### 🏆 .NET 10 by operation group
 
-- **NumPy 2.x API coverage** - 96.2% of the headline catalog (538 / 559). The dashboard counts availability, exact signatures and oracle coverage separately.
-- **Casts out of an `NDArray`** - `(double[])a`, `(int[][])a`, `(float[,])a`, `(List<List<double>>)a`, `(Span<float>)a` and `(NDArray[])a`, with numbers converted as `astype` converts them and text kept as text.
-- **Formulas in NumPy's spelling** - given `NDExpr x = a`, standardize a whole array with `np.evaluate((x - np.mean(x)) / np.std(x))`. A reduction can stand anywhere in the formula. An expression can return several arrays and share work between them.
-- **New documentation** - the Articles section with the whole NumSharp series (eight articles), Karpathy's microGPT side by side with its C# twin, the new home page and a Casts and conversions page.
-- **11 breaking changes** across the 475 commits on the release branch since 0.81.0. If you call `NDExpr.Var(x, 1)` or `NDExpr.Std(x, 1)`, read the migration notes below - `1` now names the axis.
-- **1,160,489 NumPy 2.5.4 oracle test cases** (0.81.0 had 1,122,248) and **22,333 test methods** (0.81.0 had 21,115).
+The next two tables show NumPy time divided by NumSharp time, before → after. Each score is a geometric mean. Above 1×, NumSharp is faster.
+
+| Group | Ops | Cases | Windows | Linux |
+| --- | ---: | ---: | ---: | ---: |
+| Unique values & counts | 2 | 12 | 1.61× → **6.60×** | 1.25× → **4.21×** |
+| Set operations | 5 | 30 | 2.65× → **6.24×** | 1.94× → **4.31×** |
+| Arithmetic | 6 | 471 | 1.75× → **4.25×** | 0.98× → **2.65×** |
+| Hyperbolic | 3 | 23 | 3.24× → **4.18×** | 0.99× → **1.41×** |
+| Sine, cosine & tangent | 3 | 24 | 1.51× → **3.52×** | 0.64× → **2.05×** |
+| Stacking & joining | 10 | 108 | 2.40× → **3.43×** | 0.99× → **1.40×** |
+| Vector products | 7 | 59 | 1.75× → **3.21×** | 1.30× → **2.40×** |
+| Inverse hyperbolic | 3 | 50 | 1.47× → **3.18×** | 0.33× → **1.42×** |
+| Inverse trigonometry | 4 | 38 | 1.80× → **3.03×** | 0.35× → **1.15×** |
+| Ranges & grids | 4 | 26 | 2.48× → **2.86×** | 1.12× → **1.37×** |
+| Exponentials | 3 | 21 | 2.46× → **2.81×** | 1.14× → **1.23×** |
+| Logarithms | 4 | 28 | 2.64× → **2.76×** | 1.38× → **1.41×** |
+| Sorting | 4 | 60 | 1.73× → **2.70×** | 1.03× → **1.55×** |
+| Buffer conversions | 7 | 30 | 2.16× → **2.53×** | 1.16× → **1.34×** |
+| Tensor products | 7 | 54 | 1.80× → **1.97×** | 1.55× → **1.73×** |
+| **All 15 groups** | **72** | **1,034** | 2.04× → **3.37×** | 0.98× → **1.79×** |
+
+#### 🔀 .NET 10 by array layout
+
+| Layout | Windows | Linux |
+| --- | ---: | ---: |
+| Broadcast scalar | 5.91× → **7.50×** | 4.08× → **5.24×** |
+| Alignment flag cleared | 4.45× → **5.60×** | 2.25× → **3.18×** |
+| Unaligned data | 4.38× → **5.52×** | 2.22× → **3.10×** |
+| Read-only | 4.26× → **5.37×** | 2.12× → **2.99×** |
+| C order | 4.23× → **5.17×** | 2.11× → **2.87×** |
+| Broadcast row | 4.18× → **5.13×** | 2.24× → **2.75×** |
+| Fortran order | 3.82× → **4.76×** | 1.91× → **2.66×** |
+| Broadcast column | 3.80× → **4.70×** | 2.18× → **2.71×** |
+| Reversed outer axis | 3.66× → **4.50×** | 1.94× → **2.46×** |
+| Offset slice | 3.47× → **4.26×** | 1.86× → **2.35×** |
+| Transposed | 3.54× → **4.23×** | 1.76× → **2.33×** |
+| Reversed | 2.23× → **2.62×** | 1.25× → **1.50×** |
+| Stepped slice | 2.13× → **2.50×** | 1.20× → **1.43×** |
+| **All layouts** | 3.64× → **4.49×** | 1.98× → **2.57×** |
 
 ### 🧩 ndarray surface
 - Explicit casts out of an `NDArray` - one cast per C# target, numbers converted as `astype` converts them, text kept as text, the rank checked before any element is read.

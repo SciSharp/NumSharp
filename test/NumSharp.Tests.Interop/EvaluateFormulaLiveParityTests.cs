@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Runtime.InteropServices;
 using AwesomeAssertions;
 using AwesomeAssertions.Execution;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -20,8 +21,8 @@ namespace NumSharp.Tests.Interop
     ///     A printer can be wrong in ways that read right: a bracket too few (<c>a - b - c</c> for <c>a - (b - c)</c>), an operator
     ///     whose function differs (<c>a ** 0.5</c> is np.sqrt, not np.power), a sum of two literals that Python adds itself. So
     ///     every text is compared twice: with the same statement written as calls of NumPy's functions, where neither brackets nor
-    ///     operators exist, and with <c>np.evaluate</c>. The functions used have one correct answer on every machine (no
-    ///     transcendental ones but at zero), so the comparison is exact everywhere.
+    ///     operators exist, and with <c>np.evaluate</c>. Both comparisons are exact. For invalid float-to-int64 casts the
+    ///     printer follows the local NumPy wheel and the engine follows the project's x64 NumPy reference.
     /// </remarks>
     [TestClass]
     public class EvaluateFormulaLiveParityTests : InteropTestBase
@@ -306,7 +307,7 @@ namespace NumSharp.Tests.Interop
 
         /// <summary>
         ///     Random expressions of up to forty nodes over four dtypes, with parts that are read again: the text, the same
-        ///     statement in calls alone, and np.evaluate give one answer, errors included.
+        ///     statement in calls alone, and np.evaluate, errors included.
         /// </summary>
         /// <param name="seed">The seed of the expressions.</param>
         [TestMethod]
@@ -326,15 +327,46 @@ namespace NumSharp.Tests.Interop
             {
                 Scope.Exec(Outcome);
                 using var names = new PyDict();
+                // A division by zero can feed +inf into astype('i8'). Arm64 NumPy saturates that to Int64.MaxValue.
+                // Converts.ToInt64 deliberately gives x64 NumPy's Int64.MinValue on every CPU. Keep the printer check
+                // native and apply that rule at the cast itself, before any parent operation reads the result.
+                Scope.Exec("""
+                    def as_i8(x):
+                        return np.asarray(x).astype('i8')
+                    def x64_i8(x):
+                        a = np.asarray(x)
+                        result = as_i8(a)
+                        if a.dtype.kind == 'f':
+                            valid = (a >= -(2.0**63)) & (a < 2.0**63)
+                            np.copyto(result, np.iinfo(np.int64).min, where=~valid)
+                        return result
+                    """);
+                using var nativeCast = Scope.Get("as_i8");
+                using var referenceCast = Scope.Get("x64_i8");
                 for (int k = 0; k < operands.Length; k++)
                     using (PyObject exported = operands[k].ToNumpy())
                         names[$"in{k}"] = exported;
+                using var x64Names = names.Copy();
+                names["as_i8"] = nativeCast;
+                x64Names["as_i8"] = referenceCast;
 
                 for (int n = 0; n < 250; n++)
                 {
                     var (expression, calls) = new RandomExpression(random).Make(random.Next(2, 6));
                     string text = expression.ToString(), expected = InNumPy(calls, names);
                     InNumPy(text, names).Should().Be(expected, "{0} is what {1} means", text, calls);
+                    if (calls.Contains("as_i8("))
+                    {
+                        string reference = InNumPy(calls, x64Names);
+                        if (reference != expected)
+                        {
+                            RuntimeInformation.ProcessArchitecture.Should().Be(Architecture.Arm64, "only Arm64 has a distinct cast result here");
+                            expected.Should().NotBe("raises", "the native cast must produce an answer for {0}", text);
+                            reference.Should().NotBe("raises", "the x64 cast must produce an answer for {0}", text);
+                            Console.WriteLine("Platform-dependent int64 cast in {0}: native {1}, x64 {2}", text, expected, reference);
+                        }
+                        expected = reference;
+                    }
                     InNumSharp(expression, operands).Should().Be(expected, "np.evaluate computes {0}", text);
                     if (expected == "raises") errors++; else answers++;
                     if (text.Contains(":=")) named++;
@@ -403,7 +435,7 @@ namespace NumSharp.Tests.Interop
                 {
                     var (p, pCalls) = Make(depth - 1);
                     bool isSingle = _random.Next(2) == 0;
-                    made = (NDExpr.Cast(p, isSingle ? np.float32 : np.int64), $"np.asarray({pCalls}).astype('{(isSingle ? "f4" : "i8")}')");
+                    made = (NDExpr.Cast(p, isSingle ? np.float32 : np.int64), isSingle ? $"np.asarray({pCalls}).astype('f4')" : $"as_i8({pCalls})");
                 }
                 else
                 {
