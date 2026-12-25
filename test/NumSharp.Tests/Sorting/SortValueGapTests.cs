@@ -23,6 +23,67 @@ public class SortValueGapTests
     }
 
     [TestMethod]
+    public void PackedWordsAndLongsKeepBoundaryValues()
+    {
+        foreach (int n in new[] { 8, 16, 29, 30, 31, 32 })
+        {
+            var words = new ushort[n];
+            for (int i = 0; i < n; i++)
+                words[i] = (i % 5) switch { 0 => 65535, 1 => 0, 2 => 32768, 3 => 32767, _ => (ushort)(i * 127) };
+            var signed = Array.ConvertAll(words, v => (short)(v - 32768));
+            Check(words, words.OrderBy(v => v).ToArray());
+            Check(signed, signed.OrderBy(v => v).ToArray());
+            var longs = Array.ConvertAll(signed, v => (long)v);
+            var unsigned = Array.ConvertAll(words, v => (ulong)v);
+            Check(longs, longs.OrderBy(v => v).ToArray());
+            Check(unsigned, unsigned.OrderBy(v => v).ToArray());
+            longs[^1] = -32769;
+            unsigned[^1] = 65536;
+            Check(longs, longs.OrderBy(v => v).ToArray());
+            Check(unsigned, unsigned.OrderBy(v => v).ToArray());
+        }
+    }
+
+    [TestMethod]
+    public void GatheredSinglesSortBackwardsToTheLastElement()
+    {
+        foreach (int n in new[] { 128, 129, 255, 256, 257, 511, 512, 1024 })
+        {
+            var storage = new float[n * 3];
+            for (int i = 0; i < storage.Length; i++)
+                storage[i] = i % 3 == 2 ? (i * 113 % 503 - 251) / 64f : -105.25f;
+            var expected = storage.Where((_, i) => i % 3 == 2).OrderBy(v => v).ToArray();
+            using var owner = np.array((float[])storage.Clone());
+            using var view = owner["::-3"];
+            view.sort();
+            for (int i = 0; i < n; i++) storage[storage.Length - 1 - i * 3] = expected[i];
+            CollectionAssert.AreEqual(storage, owner.ToArray<float>());
+        }
+    }
+
+    [TestMethod]
+    public void FlatDoubleSortRespectsTheReadOnlyOffsetAndLateOutlier()
+    {
+        const int n = 33 * 257;
+        foreach (double last in new[] { 0.25, double.MaxValue, double.NegativeInfinity })
+        {
+            var data = new double[n + 1];
+            data[0] = -8192.25;
+            for (int i = 0; i < n; ++i) data[i + 1] = (i * 19717 % n - n / 2) / 128.0;
+            data[^1] = last;
+            using var owner = np.array((double[])data.Clone());
+            using var offset = owner["1:"];
+            using var matrix = offset.reshape(257, 33);
+            using var view = matrix.T;
+            view.setflags(write: false);
+            using var result = np.sort(view, axis: null);
+            Assert.IsTrue(result.flags.owndata && result.Shape.IsWriteable);
+            CollectionAssert.AreEqual(data.Skip(1).OrderBy(x => x).ToArray(), result.ToArray<double>());
+            CollectionAssert.AreEqual(data, owner.ToArray<double>());
+        }
+    }
+
+    [TestMethod]
     public void LongCopyChecksEveryLaneBeforeSkippingSort()
     {
         foreach (int n in new[] { 511, 512, 513, 527, 528, 16384, 16385 })

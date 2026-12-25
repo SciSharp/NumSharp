@@ -210,6 +210,132 @@ namespace NumSharp.Backends.Sorting
             return true;
         }
 
+        // Keep full 16-bit rows in registers. Flipping the sign bit maps
+        // signed order to unsigned without widening the input.
+        internal static bool WordEnabled => Ssse3.IsSupported && Sse41.IsSupported;
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        internal static void SortWords(ushort* values, int n, bool signed)
+        {
+            System.Diagnostics.Debug.Assert(n is 8 or 16 or 32 && WordEnabled);
+            if (Avx2.IsSupported && n >= 16)
+            {
+                var bias = Vector256.Create(signed ? (ushort)32768 : (ushort)0);
+                var a = Vector256.Load(values) ^ bias;
+                if (n == 16)
+                    a = Network<ushort, Vector256<ushort>, ShortLanes>.SortLanes(a);
+                else
+                {
+                    var b = Vector256.Load(values + 16) ^ bias;
+                    Network<ushort, Vector256<ushort>, ShortLanes>.TwoVectors(ref a, ref b);
+                    (b ^ bias).Store(values + 16);
+                }
+                (a ^ bias).Store(values);
+                return;
+            }
+
+            if (signed) FlipWords(values, n);
+            Network<ushort, Vector128<ushort>, WordLanes>.Sort(values, n, ushort.MaxValue);
+            if (signed) FlipWords(values, n);
+
+            static void FlipWords(ushort* p, int n)
+            {
+                var sign = Vector128.Create((ushort)32768);
+                for (int i = 0; i < n; i += 8)
+                    (Vector128.Load(p + i) ^ sign).Store(p + i);
+            }
+        }
+
+        private readonly struct WordLanes : ILanes<Vector128<ushort>>
+        {
+            public static Vector128<ushort> Adjacent(Vector128<ushort> v)
+            {
+                var b = Ssse3.Shuffle(v.AsByte(),
+                    Vector128.Create(0x0504070601000302UL, 0x0d0c0f0e09080b0aUL).AsByte()).AsUInt16();
+                return Sse41.Blend(Sse41.Min(v, b), Sse41.Max(v, b), 0xaa);
+            }
+
+            public static Vector128<ushort> Across(Vector128<ushort> v, bool reverse)
+            {
+                var b = reverse
+                    ? Ssse3.Shuffle(v.AsByte(), Vector128.Create(0x0100030205040706UL, 0x09080b0a0d0c0f0eUL).AsByte()).AsUInt16()
+                    : Sse2.Shuffle(v.AsUInt32(), 0xb1).AsUInt16();
+                return Sse41.Blend(Sse41.Min(v, b), Sse41.Max(v, b), 0xcc);
+            }
+
+            public static Vector128<ushort> Flip(Vector128<ushort> v) =>
+                Ssse3.Shuffle(v.AsByte(), Vector128.Create(0x09080b0a0d0c0f0eUL, 0x0100030205040706UL).AsByte()).AsUInt16();
+
+            public static Vector128<ushort> Halves(Vector128<ushort> v, bool reverse)
+            {
+                var b = reverse ? Flip(v) : Sse2.Shuffle(v.AsUInt32(), 0x4e).AsUInt16();
+                return Sse41.Blend(Sse41.Min(v, b), Sse41.Max(v, b), 0xf0);
+            }
+
+            public static void Split(ref Vector128<ushort> a, ref Vector128<ushort> b)
+            {
+                var lo = Sse41.Min(a, b);
+                b = Sse41.Max(a, b);
+                a = lo;
+            }
+        }
+
+        // Without AVX2, pack the row in private storage before the
+        // four-vector word network. A miss must leave the input intact.
+        [SkipLocalsInit]
+        private static bool TryPackLongs128(ulong* values, int n, bool signed)
+        {
+            ulong bias = signed ? 32768UL : 0UL;
+            ushort* packed = stackalloc ushort[32];
+            for (int i = 0; i < n; i++)
+            {
+                ulong x = unchecked(values[i] + bias);
+                if (x > ushort.MaxValue) return false;
+                packed[i] = (ushort)x;
+            }
+            for (int i = n; i < 32; i++) packed[i] = ushort.MaxValue;
+            SortWords(packed, 32, false);
+            for (int i = 0; i < n; ++i) values[i] = unchecked((ulong)packed[i] - bias);
+            return true;
+        }
+
+        // Check every lane before narrowing. The shuffle need not preserve
+        // lane order because all 32 words are sorted together.
+        [SkipLocalsInit]
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        internal static bool TryPackLongs(ulong* values, int n, bool signed)
+        {
+            System.Diagnostics.Debug.Assert(n is >= 29 and <= 32 && WordEnabled);
+            if (!Avx2.IsSupported) return TryPackLongs128(values, n, signed);
+            var mask = Avx2.CompareGreaterThan(Vector256.Create((long)n),
+                Vector256.Create(28L, 29L, 30L, 31L)).AsUInt64();
+            var bias = Vector256.Create(signed ? 32768UL : 0UL);
+            var a = Vector256.Load(values) + bias;
+            var b = Vector256.Load(values + 4) + bias;
+            var c = Vector256.Load(values + 8) + bias;
+            var d = Vector256.Load(values + 12) + bias;
+            var e = Vector256.Load(values + 16) + bias;
+            var f = Vector256.Load(values + 20) + bias;
+            var g = Vector256.Load(values + 24) + bias;
+            var h = Avx2.MaskLoad(values + 28, mask) + bias;
+            var check = ((a | b) | (c | d)) | ((e | f) | (g | h));
+            if ((check >> 16) != Vector256<ulong>.Zero) return false;
+            h |= Avx2.AndNot(mask, Vector256.Create(65535UL));
+            var x = Avx2.PackUnsignedSaturate(LowWords(a, b), LowWords(c, d));
+            var y = Avx2.PackUnsignedSaturate(LowWords(e, f), LowWords(g, h));
+            Network<ushort, Vector256<ushort>, ShortLanes>.TwoVectors(ref x, ref y);
+            ushort* keys = stackalloc ushort[32];
+            x.Store(keys);
+            y.Store(keys + 16);
+            for (int i = 0; i < 28; i += 4)
+                (Avx2.ConvertToVector256Int64(keys + i).AsUInt64() - bias).Store(values + i);
+            Avx2.MaskStore(values + 28, mask, Avx2.ConvertToVector256Int64(keys + 28).AsUInt64() - bias);
+            return true;
+
+            static Vector256<int> LowWords(Vector256<ulong> x, Vector256<ulong> y) =>
+                Avx.Shuffle(x.AsSingle(), y.AsSingle(), 0x88).AsInt32();
+        }
+
         private readonly struct ShortLanes : ILanes<Vector256<ushort>>
         {
             public static Vector256<ushort> Mirror(Vector256<ushort> value, int width) => width switch

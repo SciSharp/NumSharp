@@ -311,6 +311,112 @@ public class SortValueGapOracleTests
         Assert.AreEqual("2768781131AC9425BB55902115825BF68D7C8DCA2C3F8B12310D4113B01802B0", Digest(hash));
     }
 
+    // NumPy 2.5.4, stable sort, appending the little-endian bytes in
+    // i2, u2, i8, u8 order. Try each extremum in every possible lane.
+    [TestMethod]
+    public void WordNetworksAndLongNarrowing()
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        foreach (int n in new[] { 8, 16, 29, 30, 31, 32 })
+        {
+            Check<short>(n);
+            Check<ushort>(n);
+            Check<long>(n);
+            Check<ulong>(n);
+        }
+        Assert.AreEqual("AC7C723C185E0B08939106B01076AF2DA04459A34DA138B4BCDD5419D19587EE", Digest(hash));
+
+        void Check<T>(int n) where T : unmanaged, IBinaryInteger<T>, IMinMaxValue<T>
+        {
+            for (int j = -1; j < n; j++)
+            {
+                var x = new T[n];
+                int bias = T.MinValue == T.Zero ? 0 : 32768;
+                for (int i = 0; i < n; i++) x[i] = T.CreateChecked(((i * 19717 + n) & 65535) - bias);
+                if (j >= 0) x[j] = j % 2 == 0 ? T.MinValue : T.MaxValue;
+                Append(hash, x);
+            }
+        }
+    }
+
+    // x = ((np.arange(n)*83)%256-128).astype('f4') / 32
+    // First sort the entire grid, then change x.view('u4')[-2] each time.
+    [TestMethod]
+    public void SingleGridLateExceptionsAndTails()
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        foreach (int n in new[] { 4095, 4096, 4097, 16384, 16385, 16386, 16387 })
+        {
+            var x = new float[n];
+            for (int i = 0; i < n; i++) x[i] = (i * 83 % 256 - 128) / 32f;
+            Append(hash, x);
+            foreach (uint bits in new uint[] { 0x80000000, 0x7fc00042, 0xffc00123, 1, 0x3d400000, 0x40800000 })
+            {
+                x[^2] = BitConverter.UInt32BitsToSingle(bits);
+                Append(hash, x);
+            }
+        }
+        Assert.AreEqual("9182418B27D1508871C39A039897CCF24F967545CFDF26C0E76B697A35B99542", Digest(hash));
+    }
+
+    // x = ((np.arange(n*3)*7919+17)%10009-5004).astype('f4').reshape(n,3).T
+    // np.sort(x, axis=1, stable=True).tobytes() with late edits to each row.
+    [TestMethod]
+    public void GatheredSingleRowsAndExceptionalTails()
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        foreach (int n in new[] { 127, 128, 129, 255, 256, 257, 258, 259, 260, 261, 262, 263, 264, 511, 512, 1023, 1024, 1025 })
+        foreach ((int index, uint bits) in new (int, uint)[]
+                     { (-1, 0), (n - 9, 0x80000000), (n - 3, 0x7fc00042), (n - 1, 0xffc00073) })
+        {
+            var x = new float[n, 3];
+            for (int i = 0; i < n * 3; ++i)
+                x[i / 3, i % 3] = i / 3 == index ? BitConverter.UInt32BitsToSingle(bits) : (i * 7919 + 17) % 10009 - 5004;
+            using var owner = np.array(x);
+            using var source = owner.T;
+            using var sorted = np.sort(source, axis: 1, stable: true);
+            hash.AppendData(sorted.tobytes());
+        }
+        Assert.AreEqual("E567B4835E8D95D7363C2F773906BE9AA2C28BFBB1E9F52583B0258BFD84C2E4", Digest(hash));
+    }
+
+    // y as in WholeKeysAndFractionalParts. Each digest contribution is
+    // np.sort(z.reshape(cols,rows).T, axis=None, stable=True).tobytes().
+    [TestMethod]
+    public void FlatTransposedDoublePrefixes()
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        foreach (var (rows, cols) in new[] { (15, 273), (16, 256), (17, 241), (33, 257), (128, 256), (151, 217), (3, 10923) })
+        {
+            int n = rows * cols;
+            var y = new double[n];
+            for (int i = 0; i < n; i++)
+                y[i] = (unchecked((int)((uint)i * 2654435761u + 71061u)) + 0.25) / 33554432;
+            foreach (int e in new[] { -901, -900, -1, 0, 900, 901 })
+                Record(Array.ConvertAll(y, v => Math.ScaleB(v, e)));
+            y[4] = y[6] = -0.0;
+            y[5] = +0.0;
+            y[^1] = BitConverter.UInt64BitsToDouble(0x7ff8000000000042);
+            Record(y);
+            for (int i = 0; i < n; ++i)
+            {
+                double v = 1 + (i * 37 % 64) / 64.0 + Math.ScaleB(n - i, -49);
+                y[i] = (i & 1) == 0 ? -v : v;
+            }
+            Record(y);
+
+            void Record(double[] data)
+            {
+                using var owner = np.array(data);
+                using var matrix = owner.reshape(cols, rows);
+                using var source = matrix.T;
+                using var sorted = np.sort(source, axis: null, stable: true);
+                hash.AppendData(sorted.tobytes());
+            }
+        }
+        Assert.AreEqual("C51FD4B27E986B25A5E86CE9771DF784A56D234506E6CF39C811B73EB470EDF4", Digest(hash));
+    }
+
     private static void AppendInPlace<T>(IncrementalHash hash, T[] values) where T : unmanaged
     {
         using var source = np.array(values);

@@ -100,6 +100,9 @@ namespace NumSharp.Backends.Sorting
 
             if (axis == null)
             {
+                if (!descending && a.typecode == NPTypeCode.Double && a.Shape.IsFContiguous &&
+                    !a.Shape.IsContiguous && a.size is >= 4096 and <= 32768 &&
+                    TryFlatDouble(a, out var sorted)) return sorted;
                 var flat = a.flatten();
                 SortInPlace(flat, 0, kind);
                 return flat;
@@ -711,6 +714,8 @@ namespace NumSharp.Backends.Sorting
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static void SortLine64<T, K>(byte* line, LineCtx* c) where T : unmanaged, IBinaryInteger<T>, IMinMaxValue<T> where K : struct, IKey64<T>
         {
+            if (c->n is >= 29 and <= 32 && c->inStride == sizeof(long) && SortNetwork.WordEnabled &&
+                SortNetwork.TryPackLongs((ulong*)line, (int)c->n, typeof(T) == typeof(long))) return;
             if (SortNetwork.Enabled(c->n) && TryNarrowLine<T, K>(line, c)) return;
             if (TryIntegerLine<T>(line, c)) return;
             PrepareKeys(line, c, 8);
@@ -843,7 +848,18 @@ namespace NumSharp.Backends.Sorting
                 for (long i = done; i < n; ++i) ((float*)line)[i] = FVal32(c->k32[i]);
                 return;
             }
-            long m = s == sizeof(float) ? FloatKeys((int*)line, (int*)c->k32, n, 0x7F800000) : 0;
+            bool shortView = s != sizeof(float) && n is >= 128 and <= 1024;
+            if (shortView && !System.Runtime.Intrinsics.X86.Avx2.IsSupported &&
+                TryNumericDigits((float*)line, s / sizeof(float), (int)n, (int*)c->count, out float centre))
+            {
+                SortByDigits((float*)line, s / sizeof(float), (float*)c->k32, (float*)c->t32, (int)n, centre, (int*)c->count);
+                for (long i = 0; i < n; i++) *(uint*)(line + i * s) = c->k32[i];
+                return;
+            }
+            bool gather = shortView && s is >= int.MinValue / 7 and <= int.MaxValue / 7 &&
+                System.Runtime.Intrinsics.X86.Avx2.IsSupported;
+            long m = s == sizeof(float) ? FloatKeys((int*)line, (int*)c->k32, n, 0x7F800000)
+                : gather ? GatherSingleKeys(line, s, c->k32, n) : 0;
             bool keep = c->stable;
             // FKey32(-0.0f): a -0.0 makes the raw key order wrong for the zero run, which the slower routine below fixes.
             bool negativeZero = false;
@@ -867,6 +883,16 @@ namespace NumSharp.Backends.Sorting
             // The default kind's NaN order, read from the untouched line before the write-back; slots [m, n) are free.
             if (!keep && m < n)
                 SimdNaNTail32(line, s, n, n - m, c->k32 + m);
+            // Only ordinary lanes can take the vector partitioner. Scatter
+            // the restored values through the original signed stride.
+            if (gather && m == n)
+            {
+                VectorKeySort.Sort(c->k32, c->t32, (int)n);
+                long done = FloatValues((int*)c->t32, (int*)c->k32, n);
+                for (long i = 0; i < done; i++) *(uint*)(line + i * s) = c->t32[i];
+                for (long i = done; i < n; i++) *(float*)(line + i * s) = FVal32(c->k32[i]);
+                return;
+            }
             // The radix reads and writes slots [0, m) of k32 and t32 only, so the NaN bits above stay put.
             uint* r = m is >= 128 and <= 4096 && !SortNetwork.WideEnabled(m) && TryTwoPass(c->k32, c->t32, (int)m, (int*)c->count)
                 ? c->k32

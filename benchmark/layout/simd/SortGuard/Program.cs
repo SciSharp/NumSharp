@@ -66,6 +66,13 @@ static class Program
                     count += CheckFloatBuckets(t, start, capacity, 1 << 22);
                     count += CheckFloatBuckets(t, start, capacity, 1 << 20);
                 }
+                if (t == NPTypeCode.Double) count += CheckFlatDoubles(start, capacity);
+                if (t == NPTypeCode.Single)
+                {
+                    count += CheckGridSingles(start, capacity);
+                    foreach (int n in new[] { 252, 253, 254, 258, 262, 263, 264 })
+                        count += Check(t, n, start, capacity);
+                }
                 if (t is NPTypeCode.Int64 or NPTypeCode.UInt64)
                     count += CheckLongCopies(t, start, capacity);
                 Console.WriteLine($"{t},{count}");
@@ -76,6 +83,59 @@ static class Program
             if (munmap(region, total) != 0)
                 throw new InvalidOperationException($"munmap: {Marshal.GetLastPInvokeError()}");
         }
+    }
+
+    // Exercise both ends of the physical interval used by flat T views.
+    static int CheckFlatDoubles(nint start, int capacity)
+    {
+        int placements = 0;
+        foreach (var (rows, cols) in new[] { (16, 256), (33, 257), (128, 256) })
+        {
+            int n = rows * cols;
+            var values = new double[n];
+            for (int i = 0; i < n; i++)
+                values[i] = (unchecked((int)((uint)i * 2654435761u + 71061u)) + 0.25) / 33554432;
+            var source = MemoryMarshal.AsBytes(values.AsSpan()).ToArray();
+            Array.Sort(values);
+            var expected = MemoryMarshal.AsBytes(values.AsSpan()).ToArray();
+            foreach (bool end in new[] { false, true })
+            {
+                nint ptr = end ? start + capacity - source.Length : start;
+                Marshal.Copy(source, 0, ptr, source.Length);
+                using var owner = np.frombuffer(ptr, source.Length, NPTypeCode.Double);
+                using var matrix = owner.reshape(cols, rows);
+                using var view = matrix.T;
+                using var output = np.sort(view, axis: null, stable: end);
+                if (!output.tobytes().AsSpan().SequenceEqual(expected) || !owner.tobytes().AsSpan().SequenceEqual(source))
+                    throw new InvalidOperationException($"flat transpose {n} {end}");
+                placements++;
+            }
+        }
+        return placements;
+    }
+
+    static int CheckGridSingles(nint start, int capacity)
+    {
+        int placements = 0;
+        foreach (int n in new[] { 4096, 4097, 4098, 4099 })
+        {
+            var values = new float[n];
+            for (int i = 0; i < n; i++) values[i] = (i * 83 % 256 - 128) / 32f;
+            var source = MemoryMarshal.AsBytes(values.AsSpan()).ToArray();
+            Array.Sort(values);
+            var expected = MemoryMarshal.AsBytes(values.AsSpan()).ToArray();
+            foreach (bool end in new[] { false, true })
+            {
+                nint ptr = end ? start + capacity - source.Length : start;
+                Marshal.Copy(source, 0, ptr, source.Length);
+                using var input = np.frombuffer(ptr, source.Length, NPTypeCode.Single);
+                input.sort(stable: end);
+                if (!input.tobytes().AsSpan().SequenceEqual(expected))
+                    throw new InvalidOperationException($"single grid {n} {end}");
+                placements++;
+            }
+        }
+        return placements;
     }
 
     // Force constant, last-block miss and dispersed uint64 / int64 copies

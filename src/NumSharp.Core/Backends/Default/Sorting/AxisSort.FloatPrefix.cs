@@ -1,10 +1,107 @@
 using System;
 using System.Runtime.CompilerServices;
+using NumSharp.Backends.Unmanaged.Pooling;
 
 namespace NumSharp.Backends.Sorting
 {
     internal static unsafe partial class AxisSort
     {
+        // Reading physical order avoids the C-order flattening copy. The
+        // preflight below excludes all ties with distinct representations.
+        [NDScoped]
+        [SkipLocalsInit]
+        private static bool TryFlatDouble(NDArray a, out NDArray result)
+        {
+            result = null;
+            int n = (int)a.size;
+            double* source = (double*)a.Address + a.Shape.offset;
+            int* counts = stackalloc int[1024];
+            if (!TryNumericDigits(source, 1, n, counts, out double centre)) return false;
+
+            result = a.TensorEngine.NewArray(a.typecode, Shape.Vector(n), false);
+            long bytes = (long)n * sizeof(double);
+            double* tmp = (double*)SizeBucketedBufferPool.Take(bytes);
+            try
+            {
+                SortByDigits(source, 1, (double*)result.Address, tmp, n, centre, counts);
+                return true;
+            }
+            finally
+            {
+                SizeBucketedBufferPool.Return((IntPtr)tmp, bytes);
+                GC.KeepAlive(a);
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static ulong FloatBits<T>(T x) where T : unmanaged =>
+            sizeof(T) == 4 ? Unsafe.BitCast<T, uint>(x) : Unsafe.BitCast<T, ulong>(x);
+
+        // A constant exponent gives equally spaced prefixes. For a maximum
+        // sampled exponent e and b prefix bits, choose a spacing of 2^(e+2-b).
+        // Adding the centre is monotone. Test the whole encoded interval so
+        // an outlier can never wrap into an unrelated bucket. Only the prefix
+        // is rounded, and the final comparisons always use the original values.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static bool TryNumericDigits<T>(T* source, long stride, int n, int* counts, out T centre)
+            where T : unmanaged, System.Numerics.IFloatingPointIeee754<T>
+        {
+            int bits = sizeof(T) == 4 ? 6 : 9;
+            int bins = 1 << bits;
+            centre = default;
+            T max = T.Zero;
+            for (int i = 0; i < 16; i++)
+                max = T.Max(max, T.Abs(source[i * stride]));
+            int e = T.ILogB(max);
+            if (sizeof(T) == 4 ? e is < -100 or > 100 : e is < -900 or > 900) return false;
+            T origin = T.ScaleB(T.CreateChecked(1.5), e + (sizeof(T) == 4 ? 25 : 54) - 2 * bits);
+            centre = origin + T.ScaleB(T.One, e + 1);
+            ulong first = FloatBits(origin);
+
+            int* high = counts + bins;
+            new Span<int>(counts, bins * 2).Clear();
+            ulong sign = 1UL << (sizeof(T) * 8 - 1);
+            for (int i = 0; i < n; i++)
+            {
+                T x = source[i * stride];
+                ulong prefix = unchecked(FloatBits(x + centre) - first);
+                if (prefix >= (1u << (bits * 2)) || FloatBits(x) == sign) return false;
+                counts[(int)prefix & (bins - 1)]++;
+                high[(int)prefix >> bits]++;
+            }
+            int l = 0, h = 0;
+            for (int i = 0; i < bins; i++)
+            {
+                int a = counts[i], b = high[i];
+                if (b > n / (sizeof(T) == 4 ? 4 : 16)) return false;
+                counts[i] = l;
+                high[i] = h;
+                l += a;
+                h += b;
+            }
+            return true;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static void SortByDigits<T>(T* source, long stride, T* dest, T* tmp, int n, T centre, int* low)
+            where T : unmanaged, System.Numerics.IFloatingPointIeee754<T>
+        {
+            int bits = sizeof(T) == 4 ? 6 : 9;
+            int bins = 1 << bits;
+            int* high = low + bins;
+            for (int i = 0; i < n; i++)
+            {
+                T x = source[i * stride];
+                tmp[low[(int)FloatBits(x + centre) & (bins - 1)]++] = x;
+            }
+            for (int i = 0; i < n; i++)
+            {
+                T x = tmp[i];
+                dest[high[((int)FloatBits(x + centre) >> bits) & (bins - 1)]++] = x;
+            }
+            if (!TryFinishPrefix(dest, n)) new Span<T>(dest, n).Sort();
+        }
+
         // Two 9-bit digits cover most of the order on dispersed keys.
         // After the two stable scatters only keys with the same prefix can
         // be inverted. Bound the insertion work to one move per element

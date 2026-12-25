@@ -31,6 +31,23 @@ def inputs(shape, dtype, op, profile, seed=None):
         i = np.arange(shape[-1], dtype=np.uint64)
         x = ((i % 16) << 60) + (shape[-1] - i)
         return np.broadcast_to(x.view(t), shape).copy()
+    if profile.startswith("miss-"):
+        lane = int(profile.split("-")[1])
+        x = gen.randint(0, 65536, size=shape).astype(t)
+        if t.kind == "i":
+            x -= 32768
+        x[:, lane] = (np.iinfo(t).max, np.iinfo(t).min)
+        return x
+    if profile in ("grid-range", "grid-miss"):
+        x = ((np.arange(shape[0]) * 83 % 256 - 128) / 32).astype(t)
+        if profile == "grid-miss":
+            x[-2] = 1.5 / 32
+        return x
+    if profile == "collisions" and len(shape) > 1:
+        i = np.arange(np.prod(shape))
+        x = 1.0 + ((i * 37) % 64) / 64 + (len(i) - i) * 2.**-49
+        x[::2] *= -1
+        return x.reshape(shape).astype(t)
     if profile.startswith("bucket-"):
         n, count = shape[0], int(profile.split("-")[1])
         blocks = max(2, (n + 103) // 104)
@@ -142,6 +159,37 @@ def cases(suite):
                 yield item((3, n), "row", "wide" if numeric else "eight-bins", kind="desc")
             for n in (131071, 131072, 131073, 1048575, 1048576, 1048577):
                 yield item((n,), "offset", "random" if numeric else "wide", kind="stable")
+        elif suite == "short":
+            if t in ("int16", "uint16", "int64", "uint64", "char"):
+                for n in (7, 8, 9, 15, 16, 17, 28, 29, 30, 31, 32, 33):
+                    for layout in ("C", "offset", "reverse", "step-unaligned"):
+                        yield item((9, n), layout, kind="stable", form="inplace")
+                    yield item((9, n), "F", "wide", kind="desc")
+                    yield item((9, n), "unaligned-readonly", "wide")
+                    yield item((9, n, 5), "permuted", axis=1, form="inplace")
+                if t in ("int64", "uint64"):
+                    for n in range(29, 33):
+                        for lane in range(n):
+                            yield item((2, n), "offset", f"miss-{lane}", kind="stable", form="inplace")
+            if t == "float32":
+                for n in (127, 128, 129, *range(252, 266), 511, 512, 513, 1023, 1024, 1025):
+                    for layout in ("F", "T", "step", "back-step", "step-unaligned", "reverse"):
+                        yield item((7, n), layout, form="inplace")
+                    yield item((7, n), "F", "late-special", kind="stable", form="inplace")
+                    yield item((7, n), "T", "wide", kind="stable")
+                    yield item((7, n), "F", "collisions", kind="desc")
+                for n in (4095, 4096, 4097, *range(16384, 16389)):
+                    for profile in ("few", "grid-range", "grid-miss"):
+                        yield item((n,), "offset", profile, kind="stable", form="inplace")
+                        yield item((n,), "unaligned-readonly", profile)
+            if t == "float64":
+                for shape in ((15, 273), (16, 256), (17, 241), (33, 257), (151, 217), (128, 256), (3, 10923)):
+                    for profile in ("random", "late-special", "collisions", "wide", "few", "sorted"):
+                        yield item(shape, "T", profile, axis="flat", kind="stable")
+                        yield item(shape, "F", profile, axis="flat", kind="desc")
+                    yield item(shape, "F", "random", axis="flat")
+                    yield item(shape, "T", "random", axis="flat")
+                    yield item(shape, "step", "random", axis="flat")
         elif suite == "constants":
             if t in ("int64", "uint64"):
                 for profile in ("constant-low", "constant-high", "constant-interior"):
@@ -348,7 +396,7 @@ def main():
     p.add_argument("--dll", required=True, type=Path)
     p.add_argument("--baseline", type=Path)
     p.add_argument("--trace", type=Path, help="Instrumented copy, diagnostics only")
-    p.add_argument("--suite", choices=("dense", "grid", "rows", "values", "edges", "intervals", "large", "limits", "partitions", "buckets", "lines", "constants"), required=True)
+    p.add_argument("--suite", choices=("dense", "grid", "rows", "values", "edges", "intervals", "large", "limits", "partitions", "buckets", "lines", "constants", "short"), required=True)
     p.add_argument("--cpus", type=int, nargs=2, required=True)
     p.add_argument("--rounds", type=int, default=0)
     p.add_argument("--ms", type=float, default=2)

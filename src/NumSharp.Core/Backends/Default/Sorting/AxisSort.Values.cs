@@ -219,6 +219,23 @@ namespace NumSharp.Backends.Sorting
             for (; i < n; i++) dst[i] = src[i] ^ 0x80000000u;
         }
 
+        // Gather whole vectors using the logical stride. Stop before the
+        // first exceptional vector so the existing scalar path can resume.
+        private static long GatherSingleKeys(byte* line, long stride, uint* keys, long n)
+        {
+            var offsets = Vector256.Create(0, 1, 2, 3, 4, 5, 6, 7) * (int)stride;
+            var sign = Vector256.Create(int.MinValue);
+            var infinity = Vector256.Create(0x7f800000);
+            long i = 0;
+            for (; i <= n - 8; i += 8)
+            {
+                var v = System.Runtime.Intrinsics.X86.Avx2.GatherVector256((int*)(line + i * stride), offsets, 1);
+                if (Vector256.GreaterThanAny(v & ~sign, infinity) || Vector256.EqualsAny(v, sign)) break;
+                (v ^ (sign | (v >> 31))).AsUInt32().Store(keys + i);
+            }
+            return i;
+        }
+
         // Flip the sign bit on nonnegative lanes, all bits on negative lanes.
         // Stop BEFORE a vector with -0 or NaN so the scalar tail sees every exceptional value.
         internal static long FloatKeys<T>(T* data, T* keys, long n, T infinity)
@@ -457,6 +474,11 @@ namespace NumSharp.Backends.Sorting
                 System.Runtime.Intrinsics.X86.Ssse3.IsSupported && System.Runtime.Intrinsics.X86.Sse41.IsSupported)
             {
                 SortNetwork.SortBytes(line, (int)c->n, typeof(T) == typeof(sbyte));
+                return true;
+            }
+            if (sizeof(T) == 2 && c->n is 8 or 16 or 32 && c->inStride == 2 && SortNetwork.WordEnabled)
+            {
+                SortNetwork.SortWords((ushort*)line, (int)c->n, typeof(T) == typeof(short));
                 return true;
             }
             if (sizeof(T) == 4 && SortNetwork.WideEnabled(c->n))
@@ -766,6 +788,32 @@ namespace NumSharp.Backends.Sorting
             return bits <= 30;
         }
 
+        // In [2^23, 2^24) successive float32 numbers differ by one.
+        // Bias four scaled coordinates into that interval so the low byte
+        // is the histogram index. Require an exact bitwise round trip,
+        // including the sign of zero, before counting any of the lanes.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static int CountSingleGrid(float* data, int n, float scale, int* counts)
+        {
+            var factor = Vector128.Create(scale);
+            var origin = Vector128.Create(12582912f + 128f);
+            var top = origin.AsUInt32() >> 8;
+            int i = 0;
+            for (; i <= n - 4; i += 4)
+            {
+                var values = Vector128.Load(data + i) * factor;
+                var encoded = values + origin;
+                var bits = encoded.AsUInt32();
+                if ((bits >> 8) != top || (encoded - origin).AsUInt32() != values.AsUInt32())
+                    return -1;
+                counts[(byte)bits.GetElement(0)]++;
+                counts[(byte)bits.GetElement(1)]++;
+                counts[(byte)bits.GetElement(2)]++;
+                counts[(byte)bits.GetElement(3)]++;
+            }
+            return i;
+        }
+
         // Detect a compact grid of exactly representable binary fractions.
         // The sample only chooses a scale. A full range and exactness check
         // precedes any write, so a late miss can take the usual radix path.
@@ -779,7 +827,10 @@ namespace NumSharp.Backends.Sorting
             T scale = T.CreateChecked(1 << bits);
             int* counts = stackalloc int[256];
             new Span<int>(counts, 256).Clear();
-            for (int i = 0; i < n; ++i)
+            int first = typeof(T) == typeof(float) && Vector128.IsHardwareAccelerated
+                ? CountSingleGrid((float*)data, n, float.CreateChecked(scale), counts) : 0;
+            if (first < 0) return false;
+            for (int i = first; i < n; ++i)
             {
                 T x = data[i] * scale;
                 int k = int.CreateTruncating(x);
