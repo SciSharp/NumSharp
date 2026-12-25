@@ -164,9 +164,9 @@ namespace NumSharp.Tests.Backends.Iterators
             np.evaluate((NDExpr)2.5 == null).ToArray<bool>().Should().Equal(false);
             np.evaluate(nothing != 3).ToArray<bool>().Should().Equal(true);
             Outcome(() => np.evaluate(nothing < 3)).Should().Be("TypeError: '<' not supported between instances of 'NoneType' and 'int'");
-            np.evaluate(nothing == nothing).ToArray<bool>().Should().Equal(new[] { true }, "None == None");
+            np.evaluate(nothing == (NDExpr)null).ToArray<bool>().Should().Equal(new[] { true }, "None == None");
             np.evaluate(np.not_equal(nothing, None)).ToArray<bool>().Should().Equal(false);
-            ((Action)(() => _ = nothing < nothing)).Should().Throw<TypeError>().Which.Message.Should().Be("'<' not supported between instances of 'NoneType' and 'NoneType'");
+            ((Action)(() => _ = nothing < (NDExpr)null)).Should().Throw<TypeError>().Which.Message.Should().Be("'<' not supported between instances of 'NoneType' and 'NoneType'");
             np.evaluate(NDExpr.Input(0) == null, new[] { a }).ToArray<bool>().Should().Equal(false, false, false);
             Outcome(() => np.evaluate(NDExpr.Input(0) > null, new[] { a.astype(np.complex128) })).Should().Be("TypeError: '>' not supported between instances of 'complex' and 'NoneType'");
             var (equal, sum) = np.evaluate(((x == null), np.nansum(x)));

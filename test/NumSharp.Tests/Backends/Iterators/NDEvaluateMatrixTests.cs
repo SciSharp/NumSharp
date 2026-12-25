@@ -486,7 +486,7 @@ namespace NumSharp.Tests.Backends.Iterators
                          ("f % n", f % n, "chararray(2):<U2 ['2 ', 'x3']"), ("f % 7", f % 7, "chararray(2):<U2 ['7 ', 'x7']"), ("5 % t", 5 % x, "TypeError: unsupported operand type(s) for %: 'int' and 'chararray'"),
                          ("t == None", x == null, noText), ("None == t", null == x, noText), ("t < None", x < null, noText), ("np.equal(t, None)", np.equal(x, null), "ValueError: Can only create a chararray from string data."), ("t == 5", x == 5, noText), ("t < 5", x < 5, noText),
                          // Python's bytes and str do not compare: == is one False, which NumSharp has as a 0-d array.
-                         ("s == 'ab'", s == "ab", "():bool [False]"), ("s < 'ab'", s < "ab", "TypeError: '<' not supported between instances of 'chararray' and 'str'"), ("s == s", s == s, "ndarray(2):bool [True, True]"),
+                         ("s == 'ab'", s == "ab", "():bool [False]"), ("s < 'ab'", s < "ab", "TypeError: '<' not supported between instances of 'chararray' and 'str'"), ("s == s", s == (NDExpr)bytes, "ndarray(2):bool [True, True]"),
                      })
                 Answer(() => np.evaluate(tree)).Should().Be(expected, "{0}", what);
         }

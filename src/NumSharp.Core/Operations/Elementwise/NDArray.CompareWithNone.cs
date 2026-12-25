@@ -60,9 +60,9 @@ namespace NumSharp
         /// <exception cref="TypeError">An ordering that compares an element.</exception>
         internal static NDArray<bool> CompareWithNone(ComparisonOp op, NDArray lhs, NDArray rhs)
         {
-            // An array without a shape has nothing to compare, whatever stands beside it.
-            if ((lhs ?? rhs) is { Shape: { IsEmpty: true } } shapeless)
-                return np.empty(shapeless.Shape, NPTypeCode.Boolean).IntoGeneric<bool>();
+            // An array without a shape has nothing to compare, but it is an array and no None.
+            if ((lhs ?? rhs) is { Shape: { IsEmpty: true } })
+                return Scalar(op == ComparisonOp.NotEqual).IntoGeneric<bool>();
             // A C# number or string is Python's own object. It cannot order itself against None any more than None can, so that error
             // names the operator as it is written.
             return lhs is null && rhs is { WasScalarArgument: false } ? Comparison(Mirrored(op), rhs, null) : Comparison(op, lhs, rhs);

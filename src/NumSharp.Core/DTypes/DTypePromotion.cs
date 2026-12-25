@@ -386,6 +386,29 @@ namespace NumSharp
             => type1 == type2 ? type1 : PromoteTypes(DType.From(type1), DType.From(type2)).GetTypeCode();
 
         /// <summary>
+        ///     The dtype two C# numbers promote to with no array among the operands, by NEP 50: <c>int</c>, <c>long</c>,
+        ///     <c>double</c> and <see cref="System.Numerics.Complex"/> are Python's numbers, which take the dtype of a number of
+        ///     another type, the NumPy scalar of that type; two of Python's give its default dtype, int64, float64 or complex128.
+        /// </summary>
+        /// <param name="first">The first number's dtype.</param>
+        /// <param name="second">The second number's dtype.</param>
+        /// <returns>The dtype, <c>np.result_type(np.float32(2.5), 1)</c> for <c>2.5f</c> and <c>1</c>.</returns>
+        /// <remarks>A bool is weaker than every number: beside one it gives the number's own dtype, an int64 for an <c>int</c>.</remarks>
+        internal static NPTypeCode CommonNumberType(NPTypeCode first, NPTypeCode second)
+        {
+            // Python has one int, and it is an int64.
+            if (first == NPTypeCode.Int32)
+                first = NPTypeCode.Int64;
+            if (second == NPTypeCode.Int32)
+                second = NPTypeCode.Int64;
+            bool isFirstWeak = NDArray.IsPythonsOwn(first), isSecondWeak = NDArray.IsPythonsOwn(second);
+            // Two of Python's numbers: their default dtypes promote to the default of the higher kind.
+            return isFirstWeak == isSecondWeak ? np._FindCommonScalarType(first, second)
+                : isFirstWeak ? np._FindCommonArrayScalarType(second, first)
+                : np._FindCommonArrayScalarType(first, second);
+        }
+
+        /// <summary>
         ///     NumPy's <c>PyArray_AdaptDescriptorToArray(arr, NULL, descr)</c> (<c>array_coercion.c</c>): the descriptor an
         ///     array is cast, iterated or viewed with when <paramref name="requested"/> is asked for. A sized descriptor is
         ///     used as given; an unsized string descriptor (<c>'S'</c> / <c>'U'</c>, NumPy's legacy parametric instance

@@ -140,7 +140,7 @@ Supported on the binary ufuncs `add`/`subtract`/`multiply`/`divide`/`true_divide
   (`uint8 + i64[1]` is int64), a reduction result (`f16 * f32.mean()` is float32), `np.array(x)`, `NDArray.Scalar(x)`,
   a `Half` / `char` / `decimal` value. Library code that means a Python number passes a literal-marked operand
   (`NDArray.PythonLiteral(x)`, `NDArray.FromPythonOperand(value)`), never `NDArray.Scalar`.
-- C# numbers and NO array: their types decide (`NDArray.WasNumber`, `IsPythonsOwn`, `WeakOperands`; `np.CommonNumberType`).
+- C# numbers and NO array: their types decide (`NDArray.WasNumber`, `IsPythonsOwn`, `WeakOperands`; `DTypePromotion.CommonNumberType`).
   `int`, `long`, `double` and `Complex` are Python's numbers, a number of any other type is the NumPy scalar of its type:
   `np.add(2.5f, 1)` is float32, `np.add((sbyte)3, 1000)` the OverflowError of `np.int8(3) + 1000`, `np.add(int.MaxValue, 1)` int64. A
   lone C# `int` is an int64 to the ufuncs that keep an integer's dtype (`NDArray.LoopOfInt` names the loop, `AsPythonInt` converts

@@ -4994,7 +4994,7 @@ namespace NumSharp
         /// result takes the fill value (raw) and hard-mask flag of <paramref name="a"/> when it is a masked array, else of
         /// <paramref name="b"/> (<see cref="InheritFromOperands"/>).</returns>
         /// <remarks>The form without an out: <see cref="Binary(Func{NDArray, NDArray, NDArray, NDArray}, object, object,
-        ///     NDMaskedArray, bool, bool)"/> with a null out.</remarks>
+        ///     NDMaskedArray, bool, bool, bool)"/> with a null out.</remarks>
         private NDMaskedArray Binary(Func<NDArray, NDArray, NDArray> f, object a, object b, bool promoteScalar = true, bool strongOperand = false)
             => Binary((x, y, _) => f(x, y), a, b, null, promoteScalar, strongOperand);
 
@@ -5076,7 +5076,7 @@ namespace NumSharp
         /// <summary>
         ///     Port of NumPy's <c>_DomainedBinaryOperation.__call__(a, b, *args, **kwargs)</c> (divide / true_divide /
         ///     floor_divide / remainder / mod / fmod) with the ufunc keywords: like <see cref="Binary(Func{NDArray, NDArray,
-        ///     NDArray, NDArray}, object, object, NDMaskedArray, bool, bool)"/>, but the result mask ALSO covers non-finite
+        ///     NDArray, NDArray}, object, object, NDMaskedArray, bool, bool, bool)"/>, but the result mask ALSO covers non-finite
         ///     outputs and the inputs the domain rejects (division by ~zero, <see cref="SafeDivideDomain"/>), and the masked
         ///     slots are zeroed and get the left operand's data ADDED back.
         /// </summary>
@@ -5091,7 +5091,7 @@ namespace NumSharp
         ///     (<c>MaskedArray.__iadd__</c>). A plain out only receives the data.</param>
         /// <returns>The masked result, or the <see cref="NDMasked"/> constant for a fully-masked 0-D result (a 0-D result
         ///     that is not masked is <paramref name="out"/> itself when one was given). An array result inherits like
-        ///     <see cref="Binary(Func{NDArray, NDArray, NDArray, NDArray}, object, object, NDMaskedArray, bool, bool)"/>'s.</returns>
+        ///     <see cref="Binary(Func{NDArray, NDArray, NDArray, NDArray}, object, object, NDMaskedArray, bool, bool, bool)"/>'s.</returns>
         /// <exception cref="UFuncTypeError">The ufunc refuses the operands or the out's dtype (raised before anything is
         ///     written).</exception>
         /// <exception cref="ValueError">The operands, the out or a where mask do not broadcast together.</exception>

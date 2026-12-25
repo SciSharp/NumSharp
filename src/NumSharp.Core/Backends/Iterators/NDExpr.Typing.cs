@@ -75,7 +75,7 @@ namespace NumSharp.Backends.Iteration
         public readonly NPTypeCode Own;
 
         /// <summary>Whether this is a number as it was written, a literal of whatever C# type. Between two of them no array decides the
-        /// loop of a ufunc, and their types do (<see cref="np.CommonNumberType"/>).</summary>
+        /// loop of a ufunc, and their types do (<see cref="DTypePromotion.CommonNumberType"/>).</summary>
         internal readonly bool IsNumber;
 
         /// <summary>A typing result.</summary>
@@ -384,13 +384,13 @@ namespace NumSharp.Backends.Iteration
         /// float, are typed alike by both rules.
         /// <para>
         /// Two literals are NumPy scalars, or Python's numbers for <c>int</c>, <c>long</c>, <c>double</c> and Complex
-        /// (<see cref="np.CommonNumberType"/>): <c>1.5f * 2</c> is a float32, which then leaves a float32 array one.
+        /// (<see cref="DTypePromotion.CommonNumberType"/>): <c>1.5f * 2</c> is a float32, which then leaves a float32 array one.
         /// </para>
         /// </remarks>
         internal static NPTypeCode PromoteUfunc(in NDExprTypeInfo l, in NDExprTypeInfo r)
         {
             if (l.IsNumber && r.IsNumber)
-                return np.CommonNumberType(l.Own, r.Own);
+                return DTypePromotion.CommonNumberType(l.Own, r.Own);
             if (!l.IsWeak && !r.IsWeak)
                 return PromoteStrong(l.Code, r.Code);
             var weak = l.IsWeak ? l : r;
@@ -1382,7 +1382,7 @@ namespace NumSharp.Backends.Iteration
         {
             var lt = _left.InferType(inputTypes, nodeTypes);
             var rt = _right.InferType(inputTypes, nodeTypes);
-            var common = lt.IsNumber && rt.IsNumber ? np.CommonNumberType(lt.Own, rt.Own) : NDExprTypeRules.PromoteMixed(lt, rt);
+            var common = lt.IsNumber && rt.IsNumber ? DTypePromotion.CommonNumberType(lt.Own, rt.Own) : NDExprTypeRules.PromoteMixed(lt, rt);
 
             // NumPy 2.x compares an OUT-OF-RANGE Python int exactly instead of raising the
             // OverflowError arithmetic gives (probed: uint64 > -1 is True, int8 > 300 is False,

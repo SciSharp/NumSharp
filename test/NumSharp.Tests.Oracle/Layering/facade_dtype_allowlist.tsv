@@ -31,7 +31,7 @@ Manipulation/np.copyto.cs	1	0	# stays (C): a C# char into an S / U array is one 
 Matrixlib/NDMatrix.Construction.cs	0	8	# stays (D): numpy.matrix's own class code
 Matrixlib/NDMatrix.Indexing.cs	0	3	# stays (D): numpy.matrix's own class code
 Matrixlib/NDMatrix.Methods.cs	0	1	# stays (D): numpy.matrix's own class code
-Matrixlib/NDMatrix.Operators.cs	0	12	# stays (D): numpy.matrix's own class code
+Matrixlib/NDMatrix.Operators.cs	0	10	# stays (D): numpy.matrix's own class code
 Matrixlib/NDMatrix.Reductions.cs	0	2	# stays (D): numpy.matrix's own class code
 Matrixlib/NDMatrix.cs	0	1	# stays (D): numpy.matrix's own class code
 Operations/Elementwise/NDArray.TextComparison.cs	1	0	# stays (C): the C# comparison operators' text route
