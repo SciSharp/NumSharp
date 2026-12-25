@@ -69,7 +69,7 @@ namespace NumSharp.Backends
             foreach (var target in @out ?? Array.Empty<NDArray>())
                 ThrowIfDisposed(Array.Empty<NDArray>(), target, null);
 
-            var call = new TupleCall(program.Bound, @out);
+            var call = new TupleCall((TupleNode)program.Bound, @out);
             var outer = supply is null ? null : NDExprSupply.Enter(supply);
             bool isDone = false;
             try
@@ -93,20 +93,19 @@ namespace NumSharp.Backends
         /// </summary>
         private sealed class TupleCall
         {
-            private readonly NDExpr _exprs;   // the tuple, in which equal expressions are one node
+            private readonly TupleNode _exprs;   // in which equal expressions are one node
             private readonly NDArray[] _out;
             private readonly bool[] _waits;   // per expression, whether its result is in an array that stands in for its out=
+            private NDMemExtents _placesOfOut, _placesOfInputs;   // where they lie, looked up by the first question
+            private NDArray[] _inputs;   // whose places those are
 
             /// <summary>Per expression its result, null until it is there.</summary>
             internal readonly NDArray[] Results;
 
-            /// <summary>What the call computed for several expressions, which may be the result of one; null for none.</summary>
-            internal NDArray[] Made;
-
             /// <summary>Starts a call.</summary>
             /// <param name="exprs">The program's tuple of the expressions.</param>
             /// <param name="out">The caller's arrays, one entry per expression, or null for none.</param>
-            internal TupleCall(NDExpr exprs, NDArray[] @out)
+            internal TupleCall(TupleNode exprs, NDArray[] @out)
             {
                 _exprs = exprs;
                 _out = @out;
@@ -120,8 +119,8 @@ namespace NumSharp.Backends
             /// its dtype.)</returns>
             internal NDArray ResultOfTheSame(int item)
             {
-                for (int i = 0; i < item; i++)
-                    if (Results[i] is { } result && OutOf(i) is null && ReferenceEquals(_exprs.OperandAt(i), _exprs.OperandAt(item)))
+                for (int i = _exprs.SameBefore(item); i >= 0; i = _exprs.SameBefore(i))
+                    if (Results[i] is { } result && OutOf(i) is null)
                         return result;
                 return null;
             }
@@ -136,8 +135,8 @@ namespace NumSharp.Backends
             /// <returns>False when another expression's shares memory with it: the later one's values are the ones that stay.</returns>
             internal bool IsWrittenOnce(int item)
             {
-                for (int i = 0; i < _out.Length; i++)
-                    if (i != item && _out[i] is not null && NDMemOverlap.SolveMayShareMemory(_out[item], _out[i], maxWork: 1) != MemOverlap.No)
+                foreach (int i in (_placesOfOut ??= new NDMemExtents(_out)).Near(_out[item]))
+                    if (i != item && NDMemOverlap.SolveMayShareMemory(_out[item], _out[i], maxWork: 1) != MemOverlap.No)
                         return false;
                 return true;
             }
@@ -153,8 +152,10 @@ namespace NumSharp.Backends
                     return null;
                 if (!IsWrittenOnce(item))
                     return StandInFor(item);
-                foreach (var input in inputs)
-                    if (NDMemOverlap.SolveMayShareMemory(target, input, maxWork: 1) != MemOverlap.No)
+                if (!ReferenceEquals(_inputs, inputs))
+                    (_inputs, _placesOfInputs) = (inputs, new NDMemExtents(inputs));
+                foreach (int i in _placesOfInputs.Near(target))
+                    if (NDMemOverlap.SolveMayShareMemory(target, inputs[i], maxWork: 1) != MemOverlap.No)
                         return StandInFor(item);
                 return target;
             }
@@ -184,17 +185,6 @@ namespace NumSharp.Backends
                     value.Dispose();
                 }
             }
-
-            /// <summary>Whether an array that the call made can be a result as it is.</summary>
-            /// <param name="array">The array.</param>
-            /// <returns>True for one that is dense memory of its own and no expression's result yet.</returns>
-            internal bool MayGive(NDArray array)
-                => Made is not null && array.Shape.OwnsData && Array.Exists(Made, made => ReferenceEquals(made, array)) && !IsResult(array);
-
-            /// <summary>Whether an array is given to the caller.</summary>
-            /// <param name="array">The array, or null.</param>
-            /// <returns>True for a result. By reference: <c>NDArray.Equals</c> compares elements.</returns>
-            internal bool IsResult(NDArray array) => array is not null && Array.Exists(Results, result => ReferenceEquals(result, array));
 
             /// <summary>Releases what a call that failed has made: the caller's own arrays stay the caller's.</summary>
             internal void Release()
@@ -240,20 +230,10 @@ namespace NumSharp.Backends
         /// <exception cref="Exception">Whatever the expression raises.</exception>
         private void EvaluateItem(NDExpr item, int at, NDArray[] operands, NDArray[] inputs, TupleCall call)
         {
-            if (call.OutOf(at) is null)
+            if (call.OutOf(at) is null && call.ResultOfTheSame(at) is { } same)
             {
-                // A reduction that others read as well: its array is there, and nobody else's.
-                if (item is InputNode leaf && call.MayGive(operands[leaf.Index]))
-                {
-                    call.Results[at] = operands[leaf.Index];
-                    return;
-                }
-
-                if (call.ResultOfTheSame(at) is { } same)
-                {
-                    call.Results[at] = same.copy('K');
-                    return;
-                }
+                call.Results[at] = same.copy('K');
+                return;
             }
 
             var program = item.GetProgram(operands, out var its);
@@ -283,7 +263,10 @@ namespace NumSharp.Backends
                     try
                     {
                         for (; next < turn.Statements; next++)
+                        {
                             all[n + next] = RunStatement(plan.Statements[next], all, null, null, keepsLayout: false, out behind[next], out _);
+                            ReleaseWhatIsRead(plan, next, all, behind);
+                        }
 
                         // One that others read as well is there, but an out= is written under its function's own rule (np.sum adds in the
                         // dtype of its out=), so it is evaluated once more for that. A delegate is not called again.
@@ -304,18 +287,27 @@ namespace NumSharp.Backends
                     }
                 }
 
+                // A reduction that others read as well: its array is there and nobody else's, so it is the result of the first expression
+                // that is nothing more. (Not a view, which has another array's memory.)
+                for (int i = 0; i < plan.Turns.Length; i++)
+                    if (plan.Turns[i].Value is var at && at >= n && call.Results[i] is null && call.OutOf(i) is null && call.ResultOfTheSame(i) is null
+                        && behind[at - n] is null && all[at].Shape.OwnsData)
+                        call.Results[i] = all[at];
+
                 if (Array.TrueForAll(call.Results, result => result is not null))
                     return;
-                call.Made = Array.FindAll(all[n..], array => behind[Array.FindIndex(all, n, a => ReferenceEquals(a, array)) - n] is null);
                 var remainder = plan.Remainder.Tree.GetProgram(plan.Remainder.OperandsIn(all), out var its);
                 EvaluateTuple(remainder, its, call);
             }
             finally
             {
+                // What became a result belongs to the caller, or goes with the results when the call fails.
+                for (int i = 0; i < plan.Turns.Length; i++)
+                    if (plan.Turns[i].Value is var at && at >= n && ReferenceEquals(all[at], call.Results[i]))
+                        all[at] = null;
                 for (int k = 0; k < count; k++)
                 {
-                    if (!call.IsResult(all[n + k]))
-                        all[n + k]?.Dispose();
+                    all[n + k]?.Dispose();
                     behind[k]?.Dispose();
                 }
             }
@@ -393,6 +385,7 @@ namespace NumSharp.Backends
             NDExpr.TuplePasses++;
             var ops = pass.IteratorOperands(inputs);
             var loop = (NDExprBlockLoop)pass.Kernel.Target;
+            NDMemExtents places = null;   // of the operands, when there is an out=
             var targets = new NDArray[pass.Tuple.Outputs.Length];
             for (int i = 0; i < output.Length; i++)
             {
@@ -401,7 +394,7 @@ namespace NumSharp.Backends
                     continue;
                 if (call.OutOf(i) is not { } target)
                     targets[k] = call.Results[i] = NewArray(pass.Tuple.Types[k], PassLayout(pass, k, inputs, ops, shape), false);
-                else if (call.IsWrittenOnce(i) && MayBeWrittenMeanwhile(target, ops, loop, ops.Length + k))
+                else if (call.IsWrittenOnce(i) && MayBeWrittenMeanwhile(target, ops, places ??= new NDMemExtents(ops), loop, ops.Length + k))
                     targets[k] = call.Results[i] = target;
                 else
                     targets[k] = call.StandInFor(i);
@@ -488,12 +481,13 @@ namespace NumSharp.Backends
         /// </summary>
         /// <param name="target">The <c>out=</c>.</param>
         /// <param name="ops">The operands of the pass.</param>
+        /// <param name="places">Where they lie.</param>
         /// <param name="loop">Its loop.</param>
         /// <param name="output">Which operand of the loop <paramref name="target"/> would be.</param>
         /// <returns>True when it shares no memory with them, or is one of them, element by element, that nothing reads afterwards.</returns>
-        private static unsafe bool MayBeWrittenMeanwhile(NDArray target, NDArray[] ops, NDExprBlockLoop loop, int output)
+        private static unsafe bool MayBeWrittenMeanwhile(NDArray target, NDArray[] ops, NDMemExtents places, NDExprBlockLoop loop, int output)
         {
-            for (int j = 0; j < ops.Length; j++)
+            foreach (int j in places.Near(target))
                 if (!(IsSameMemory(target, ops[j]) ? loop.MayWriteOver(output, j) : NDMemOverlap.SolveMayShareMemory(target, ops[j], maxWork: 1) == MemOverlap.No))
                     return false;
             return true;

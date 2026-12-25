@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using NumSharp.Backends.Kernels;
 
 // =============================================================================
@@ -181,6 +182,64 @@ namespace NumSharp.Backends.Iteration
 
         /// <summary>For a program over several expressions, each of them; null for one.</summary>
         internal readonly Turn[] Turns;
+
+        private int[][] _readUpTo;
+
+        /// <summary>
+        /// Per statement, those whose results it is the last to read: no later statement reads them, no expression and not the
+        /// remainder.
+        /// </summary>
+        /// <remarks>
+        /// A call gives the memory of such a result back at once, and the next result gets it while it is still in the cache. Kept until
+        /// the end, the values between the layers of a network came to lie in new memory each, which the system clears page by page: a
+        /// training step took half as long again. Listed by the first call that runs the plan, which needs every operand in the form
+        /// that this reads (<see cref="NDExprStatementOperand.Part"/>).
+        /// </remarks>
+        internal int[][] ReadUpTo
+        {
+            get
+            {
+                if (Volatile.Read(ref _readUpTo) is { } known)
+                    return known;
+                // Two threads may both list them, to the same effect.
+                known = NDExprStack.WithRoom(List);
+                Volatile.Write(ref _readUpTo, known);
+                return known;
+
+                int[][] List()
+                {
+                    int count = Statements.Length;
+                    var last = new int[count];
+                    for (int s = 0; s < count; s++)
+                        foreach (var operand in Statements[s].Operands)
+                            if (operand.IsComputed)
+                                foreach (int input in operand.Part.Inputs)
+                                    IsReadBy(s, input);
+                            else
+                                IsReadBy(s, operand.Input);
+
+                    // The remainder reads what all expressions read, whether they are computed with it or before. (One that is a leaf is the
+                    // last statement's result, which no statement reads.)
+                    foreach (var node in NDExprSharedNodes.OperandsFirst(_remainder, out _))
+                        for (int k = 0; k < node.OperandCount; k++)
+                            if (node.OperandAt(k) is InputNode leaf)
+                                IsReadBy(-1, leaf.Index);
+
+                    var lists = new List<int>[count];
+                    for (int k = 0; k < count; k++)
+                        // (The first statement reads no other's result, so 0 is nobody.)
+                        if (last[k] > 0)
+                            (lists[last[k]] ??= new List<int>()).Add(k);
+                    return Array.ConvertAll(lists, list => list?.ToArray() ?? Array.Empty<int>());
+
+                    void IsReadBy(int statement, int input)
+                    {
+                        if (input >= InputCount)
+                            last[input - InputCount] = statement;
+                    }
+                }
+            }
+        }
 
         /// <summary>Stores a plan; only <see cref="Lower"/> builds one.</summary>
         /// <param name="statements">The statements.</param>

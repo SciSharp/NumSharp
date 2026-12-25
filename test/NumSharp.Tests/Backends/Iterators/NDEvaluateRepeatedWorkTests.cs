@@ -654,6 +654,70 @@ namespace NumSharp.Tests.Backends.Iterators
             }
         }
 
+        /// <summary>Twice an array, as a function over the whole of it that notes where its results lie.</summary>
+        private sealed class Doubled : NDExprArrayFunction
+        {
+            private readonly List<long> _places;
+
+            /// <summary>Makes the function.</summary>
+            /// <param name="places">Receives the address of every result.</param>
+            /// <param name="key">What tells it from another one's: programs keep the first function they meet.</param>
+            internal Doubled(List<long> places, string key) : base("doubled", key) => _places = places;
+
+            /// <inheritdoc/>
+            internal override NPTypeCode TypeOf(NDExprTypeInfo[] operands) => operands[0].Own;
+
+            /// <inheritdoc/>
+            internal override bool TryShapeOver(Shape[] operands, out Shape result)
+            {
+                result = operands[0];
+                return true;
+            }
+
+            /// <inheritdoc/>
+            internal override unsafe NDArray Run(TensorEngine engine, NDArray[] operands, NDArray @out)
+            {
+                var result = np.multiply(operands[0], 2);
+                _places.Add((long)result.Address);
+                return result;
+            }
+
+            /// <inheritdoc/>
+            internal override void Write(NDExprFormula formula, NDExpr[] operands) => formula.Write("doubled(x)");
+        }
+
+        /// <summary>
+        ///     The memory of a statement's result serves the next ones as soon as nothing reads the result any more, in one expression and
+        ///     among several. Kept to the end of the call, the values between the layers of a network each lay in new memory, which the
+        ///     system has to clear and the processor to fetch.
+        /// </summary>
+        /// <param name="several">Whether another expression reads one of the values in the middle, which therefore stays.</param>
+        /// <exception cref="Exception">The assertion framework's failure exception when the results pile up, or change.</exception>
+        [NDScoped]
+        [TestMethod, DoNotParallelize]
+        [DataRow(false)]
+        [DataRow(true)]
+        public void AResult_IsGivenBackAfterItsLastReader(bool several)
+        {
+            var places = new List<long>();
+            NDArray x = Of(np.float64, 16, 128);
+            NDExpr h = x, middle = null;
+            for (int i = 0; i < 40; i++)
+            {
+                h = new ArrayFunctionNode(new Doubled(places, several.ToString()), h * 0.5);
+                if (i == 20)
+                    middle = h;
+            }
+
+            var results = several ? np.evaluate(new[] { h + 1, middle * 3 }) : new[] { np.evaluate(h + 1) };
+            using var scope = new AssertionScope();
+            places.Should().HaveCount(40);
+            places.Distinct().Count().Should().BeLessThan(8, "each layer reads the one before it and no other");
+            Exactly(results[0]).Should().Be(Exactly(np.add(x, 1)));
+            if (several)
+                Exactly(results[1]).Should().Be(Exactly(np.multiply(x, 3)));
+        }
+
         /// <summary>
         ///     The plan of a graph takes work in proportion to the graph: four times the layers, four times the work. A copy was made of
         ///     everything below each operand of a statement, and everything below each result was walked again, so that the first evaluation

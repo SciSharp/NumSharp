@@ -56,9 +56,12 @@ namespace NumSharp.Tests.Backends.Iterators
         /// <param name="r">The array.</param>
         /// <param name="anyNaN">Whether NaNs with other bits count as equal: two routes that compute the same values may keep
         ///     another operand's NaN, which NumPy itself leaves open for some calls.</param>
-        /// <returns>The line.</returns>
+        /// <returns>The line. That of an array which the engine has released and handed out equals no other: its bytes would still be there
+        ///     until somebody else's take their place.</returns>
         internal static unsafe string Text(NDArray r, bool anyNaN = false)
         {
+            if (r.IsDisposed)
+                return "an array that was released";
             using var c = r.copy('C');
             var b = new byte[c.size * c.dtypesize];
             if (b.Length > 0)

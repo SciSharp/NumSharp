@@ -556,6 +556,13 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
   kernel has for the strides is chosen once per call (`LoopsFor`, kept for the next call), not once per block.
 - An `out=` that is an operand is written in place when no part reads that operand afterwards (`MayWriteOver`); any other overlap gets an
   array that stands in for it until all is computed (`TupleCall.StandInFor`).
+- A TRAINING STEP HAS HUNDREDS OF ARRAYS, so nothing in a call may look at every pair of them: which arrays an `out=` may share memory
+  with comes from `NDMemExtents` (sorted once per call), which places hold one expression from `TupleNode.SameBefore`, what a part still
+  reads from the lists behind `MayWriteOver`. 14,000 nodes took 101 ms a call with the pairs and take 29 without.
+- THE RESULT OF A STATEMENT IS RELEASED AFTER ITS LAST READER (`NDExprStatementPlan.ReadUpTo`, `ReleaseWhatIsRead`), in one expression and
+  among several, so that the next one lies where the cache is warm. Kept to the end, the values between the layers of a network cost
+  a third of the step in new pages. What an expression or the remainder reads stays to the end. A statement's array that is all there
+  is to an expression becomes its result as it is, once.
 - The order is NumPy's: the statements of the first expression, that expression, the statements of the next
   (`NDExprStatementPlan.Turns`). It shows in delegates and in refusals. One that waits for the pass can be refused for its shapes and its
   `out=` only, and is asked before a later one's refusal is raised.

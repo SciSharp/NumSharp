@@ -18,9 +18,11 @@ namespace NumSharp.Tests.Backends.Iterators
     {
         /// <summary>An array as text: dtype, shape, strides and bytes.</summary>
         /// <param name="r">The array.</param>
-        /// <returns>The text.</returns>
+        /// <returns>The text; of an array that was released before it was handed out, one that equals no other.</returns>
         private static string Text(NDArray r)
         {
+            if (r.IsDisposed)
+                return "an array that was released";
             using var dense = r.copy('C');
             return $"{r.dtype} ({string.Join(",", r.shape)}) [{string.Join(",", r.shape.Select((d, i) => d == 1 ? 0 : r.strides[i]))}] {(r.typecode == NPTypeCode.String ? r.ToString(false) : Convert.ToHexString(dense.tobytes()))}";
         }
@@ -334,6 +336,37 @@ namespace NumSharp.Tests.Backends.Iterators
             var loop = (NDExprBlockLoop)program.Kernel.Target;
             loop.Parts.Should().Be(4);
             Outcome(() => np.evaluate(Three(0.7))).Should().Be(Outcome(() => OneByOne(Three(0.7))));
+        }
+
+        /// <summary>
+        ///     A plan names each result after its last reader, and one that an expression or the remainder reads never: what a call gives back
+        ///     by it is read by nothing.
+        /// </summary>
+        [NDScoped]
+        [TestMethod]
+        public void ReadUpTo_NamesEachResultAfterItsLastReader()
+        {
+            var rng = new System.Random(23);
+            NDArray x = (np.arange(24.0) * 7 % 11 - 5).reshape(4, 6), y = (np.arange(24.0) * 5 % 13 - 6).reshape(4, 6);
+            int given = 0;
+            for (int i = 0; i < 400; i++)
+            {
+                var program = new TupleNode(Draw(rng, new NDExpr[] { x, y }, rng.Next(2, 9), statements: true)).GetProgram(null, out var inputs, out _);
+                if (program.StatementPlan is null)
+                    continue;
+                foreach (var plan in new[] { program.StatementPlan, program.StatementPlanFor(inputs) })
+                {
+                    int count = plan.Statements.Length;
+                    var stays = plan.Turns.SelectMany(turn => turn.Item.Inputs).Concat(plan.Remainder.Inputs).ToHashSet();
+                    var last = Enumerable.Range(0, count).Select(k => Enumerable.Range(0, count).LastOrDefault(s => plan.Statements[s].Operands.Any(operand =>
+                        operand.IsComputed ? operand.Part.Inputs.Contains(plan.InputCount + k) : operand.Input == plan.InputCount + k), -1)).ToArray();
+                    for (int s = 0; s < count; s++)
+                        plan.ReadUpTo[s].Should().Equal(Enumerable.Range(0, count).Where(k => last[k] == s && !stays.Contains(plan.InputCount + k)), "statement {0} of list {1}", s, i);
+                    given += plan.ReadUpTo.Sum(list => list.Length);
+                }
+            }
+
+            given.Should().BeGreaterThan(30, "some results are read by statements alone");
         }
 
         /// <summary>

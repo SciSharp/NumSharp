@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Reflection.Emit;
 using System.Text;
+using System.Threading;
 using NumSharp.Backends.Kernels;
 
 // =============================================================================
@@ -78,6 +79,33 @@ namespace NumSharp.Backends.Iteration
                 for (int k = 0; k < node.OperandCount && !ReferenceEquals(node, this); k++)
                     alone.Remove(node.OperandAt(k));
             return alone;
+        }
+
+        private int[] _before;   // per place, the nearest one before it with the same expression, or -1
+
+        /// <summary>The place before another one at which the same expression stands.</summary>
+        /// <param name="item">A place.</param>
+        /// <returns>The nearest such place, or -1, which it nearly always is.</returns>
+        /// <remarks>Listed once per program. To look for it in every call takes time with the square of the expressions, 10 ms for the
+        ///     gradients of 3,000 weights.</remarks>
+        internal int SameBefore(int item)
+        {
+            var before = Volatile.Read(ref _before);
+            if (before is null)
+            {
+                // Two threads may both list them, to the same effect.
+                before = new int[_items.Length];
+                var latest = new Dictionary<NDExpr, int>(ReferenceEqualityComparer.Instance);
+                for (int i = 0; i < before.Length; i++)
+                {
+                    before[i] = latest.TryGetValue(_items[i], out int at) ? at : -1;
+                    latest[_items[i]] = i;
+                }
+
+                Volatile.Write(ref _before, before);
+            }
+
+            return before[item];
         }
 
         /// <inheritdoc/>

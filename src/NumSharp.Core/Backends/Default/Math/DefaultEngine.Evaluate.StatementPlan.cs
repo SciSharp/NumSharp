@@ -76,6 +76,7 @@ namespace NumSharp.Backends
                     // order='A' asks the operands of the last statement, which is this one or the remainder's.
                     if (rootIsLast && last && @out is null && options.Order is 'A' or 'a')
                         keywords = options.WithOrder(isColumnMajor && options.Where?.Shape.IsFContiguous != false ? 'F' : 'C');
+                    ReleaseWhatIsRead(plan, k, all, behind);
                 }
 
                 if (keywordsToRoot)
@@ -101,6 +102,24 @@ namespace NumSharp.Backends
                         r.Dispose();
                     behind[k]?.Dispose();
                 }
+            }
+        }
+
+        /// <summary>
+        /// Gives back the memory of the results that a statement was the last to read (<see cref="NDExprStatementPlan.ReadUpTo"/>).
+        /// </summary>
+        /// <param name="plan">The plan.</param>
+        /// <param name="statement">The statement, which has run.</param>
+        /// <param name="all">The call's inputs, then the results; loses those.</param>
+        /// <param name="behind">The buffers behind results that are views; loses theirs.</param>
+        private static void ReleaseWhatIsRead(NDExprStatementPlan plan, int statement, NDArray[] all, NDArray[] behind)
+        {
+            foreach (int k in plan.ReadUpTo[statement])
+            {
+                // A view before the buffer it views. A later result that is itself a view of this one keeps the memory.
+                all[plan.InputCount + k].Dispose();
+                behind[k]?.Dispose();
+                all[plan.InputCount + k] = behind[k] = null;
             }
         }
 

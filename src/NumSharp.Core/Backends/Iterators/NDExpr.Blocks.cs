@@ -882,6 +882,7 @@ namespace NumSharp.Backends.Iteration
         private readonly int _arrays;          // the iterator's operands that a step names
         private readonly (int Operand, int Parameter)[] _first;   // per step, where its operands and parameters begin; no parameter: a loop of the engine
         private Chosen _chosen;
+        private (int Writer, int Last)[] _uses;   // for MayWriteOver
 
         /// <summary>Lays the blocks out.</summary>
         /// <param name="steps">The parts in the order they run; the last one writes the iterator's output, or each of several
@@ -932,15 +933,27 @@ namespace NumSharp.Backends.Iteration
         ///     may: a kernel loads an element before it stores there.</returns>
         internal bool MayWriteOver(int output, int input)
         {
-            bool isWritten = false;
-            foreach (var step in _steps)
+            var parts = Volatile.Read(ref _uses);
+            if (parts is null)
             {
-                if (isWritten && Array.IndexOf(step.Operands, input) >= 0)
-                    return false;
-                isWritten |= step.Operands[^1] == output;
+                // Per array the part that writes it and the last one that has it as an operand. Listed by the first question, for all of
+                // them: an optimizer over hundreds of weights asks for each. Two threads may both do it, to the same effect.
+                parts = new (int, int)[_arrays];
+                Array.Fill(parts, (int.MaxValue, -1));
+                for (int s = 0; s < _steps.Length; s++)
+                {
+                    var operands = _steps[s].Operands;
+                    foreach (int operand in operands)
+                        if (operand >= 0)
+                            parts[operand].Last = s;
+                    if (operands[^1] >= 0)
+                        parts[operands[^1]].Writer = Math.Min(parts[operands[^1]].Writer, s);
+                }
+
+                Volatile.Write(ref _uses, parts);
             }
 
-            return true;
+            return parts[input].Last <= parts[output].Writer;
         }
 
         /// <summary>
