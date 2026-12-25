@@ -44,6 +44,7 @@ namespace NumSharp.Tests.Fuzz
     /// </summary>
     [TestClass]
     [DoNotParallelize]   // ScopeAudit reads process-global pool counters; nothing may run beside it.
+    [TestCategory(Cpu.CpuProfileChild.SweepCategory)]
     public partial class UndisposedIntermediateTests
     {
         // ---------------------------------------------------------------------------------

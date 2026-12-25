@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -11,7 +12,7 @@ namespace NumSharp.Tests.Fuzz.Cpu
 {
     /// <summary>
     ///     The oracle under every CPU profile this machine can reach: one test per profile, each a child test run of this
-    ///     whole assembly started in that profile (<see cref="CpuProfileChild"/>), held to the same committed corpus.
+    ///     assembly started in that profile (<see cref="CpuProfileChild"/>), held to the same committed corpus.
     /// </summary>
     /// <remarks>
     ///     <para>
@@ -27,11 +28,14 @@ namespace NumSharp.Tests.Fuzz.Cpu
     ///         reason, never a silent pass; <see cref="CoveredProfiles_AreListed"/> prints the whole picture for the run.
     ///     </para>
     ///     <para>
-    ///         The children start together when this class initializes (at most <see cref="Parallelism"/> at a time) and the
-    ///         per-profile tests wait for their own child, so the wall-clock cost is about one child, not one per profile.
+    ///         The children start when this class initializes, at most <see cref="Parallelism"/> at a time and the slowest first,
+    ///         and the per-profile tests wait for their own child. The rest of the suite waits with them, because its tests run
+    ///         one after the other: that is why CI replays the profiles in jobs of their own (<c>oracle-cpu-profiles</c> in
+    ///         <c>build-and-release.yml</c>), beside the ordinary run and not after it.
     ///         Environment knobs: <c>NUMSHARP_CPU_PROFILES</c> (<c>none</c>, or a comma list of profile names),
-    ///         <c>NUMSHARP_CPU_PROFILE_PARALLEL</c>, <c>NUMSHARP_CPU_PROFILE_FILTER</c> and
-    ///         <c>NUMSHARP_CPU_PROFILE_TIMEOUT_MINUTES</c> (see <see cref="CpuProfileChild"/>).
+    ///         <c>NUMSHARP_CPU_PROFILE_HOST</c> (<see cref="HostVariable"/>), <c>NUMSHARP_CPU_PROFILE_PARALLEL</c>,
+    ///         <c>NUMSHARP_CPU_PROFILE_FILTER</c> and <c>NUMSHARP_CPU_PROFILE_TIMEOUT_MINUTES</c> (see
+    ///         <see cref="CpuProfileChild"/>).
     ///     </para>
     /// </remarks>
     [TestClass]
@@ -39,6 +43,16 @@ namespace NumSharp.Tests.Fuzz.Cpu
     {
         /// <summary>The test category of the profile replays; children exclude it so they never recurse.</summary>
         public const string Category = "CpuProfileReplay";
+
+        /// <summary>
+        ///     The environment variable (<c>1</c>) that replays the host's own profile in a child as well.
+        /// </summary>
+        /// <remarks>
+        ///     Set it for a run of this category alone, as CI's replay jobs are. Such a run has no ordinary tests beside it that would
+        ///     cover the host's profile, and the run that has them is on another machine, which may have another CPU: one of CI's
+        ///     runners has AVX-512, the next has not.
+        /// </remarks>
+        internal const string HostVariable = "NUMSHARP_CPU_PROFILE_HOST";
 
         /// <summary>The children's runs by profile name; filled by <see cref="StartChildren"/>.</summary>
         private static readonly Dictionary<string, Task<CpuProfileRun>> Runs = new(StringComparer.Ordinal);
@@ -61,7 +75,7 @@ namespace NumSharp.Tests.Fuzz.Cpu
         /// <remarks>
         ///     A child's test host is mostly single-threaded (the oracle suite runs its tests serially), so one child per
         ///     logical CPU keeps a 4-vCPU CI runner busy without oversubscribing it much; the parent itself only waits while
-        ///     the children run. Each child takes about 2 GB, which the cap keeps within a 16 GB runner.
+        ///     the children run. Each child takes about 2.2 GB, which the cap keeps within a 16 GB runner.
         /// </remarks>
         internal static int Parallelism =>
             int.TryParse(Environment.GetEnvironmentVariable("NUMSHARP_CPU_PROFILE_PARALLEL"), out int n) && n > 0
@@ -75,7 +89,9 @@ namespace NumSharp.Tests.Fuzz.Cpu
         /// <param name="context">The class's MSTest context (unused).</param>
         /// <remarks>
         ///     Nothing starts inside a profile child (no recursion) or when the class is filtered out of the run, because
-        ///     MSTest calls this only before one of the class's tests runs.
+        ///     MSTest calls this only before one of the class's tests runs. The narrowest profiles start first. They take
+        ///     longest, the ones without SIMD because they also run the sweeps, and a slow child that starts last runs alone at
+        ///     the end while the other processors wait for it.
         /// </remarks>
         [ClassInitialize]
         public static void StartChildren(TestContext context)
@@ -86,25 +102,27 @@ namespace NumSharp.Tests.Fuzz.Cpu
                 $"{DateTime.UtcNow:yyyyMMdd-HHmmss}-{Environment.ProcessId}");
             Directory.CreateDirectory(_workRoot);
 
-            var throttle = new SemaphoreSlim(Parallelism);
-            foreach (CpuProfile profile in CpuProfiles.All)
-            {
-                if (Verdict(profile) != null)
-                    continue;
-                // LongRunning: each task blocks a thread for the child's whole run; the pool must not starve on them.
-                Runs[profile.Name] = Task.Factory.StartNew(() =>
+            // CpuProfiles.All runs from the widest profile to the one without SIMD, per architecture.
+            var waiting = new ConcurrentQueue<CpuProfile>(CpuProfiles.All.Where(p => Verdict(p) == null).Reverse());
+            var results = waiting.ToDictionary(p => p.Name,
+                _ => new TaskCompletionSource<CpuProfileRun>(TaskCreationOptions.RunContinuationsAsynchronously));
+            foreach (var (name, result) in results)
+                Runs[name] = result.Task;
+            for (int i = Math.Min(Parallelism, waiting.Count); i > 0; i--)
+                // LongRunning: a worker blocks its thread for as long as its children run; the pool must not starve on them.
+                Task.Factory.StartNew(() =>
                 {
-                    throttle.Wait(Cancel.Token);
-                    try
-                    {
-                        return CpuProfileChild.Replay(profile, _workRoot, Cancel.Token);
-                    }
-                    finally
-                    {
-                        throttle.Release();
-                    }
-                }, Cancel.Token, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-            }
+                    while (!Cancel.IsCancellationRequested && waiting.TryDequeue(out CpuProfile profile))
+                        try
+                        {
+                            results[profile.Name].SetResult(CpuProfileChild.Replay(profile, _workRoot, Cancel.Token));
+                        }
+                        catch (Exception e)
+                        {
+                            // The profile's own test reports it; the worker goes on with the next profile.
+                            results[profile.Name].SetException(e);
+                        }
+                }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         }
 
         /// <summary>Kills any child still running when the class is torn down (an aborted or interrupted run).</summary>
@@ -112,8 +130,8 @@ namespace NumSharp.Tests.Fuzz.Cpu
         public static void StopChildren() => Cancel.Cancel();
 
         /// <summary>
-        ///     The whole oracle passes in a child run started in <paramref name="profile"/>: the identity guard confirms the
-        ///     child really is in the profile, and every test it ran passed.
+        ///     The oracle passes in a child run started in <paramref name="profile"/>: the identity guard confirms the child
+        ///     really is in the profile, and every test it ran passed.
         /// </summary>
         /// <param name="profile">The profile's name (a <see cref="Profiles"/> row).</param>
         /// <exception cref="AssertFailedException">The child failed a test, crashed, timed out, or was not in its profile;
@@ -182,7 +200,7 @@ namespace NumSharp.Tests.Fuzz.Cpu
 
         /// <summary>
         ///     Whether a profile needs a child: <see langword="null"/> when it does, <see cref="InProcess"/> when this run is
-        ///     already in it, otherwise the reason it is not replayed here.
+        ///     already in it (unless <see cref="HostVariable"/> asks for a child), otherwise the reason it is not replayed here.
         /// </summary>
         /// <param name="p">The profile.</param>
         /// <returns>The verdict.</returns>
@@ -190,7 +208,7 @@ namespace NumSharp.Tests.Fuzz.Cpu
         {
             if (CpuProfiles.Requested != null)
                 return $"this process is itself the child for {CpuProfiles.Requested}; the parent run replays the profiles";
-            if (p.Mismatch() == null)
+            if (p.Mismatch() == null && Environment.GetEnvironmentVariable(HostVariable) != "1")
                 return InProcess;
             if (!p.ReachableFrom(CpuIdentity.SupportedIsas))
                 return $"not reachable on this host (needs {p.Architecture}" +

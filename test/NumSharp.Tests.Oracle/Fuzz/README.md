@@ -199,11 +199,21 @@ corpus** (NumPy's win-amd64 wheel on an x86-64-v3 host), so NumSharp answers the
 profile that diverges is a NumSharp bug in that path, fixed or pinned, never excused.
 
 `CpuProfileReplayTests.TheOracle_PassesUnder(<profile>)` (FuzzMatrix + `CpuProfileReplay`) starts this
-assembly's whole suite (CI's filter minus the source-scanning `Layering` tests) as a child `dotnet test`
-per profile the host can reach, the profile's `DOTNET_*` switches in the child's runsettings, all at once
-(`NUMSHARP_CPU_PROFILE_PARALLEL`, default the logical CPU count up to 6). The host's own profile is the
-ordinary in-process run. `CoveredProfiles_AreListed` prints what the run covered; a profile the host
+assembly's suite as a child `dotnet test` per profile the host can reach, the profile's `DOTNET_*` switches in
+the child's runsettings, as many at once as the host has logical CPUs up to 6 (`NUMSHARP_CPU_PROFILE_PARALLEL`)
+and the slowest first. The host's own profile is the ordinary in-process run, or a child too with
+`NUMSHARP_CPU_PROFILE_HOST=1`. `CoveredProfiles_AreListed` prints what the run covered; a profile the host
 cannot reach is Inconclusive with the reason, never a silent pass.
+
+A child runs every test that compares a number with NumPy's: CI's filter minus the source-scanning `Layering`
+tests and minus the ownership sweeps (`OwnershipSweep`: lifetimes, leaks, undisposed temporaries, the library's own calls
+that must reach no subclass rule). The sweeps take 7 to 8.5 minutes of a child's 9.5 to 11.5 on Linux (worker2, 2026-12-25)
+and compare no number. A CPU changes their answer only by sending a call down another route of the C# code, so the
+ordinary run and the profiles without SIMD, where every kernel falls back, keep them. All of them passed under every
+x64 profile on 2026-12-25 before the other children dropped them.
+
+CI replays the profiles in a job of its own, `oracle-cpu-profiles`, beside the ordinary run: the oracle runs its tests
+one after the other, so children started among them would add their time to them. A leg takes 35 minutes at most.
 
 | profile | switches (one set serves net8.0 and net10.0) | VectorBits | stands for |
 |---|---|---:|---|
@@ -239,7 +249,8 @@ cannot reach is Inconclusive with the reason, never a silent pass.
 - **Host rules keep applying.** The corpus tests read the identity of the process they run in, so the existing
   host rules hold per profile: a generated NaN's sign on arm64, the host-libm tiers, the NaN-operand-order tier
   outside x86-64-v3 (`NaNOperandOrderHost`, which mirrors NumPy's own dispatch there).
-- **Knobs:** `NUMSHARP_CPU_PROFILES` (`none`, or a comma list), `NUMSHARP_CPU_PROFILE_FILTER` (narrow a local
+- **Knobs:** `NUMSHARP_CPU_PROFILES` (`none`, or a comma list), `NUMSHARP_CPU_PROFILE_HOST` (`1`: a child for the host's
+  own profile too, for a run of this category alone), `NUMSHARP_CPU_PROFILE_FILTER` (narrow a local
   investigation, e.g. `TestCategory=FuzzMatrix`), `NUMSHARP_CPU_PROFILE_TIMEOUT_MINUTES` (default 60),
   `NUMSHARP_CPU_PROFILE_HANG_MINUTES` (default half the timeout). A child's TRX and log are attached to its result
   when it fails.
@@ -257,7 +268,8 @@ cannot reach is Inconclusive with the reason, never a silent pass.
   a flat accumulator 1 ULP off NumPy (mean / var / average / trapezoid); without FMA (`x64-avx`, `x64-v2`,
   `x64-v1`), complex128 `np.square` of a finite + NaN·i value flipped the real NaN's sign; without AVX's
   three-operand encodings (`x64-v2`, `x64-v1`), complex128 `np.reciprocal`'s two-NaN choice followed RyuJIT's
-  operand order. `x64-v3@128` was clean.
+  operand order. `x64-v3@128` was clean. The engine was rebuilt in these places before the replays were merged
+  (2026-12-25); only the reciprocal was still wrong, on .NET 10.
 - **The long-run tier (`long_runs.jsonl` → `LongRuns`, `long_runs_host.jsonl` → `LongRunsHost`).** The layout
   catalog's operands hold 1..40 elements: 97 % of the corpus is under 32 elements and 1,272 of its 1,455 op keys
   had no case of 64 or more (measured 2026-12-17), so a profile replay proved each width's scalar tail but not
@@ -269,7 +281,7 @@ cannot reach is Inconclusive with the reason, never a silent pass.
   extremes planted late and tied, ±0, and NaNs past the first vector; plus matmul across each of SimdMatMul's
   edges (past the 128 blocking threshold on each axis, a K block past KC = 256, K off the 4-deep unroll so the
   remainder's FMA and mul + add bodies run, M / N off the MR / NR panels, the gemv route, long 1-D inner products)
-  over small-integer operands, exact whatever the summation order. 12,262 portable cases and 3,781 host-libm
+  over small-integer operands, exact whatever the summation order. 13,230 portable cases and 3,781 host-libm
   ones. Two classes are carved from the host half and pinned under `[OpenBugs]` in `OpenBugsFuzzGapsTests`, neither
   with a SIMD path: complex128 `np.tanh` with |re| ≥ 22 (msun's branch against the UCRT `ctanh`, up to 4 ULP in the
   tiny imaginary part, one past the complex-unary excuse) and complex128 `np.power` with a non-integer exponent at
@@ -283,9 +295,9 @@ cannot reach is Inconclusive with the reason, never a silent pass.
   reducer's other reader, the elementwise mean, mixed-type matmul and its complex form, vecdot, the scalar
   arctan2, fmax / fmin, np.evaluate's uint64 literal, numpy.char's number lists, the Python-number comparison's
   float view): all go
-  through `Converts.ToDouble(ulong)` / `ToSingle(ulong)` now, and `UInt64RoundOnceRouteTests` pins them (9 of its
-  15 failed on net8.0 before the fix).
-- **Path reach.** `tools/cpu-path-reach/reach.py` runs every reachable profile under line coverage and maps the
+  through `Converts.ToDouble(ulong)` / `ToSingle(ulong)` now, and `UInt64RoundOnceRouteTests` pins them (10 of its
+  16 fail on net8.0 without the fix, on a CPU without AVX-512).
+- **Path reach (the report is of 2026-12-17's engine).** `tools/cpu-path-reach/reach.py` runs every reachable profile under line coverage and maps the
   hits onto every CPU-dependent branch `find_gates.cs` finds (an `if` / `?:` / `switch` on a primitive or a
   derived capability, by Roslyn's semantic model): `Fuzz/Cpu/REACH.md` lists which profile reaches which
   outcome and every outcome none reaches, classed: **needs AVX-512 / needs arm64** (this host cannot run it);
@@ -805,7 +817,8 @@ above) rather than a `gen_oracle.py` mode.
 Then `dotnet build` (copies the corpus to output) and run:
 
 ```bash
-dotnet test --filter "TestCategory=FuzzMatrix"          # the differential gate (runs every CI)
+dotnet test --filter "TestCategory=FuzzMatrix&TestCategory!=CpuProfileReplay"   # the differential gate (runs every CI)
+dotnet test --filter "TestCategory=CpuProfileReplay"    # the gate under every CPU profile (runs every CI, in its own job)
 dotnet test --filter "TestCategory=OpenBugs&ClassName~FuzzCorpusTests"   # known-failing repros
 ```
 

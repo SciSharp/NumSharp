@@ -62,6 +62,7 @@ namespace NumSharp.Tests.Fuzz.Lifetime
     ///     </para>
     /// </remarks>
     [TestClass]
+    [TestCategory(Cpu.CpuProfileChild.SweepCategory)]
     public partial class LifetimeOracleTests
     {
         /// <summary>Stressed repetitions per gate case (CI budget: the gate runs on every push, on three OSes).</summary>

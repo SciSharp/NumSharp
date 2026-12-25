@@ -70,6 +70,18 @@ namespace NumSharp.Tests.Fuzz.Cpu
         /// </remarks>
         public int MaxRuntimeMajor { get; }
 
+        /// <summary>
+        ///     Whether a child in this profile also repeats the ownership sweeps (<see cref="CpuProfileChild.SweepCategory"/>).
+        ///     Only a profile without SIMD does.
+        /// </summary>
+        /// <remarks>
+        ///     The sweeps ask who disposes, owns and keeps alive what, and compare no number. They are most of the suite's time: 3.5
+        ///     of 4.9 minutes on CI's Ubuntu runner, 4.3 of 7.9 on its Windows runner (2026-12-25). A CPU changes their answer only by
+        ///     sending a call down another route of the C# code. Between the ordinary run and a process without SIMD, where every
+        ///     kernel falls back, all routes are covered; the profiles in between change the width of the same kernels.
+        /// </remarks>
+        public bool RunsTheSweeps => VectorBits == 0;
+
         /// <summary>Creates a profile; see the properties for the meaning of each argument.</summary>
         /// <param name="name">The profile's name.</param>
         /// <param name="architecture">The architecture it exists on.</param>

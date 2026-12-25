@@ -44,7 +44,9 @@ test/NumSharp.Tests.Oracle/Fuzz/      C# replay harness (no Python)
 
 - Generators write into `test/NumSharp.Tests.Oracle/Fuzz/corpus/` (the path resolved relative to `test/oracle/`); CI
   replays the committed corpus, never the generators.
-- Run: `dotnet test --filter "TestCategory=FuzzMatrix"`. Each case is bit-exact (pass), a documented difference in
+- Run: `dotnet test --filter "TestCategory=FuzzMatrix"`. That also replays the oracle under every CPU profile the host can
+  reach, for minutes and with a child per processor (up to 6): add `&TestCategory!=CpuProfileReplay` in a quick loop. Each
+  case is bit-exact (pass), a documented difference in
   `MisalignedRegistry` (excused, never silent), or a failure (red). A failing value case auto-shrinks.
 - Result kinds (`expected.kind`): `array` (the default: dtype + shape + bytes), `scalar` (a C# scalar wrapped 0-d), `dtype`
   (compared by NumPy dtype NAME: it gates the promotion table), `text` (printing, verbatim), `tuple` (N slots, arity
@@ -108,16 +110,30 @@ test/NumSharp.Tests.Oracle/Fuzz/      C# replay harness (no Python)
 - `Fuzz/Cpu/`: `CpuProfiles.All` (x64-v4, x64-v4@256, x64-v3, x64-v3@128, x64-avx, x64-v2, x64-v1, x64-scalar, arm64,
   arm64-scalar: each a union of the .NET 8 / 10 `DOTNET_*` switch spellings and an expected identity);
   `CpuProfileReplayTests.TheOracle_PassesUnder(<profile>)` (FuzzMatrix + `CpuProfileReplay`) re-runs this assembly's
-  suite as a child `dotnet test` per reachable profile, in parallel (`NUMSHARP_CPU_PROFILE_PARALLEL`); the host's own
-  profile is the in-process run; unreachable profiles (AVX-512 without it, arm64 on x64, x64-v1 on .NET 11+) are
-  Inconclusive with the reason (the runner lottery: an AVX-512 runner or worker2 adds the v4 profiles by itself).
+  suite as a child `dotnet test` per reachable profile, in parallel (`NUMSHARP_CPU_PROFILE_PARALLEL`) and the slowest
+  first; the host's own profile is the in-process run, or a child too with `NUMSHARP_CPU_PROFILE_HOST=1`; unreachable
+  profiles (AVX-512 without it, arm64 on x64, x64-v1 on .NET 11+) are Inconclusive with the reason (the runner lottery:
+  an AVX-512 runner or worker2 adds the v4 profiles by itself).
+- CI replays them in the job `oracle-cpu-profiles`, not in `Test Oracle`: the oracle's tests run one after the other, so
+  children started among them add their time to them. A leg per framework on Windows (it alone has the tiers pinned to
+  the UCRT), one for both on Ubuntu and on macOS, 35 minutes at most each. Its runner may have another CPU than `test`'s,
+  hence `NUMSHARP_CPU_PROFILE_HOST=1` there.
 - Trust only a guarded child: `CpuProfileGuardTests` runs in every child and fails on a VectorBits / ISA mismatch,
   because a switch is a silent no-op when a runtime ignores it (.NET 10 ignores `DOTNET_EnableFMA=0`; .NET 8's
   `DOTNET_EnableAVX2=0` alone keeps FMA; .NET 11 cannot leave x86-64-v2). `CpuProfileRunnerSelfTests` proves the runner
   reports a guard failure and a failing test.
-- Children skip `Layering` (source scans) and the replay class itself (no recursion). Knobs: `NUMSHARP_CPU_PROFILES`
-  (`none` or a list), `NUMSHARP_CPU_PROFILE_FILTER`, `NUMSHARP_CPU_PROFILE_TIMEOUT_MINUTES`,
+- A child runs every test that compares a number with NumPy's. It skips `Layering` (source scans), the replay class itself
+  (no recursion) and, unless its profile has no SIMD, the ownership sweeps (category `OwnershipSweep`:
+  `LifetimeOracleTests`, `LeakSurfaceCoverageTests`, `UndisposedIntermediateTests`, the two `..._LibraryNeverReaches...`):
+  three quarters of a child's time on Linux, and no CPU path changes their answer but by taking another route. A new test
+  is in every child unless it carries that category. Knobs: `NUMSHARP_CPU_PROFILES` (`none` or a list),
+  `NUMSHARP_CPU_PROFILE_HOST`, `NUMSHARP_CPU_PROFILE_FILTER`, `NUMSHARP_CPU_PROFILE_TIMEOUT_MINUTES`,
   `NUMSHARP_CPU_PROFILE_HANG_MINUTES`.
+- Off Windows a replay does not reach the UCRT tiers, so it proves less there than on Windows. To compare the profiles over
+  them on Linux, take `RunHostLibmCorpus`'s gate out of a scratch copy, run each profile with
+  `NUMSHARP_ORACLE_FAILURE_DUMP=<file>` and compare the files: glibc makes the same cases differ under every profile, and a
+  line that only one profile has is a CPU path of NumSharp's (2026-12-25: 937 lines, and two of complex reciprocal without
+  AVX that were a bug).
 - Every child runs under VSTest's hang blame (`--blame-hang`, one test past half the child's budget ends its test host,
   no dump): the report then names the tests in flight (the sequence file's `Completed="False"` entries). A cut-off child
   writes a TRX that counts NO failure, so `CpuProfileRun.Clean` also requires exit code 0 and an empty in-flight list;

@@ -83,10 +83,11 @@ namespace NumSharp.Tests.Fuzz.Cpu
     /// </summary>
     /// <remarks>
     ///     <para>
-    ///         Why a whole child test run and not a custom replay entry point: the child then runs EXACTLY the tests an
-    ///         ordinary run does (every corpus tier, the string and text-I/O oracles, the leak and lifetime gates, the
-    ///         self-tests), so no tier can silently drop out of the profile coverage, and a test added later is covered
-    ///         without touching this file.
+    ///         Why a whole child test run and not a custom replay entry point: the child then runs the tests an ordinary run
+    ///         does (every corpus tier, the string and text-I/O oracles, the self-tests), so no tier can silently drop out of
+    ///         the profile coverage, and a test added later is covered without touching this file. The one group that is left
+    ///         out has to say so itself: the ownership sweeps (<see cref="SweepCategory"/>), which compare no number, run only
+    ///         in the children without SIMD.
     ///     </para>
     ///     <para>
     ///         The profile's variables reach only the child's TEST HOST (through the runsettings' <c>EnvironmentVariables</c>),
@@ -97,6 +98,17 @@ namespace NumSharp.Tests.Fuzz.Cpu
     /// </remarks>
     internal static class CpuProfileChild
     {
+        /// <summary>
+        ///     The test category of the ownership sweeps: tests that replay the corpus to see who disposes, owns and keeps alive what, or
+        ///     that the library's own calls reach no rule of a subclass.
+        /// </summary>
+        /// <remarks>
+        ///     Give it to a new test only when it compares no number with NumPy's. A test that carries it is replayed by the ordinary run
+        ///     and by the profiles without SIMD (<see cref="CpuProfile.RunsTheSweeps"/>), so a wrong mark takes a test of values out of
+        ///     every other CPU path.
+        /// </remarks>
+        internal const string SweepCategory = "OwnershipSweep";
+
         /// <summary>The TRX namespace of a VSTest results file.</summary>
         private static readonly XNamespace Trx = "http://microsoft.com/schemas/VisualStudio/TeamTest/2010";
 
@@ -134,9 +146,11 @@ namespace NumSharp.Tests.Fuzz.Cpu
                 : TimeSpan.FromTicks(Timeout.Ticks / 2);
 
         /// <summary>
-        ///     The test filter a child runs: CI's oracle filter minus the source-scanning <c>Layering</c> tests (or
-        ///     <c>NUMSHARP_CPU_PROFILE_FILTER</c>), never the profile replay tests themselves, and always the identity guard.
+        ///     The test filter a child runs: CI's oracle filter minus the source-scanning <c>Layering</c> tests and, with SIMD, the
+        ///     ownership sweeps (or <c>NUMSHARP_CPU_PROFILE_FILTER</c>), never the profile replay tests themselves, and always the
+        ///     identity guard.
         /// </summary>
+        /// <param name="profile">The child's profile; it decides whether the sweeps run.</param>
         /// <returns>A VSTest <c>--filter</c> expression.</returns>
         /// <remarks>
         ///     The guard is OR-ed back in whatever the base filter selects, because a child whose identity was never checked
@@ -145,12 +159,14 @@ namespace NumSharp.Tests.Fuzz.Cpu
         ///     tests read the repository's source files and run no kernel, so a child would only repeat the parent's verdict
         ///     (and a layering failure would then fail every profile at once, hiding what is profile-specific).
         /// </remarks>
-        public static string Filter()
+        public static string Filter(CpuProfile profile)
         {
             string baseFilter = Environment.GetEnvironmentVariable("NUMSHARP_CPU_PROFILE_FILTER");
             if (string.IsNullOrWhiteSpace(baseFilter))
             {
                 baseFilter = "TestCategory!=OpenBugs&TestCategory!=HighMemory&TestCategory!=Layering";
+                if (!profile.RunsTheSweeps)
+                    baseFilter += "&TestCategory!=" + SweepCategory;
                 if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
                     baseFilter += "&TestCategory!=WindowsOnly";
             }
@@ -159,14 +175,14 @@ namespace NumSharp.Tests.Fuzz.Cpu
         }
 
         /// <summary>
-        ///     Runs this assembly's tests (<see cref="Filter"/>) in a child test run under <paramref name="profile"/> and
+        ///     Runs this assembly's tests (<see cref="Filter(CpuProfile)"/>) in a child test run under <paramref name="profile"/> and
         ///     collects the outcome from its TRX.
         /// </summary>
         /// <param name="profile">The profile to start the child's test host in.</param>
         /// <param name="workRoot">The directory to write the child's runsettings, TRX and log under (one subdirectory per
         ///     profile).</param>
         /// <param name="cancel">Cancels the wait; the child is killed.</param>
-        /// <param name="filterOverride">A VSTest filter to run instead of <see cref="Filter"/> (the runner's self-tests run
+        /// <param name="filterOverride">A VSTest filter to run instead of <see cref="Filter(CpuProfile)"/> (the runner's self-tests run
         ///     only the guard tests); null for the ordinary replay.</param>
         /// <param name="extraVariables">Variables added to the child's test host beside the profile's (the self-tests'
         ///     failure switch); null for none.</param>
@@ -198,7 +214,7 @@ namespace NumSharp.Tests.Fuzz.Cpu
             };
             foreach (string arg in new[]
                      {
-                         "test", dll, "--filter", filterOverride ?? Filter(), "--settings", runsettings,
+                         "test", dll, "--filter", filterOverride ?? Filter(profile), "--settings", runsettings,
                          "--logger", "trx;LogFileName=" + trxName, "--results-directory", dir,
                          // A test that runs past the limit ends the test host and leaves a sequence file naming the tests
                          // in flight (no dump: the names are what a report needs, and a dump of a big run is gigabytes).

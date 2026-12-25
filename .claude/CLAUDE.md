@@ -237,7 +237,8 @@ dotnet test --no-build --filter "TestCategory=OpenBugs"                       # 
 dotnet test --no-build --filter "ClassName~BinaryOpTests"                     # one class
 dotnet test --no-build --filter "Name~Add_Int32_SameType"                     # one method
 dotnet test --no-build -v normal                                              # passed tests too
-dotnet test ../NumSharp.Tests.Oracle --filter "TestCategory=FuzzMatrix"       # the NumPy oracle gate
+dotnet test ../NumSharp.Tests.Oracle --filter "TestCategory=FuzzMatrix&TestCategory!=CpuProfileReplay"   # the NumPy oracle gate
+dotnet test ../NumSharp.Tests.Oracle --filter "TestCategory=CpuProfileReplay"  # the gate on every CPU path (minutes, a child per CPU)
 dotnet test --filter "TestCategory=NpyOracle"                                 # the .npy/.npz format gate
 
 dotnet test --no-build 2>&1 | grep -E "^(failed|skipped|Test run|  total:|  failed:|  succeeded:|  skipped:|  duration:)"
@@ -256,7 +257,8 @@ attribute):
 | `HighMemory` | `[HighMemory]` | needs 8 GB+ RAM | excluded |
 | `LargeMemoryTest` | `[LargeMemoryTest]` | memory-heavy non-bugs (OpenBugs + HighMemory) | excluded |
 | `FuzzMatrix` | `[TestCategory("FuzzMatrix")]` | the NumPy differential gate (`oracle.md`) | runs |
-| `CpuProfileReplay` | `[TestCategory("CpuProfileReplay")]` | the oracle re-run as a child per CPU profile the host can reach (AVX2 at 128 bits, AVX-only, SSE4.2, SSE2, no SIMD; AVX-512 / arm64 where present) (`oracle.md`) | runs (with FuzzMatrix) |
+| `CpuProfileReplay` | `[TestCategory("CpuProfileReplay")]` | the oracle re-run as a child per CPU profile the host can reach (AVX2 at 128 bits, AVX-only, SSE4.2, SSE2, no SIMD; AVX-512 / arm64 where present) (`oracle.md`) | runs, in the job `oracle-cpu-profiles` |
+| `OwnershipSweep` | `[TestCategory(CpuProfileChild.SweepCategory)]` | the oracle's sweeps of lifetimes, leaks and undisposed temporaries, which compare no number: the CPU-profile children with SIMD skip them (`oracle.md`) | runs (with FuzzMatrix) |
 
 Suite speed, the parallel rules, guard pages and the OpenBugs inventory: `tests.md`. CI, packaging and strong naming:
 `ci-release.md`.

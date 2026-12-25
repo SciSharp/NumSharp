@@ -421,6 +421,7 @@ namespace NumSharp.Tests.Strings
         /// <remarks>The hook reads the stack on every subclass path that runs, so this replay is slower than the
         ///     sections' own; it is switched off again however the replay ends.</remarks>
         [TestMethod]
+        [TestCategory(Fuzz.Cpu.CpuProfileChild.SweepCategory)]
         public void CharArrayOperand_LibraryNeverReachesACharArrayRule()
         {
             int replayed = 0;
