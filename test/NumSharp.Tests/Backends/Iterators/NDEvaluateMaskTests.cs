@@ -462,6 +462,37 @@ namespace NumSharp.Tests.Backends.Iterators
         }
 
         /// <summary>
+        ///     A delegate's value below the masked operation is there once, for every element, however many of the operands read it: NumPy's
+        ///     <c>v = f(x)</c> is an array before <c>np.add(v * 2, v * 3, where=m)</c>. Each operand called the delegate again.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception when it is called again, or the operands see different
+        ///     values.</exception>
+        [NDScoped]
+        [TestMethod]
+        public void ADelegateBelowTheMask_IsCalledOnce()
+        {
+            using var scope = new AssertionScope();
+            NDArray x = np.arange(600.0).reshape(20, 30), mask = Mask("scattered", 20, 30);
+            int calls = 0;
+            Func<double, double> next = v => v + ++calls;   // every call gives another value
+            foreach (var (what, tree, run) in new (string, Func<NDExpr, NDExpr>, Func<NDArray, NDArray>)[]
+                     {
+                         ("v * 2 + v * 3", v => v * 2 + v * 3, v => np.add(np.multiply(v, 2), np.multiply(v, 3))), ("v + v", v => v + v, v => np.add(v, v)),
+                         ("v * 2 + x", v => v * 2 + x, v => np.add(np.multiply(v, 2), x)), ("v * 2 * 3 + v", v => v * 2 * 3 + v, v => np.add(np.multiply(np.multiply(v, 2), 3), v)),
+                         ("(v + 1) * 2 - (v + 1) / 3", v => (v + 1) is var w ? w * 2 - w / 3 : null, v => np.subtract(np.multiply(np.add(v, 1), 2), np.divide(np.add(v, 1), 3))),
+                         ("where(m, v, -v)", v => NDExpr.Where(mask, v, -v), v => np.where(mask, v, np.negative(v))),
+                     })
+            {
+                calls = 0;
+                NDArray value = np.evaluate(NDExpr.Call(next, x)), into = np.zeros(new Shape(20, 30));
+                calls = 0;
+                np.evaluate(tree(NDExpr.Call(next, x)), @out: into, where: mask);
+                calls.Should().Be(600, "{0}", what);
+                Text(into).Should().Be(Written(np.zeros_like(into), run(value), mask), "{0}", what);
+            }
+        }
+
+        /// <summary>
         ///     The last operation, whose mask it is, raises when a value that makes it raise is selected, and not otherwise: an
         ///     integer to a negative power, a product too large for a decimal. An operation before it computes every element, as NumPy's
         ///     statement does (<c>np.add(np.power(a, b), 1, where=m)</c>), and raises whatever is selected. A conversion into

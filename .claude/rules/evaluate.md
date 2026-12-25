@@ -212,7 +212,8 @@ are pinned in `NDEvaluateTests.cs`. After a change to the engine, run random exp
   put where they belong), ALL (the block is computed whole, the selected values are stored).
 - The mask is the LAST statement's: `np.add(np.power(a, b), 1, where=m)` computes the power for every element. So the operands of
   the root in which something `Shows` are evaluated first and whole (`NDExprProgram.BeforeTheMask`, through the statement plan),
-  and the mask runs over the rest. Everything else is computed for the selected elements, which nobody can tell.
+  and the mask runs over the rest. A delegate's value that two of them read is a statement before them, or each would call it again.
+  Everything else is computed for the selected elements, which nobody can tell.
 - ALL computes elements nobody asked for. It is closed to a root that holds a `Call` or may raise (`NDExpr.MayRaise`): then
   `NDExprProgram.CostOfAnyElement` is `NDIterRef.OnlySelected`. A delegate at the root sees the selected elements only, once each,
   in the order of the iteration, however they are computed.

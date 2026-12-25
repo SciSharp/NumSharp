@@ -255,7 +255,13 @@ namespace NumSharp.Backends.Iteration
                     for (int k = 0; k < Bound.OperandCount; k++)
                         if (Bound.OperandAt(k) is { IsLeaf: false } operand && NDExprTuplePlan.MayStop(operand, types, harmless))
                             (first ??= new HashSet<NDExpr>(ReferenceEqualityComparer.Instance)).Add(operand);
-                    return first is null ? null : NDExprStatementPlan.EvaluatingFirst(Bound, InputTypes.Length, first, types);
+                    if (first is null)
+                        return null;
+                    // The operands are evaluated one after the other, and the kernel after them. What calls a delegate and is read by
+                    // more than one of these is there before, once: NumPy's v = f(x) is an array.
+                    if (NDExprSharedNodes.CallsReadByStatements(Bound, node => ReferenceEquals(node, Bound)) is { } once)
+                        first.UnionWith(once);
+                    return NDExprStatementPlan.EvaluatingFirst(Bound, InputTypes.Length, first, types);
                 }
             }
         }
