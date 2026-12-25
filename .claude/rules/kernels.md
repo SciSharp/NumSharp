@@ -117,6 +117,12 @@ Casts:
   into its use, or for good with `DOTNET_TieredCompilation=0`: `Unsafe.CopyBlock` of 256 bytes takes 110 ns instead of 4 (.NET 9 and
   10), `Complex.Pow` 1,000 instead of 55 (.NET 8 to 10). .NET 11 precompiles for AVX2, except on macOS, and has no such cost. Copy
   small blocks with vectors, and time a kernel that calls such a method after a pause.
+- Every CPU path gives the same bits: a vector route and its fallback (a narrower width, no FMA, `VectorBits == 0`) agree with the
+  one reference corpus. So a gate that answers "SIMD" must be able to emit at the process's width (`CanUseUnarySimd` and the shift
+  route check `VectorBits`, the pairwise kernel emits its scalar loop at width 0), and a scalar fallback keeps the fused rounding
+  (`Math.FusedMultiplyAdd`) and the NaN of the vector route (`NDComplexMath.Square` without FMA). Which of two NaNs a commutative
+  operation keeps is RyuJIT's operand order, and that differs between VEX and legacy SSE encodings: choose it explicitly. Gate: the
+  oracle's CPU profiles (`oracle.md`), which replay the corpus at every x86-64 level and without SIMD.
 
 ## float16
 

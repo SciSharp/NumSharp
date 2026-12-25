@@ -1119,6 +1119,16 @@ namespace NumSharp.Utilities
         /// flipped by an explicit unary minus. Bit-identical to NumPy 2.4.2 across finite, zero,
         /// infinite AND NaN-component inputs.
         /// </summary>
+        /// <param name="z">The complex value.</param>
+        /// <returns><c>1 / z</c> with NumPy's rounding, signed zeros and (on x86) NaN bits.</returns>
+        /// <remarks>
+        /// The add and multiply of <c>d</c> are commutative, so RyuJIT may emit them in either operand order, and
+        /// with TWO NaN operands the order decides which NaN survives. Measured under the x64-v1 profile (SSE2's
+        /// two-operand encodings, where the JIT swaps operands to save a register copy): (NaN, -NaN) gave
+        /// (NaN, -NaN) against NumPy's (NaN, NaN). <see cref="AddKeepFirstNaN"/> / <see cref="MulKeepFirstNaN"/>
+        /// pin NumPy's choice, the first operand's NaN, on every CPU and every JIT tier; on non-NaN operands they
+        /// compute exactly <c>a + b</c> / <c>a * b</c>.
+        /// </remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
         public static Complex Reciprocal(Complex z)
         {
@@ -1126,15 +1136,54 @@ namespace NumSharp.Utilities
             if (Math.Abs(im) <= Math.Abs(re))
             {
                 double r = im / re;
-                double d = re + im * r;
+                double d = AddKeepFirstNaN(re, MulKeepFirstNaN(im, r));
                 return new Complex(1.0 / d, (-r) / d);
             }
             else
             {
                 double r = re / im;
-                double d = re * r + im;
+                double d = AddKeepFirstNaN(MulKeepFirstNaN(re, r), im);
                 return new Complex(r / d, (-1.0) / d);
             }
+        }
+
+        /// <summary>
+        /// <c>a + b</c>, with x86's rule for two NaN operands pinned to the FIRST operand's NaN whatever order
+        /// RyuJIT emits the commutative add in.
+        /// </summary>
+        /// <param name="a">The first operand; its NaN (quieted) wins when it is NaN.</param>
+        /// <param name="b">The second operand.</param>
+        /// <returns><c>a + b</c>; when <paramref name="a"/> is NaN, <paramref name="a"/> quieted (sign and payload kept).</returns>
+        /// <remarks>
+        /// x86 <c>addsd</c> returns its first SOURCE operand's NaN, but the JIT chooses which C# operand is that source
+        /// (with legacy SSE encodings it swaps to avoid a register copy), so the IL order proves nothing. When only one
+        /// operand is NaN, or neither is, every order gives the same bits, so the guard only replaces the two-NaN case.
+        /// <c>a + a</c> quiets a signalling NaN exactly as the hardware does.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static double AddKeepFirstNaN(double a, double b)
+        {
+            double r = a + b;
+            if (double.IsNaN(a))
+                r = a + a;
+            return r;
+        }
+
+        /// <summary>
+        /// <c>a * b</c>, with x86's rule for two NaN operands pinned to the FIRST operand's NaN whatever order RyuJIT
+        /// emits the commutative multiply in.
+        /// </summary>
+        /// <param name="a">The first operand; its NaN (quieted) wins when it is NaN.</param>
+        /// <param name="b">The second operand.</param>
+        /// <returns><c>a * b</c>; when <paramref name="a"/> is NaN, <paramref name="a"/> quieted (sign and payload kept).</returns>
+        /// <remarks>See <see cref="AddKeepFirstNaN"/>; <c>a + a</c> is the quieting operation for a NaN <paramref name="a"/>.</remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static double MulKeepFirstNaN(double a, double b)
+        {
+            double r = a * b;
+            if (double.IsNaN(a))
+                r = a + a;
+            return r;
         }
 
         /// <summary>
