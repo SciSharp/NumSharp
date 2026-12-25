@@ -191,7 +191,8 @@ namespace NumSharp.Backends.Iteration
         internal double AsDouble() => Kind switch
         {
             NDExprLiteralKind.Bool or NDExprLiteralKind.Int or NDExprLiteralKind.Char => (long)_low,
-            NDExprLiteralKind.UInt64 => _low,
+            // Rounded once like NumPy's cast: .NET 8's own (double)ulong rounds twice from 2^63 on.
+            NDExprLiteralKind.UInt64 => Converts.ToDouble(_low),
             NDExprLiteralKind.Decimal => (double)DecimalOfTheBits(),
             _ => BitConverter.UInt64BitsToDouble(_low),
         };
@@ -340,7 +341,8 @@ namespace NumSharp.Backends.Iteration
             if (Kind is not (NDExprLiteralKind.Int or NDExprLiteralKind.UInt64))
                 return this;
             long bits = (long)_low;
-            float single = Kind == NDExprLiteralKind.UInt64 ? _low : bits;
+            // Rounded once like NumPy's cast: .NET 8's own (float)ulong goes through a float64 and rounds twice.
+            float single = Kind == NDExprLiteralKind.UInt64 ? Converts.ToSingle(_low) : bits;
             return dtype switch
             {
                 NPTypeCode.SByte => Of((long)unchecked((sbyte)bits), NPTypeCode.Int64),

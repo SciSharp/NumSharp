@@ -955,7 +955,8 @@ namespace NumSharp.Backends
                 NPTypeCode.Int32 => ExecuteElementReduction<int>(arr, ReductionOp.Sum, sumType),
                 NPTypeCode.UInt32 => ExecuteElementReduction<uint>(arr, ReductionOp.Sum, sumType),
                 NPTypeCode.Int64 => ExecuteElementReduction<long>(arr, ReductionOp.Sum, sumType),
-                NPTypeCode.UInt64 => ExecuteElementReduction<ulong>(arr, ReductionOp.Sum, sumType),
+                // Rounded once like NumPy's cast: .NET 8's own (double)ulong rounds twice from 2^63 on.
+                NPTypeCode.UInt64 => Converts.ToDouble(ExecuteElementReduction<ulong>(arr, ReductionOp.Sum, sumType)),
                 NPTypeCode.Single => ExecuteElementReduction<float>(arr, ReductionOp.Sum, sumType),
                 NPTypeCode.Double => ExecuteElementReduction<double>(arr, ReductionOp.Sum, sumType),
                 NPTypeCode.Decimal => (double)ExecuteElementReduction<decimal>(arr, ReductionOp.Sum, sumType),

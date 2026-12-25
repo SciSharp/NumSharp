@@ -328,7 +328,8 @@ namespace NumSharp.Backends.Kernels
                 NPTypeCode.Int32 => *(int*)ptr,
                 NPTypeCode.UInt32 => *(uint*)ptr,
                 NPTypeCode.Int64 => *(long*)ptr,
-                NPTypeCode.UInt64 => *(ulong*)ptr,
+                // Rounded once like NumPy's cast: .NET 8's own (double)ulong rounds twice from 2^63 on.
+                NPTypeCode.UInt64 => NumSharp.Utilities.Converts.ToDouble(*(ulong*)ptr),
                 NPTypeCode.Single => *(float*)ptr,
                 NPTypeCode.Double => *(double*)ptr,
                 NPTypeCode.Half => (double)*(Half*)ptr,
@@ -688,8 +689,16 @@ namespace NumSharp.Backends.Kernels
         }
 
         /// <summary>
-        /// Convert any numeric type to double.
+        /// Convert any numeric type to double — a uint64 rounded ONCE, like NumPy's cast.
         /// </summary>
+        /// <remarks>
+        /// This is the conversion of the scalar axis reducer, the route a CPU without AVX2 takes for
+        /// every widening reduction (the AVX2 kernel's vector conversion already rounds once). Its uint64
+        /// arm used the language's (double)x, which .NET 8 compiles to convert-as-signed-and-add-2⁶⁴ from
+        /// 2⁶³ on — two roundings: the CPU-profile replay's long-run tier (2026-12-17) found np.mean /
+        /// np.nanmean over uint64 one ulp off NumPy on net8.0 under every profile without AVX2, and the
+        /// same values exact under the host's AVX2 route and on net10.0.
+        /// </remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
         private static double ConvertToDouble<T>(T value) where T : unmanaged
         {
@@ -700,7 +709,7 @@ namespace NumSharp.Backends.Kernels
             if (typeof(T) == typeof(int)) return (int)(object)value;
             if (typeof(T) == typeof(uint)) return (uint)(object)value;
             if (typeof(T) == typeof(long)) return (long)(object)value;
-            if (typeof(T) == typeof(ulong)) return (ulong)(object)value;
+            if (typeof(T) == typeof(ulong)) return NumSharp.Utilities.Converts.ToDouble((ulong)(object)value);
             if (typeof(T) == typeof(float)) return (float)(object)value;
             if (typeof(T) == typeof(double)) return (double)(object)value;
             if (typeof(T) == typeof(Half)) return (double)(Half)(object)value;

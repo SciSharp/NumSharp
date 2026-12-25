@@ -777,13 +777,18 @@ namespace NumSharp.Backends
             public static double ToDouble(byte* p) => *(long*)p;
         }
 
-        /// <summary>uint64 (rounded once to either width).</summary>
+        /// <summary>
+        ///     uint64, rounded ONCE to either width through <see cref="Converts.ToSingle(ulong)"/> /
+        ///     <see cref="Converts.ToDouble(ulong)"/>, as NumPy's C cast is. The language's own conversion is not: .NET 8
+        ///     converts a value from 2⁶³ on as signed and adds 2⁶⁴ (two roundings), and its float32 conversion goes
+        ///     through float64.
+        /// </summary>
         private unsafe struct UInt64Source : IVecdotSource
         {
             /// <inheritdoc/>
-            public static float ToSingle(byte* p) => *(ulong*)p;
+            public static float ToSingle(byte* p) => Converts.ToSingle(*(ulong*)p);
             /// <inheritdoc/>
-            public static double ToDouble(byte* p) => *(ulong*)p;
+            public static double ToDouble(byte* p) => Converts.ToDouble(*(ulong*)p);
         }
 
         /// <summary>float16 (exact in both widths; a NaN keeps its payload's top bits, quieted).</summary>
