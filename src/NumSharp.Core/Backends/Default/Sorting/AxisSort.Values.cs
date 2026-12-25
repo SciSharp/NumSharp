@@ -9,14 +9,15 @@ namespace NumSharp.Backends.Sorting
 {
     internal static unsafe partial class AxisSort
     {
-        // One or two dimensions leave at most one outer stride after NumPy's _new_sortlike
-        // removes the sort axis. The same line kernels handle offsets, gaps and negative steps.
+        // One or two dimensions leave at most one outer stride. For a dense
+        // permutation with the sorted axis innermost, all higher-rank lines
+        // are also disjoint and can be visited in physical memory order.
         private static void SortRows(NDArray target, int axis, NDInnerLoopFunc kernel, LineCtx* c, bool reverse)
         {
             Shape shape = target.Shape;
             int width = target.itemsize;
-            long rows = target.ndim == 1 ? 1 : shape.dimensions[1 - axis];
-            long step = target.ndim == 1 ? 0 : shape.strides[1 - axis] * (long)width;
+            long rows = shape.size / c->n;
+            long step = target.ndim == 2 ? shape.strides[1 - axis] * (long)width : c->n * width;
             byte* start = (byte*)target.Address + shape.offset * width;
             for (long i = 0; i < rows; i++)
             {
@@ -141,9 +142,8 @@ namespace NumSharp.Backends.Sorting
             }
         }
 
-        // Integer ties have identical bits. For floats a decreasing run must be
-        // strict so a reversal cannot exchange the two zeros. An unordered
-        // comparison (NaN) fails both probes and reaches the normal sort.
+        // A NaN fails both probes. For floats verify the zero signs
+        // before reversing a nonincreasing run.
         private static bool TryMonotone<T>(byte* line, LineCtx* c, bool strict) where T : unmanaged, INumber<T>
         {
             if (c->inStride != sizeof(T) || c->n < 32 || c->n > int.MaxValue) return false;
@@ -175,7 +175,7 @@ namespace NumSharp.Backends.Sorting
                 {
                     var a = Vector256.Load(data + i - 1);
                     var b = Vector256.Load(data + i);
-                    if (!(strict ? Vector256.GreaterThanAll(a, b) : Vector256.GreaterThanOrEqualAll(a, b)))
+                    if (!Vector256.GreaterThanOrEqualAll(a, b))
                         return false;
                 }
             }
@@ -185,14 +185,32 @@ namespace NumSharp.Backends.Sorting
                 {
                     var a = Vector128.Load(data + i - 1);
                     var b = Vector128.Load(data + i);
-                    if (!(strict ? Vector128.GreaterThanAll(a, b) : Vector128.GreaterThanOrEqualAll(a, b)))
+                    if (!Vector128.GreaterThanOrEqualAll(a, b))
                         return false;
                 }
             }
             for (; i < n; i++)
-                if (!(strict ? data[i - 1] > data[i] : data[i - 1] >= data[i])) return false;
+                if (!(data[i - 1] >= data[i])) return false;
+            // Equal nonzero numbers have identical bits. A reversal can
+            // change the order of signed zeros, which goes through the
+            // stable zero handler instead. Check only after the scan succeeds.
+            if (strict && (typeof(T) == typeof(float)
+                ? new ReadOnlySpan<int>(data, n).Contains(int.MinValue)
+                : new ReadOnlySpan<long>(data, n).Contains(long.MinValue))) return false;
             new Span<T>(data, n).Reverse();
             return true;
+        }
+
+        private static void FlipSign32(uint* src, uint* dst, int n)
+        {
+            int i = 0;
+            if (Vector256.IsHardwareAccelerated)
+            {
+                var sign = Vector256.Create(0x80000000u);
+                for (; i <= n - 8; i += 8)
+                    (Vector256.Load(src + i) ^ sign).Store(dst + i);
+            }
+            for (; i < n; i++) dst[i] = src[i] ^ 0x80000000u;
         }
 
         // Flip the sign bit on nonnegative lanes, all bits on negative lanes.
@@ -252,6 +270,22 @@ namespace NumSharp.Backends.Sorting
         // byte value in NumPy, so bail out before changing the line if any exceed 1.
         private static bool TryBooleanSort(byte* line, LineCtx* c)
         {
+            // Count canonical byte booleans in short rows without allocating
+            // a key column or touching the next (possibly unmapped) row.
+            if (c->n is >= 2 and < 16 || (c->inStride != 1 && c->n < 128))
+            {
+                long stride = c->inStride;
+                int set = 0;
+                for (int k = 0; k < c->n; k++)
+                {
+                    byte x = line[k * stride];
+                    if (x > 1) return false;
+                    set += x;
+                }
+                for (int k = 0; k < c->n; k++)
+                    line[k * stride] = (byte)(k < c->n - set ? 0 : 1);
+                return true;
+            }
             // A short strided Boolean line usually needs just two output runs.
             if (c->inStride != 1 && c->n < StridedByteMin)
                 return TryCountingSort<byte>(line, c);
@@ -287,9 +321,36 @@ namespace NumSharp.Backends.Sorting
                 if (line[i] > 1) return false;
                 ones += line[i];
             }
+            if (n == 32 && Vector256.IsHardwareAccelerated)
+            {
+                var index = Vector256.Create((sbyte)0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+                    16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31);
+                var mask = Vector256.GreaterThan(index, Vector256.Create((sbyte)(31 - ones)));
+                (mask.AsByte() & Vector256.Create((byte)1)).Store(line);
+                return true;
+            }
             new Span<byte>(line, n - ones).Clear();
             new Span<byte>(line + n - ones, ones).Fill(1);
             return true;
+        }
+
+        // Like NumPy's buffered _new_sortlike loop, gather the logical
+        // line once and scatter the result back through its original stride.
+        [SkipLocalsInit]
+        private static void SortStrided32(byte* line, long stride, int n, bool signed)
+        {
+            uint* data = stackalloc uint[n];
+            for (int i = 0; i < n; i++) data[i] = *(uint*)(line + i * stride);
+            SortContiguous32(data, n, signed);
+            for (int i = 0; i < n; i++) *(uint*)(line + i * stride) = data[i];
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void SortContiguous32(uint* data, int n, bool signed)
+        {
+            if (n >= 32 && SortNetwork.TryPacked(data, n, signed)) return;
+            if (signed) SortNetwork.SortSigned((int*)data, n);
+            else SortNetwork.Sort(data, n);
         }
 
         // Use the same insertion base case as NumPy's quicksort on a short
@@ -297,11 +358,11 @@ namespace NumSharp.Backends.Sorting
         private static bool TryIntegerLine<T>(byte* line, LineCtx* c)
             where T : unmanaged, IBinaryInteger<T>, IMinMaxValue<T>
         {
-            if (sizeof(T) == 4 && c->inStride == 4 && SortNetwork.WideEnabled(c->n))
+            if (sizeof(T) == 4 && SortNetwork.WideEnabled(c->n))
             {
                 if (TryMonotone<T>(line, c, strict: false)) return true;
-                if (typeof(T) == typeof(int)) SortNetwork.SortSigned((int*)line, (int)c->n);
-                else SortNetwork.Sort((uint*)line, (int)c->n);
+                if (c->inStride == 4) SortContiguous32((uint*)line, (int)c->n, typeof(T) == typeof(int));
+                else SortStrided32(line, c->inStride, (int)c->n, typeof(T) == typeof(int));
                 return true;
             }
             if (sizeof(T) <= 4 && SortNetwork.Enabled(c->n))
@@ -402,6 +463,13 @@ namespace NumSharp.Backends.Sorting
             ulong origin = unchecked(min + bias);
             Span<int> counts = stackalloc int[bins];
             counts.Clear();
+            if (sizeof(T) == 4 && stride == 4 && n >= 4096 && min <= uint.MaxValue - 511)
+            {
+                fixed (int* histogram = counts)
+                    if (!CountSmall32((uint*)line, n, unchecked((uint)origin), histogram)) return false;
+                WriteCounts<T>(line, c, counts, origin);
+                return true;
+            }
             for (int i = 0; i < n; i++)
             {
                 ulong bucket = unchecked(ulong.CreateTruncating(*(T*)(line + i * stride)) - origin);
@@ -409,6 +477,40 @@ namespace NumSharp.Backends.Sorting
                 counts[(int)bucket]++;
             }
             WriteCounts<T>(line, c, counts, origin);
+            return true;
+        }
+
+        [SkipLocalsInit]
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static bool CountSmall32(uint* p, int n, uint origin, int* counts)
+        {
+            // Separate counters avoid a loop-carried dependency on
+            // repeating inputs. Probe before clearing the extra bins.
+            if (((p[1] - origin) | (p[n - 1] - origin)) >= 512) return false;
+            int* b1 = stackalloc int[3 * 512];
+            new Span<int>(b1, 3 * 512).Clear();
+            int* b2 = b1 + 512;
+            int* b3 = b2 + 512;
+            int i = 0;
+            for (; i <= n - 4; i += 4)
+            {
+                uint a = p[i] - origin, b = p[i + 1] - origin;
+                uint c = p[i + 2] - origin, d = p[i + 3] - origin;
+                if ((a | b | c | d) >= 512) return false;
+                counts[a]++;
+                b1[b]++;
+                b2[c]++;
+                b3[d]++;
+            }
+            for (int j = 0; j < 512; j += Vector128<int>.Count)
+                (Vector128.Load(counts + j) + Vector128.Load(b1 + j) +
+                 Vector128.Load(b2 + j) + Vector128.Load(b3 + j)).Store(counts + j);
+            for (; i < n; ++i)
+            {
+                uint k = p[i] - origin;
+                if (k >= 512) return false;
+                counts[(int)k]++;
+            }
             return true;
         }
 
@@ -501,6 +603,46 @@ namespace NumSharp.Backends.Sorting
                 written += count;
                 if (written == c->n) break;
             }
+        }
+
+        // Detect a compact grid of exactly representable binary fractions.
+        // The sample only chooses a scale. A full range and exactness check
+        // precedes any write, so a late miss can take the usual radix path.
+        [SkipLocalsInit]
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static bool TryFixedPoint<T>(T* data, int n) where T : unmanaged, IFloatingPointIeee754<T>
+        {
+            int bits = 0;
+            for (int i = 0; i < 16; ++i)
+            {
+                double x = double.CreateTruncating(data[i]);
+                if (x == 0) continue;
+                if (!double.IsFinite(x) || Math.Abs(x) > 128) return false;
+                int zeros = Math.Min(52, BitOperations.TrailingZeroCount(BitConverter.DoubleToUInt64Bits(x)));
+                bits = Math.Max(bits, 52 - Math.ILogB(x) - zeros);
+                if (bits > 30) return false;
+            }
+            T scale = T.CreateChecked(1 << bits);
+            int* counts = stackalloc int[256];
+            new Span<int>(counts, 256).Clear();
+            for (int i = 0; i < n; ++i)
+            {
+                T x = data[i] * scale;
+                int k = int.CreateTruncating(x);
+                if (unchecked((uint)(k + 128)) >= 256 || T.CreateTruncating(k) != x ||
+                    (k == 0 && T.IsNegative(x))) return false;
+                counts[k + 128]++;
+            }
+
+            int written = 0;
+            for (int i = 0; i < 256; ++i)
+            {
+                int count = counts[i];
+                if (count == 0) continue;
+                new Span<T>(data + written, count).Fill(T.CreateTruncating(i - 128) / scale);
+                written += count;
+            }
+            return true;
         }
 
         // For ordinary binary16 values the float-flip mapping is reversible, so
@@ -616,6 +758,43 @@ namespace NumSharp.Backends.Sorting
         private const int ComplexRadixMin = 128;
         private const int DecimalRadixMin = 256;
 
+        // An ordinary double can be sorted directly. Buffer a strided
+        // source while checking it, leaving all original bits intact for
+        // the signed-zero and NaN paths if a later lane is exceptional.
+        [SkipLocalsInit]
+        private static bool TryDoubleNetwork(byte* line, long stride, int n)
+        {
+            if (stride == sizeof(double))
+            {
+                double* src = (double*)line;
+                int i = 0;
+                if (Vector256.IsHardwareAccelerated)
+                {
+                    var negativeZero = Vector256.Create(long.MinValue);
+                    for (; i <= n - 4; i += 4)
+                    {
+                        var a = Vector256.Load(src + i);
+                        if (!Vector256.EqualsAll(a, a) || Vector256.EqualsAny(a.AsInt64(), negativeZero))
+                            return false;
+                    }
+                }
+                for (; i < n; i++) if (ExceptionalDouble(src[i])) return false;
+                SortNetwork.SortDoubles(src, n);
+                return true;
+            }
+
+            double* data = stackalloc double[n];
+            for (int i = 0; i < n; i++)
+            {
+                double x = *(double*)(line + i * stride);
+                if (ExceptionalDouble(x)) return false;
+                data[i] = x;
+            }
+            SortNetwork.SortDoubles(data, n);
+            for (int i = 0; i < n; i++) *(double*)(line + i * stride) = data[i];
+            return true;
+        }
+
         // A real-valued complex row has the same order as its real parts.
         // Reject a nonzero imaginary bit pattern, NaN or negative real zero
         // before writing anything. Equal admitted values have identical bits.
@@ -636,9 +815,24 @@ namespace NumSharp.Backends.Sorting
             return true;
         }
 
+        // Consecutive real ties need the imaginary comparison too. Reject
+        // unordered components so the existing four-class sort handles NaNs.
+        private static bool OrderedComplex(Complex* p, int n)
+        {
+            if (ExceptionalDouble(p[0].Real) || ExceptionalDouble(p[0].Imaginary)) return false;
+            for (int i = 1; i < n; i++)
+            {
+                Complex a = p[i - 1], b = p[i];
+                if (ExceptionalDouble(b.Real) || ExceptionalDouble(b.Imaginary) || a.Real > b.Real ||
+                    (a.Real == b.Real && a.Imaginary > b.Imaginary)) return false;
+            }
+            return true;
+        }
+
         private static void SortLineComplex(byte* line, LineCtx* c)
         {
             int n = (int)c->n;
+            if (n >= 128 && c->inStride == sizeof(Complex) && OrderedComplex((Complex*)line, n)) return;
             if (n is >= 8 and <= 64 && System.Runtime.Intrinsics.X86.Avx.IsSupported &&
                 TryShortRealComplex(line, c->inStride, n)) return;
             if (n < ComplexRadixMin && !c->stable)

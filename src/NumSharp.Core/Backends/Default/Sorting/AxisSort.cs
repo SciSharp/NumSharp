@@ -12,7 +12,7 @@ namespace NumSharp.Backends.Sorting
     /// <summary>
     /// Along-axis sort / argsort, structured exactly like NumPy's <c>_new_sortlike</c> /
     /// <c>_new_argsortlike</c> (item_selection.c): an NDIter <b>IterAllButAxis</b> drive (the
-    /// sort axis is dropped from the iterator via <c>op_axes</c> so it can't coalesce) or a direct walk for at most two dimensions hands one
+    /// sort axis is dropped from the iterator via <c>op_axes</c> so it can't coalesce) or a direct walk for at most two dimensions or packed rows hands one
     /// 1-D line per call to a high-performance inner sort kernel.
     ///
     /// Value sorts use counting, radix or a comparison kernel depending on dtype and line contents.
@@ -458,7 +458,7 @@ namespace NumSharp.Backends.Sorting
             try
             {
                 NDInnerLoopFunc kernel = GetSortKernel(tc);
-                if (target.ndim <= 2)
+                if (target.ndim <= 2 || (stride == width && target.Shape.IsDensePermutation()))
                     SortRows(target, axis, kernel, &ctx, reverse);
                 else
                     DriveAllButAxis(new[] { target }, new[] { NDIterPerOpFlags.READWRITE }, axis, kernel, &ctx);
@@ -673,6 +673,17 @@ namespace NumSharp.Backends.Sorting
             if (TryIntegerLine<T>(line, c)) return;
             PrepareKeys(sizeof(T) == 4 ? line : null, c, 4);
             K k = default; long n = c->n; long s = c->inStride;
+            if (sizeof(T) == 4 && s == 4 && n >= 4096 && n <= int.MaxValue)
+            {
+                // The uint input is already an ordered key column. Signed
+                // rows need only a sign flip on entry and restoration.
+                uint* values = (uint*)line;
+                if (typeof(T) == typeof(int)) FlipSign32(values, values, (int)n);
+                uint* sorted = SortNetwork.SortOrRadix(values, c->k32, n, 4, c->count);
+                if (typeof(T) == typeof(int)) FlipSign32(sorted, values, (int)n);
+                else if (sorted != values) Buffer.MemoryCopy(sorted, values, 4 * n, 4 * n);
+                return;
+            }
             for (long i = 0; i < n; i++) c->k32[i] = k.To(*(T*)(line + i * s));
             uint* r = SortNetwork.SortOrRadix(c->k32, c->t32, n, k.Bytes, c->count);
             for (long i = 0; i < n; i++) *(T*)(line + i * s) = k.From(r[i]);
@@ -793,6 +804,8 @@ namespace NumSharp.Backends.Sorting
         private static void SortLineF32(byte* line, LineCtx* c)
         {
             if (TryMonotone<float>(line, c, strict: true)) return;
+            if (c->n is >= 4096 and <= int.MaxValue && c->inStride == sizeof(float) &&
+                TryFixedPoint((float*)line, (int)c->n)) return;
             PrepareKeys(line, c, 4);
             long n = c->n; long s = c->inStride; long q = 0;
             long m = s == sizeof(float) ? FloatKeys((int*)line, (int*)c->k32, n, 0x7F800000) : 0;
@@ -844,6 +857,11 @@ namespace NumSharp.Backends.Sorting
         private static void SortLineF64(byte* line, LineCtx* c)
         {
             if (TryMonotone<double>(line, c, strict: true)) return;
+            if (c->n is >= 4096 and <= int.MaxValue && c->inStride == sizeof(double) &&
+                TryFixedPoint((double*)line, (int)c->n)) return;
+            if (System.Runtime.Intrinsics.X86.Avx.IsSupported &&
+                (c->n is >= 8 and <= 64 || SortNetwork.WideEnabled(c->n)) &&
+                TryDoubleNetwork(line, c->inStride, (int)c->n)) return;
             PrepareKeys(line, c, 8);
             long n = c->n; long s = c->inStride; long q = 0;
             long m = s == sizeof(double) ? FloatKeys((long*)line, (long*)c->k64, n, 0x7FF0000000000000L) : 0;
@@ -870,20 +888,9 @@ namespace NumSharp.Backends.Sorting
             // The default kind's NaN order, read from the untouched line before the write-back; slots [m, n) are free.
             if (!keep && m < n)
                 SimdNaNTail64(line, s, n, n - m, c->k64 + m);
-            if (m == n && (n is >= 8 and <= 64 || SortNetwork.WideEnabled(n)) &&
-                System.Runtime.Intrinsics.X86.Avx.IsSupported)
-            {
-                // After the key scan every lane compares numerically and no
-                // equal values have different bits. Reuse the free key column.
-                double* data = s == sizeof(double) ? (double*)line : (double*)c->t64;
-                if (s != sizeof(double))
-                    for (int i = 0; i < n; i++) data[i] = *(double*)(line + i * s);
-                SortNetwork.SortDoubles(data, (int)n);
-                if (s != sizeof(double))
-                    for (int i = 0; i < n; i++) *(double*)(line + i * s) = data[i];
-                return;
-            }
-            ulong* r = m is >= 121 and <= 4096 && TryTwoPass(c->k64, c->t64, (int)m, (int*)c->count)
+            ulong* r = (m is >= 121 and <= 4096 && TryTwoPass(c->k64, c->t64, (int)m, (int*)c->count)) ||
+                       (m is >= 8192 and <= 32768 && System.Runtime.Intrinsics.X86.Avx2.IsSupported &&
+                        TryWidePrefix(c->k64, c->t64, (int)m, (int*)c->count))
                 ? c->k64
                 : RadixSort.SortValues64(c->k64, c->t64, m, c->count);
             long restored = s == sizeof(double) ? FloatValues((long*)line, (long*)r, m) : 0;

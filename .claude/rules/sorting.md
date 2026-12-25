@@ -20,18 +20,22 @@ over the AxisSort / AxisPartition kernels; `Sorting_Searching_Counting/np.*.cs` 
 `AxisSort.Sort` follows NumPy's `fromnumeric.sort`. With `axis=null` it flattens once in C order. A specified
 axis sorts a KEEPORDER copy. `NDArray.sort` sorts the original writeable lines. `AxisSort.Values.cs` drives the
 one- and two-dimensional cases with their byte strides and base offset. Higher ranks use the all-but-axis
-iterator. Each operation rents at most one numeric radix workspace, lazily. A contiguous 32- or 64-bit line
-can serve as the alternate key column once its input has been consumed. A stepped array of narrower elements
-can have the same stride and still needs a separate column.
+iterator unless disjoint, packed lines can be visited in physical order. Each operation rents at most one
+numeric radix workspace, lazily. A contiguous 32- or 64-bit line can serve as the alternate key column once
+its input has been consumed. A stepped array of narrower elements can have the same stride and still needs
+a separate column.
 
 - A Boolean vector count requires bytes 0 and 1. Other Boolean bytes follow unsigned byte order. Short
   contiguous integer rows can use insertion sort. On SSE4.1 or AdvSimd, `SortNetwork` orders 8–64
   reversible uint keys with four-lane bitonic merges. Int64 and UInt64 must first fit one uint interval.
+  AVX2 admits longer runs and short tails. The packed network validates the range of its 32-bit input
+  before writing to the source. It can sort eight vectors of 16-bit lanes by column, merge adjacent columns
+  and restore the original width.
   The AVX double network requires ordinary values without NaNs or negative zero. Padding belongs to private
   storage because a key column can end at the first saved NaN. Never use a value network to permute indices.
-- Contiguous ordered runs can skip sorting or reverse after checking all adjacent pairs. Use strict descending
-  comparisons for floats. Counting compact integer ranges never modifies the input until the whole line has
-  qualified. From 128 elements, a compact histogram miss can retry a 4,096-key interval with two six-bit
+- Contiguous ordered runs can skip sorting or reverse after checking all adjacent pairs. A nonincreasing float row
+  can reverse only after excluding NaNs and negative zero. Counting compact integer ranges leaves the
+  input untouched until the whole line qualifies. From 128 elements, a compact histogram miss can retry a 4,096-key interval with two six-bit
   digits, switching to a direct histogram at 4,096 elements. Wide 16-bit domains use all 65,536 bins from
   262,144 elements onward. Unsigned 16-bit rows of that size skip the interval retry. The radix fallback
   covers the full type range.
@@ -39,10 +43,14 @@ can have the same stride and still needs a separate column.
   using all key bits. Equal high words alone never establish equality. For up to 4,096 ordinary floating keys,
   `AxisSort.FloatPrefix.cs` can compress the sign and two exponent windows into a two-byte prefix. A miss
   leaves the input intact. Resolve each tied prefix by the full key, including the low word of a double.
+  Dispersed keys can use two nine-bit digits with bounded insertion work. A failed cleanup leaves a
+  permutation for the full sort. AVX2 partitions medium uint key columns in the alternate buffer before
+  sorting the leaves with a network. Never apply a value-only partition to an index column.
 - Ascending float32 and float64 use reversible keys. SIMD conversion stops ahead of a negative zero or NaN,
   leaving the exceptional lanes for the scalar code. Zero signs stay in input order for both ascending kinds,
   the deterministic stable answer. NumPy's default zero order is CPU-dependent. The default NaN tail follows
-  NumPy 2.5's x86-simd-sort swaps. Stable sorting retains payloads in input order.
+  NumPy 2.5's x86-simd-sort swaps. Stable sorting retains payloads in input order. A compact fractional
+  grid may use counting only after checking every value for exact scaling, range and zero sign.
 - Half values use reversible two-byte keys. For stable sorting, retain zero signs and NaN payloads separately.
   Ordinary complex values first sort by real part, then by imaginary part within each tied run. Stable complex
   lines with NaNs or negative zeros gather through `ArgLineC128`. The default kind keeps its comparison fallback
@@ -57,7 +65,8 @@ can have the same stride and still needs a separate column.
 
 Gates include `Sorting/np.sort.ValueKernels.Test.cs`, `Sorting/np.sort.SignedZero.Test.cs` and
 `Sorting/np.sort.Descending.Test.cs`, `Sorting/SortNetworkTests.cs` and `Fuzz/SortNetworkOracleTests.cs`.
-See [the sort plan](../../docs/plans/sort-values.md) and [Project B](../../docs/plans/journey5-project-b/README.md).
+The [93-case follow-up](../../docs/plans/journey5-sort93/README.md) adds `SortValueGapTests` and
+`SortValueGapOracleTests`. See [the sort plan](../../docs/plans/sort-values.md) and [Project B](../../docs/plans/journey5-project-b/README.md).
 
 ## `np.argsort`: one stable radix order
 

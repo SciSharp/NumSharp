@@ -275,7 +275,7 @@ namespace NumSharp
         ///     runs and which only reaches here for the rare permuted layout.
         /// </remarks>
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private readonly bool IsDensePermutation()
+        internal readonly bool IsDensePermutation()
         {
             var dims = dimensions;
             var strd = strides;

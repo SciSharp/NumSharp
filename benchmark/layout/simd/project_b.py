@@ -85,6 +85,24 @@ def cases(suite):
                 yield item((16384,), kind=k)
         elif suite == "large":
             yield item((10_000_000,))
+        elif suite == "limits":
+            # Exercise private padding, the packed merge, and both sides
+            # of every crossover without changing historical suite IDs.
+            for n in (9, 15, 24, 31, 35, 36, 37, 40, 63, 67, 68, 69, 72, 80, 96, 112,
+                      127, 128, 129, 132, 133, 260, 261, 516, 517, 895, 896, 897,
+                      999, 1000, 1001, 1023, 1024, 1025, 4095, 4096, 4097):
+                yield item((2, n, 3), "permuted", axis=1, form="inplace")
+                yield item((2, n), "step-unaligned", profile="wide", kind="stable", form="inplace")
+            for layout in ("row", "column", "scalar-broadcast", "back-step", "unaligned-readonly"):
+                yield item((3, 1024), layout, kind="stable")
+            if t in ("int32", "uint32", "float32", "float64"):
+                for n in (8191, 8192, 8193, 32767, 32768, 32769, 100003, 131071, 131072, 131073):
+                    yield item((2, n), "offset", profile="wide", form="inplace")
+                    yield item((2, n), "reverse", kind="stable", profile="wide")
+            if t in ("float16", "float32", "float64", "complex128"):
+                for n in (128, 1024, 4097, 16384):
+                    yield item((2, n), "C", "special", kind="stable", form="inplace")
+                    yield item((2, n), "step", "special", kind="stable")
         elif suite == "intervals":
             if t not in ("int16", "uint16", "int32", "uint32", "int64", "uint64", "char"):
                 continue
@@ -218,7 +236,7 @@ def main():
     p.add_argument("--dll", required=True, type=Path)
     p.add_argument("--baseline", type=Path)
     p.add_argument("--trace", type=Path, help="Instrumented copy, diagnostics only")
-    p.add_argument("--suite", choices=("dense", "grid", "rows", "values", "edges", "intervals", "large"), required=True)
+    p.add_argument("--suite", choices=("dense", "grid", "rows", "values", "edges", "intervals", "large", "limits"), required=True)
     p.add_argument("--cpus", type=int, nargs=2, required=True)
     p.add_argument("--rounds", type=int, default=0)
     p.add_argument("--ms", type=float, default=2)

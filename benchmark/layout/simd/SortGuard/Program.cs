@@ -25,7 +25,7 @@ static class Program
         if (!OperatingSystem.IsLinux() || RuntimeInformation.ProcessArchitecture != Architecture.X64)
             throw new PlatformNotSupportedException("Run this diagnostic on Linux x64.");
         int page = Environment.SystemPageSize;
-        int capacity = checked(((2 * 4097 - 1) * 16 + page - 1) / page * page);
+        int capacity = checked(((2 * 8193 - 1) * 16 + page - 1) / page * page);
         nuint total = (nuint)(capacity + 2 * page);
         const int privateAnonymous = 0x02 | 0x20, readWrite = 1 | 2;
         nint region = mmap(0, total, 0, privateAnonymous, -1, 0);
@@ -52,7 +52,10 @@ static class Program
                     continue;
                 }
                 int count = 0;
-                foreach (int n in Enumerable.Range(7, 59).Concat(new[] { 120, 121, 127, 128, 129, 255, 256, 257, 511, 512, 513, 1000, 4095, 4096, 4097 }))
+                foreach (int n in Enumerable.Range(7, 59).Concat(new[] {
+                    67, 68, 72, 80, 96, 112, 120, 121, 127, 128, 129, 130, 132, 255, 256, 257, 259, 260,
+                    511, 512, 513, 516, 895, 896, 897, 999, 1000, 1001, 1023, 1024, 1025,
+                    4095, 4096, 4097, 8191, 8192, 8193 }))
                     count += Check(t, n, start, capacity);
                 Console.WriteLine($"{t},{count}");
             }
