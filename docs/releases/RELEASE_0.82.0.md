@@ -2,6 +2,8 @@
 
 NumSharp 0.82.0 speeds up the default engine from a single broadcast row to a sort of ten million values. An `NDArray` now casts straight into C# arrays, lists, spans and arrays of views. Write a formula with `np.*` calls over an `NDExpr` and `np.evaluate` can compute several results together.
 
+With this update, NumSharp moves a giant leap towards stable and optimized paths in our dynamic code generator powering the NumSharp backend. Furthermore we put a lot more emphasis on our computational graph `NDExpr` and `np.evaluate` allowing almost tensorflow-like support.
+
 ### 🧭 Overview
 
 - ⚡ **1.38× → 2.40× NumPy’s speed** by geometric mean across 15 groups on Windows and Linux with .NET 8 and 10.
@@ -11,21 +13,12 @@ NumSharp 0.82.0 speeds up the default engine from a single broadcast row to a so
 - **Casts out of an `NDArray`** - `(double[])a`, `(int[][])a`, `(float[,])a`, `(List<List<double>>)a`, `(Span<float>)a` and `(NDArray[])a`, with numbers converted as `astype` converts them and text kept as text.
 - **Formulas in NumPy's spelling** - given `NDExpr x = a`, standardize a whole array with `np.evaluate((x - np.mean(x)) / np.std(x))`. A reduction can stand anywhere in the formula. An expression can return several arrays and share work between them.
 - **New documentation** - the Articles section with the whole NumSharp series (eight articles), Karpathy's microGPT side by side with its C# twin, the new home page and a Casts and conversions page.
-- **15 breaking changes** across the 493 commits on the release branch since 0.81.0. Comparing an array with `null` and calling a function on plain C# numbers now follow NumPy. If you call `NDExpr.Var(x, 1)` or `NDExpr.Std(x, 1)`, read the migration notes below - `1` now names the axis.
+- **np.evaluate/NDExpr** - 265 overloads of `np` and `np.strings` build a formula when an operand is an `NDExpr`. Calls over arrays alone still compute immediately.
 - **1,160,489 NumPy 2.5.4 oracle test cases** (0.81.0 had 1,122,248) and **22,374 test methods** (0.81.0 had 21,115).
 
-#### 🪶 More speed, fewer managed bytes
+#### Performance Improvements
 
-Geometric means by operation on .NET 8 and 10, each against its study’s earlier NumSharp build.
-
-| Study | Cases | Speedup | Managed bytes saved |
-| --- | ---: | ---: | ---: |
-| Windows · 43 operations | 2,651 | **5.30×** | **30.65%** |
-| Windows + Linux · 37 operations | 1,482 | **2.67×** | **7.62%** |
-
-#### 🏆 .NET 10 by operation group
-
-The next two tables show NumPy time divided by NumSharp time, before → after. Each score is a geometric mean. Above 1×, NumSharp is faster.
+Improvements per group/kind:
 
 | Group | Ops | Cases | Windows | Linux |
 | --- | ---: | ---: | ---: | ---: |
@@ -46,7 +39,7 @@ The next two tables show NumPy time divided by NumSharp time, before → after. 
 | Tensor products | 7 | 54 | 1.80× → **1.97×** | 1.55× → **1.73×** |
 | **All 15 groups** | **72** | **1,034** | 2.04× → **3.37×** | 0.98× → **1.79×** |
 
-#### 🔀 .NET 10 by array layout
+Improvements per input type.
 
 | Layout | Windows | Linux |
 | --- | ---: | ---: |
@@ -64,6 +57,17 @@ The next two tables show NumPy time divided by NumSharp time, before → after. 
 | Reversed | 2.23× → **2.62×** | 1.25× → **1.50×** |
 | Stepped slice | 2.13× → **2.50×** | 1.20× → **1.43×** |
 | **All layouts** | 3.64× → **4.49×** | 1.98× → **2.57×** |
+
+
+#### Memory Improvements
+
+Geometric means by operation on .NET 8 and 10, each against its study’s earlier NumSharp build.
+
+| Study | Speedup | Managed bytes saved |
+| --- | ---: | ---: | 
+| Windows   | **5.30×** | **30.65%** |
+| Linux  | **2.67×** | **7.62%** |
+
 
 ### 🧩 ndarray surface
 - Explicit casts out of an `NDArray` - one cast per C# target, numbers converted as `astype` converts them, text kept as text, the rank checked before any element is read.
