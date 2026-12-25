@@ -406,7 +406,9 @@ namespace NumSharp.Backends.Kernels
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static double AddPartialSums(double left, double right) => Sse2.IsSupported
             ? Sse2.AddScalar(Vector128.CreateScalarUnsafe(right), Vector128.CreateScalarUnsafe(left)).ToScalar()
-            : left + right;
+            // On other targets a plain add leaves NaN priority to the JIT. Adding the
+            // chosen NaN to itself quiets it while retaining its sign and payload.
+            : double.IsNaN(right) ? right + right : left + right;
 
         /// <summary><see cref="AddPartialSums(double, double)"/> for float32, and for float16, whose sums are float32.</summary>
         /// <param name="left">The sum of the earlier elements.</param>
@@ -415,7 +417,7 @@ namespace NumSharp.Backends.Kernels
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static float AddPartialSums(float left, float right) => Sse.IsSupported
             ? Sse.AddScalar(Vector128.CreateScalarUnsafe(right), Vector128.CreateScalarUnsafe(left)).ToScalar()
-            : left + right;
+            : float.IsNaN(right) ? right + right : left + right;
 
         /// <summary>
         /// <c>sum + element</c>, a step of a running sum: of two NaNs the running sum's, as in NumPy.
@@ -428,7 +430,7 @@ namespace NumSharp.Backends.Kernels
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static double AddElement(double sum, double element) => Sse2.IsSupported
             ? Sse2.AddScalar(Vector128.CreateScalarUnsafe(sum), Vector128.CreateScalarUnsafe(element)).ToScalar()
-            : sum + element;
+            : double.IsNaN(sum) ? sum + sum : sum + element;
 
         /// <summary><see cref="AddElement(double, double)"/> for float32, and for float16, whose sums are float32.</summary>
         /// <param name="sum">The running sum.</param>
@@ -437,7 +439,7 @@ namespace NumSharp.Backends.Kernels
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static float AddElement(float sum, float element) => Sse.IsSupported
             ? Sse.AddScalar(Vector128.CreateScalarUnsafe(sum), Vector128.CreateScalarUnsafe(element)).ToScalar()
-            : sum + element;
+            : float.IsNaN(sum) ? sum + sum : sum + element;
 
         /// <summary><see cref="AddElement(double, double)"/> for four running sums at once.</summary>
         /// <param name="sums">The running sums.</param>
