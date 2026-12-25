@@ -23,6 +23,54 @@ public class SortValueGapTests
     }
 
     [TestMethod]
+    public void FlatDoubleOverflowPreservesOffsetSourceAndAllKeys()
+    {
+        foreach (var (rows, cols) in new[] { (16, 256), (17, 241), (2, 2049), (3, 1369), (33, 257), (128, 256) })
+        {
+            int n = rows * cols;
+            int capacity = NumSharp.Backends.Sorting.AxisSort.DoubleRunCapacity(n);
+            foreach (int extra in new[] { -1, 0, 1, 2, 3 })
+            {
+                var values = new double[n + 1];
+                values[0] = -999;
+                // After the offset, the last run reaches the exact buffer end.
+                for (int i = 0; i < n; i++)
+                {
+                    int low = i >= n - capacity - extra ? 255 : i * 83 % 255;
+                    int key = (1 + i * 37 % 510) * 256 + low;
+                    values[i + 1] = (key - 65536) / 1024.0 + System.Math.ScaleB(n - i, -42);
+                }
+                using var owner = np.array((double[])values.Clone());
+                using var slice = owner["1:"];
+                using var matrix = slice.reshape(cols, rows);
+                using var view = matrix.T;
+                view.setflags(write: false);
+                using var result = np.sort(view, axis: null, stable: true);
+                Assert.IsTrue(result.flags.owndata && result.Shape.IsWriteable);
+                CollectionAssert.AreEqual(values.Skip(1).Order().ToArray(), result.ToArray<double>());
+                CollectionAssert.AreEqual(values, owner.ToArray<double>());
+            }
+        }
+    }
+
+    [TestMethod]
+    public void FlatDoubleCollisionSortOnHigherRankFortranView()
+    {
+        const int n = 3 * 13 * 257;
+        var values = new double[n];
+        // Keep each low bucket within capacity but reverse its exact keys.
+        for (int i = 0; i < n; i++)
+            values[i] = (i % 256 * 513 - 65536) / 1024.0 + System.Math.ScaleB(n - i, -42);
+        using var owner = np.array((double[])values.Clone());
+        using var cube = owner.reshape(3, 13, 257);
+        using var view = cube.T;
+        Assert.IsTrue(view.Shape.IsFContiguous && !view.Shape.IsContiguous);
+        using var result = np.sort(view, axis: null);
+        CollectionAssert.AreEqual(values.Order().ToArray(), result.ToArray<double>());
+        CollectionAssert.AreEqual(values, owner.ToArray<double>());
+    }
+
+    [TestMethod]
     public void AdjacentRowNetworkPreservesPaddingAndReversedViews()
     {
         foreach (int width in new[] { 3, 4, 5, 7, 8, 9, 15, 16, 17, 129 })

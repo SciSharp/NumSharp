@@ -31,6 +31,41 @@ def inputs(shape, dtype, op, profile, seed=None):
         i = np.arange(shape[-1], dtype=np.uint64)
         x = ((i % 16) << 60) + (shape[-1] - i)
         return np.broadcast_to(x.view(t), shape).copy()
+    if profile.startswith("run-"):
+        # Physical F order. The exponent sample starts near -64. A step of
+        # 1/1024 advances the 17-bit prefix by one, with jitter below half a step.
+        n = int(np.prod(shape))
+        i = np.arange(n, dtype=np.int64)
+        mean = n >> 8
+        capacity = (mean + 5 * int(mean**.5) + 3) | 1
+        digits = 1 + i * 83 % 255
+        high = 1 + i * 37 % 510
+        mode = profile[4:]
+        if mode == "same":
+            digits[:] = 0
+        elif mode == "cluster":
+            high[:] = 1
+        elif mode == "full":
+            digits[-capacity:] = 0
+        elif mode.startswith("last"):
+            start = n - capacity - 1 - int(mode[4:])
+            digits[start:start + capacity + 1] = 0
+        elif mode == "first":
+            digits[:capacity + 1] = 0
+        elif mode == "pairs":
+            digits = 1 + (i // 2) * 83 % 255
+        else:
+            digits[:capacity + 1] = 0
+        x = (high * 256 + digits - 65536).astype("<f8") / 1024 + (n - i) * 2.**-42
+        if mode == "zero":
+            x[-2:] = (-0., 0.)
+        elif mode == "nan":
+            x.view("<u8")[-2:] = (0xfff8000000000042, 0x7ff8000000000073)
+        elif mode == "range":
+            x[-1] = 128.
+        elif mode == "inf":
+            x[-1] = np.inf
+        return x.reshape(shape[::-1]).T
     if profile.startswith("miss-"):
         lane = int(profile.split("-")[1])
         x = gen.randint(0, 65536, size=shape).astype(t)
@@ -159,6 +194,29 @@ def cases(suite):
                 yield item((3, n), "row", "wide" if numeric else "eight-bins", kind="desc")
             for n in (131071, 131072, 131073, 1048575, 1048576, 1048577):
                 yield item((n,), "offset", "random" if numeric else "wide", kind="stable")
+        elif suite in ("flatstage", "flatcheck"):
+            if t == "float64":
+                shapes = ((15, 273), (16, 256), (17, 241), (2, 2049), (3, 1369), (17, 271),
+                          (9, 911), (32, 256), (33, 257), (64, 256), (151, 217), (128, 256), (3, 10923))
+                if suite == "flatstage":
+                    for shape in shapes:
+                        for mode in ("full", "same", "pairs", "cluster", "first", "zero", "nan", "range", "inf",
+                                     "last0", "last1", "last2", "last3", "last4", "last5"):
+                            for layout in ("T", "F"):
+                                yield item(shape, layout, "run-" + mode, axis="flat", kind="stable")
+                        for layout in ("C", "offset", "reverse", "transpose-inner", "both-reverse",
+                                       "row", "column", "scalar-broadcast", "unaligned-readonly"):
+                            yield item(shape, layout, axis="flat")
+                        for kind in ("default", "stable", "desc", "stable-desc"):
+                            yield item(shape, "T", "run-full", axis="flat", kind=kind)
+                    for shape in ((7, 13, 97), (15, 11, 49), (8, 8, 8, 64)):
+                        for mode in ("full", "last0", "pairs", "nan"):
+                            yield item(shape, "T", "run-" + mode, axis="flat", kind="stable")
+                else:
+                    for shape in ((16, 256), (33, 257), (128, 256)):
+                        for profile in ("random", "run-pairs", "run-full", "run-same", "run-last0", "run-nan",
+                                        "few", "wide", "sorted", "collisions"):
+                            yield item(shape, "T", profile, axis="flat", kind="stable")
         elif suite == "adjacent":
             if t in ("int32", "uint32"):
                 for n in (7, 8, 9, 15, 16, 17, 31, 32, 33):
@@ -431,7 +489,7 @@ def main():
     p.add_argument("--dll", required=True, type=Path)
     p.add_argument("--baseline", type=Path)
     p.add_argument("--trace", type=Path, help="Instrumented copy, diagnostics only")
-    p.add_argument("--suite", choices=("dense", "grid", "rows", "values", "edges", "intervals", "large", "limits", "partitions", "buckets", "lines", "constants", "short", "adjacent", "nearby"), required=True)
+    p.add_argument("--suite", choices=("dense", "grid", "rows", "values", "edges", "intervals", "large", "limits", "partitions", "buckets", "lines", "constants", "short", "adjacent", "nearby", "flatstage", "flatcheck"), required=True)
     p.add_argument("--cpus", type=int, nargs=2, required=True)
     p.add_argument("--rounds", type=int, default=0)
     p.add_argument("--ms", type=float, default=2)

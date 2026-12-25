@@ -16,21 +16,135 @@ namespace NumSharp.Backends.Sorting
             result = null;
             int n = (int)a.size;
             double* source = (double*)a.Address + a.Shape.offset;
-            int* counts = stackalloc int[256 + 512];
-            if (!TryNumericDigits(source, 1, n, counts, out double centre)) return false;
+            if (!TryDigitScale(source, 1, 17, out double centre, out ulong first)) return false;
 
-            result = a.TensorEngine.NewArray(a.typecode, Shape.Vector(n), false);
-            long bytes = (long)n * sizeof(double);
+            // The low byte selects one of 256 runs. Reserve the average
+            // occupancy plus some slack for uneven counts. An odd pitch
+            // avoids mapping many live cursors to the same cache set.
+            int capacity = DoubleRunCapacity(n);
+            long bytes = (long)capacity * 256 * sizeof(double);
             double* tmp = (double*)SizeBucketedBufferPool.Take(bytes);
             try
             {
-                SortByDigits(source, 1, (double*)result.Address, tmp, n, centre, counts);
+                int* low = stackalloc int[256 + 512];
+                int* high = low + 256;
+                new Span<int>(low, 256 + 512).Clear();
+                int staged = StageDoublePrefixes(source, tmp, n, centre, first, low, high, capacity);
+                if (staged < 0) return false;
+                if (staged == n)
+                {
+                    if (!HighOffsets(high, 512, n / 16)) return false;
+                    result = a.TensorEngine.NewArray(a.typecode, Shape.Vector(n), false);
+                    ScatterDoubleRuns(tmp, (double*)result.Address, n, centre, low, high, capacity);
+                }
+                else
+                {
+                    // The prefix already contributed to both histograms.
+                    // Count the suffix and reuse the same allocation for
+                    // a packed scatter from the untouched original array.
+                    if (!FinishDigitCounts(source, 1, n, low, centre, first, staged)) return false;
+                    result = a.TensorEngine.NewArray(a.typecode, Shape.Vector(n), false);
+                    SortByDigits(source, 1, (double*)result.Address, tmp, n, centre, low);
+                }
                 return true;
             }
             finally
             {
                 SizeBucketedBufferPool.Return((IntPtr)tmp, bytes);
                 GC.KeepAlive(a);
+            }
+        }
+
+        // Five square roots of the mean is a sizing heuristic only. The
+        // last element can overflow a run even on otherwise uniform data.
+        internal static int DoubleRunCapacity(int n)
+        {
+            int mean = n >> 8;
+            return (mean + 5 * (int)Math.Sqrt(mean) + 3) | 1;
+        }
+
+        // Count both digits and stage the low digit in one read. Return
+        // the first unstaged index on overflow, or -1 for an invalid key.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static int StageDoublePrefixes(double* source, double* tmp, int n, double centre, ulong first,
+            int* low, int* high, int capacity)
+        {
+            int i = 0;
+            for (; i <= n - 2; i += 2)
+            {
+                double a = source[i], b = source[i + 1];
+                ulong u = unchecked(BitConverter.DoubleToUInt64Bits(a + centre) - first);
+                ulong v = unchecked(BitConverter.DoubleToUInt64Bits(b + centre) - first);
+                if ((u | v) >= (1UL << 17) || BitConverter.DoubleToUInt64Bits(a) == (1UL << 63) ||
+                    BitConverter.DoubleToUInt64Bits(b) == (1UL << 63)) return -1;
+                if (!Place(a, (uint)u)) return i;
+                if (!Place(b, (uint)v)) return i + 1;
+            }
+            if (i < n)
+            {
+                double x = source[i];
+                ulong key = unchecked(BitConverter.DoubleToUInt64Bits(x + centre) - first);
+                if (key >= (1UL << 17) || BitConverter.DoubleToUInt64Bits(x) == (1UL << 63)) return -1;
+                if (!Place(x, (uint)key)) return i;
+            }
+            return n;
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            bool Place(double value, uint key)
+            {
+                int bin = (byte)key;
+                int count = low[bin];
+                if (count == capacity) return false;
+                low[bin] = count + 1;
+                high[key >> 8]++;
+                tmp[bin * capacity + count] = value;
+                return true;
+            }
+        }
+
+        // Visiting runs in low-digit order makes the high scatter stable.
+        // Ignore unused capacity and compare the full doubles at the end.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static void ScatterDoubleRuns(double* tmp, double* dest, int n, double centre,
+            int* low, int* high, int capacity)
+        {
+            for (int bin = 0; bin < 256; bin++)
+            {
+                int i = bin * capacity, end = i + low[bin];
+                for (; i <= end - 2; i += 2)
+                {
+                    double a = tmp[i], b = tmp[i + 1];
+                    int u = (int)BitConverter.DoubleToUInt64Bits(a + centre);
+                    int v = (int)BitConverter.DoubleToUInt64Bits(b + centre);
+                    dest[high[(u >> 8) & 511]++] = a;
+                    dest[high[(v >> 8) & 511]++] = b;
+                }
+                if (i < end)
+                {
+                    double x = tmp[i];
+                    dest[high[((int)BitConverter.DoubleToUInt64Bits(x + centre) >> 8) & 511]++] = x;
+                }
+            }
+            FinishDoubleRuns(dest, n, high);
+        }
+
+        // Each high-digit cursor now points one past its run. The bounded
+        // insertion pass only moves elements with identical prefixes, so on
+        // budget exhaustion the same boundaries still apply. Only these
+        // small runs need sorting, even when every low digit collided.
+        private static void FinishDoubleRuns(double* dest, int n, int* ends)
+        {
+            if (TryFinishPrefix(dest, n)) return;
+
+            int start = 0;
+            for (int i = 0; i < 512; i++)
+            {
+                int end = ends[i], length = end - start;
+                if (length is >= 8 and <= 1024 && System.Runtime.Intrinsics.X86.Avx.IsSupported)
+                    SortNetwork.SortDoubles(dest + start, length);
+                else if (length > 1)
+                    new Span<double>(dest + start, length).Sort();
+                start = end;
             }
         }
 
@@ -122,14 +236,11 @@ namespace NumSharp.Backends.Sorting
         // Adding the centre is monotone. Test the whole encoded interval so
         // an outlier can never wrap into an unrelated bucket. Only the prefix
         // is rounded, and the final comparisons always use the original values.
-        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        private static bool TryNumericDigits<T>(T* source, long stride, int n, int* counts, out T centre)
+        private static bool TryDigitScale<T>(T* source, long stride, int totalBits, out T centre, out ulong first)
             where T : unmanaged, System.Numerics.IFloatingPointIeee754<T>
         {
-            int bits = sizeof(T) == 4 ? 6 : 8;
-            int totalBits = sizeof(T) == 4 ? 12 : 17;
-            int bins = 1 << bits, highBins = 1 << (totalBits - bits);
             centre = default;
+            first = 0;
             T max = T.Zero;
             for (int i = 0; i < 16; i++)
                 max = T.Max(max, T.Abs(source[i * stride]));
@@ -137,14 +248,30 @@ namespace NumSharp.Backends.Sorting
             if (sizeof(T) == 4 ? e is < -100 or > 100 : e is < -900 or > 900) return false;
             T origin = T.ScaleB(T.CreateChecked(1.5), e + (sizeof(T) == 4 ? 25 : 54) - totalBits);
             centre = origin + T.ScaleB(T.One, e + 1);
-            ulong first = FloatBits(origin);
+            first = FloatBits(origin);
+            return true;
+        }
 
+        private static bool TryNumericDigits(float* source, long stride, int n, int* counts, out float centre)
+        {
+            if (!TryDigitScale(source, stride, 12, out centre, out ulong first)) return false;
+            new Span<int>(counts, 128).Clear();
+            return FinishDigitCounts(source, stride, n, counts, centre, first, 0);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static bool FinishDigitCounts<T>(T* source, long stride, int n, int* counts, T centre, ulong first, int done)
+            where T : unmanaged, System.Numerics.IFloatingPointIeee754<T>
+        {
+            int bits = sizeof(T) == 4 ? 6 : 8;
+            int totalBits = sizeof(T) == 4 ? 12 : 17;
+            int bins = 1 << bits, highBins = 1 << (totalBits - bits);
             int* high = counts + bins;
-            new Span<int>(counts, bins + highBins).Clear();
             ulong sign = 1UL << (sizeof(T) * 8 - 1);
-            int done = typeof(T) == typeof(double) && stride == 1
-                ? CountDoublePrefixes((double*)source, n, double.CreateChecked(centre), first, counts, high) : 0;
-            if (done < 0) return false;
+            int added = typeof(T) == typeof(double) && stride == 1
+                ? CountDoublePrefixes((double*)source + done, n - done, double.CreateChecked(centre), first, counts, high) : 0;
+            if (added < 0) return false;
+            done += added;
             for (int i = done; i < n; i++)
             {
                 T x = source[i * stride];
@@ -153,17 +280,23 @@ namespace NumSharp.Backends.Sorting
                 counts[(int)prefix & (bins - 1)]++;
                 high[(int)prefix >> bits]++;
             }
-            int l = 0, h = 0;
+            int l = 0;
             for (int i = 0; i < bins; i++)
             {
                 int a = counts[i];
                 counts[i] = l;
                 l += a;
             }
+            return HighOffsets(high, highBins, n / (sizeof(T) == 4 ? 4 : 16));
+        }
+
+        private static bool HighOffsets(int* high, int highBins, int limit)
+        {
+            int h = 0;
             for (int i = 0; i < highBins; i++)
             {
                 int b = high[i];
-                if (b > n / (sizeof(T) == 4 ? 4 : 16)) return false;
+                if (b > limit) return false;
                 high[i] = h;
                 h += b;
             }
@@ -190,7 +323,8 @@ namespace NumSharp.Backends.Sorting
                 T x = tmp[i];
                 dest[high[((int)FloatBits(x + centre) >> bits) & highMask]++] = x;
             }
-            if (!TryFinishPrefix(dest, n)) new Span<T>(dest, n).Sort();
+            if (typeof(T) == typeof(double)) FinishDoubleRuns((double*)dest, n, high);
+            else if (!TryFinishPrefix(dest, n)) new Span<T>(dest, n).Sort();
         }
 
         // Two 9-bit digits cover most of the order on dispersed keys.

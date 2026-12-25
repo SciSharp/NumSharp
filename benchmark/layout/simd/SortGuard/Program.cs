@@ -66,7 +66,7 @@ static class Program
                     count += CheckFloatBuckets(t, start, capacity, 1 << 22);
                     count += CheckFloatBuckets(t, start, capacity, 1 << 20);
                 }
-                if (t == NPTypeCode.Double) count += CheckFlatDoubles(start, capacity);
+                if (t == NPTypeCode.Double) count += CheckFlatDoubles(start, capacity) + CheckDoubleRuns(start, capacity);
                 if (t is NPTypeCode.Int32 or NPTypeCode.UInt32) count += CheckAdjacentLines(t, start, capacity);
                 if (t == NPTypeCode.Single)
                 {
@@ -118,6 +118,47 @@ static class Program
                         throw new InvalidOperationException($"adjacent {type} {n} {width} {end} {backwards}");
                     placements++;
                 }
+            }
+        }
+        return placements;
+    }
+
+    // Place a low-byte run at capacity and just past it, including the
+    // partial final pair. Also exercise the final AVX collision run.
+    static int CheckDoubleRuns(nint start, int capacity)
+    {
+        int placements = 0;
+        foreach (var (rows, cols) in new[] { (16, 256), (17, 241), (2, 2049), (3, 1369), (33, 257), (128, 256) })
+        foreach (int tail in new[] { -1, 0, 1, 2, 3, 7, 8, 9, 127, 128, 129, 511, 512, 513, 1023, 1024, 1025 })
+        {
+            int n = rows * cols, mean = n >> 8;
+            int limit = (mean + 5 * (int)Math.Sqrt(mean) + 3) | 1;
+            var data = new double[n];
+            for (int i = 0; i < n; i++)
+            {
+                int low = i >= n - limit - tail ? 255 : i * 83 % 255;
+                int high = 1 + i * 37 % 509;
+                if (tail >= 7)
+                {
+                    high = i < 512 ? 0 : i >= n - tail ? 511 : high;
+                    low = 1;
+                }
+                data[i] = (high * 256 + low - 65536) / 1024.0 + Math.ScaleB(n - i, -42);
+            }
+            var source = MemoryMarshal.AsBytes(data.AsSpan()).ToArray();
+            Array.Sort(data);
+            foreach (int offset in new[] { 0, 1, capacity - source.Length })
+            {
+                nint ptr = start + offset;
+                Marshal.Copy(source, 0, ptr, source.Length);
+                using var owner = np.frombuffer(ptr, source.Length, NPTypeCode.Double);
+                using var matrix = owner.reshape(cols, rows);
+                using var view = matrix.T;
+                using var output = np.sort(view, axis: null, stable: offset == 0);
+                if (!output.tobytes().AsSpan().SequenceEqual(MemoryMarshal.AsBytes(data.AsSpan())) ||
+                    !owner.tobytes().AsSpan().SequenceEqual(source))
+                    throw new InvalidOperationException($"double runs {n} {offset} {tail}");
+                placements++;
             }
         }
         return placements;

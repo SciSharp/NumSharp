@@ -488,6 +488,70 @@ public class SortValueGapOracleTests
         Assert.AreEqual("BDFBA445303A7F865D8A06FB2CB64B5E6165FA98D37225D9CA185AD6954489ED", Digest(hash));
     }
 
+    // See the flat float64 follow-up's digest.py. For a sampled exponent
+    // of five, increments of 1/1024 select successive digit pairs. Fill
+    // low bucket zero exactly, then overflow on either lane or in the tail.
+    [TestMethod]
+    public void FlatDoubleRunCapacity()
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        foreach (var (rows, cols) in new[] { (16, 256), (17, 241), (2, 2049), (3, 1369),
+                     (33, 257), (64, 256), (151, 217), (128, 256) })
+        {
+            int n = rows * cols;
+            int mean = n >> 8;
+            int capacity = (mean + 5 * (int)Math.Sqrt(mean) + 3) | 1;
+            for (int mode = 0; mode < 8; mode++)
+            {
+                int count = capacity + (mode == 0 ? 0 : 1);
+                int start = n - count - Math.Max(0, mode - 1);
+                var x = new double[n];
+                for (int i = 0; i < n; i++)
+                {
+                    int bin = 1 + i * 83 % 255;
+                    if ((i >= start && i < start + count) || (mode == 5 && i < count)) bin = 0;
+                    int key = (1 + i * 37 % 510) * 256 + bin;
+                    x[i] = (key - 65536) / 1024.0 + Math.ScaleB(n - i, -42);
+                }
+                if (mode == 5) x[^1] = -0.0;
+                if (mode == 6) x[^1] = BitConverter.UInt64BitsToDouble(0xfff8000000000042);
+                if (mode == 7) x[^1] = 128;
+                using var owner = np.array(x);
+                using var matrix = owner.reshape(cols, rows);
+                using var view = matrix.T;
+                using var sorted = np.sort(view, axis: null, stable: true);
+                hash.AppendData(sorted.tobytes());
+            }
+        }
+        Assert.AreEqual("E41F3BD961AE251DE3EEE3AA27A5C87310B325E7B379487AE12E926FDA72903C", Digest(hash));
+    }
+
+    // Prefix collisions beyond the insertion budget. Exercise the last
+    // run at and around the AVX network cutoffs and the high-bin limit.
+    [TestMethod]
+    public void FlatDoubleCollisionRuns()
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        const int n = 32768;
+        foreach (int length in new[] { 0, 7, 8, 9, 63, 64, 65, 127, 128, 129, 255, 256, 257,
+                     511, 512, 513, 1023, 1024, 1025, 2047, 2048, 2049 })
+        {
+            var x = new double[n];
+            for (int i = 0; i < n; i++)
+            {
+                int high = i < 512 ? 0 : i >= n - length ? 511 : 1 + i * 37 % 509;
+                int key = length == 0 ? i % 256 * 513 : high * 256 + 1;
+                x[i] = (key - 65536) / 1024.0 + Math.ScaleB(n - i, -42);
+            }
+            using var owner = np.array(x);
+            using var matrix = owner.reshape(256, 128);
+            using var view = matrix.T;
+            using var sorted = np.sort(view, axis: null, stable: true);
+            hash.AppendData(sorted.tobytes());
+        }
+        Assert.AreEqual("75280F5EE49EE6FC0311444A4874321F0499CEA0D2CA88B4EAEDD45CC60BAEB1", Digest(hash));
+    }
+
     private static void AppendInPlace<T>(IncrementalHash hash, T[] values) where T : unmanaged
     {
         using var source = np.array(values);
