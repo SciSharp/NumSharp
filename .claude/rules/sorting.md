@@ -30,7 +30,9 @@ a separate column.
   reversible uint keys with four-lane bitonic merges. Int64 and UInt64 must first fit one uint interval.
   AVX2 admits longer runs and short tails. The packed network validates the range of its 32-bit input
   before writing to the source. It can sort eight vectors of 16-bit lanes by column, merge adjacent columns
-  and restore the original width.
+  and restore the original width. For wide, nonmonotone samples of a dense 1D int32 or uint32 input,
+  a fresh ascending sort can partition directly into its result. The sample selects the path only.
+  A block of eight integer keys can use vector counters only after checking the entire row.
   The AVX double network requires ordinary values without NaNs or negative zero. Padding belongs to private
   storage because a key column can end at the first saved NaN. Never use a value network to permute indices.
 - Contiguous ordered runs can skip sorting or reverse after checking all adjacent pairs. A nonincreasing float row
@@ -43,14 +45,18 @@ a separate column.
   using all key bits. Equal high words alone never establish equality. For up to 4,096 ordinary floating keys,
   `AxisSort.FloatPrefix.cs` can compress the sign and two exponent windows into a two-byte prefix. A miss
   leaves the input intact. Resolve each tied prefix by the full key, including the low word of a double.
-  Dispersed keys can use two nine-bit digits with bounded insertion work. A failed cleanup leaves a
-  permutation for the full sort. AVX2 partitions medium uint key columns in the alternate buffer before
-  sorting the leaves with a network. Never apply a value-only partition to an index column.
+  Dispersed keys can use two nine-bit digits with bounded insertion work. Long high-word sorts also try
+  correcting actual inversions before scanning all equal-prefix runs. A budget miss retains every key.
+  AVX2 partitions int32, uint32, ordered float32 keys and qualified doubles between two buffers. Its leaf
+  network uses up to 16 vectors with private padding. Never apply a value-only partition to an index column.
 - Ascending float32 and float64 use reversible keys. SIMD conversion stops ahead of a negative zero or NaN,
   leaving the exceptional lanes for the scalar code. Zero signs stay in input order for both ascending kinds,
   the deterministic stable answer. NumPy's default zero order is CPU-dependent. The default NaN tail follows
   NumPy 2.5's x86-simd-sort swaps. Stable sorting retains payloads in input order. A compact fractional
   grid may use counting only after checking every value for exact scaling, range and zero sign.
+  Contiguous AVX2 float32 rows of 8 or 16 can sort in registers. From 4,096 to 1,048,576 values, eligible
+  rows transform to keys during the first partition. The scratch column is the only destination until the
+  entire input qualifies. An exceptional value restarts the ordinary path from the untouched source.
 - Half values use reversible two-byte keys. For stable sorting, retain zero signs and NaN payloads separately.
   Ordinary complex values first sort by real part, then by imaginary part within each tied run. Stable complex
   lines with NaNs or negative zeros gather through `ArgLineC128`. The default kind keeps its comparison fallback
@@ -65,6 +71,7 @@ a separate column.
 
 Gates include `Sorting/np.sort.ValueKernels.Test.cs`, `Sorting/np.sort.SignedZero.Test.cs` and
 `Sorting/np.sort.Descending.Test.cs`, `Sorting/SortNetworkTests.cs` and `Fuzz/SortNetworkOracleTests.cs`.
+The [23-case replay](../../docs/plans/journey5-sort23/README.md) covers the partition thresholds and short float rows.
 The [93-case follow-up](../../docs/plans/journey5-sort93/README.md) adds `SortValueGapTests` and
 `SortValueGapOracleTests`. See [the sort plan](../../docs/plans/sort-values.md) and [Project B](../../docs/plans/journey5-project-b/README.md).
 

@@ -44,6 +44,15 @@ namespace NumSharp.Backends.Sorting
             for (int i = 0; i < n; i++)
                 keys[upper[TopWord(tmp + i) >> 23]++] = tmp[i];
 
+            return TryFinishPrefix(keys, n);
+        }
+
+        // Shift only actual inversions. When keys share a leading word
+        // every move stays within that run, even on a budget miss.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        internal static bool TryFinishPrefix<T>(T* keys, int n)
+            where T : unmanaged, System.Numerics.IBinaryInteger<T>
+        {
             int budget = n;
             for (int i = 1; i < n; i++)
             {

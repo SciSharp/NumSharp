@@ -210,6 +210,12 @@ namespace NumSharp.Backends.Sorting
                 for (; i <= n - 8; i += 8)
                     (Vector256.Load(src + i) ^ sign).Store(dst + i);
             }
+            else if (Vector128.IsHardwareAccelerated)
+            {
+                var sign = Vector128.Create(0x80000000u);
+                for (; i <= n - 4; i += 4)
+                    (Vector128.Load(src + i) ^ sign).Store(dst + i);
+            }
             for (; i < n; i++) dst[i] = src[i] ^ 0x80000000u;
         }
 
@@ -334,6 +340,49 @@ namespace NumSharp.Backends.Sorting
             return true;
         }
 
+        // Sample only to choose a route. Leave compact, constant and
+        // monotone vectors on the counting and ordered-run paths.
+        private static bool IsWideVector(NDArray a)
+        {
+            uint* p = (uint*)a.Address + a.Shape.offset;
+            uint sign = a.typecode == NPTypeCode.Int32 ? 0x80000000u : 0;
+            uint min = p[0] ^ sign, max = min, last = min;
+            bool up = false, down = false;
+            for (int i = 1; i < 8; i++)
+            {
+                uint value = p[i] ^ sign;
+                up |= value > last;
+                down |= value < last;
+                min = Math.Min(min, value);
+                max = Math.Max(max, value);
+                last = value;
+            }
+            return up && down && max - min >= 4096;
+        }
+
+        [NDScoped]
+        private static NDArray SortWideVector(NDArray a)
+        {
+            int n = (int)a.size;
+            var output = a.TensorEngine.NewArray(a.typecode, Shape.Vector(n), false);
+            uint* source = (uint*)a.Address + a.Shape.offset;
+            long bytes = n * sizeof(uint);
+            IntPtr scratch = SizeBucketedBufferPool.Take(bytes);
+            try
+            {
+                if (a.typecode == NPTypeCode.Int32)
+                    VectorKeySort.SortCopy((int*)source, (int*)output.Address, (int*)scratch, n);
+                else
+                    VectorKeySort.SortCopy(source, (uint*)output.Address, (uint*)scratch, n);
+            }
+            finally
+            {
+                SizeBucketedBufferPool.Return(scratch, bytes);
+                GC.KeepAlive(a);
+            }
+            return output;
+        }
+
         // Like NumPy's buffered _new_sortlike loop, gather the logical
         // line once and scatter the result back through its original stride.
         [SkipLocalsInit]
@@ -422,6 +471,54 @@ namespace NumSharp.Backends.Sorting
             return true;
         }
 
+        // An aligned block of eight keys cannot cross the signed wrap point.
+        // Keep one vector accumulator per key. The OR tests all lanes before
+        // the first write, including a late value outside the block.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static bool TryEightBins(uint* data, int n)
+        {
+            uint first = data[0] & ~7u;
+            if (((data[1] ^ first) | (data[n / 2] ^ first) | (data[n - 1] ^ first)) >= 8)
+                return false;
+            var a = Vector256<uint>.Zero;
+            var b = a; var c = a; var d = a;
+            var e = a; var f = a; var g = a; var h = a;
+            var check = a;
+            int i = 0;
+            for (; i <= n - 8; i += 8)
+            {
+                var v = Vector256.Load(data + i) ^ Vector256.Create(first);
+                check |= v;
+                a -= Vector256.Equals(v, Vector256<uint>.Zero);
+                b -= Vector256.Equals(v, Vector256.Create(1u));
+                c -= Vector256.Equals(v, Vector256.Create(2u));
+                d -= Vector256.Equals(v, Vector256.Create(3u));
+                e -= Vector256.Equals(v, Vector256.Create(4u));
+                f -= Vector256.Equals(v, Vector256.Create(5u));
+                g -= Vector256.Equals(v, Vector256.Create(6u));
+                h -= Vector256.Equals(v, Vector256.Create(7u));
+            }
+            if (!Vector256.EqualsAll(check >> 3, Vector256<uint>.Zero)) return false;
+            Span<uint> counts = stackalloc uint[8]
+            {
+                Vector256.Sum(a), Vector256.Sum(b), Vector256.Sum(c), Vector256.Sum(d),
+                Vector256.Sum(e), Vector256.Sum(f), Vector256.Sum(g), Vector256.Sum(h)
+            };
+            for (; i < n; ++i)
+            {
+                uint index = data[i] ^ first;
+                if (index >= 8) return false;
+                counts[(int)index]++;
+            }
+            for (int j = 0; j < counts.Length; ++j)
+            {
+                int count = (int)counts[j];
+                new Span<uint>(data, count).Fill(first + (uint)j);
+                data += count;
+            }
+            return true;
+        }
+
         // The histogram wins by 128 values on compact random inputs. A range
         // miss never writes the line, so a late outlier can still fall back.
         private const int CountingMin = 128;
@@ -454,6 +551,8 @@ namespace NumSharp.Backends.Sorting
             if (c->n < CountingMin || c->n > int.MaxValue) return false;
             int n = (int)c->n;
             long stride = c->inStride;
+            if (sizeof(T) == 4 && stride == 4 && n >= 4096 && Vector256.IsHardwareAccelerated &&
+                TryEightBins((uint*)line, n)) return true;
             // Subtract the type minimum modulo 2^64. Negative and positive neighbours
             // get adjacent keys, even for Int64. Clamp both ends to prevent wraparound.
             ulong bias = ulong.CreateTruncating(T.MinValue);
@@ -762,11 +861,16 @@ namespace NumSharp.Backends.Sorting
         // source while checking it, leaving all original bits intact for
         // the signed-zero and NaN paths if a later lane is exceptional.
         [SkipLocalsInit]
-        private static bool TryDoubleNetwork(byte* line, long stride, int n)
+        private static bool TryDoubleNetwork(byte* line, LineCtx* c)
         {
+            int n = (int)c->n;
+            long stride = c->inStride;
             if (stride == sizeof(double))
             {
                 double* src = (double*)line;
+                // Broad exponent ranges favor the two-digit prefix route.
+                if (n >= 4096 && (Math.Abs(src[0]) > 65536 || Math.Abs(src[1]) > 65536 ||
+                    Math.Abs(src[2]) > 65536 || Math.Abs(src[3]) > 65536)) return false;
                 int i = 0;
                 if (Vector256.IsHardwareAccelerated)
                 {
@@ -779,10 +883,16 @@ namespace NumSharp.Backends.Sorting
                     }
                 }
                 for (; i < n; i++) if (ExceptionalDouble(src[i])) return false;
-                SortNetwork.SortDoubles(src, n);
+                if (n >= 4096)
+                {
+                    PrepareKeys(line, c, sizeof(double));
+                    VectorKeySort.Sort(src, (double*)c->k64, n);
+                }
+                else SortNetwork.SortDoubles(src, n);
                 return true;
             }
 
+            System.Diagnostics.Debug.Assert(n <= 1024);
             double* data = stackalloc double[n];
             for (int i = 0; i < n; i++)
             {

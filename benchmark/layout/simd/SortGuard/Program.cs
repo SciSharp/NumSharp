@@ -25,7 +25,7 @@ static class Program
         if (!OperatingSystem.IsLinux() || RuntimeInformation.ProcessArchitecture != Architecture.X64)
             throw new PlatformNotSupportedException("Run this diagnostic on Linux x64.");
         int page = Environment.SystemPageSize;
-        int capacity = checked(((2 * 8193 - 1) * 16 + page - 1) / page * page);
+        int capacity = checked(((2 * 32769 - 1) * 16 + page - 1) / page * page);
         nuint total = (nuint)(capacity + 2 * page);
         const int privateAnonymous = 0x02 | 0x20, readWrite = 1 | 2;
         nint region = mmap(0, total, 0, privateAnonymous, -1, 0);
@@ -57,6 +57,10 @@ static class Program
                     511, 512, 513, 516, 895, 896, 897, 999, 1000, 1001, 1023, 1024, 1025,
                     4095, 4096, 4097, 8191, 8192, 8193 }))
                     count += Check(t, n, start, capacity);
+                if (t is NPTypeCode.Int32 or NPTypeCode.UInt32 or NPTypeCode.Single or NPTypeCode.Double)
+                    foreach (int n in new[] { 4096, 4097, 4098, 4099, 4100, 4101, 4102, 4103, 16384,
+                                 32767, 32768, 32769 })
+                        count += Check(t, n, start, capacity, wide: true);
                 Console.WriteLine($"{t},{count}");
             }
         }
@@ -242,11 +246,17 @@ static class Program
         return count;
     }
 
-    static int Check(NPTypeCode t, int n, nint start, int capacity)
+    static int Check(NPTypeCode t, int n, nint start, int capacity, bool wide = false)
     {
         // All integers up through 1999 are exactly representable as Half.
         int range = t switch { NPTypeCode.Boolean => 2, NPTypeCode.Byte or NPTypeCode.SByte => 127, _ => 2000 };
-        var values = Enumerable.Range(0, n).Select(i => (i * 811 + 37) % range).ToArray();
+        // Force the full-width copy and partition paths. The order of
+        // these nonnegative integers survives conversion to every target.
+        var values = wide
+            ? Enumerable.Range(0, n).Select(i => t == NPTypeCode.Double
+                ? (i * 7919 + 17) % 32749
+                : unchecked(i * 1103515245 + 12345) & int.MaxValue).ToArray()
+            : Enumerable.Range(0, n).Select(i => (i * 811 + 37) % range).ToArray();
         using var before = np.array(values);
         using var input = before.astype(t);
         using var after = np.array(values.OrderBy(v => v).ToArray());

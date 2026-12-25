@@ -113,6 +113,76 @@ public class SortValueGapTests
     }
 
     [TestMethod]
+    public void EightBinsAtSignedAndUnsignedExtremesAndLateOutlier()
+    {
+        foreach (int n in Enumerable.Range(4096, 8))
+        foreach (uint origin in new[] { 0u, 808u, 0x7ffffff8u, 0x80000000u, 0xfffffff8u })
+        {
+            var data = Enumerable.Range(0, n).Select(i => origin + (uint)((i * 7) & 7)).ToArray();
+            foreach (bool miss in new[] { false, true })
+            {
+                if (miss) data[^2] ^= 0x80000000;
+                Check(data, data.OrderBy(x => x).ToArray());
+                var signed = data.Select(x => unchecked((int)x)).ToArray();
+                Check(signed, signed.OrderBy(x => x).ToArray());
+            }
+        }
+    }
+
+    [TestMethod]
+    public void WideIntegerCopyKeepsItsOffsetSourceAndHandlesAnExtremePivot()
+    {
+        foreach (int n in new[] { 4096, 4097, 4103, 16384, 32769, 131073 })
+        {
+            int[] values = Enumerable.Range(0, n).Select(i => (i % 7 - 3) * 910001).ToArray();
+            // Every sample of the initial pivot is the maximum. A partial
+            // vector must still contribute every lane exactly once.
+            foreach (int index in new[] { 0, n / 2, n - 4 })
+                Array.Fill(values, int.MaxValue, index, 4);
+            values[6] = int.MinValue;
+            var physical = new[] { -123 }.Concat(values).ToArray();
+            using var owner = np.array(physical);
+            using var tail = owner["1:"];
+            using var sorted = np.sort(tail);
+            CollectionAssert.AreEqual(values.OrderBy(x => x).ToArray(), sorted.ToArray<int>());
+            CollectionAssert.AreEqual(physical, owner.ToArray<int>());
+            var unsigned = values.Select(x => unchecked((uint)x)).ToArray();
+            Check(unsigned, unsigned.OrderBy(x => x).ToArray());
+        }
+    }
+
+    [TestMethod]
+    public void DoublePartitionRejectsLateZeroSignAndNaNPayload()
+    {
+        foreach (int n in new[] { 4096, 4097, 8191, 32768, 32769 })
+        {
+            var a = Enumerable.Range(0, n).Select(i => (i * 8371 % 7919 - 3911) / 31.0).ToArray();
+            a[10] = 0;
+            a[24] = double.NegativeInfinity;
+            a[n - 9] = double.PositiveInfinity;
+            Check(a, a.OrderBy(x => x).ToArray());
+            a[^1] = -0.0;
+            Check(a, a.OrderBy(x => x).ToArray());
+            a[^1] = BitConverter.UInt64BitsToDouble(0xfff8000000000055);
+            a[^3] = BitConverter.UInt64BitsToDouble(0x7ff8000000000077);
+            Check(a, a.OrderBy(x => double.IsNaN(x)).ThenBy(x => x).ToArray());
+        }
+    }
+
+    [TestMethod]
+    public void LargePrefixCollisionExhaustsTheInsertionBudget()
+    {
+        // The leading words are distinct at the beginning. Most of the
+        // row then shares a high word with a descending low word.
+        const int n = 131079;
+        var data = Enumerable.Range(0, n).Select(i => 0x1234567800000000UL + (uint)(n - i)).ToArray();
+        data[0] = 0;
+        data[1] = ulong.MaxValue;
+        data[2] = 1UL << 32;
+        Check(data, data.OrderBy(x => x).ToArray());
+    }
+
+    [TestMethod]
     public void RawBooleanBytesKeepNumericOrder()
     {
         // np.sort(np.array([2,1,0,255,0,2,1], 'u1').view('?')).view('u1')

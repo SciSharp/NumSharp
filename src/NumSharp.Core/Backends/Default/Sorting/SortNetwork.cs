@@ -13,14 +13,44 @@ namespace NumSharp.Backends.Sorting
             n is >= 8 and <= 64 && Vector128.IsHardwareAccelerated &&
             (Sse41.IsSupported || System.Runtime.Intrinsics.Arm.AdvSimd.IsSupported);
 
+        // One or two complete float vectors fit entirely in registers.
+        // Compare uint keys so the numeric and exceptional paths use the
+        // same ordering. Only store once every lane is known to qualify.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        internal static bool TrySingleRow(int* src, int n)
+        {
+            var first = Avx.LoadVector256(src);
+            var last = n == 16 ? Avx.LoadVector256(src + 8) : first;
+            var sign = Vector256.Create(int.MinValue);
+            var max = Avx2.Max(first & ~sign, last & ~sign);
+            if (Vector256.GreaterThanAny(max, Vector256.Create(0x7f800000)) ||
+                Vector256.EqualsAny(first, sign) || Vector256.EqualsAny(last, sign))
+                return false;
+
+            var a = (first ^ (sign | Avx2.ShiftRightArithmetic(first, 31))).AsUInt32();
+            if (n == 8)
+                a = Network<uint, Vector256<uint>, WideIntLanes<uint>>.SortLanes(a);
+            else
+            {
+                var b = (last ^ (sign | Avx2.ShiftRightArithmetic(last, 31))).AsUInt32();
+                Network<uint, Vector256<uint>, WideIntLanes<uint>>.TwoVectors(ref a, ref b);
+                (b.AsInt32() ^ (sign | ~Avx2.ShiftRightArithmetic(b.AsInt32(), 31))).Store(src + 8);
+            }
+            (a.AsInt32() ^ (sign | ~Avx2.ShiftRightArithmetic(a.AsInt32(), 31))).Store(src);
+            return true;
+        }
+
+        internal static bool PartitionEnabled(long n) => n is >= 4096 and <= 1048576 && Avx2.IsSupported;
+
         internal static uint* SortOrRadix(uint* keys, uint* tmp, long n, int bytes, long* hist)
         {
-            if (bytes == 4 && n is >= 4096 and <= 131072 && Avx2.IsSupported)
+            if (bytes == 4 && PartitionEnabled(n))
             {
-                if (n <= 32768 && AxisSort.TryWidePrefix(keys, tmp, (int)n, (int*)hist)) return keys;
                 VectorKeySort.Sort(keys, tmp, (int)n);
                 return keys;
             }
+            if (bytes == 4 && n is >= 4096 and <= 32768 && Vector128.IsHardwareAccelerated &&
+                AxisSort.TryWidePrefix(keys, tmp, (int)n, (int*)hist)) return keys;
             if (!Enabled(n) && !(bytes == 4 && WideEnabled(n))) return RadixSort.SortU32(keys, tmp, n, bytes, hist);
             Sort(keys, (int)n);
             return keys;
@@ -59,7 +89,7 @@ namespace NumSharp.Backends.Sorting
         internal static void SortSigned(int* keys, int n)
         {
             int prefix = Prefix(n);
-            Network<uint, Vector256<uint>, WideIntLanes<int>>.Sort((uint*)keys, prefix, int.MaxValue);
+            Network<int, Vector256<int>, WideIntLanes<int>>.Sort(keys, prefix, int.MaxValue);
             if (prefix != n) InsertTail(keys, prefix, n);
         }
 
@@ -124,70 +154,13 @@ namespace NumSharp.Backends.Sorting
 
         private readonly struct ShortLanes : ILanes<Vector256<ushort>>
         {
-            // Sort independent columns first. Each stage then combines
-            // adjacent sorted strips into one twice as wide. Fold the
-            // second strip back across the first and compare mirrored
-            // rows, then repeat within each half down to a single row.
-            [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            private static void Fold(ref Vector256<ushort> a, ref Vector256<ushort> b, int width)
+            public static Vector256<ushort> Mirror(Vector256<ushort> value, int width) => width switch
             {
-                b = width switch
-                {
-                    2 => FlipTwo(b),
-                    4 => FlipFour(b),
-                    8 => FlipEight(b),
-                    _ => Flip(b)
-                };
-                Split(ref a, ref b);
-            }
-
-            [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            private static Vector256<ushort> Row(Vector256<ushort> v, int width) => width switch
-            {
-                2 => Adjacent(v),
-                4 => Adjacent(Across(v, true)),
-                8 => Adjacent(Across(Halves(v, true), false)),
-                _ => Adjacent(Across(Halves(Outer(v, true), false), false))
+                2 => FlipTwo(value),
+                4 => FlipFour(value),
+                8 => FlipEight(value),
+                _ => Flip(value)
             };
-
-            [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            private static void Strip(ref Vector256<ushort> a, ref Vector256<ushort> b,
-                ref Vector256<ushort> c, ref Vector256<ushort> d, ref Vector256<ushort> e, ref Vector256<ushort> f,
-                ref Vector256<ushort> g, ref Vector256<ushort> h, int width)
-            {
-                Fold(ref a, ref h, width); Fold(ref b, ref g, width); Fold(ref c, ref f, width); Fold(ref d, ref e, width);
-                Fold(ref a, ref d, width); Fold(ref b, ref c, width); Fold(ref e, ref h, width); Fold(ref f, ref g, width);
-                Fold(ref a, ref b, width); Fold(ref c, ref d, width); Fold(ref e, ref f, width); Fold(ref g, ref h, width);
-                a = Row(a, width); b = Row(b, width); c = Row(c, width); d = Row(d, width);
-                e = Row(e, width); f = Row(f, width); g = Row(g, width); h = Row(h, width);
-            }
-
-            [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-            internal static void EightVectors(ushort* p)
-            {
-                var a = Avx.LoadVector256(p); var b = Avx.LoadVector256(p + 16);
-                var c = Avx.LoadVector256(p + 32); var d = Avx.LoadVector256(p + 48);
-                var e = Avx.LoadVector256(p + 64); var f = Avx.LoadVector256(p + 80);
-                var g = Avx.LoadVector256(p + 96); var h = Avx.LoadVector256(p + 112);
-                Split(ref a, ref c); Split(ref b, ref d); Split(ref e, ref g); Split(ref f, ref h);
-                Split(ref a, ref e); Split(ref b, ref f); Split(ref c, ref g); Split(ref d, ref h);
-                Split(ref a, ref b); Split(ref c, ref d); Split(ref e, ref f); Split(ref g, ref h);
-                Split(ref c, ref e); Split(ref d, ref f);
-                Split(ref b, ref e); Split(ref d, ref g);
-                Split(ref b, ref c); Split(ref d, ref e); Split(ref f, ref g);
-                Strip(ref a, ref b, ref c, ref d, ref e, ref f, ref g, ref h, 2);
-                Strip(ref a, ref b, ref c, ref d, ref e, ref f, ref g, ref h, 4);
-                Strip(ref a, ref b, ref c, ref d, ref e, ref f, ref g, ref h, 8);
-                Strip(ref a, ref b, ref c, ref d, ref e, ref f, ref g, ref h, 16);
-                Unsafe.WriteUnaligned(p, a);
-                Unsafe.WriteUnaligned(p + 16, b);
-                Unsafe.WriteUnaligned(p + 32, c);
-                Unsafe.WriteUnaligned(p + 48, d);
-                Unsafe.WriteUnaligned(p + 64, e);
-                Unsafe.WriteUnaligned(p + 80, f);
-                Unsafe.WriteUnaligned(p + 96, g);
-                Unsafe.WriteUnaligned(p + 112, h);
-            }
 
             private static Vector256<ushort> FlipTwo(Vector256<ushort> v) =>
                 Avx2.Shuffle(v.AsByte(), Vector256.Create(0x0504070601000302UL, 0x0d0c0f0e09080b0aUL,
@@ -239,6 +212,168 @@ namespace NumSharp.Backends.Sorting
             }
         }
 
+        internal static void SortLeaf(int* source, int* target, int n) =>
+            Leaf<int, WideIntLanes<int>>(source, target, n, int.MaxValue);
+
+        internal static void SortLeaf(uint* source, uint* target, int n) =>
+            Leaf<uint, WideIntLanes<uint>>(source, target, n, uint.MaxValue);
+
+        internal static void SortLeaf(double* source, double* target, int n) =>
+            Leaf<double, DoubleLanes>(source, target, n, double.PositiveInfinity);
+
+        // Each leaf may be a subrange of the input or the alternating scratch
+        // buffer. Pad privately. Only the first n values belong to this leaf.
+        [SkipLocalsInit]
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static void Leaf<T, Q>(T* source, T* target, int n, T largest)
+            where T : unmanaged where Q : struct, ILanes<Vector256<T>>
+        {
+            int lanes = Vector256<T>.Count;
+            System.Diagnostics.Debug.Assert(n <= 16 * lanes && Avx2.IsSupported);
+            if (n <= 4 * lanes)
+            {
+                if (n >= lanes) Network<T, Vector256<T>, Q>.Sort(source, n, largest);
+                else if (n > 1) new Span<T>(source, n).Sort();
+                if (source != target) new ReadOnlySpan<T>(source, n).CopyTo(new Span<T>(target, n));
+                return;
+            }
+
+            T* p = stackalloc T[16 * Vector256<T>.Count];
+            int width = (n <= 8 * lanes ? 8 : 16) * lanes;
+            var fill = Vector256.Create(largest);
+            int last = n - lanes;
+            for (int i = width - lanes; i >= last; i -= lanes) fill.Store(p + i);
+            for (int i = 0; i < last; i += lanes)
+                Vector256.Load(source + i).Store(p + i);
+            Vector256.Load(source + last).Store(p + last);
+            Columns<T, Q>.EightVectors(p);
+            if (n > 8 * lanes)
+            {
+                Columns<T, Q>.EightVectors(p + 8 * lanes);
+                for (int i = 0; i < 8 * lanes; i += lanes)
+                {
+                    var a = Vector256.Load(p + i);
+                    var b = Q.Flip(Vector256.Load(p + 15 * lanes - i));
+                    Q.Split(ref a, ref b);
+                    a.Store(p + i);
+                    Q.Flip(b).Store(p + 15 * lanes - i);
+                }
+                MergeHalf<T, Q>(p);
+                MergeHalf<T, Q>(p + 8 * lanes);
+            }
+            for (int i = 0; i < last; i += lanes)
+                Vector256.Load(p + i).Store(target + i);
+            Vector256.Load(p + last).Store(target + last);
+        }
+
+        // Complete each half of a sixteen-vector bitonic merge in registers.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static void MergeHalf<T, Q>(T* p)
+            where T : unmanaged where Q : struct, ILanes<Vector256<T>>
+        {
+            int lanes = Vector256<T>.Count;
+            var a = Vector256.Load(p);
+            var b = Vector256.Load(p + lanes);
+            var c = Vector256.Load(p + 2 * lanes);
+            var d = Vector256.Load(p + 3 * lanes);
+            var e = Vector256.Load(p + 4 * lanes);
+            var f = Vector256.Load(p + 5 * lanes);
+            var g = Vector256.Load(p + 6 * lanes);
+            var h = Vector256.Load(p + 7 * lanes);
+            Q.Split(ref a, ref e);
+            Q.Split(ref b, ref f);
+            Q.Split(ref c, ref g);
+            Q.Split(ref d, ref h);
+            Network<T, Vector256<T>, Q>.FinishFour(p, a, b, c, d);
+            Network<T, Vector256<T>, Q>.FinishFour(p + 4 * lanes, e, f, g, h);
+        }
+
+        // Direct min/max avoids per-comparison calls after the JIT spends
+        // its inlining budget on the horizontal merges. Only ordinary
+        // doubles without negative zero or NaN reach this network.
+        private static class Columns<T, Q> where T : unmanaged where Q : struct, ILanes<Vector256<T>>
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            private static void Split(ref Vector256<T> a, ref Vector256<T> b)
+            {
+                if (typeof(T) == typeof(double))
+                {
+                    var lower = Avx.Min(a.AsDouble(), b.AsDouble());
+                    b = Avx.Max(a.AsDouble(), b.AsDouble()).As<double, T>();
+                    a = lower.As<double, T>();
+                    return;
+                }
+                var lo = Vector256.Min(a, b);
+                b = Vector256.Max(a, b);
+                a = lo;
+            }
+
+            // Sort independent columns first. Each stage then combines
+            // adjacent sorted strips into one twice as wide. Fold the
+            // second strip back across the first and compare mirrored
+            // rows, then repeat within each half down to a single row.
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            private static void Fold(ref Vector256<T> a, ref Vector256<T> b, int width)
+            {
+                b = Q.Mirror(b, width);
+                Split(ref a, ref b);
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            private static Vector256<T> Row(Vector256<T> v, int width) => width switch
+            {
+                2 => Q.Adjacent(v),
+                4 => Q.Adjacent(Q.Across(v, true)),
+                8 => Q.Adjacent(Q.Across(Q.Halves(v, true), false)),
+                _ => Q.Adjacent(Q.Across(Q.Halves(Q.Outer(v, true), false), false))
+            };
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            private static void Strip(ref Vector256<T> a, ref Vector256<T> b,
+                ref Vector256<T> c, ref Vector256<T> d, ref Vector256<T> e, ref Vector256<T> f,
+                ref Vector256<T> g, ref Vector256<T> h, int width)
+            {
+                Fold(ref a, ref h, width); Fold(ref b, ref g, width); Fold(ref c, ref f, width); Fold(ref d, ref e, width);
+                Fold(ref a, ref d, width); Fold(ref b, ref c, width); Fold(ref e, ref h, width); Fold(ref f, ref g, width);
+                Fold(ref a, ref b, width); Fold(ref c, ref d, width); Fold(ref e, ref f, width); Fold(ref g, ref h, width);
+                a = Row(a, width); b = Row(b, width); c = Row(c, width); d = Row(d, width);
+                e = Row(e, width); f = Row(f, width); g = Row(g, width); h = Row(h, width);
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+            internal static void EightVectors(T* p)
+            {
+                var a = Vector256.Load(p);
+                var b = Vector256.Load(p + Vector256<T>.Count);
+                var c = Vector256.Load(p + 2 * Vector256<T>.Count);
+                var d = Vector256.Load(p + 3 * Vector256<T>.Count);
+                var e = Vector256.Load(p + 4 * Vector256<T>.Count);
+                var f = Vector256.Load(p + 5 * Vector256<T>.Count);
+                var g = Vector256.Load(p + 6 * Vector256<T>.Count);
+                var h = Vector256.Load(p + 7 * Vector256<T>.Count);
+                Split(ref a, ref c); Split(ref b, ref d); Split(ref e, ref g); Split(ref f, ref h);
+                Split(ref a, ref e); Split(ref b, ref f); Split(ref c, ref g); Split(ref d, ref h);
+                Split(ref a, ref b); Split(ref c, ref d); Split(ref e, ref f); Split(ref g, ref h);
+                Split(ref c, ref e); Split(ref d, ref f);
+                Split(ref b, ref e); Split(ref d, ref g);
+                Split(ref b, ref c); Split(ref d, ref e); Split(ref f, ref g);
+                Strip(ref a, ref b, ref c, ref d, ref e, ref f, ref g, ref h, 2);
+                Strip(ref a, ref b, ref c, ref d, ref e, ref f, ref g, ref h, 4);
+                if (Vector256<T>.Count >= 8)
+                    Strip(ref a, ref b, ref c, ref d, ref e, ref f, ref g, ref h, 8);
+                if (Vector256<T>.Count == 16)
+                    Strip(ref a, ref b, ref c, ref d, ref e, ref f, ref g, ref h, 16);
+                Unsafe.WriteUnaligned(p, a);
+                Unsafe.WriteUnaligned(p + Vector256<T>.Count, b);
+                Unsafe.WriteUnaligned(p + 2 * Vector256<T>.Count, c);
+                Unsafe.WriteUnaligned(p + 3 * Vector256<T>.Count, d);
+                Unsafe.WriteUnaligned(p + 4 * Vector256<T>.Count, e);
+                Unsafe.WriteUnaligned(p + 5 * Vector256<T>.Count, f);
+                Unsafe.WriteUnaligned(p + 6 * Vector256<T>.Count, g);
+                Unsafe.WriteUnaligned(p + 7 * Vector256<T>.Count, h);
+            }
+        }
+
         private interface ILanes<V> where V : unmanaged
         {
             static abstract V Adjacent(V v);
@@ -246,6 +381,7 @@ namespace NumSharp.Backends.Sorting
             static virtual V Halves(V v, bool reverse) => v;
             static virtual V Outer(V v, bool reverse) => v;
             static abstract V Flip(V v);
+            static virtual V Mirror(V v, int width) => throw new NotSupportedException();
             static abstract void Split(ref V a, ref V b);
         }
 
@@ -277,41 +413,42 @@ namespace NumSharp.Backends.Sorting
 
         // Each 128-bit half is first sorted independently. The final
         // merge compares mirrored lanes, then distances 2 and 1.
-        private readonly struct WideIntLanes<T> : ILanes<Vector256<uint>> where T : unmanaged
+        private readonly struct WideIntLanes<T> : ILanes<Vector256<T>> where T : unmanaged
         {
-            private static Vector256<uint> Min(Vector256<uint> a, Vector256<uint> b) =>
-                Vector256.Min(a.As<uint, T>(), b.As<uint, T>()).AsUInt32();
-
-            private static Vector256<uint> Max(Vector256<uint> a, Vector256<uint> b) =>
-                Vector256.Max(a.As<uint, T>(), b.As<uint, T>()).AsUInt32();
-
-            public static Vector256<uint> Adjacent(Vector256<uint> v)
+            public static Vector256<T> Mirror(Vector256<T> value, int width) => width switch
             {
-                var b = Avx2.Shuffle(v, 0xb1);
-                return Avx2.Blend(Min(v, b), Max(v, b), 0xaa);
+                2 => Avx2.Shuffle(value.AsUInt32(), 0xb1).As<uint, T>(),
+                4 => Avx2.Shuffle(value.AsUInt32(), 0x1b).As<uint, T>(),
+                _ => Flip(value)
+            };
+
+            public static Vector256<T> Adjacent(Vector256<T> v)
+            {
+                var b = Avx2.Shuffle(v.AsUInt32(), 0xb1).As<uint, T>();
+                return Avx2.Blend(Vector256.Min(v, b).AsUInt32(), Vector256.Max(v, b).AsUInt32(), 0xaa).As<uint, T>();
             }
 
-            public static Vector256<uint> Flip(Vector256<uint> v) =>
-                Avx2.PermuteVar8x32(v, Vector256.Create(7u, 6u, 5u, 4u, 3u, 2u, 1u, 0u));
+            public static Vector256<T> Flip(Vector256<T> v) =>
+                Avx2.PermuteVar8x32(v.AsUInt32(), Vector256.Create(7u, 6u, 5u, 4u, 3u, 2u, 1u, 0u)).As<uint, T>();
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public static Vector256<uint> Across(Vector256<uint> v, bool reverse)
+            public static Vector256<T> Across(Vector256<T> v, bool reverse)
             {
-                var b = reverse ? Avx2.Shuffle(v, 0x1b) : Avx2.Shuffle(v, 0x4e);
-                return Avx2.Blend(Min(v, b), Max(v, b), 0xcc);
+                var b = reverse ? Avx2.Shuffle(v.AsUInt32(), 0x1b).As<uint, T>() : Avx2.Shuffle(v.AsUInt32(), 0x4e).As<uint, T>();
+                return Avx2.Blend(Vector256.Min(v, b).AsUInt32(), Vector256.Max(v, b).AsUInt32(), 0xcc).As<uint, T>();
             }
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public static Vector256<uint> Halves(Vector256<uint> v, bool reverse)
+            public static Vector256<T> Halves(Vector256<T> v, bool reverse)
             {
-                var b = reverse ? Flip(v) : Avx2.Permute4x64(v.AsUInt64(), 0x4e).AsUInt32();
-                return Avx2.Blend(Min(v, b), Max(v, b), 0xf0);
+                var b = reverse ? Flip(v) : Avx2.Permute4x64(v.AsUInt64(), 0x4e).As<ulong, T>();
+                return Avx2.Blend(Vector256.Min(v, b).AsUInt32(), Vector256.Max(v, b).AsUInt32(), 0xf0).As<uint, T>();
             }
 
-            public static void Split(ref Vector256<uint> a, ref Vector256<uint> b)
+            public static void Split(ref Vector256<T> a, ref Vector256<T> b)
             {
-                var lo = Min(a, b);
-                b = Max(a, b);
+                var lo = Vector256.Min(a, b);
+                b = Vector256.Max(a, b);
                 a = lo;
             }
         }
@@ -319,6 +456,9 @@ namespace NumSharp.Backends.Sorting
         // AVX supports four doubles even on processors without AVX2 integer shuffles.
         private readonly struct DoubleLanes : ILanes<Vector256<double>>
         {
+            public static Vector256<double> Mirror(Vector256<double> v, int width) =>
+                width == 2 ? Avx.Permute(v, 5) : Flip(v);
+
             public static Vector256<double> Adjacent(Vector256<double> v)
             {
                 var b = Avx.Permute(v, 5);
@@ -351,7 +491,7 @@ namespace NumSharp.Backends.Sorting
             private static V Load(T* p) => Unsafe.ReadUnaligned<V>(p);
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            private static V SortLanes(V v)
+            internal static V SortLanes(V v)
             {
                 v = Q.Adjacent(Q.Across(Q.Adjacent(v), true));
                 if (Lanes == 4) return v;
@@ -365,7 +505,7 @@ namespace NumSharp.Backends.Sorting
             private static V Finish(V v) => Q.Adjacent(Q.Across(Q.Halves(Q.Outer(v, false), false), false));
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            private static void TwoVectors(ref V a, ref V b)
+            internal static void TwoVectors(ref V a, ref V b)
             {
                 a = SortLanes(a);
                 b = Q.Flip(SortLanes(b));
@@ -398,7 +538,7 @@ namespace NumSharp.Backends.Sorting
             // The last two inter-vector stages and the within-lane
             // comparisons are independent for each group of four vectors.
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            private static void FinishFour(T* p, V a, V b, V c, V d)
+            internal static void FinishFour(T* p, V a, V b, V c, V d)
             {
                 Q.Split(ref a, ref c);
                 Q.Split(ref b, ref d);
@@ -468,7 +608,7 @@ namespace NumSharp.Backends.Sorting
                 }
                 // AVX2 suppresses accesses to masked-off words, even at
                 // a guard page. Avoid a padded stack copy for two vectors.
-                if (typeof(V) == typeof(Vector256<uint>) && n < 16)
+                if ((typeof(V) == typeof(Vector256<uint>) || typeof(V) == typeof(Vector256<int>)) && n < 16)
                 {
                     uint* p32 = (uint*)keys;
                     var mask = Avx2.CompareGreaterThan(Vector256.Create(n), Vector256.Create(8, 9, 10, 11, 12, 13, 14, 15)).AsUInt32();
@@ -518,7 +658,7 @@ namespace NumSharp.Backends.Sorting
                     if (typeof(V) == typeof(Vector256<ushort>) && width >= 8 * Lanes)
                     {
                         block = 8 * Lanes;
-                        for (int i = 0; i < width; i += block) ShortLanes.EightVectors((ushort*)(p + i));
+                        for (int i = 0; i < width; i += block) Columns<ushort, ShortLanes>.EightVectors((ushort*)(p + i));
                     }
                     else for (int i = 0; i < width; i += block) FourVectors(p + i);
                     for (int length = 2 * block; length <= width; length *= 2)

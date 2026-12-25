@@ -30,6 +30,19 @@ def inputs(shape, dtype, op, profile):
         if profile == "late-miss":
             x[:, -1] = (info.max, info.min, info.max)
         return x
+    if profile in ("eight-bins", "bin-miss"):
+        # Both extrema of an eight-key block occur in each row. The late
+        # outlier sits after the initial, middle and last-element probes.
+        x = gen.randint(0, 8, size=shape).astype(t)
+        x += t.type(int(np.iinfo(t).max) - 7)
+        if profile == "bin-miss":
+            x[..., -2] = np.iinfo(t).min
+        return x
+    if profile == "late-special":
+        x = (gen.random_sample(shape) * 100 - 50).astype(t)
+        x[..., -2] = -0.0
+        x[..., -1] = np.nan
+        return x
     if profile == "wide" and t.kind in "iu":
         x = np.frombuffer(gen.bytes(int(np.prod(shape)) * t.itemsize), t).reshape(shape).copy()
     elif t.kind in "biu":
@@ -85,6 +98,19 @@ def cases(suite):
                 yield item((16384,), kind=k)
         elif suite == "large":
             yield item((10_000_000,))
+        elif suite == "partitions":
+            if t not in ("int32", "uint32", "float32", "float64"):
+                continue
+            numeric = t.startswith("float")
+            for n in (*range(4096, 4104), 16384, 32767, 32768, 32769):
+                for layout in ("C", "offset", "readonly", "unaligned-readonly", "align-off", "reverse"):
+                    yield item((n,), layout, profile="random" if numeric else "wide")
+                yield item((2, n), "step-unaligned", profile="wide", form="inplace")
+                yield item((2, n), "offset", "late-special" if numeric else "bin-miss",
+                           kind="stable", form="inplace")
+                yield item((3, n), "row", "wide" if numeric else "eight-bins", kind="desc")
+            for n in (131071, 131072, 131073, 1048575, 1048576, 1048577):
+                yield item((n,), "offset", "random" if numeric else "wide", kind="stable")
         elif suite == "limits":
             # Exercise private padding, the packed merge, and both sides
             # of every crossover without changing historical suite IDs.
@@ -236,7 +262,7 @@ def main():
     p.add_argument("--dll", required=True, type=Path)
     p.add_argument("--baseline", type=Path)
     p.add_argument("--trace", type=Path, help="Instrumented copy, diagnostics only")
-    p.add_argument("--suite", choices=("dense", "grid", "rows", "values", "edges", "intervals", "large", "limits"), required=True)
+    p.add_argument("--suite", choices=("dense", "grid", "rows", "values", "edges", "intervals", "large", "limits", "partitions"), required=True)
     p.add_argument("--cpus", type=int, nargs=2, required=True)
     p.add_argument("--rounds", type=int, default=0)
     p.add_argument("--ms", type=float, default=2)

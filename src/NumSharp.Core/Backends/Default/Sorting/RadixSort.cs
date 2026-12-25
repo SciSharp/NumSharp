@@ -214,6 +214,10 @@ namespace NumSharp.Backends.Sorting
                 return SortU64(keys, tmp, n, hist);
 
             ulong* src = HighWords(keys, tmp, n, hist);
+            // A collision need not be an inversion. On long value columns
+            // try bounded correction before looking up individual runs.
+            if (n is >= 131072 and <= int.MaxValue && AxisSort.TryFinishPrefix(src, (int)n))
+                return src;
             ulong* dst = src == keys ? tmp : keys;
             for (long i = 1; i < n; i++)
             {

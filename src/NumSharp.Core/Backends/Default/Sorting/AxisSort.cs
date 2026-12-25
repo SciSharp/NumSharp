@@ -121,6 +121,9 @@ namespace NumSharp.Backends.Sorting
                 SortInPlace(first, 0, kind);
                 return RepeatLine(a, ax, first, indices: false);
             }
+            if (!descending && a.ndim == 1 && a.Shape.IsContiguous && SortNetwork.PartitionEnabled(a.size) &&
+                a.typecode is NPTypeCode.Int32 or NPTypeCode.UInt32 && IsWideVector(a))
+                return SortWideVector(a);
             var res = a.copy('K');
             SortInPlace(res, ax, kind);
             return res;
@@ -678,6 +681,11 @@ namespace NumSharp.Backends.Sorting
                 // The uint input is already an ordered key column. Signed
                 // rows need only a sign flip on entry and restoration.
                 uint* values = (uint*)line;
+                if (typeof(T) == typeof(int) && SortNetwork.PartitionEnabled(n))
+                {
+                    VectorKeySort.Sort((int*)line, (int*)c->k32, (int)n);
+                    return;
+                }
                 if (typeof(T) == typeof(int)) FlipSign32(values, values, (int)n);
                 uint* sorted = SortNetwork.SortOrRadix(values, c->k32, n, 4, c->count);
                 if (typeof(T) == typeof(int)) FlipSign32(sorted, values, (int)n);
@@ -803,11 +811,21 @@ namespace NumSharp.Backends.Sorting
         /// </remarks>
         private static void SortLineF32(byte* line, LineCtx* c)
         {
+            if (c->n is 8 or 16 && c->inStride == sizeof(float) &&
+                System.Runtime.Intrinsics.X86.Avx2.IsSupported && SortNetwork.TrySingleRow((int*)line, (int)c->n))
+                return;
             if (TryMonotone<float>(line, c, strict: true)) return;
             if (c->n is >= 4096 and <= int.MaxValue && c->inStride == sizeof(float) &&
                 TryFixedPoint((float*)line, (int)c->n)) return;
             PrepareKeys(line, c, 4);
             long n = c->n; long s = c->inStride; long q = 0;
+            if (s == sizeof(float) && SortNetwork.PartitionEnabled(n) &&
+                VectorKeySort.TrySingle((float*)line, c->k32, (int)n))
+            {
+                long done = FloatValues((int*)line, (int*)c->k32, n);
+                for (long i = done; i < n; ++i) ((float*)line)[i] = FVal32(c->k32[i]);
+                return;
+            }
             long m = s == sizeof(float) ? FloatKeys((int*)line, (int*)c->k32, n, 0x7F800000) : 0;
             bool keep = c->stable;
             // FKey32(-0.0f): a -0.0 makes the raw key order wrong for the zero run, which the slower routine below fixes.
@@ -860,8 +878,10 @@ namespace NumSharp.Backends.Sorting
             if (c->n is >= 4096 and <= int.MaxValue && c->inStride == sizeof(double) &&
                 TryFixedPoint((double*)line, (int)c->n)) return;
             if (System.Runtime.Intrinsics.X86.Avx.IsSupported &&
-                (c->n is >= 8 and <= 64 || SortNetwork.WideEnabled(c->n)) &&
-                TryDoubleNetwork(line, c->inStride, (int)c->n)) return;
+                (c->n is >= 8 and <= 64 || SortNetwork.WideEnabled(c->n) ||
+                 (c->n is >= 4096 and <= 32768 && c->inStride == sizeof(double) &&
+                  System.Runtime.Intrinsics.X86.Avx2.IsSupported)) &&
+                TryDoubleNetwork(line, c)) return;
             PrepareKeys(line, c, 8);
             long n = c->n; long s = c->inStride; long q = 0;
             long m = s == sizeof(double) ? FloatKeys((long*)line, (long*)c->k64, n, 0x7FF0000000000000L) : 0;
@@ -889,7 +909,7 @@ namespace NumSharp.Backends.Sorting
             if (!keep && m < n)
                 SimdNaNTail64(line, s, n, n - m, c->k64 + m);
             ulong* r = (m is >= 121 and <= 4096 && TryTwoPass(c->k64, c->t64, (int)m, (int*)c->count)) ||
-                       (m is >= 8192 and <= 32768 && System.Runtime.Intrinsics.X86.Avx2.IsSupported &&
+                       (m is >= 8192 and <= 32768 && System.Runtime.Intrinsics.Vector128.IsHardwareAccelerated &&
                         TryWidePrefix(c->k64, c->t64, (int)m, (int*)c->count))
                 ? c->k64
                 : RadixSort.SortValues64(c->k64, c->t64, m, c->count);
