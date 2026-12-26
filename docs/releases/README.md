@@ -19,6 +19,7 @@ These notes reproduce the published [GitHub releases](https://github.com/SciShar
 
 These files have no matching published release on GitHub.
 
+- [0.82.0](RELEASE_0.82.0.md) (in preparation)
 - [0.71.0](RELEASE_0.71.0.md)
 - [0.51.0-prerelease](RELEASE_0.51.0-prerelease.md)
 - [0.4.0-alpha1](RELEASE_0.4.0-alpha1.md)

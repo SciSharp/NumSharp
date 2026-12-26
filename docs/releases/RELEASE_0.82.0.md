@@ -64,7 +64,7 @@ Improvements per input type.
 Geometric means by operation on .NET 8 and 10, each against its study’s earlier NumSharp build.
 
 | Study | Speedup | Managed bytes saved |
-| --- | ---: | ---: | 
+| --- | ---: | ---: |
 | Windows   | **5.30×** | **30.65%** |
 | Linux  | **2.67×** | **7.62%** |
 
@@ -371,7 +371,7 @@ Geometric means by operation on .NET 8 and 10, each against its study’s earlie
 - **NumSharp.Build** - `NDW032` warns when C# computes an array expression before `np.evaluate` sees it. Write `np.evaluate((NDExpr)a * b + c)` to fuse the multiply and add.
 - The expression oracle includes 22,024 statement cases covering reductions inside formulas, several results, neighbours and recurrences. The tests also run expressions printed as Python against NumPy 2.5.4.
 - CI replays the oracle at every CPU level its machines can reach - AVX-512, AVX2 at 256 and 128 bits, AVX, SSE4.2, SSE2 and no SIMD on x64, and no SIMD on Arm64. 17,011 new cases have rows long enough for every vector loop.
-- The SIMD audit covers 8,547 public overloads and exercises 60,065 cases per target. The performance records under `docs/plans` keep the paired timings, input layouts, CPU modes and oracle outcomes.
+- The SIMD audit covers 8,547 public overloads and exercises 60,065 cases per target. The [performance records](https://github.com/SciSharp/NumSharp/tree/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans) include the paired timings, input layouts, CPU modes and oracle outcomes.
 - The final sorting checks cover 10,778 cases per host and runtime. All 601 new checks match exactly. Existing differences include error text, unstable signed-zero ties and unsupported non-native byte order.
 - The final sorting build passed 332 sorting tests with SIMD on and 332 with it off on each host and runtime. The full oracle had no failures on .NET 8 or 10, with 362 passed and one skipped on Windows, 323 passed and 40 skipped on AVX Linux.
 
