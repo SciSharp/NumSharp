@@ -37,6 +37,13 @@ internal static unsafe class MatrixCopy
     {
         if (rows == 0 || cols == 0) return;
         int size = type.SizeOf();
+        // A few columns or rows are channels: the tiles below take eight at a time and move what is left one by one.
+        if (Math.Min(rows, cols) is >= 2 and <= 4)
+        {
+            long* from = stackalloc long[2] { rs, cs }, to = stackalloc long[2] { pitch, 1 }, dims = stackalloc long[2] { rows, cols };
+            if (ChannelCopy.TryCopy(src, dst, from, to, dims, 2, size))
+                return;
+        }
         // A gathered column writes just one stream. On AVX2 this wins
         // for dense 64-bit transposes in the 32 KiB to 2 MiB range when
         // rows are long or the source pitch is not a multiple of 128 B.

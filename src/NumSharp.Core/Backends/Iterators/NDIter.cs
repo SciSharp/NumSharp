@@ -4903,6 +4903,11 @@ namespace NumSharp.Backends.Iteration
                         state.GetStridesPointer(1), state.GetShapePointer(), state.NDim, dst.InternalArray.ItemLength))
                     return true;
 
+                // Two to four channels between planes and pixels, whichever axis the state has innermost.
+                if (ChannelCopy.TryCopy((byte*)state.GetDataPointer(0), (byte*)state.GetDataPointer(1), state.GetStridesPointer(0),
+                        state.GetStridesPointer(1), state.GetShapePointer(), state.NDim, dst.InternalArray.ItemLength))
+                    return true;
+
                 // General path (strided / broadcast): route through the IL StridedCastKernel —
                 // detects unit-stride innermost axis and uses Buffer.MemoryCopy per row; falls
                 // back to scalar incremental-coord inner loop when inner is also strided. Returns

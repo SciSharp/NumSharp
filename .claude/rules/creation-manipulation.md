@@ -597,6 +597,8 @@ Ported from NumPy's C (gates `Backends/AllocationGuardTests.cs`, `Manipulation/R
   `NDIter.TryCopySameType`: one block when both layouts are the same dense one; `RowCopy.TryCopy` when the last axis is
   adjacent on both sides and a row has 512 bytes or less (many rows in one loop, over the longest axis whose rows lie
   near each other: turning (16, 4, 32, 16) into (16, 32, 4, 16) takes 6 us and not 19, a 512 x 512 image of three bytes
-  0.3 ms and not 2.1); the strided kernels otherwise, one library call per longer row. Elements are bits there, so one
-  route serves every dtype. Gate: `Backends/Kernels/RowCopyTests.cs`.
+  0.3 ms and not 2.1); `ChannelCopy` when an axis of 2 to 4 is dense on one side and a long one on the other (planes to pixels and
+  back: `x.transpose(2, 0, 1)` of a 512 x 512 uint8 image takes 0.06 ms and not 1.0; also from `MatrixCopy.Copy` for a matrix with
+  so few rows or columns; AVX2, elements of 1 to 8 bytes); the strided kernels otherwise, one library call per longer row.
+  Elements are bits there, so one route serves every dtype. Gates: `Backends/Kernels/RowCopyTests.cs`, `ChannelCopyTests.cs`.
 - Gates: `copyto_full.jsonl` (zero excuses) and `Manipulation/np.copyto.NumPyPort.Test.cs`.
