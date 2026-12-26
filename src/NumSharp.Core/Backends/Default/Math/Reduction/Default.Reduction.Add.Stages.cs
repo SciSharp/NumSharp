@@ -13,6 +13,8 @@ using NumSharp.Backends.Iteration;
 //
 //   * integers, whose sums wrap and don't depend on the order; and their float64 sums while every partial sum is an integer below 2^53.
 //     The reduced axes are summed one at a time, the outermost first: its loop adds whole rows.
+//   * the other float64 sums of integers over the axes around a few kept columns: each integer is rounded first, as in NumPy's buffer,
+//     and then NumPySlabReduce adds them in NumPy's order.
 //   * float32 and float64, when the innermost run of memory is reduced. NumPy adds the pairwise sum of each such run to its output, run
 //     after run: `out += pairwise(run)`. So the runs' sums may be computed first, all of them, and then added in the iterator's order. A sum
 //     that is -0.0 comes out of the first stage as +0.0, which changes nothing: the output starts from +0.0 and adding either leaves it.
@@ -95,6 +97,12 @@ namespace NumSharp.Backends
 
                 return CopySameLayout(current, result, flags, keepdims);
             }
+
+            // Integers whose sum leaves what float64 holds exactly: NumPy rounds each on its way into the iterator's buffer and adds row after
+            // row to a few kept columns, which is the slab's loop over the rounded numbers. With the innermost axis reduced its buffers cut
+            // the pairwise sums, and only the walk knows where.
+            if (loop == NPTypeCode.Double && IntegerMaxMagnitude(type) >= 0)
+                return NumPySlabReduce.TrySum(Cast(input, NPTypeCode.Double, copy: true), result, flags, keepdims);
 
             if (type != loop || loop is not (NPTypeCode.Single or NPTypeCode.Double) || HasReversedOrBroadcastAxis(shape))
                 return false;
