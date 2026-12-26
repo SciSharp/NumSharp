@@ -15,11 +15,6 @@ These notes reproduce the published [GitHub releases](https://github.com/SciShar
 | [NumSharp 0.20.4](RELEASE_0.20.4.md) | [0.20.4](https://github.com/SciSharp/NumSharp/releases/tag/0.20.4) | 2019-10-05 |
 | [NumSharp 0.20.3](RELEASE_0.20.3.md) | [0.20.3](https://github.com/SciSharp/NumSharp/releases/tag/0.20.3) | 2019-09-28 |
 
-## Other repository notes
+## In preparation
 
-These files have no matching published release on GitHub.
-
-- [0.82.0](RELEASE_0.82.0.md) (in preparation)
-- [0.71.0](RELEASE_0.71.0.md)
-- [0.51.0-prerelease](RELEASE_0.51.0-prerelease.md)
-- [0.4.0-alpha1](RELEASE_0.4.0-alpha1.md)
+- [NumSharp 0.82.0](RELEASE_0.82.0.md)
