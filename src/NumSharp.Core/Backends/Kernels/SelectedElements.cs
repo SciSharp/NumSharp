@@ -18,6 +18,8 @@ using System.Runtime.Intrinsics.X86;
 // No element that is not selected is written, not even with the value it has: another thread may be writing it, through a mask of its
 // own. AVX2 has a store that skips lanes for elements of 4 and 8 bytes; smaller and larger ones are stored one after another.
 //
+// `a[mask] = value` is the same task with one value for all (Fill), and `a[mask] = values` with one for each selected element (Assign).
+//
 // A mask is a run of bytes, one per element, any of them but 0 being true (a bool array over somebody's bytes may hold a 2).
 // =============================================================================
 
@@ -386,6 +388,94 @@ namespace NumSharp.Backends.Kernels
                 }
 
             return packed ? selected : count;
+        }
+
+        /// <summary>
+        ///     Writes one value into the selected elements of a row.
+        /// </summary>
+        /// <param name="to">The first element, selected or not.</param>
+        /// <param name="step">The bytes from one to the next.</param>
+        /// <param name="value">The value.</param>
+        /// <param name="size">An element's bytes: 1, 2, 4, 8 or 16.</param>
+        /// <param name="mask">The mask.</param>
+        /// <param name="count">The number of elements in the row.</param>
+        internal static void Fill(byte* to, long step, byte* value, int size, byte* mask, long count)
+        {
+            switch (size)
+            {
+                case 1: Fill(to, step, *value, mask, count); return;
+                case 2: Fill(to, step, *(ushort*)value, mask, count); return;
+                case 4: Fill(to, step, *(uint*)value, mask, count); return;
+                case 8: Fill(to, step, *(ulong*)value, mask, count); return;
+                default: Fill(to, step, *(Vector128<ulong>*)value, mask, count); return;
+            }
+        }
+
+        /// <summary><see cref="Fill(byte*, long, byte*, int, byte*, long)"/> for one width.</summary>
+        /// <typeparam name="T">Bits of the width.</typeparam>
+        /// <param name="to">The first element.</param>
+        /// <param name="step">The bytes from one to the next.</param>
+        /// <param name="value">The value.</param>
+        /// <param name="mask">The mask.</param>
+        /// <param name="count">The number of elements.</param>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static void Fill<T>(byte* to, long step, T value, byte* mask, long count) where T : unmanaged
+        {
+            // A vector of the value: as many copies as 32 bytes hold, whatever the width.
+            T* copies = stackalloc T[32 / sizeof(T)];
+            for (int i = 0; i < 32 / sizeof(T); i++)
+                copies[i] = value;
+            var all = Vector256.Load((byte*)copies);
+            bool adjacent = step == sizeof(T);
+            for (long i = 0; i < count; i += 32, to += 32 * step)
+            {
+                uint bits = Bits(mask + i, count - i);
+                if (adjacent && bits == uint.MaxValue)
+                    for (int v = 0; v < sizeof(T); v++)
+                        all.Store(to + 32 * v);
+                else if (!adjacent || !Avx2.IsSupported || sizeof(T) is not (4 or 8) || count - i < 32)
+                    for (; bits != 0; bits &= bits - 1)
+                        *(T*)(to + (uint)BitOperations.TrailingZeroCount(bits) * step) = value;
+                else if (bits != 0 && sizeof(T) == 4)
+                    for (int g = 0; g < 32; g += 8, bits >>= 8)
+                        Avx2.MaskStore((uint*)to + g, Lanes4(bits & 0xFF), all.AsUInt32());
+                else if (bits != 0)
+                    for (int g = 0; g < 32; g += 4, bits >>= 4)
+                        Avx2.MaskStore((ulong*)to + g, Lanes8(bits & 15), all.AsUInt64());
+            }
+        }
+
+        /// <summary>
+        ///     Writes values that lie side by side, one per selected element, into the selected elements of a row. Reads none behind the
+        ///     last value, as <see cref="Unpack(byte*, byte*, int, byte*, long)"/> does.
+        /// </summary>
+        /// <param name="to">The first element, selected or not.</param>
+        /// <param name="step">The bytes from one to the next.</param>
+        /// <param name="values">The values: this row's first, and behind them what later rows take.</param>
+        /// <param name="left">How many values there are from <paramref name="values"/> on, at least as many as the row selects.</param>
+        /// <param name="size">An element's bytes: 1, 2, 4, 8 or 16.</param>
+        /// <param name="mask">The mask.</param>
+        /// <param name="count">The number of elements in the row.</param>
+        /// <returns>The number of values that the row took.</returns>
+        internal static long Assign(byte* to, long step, byte* values, long left, int size, byte* mask, long count)
+        {
+            if (step != size || !HasMaskedStore(size))
+                return StoreApart(to, step, values, size, mask, count, packed: true);
+            // Block by block, so that only the block with the last values is written one by one. The blocks are whole groups of 32.
+            const long block = 1024;
+            long taken = 0;
+            for (long i = 0; i < count; i += block)
+            {
+                long some = Math.Min(block, count - i), selected = Count(mask + i, some, out _, out _);
+                byte* from = values + taken * size;
+                if ((left - taken - selected) * size >= Slack)
+                    Unpack(to + i * size, from, size, mask + i, some);
+                else
+                    StoreApart(to + i * size, step, from, size, mask + i, some, packed: true);
+                taken += selected;
+            }
+
+            return taken;
         }
 
         /// <summary>The mask of a vector of eight elements of 4 bytes.</summary>

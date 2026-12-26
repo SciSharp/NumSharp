@@ -78,6 +78,11 @@ paths:
     NDIter gather lays it across the trailing block (`BroadcastMaskAcrossBlock`), and only a mask of the array's FULL
     rank is the element mask itself. `a[mask, 0:1]`, `a[mask, -1:]` and an `(n,)` mask over a strided `(n, 1)` view are
     NumPy's `(k, 1)` selections (`Selection/BooleanMaskingTests.cs` `LeadingMask_*`).
+- `a[mask] = v` with a mask whose bytes lie side by side goes through `SelectedElements.Fill` (one value) and `.Assign` (as many
+  as are selected), 32 mask bytes at a time (`Backends/Kernels/SelectedElements.cs`): a test per element mispredicts at half the
+  elements of a scattered mask, 5 ns each. An element that is not selected is never written, not even with its own value, and no
+  value behind the last one is read. A stepped mask keeps the loop with a test per element. Gate:
+  `Selection/MaskAssignmentTests.cs`, `NarrowKernelFenceTests`.
 - `NDArray.PrepareAssignedValue` (`Selection/NDArray.Indexing.AssignedValue.cs`) is NumPy's MapIter value rule for every
   index-array assignment: a value with more axes than the selection loses its leading axes (a `(1, N)` matrix row fits an
   `(N,)` selection), and a value that does not fit raises `shape mismatch: value array of shape ... could not be

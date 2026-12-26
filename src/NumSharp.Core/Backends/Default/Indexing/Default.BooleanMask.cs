@@ -305,6 +305,7 @@ namespace NumSharp.Backends
             {
                 ValPtr = (IntPtr)value.Address,
                 ValIdx = 0,
+                ValCount = value.size,
                 ElemSize = arr.dtypesize,
                 Splat = splat ? 1 : 0,
             };
@@ -447,6 +448,7 @@ namespace NumSharp.Backends
         {
             public IntPtr ValPtr;
             public long ValIdx;
+            public long ValCount;
             public int ElemSize;
             public int Splat;
         }
@@ -497,6 +499,17 @@ namespace NumSharp.Backends
                         }
                     }
                     accum.ValIdx = valIdx;
+                    return true;
+                }
+
+                // A mask whose bytes lie side by side is read 32 at a time: a test per element costs a mispredicted branch for every
+                // other one of a scattered mask.
+                if (maskStride == 1 && elemSize is 1 or 2 or 4 or 8 or 16)
+                {
+                    if (splat)
+                        SelectedElements.Fill(dstPtr, dstStride, valBase, elemSize, maskPtr, count);
+                    else
+                        accum.ValIdx = valIdx + SelectedElements.Assign(dstPtr, dstStride, valBase + valIdx * elemSize, accum.ValCount - valIdx, elemSize, maskPtr, count);
                     return true;
                 }
 
