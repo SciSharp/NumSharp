@@ -1597,7 +1597,7 @@ namespace NumSharp.Tests.Fuzz
         // have no cross-platform byte contract to hold. Windows (x64) stays the strict reference gate.
         private static void RunHostLibmCorpus(string file)
         {
-            if (Environment.GetEnvironmentVariable("UNPINNED") is null && !System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(
+            if (!System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(
                     System.Runtime.InteropServices.OSPlatform.Windows))
                 Assert.Inconclusive(
                     $"{file} is authored against the win-amd64 CRT libm (ucrtbase) and host SIMD " +
