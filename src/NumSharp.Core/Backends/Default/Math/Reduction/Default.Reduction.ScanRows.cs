@@ -119,6 +119,7 @@ namespace NumSharp.Backends
         /// <param name="multiply">True to multiply, false to add.</param>
         /// <remarks>Integer arithmetic wraps, as NumPy's loops do (C# unchecked). The scalar tail runs the same expression
         ///     with the running value as the first operand.</remarks>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void ScanRows<T>(T* src, T* dst, long outer, long n, long inner, bool multiply)
             where T : unmanaged, INumber<T>
         {

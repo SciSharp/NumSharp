@@ -987,6 +987,7 @@ namespace NumSharp.Backends
         /// values and <c>Better(x, x)</c> is false for every rule), so the overlap neither changes a best nor writes a
         /// different index.
         /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe bool FoldSlabRows<T, TRule>(T* rowFirst, long rowStride, long kFirst, long rows,
             long laneStride, int lanes, long* dst, long dstStride, T* best)
             where T : unmanaged where TRule : struct, IArgRule<T>

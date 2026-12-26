@@ -1215,6 +1215,7 @@ namespace NumSharp.Backends
         /// <param name="outer">Number of rows (outputs).</param>
         /// <param name="axisSize">Row length (≥ 2 — a size-1 axis is the copy branch).</param>
         /// <param name="dst">The C-contiguous result buffer (<paramref name="outer"/> elements).</param>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void StreamPinnedRows(ref NDExprChildStream stream, NPTypeCode childType,
             long outer, long axisSize, byte* dst)
         {
@@ -1413,6 +1414,7 @@ namespace NumSharp.Backends
         /// <param name="axisSize">Reduced axis length.</param>
         /// <param name="inner">Product of the dimensions after the reduced axis (&gt; 1).</param>
         /// <param name="dst">The C-contiguous result buffer (<c>outer·inner</c> elements).</param>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void StreamSlabs(ref NDExprChildStream stream, NPTypeCode childType,
             long outer, long axisSize, long inner, byte* dst)
         {
@@ -1479,6 +1481,7 @@ namespace NumSharp.Backends
         /// <param name="d">Accumulator lanes.</param>
         /// <param name="x">The slab's values.</param>
         /// <param name="count">Number of lanes.</param>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void AccumulateLanes<T>(T* d, T* x, long count) where T : unmanaged, INumber<T>
         {
             long i = 0;

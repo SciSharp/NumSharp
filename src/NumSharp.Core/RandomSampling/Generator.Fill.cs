@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System;
 
 namespace NumSharp
@@ -61,6 +62,7 @@ namespace NumSharp
         /// <param name="n">The number of draws.</param>
         /// <remarks>The caller holds the bit generator's lock.</remarks>
         [System.Runtime.CompilerServices.SkipLocalsInit] // the read-ahead scratch is always written before it is read
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private unsafe void FillStandardNormal(double* p, long n)
         {
             const int cap = DrawBuffer64.Capacity;

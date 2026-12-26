@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
@@ -199,6 +200,7 @@ namespace NumSharp.Backends.Kernels
 
         // 16 doubles -> 16 f16 (round-to-odd path; per-block scalar fallback when any lane is NaN).
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe long BulkDoubleToHalf(void* s, void* d, long n)
         {
             double* src = (double*)s; ushort* dst = (ushort*)d; long i = 0;
@@ -220,6 +222,7 @@ namespace NumSharp.Backends.Kernels
         // 2^31 converts faithfully. Proven 0-diff vs NumPy over 2.07M cases. Scalar uses the
         // correct C# (float)(uint).
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe long BulkUInt32ToHalf(void* s, void* d, long n)
         {
             uint* src = (uint*)s; ushort* dst = (ushort*)d; long i = 0;
@@ -237,6 +240,7 @@ namespace NumSharp.Backends.Kernels
         }
 
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe long BulkInt64ToHalf(void* s, void* d, long n)
         {
             long* src = (long*)s; ushort* dst = (ushort*)d; long i = 0;
@@ -249,6 +253,7 @@ namespace NumSharp.Backends.Kernels
             return i;
         }
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe long BulkUInt64ToHalf(void* s, void* d, long n)
         {
             ulong* src = (ulong*)s; ushort* dst = (ushort*)d; long i = 0;
@@ -266,6 +271,7 @@ namespace NumSharp.Backends.Kernels
         // returns the count handled (multiple of 16); the caller scalar-converts the tail.
 
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe long BulkSingleToHalf(void* s, void* d, long n)
         {
             float* src = (float*)s; ushort* dst = (ushort*)d; long i = 0;
@@ -278,6 +284,7 @@ namespace NumSharp.Backends.Kernels
             return i;
         }
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe long BulkInt32ToHalf(void* s, void* d, long n)
         {
             int* src = (int*)s; ushort* dst = (ushort*)d; long i = 0;
@@ -351,30 +358,41 @@ namespace NumSharp.Backends.Kernels
         private static unsafe void ConvDoubleToHalf(void* s, void* d) => *(ushort*)d = DoubleToHalfBits(*(double*)s);
 
         // ---- contiguous kernels: bulk + NumPy-faithful scalar tail ----
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastSingleToHalfContig(void* s, void* d, long n)
         { long i = BulkSingleToHalf(s, d, n); float* p = (float*)s; ushort* o = (ushort*)d; for (; i < n; i++) o[i] = SingleToHalfBits(p[i]); }
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastInt32ToHalfContig(void* s, void* d, long n)
         { long i = BulkInt32ToHalf(s, d, n); int* p = (int*)s; ushort* o = (ushort*)d; for (; i < n; i++) o[i] = SingleToHalfBits((float)p[i]); }
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastInt16ToHalfContig(void* s, void* d, long n)
         { long i = BulkInt16ToHalf(s, d, n); short* p = (short*)s; ushort* o = (ushort*)d; for (; i < n; i++) o[i] = SingleToHalfBits((float)p[i]); }
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastUInt16ToHalfContig(void* s, void* d, long n)
         { long i = BulkUInt16ToHalf(s, d, n); ushort* p = (ushort*)s; ushort* o = (ushort*)d; for (; i < n; i++) o[i] = SingleToHalfBits((float)p[i]); }
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastByteToHalfContig(void* s, void* d, long n)
         { long i = BulkByteToHalf(s, d, n); byte* p = (byte*)s; ushort* o = (ushort*)d; for (; i < n; i++) o[i] = SingleToHalfBits((float)p[i]); }
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastSByteToHalfContig(void* s, void* d, long n)
         { long i = BulkSByteToHalf(s, d, n); sbyte* p = (sbyte*)s; ushort* o = (ushort*)d; for (; i < n; i++) o[i] = SingleToHalfBits((float)p[i]); }
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastUInt32ToHalfContig(void* s, void* d, long n)
         { long i = BulkUInt32ToHalf(s, d, n); uint* p = (uint*)s; ushort* o = (ushort*)d; for (; i < n; i++) o[i] = SingleToHalfBits((float)p[i]); }
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastInt64ToHalfContig(void* s, void* d, long n)
         { long i = BulkInt64ToHalf(s, d, n); long* p = (long*)s; ushort* o = (ushort*)d; for (; i < n; i++) o[i] = Int64ToHalfBits(p[i]); }
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastUInt64ToHalfContig(void* s, void* d, long n)
         { long i = BulkUInt64ToHalf(s, d, n); ulong* p = (ulong*)s; ushort* o = (ushort*)d; for (; i < n; i++) o[i] = UInt64ToHalfBits(p[i]); }
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastDoubleToHalfContig(void* s, void* d, long n)
         { long i = BulkDoubleToHalf(s, d, n); double* p = (double*)s; ushort* o = (ushort*)d; for (; i < n; i++) o[i] = DoubleToHalfBits(p[i]); }
 
         // Every byte or sbyte is exactly representable in binary16. Except for zero,
         // the exponent is normal and the low 13 mantissa bits are zero. Remove the
         // bias difference, clamp the zero encoding back to zero and restore the sign.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void BytesToHalf128<T>(void* source, void* output, long n) where T : unmanaged
         {
             byte* s = (byte*)source;

@@ -158,6 +158,7 @@ namespace NumSharp.Backends
         /// <param name="scratch">The stream's scratch block.</param>
         /// <param name="maximumSize">The buffer size in elements (<see cref="np.getbufsize"/>) — shapes NumPy's call tiling,
         /// read only by the P rules.</param>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void StreamAxisMinMax<T, TLane>(ref NDExprChildStream stream, long outer, long K, long inner,
             T* dst, byte* scratch, long maximumSize)
             where T : unmanaged, INumber<T> where TLane : struct, NumPyMinMaxReduce.ILane<T>

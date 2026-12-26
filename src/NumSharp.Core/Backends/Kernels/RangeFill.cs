@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System;
 using System.Numerics;
 using System.Runtime.Intrinsics;
@@ -10,6 +11,7 @@ namespace NumSharp.Backends.Kernels
         // arange has already stored the first two elements with the descriptor's
         // setitem. Integer progressions are modular at the lane width, so adding
         // a vector's worth of delta gives exactly start + i * delta after wrap.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static void Integers<T>(T* dst, long n) where T : unmanaged, IBinaryInteger<T>
         {
             T delta = unchecked(dst[1] - dst[0]);
@@ -78,6 +80,7 @@ namespace NumSharp.Backends.Kernels
 
         // Only the indices advance by addition. Never accumulate the rounded
         // floating step, and keep the multiply separate from the final add.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static void Real<T>(T* dst, long n) where T : unmanaged, IFloatingPointIeee754<T>
         {
             T start = dst[0], delta = dst[1] - start;

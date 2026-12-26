@@ -894,6 +894,7 @@ namespace NumSharp.Backends
         /// <param name="ip">First element of the first group (unaligned is fine).</param>
         /// <param name="groups">Number of whole groups (8 × <see cref="Vector256{T}.Count"/> elements each) to fold.</param>
         /// <returns>The updated accumulator.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static unsafe Vector256<T> FoldGroupsTree<T, TLane>(Vector256<T> acc, T* ip, long groups)
             where T : unmanaged, INumber<T> where TLane : struct, ILane<T>
         {
@@ -1357,6 +1358,7 @@ namespace NumSharp.Backends
         /// <param name="ip">First remaining element.</param>
         /// <param name="len">Remaining element count (&gt;= 1).</param>
         /// <returns>The reduction result.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe T FinishTree<T, TLane>(Vector256<T> acc, T* ip, long len)
             where T : unmanaged, INumber<T> where TLane : struct, ILane<T>
         {

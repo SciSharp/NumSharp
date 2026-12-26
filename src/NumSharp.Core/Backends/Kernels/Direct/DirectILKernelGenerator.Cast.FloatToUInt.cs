@@ -113,12 +113,14 @@ namespace NumSharp.Backends.Kernels
                     Vector256.Store(DoubleToU64x4(Avx.ConvertToVector256Double(Vector128.Load(src + i))).AsUInt64(), dst + i);
             return i;
         }
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastDoubleToUInt64Contig(void* s, void* d, long n)
         {
             long i = BulkDoubleToUInt64(s, d, n);
             double* p = (double*)s; ulong* o = (ulong*)d;
             for (; i < n; i++) o[i] = Converts.ToUInt64(p[i]);
         }
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastSingleToUInt64Contig(void* s, void* d, long n)
         {
             long i = BulkSingleToUInt64(s, d, n);
@@ -276,6 +278,7 @@ namespace NumSharp.Backends.Kernels
         }
 
         // ---- contig kernels ----
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastDoubleToUInt32Contig(void* s, void* d, long n)
         {
             long i = BulkDoubleToUInt32(s, d, n);
@@ -283,6 +286,7 @@ namespace NumSharp.Backends.Kernels
             for (; i < n; i++) o[i] = Converts.ToUInt32(p[i]);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastSingleToUInt32Contig(void* s, void* d, long n)
         {
             long i = BulkSingleToUInt32(s, d, n);

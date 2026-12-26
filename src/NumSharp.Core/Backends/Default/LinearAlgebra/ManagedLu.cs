@@ -464,6 +464,7 @@ namespace NumSharp.Backends
             return result;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static NDArray SolveCore<T, TOps>(NDArray a, NDArray b, bool oneDim)
             where T : unmanaged
             where TOps : struct, ILuOps<T>

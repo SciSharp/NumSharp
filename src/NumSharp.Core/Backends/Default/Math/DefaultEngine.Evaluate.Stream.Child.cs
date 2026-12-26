@@ -344,6 +344,7 @@ namespace NumSharp.Backends
             /// <param name="start">The first element.</param>
             /// <param name="count">Their number.</param>
             /// <param name="dst">Where they go.</param>
+            [MethodImpl(MethodImplOptions.AggressiveOptimization)]
             private readonly void ProducePieces(long start, long count, byte* dst)
             {
                 while (count > 0)

@@ -243,6 +243,7 @@ namespace NumSharp.Backends.Sorting
 
         // Gather whole vectors using the logical stride. Stop before the
         // first exceptional vector so the existing scalar path can resume.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static long GatherSingleKeys(byte* line, long stride, uint* keys, long n)
         {
             var offsets = Vector256.Create(0, 1, 2, 3, 4, 5, 6, 7) * (int)stride;
@@ -260,6 +261,7 @@ namespace NumSharp.Backends.Sorting
 
         // Flip the sign bit on nonnegative lanes, all bits on negative lanes.
         // Stop BEFORE a vector with -0 or NaN so the scalar tail sees every exceptional value.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static long FloatKeys<T>(T* data, T* keys, long n, T infinity)
             where T : unmanaged, IBinaryInteger<T>, IMinMaxValue<T>
         {
@@ -288,6 +290,7 @@ namespace NumSharp.Backends.Sorting
             return i;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static long FloatValues<T>(T* data, T* keys, long n) where T : unmanaged, IBinaryInteger<T>, IMinMaxValue<T>
         {
             long i = 0;
@@ -781,6 +784,7 @@ namespace NumSharp.Backends.Sorting
             return true;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static void WriteCounts<T>(byte* line, LineCtx* c, ReadOnlySpan<int> counts, ulong origin)
             where T : unmanaged, IBinaryInteger<T>
         {
@@ -989,6 +993,7 @@ namespace NumSharp.Backends.Sorting
         // source while checking it, leaving all original bits intact for
         // the signed-zero and NaN paths if a later lane is exceptional.
         [SkipLocalsInit]
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static bool TryDoubleNetwork(byte* line, LineCtx* c)
         {
             int n = (int)c->n;

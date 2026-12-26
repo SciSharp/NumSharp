@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System;
 
 namespace NumSharp
@@ -383,6 +384,7 @@ namespace NumSharp
         ///     rewritten), and <c>w &gt;&gt; 11 &lt; 2**53</c> converts exactly through the signed conversion. A custom
         ///     64-bit engine returns it from its <see cref="FillDouble"/> override; the caller holds <see cref="@lock"/>.
         /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         public unsafe void FillDoubleFrom64(double* dst, long n)
         {
             var words = (ulong*)dst;
@@ -411,6 +413,7 @@ namespace NumSharp
         /// <remarks>A custom split-word engine passes its OWN pending-half fields by reference from its
         ///     <see cref="FillUInt32"/> override (the caller holds <see cref="@lock"/>); passing copies loses the half a later
         ///     <see cref="NextUInt32"/> must serve, and the stream diverges from the per-draw one.</remarks>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         public unsafe void FillUInt32From64(uint* dst, long n, ref int hasUint32, ref uint uinteger)
         {
             if (n <= 0)

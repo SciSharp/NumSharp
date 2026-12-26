@@ -659,6 +659,7 @@ namespace NumSharp.Backends
         /// <param name="maskBase">The mask's logical element 0, or null without a mask.</param>
         /// <param name="skipFirst">NumPy's skip count.</param>
         /// <param name="loop">The loop's forms.</param>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private void RunCore<T>(byte* outBase, int outSz, Conversion toLoopOut, Conversion fromLoopOut, byte* inBase, int inSz,
             Conversion toLoopIn, byte* maskBase, long skipFirst, in Loop<T> loop) where T : unmanaged
         {

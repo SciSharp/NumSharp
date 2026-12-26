@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
@@ -69,6 +70,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="shape">Shape (length <paramref name="ndim"/>).</param>
         /// <param name="ndim">Dimension count (0 copies one element).</param>
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void WordCopyStrided4B(
             void* srcV, void* dstV, long* srcStrides, long* dstStrides, long* shape, int ndim)
         {
@@ -146,6 +148,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="shape">Shape (length <paramref name="ndim"/>).</param>
         /// <param name="ndim">Dimension count (0 copies one element).</param>
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void WordCopyStrided8B(
             void* srcV, void* dstV, long* srcStrides, long* dstStrides, long* shape, int ndim)
         {

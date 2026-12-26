@@ -100,6 +100,7 @@ internal static unsafe partial class AxisSort
         return true;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static bool ResolveTiedPrefixes(ulong* sorted, ulong* full, int n)
     {
         for (int i = 1; i < n;)

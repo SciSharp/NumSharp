@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System;
 using System.Globalization;
 using System.Numerics;
@@ -305,6 +306,7 @@ namespace NumSharp
 
         // Reject NaNs, infinities and extreme finite components before they can overflow
         // a butterfly. The converted input is double or pairs of doubles even in single mode.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static bool BatchRange(NDArray src, bool single, double scale)
         {
             if (src.size == 0) return true;
@@ -705,6 +707,7 @@ namespace NumSharp
         // casts the OUTPUT to complex64/float32/float16. `half`: round reals to float16 (irfft/hfft of a
         // float16 real input); otherwise float32 (all complex outputs, and float32 real outputs). Walks the
         // result through its own offset/strides (contiguous fast path + a full odometer for a strided out=).
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static void RoundInPlace(NDArray result, bool half)
         {
             long size = result.size;

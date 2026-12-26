@@ -41,6 +41,7 @@ namespace NumSharp.Backends.Sorting
         // A fresh sort can group values in the output itself. In place,
         // group them in the existing key column first. The last scatter
         // then writes directly to the original line, including its offset.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static bool TryFloatBuckets<T>(T* source, T* stage, T* dest, int n)
             where T : unmanaged, IFloatingPointIeee754<T>
         {
@@ -147,6 +148,7 @@ namespace NumSharp.Backends.Sorting
         // For doubles, keep all 64 bits and finish ties on the original value.
         // Negative buckets have the opposite fraction order.
         [SkipLocalsInit]
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static void SortFloatBuckets<T>(T* stage, T* dest, T* tmp, int* ends, int bins)
             where T : unmanaged, IFloatingPointIeee754<T>
         {

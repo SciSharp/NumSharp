@@ -83,6 +83,7 @@ namespace NumSharp.Utilities
         // =====================================================================
         // float64 contiguous: r[i] = hypot(a[i], b[i])
         // =====================================================================
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         public static unsafe void HypotContiguousF64(double* a, double* b, double* r, long n)
         {
             long i = 0;
@@ -134,6 +135,7 @@ namespace NumSharp.Utilities
         // float32 contiguous: widen a quad to double (VCVTPS2PD), Core, narrow (VCVTPD2PS). Byte-exact
         // with NumPy's hypotf — rounding the correctly-rounded double down to float coincides with it.
         // =====================================================================
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         public static unsafe void HypotContiguousF32(float* a, float* b, float* r, long n)
         {
             long i = 0;

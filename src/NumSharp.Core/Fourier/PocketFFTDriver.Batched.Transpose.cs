@@ -243,6 +243,7 @@ namespace NumSharp
         /// <param name="buf">The batch buffer as doubles, 8 per element.</param>
         /// <param name="lines">The four rows' first elements.</param>
         /// <param name="ncopy">The elements to read per row.</param>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static void RowsGatherComplex4(double* buf, Complex** lines, long ncopy)
         {
             var a = (double*)lines[0];
@@ -280,6 +281,7 @@ namespace NumSharp
         /// <param name="buf">The batch buffer as doubles, 8 per element.</param>
         /// <param name="lines">The four rows' first elements.</param>
         /// <param name="n">The elements per row.</param>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static void RowsScatterComplex4(double* buf, Complex** lines, long n)
         {
             var a = (double*)lines[0];
@@ -337,6 +339,7 @@ namespace NumSharp
         /// <param name="buf">The batch buffer as doubles, 4 per point.</param>
         /// <param name="lines">The four rows' first points.</param>
         /// <param name="ncopy">The points to read per row.</param>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static void RowsGatherReal4(double* buf, double** lines, long ncopy)
         {
             double* a = lines[0], b = lines[1], c = lines[2], d = lines[3];
@@ -396,6 +399,7 @@ namespace NumSharp
         /// <param name="lines">The four rows' first outputs.</param>
         /// <param name="npts">The transform length.</param>
         /// <param name="half">The complex pairs between the two real terms, <c>(npts - 1) / 2</c>.</param>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static void RowsScatterHalfComplex4(double* buf, Complex** lines, long npts, long half)
         {
             var a = (double*)lines[0];

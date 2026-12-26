@@ -330,6 +330,7 @@ namespace NumSharp.Backends.Sorting
             }
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static ulong* SortU64(ulong* keys, ulong* tmp, long n, long* hist)
         {
             if (n <= 1) return keys;
@@ -352,6 +353,7 @@ namespace NumSharp.Backends.Sorting
             return src;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static long* ArgSortU64(ulong* keys, ulong* keyTmp, long* idx, long* idxTmp,
                                          long n, long* hist)
         {
@@ -381,6 +383,7 @@ namespace NumSharp.Backends.Sorting
 
         /// <summary>8-byte twin of the keyed <see cref="ArgSortU32(uint*,uint*,long*,long*,long,int,long*,out uint*)"/>:
         /// exposes the sorted-key buffer alongside the sorted index column (see that overload).</summary>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static long* ArgSortU64(ulong* keys, ulong* keyTmp, long* idx, long* idxTmp,
                                          long n, long* hist, out ulong* sortedKeys)
         {

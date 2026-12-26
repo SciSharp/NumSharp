@@ -829,6 +829,7 @@ namespace NumSharp.Backends.Sorting
         ///     ones: the m keys fill slots [0, m) and the n - m NaNs [m, n), so the two never meet. A one-element line never
         ///     reaches here (the driver leaves it untouched, as NumPy does).
         /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static void SortLineF32(byte* line, LineCtx* c)
         {
             if (c->n is 8 or 16 && c->inStride == sizeof(float) &&
@@ -915,6 +916,7 @@ namespace NumSharp.Backends.Sorting
         /// <param name="c">The line context: length, stride and the radix scratch buffers.</param>
         /// <remarks>The default kind's tail is the input NaNs in x86-simd-sort's order (<see cref="SimdNaNTail64"/>), the
         ///     stable kind's in input order; see <see cref="SortLineF32"/>.</remarks>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static void SortLineF64(byte* line, LineCtx* c)
         {
             if (TryMonotone<double>(line, c, strict: true)) return;

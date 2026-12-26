@@ -41,6 +41,12 @@ unsafe delegate void NDInnerLoopFunc(
 
 ## Shared infrastructure (`Backends/Kernels/`)
 
+- A C# LOOP OVER DATA CARRIES `[MethodImpl(MethodImplOptions.AggressiveOptimization)]`. Without it .NET compiles it unoptimized first and
+  replaces it only after 30 calls and 100 ms without new compilations, so a short program sees a loop that is three to ten times slower
+  (`np.max(x, 0)` 1.9 ms and not 0.2, `np.fft.rfft` 1.7 and not 0.6). Not for a method that is to be inlined (the attribute forbids it),
+  and not for drivers and emitters: their first call would only take longer. To find what is missing, run a workload with
+  `DOTNET_TC_CallCounting=0 DOTNET_TC_OnStackReplacement=0` (nothing is ever optimized later) under a sampling profiler and compare
+  with the list that `DOTNET_JitDisasmSummary=1` gives. Emitted kernels are always optimized.
 - `VectorMethodCache.cs`, `ScalarMethodCache.cs`: reflection caches (Vector128/256/512, Math/MathF). Where an operator of a vector is slow or
   missing the cache binds something else with the same bits, for every kernel at once: products of bytes (`ByteMultiply.Low`) and, before
   .NET 9, of 64-bit integers (`Int64Multiply.Low`), which the JIT computes lane by lane there; rounding on .NET 8 (`Avx.RoundToNearestInteger`,

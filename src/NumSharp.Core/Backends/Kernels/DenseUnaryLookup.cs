@@ -244,6 +244,7 @@ namespace NumSharp.Backends.Kernels
         ///     is worth building, so that a call cut into cache-sized pieces decides as the whole one does.</param>
         /// <param name="kernel">The ordinary loop, for what the tables leave.</param>
         /// <returns>False when the ordinary loop has to compute the whole run.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal bool TryApply(NPTypeCode input, NPTypeCode output,
             byte* src, byte* dst, long n, long total, UnaryKernel kernel)
         {

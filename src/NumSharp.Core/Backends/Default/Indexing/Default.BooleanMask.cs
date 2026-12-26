@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System;
 using System.Globalization;
 using NumSharp.Backends.Iteration;
@@ -338,6 +339,7 @@ namespace NumSharp.Backends
         /// </summary>
         private readonly struct BooleanMaskGatherKernel : INDReducingInnerLoop<BooleanMaskGatherAccumulator>
         {
+            [MethodImpl(MethodImplOptions.AggressiveOptimization)]
             public unsafe bool Execute(void** dataptrs, long* strides, long count, ref BooleanMaskGatherAccumulator accum)
             {
                 byte* srcPtr = (byte*)dataptrs[0];
@@ -461,6 +463,7 @@ namespace NumSharp.Backends
         /// </summary>
         private readonly struct BooleanMaskScatterKernel : INDReducingInnerLoop<BooleanMaskScatterAccumulator>
         {
+            [MethodImpl(MethodImplOptions.AggressiveOptimization)]
             public unsafe bool Execute(void** dataptrs, long* strides, long count, ref BooleanMaskScatterAccumulator accum)
             {
                 byte* dstPtr = (byte*)dataptrs[0];

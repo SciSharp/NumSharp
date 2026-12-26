@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System;
 
 namespace NumSharp
@@ -180,6 +181,7 @@ namespace NumSharp
         /// <param name="max">The inclusive upper bound.</param>
         /// <returns>The draw (0 without consuming the stream when <paramref name="max"/> is 0).</returns>
         /// <remarks>A 32-bit word is drawn whenever <paramref name="max"/> fits 32 bits, a 64-bit word otherwise.</remarks>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static ulong RandomInterval(BitGenerator bg, ulong max)
         {
             if (max == 0)
@@ -254,6 +256,7 @@ namespace NumSharp
         /// <param name="rng">Closed-interval range.</param>
         /// <param name="useMasked">Masked rejection (legacy) instead of Lemire.</param>
         [System.Runtime.CompilerServices.SkipLocalsInit] // the chunk scratch is always written before it is read
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void FillUInt64(BitGenerator bg, ulong* outp, long cnt, ulong off, ulong rng, bool useMasked)
         {
             if (rng == 0)
@@ -317,6 +320,7 @@ namespace NumSharp
         ///     <c>leftover &lt; rng_excl</c> pre-check only skips computing that threshold; masked: <c>w &amp; mask &lt;= rng</c>).
         ///     The engine is left exactly where the per-draw loop leaves it, buffered 32-bit half included.
         /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void Bounded32Chunk(BitGenerator bg, uint* vals, int count, uint rng, bool useMasked, uint* words)
         {
             if (rng == uint.MaxValue)
@@ -415,6 +419,7 @@ namespace NumSharp
         /// <param name="rng">Closed-interval range.</param>
         /// <param name="useMasked">Masked rejection (legacy) instead of Lemire.</param>
         [System.Runtime.CompilerServices.SkipLocalsInit] // the chunk scratch is always written before it is read
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void FillUInt32(BitGenerator bg, uint* outp, long cnt, uint off, uint rng, bool useMasked)
         {
             if (rng == 0)
@@ -445,6 +450,7 @@ namespace NumSharp
         /// <param name="off">Low bound.</param>
         /// <param name="rng">Closed-interval range.</param>
         /// <param name="useMasked">Masked rejection (legacy) instead of Lemire.</param>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void FillUInt16(BitGenerator bg, ushort* outp, long cnt, ushort off, ushort rng, bool useMasked)
         {
             uint buf = 0;
@@ -481,6 +487,7 @@ namespace NumSharp
         /// <param name="off">Low bound.</param>
         /// <param name="rng">Closed-interval range.</param>
         /// <param name="useMasked">Masked rejection (legacy) instead of Lemire.</param>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void FillUInt8(BitGenerator bg, byte* outp, long cnt, byte off, byte rng, bool useMasked)
         {
             uint buf = 0;
@@ -711,6 +718,7 @@ namespace NumSharp
         ///     Every <c>i</c> draws, and <c>i == j</c> skips only the copy — the stream consumption is NumPy's for
         ///     both the Generator's and the legacy RandomState's shuffles.
         /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static unsafe void ShuffleRaw(BitGenerator bg, byte* basePtr, long n, long strideBytes, int itemsize)
         {
             byte* buf = stackalloc byte[16]; // widest dtype (Complex/Decimal)

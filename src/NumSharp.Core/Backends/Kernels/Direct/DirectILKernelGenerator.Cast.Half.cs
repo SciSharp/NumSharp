@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
@@ -76,6 +77,7 @@ namespace NumSharp.Backends.Kernels
             var hbits = Avx2.ConvertToVector256Int32(Sse2.LoadVector128(p + ci));
             return SingleToU32x8(HalfBitsToFloat(hbits));
         }
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe long BulkHalfToUInt32(ushort* p, uint* dst, long count)
         {
             long i = 0;
@@ -83,6 +85,7 @@ namespace NumSharp.Backends.Kernels
                 Vector256.Store(HalfToUInt32x8(p, i).AsUInt32(), dst + i);
             return i;
         }
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastHalfToUInt32Contig(void* s, void* d, long n)
         {
             ushort* p = (ushort*)s; uint* dst = (uint*)d; Half* h = (Half*)s;
@@ -137,6 +140,7 @@ namespace NumSharp.Backends.Kernels
                 BitConverter.SingleToInt32Bits(BitConverter.Int32BitsToSingle((h & 0x7fff) << 13) * BitConverter.Int32BitsToSingle((254 - 15) << 23))
                 | ((h & 0x8000) << 16));
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe long BulkHalfToFloat(ushort* p, float* dst, long count)
         {
             long i = 0;
@@ -144,6 +148,7 @@ namespace NumSharp.Backends.Kernels
                 Vector256.Store(HalfBitsToFloatExact(Avx2.ConvertToVector256Int32(Sse2.LoadVector128(p + i))), dst + i);
             return i;
         }
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastHalfToFloatContig(void* s, void* d, long n)
         {
             ushort* p = (ushort*)s; float* dst = (float*)d;
@@ -182,6 +187,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="count">Element count.</param>
         /// <returns>The number of elements converted (a multiple of 8); the caller finishes the tail.</returns>
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe long BulkHalfToDouble(ushort* p, ulong* dst, long count)
         {
             long i = 0;
@@ -206,6 +212,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="s">Source float16 elements.</param>
         /// <param name="d">Destination float64 elements.</param>
         /// <param name="n">Element count.</param>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastHalfToDoubleContig(void* s, void* d, long n)
         {
             ushort* p = (ushort*)s; ulong* dst = (ulong*)d;
@@ -218,6 +225,7 @@ namespace NumSharp.Backends.Kernels
         // f16 -> u64: Giesen widen (NaN payload irrelevant: inf/nan -> 2^63 regardless) then the
         // AVX2 f64->u64 kernel. Bit-exact with Converts.ToUInt64(Half).
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe long BulkHalfToUInt64(ushort* p, ulong* dst, long count)
         {
             long i = 0;
@@ -229,6 +237,7 @@ namespace NumSharp.Backends.Kernels
             }
             return i;
         }
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastHalfToUInt64Contig(void* s, void* d, long n)
         {
             ushort* p = (ushort*)s; ulong* dst = (ulong*)d; Half* h = (Half*)s;
@@ -243,6 +252,7 @@ namespace NumSharp.Backends.Kernels
         // sign-extend i32->i64 is exact; inf/nan (cvtt -> 0x80000000, would sign-extend wrong) is
         // blended to int64.MinValue, matching NumPy / Converts.ToInt64(Half).
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe long BulkHalfToInt64(ushort* p, long* dst, long count)
         {
             long i = 0;
@@ -259,6 +269,7 @@ namespace NumSharp.Backends.Kernels
             }
             return i;
         }
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastHalfToInt64Contig(void* s, void* d, long n)
         {
             ushort* p = (ushort*)s; long* dst = (long*)d; Half* h = (Half*)s;
@@ -294,6 +305,7 @@ namespace NumSharp.Backends.Kernels
         }
 
         // 8 halves -> 8 i32.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe long BulkHalfToInt32(ushort* p, int* dst, long count)
         {
             long i = 0;
@@ -304,6 +316,7 @@ namespace NumSharp.Backends.Kernels
 
         // 16 halves -> 2x (8xi32) -> Narrow -> 16 i16.
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe long BulkHalfToShort(ushort* p, short* dst, long count)
         {
             long i = 0;
@@ -318,6 +331,7 @@ namespace NumSharp.Backends.Kernels
 
         // 32 halves -> 4x (8xi32) -> 2x Narrow(i32->i16) -> 1x Narrow(i16->i8) -> 32 i8.
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe long BulkHalfToByte(ushort* p, byte* dst, long count)
         {
             long i = 0;
@@ -335,36 +349,42 @@ namespace NumSharp.Backends.Kernels
         }
 
         // Typed contiguous kernels: SIMD bulk + NumPy-faithful scalar tail (Converts.To{X}(Half)).
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastHalfToInt32Contig(void* s, void* d, long n)
         {
             ushort* p = (ushort*)s; int* dst = (int*)d; Half* h = (Half*)s;
             long i = BulkHalfToInt32(p, dst, n);
             for (; i < n; i++) dst[i] = Converts.ToInt32(h[i]);
         }
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastHalfToSByteContig(void* s, void* d, long n)
         {
             ushort* p = (ushort*)s; sbyte* dst = (sbyte*)d; Half* h = (Half*)s;
             long i = BulkHalfToByte(p, (byte*)dst, n);
             for (; i < n; i++) dst[i] = Converts.ToSByte(h[i]);
         }
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastHalfToByteContig(void* s, void* d, long n)
         {
             ushort* p = (ushort*)s; byte* dst = (byte*)d; Half* h = (Half*)s;
             long i = BulkHalfToByte(p, dst, n);
             for (; i < n; i++) dst[i] = Converts.ToByte(h[i]);
         }
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastHalfToInt16Contig(void* s, void* d, long n)
         {
             ushort* p = (ushort*)s; short* dst = (short*)d; Half* h = (Half*)s;
             long i = BulkHalfToShort(p, dst, n);
             for (; i < n; i++) dst[i] = Converts.ToInt16(h[i]);
         }
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastHalfToUInt16Contig(void* s, void* d, long n)
         {
             ushort* p = (ushort*)s; ushort* dst = (ushort*)d; Half* h = (Half*)s;
             long i = BulkHalfToShort(p, (short*)dst, n);
             for (; i < n; i++) dst[i] = Converts.ToUInt16(h[i]);
         }
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastHalfToCharContig(void* s, void* d, long n)
         {
             ushort* p = (ushort*)s; char* dst = (char*)d; Half* h = (Half*)s;

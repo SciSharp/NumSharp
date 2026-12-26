@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System;
 using System.Collections.Concurrent;
 using System.Linq;
@@ -299,6 +300,7 @@ namespace NumSharp.Backends.Kernels
 
         // 4M f64->i32 (warm): ~1.48 ms vs NumPy 1.87 ms; vs 5.17 ms for the scalar Converts loop.
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastDoubleToInt32Contig(void* srcV, void* dstV, long count)
         {
             double* src = (double*)srcV;
@@ -323,6 +325,7 @@ namespace NumSharp.Backends.Kernels
         }
 
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastSingleToInt32Contig(void* srcV, void* dstV, long count)
         {
             float* src = (float*)srcV;
@@ -355,6 +358,7 @@ namespace NumSharp.Backends.Kernels
         // ([::-1]), and positive-strided source (a[:,::2] etc., via AVX2 gather) — and falls back
         // to the NumPy-faithful scalar Converts path for everything else. Outer dims are walked
         // with an incremental-offset odometer (element strides, matching the IL strided kernel).
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastDoubleToInt32Strided(
             void* srcV, void* dstV, long* srcStrides, long* dstStrides, long* shape, int ndim)
         {
@@ -388,6 +392,7 @@ namespace NumSharp.Backends.Kernels
         }
 
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void InnerCastDoubleToInt32(double* s, int* d, long n, long ss, long ds)
         {
             long i = 0;

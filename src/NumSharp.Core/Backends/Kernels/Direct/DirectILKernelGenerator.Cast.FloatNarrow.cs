@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
@@ -86,6 +87,7 @@ namespace NumSharp.Backends.Kernels
 
         // 32 floats -> 4x VCVTTPS2DQ (8xi32) -> 2x Narrow(i32->i16) -> 1x Narrow(i16->i8) -> 32 bytes.
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe long BulkSingleToByte(float* src, byte* dst, long count)
         {
             long i = 0;
@@ -120,6 +122,7 @@ namespace NumSharp.Backends.Kernels
 
         // 16 floats -> 2x VCVTTPS2DQ (8xi32) -> 1x Narrow(i32->i16) -> 16 shorts.
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe long BulkSingleToShort(float* src, short* dst, long count)
         {
             long i = 0;
@@ -148,6 +151,7 @@ namespace NumSharp.Backends.Kernels
         // -> 16 bytes. Stays in Vector128 lanes — cvttpd2dq yields a 4-wide Vector128<int> directly,
         // so no Vector256.Create (vinsertf128) combine is needed (that stalled the memory pipeline).
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe long BulkDoubleToByte(double* src, byte* dst, long count)
         {
             long i = 0;
@@ -169,6 +173,7 @@ namespace NumSharp.Backends.Kernels
 
         // 8 doubles -> 2x VCVTTPD2DQ (4xi32) -> 1x Narrow(i32->i16) -> 8 shorts. Vector128 lanes only.
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe long BulkDoubleToShort(double* src, short* dst, long count)
         {
             long i = 0;
@@ -191,6 +196,7 @@ namespace NumSharp.Backends.Kernels
         // Converts call (and the matched store width) differs.
         // -----------------------------------------------------------------
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastSingleToSByteContig(void* s, void* d, long n)
         {
             float* src = (float*)s; sbyte* dst = (sbyte*)d;
@@ -198,6 +204,7 @@ namespace NumSharp.Backends.Kernels
             for (; i < n; i++) dst[i] = Converts.ToSByte(src[i]);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastSingleToByteContig(void* s, void* d, long n)
         {
             float* src = (float*)s; byte* dst = (byte*)d;
@@ -205,6 +212,7 @@ namespace NumSharp.Backends.Kernels
             for (; i < n; i++) dst[i] = Converts.ToByte(src[i]);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastSingleToInt16Contig(void* s, void* d, long n)
         {
             float* src = (float*)s; short* dst = (short*)d;
@@ -212,6 +220,7 @@ namespace NumSharp.Backends.Kernels
             for (; i < n; i++) dst[i] = Converts.ToInt16(src[i]);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastSingleToUInt16Contig(void* s, void* d, long n)
         {
             float* src = (float*)s; ushort* dst = (ushort*)d;
@@ -219,6 +228,7 @@ namespace NumSharp.Backends.Kernels
             for (; i < n; i++) dst[i] = Converts.ToUInt16(src[i]);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastSingleToCharContig(void* s, void* d, long n)
         {
             float* src = (float*)s; char* dst = (char*)d;
@@ -226,6 +236,7 @@ namespace NumSharp.Backends.Kernels
             for (; i < n; i++) dst[i] = Converts.ToChar(src[i]);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastDoubleToSByteContig(void* s, void* d, long n)
         {
             double* src = (double*)s; sbyte* dst = (sbyte*)d;
@@ -233,6 +244,7 @@ namespace NumSharp.Backends.Kernels
             for (; i < n; i++) dst[i] = Converts.ToSByte(src[i]);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastDoubleToByteContig(void* s, void* d, long n)
         {
             double* src = (double*)s; byte* dst = (byte*)d;
@@ -240,6 +252,7 @@ namespace NumSharp.Backends.Kernels
             for (; i < n; i++) dst[i] = Converts.ToByte(src[i]);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastDoubleToInt16Contig(void* s, void* d, long n)
         {
             double* src = (double*)s; short* dst = (short*)d;
@@ -247,6 +260,7 @@ namespace NumSharp.Backends.Kernels
             for (; i < n; i++) dst[i] = Converts.ToInt16(src[i]);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastDoubleToUInt16Contig(void* s, void* d, long n)
         {
             double* src = (double*)s; ushort* dst = (ushort*)d;
@@ -254,6 +268,7 @@ namespace NumSharp.Backends.Kernels
             for (; i < n; i++) dst[i] = Converts.ToUInt16(src[i]);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastDoubleToCharContig(void* s, void* d, long n)
         {
             double* src = (double*)s; char* dst = (char*)d;
@@ -333,6 +348,7 @@ namespace NumSharp.Backends.Kernels
 
         // f32 -> i8/u8: 32-wide (4x VPGATHERDD+cvtt -> 2-level Narrow) + 8-wide mop-up + cvtt tail.
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void FusedGatherSingleToByte(void* srcV, void* dstV, long* srcStrides, long* dstStrides, long* shape, int ndim)
         {
             byte* src = (byte*)srcV; byte* dst = (byte*)dstV;
@@ -383,6 +399,7 @@ namespace NumSharp.Backends.Kernels
 
         // f32 -> i16/u16/char: 16-wide (2x VPGATHERDD+cvtt -> 1x Narrow) + 8-wide mop-up + cvtt tail.
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void FusedGatherSingleToShort(void* srcV, void* dstV, long* srcStrides, long* dstStrides, long* shape, int ndim)
         {
             byte* src = (byte*)srcV; byte* dst = (byte*)dstV;
@@ -431,6 +448,7 @@ namespace NumSharp.Backends.Kernels
 
         // f64 -> i8/u8: 16-wide (4x VPGATHERQQ+cvttpd -> 2-level Narrow) + 4-wide mop-up + cvtt tail.
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void FusedGatherDoubleToByte(void* srcV, void* dstV, long* srcStrides, long* dstStrides, long* shape, int ndim)
         {
             byte* src = (byte*)srcV; byte* dst = (byte*)dstV;
@@ -475,6 +493,7 @@ namespace NumSharp.Backends.Kernels
 
         // f64 -> i16/u16/char: 8-wide (2x VPGATHERQQ+cvttpd -> 1x Narrow) + 4-wide mop-up + cvtt tail.
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void FusedGatherDoubleToShort(void* srcV, void* dstV, long* srcStrides, long* dstStrides, long* shape, int ndim)
         {
             byte* src = (byte*)srcV; byte* dst = (byte*)dstV;
@@ -573,6 +592,7 @@ namespace NumSharp.Backends.Kernels
         private static unsafe void StridedDoubleToChar(void* s, void* d, long* ss, long* ds, long* sh, int nd)
         { if (UseFusedGather(ss, ds, nd)) FusedGatherDoubleToShort(s, d, ss, ds, sh, nd); else StridedNarrowDriver(s, d, ss, ds, sh, nd, 8, 2, &BulkDoubleToShortV, &ConvDoubleToChar); }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void StridedNarrowDriver(
             void* srcV, void* dstV, long* srcStrides, long* dstStrides, long* shape, int ndim,
             int srcSize, int dstSize,

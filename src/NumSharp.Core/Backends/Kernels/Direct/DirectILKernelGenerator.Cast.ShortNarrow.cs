@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
@@ -29,6 +30,7 @@ namespace NumSharp.Backends.Kernels
 
         // 32 contiguous u16 -> 32 contiguous bytes (truncate low byte), 32-wide.
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe long BulkShortToByte(void* s, void* d, long n)
         {
             ushort* src = (ushort*)s; byte* dst = (byte*)d; long i = 0;
@@ -41,6 +43,7 @@ namespace NumSharp.Backends.Kernels
             return i;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastShortToByteContig(void* s, void* d, long n)
         {
             long i = BulkShortToByte(s, d, n);

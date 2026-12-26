@@ -262,6 +262,7 @@ namespace NumSharp.Fourier
         /// <param name="ch">Output.</param>
         /// <param name="wa">The pass's interleaved twiddles (null for the plan's last factor, whose
         ///     <c>ido</c> is 1), shared by every lane.</param>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static void Radf4(long ido, long l1, Vector<TS>* cc, Vector<TS>* ch, TS* wa)
         {
             long hstride = ido * l1;

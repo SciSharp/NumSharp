@@ -133,6 +133,7 @@ namespace NumSharp
         ///     chains every draw to the previous one, while the four jumps are independent, so the multiplier throughput —
         ///     not the chain — bounds the loop (~2x). Arithmetic mod 2**128 is exact, so the words are the sequential ones.
         /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         public override unsafe void FillUInt64(ulong* dst, long n)
         {
             ulong sh = _stateHi, sl = _stateLo, ih = _incHi, il = _incLo;

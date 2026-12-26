@@ -708,6 +708,7 @@ namespace NumSharp.Fourier
         /// <param name="wa">The pass's twiddles.</param>
         /// <typeparam name="D">The direction (<see cref="FftForward"/> or <see cref="FftBackward"/>): a type, so each
         ///     direction compiles to its own branch-free loops.</typeparam>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static void Pass8<D>(long ido, long l1, C* cc, C* ch, Tw<TS>* wa)
             where D : struct, IFftDirection
         {
@@ -1223,6 +1224,7 @@ namespace NumSharp.Fourier
         /// <param name="resultMayStayInScratch">True lets an odd number of passes leave the result in
         ///     <paramref name="ch"/>; see the bool overload.</param>
         /// <returns>The buffer holding the result: <paramref name="c"/>, or <paramref name="ch"/> when allowed.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static C* PassAll<D>(ICfftpData<TS> plan, C* c, C* ch, TS fct, bool resultMayStayInScratch = false)
             where D : struct, IFftDirection
         {

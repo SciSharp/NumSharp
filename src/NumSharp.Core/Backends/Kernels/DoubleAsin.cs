@@ -203,6 +203,7 @@ internal static unsafe class DoubleAsin
     internal static bool SupportsAcos => Supported &&
         (Avx512DQ.IsSupported && OperatingSystem.IsLinux() || DoubleAngleFour.UnfusedLinux || DoubleAngleFour.WindowsArc);
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     internal static bool TryAcos(double* src, double* dst, long count, bool first = true)
     {
         if (DoubleAngleFour.UnfusedLinux || OperatingSystem.IsWindows())

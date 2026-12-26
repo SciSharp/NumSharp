@@ -195,6 +195,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="block">The block, whose first row is filled.</param>
         /// <param name="rowBytes">A row's bytes.</param>
         /// <param name="rows">The rows of the block, the first one among them.</param>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static void Repeat(byte* block, long rowBytes, long rows)
         {
             // Each copy doubles what there is, up to a piece that stays in the first-level cache.

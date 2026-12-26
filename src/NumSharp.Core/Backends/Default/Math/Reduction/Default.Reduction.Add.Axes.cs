@@ -404,6 +404,7 @@ namespace NumSharp.Backends
         ///     switched off (<see cref="DirectILKernelGenerator.Enabled"/>, the debugging switch NDIter's 2-D route obeys
         ///     too): the per-row inner-loop calls are the baseline route, the same bytes.
         /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static void DoubleBinaryRows(double* o, long os, double* x, long xs, long xRowStride, long rows, long n)
         {
             if (os == 1 && (xs == 1 || xs == -1) && DirectILKernelGenerator.Enabled)

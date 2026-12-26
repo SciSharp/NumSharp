@@ -352,6 +352,7 @@ namespace NumSharp
         /// <param name="ncopy">The points read per line.</param>
         /// <param name="n">The transform length.</param>
         /// <param name="s">The operand's axis stride, in elements.</param>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static void SweepGatherComplex<TS>(FftBatch<TS>.C* bufs, Complex* p0, int groups, int w, long ncopy, long n, long s)
             where TS : unmanaged, IBinaryFloatingPointIeee754<TS>
         {
@@ -380,6 +381,7 @@ namespace NumSharp
         /// <param name="w">The register width.</param>
         /// <param name="n">The points per line.</param>
         /// <param name="s">The output's axis stride, in elements.</param>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static void SweepScatterComplex<TS>(FftBatch<TS>.C* bufs, Complex* p0, int groups, int w, long n, long s)
             where TS : unmanaged, IBinaryFloatingPointIeee754<TS>
         {
