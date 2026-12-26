@@ -788,6 +788,8 @@ namespace NumSharp.Backends.Unmanaged
         /// <summary>
         ///     Fills the contents of this span with the given value.
         /// </summary>
+        /// <param name="value">What every element becomes, however many there are (until 2026-12 a block of 2^32 elements or more was
+        ///     filled only as far as its count's lower 32 bits said).</param>
         [MethodImpl(OptimizeAndInline)]
         public void Fill(T value)
         {
@@ -803,7 +805,7 @@ namespace NumSharp.Backends.Unmanaged
             else
             {
                 // Do all math as nuint to avoid unnecessary 64->32->64 bit integer truncations
-                UInt64 length = (uint)Count;
+                UInt64 length = (ulong)Count;
                 if (length == 0)
                     return;
 

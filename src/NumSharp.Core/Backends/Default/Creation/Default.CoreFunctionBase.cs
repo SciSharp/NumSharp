@@ -5,6 +5,7 @@ using System;
 using System.Globalization;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
 using NumSharp.Utilities;
 
 namespace NumSharp.Backends
@@ -421,7 +422,7 @@ namespace NumSharp.Backends
                     unsafe
                     {
                         var addr = (double*)ret.Address;
-                         for (long i = 0; i < num; i++) addr[i] = Converts.ToDouble(Sample(i));
+                         for (long i = LinspaceInVectors(addr, null, num, start, step); i < num; i++) addr[i] = Converts.ToDouble(Sample(i));
                     }
 
                     // One sample with the endpoint: NumPy's div is 0, so it takes the rebinding `y = y * delta` branch
@@ -444,7 +445,7 @@ namespace NumSharp.Backends
                     unsafe
                     {
                         var addr = (float*)ret.Address;
-                         for (long i = 0; i < num; i++) addr[i] = Converts.ToSingle(Sample(i));
+                         for (long i = LinspaceInVectors(null, addr, num, start, step); i < num; i++) addr[i] = Converts.ToSingle(Sample(i));
                     }
 
                     return ret;
@@ -472,6 +473,39 @@ namespace NumSharp.Backends
 	            default:
 		            throw new NotSupportedException();
             }
+        }
+
+        /// <summary>The first samples of a ramp, <c>i * step + start</c>, eight at a time.</summary>
+        /// <param name="to">Receives them as float64, or null.</param>
+        /// <param name="toSingle">Receives them rounded to float32, when <paramref name="to"/> is null.</param>
+        /// <param name="num">The samples of the whole ramp.</param>
+        /// <param name="start">The first end.</param>
+        /// <param name="step">The step.</param>
+        /// <returns>How many were written. It is never all of them: the last sample can be the other end itself, and the caller goes on
+        ///     with <see cref="LinspaceValue"/>. 0 when that takes another formula than this one (no step, or one that is 0), and when an end
+        ///     is infinite or a NaN, because which of two NaNs a sum keeps depends on the order of the operands.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe long LinspaceInVectors(double* to, float* toSingle, long num, double start, double step)
+        {
+            if (!Vector256.IsHardwareAccelerated || step == 0 || !double.IsFinite(step) || !double.IsFinite(start))
+                return 0;
+            // The indices as float64: exact up to 2^53, like the ones that NumPy's arange gives. Two roundings a sample, as NumPy's
+            // `y * step` and `y += start` have; a fused multiply-add would have one.
+            Vector256<double> four = Vector256.Create(4.0), eight = Vector256.Create(8.0), at = Vector256.Create(0.0, 1, 2, 3), by = Vector256.Create(step), from = Vector256.Create(start);
+            long i = 0;
+            for (; i + 8 < num; i += 8, at += eight)
+            {
+                Vector256<double> first = at * by + from, second = (at + four) * by + from;
+                if (to != null)
+                {
+                    first.Store(to + i);
+                    second.Store(to + i + 4);
+                }
+                else
+                    Vector256.Narrow(first, second).Store(toSingle + i);
+            }
+
+            return i;
         }
 
         /// <inheritdoc />
