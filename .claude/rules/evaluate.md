@@ -68,9 +68,13 @@ are pinned in `NDEvaluateTests.cs`. After a change to the engine, run random exp
   See `NDExprPublicSurfaceTests`, `NDExprGradientTests`, `NDExprGradientEdgeTests` and `NDExprReverseRuleTests`.
 - Snapshot `wrt` before the pass. Validate each rule as it is copied. A reshape, broadcast or transpose must
   validate, key and execute with the same private copy of its dimensions or permutation.
-- Keep user callbacks on the calling thread. A caller may hold a lock the rule needs. Use `NDExprStack.WithRoom`
-  for individual recursive walks with fresh state on retry. Wrapping the entire reverse pass can run a callback
-  twice or wait on its own caller. Cast rule contributions before accumulating them so masks add numerically.
+- Keep user callbacks on the calling thread. A caller may hold a lock the rule needs. Scan construction and
+  reverse mode use `NDExprSharedNodes.PostOrder` for iterative walks over public operands. These walks detect
+  cycles and propagate visitor exceptions. Reserve `NDExprStack.WithRoom` for retryable internal passes.
+  Cast rule contributions before accumulating them so masks add numerically.
+- A delegate can reenter the same compiled expression. Keep the active integer mean buffer out of the thread
+  cache through the last block. Snapshot positional and output lists that later statements, deferred copies or
+  exception cleanup will read after a delegate runs. See `NDExprNestedCallbackTests`.
 
 ## Consumer-defined expressions
 
@@ -82,7 +86,9 @@ are pinned in `NDEvaluateTests.cs`. After a change to the engine, run random exp
   `NDExprContent.Extension` lets native graphs bypass the weak tables. A scan numbers its step before differentiation,
   so `BindScanGradient` maps both the rule inputs and the callback result to that step. Use `ScanLeaf` for arrays and
   `Prev`, and the completed `Rebuilt` map for intermediate expressions. A hoisted operand retains its own rules.
-  The callback runs during differentiation and gets a fresh binding context on every call.
+  The callback runs during differentiation and gets a fresh binding context on every call. Carry `ScanLeaf`
+  through the contribution and the return to array operands so higher derivatives retain nested rules.
+  Only the step's own numbered leaves may refer to its inputs. A callback's `Input(0)` can otherwise alias `Prev`.
 - See `NDExprInheritanceTests` and `examples/NDExprExtensions.cs` for C# 14 static extensions on `NDExpr` and `np`.
 
 ## Nodes: one value, however many read it

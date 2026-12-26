@@ -17,11 +17,10 @@ public abstract partial class NDExpr
     private sealed partial class ReversePass
     {
         private readonly E _root;
-        private readonly Shape[] _inputShapes;          // of numbered inputs, for the body of a scan
+        private readonly InputNode[] _stepInputs;      // numbered inputs of one scan body
         private readonly NPTypeCode[] _inputTypes;
-        private readonly List<E> _order;                // operands before what reads them, leaves left out
-        private readonly Dictionary<E, Shape> _shapes = new(ReferenceEqualityComparer.Instance);
-        private readonly Stack<(E Parent, int Next)> _pendingShapes = new();
+        private readonly List<E> _order = new();       // operands before what reads them, leaves left out
+        private readonly NDExprSharedNodes.PostOrder<Shape> _shapes;
         private readonly Dictionary<E, E> _adjoints = new(ReferenceEqualityComparer.Instance);
         private readonly Dictionary<object, E> _ofLeaves = new(LeafKeys.Instance);
         private readonly Dictionary<object, List<Repeated>> _repeated = new(LeafKeys.Instance);   // gradients that still have to be summed
@@ -32,14 +31,14 @@ public abstract partial class NDExpr
 
         /// <summary>Starts a walk.</summary>
         /// <param name="root">What is differentiated.</param>
-        /// <param name="inputShapes">The shapes of its numbered inputs, or null when its leaves are arrays.</param>
+        /// <param name="stepInputs">Its scalar step inputs, or null when its leaves are arrays.</param>
         /// <param name="inputTypes">Their dtypes, or null.</param>
-        public ReversePass(E root, Shape[] inputShapes, NPTypeCode[] inputTypes)
+        public ReversePass(E root, InputNode[] stepInputs, NPTypeCode[] inputTypes)
         {
             _root = root;
-            _inputShapes = inputShapes;
+            _stepInputs = stepInputs;
             _inputTypes = inputTypes;
-            _order = root.IsLeaf ? new List<E>() : NDExprStack.WithRoom(() => NDExprSharedNodes.OperandsFirst(root, out _));
+            _shapes = new(ResolveShape);
         }
 
         /// <summary>Two leaves are one variable when they read the same array, or have the same number.</summary>
@@ -82,10 +81,11 @@ public abstract partial class NDExpr
                     _reached.Add(variable);
             }
 
+            // Only the forward graph belongs in the order, never a VJP seed or a contribution.
+            var shape = _shapes.Resolve(_root, _order);
             RefuseViewsOfVariables();
             if (!isPartial)
             {
-                var shape = ShapeOf(_root);
                 if (!IsFloating(TypeOf(_root)))
                     throw new NotSupportedException("A gradient requires a real floating-point output.");
                 if (seed is not null && !ShapeOf(seed).dimensions.AsSpan().SequenceEqual(shape.dimensions))
@@ -190,51 +190,30 @@ public abstract partial class NDExpr
         /// <param name="node">The node, one of the result's or of a gradient's.</param>
         /// <returns>The shape.</returns>
         /// <exception cref="NotSupportedException">The operands do not fit together; the evaluation says it in NumPy's words.</exception>
-        private Shape ShapeOf(E node)
+        private Shape ShapeOf(E node) => _shapes.Resolve(node);
+
+        private Shape ResolveShape(E node, Shape[] operands)
         {
-            // A VJP seed or a newly generated gradient can be much deeper than the forward
-            // graph. Resolve each shape once, without spending one call frame per operand.
-            int next = 0;
-            while (true)
+            if (node is ArrayNode array)
+                return new Shape(array.Array.Shape.dimensions, copy: false);
+            if (node is InputNode input)
             {
-                if (!_shapes.TryGetValue(node, out var known))
-                {
-                    while (next < node.OperandCount && _shapes.ContainsKey(node.OperandAt(next)))
-                        next++;
-                    if (next < node.OperandCount)
-                    {
-                        _pendingShapes.Push((node, next + 1));
-                        node = node.OperandAt(next);
-                        next = 0;
-                        continue;
-                    }
-                    known = _shapes[node] = ResolveShape(node);
-                }
-                if (!_pendingShapes.TryPop(out var parent))
-                    return known;
-                (node, next) = parent;
+                CheckStepInput(input, _stepInputs);
+                return Shape.NewScalar();
             }
+            if (node.IsLeaf)
+                return Shape.NewScalar();
+            if (!node.TryShapeOver(operands, out var shape))
+                throw new NotSupportedException($"The operands of {node} do not go together: {string.Join(", ", operands.Select(o => GradientArrayFunction.Tuple(o.dimensions)))}.");
+            return shape;
         }
 
-        private Shape ResolveShape(E node)
+        // A positional leaf returned by a callback must not silently alias a numbered
+        // input of the step, even when its index is in range.
+        private static void CheckStepInput(InputNode input, InputNode[] stepInputs)
         {
-            Shape shape;
-            if (node is ArrayNode array)
-                shape = new Shape(array.Array.Shape.dimensions, copy: false);
-            else if (node is InputNode input)
-                shape = _inputShapes[input.Index];
-            else if (node.IsLeaf)
-                shape = Shape.NewScalar();
-            else
-            {
-                var operands = new Shape[node.OperandCount];
-                for (int i = 0; i < operands.Length; i++)
-                    operands[i] = _shapes[node.OperandAt(i)];
-                if (!node.TryShapeOver(operands, out shape))
-                    throw new NotSupportedException($"The operands of {node} do not go together: {string.Join(", ", operands.Select(o => GradientArrayFunction.Tuple(o.dimensions)))}.");
-            }
-
-            return shape;
+            if (stepInputs is null || input.Index >= stepInputs.Length || !ReferenceEquals(stepInputs[input.Index], input))
+                throw new NotSupportedException("A gradient contribution cannot introduce a positional input.");
         }
 
         /// <summary>The dtype of a node of the result.</summary>

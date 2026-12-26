@@ -65,8 +65,9 @@ public abstract partial class NDExpr
         }
         if (loss is ArrayNode && !identity)
             throw new ArgumentException("The loss is an array with no recorded operations. Build the loss as an NDExpr before evaluating it.", nameof(loss));
-        // Never move or retry the caller's callbacks. Only the individual recursive walks
-        // inside the pass can start over on a larger stack.
+        // A reverse callback may start another pass, even on this same graph. At the runtime
+        // stack limit stop here: retrying the callback on a different thread could deadlock.
+        NDExprStack.Descend();
         return new ReversePass(loss, null, null).Run(seed, wrt, isPartial: false);
     }
 

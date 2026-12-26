@@ -218,6 +218,64 @@ namespace NumSharp.Backends.Iteration
         }
 
         /// <summary>
+        /// Computes one value per node on the caller's thread. Unlike a compiler pass over a bound
+        /// graph, visiting a subclass's operands can run consumer code. It cannot be retried on a
+        /// thread with a larger stack, even when a callback throws InsufficientExecutionStackException.
+        /// </summary>
+        internal sealed class PostOrder<T>(Func<NDExpr, T[], T> compute) where T : struct
+        {
+            // Null marks the current path. A completed shared operand can be read any number of times.
+            private readonly Dictionary<NDExpr, T?> _values = new(ReferenceEqualityComparer.Instance);
+            private readonly Stack<(NDExpr Node, T[] Operands, int Next)> _pending = new();
+
+            /// <summary>Read a result during binding, without invoking the caller's operand visitors again.</summary>
+            internal T this[NDExpr node] => _values.TryGetValue(node, out var value) && value.HasValue ? value.Value
+                : throw new InvalidOperationException("An expression must expose its definition as an operand.");
+
+            /// <summary>Resolve the root and optionally collect its non-leaves in evaluation order.</summary>
+            internal T Resolve(NDExpr node, List<NDExpr> order = null)
+            {
+                if (_values.TryGetValue(node, out var known))
+                    return known.Value;
+
+                int next = 0;
+                T[] operands = null;
+                while (true)
+                {
+                    if (operands is null)
+                    {
+                        _values.Add(node, null);
+                        operands = node.IsLeaf ? Array.Empty<T>() : new T[node.OperandCount];
+                    }
+                    if (next < operands.Length)
+                    {
+                        var child = node.OperandAt(next) ?? throw new InvalidOperationException("An expression operand cannot be null.");
+                        if (_values.TryGetValue(child, out var value))
+                        {
+                            operands[next++] = value ?? throw new InvalidOperationException("An expression cannot contain an operand cycle.");
+                            continue;
+                        }
+
+                        _pending.Push((node, operands, next));
+                        node = child;
+                        operands = null;
+                        next = 0;
+                        continue;
+                    }
+
+                    var result = compute(node, operands);
+                    _values[node] = result;
+                    if (!node.IsLeaf)
+                        order?.Add(node);
+                    if (!_pending.TryPop(out var parent))
+                        return result;
+                    (node, operands, next) = parent;
+                    operands[next++] = result;
+                }
+            }
+        }
+
+        /// <summary>
         ///     Every node of an expression but its leaves, once, each after the nodes it reads. Walked backwards it gives each
         ///     node after its readers.
         /// </summary>

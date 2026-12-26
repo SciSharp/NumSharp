@@ -137,6 +137,9 @@ namespace NumSharp
             if (@out is not null && @out.Length != exprs.Length)
                 throw new ValueError(FormattableString.Invariant(
                     $"np.evaluate: out= must have one entry per expression, null for a fresh result ({exprs.Length} expressions, {@out.Length} entries)."));
+            // Keep each binding stable across callbacks and the final copies into out=.
+            operands = (NDArray[])operands?.Clone();
+            @out = (NDArray[])@out?.Clone();
             NDExpr together = new TupleNode((NDExpr[])exprs.Clone()).ExpandExtensions();
             if (NDExprStack.WithRoom(() => NDExprSharedNodes.CallsReadByStatements(together, static node => node is TupleNode)) is not null)
             {
@@ -176,6 +179,9 @@ namespace NumSharp
         [NDScoped]
         private static NDArray WithClass(NDExpr expr, NDArray[] operands, NDArray @out, NDArray where, DType dtype, string casting, char order)
         {
+            // A reduction can call a delegate before OverItsStatements binds later inputs.
+            if (operands is not null && expr.Holds(NDExprContent.Call))
+                operands = (NDArray[])operands.Clone();
             bool hasKeywords = where is not null || dtype is not null || order is not ('K' or 'k');
             bool ofAClass = MayHoldAnOperatorOfAClass(expr, operands);
             if (ofAClass || NDExprStatementPlan.ReducesInside(expr) || expr.Holds(NDExprContent.ArrayFunction) && (expr is not ArrayFunctionNode { Function.IsNumSharpsOwn: false } || hasKeywords))

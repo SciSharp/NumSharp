@@ -157,6 +157,10 @@ Contributions are converted to the variable's floating dtype before paths are ad
 
 Inside `NDExpr.Scan`, a reverse rule sees the value of `Definition` at the current step. For example, suppose the definition is `NDExpr.Prev + x` and the override returns `upstream * Definition`. For input `[1, 2, 3]` and initial value zero, the scan produces `[1, 3, 6]`. Differentiating the sum with that custom rule gives `[22, 21, 6]`. Working backwards, the last step contributes 6, the middle step contributes `3 * (1 + 6)`, and the first contributes `1 * (1 + 21)`.
 
+A scan rule can return another subclass or use `NDExpr.StopGradient`. Later derivatives honor those rules. Use the original symbolic inputs, `Definition` or `NDExpr.Prev` to refer to step values. Introducing a new `NDExpr.Input(i)` in a reverse rule raises `NotSupportedException`.
+
+A callback can evaluate the same compiled expression again. Each call has its own working storage. Keep shared input arrays alive and use separate output buffers for concurrent writes.
+
 The subclass contract is symbolic. Use `NDExpr.Call` in a definition for a scalar function that needs your own code. An override of the low-level IL emission methods does not replace the definition used by `np.evaluate`.
 
 Run the complete example from the repository root with the .NET 10 SDK.

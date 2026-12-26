@@ -72,7 +72,8 @@ public abstract partial class NDExpr
                 {
                     KeepsLeaves = true,
                     NodeInstead = StepNode,
-                    LeafRewrite = stepLeaf
+                    LeafRewrite = stepLeaf,
+                    ScanLeaf = stepLeaf
                 }));
             });
         }

@@ -215,12 +215,23 @@ public abstract partial class NDExpr
             var before = E.Shift(y, 1, axis, fill: initDims.Count == 0 ? init : E.Reshape(init, initDims.ToArray()));
 
             var types = Enumerable.Range(0, inputs).Select(i => i == scan.Carried ? TypeOf(y) : TypeOf(Operand(i))).ToArray();
-            var factors = new ReversePass(scan.Body, Enumerable.Repeat(Shape.NewScalar(), inputs).ToArray(), types)
-                .Run(null, Enumerable.Range(0, inputs).Select(i => (E)E.Input(i)).ToArray(), isPartial: true);
+            var factors = new ReversePass(scan.Body, scan.StepInputs, types)
+                .Run(null, scan.StepInputs, isPartial: true);
+            // A callback can return an expression with reverse rules of its own. Carry them
+            // back to the array graph so a later derivative sees the same edges.
+            E Restore(E leaf)
+            {
+                if (leaf is not InputNode read)
+                    return null;
+                CheckStepInput(read, scan.StepInputs);
+                return read.Index == scan.Carried ? before : Operand(read.Index);
+            }
+
             E Factor(int input) => NDExprStack.WithRoom(() => factors[input]?.BindArrays(new NDExprBindContext
             {
                 KeepsLeaves = true,
-                LeafRewrite = leaf => leaf is InputNode read ? read.Index == scan.Carried ? before : Operand(read.Index) : null
+                LeafRewrite = Restore,
+                ScanLeaf = Restore
             }));
 
             E back = InFull(g, y), step = Factor(scan.Carried);
