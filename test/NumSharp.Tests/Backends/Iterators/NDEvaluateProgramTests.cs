@@ -339,7 +339,7 @@ namespace NumSharp.Tests.Backends.Iterators
             var root = NDExpr.Greater((NDExpr)a * 2.0, 5.0);
 
             var vector = root.GetProgram(null);
-            Assert.IsFalse(vector.ForcedScalar);
+            Assert.IsFalse(vector.Kernels == NDExprKernels.ByElement);
             var rv = np.evaluate(root);
 
             NDExprProgram scalar;
@@ -353,12 +353,12 @@ namespace NumSharp.Tests.Backends.Iterators
             finally { NDExpr.ForceScalar = false; }
 
             Assert.AreNotSame(vector, scalar, "a program compiled under the scalar hook must not serve the vector mode");
-            Assert.IsTrue(scalar.ForcedScalar);
+            Assert.IsTrue(scalar.Kernels == NDExprKernels.ByElement);
             AssertSameArray(rv, rs);
 
             var again = root.GetProgram(null);
             Assert.AreNotSame(scalar, again);
-            Assert.IsFalse(again.ForcedScalar);
+            Assert.IsFalse(again.Kernels == NDExprKernels.ByElement);
         }
 
         // =====================================================================

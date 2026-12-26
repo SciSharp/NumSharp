@@ -1,4 +1,5 @@
 using System;
+using System.Reflection;
 using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
@@ -429,7 +430,9 @@ namespace NumSharp.Tests.Backends.Iterators
             }
 
             using var scope = new AssertionScope();
-            foreach (int count in new[] { 15, 16, 17, 18, NDExprOperandScratch.MostNumbers, NDExprOperandScratch.MostNumbers + 1, 300 })
+            int mostNumbers = (int)typeof(NDExprOperandScratch)
+                .GetField("MostNumbers", BindingFlags.Static | BindingFlags.NonPublic)!.GetRawConstantValue()!;
+            foreach (int count in new[] { 15, 16, 17, 18, mostNumbers, mostNumbers + 1, 300 })
             {
                 var numbers = Enumerable.Range(0, count).Select(k => 3.25 + k * 0.125).ToArray();
                 Outcome(() => np.evaluate(Horner(numbers))).Should().Be(Outcome(() => Statements(numbers)), "{0} numbers", count);
@@ -437,7 +440,7 @@ namespace NumSharp.Tests.Backends.Iterators
                 {
                     var others = (double[])numbers.Clone();
                     others[changed] = -7.75;
-                    KernelsOf(new Func<NDArray>[] { () => np.evaluate(Horner(others)) }).Should().Match(k => changed >= NDExprOperandScratch.MostNumbers ? k > 0 : k == 0, "number {0} of {1} is another one now", changed, count);
+                    KernelsOf(new Func<NDArray>[] { () => np.evaluate(Horner(others)) }).Should().Match(k => changed >= mostNumbers ? k > 0 : k == 0, "number {0} of {1} is another one now", changed, count);
                     Outcome(() => np.evaluate(Horner(others))).Should().Be(Outcome(() => Statements(others)), "{0} numbers, number {1} another", count, changed);
                 }
 

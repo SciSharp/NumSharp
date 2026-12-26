@@ -710,7 +710,7 @@ namespace NumSharp.Backends.Iteration
         }, _left, _right);
     }
 
-    internal sealed partial class ClipNode
+    public sealed partial class ClipNode
     {
         /// <inheritdoc/>
         /// <remarks>An absent bound is Python's <c>None</c>, which is what np.clip takes for it. A number that is clipped has a dtype, that
@@ -727,7 +727,7 @@ namespace NumSharp.Backends.Iteration
         }
     }
 
-    internal sealed partial class SelectNode
+    public sealed partial class SelectNode
     {
         /// <inheritdoc/>
         internal override void WriteFormula(NDExprFormula formula)
@@ -742,7 +742,7 @@ namespace NumSharp.Backends.Iteration
         }
     }
 
-    internal sealed partial class StringsNode
+    public sealed partial class StringsNode
     {
         /// <inheritdoc/>
         /// <remarks>An absent start is NumPy's <c>0</c>; it is written only before an end.</remarks>

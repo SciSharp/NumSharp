@@ -38,10 +38,10 @@ namespace NumSharp.Backends.Iteration
         internal sealed class Block
         {
             /// <summary>The block around this one, or null for the kernel's body.</summary>
-            internal readonly Block Outer;
+            private readonly Block Outer;
 
             /// <summary>The where whose branch this is, or null for the kernel's body.</summary>
-            internal readonly WhereNode Where;
+            private readonly WhereNode Where;
 
             /// <summary>How many blocks are around this one.</summary>
             internal readonly int Depth;

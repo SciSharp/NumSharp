@@ -59,9 +59,13 @@ are pinned in `NDEvaluateTests.cs`. After a change to the engine, run random exp
 - An array output is differentiated as a sum. `NDExpr.Vjp(output, seed, x)` uses the caller's seed with exactly
   the output shape. `NDExpr.StopGradient(expr)` stops one path. The derivative expressions can be differentiated
   again. Rebuild after changing shapes. Ordinary value updates can reuse the same graph.
-- The reverse pass adds contributions from every reader before processing a shared node, reduces broadcast axes,
-  and casts gradients back to their parameter's dtype. The internal whole-array helpers serve the reverse pass
-  and have narrower contracts than NumPy's general public operations. Tests live in `NDExprGradientTests`.
+- The public graph builders include `MatMul`, `Reshape`, `Transpose`, `BroadcastTo`, `Flip`, `Slice`, `Concatenate`
+  and `Pick`. These are explicit graph operations with narrower contracts than the corresponding eager functions.
+  `CustomGradient` attaches reverse rules to a separate node, leaving other uses of its operand unchanged.
+- Consumers can inspect a graph through `IsLeaf`, `ContainsReduce`, `OperandCount`, `OperandAt` and the read-only
+  properties on the concrete nodes. Keep compiler state out of this surface. The private reverse pass adds
+  contributions from every reader, reduces broadcast axes and casts each gradient to its parameter's dtype.
+  See `NDExprPublicSurfaceTests`, `NDExprGradientTests` and `NDExprGradientEdgeTests`.
 
 ## Nodes: one value, however many read it
 

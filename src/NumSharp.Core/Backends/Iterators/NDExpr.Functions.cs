@@ -137,10 +137,13 @@ namespace NumSharp.Backends.Iteration
     /// <summary>
     ///     A call of an <see cref="NDExprFunction"/>: one value to every pass, until a compile replaces it by what computes it.
     /// </summary>
-    internal sealed partial class FunctionNode : NDExpr
+    public sealed partial class FunctionNode : NDExpr
     {
         /// <summary>The function.</summary>
         internal readonly NDExprFunction Function;
+
+        /// <summary>The operation name, independent of the compiled kernel.</summary>
+        public string Name => Function.Name;
 
         private readonly NDExpr[] _operands;
 
@@ -158,10 +161,10 @@ namespace NumSharp.Backends.Iteration
         }
 
         /// <inheritdoc/>
-        internal override int OperandCount => _operands.Length;
+        public override int OperandCount => _operands.Length;
 
         /// <inheritdoc/>
-        internal override NDExpr OperandAt(int index) => (uint)index < (uint)_operands.Length ? _operands[index] : base.OperandAt(index);
+        public override NDExpr OperandAt(int index) => (uint)index < (uint)_operands.Length ? _operands[index] : base.OperandAt(index);
 
         /// <inheritdoc/>
         internal override bool KeepsSubclass(NDArray[] operands) => Function.KeepsSubclass(_operands[0], operands);
@@ -301,21 +304,21 @@ namespace NumSharp.Backends.Iteration
                 operands[i] = ctx.Operand(lowered[i], _operands[i]);
             return ctx.AddStage(new NDExprFunctionStage(Function, operands));
         }
-    }
 
-    /// <summary>An <see cref="NDExprFunction"/> with a text operand (<see cref="NDExprFunction.OverText"/>).</summary>
-    internal sealed class NDExprFunctionStage : NDExprTextStage
-    {
-        private readonly NDExprFunction _function;
+        /// <summary>An <see cref="NDExprFunction"/> with a text operand (<see cref="NDExprFunction.OverText"/>).</summary>
+        private sealed class NDExprFunctionStage : NDExprTextStage
+        {
+            private readonly NDExprFunction _function;
 
-        /// <summary>Stores the call.</summary>
-        /// <param name="function">The function.</param>
-        /// <param name="operands">Its operands.</param>
-        internal NDExprFunctionStage(NDExprFunction function, NDExprStageOperand[] operands) : base(function.Name, function.TextResult, operands) => _function = function;
+            /// <summary>Stores the call.</summary>
+            /// <param name="function">The function.</param>
+            /// <param name="operands">Its operands.</param>
+            public NDExprFunctionStage(NDExprFunction function, NDExprStageOperand[] operands) : base(function.Name, function.TextResult, operands) => _function = function;
 
-        /// <inheritdoc/>
-        /// <exception cref="Exception">NumPy's refusal.</exception>
-        internal override NDArray Execute(DefaultEngine engine, NDArray[] args) => _function.OverText(engine, args);
+            /// <inheritdoc/>
+            /// <exception cref="Exception">NumPy's refusal.</exception>
+            internal override NDArray Execute(DefaultEngine engine, NDArray[] args) => _function.OverText(engine, args);
+        }
     }
 
     public abstract partial class NDExpr
@@ -477,6 +480,160 @@ namespace NumSharp.Backends.Iteration
         ///     that one the formula is computed in float64, where <c>0.1f</c> and <c>0.1</c> are 1.5e-9 apart.</remarks>
         public static NDExpr IsClose(NDExpr a, NDExpr b, NDExpr rtol = null, NDExpr atol = null, bool equal_nan = false)
             => NDExprIsClose.Of(a, b, rtol ?? NDExprIsClose.DefaultRtol, atol ?? NDExprIsClose.DefaultAtol, equal_nan);
+
+        /// <summary><c>np.i0</c>, the modified Bessel function of the first kind and order 0, by Cephes' two Chebyshev series.</summary>
+        private sealed class NDExprI0 : NDExprFunction
+        {
+            /// <summary>The function.</summary>
+            public static readonly NDExprI0 Instance = new();
+
+            /// <summary>Names the function; <see cref="Instance"/> is the only one.</summary>
+            private NDExprI0() : base("i0")
+            {
+            }
+
+            /// <inheritdoc/>
+            /// <exception cref="IncorrectTypeException">The operand is complex: NumPy's text.</exception>
+            internal override NPTypeCode TypeOf(NDExprTypeInfo[] operands, NPTypeCode[] literals) => operands[0].Own switch
+            {
+                NPTypeCode.Complex => throw new IncorrectTypeException("i0 not supported for complex values"),
+                NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Decimal => operands[0].Own,
+                _ => NPTypeCode.Double,
+            };
+
+            /// <inheritdoc/>
+            /// <remarks>Each float dtype has a method of its own: NumPy computes the series in the dtype of the operand, and a float64
+            ///     series rounded to it differs in the last bits. An integer becomes a float64 on its way into the method.</remarks>
+            internal override NDExpr Expand(NDExpr[] operands, NPTypeCode[] types) => CallNode.OfLibrary(types[0] switch
+            {
+                NPTypeCode.Half => np._i0Half.Method,
+                NPTypeCode.Single => np._i0Single.Method,
+                NPTypeCode.Decimal => np._i0Decimal.Method,
+                _ => np._i0Double.Method,
+            }, operands[0]);
+
+            /// <inheritdoc/>
+            internal override NDArray OverText(DefaultEngine engine, NDArray[] operands) => engine.I0(operands[0]);
+
+            /// <inheritdoc/>
+            /// <remarks>np.i0 reads numbers out of text.</remarks>
+            internal override NPTypeCode TextResult => NPTypeCode.Double;
+
+            /// <inheritdoc/>
+            /// <remarks>NumPy cannot compute it over a matrix (its series multiplies matrices); np.i0 of this library gives a plain
+            ///     array.</remarks>
+            internal override bool KeepsSubclass(NDExpr first, NDArray[] operands) => false;
+        }
+
+        /// <summary><c>np.isreal</c> and <c>np.iscomplex</c>: whether the imaginary part is 0, or is not.</summary>
+        private sealed class NDExprIsReal : NDExprFunction
+        {
+            /// <summary><c>np.isreal</c>.</summary>
+            public static readonly NDExprIsReal IsReal = new("isreal", true);
+
+            /// <summary><c>np.iscomplex</c>.</summary>
+            public static readonly NDExprIsReal IsComplex = new("iscomplex", false);
+
+            private readonly bool _real;
+
+            /// <summary>Stores which of the two it is.</summary>
+            /// <param name="name">The name.</param>
+            /// <param name="real">Whether an imaginary part of 0 gives True.</param>
+            private NDExprIsReal(string name, bool real) : base(name) => _real = real;
+
+            /// <inheritdoc/>
+            internal override NPTypeCode TypeOf(NDExprTypeInfo[] operands, NPTypeCode[] literals) => NPTypeCode.Boolean;
+
+            /// <inheritdoc/>
+            /// <remarks>The imaginary part of a real number is 0. NaN is not 0, so <c>1+nan*j</c> is complex.</remarks>
+            internal override NDExpr Expand(NDExpr[] operands, NPTypeCode[] types)
+                => _real ? NDExpr.Equal(NDExpr.Imag(operands[0]), 0) : NDExpr.NotEqual(NDExpr.Imag(operands[0]), 0);
+
+            /// <inheritdoc/>
+            /// <remarks>Of real numbers np.isreal compares <c>x.imag</c>, new zeros in one of two orders, and np.iscomplex gives new
+            ///     zeros itself.</remarks>
+            internal override NDExprLayout LayoutOver(NPTypeCode first) => first == NPTypeCode.Complex ? NDExprLayout.LikeTheOperands
+                : _real ? NDExprLayout.RowMajorUnlessFortran
+                : NDExprLayout.RowMajor;
+
+            /// <inheritdoc/>
+            /// <remarks>np.iscomplex of a real array is new zeros.</remarks>
+            internal override bool KeepsSubclass(NDExpr first, NDArray[] operands) => _real || first.GetProgram(operands).ResultType == NPTypeCode.Complex;
+
+            /// <inheritdoc/>
+            internal override NDArray OverText(DefaultEngine engine, NDArray[] operands) => _real ? engine.Isreal(operands[0]) : engine.Iscomplex(operands[0]);
+
+            /// <inheritdoc/>
+            internal override NPTypeCode TextResult => NPTypeCode.Boolean;
+        }
+
+        /// <summary>One of the two results of <c>np.modf</c> or <c>np.frexp</c>.</summary>
+        private sealed class NDExprPartOfPair : NDExprFunction
+        {
+            /// <summary><c>np.modf(x)[0]</c>, the fraction, with the sign of x.</summary>
+            public static readonly NDExprPartOfPair Fraction = new("modf", 0);
+
+            /// <summary><c>np.modf(x)[1]</c>, the whole number, a float too.</summary>
+            public static readonly NDExprPartOfPair Whole = new("modf", 1);
+
+            /// <summary><c>np.frexp(x)[0]</c>, the mantissa.</summary>
+            public static readonly NDExprPartOfPair Mantissa = new("frexp", 0);
+
+            /// <summary><c>np.frexp(x)[1]</c>, the exponent, an int32.</summary>
+            public static readonly NDExprPartOfPair Exponent = new("frexp", 1);
+
+            private readonly int _part;
+
+            /// <summary>Stores which result it is.</summary>
+            /// <param name="function">The function.</param>
+            /// <param name="part">The position of the result.</param>
+            private NDExprPartOfPair(string function, int part) : base(function, function + part) => _part = part;
+
+            /// <inheritdoc/>
+            /// <exception cref="TypeError">The operand is complex: NumPy's text.</exception>
+            internal override NPTypeCode TypeOf(NDExprTypeInfo[] operands, NPTypeCode[] literals)
+                => operands[0].Own == NPTypeCode.Complex ? throw NoLoop(Name)
+                    : ReferenceEquals(this, Exponent) ? NPTypeCode.Int32
+                    : NDExprLdexp.FloatOf(operands[0].Own);
+
+            /// <inheritdoc/>
+            internal override NDExpr Expand(NDExpr[] operands, NPTypeCode[] types)
+            {
+                var type = NDExprLdexp.FloatOf(types[0]);
+                if (Name == "modf")
+                {
+                    // The whole number is np.trunc, once the operand is a float, and an infinity is its own.
+                    var x = At(operands[0], types[0], type);
+                    var whole = NDExpr.Truncate(x);
+                    if (ReferenceEquals(this, Whole))
+                        return whole;
+                    // (a decimal has the digits and the sign of a 0 in its difference, and no infinity)
+                    if (type == NPTypeCode.Decimal)
+                        return x - whole;
+                    // Where nothing is left the fraction is a 0 with the sign of the number, which of a -0 is only the number itself.
+                    NDExpr zero = Literal(0.0, type), negative = Literal(-0.0, type);
+                    return NDExpr.Where(NDExpr.NotEqual(x, whole), x - whole, NDExpr.Where(NDExpr.Equal(x, zero), x, NDExpr.Where(x < zero, negative, zero)));
+                }
+
+                string method = ReferenceEquals(this, Mantissa) ? nameof(DirectILKernelGenerator.MantissaOf) : nameof(DirectILKernelGenerator.ExponentOf);
+                return CallNode.OfLibrary(Method(typeof(DirectILKernelGenerator), method, type.AsType()), operands[0]);
+            }
+
+            /// <inheritdoc/>
+            internal override NDArray OverText(DefaultEngine engine, NDArray[] operands)
+            {
+                var (first, second) = Name == "modf" ? engine.ModF(operands[0]) : engine.Frexp(operands[0]);
+                (_part == 0 ? second : first).Dispose();
+                return _part == 0 ? first : second;
+            }
+
+            /// <inheritdoc/>
+            internal override void Write(NDExprFormula formula, NDExpr[] operands)
+            {
+                base.Write(formula, operands);
+                formula.Write(_part == 0 ? "[0]" : "[1]");
+            }
+        }
     }
 
     // ---- the functions --------------------------------------------------------------------------------------------------------
@@ -523,92 +680,6 @@ namespace NumSharp.Backends.Iteration
         /// <inheritdoc/>
         /// <remarks>np.where makes a plain array of <c>pi * x</c>.</remarks>
         internal override bool KeepsSubclass(NDExpr first, NDArray[] operands) => false;
-    }
-
-    /// <summary><c>np.i0</c>, the modified Bessel function of the first kind and order 0, by Cephes' two Chebyshev series.</summary>
-    internal sealed class NDExprI0 : NDExprFunction
-    {
-        /// <summary>The function.</summary>
-        internal static readonly NDExprI0 Instance = new();
-
-        /// <summary>Names the function; <see cref="Instance"/> is the only one.</summary>
-        private NDExprI0() : base("i0")
-        {
-        }
-
-        /// <inheritdoc/>
-        /// <exception cref="IncorrectTypeException">The operand is complex: NumPy's text.</exception>
-        internal override NPTypeCode TypeOf(NDExprTypeInfo[] operands, NPTypeCode[] literals) => operands[0].Own switch
-        {
-            NPTypeCode.Complex => throw new IncorrectTypeException("i0 not supported for complex values"),
-            NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Decimal => operands[0].Own,
-            _ => NPTypeCode.Double,
-        };
-
-        /// <inheritdoc/>
-        /// <remarks>Each float dtype has a method of its own: NumPy computes the series in the dtype of the operand, and a float64
-        ///     series rounded to it differs in the last bits. An integer becomes a float64 on its way into the method.</remarks>
-        internal override NDExpr Expand(NDExpr[] operands, NPTypeCode[] types) => CallNode.OfLibrary(types[0] switch
-        {
-            NPTypeCode.Half => np._i0Half.Method,
-            NPTypeCode.Single => np._i0Single.Method,
-            NPTypeCode.Decimal => np._i0Decimal.Method,
-            _ => np._i0Double.Method,
-        }, operands[0]);
-
-        /// <inheritdoc/>
-        internal override NDArray OverText(DefaultEngine engine, NDArray[] operands) => engine.I0(operands[0]);
-
-        /// <inheritdoc/>
-        /// <remarks>np.i0 reads numbers out of text.</remarks>
-        internal override NPTypeCode TextResult => NPTypeCode.Double;
-
-        /// <inheritdoc/>
-        /// <remarks>NumPy cannot compute it over a matrix (its series multiplies matrices); np.i0 of this library gives a plain
-        ///     array.</remarks>
-        internal override bool KeepsSubclass(NDExpr first, NDArray[] operands) => false;
-    }
-
-    /// <summary><c>np.isreal</c> and <c>np.iscomplex</c>: whether the imaginary part is 0, or is not.</summary>
-    internal sealed class NDExprIsReal : NDExprFunction
-    {
-        /// <summary><c>np.isreal</c>.</summary>
-        internal static readonly NDExprIsReal IsReal = new("isreal", true);
-
-        /// <summary><c>np.iscomplex</c>.</summary>
-        internal static readonly NDExprIsReal IsComplex = new("iscomplex", false);
-
-        private readonly bool _real;
-
-        /// <summary>Stores which of the two it is.</summary>
-        /// <param name="name">The name.</param>
-        /// <param name="real">Whether an imaginary part of 0 gives True.</param>
-        private NDExprIsReal(string name, bool real) : base(name) => _real = real;
-
-        /// <inheritdoc/>
-        internal override NPTypeCode TypeOf(NDExprTypeInfo[] operands, NPTypeCode[] literals) => NPTypeCode.Boolean;
-
-        /// <inheritdoc/>
-        /// <remarks>The imaginary part of a real number is 0. NaN is not 0, so <c>1+nan*j</c> is complex.</remarks>
-        internal override NDExpr Expand(NDExpr[] operands, NPTypeCode[] types)
-            => _real ? NDExpr.Equal(NDExpr.Imag(operands[0]), 0) : NDExpr.NotEqual(NDExpr.Imag(operands[0]), 0);
-
-        /// <inheritdoc/>
-        /// <remarks>Of real numbers np.isreal compares <c>x.imag</c>, new zeros in one of two orders, and np.iscomplex gives new
-        ///     zeros itself.</remarks>
-        internal override NDExprLayout LayoutOver(NPTypeCode first) => first == NPTypeCode.Complex ? NDExprLayout.LikeTheOperands
-            : _real ? NDExprLayout.RowMajorUnlessFortran
-            : NDExprLayout.RowMajor;
-
-        /// <inheritdoc/>
-        /// <remarks>np.iscomplex of a real array is new zeros.</remarks>
-        internal override bool KeepsSubclass(NDExpr first, NDArray[] operands) => _real || first.GetProgram(operands).ResultType == NPTypeCode.Complex;
-
-        /// <inheritdoc/>
-        internal override NDArray OverText(DefaultEngine engine, NDArray[] operands) => _real ? engine.Isreal(operands[0]) : engine.Iscomplex(operands[0]);
-
-        /// <inheritdoc/>
-        internal override NPTypeCode TextResult => NPTypeCode.Boolean;
     }
 
     /// <summary><c>np.float_power</c>: pow with float64 and complex128 loops only.</summary>
@@ -674,74 +745,6 @@ namespace NumSharp.Backends.Iteration
 
         /// <inheritdoc/>
         internal override NDArray OverText(DefaultEngine engine, NDArray[] operands) => engine.Ldexp(operands[0], operands[1]);
-    }
-
-    /// <summary>One of the two results of <c>np.modf</c> or <c>np.frexp</c>.</summary>
-    internal sealed class NDExprPartOfPair : NDExprFunction
-    {
-        /// <summary><c>np.modf(x)[0]</c>, the fraction, with the sign of x.</summary>
-        internal static readonly NDExprPartOfPair Fraction = new("modf", 0);
-
-        /// <summary><c>np.modf(x)[1]</c>, the whole number, a float too.</summary>
-        internal static readonly NDExprPartOfPair Whole = new("modf", 1);
-
-        /// <summary><c>np.frexp(x)[0]</c>, the mantissa.</summary>
-        internal static readonly NDExprPartOfPair Mantissa = new("frexp", 0);
-
-        /// <summary><c>np.frexp(x)[1]</c>, the exponent, an int32.</summary>
-        internal static readonly NDExprPartOfPair Exponent = new("frexp", 1);
-
-        private readonly int _part;
-
-        /// <summary>Stores which result it is.</summary>
-        /// <param name="function">The function.</param>
-        /// <param name="part">The position of the result.</param>
-        private NDExprPartOfPair(string function, int part) : base(function, function + part) => _part = part;
-
-        /// <inheritdoc/>
-        /// <exception cref="TypeError">The operand is complex: NumPy's text.</exception>
-        internal override NPTypeCode TypeOf(NDExprTypeInfo[] operands, NPTypeCode[] literals)
-            => operands[0].Own == NPTypeCode.Complex ? throw NoLoop(Name)
-                : ReferenceEquals(this, Exponent) ? NPTypeCode.Int32
-                : NDExprLdexp.FloatOf(operands[0].Own);
-
-        /// <inheritdoc/>
-        internal override NDExpr Expand(NDExpr[] operands, NPTypeCode[] types)
-        {
-            var type = NDExprLdexp.FloatOf(types[0]);
-            if (Name == "modf")
-            {
-                // The whole number is np.trunc, once the operand is a float, and an infinity is its own.
-                var x = At(operands[0], types[0], type);
-                var whole = NDExpr.Truncate(x);
-                if (ReferenceEquals(this, Whole))
-                    return whole;
-                // (a decimal has the digits and the sign of a 0 in its difference, and no infinity)
-                if (type == NPTypeCode.Decimal)
-                    return x - whole;
-                // Where nothing is left the fraction is a 0 with the sign of the number, which of a -0 is only the number itself.
-                NDExpr zero = Literal(0.0, type), negative = Literal(-0.0, type);
-                return NDExpr.Where(NDExpr.NotEqual(x, whole), x - whole, NDExpr.Where(NDExpr.Equal(x, zero), x, NDExpr.Where(x < zero, negative, zero)));
-            }
-
-            string method = ReferenceEquals(this, Mantissa) ? nameof(DirectILKernelGenerator.MantissaOf) : nameof(DirectILKernelGenerator.ExponentOf);
-            return CallNode.OfLibrary(Method(typeof(DirectILKernelGenerator), method, type.AsType()), operands[0]);
-        }
-
-        /// <inheritdoc/>
-        internal override NDArray OverText(DefaultEngine engine, NDArray[] operands)
-        {
-            var (first, second) = Name == "modf" ? engine.ModF(operands[0]) : engine.Frexp(operands[0]);
-            (_part == 0 ? second : first).Dispose();
-            return _part == 0 ? first : second;
-        }
-
-        /// <inheritdoc/>
-        internal override void Write(NDExprFormula formula, NDExpr[] operands)
-        {
-            base.Write(formula, operands);
-            formula.Write(_part == 0 ? "[0]" : "[1]");
-        }
     }
 
     /// <summary><c>complex128</c> numbers from their two parts, which NumPy writes <c>re + 1j*im</c>, less the multiplication.</summary>

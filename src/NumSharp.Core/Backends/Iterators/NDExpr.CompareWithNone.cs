@@ -89,7 +89,7 @@ namespace NumSharp.Backends.Iteration
         /// <param name="call">Which ordering it is, whether None is first, and the element's dtype (<see cref="Expand"/>).</param>
         /// <returns>Nothing.</returns>
         /// <exception cref="TypeError">Always: <c>'&lt;' not supported between instances of 'float' and 'NoneType'</c>.</exception>
-        internal static bool Refuse(bool value, int call)
+        private static bool Refuse(bool value, int call)
         {
             string element = NDListArray.PyElementTypeName((NPTypeCode)(call & 0xFF));
             bool isNoneFirst = (call & 1 << 8) != 0;

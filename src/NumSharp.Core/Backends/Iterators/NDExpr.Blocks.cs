@@ -176,7 +176,7 @@ namespace NumSharp.Backends.Iteration
         private readonly NDExprNodeMap<Part> _partOf = new();
 
         /// <summary>Diagnostics: the last estimate this thread made, in picoseconds per element.</summary>
-        [ThreadStatic] internal static long LastSaving;
+        [ThreadStatic] private static long LastSaving;
 
         /// <summary>Prepares the division of one expression.</summary>
         /// <param name="root">The expression, bound.</param>
@@ -871,9 +871,6 @@ namespace NumSharp.Backends.Iteration
         private const int ElementGranularity = 64;
 
         private const int CacheLine = 64;
-
-        /// <summary>The number of kernels that run per block.</summary>
-        internal int Parts => _steps.Length;
 
         /// <summary>The parts in the order they run.</summary>
         internal ReadOnlySpan<Step> Steps => _steps;

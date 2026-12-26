@@ -44,7 +44,7 @@ namespace NumSharp.Backends.Iteration
               ?? throw new MissingMethodException(nameof(NDExprSupply), nameof(CurrentCallees));
 
         /// <summary>The objects the expression calls, by number; null when it calls none.</summary>
-        internal readonly object[] Callees;
+        private readonly object[] Callees;
 
         /// <summary>The numbers its literals are, by number; null when it has none that an evaluation brings
         ///     (<see cref="NDExprNumber.IsOfTheFormula"/>).</summary>
@@ -91,47 +91,50 @@ namespace NumSharp.Backends.Iteration
             => t_current?.Numbers ?? throw new InvalidOperationException("a program is used outside of the evaluation that brings its literals.");
     }
 
-    /// <summary>
-    ///     An inner loop that brings the objects it calls itself: what the raw compile of the custom-op API returns for an
-    ///     expression with a closure, since no evaluation will publish them.
-    /// </summary>
-    /// <remarks>The shared kernel stays in the kernel cache without them; they live as long as this loop's delegate.</remarks>
-    internal sealed unsafe class NDExprCalleeLoop
+    public abstract partial class NDExpr
     {
-        private readonly NDInnerLoopFunc _loop;
-        private readonly NDExprSupply _callees;
-
-        /// <summary>Pairs a kernel with its objects.</summary>
-        /// <param name="loop">The kernel.</param>
-        /// <param name="callees">The objects, by number.</param>
-        private NDExprCalleeLoop(NDInnerLoopFunc loop, object[] callees)
+        /// <summary>
+        ///     An inner loop that brings the objects it calls itself: what the raw compile of the custom-op API returns for an
+        ///     expression with a closure, since no evaluation will publish them.
+        /// </summary>
+        /// <remarks>The shared kernel stays in the kernel cache without them; they live as long as this loop's delegate.</remarks>
+        private sealed unsafe class NDExprCalleeLoop
         {
-            _loop = loop;
-            _callees = new NDExprSupply(callees, null);   // the literals of a raw compile are constants
-        }
+            private readonly NDInnerLoopFunc _loop;
+            private readonly NDExprSupply _callees;
 
-        /// <summary>A kernel that finds the objects it calls.</summary>
-        /// <param name="loop">The kernel.</param>
-        /// <param name="callees">The objects, by number.</param>
-        /// <returns>The kernel itself when it calls none.</returns>
-        internal static NDInnerLoopFunc Over(NDInnerLoopFunc loop, List<object> callees)
-            => callees.Count == 0 ? loop : new NDExprCalleeLoop(loop, callees.ToArray()).Run;
-
-        /// <summary>Runs the kernel over one inner loop.</summary>
-        /// <param name="dataptrs">Per operand, the address of its first element.</param>
-        /// <param name="strides">Per operand, the bytes from one element to the next.</param>
-        /// <param name="count">The number of elements.</param>
-        /// <param name="aux">The iterator's auxiliary data, passed on.</param>
-        private void Run(void** dataptrs, long* strides, long count, void* aux)
-        {
-            var outer = NDExprSupply.Enter(_callees);
-            try
+            /// <summary>Pairs a kernel with its objects.</summary>
+            /// <param name="loop">The kernel.</param>
+            /// <param name="callees">The objects, by number.</param>
+            private NDExprCalleeLoop(NDInnerLoopFunc loop, object[] callees)
             {
-                _loop(dataptrs, strides, count, aux);
+                _loop = loop;
+                _callees = new NDExprSupply(callees, null);   // the literals of a raw compile are constants
             }
-            finally
+
+            /// <summary>A kernel that finds the objects it calls.</summary>
+            /// <param name="loop">The kernel.</param>
+            /// <param name="callees">The objects, by number.</param>
+            /// <returns>The kernel itself when it calls none.</returns>
+            public static NDInnerLoopFunc Over(NDInnerLoopFunc loop, List<object> callees)
+                => callees.Count == 0 ? loop : new NDExprCalleeLoop(loop, callees.ToArray()).Run;
+
+            /// <summary>Runs the kernel over one inner loop.</summary>
+            /// <param name="dataptrs">Per operand, the address of its first element.</param>
+            /// <param name="strides">Per operand, the bytes from one element to the next.</param>
+            /// <param name="count">The number of elements.</param>
+            /// <param name="aux">The iterator's auxiliary data, passed on.</param>
+            private void Run(void** dataptrs, long* strides, long count, void* aux)
             {
-                NDExprSupply.Leave(outer);
+                var outer = NDExprSupply.Enter(_callees);
+                try
+                {
+                    _loop(dataptrs, strides, count, aux);
+                }
+                finally
+                {
+                    NDExprSupply.Leave(outer);
+                }
             }
         }
     }

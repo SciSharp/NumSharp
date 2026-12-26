@@ -51,6 +51,7 @@ The implementation claims below were rechecked against the local NumPy source cl
 - [Production consumers and legacy surfaces](#production-consumers-and-legacy-surfaces)
 - [Fused kernels in production](#fused-kernels-in-production)
   - [General expression fusion - `np.evaluate`](#general-expression-fusion---npevaluate)
+  - [Inspecting and differentiating graphs](#inspecting-and-differentiating-graphs)
   - [Measured fused versus unfused performance](#measured-fused-versus-unfused-performance)
   - [Specialized production fusions](#specialized-production-fusions)
 - [Worked Examples](#worked-examples)
@@ -1847,6 +1848,39 @@ NDArray first = np.evaluate(NDExpr.ArgMin(city));
 ```
 
 Where NumPy has no loop for the operands (the square root of text, bytes with `str`, text with a number in `Add`, a Python number beside fixed-width text in `Where`), the node raises NumPy's own error when the call runs, in the order NumPy's statements would raise it. Only `NDExpr.Call` refuses text in its own words (`StringComputationNotSupportedException`): a delegate's parameters are numbers.
+
+### Inspecting and differentiating graphs
+
+Inspect a graph before evaluation with `OperandCount`, `OperandAt(i)`, `IsLeaf` and `ContainsReduce`. Operands appear in evaluation order. If several nodes read the same subexpression, compare references to visit it once. Concrete types expose details such as `BinaryNode.Op`, `ClipNode.Lower`, `ShiftNode.Axis` and `ReduceNode.Kind`.
+
+For a custom function, give `CustomGradient` a rule for each input that needs a gradient. Its callback receives the upstream gradient and the output expression. The original node keeps its behavior wherever else you use it.
+
+```csharp
+using NumSharp;
+using NumSharp.Backends.Iteration;
+
+using var x = np.array(new[] { 1.0, 2.0, 3.0 });
+NDExpr input = x;
+var square = NDExpr.Call<double, double>(v => v * v, input);
+var tracked = NDExpr.CustomGradient(square, (input, (g, _) => 2.0 * g * input));
+var loss = NDExpr.Sum(tracked);
+
+Console.WriteLine(loss.OperandCount);               // 1
+Console.WriteLine(loss.OperandAt(0).IsLeaf);       // False
+using var dx = loss.Backward(input)[0];
+Console.WriteLine(dx);                             // [2. 4. 6.]
+```
+
+`loss.Backward(input)` evaluates the derivative immediately. Use `NDExpr.Gradient(loss, input)` to build reusable expressions or `NDExpr.Vjp(output, seed, input)` to supply the incoming gradient for an array result. Differentiation requires embedded arrays of known shape and real floating-point variables. Rebuild the graph when shapes change.
+
+| Graph operation | Contract |
+|---|---|
+| `MatMul(a, b, transposeA, transposeB)` | Matrices or batches of matrices. Both flags default to false and swap the last two axes when enabled. |
+| `Reshape(x, dims)`, `BroadcastTo(x, dims)` | Give the full nonnegative shape. An empty shape denotes a scalar. |
+| `Transpose(x, axes)`, `Flip(x, axis)` | Give a full permutation of nonnegative axes for transpose. Flip accepts one axis, including a negative index. |
+| `Slice(x, axis, start, stop)` | One nonnegative axis with in-range bounds and unit stride. The stop is exclusive. |
+| `Concatenate(axis, parts)` | At least one expression. Shapes must match except along the given nonnegative axis. |
+| `Pick(x, indices)` | Select along the last axis with identical leading dimensions. Repeated indices add their gradients. |
 
 ### Measured fused versus unfused performance
 

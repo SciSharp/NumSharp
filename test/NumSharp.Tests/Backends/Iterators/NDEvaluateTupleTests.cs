@@ -475,7 +475,7 @@ namespace NumSharp.Tests.Backends.Iterators
             NDExprProgramCache.Clear();
             var program = new TupleNode(Three(0.3)).GetProgram(null);
             var loop = (NDExprBlockLoop)program.Kernel.Target;
-            loop.Parts.Should().Be(4);
+            loop.Steps.Length.Should().Be(4);
             Outcome(() => np.evaluate(Three(0.7))).Should().Be(Outcome(() => OneByOne(Three(0.7))));
         }
 
@@ -576,7 +576,7 @@ namespace NumSharp.Tests.Backends.Iterators
             var exprs = Formula(new System.Random(5), new NDExpr[] { Some(0), Some(1), Some(2), Some(3) }, 70, 6);
             var loop = (NDExprBlockLoop)new TupleNode(exprs).GetProgram(null).Kernel.Target;
             using var scope = new AssertionScope();
-            loop.Parts.Should().BeGreaterThan(25);
+            loop.Steps.Length.Should().BeGreaterThan(25);
             loop.Steps.ToArray().Should().NotContain(step => step.Kernel.Target is NDExprBlockLoop, "a loop inside would lay its blocks out anew for every block");
             if (type == NPTypeCode.Double || NumSharp.Utilities.NDHypotMath.SimdAvailable)
                 loop.Steps.ToArray().Count(step => step.IsEngine).Should().BeGreaterThan(type == NPTypeCode.Double ? 8 : 0, "np.hypot has a vector loop, and in float64 the engine also computes the other functions");
@@ -584,7 +584,7 @@ namespace NumSharp.Tests.Backends.Iterators
                 np.evaluate(exprs).Select(Text).Should().Equal(OneByOne(exprs).Select(Text),
                     "without a vector hypot loop the float32 fallback must still agree with each expression alone");
             loop.BlockElements.Should().BeInRange(256, 512, "of {0} buffers", loop.BufferBytes.Length);
-            loop.BufferBytes.Length.Should().BeLessThan(loop.Parts, "a buffer is taken again when nothing reads it any more");
+            loop.BufferBytes.Length.Should().BeLessThan(loop.Steps.Length, "a buffer is taken again when nothing reads it any more");
 
             // Two expressions with little between them stay in the first-level cache, which holds more of their elements than that.
             var few = (NDExprBlockLoop)new TupleNode(new[] { (NDExpr)Some(0) + 1, (NDExpr)Some(1) * 2 }).GetProgram(null).Kernel.Target;

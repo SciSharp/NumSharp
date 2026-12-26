@@ -50,10 +50,10 @@ namespace NumSharp.Backends.Iteration
         }
 
         /// <inheritdoc/>
-        internal override int OperandCount => _items.Length;
+        public override int OperandCount => _items.Length;
 
         /// <inheritdoc/>
-        internal override NDExpr OperandAt(int index) => (uint)index < (uint)_items.Length ? _items[index] : base.OperandAt(index);
+        public override NDExpr OperandAt(int index) => (uint)index < (uint)_items.Length ? _items[index] : base.OperandAt(index);
 
         /// <summary>Whether it stands over some expressions, the very same ones in their order.</summary>
         /// <param name="exprs">The expressions.</param>

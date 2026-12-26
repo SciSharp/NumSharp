@@ -344,6 +344,79 @@ namespace NumSharp.Backends.Iteration
             var lowered = original.LowerText(this);
             return Operand(lowered, original);
         }
+
+        /// <summary>
+        ///     A numeric value that several statements read and that calls a delegate: evaluated once, into the array NumPy's own
+        ///     statement makes of it (<see cref="NDExprSharedNodes.CallsReadByStatements"/>).
+        /// </summary>
+        private sealed class NDExprValueStage : NDExprTextStage
+        {
+            /// <summary>Creates a value stage.</summary>
+            /// <param name="type">The value's dtype.</param>
+            /// <param name="value">The computed sub-tree.</param>
+            public NDExprValueStage(NPTypeCode type, NDExprStageOperand value) : base("value", type, value)
+            {
+            }
+
+            /// <inheritdoc/>
+            /// <returns>The operand's own array: evaluating it was the statement. The caller keeps the operand it is handed back
+            ///     instead of releasing it.</returns>
+            internal override NDArray Execute(DefaultEngine engine, NDArray[] args) => args[0];
+        }
+
+        /// <summary>
+        ///     E2: the truth value of a text operand as a bool array, for a logical node, a where's condition or an
+        ///     Any / All / CountNonzero reduction that then reads it in the fused remainder (NumPy's structure: the cast, then
+        ///     the bool loop).
+        /// </summary>
+        private sealed class NDExprTruthStage : NDExprTextStage
+        {
+            /// <summary>The truth route.</summary>
+            private readonly NDExprTruthRule Rule;
+
+            /// <summary>Creates a truth stage.</summary>
+            /// <param name="rule">The route of the reader.</param>
+            /// <param name="text">The text operand.</param>
+            public NDExprTruthStage(NDExprTruthRule rule, NDExprStageOperand text)
+                : base(rule == NDExprTruthRule.Cast ? "astype(bool)" : "nonzero", NPTypeCode.Boolean, text)
+            {
+                Rule = rule;
+            }
+
+            /// <inheritdoc/>
+            /// <remarks>
+            ///     NumPy casts inside its iterator, so the reader's result takes its layout from the ORIGINAL operand, in which a
+            ///     broadcast axis abstains: a dense truth array would vote instead (a row-broadcast text array's K-order cast is
+            ///     F-contiguous, probed). So a broadcast operand's truth is computed over the operand with every stride-0 axis
+            ///     cut to one element and broadcast back: the same stride-0 pattern, every distinct element read once. Any other
+            ///     layout keeps its memory order (<see cref="NDStringTruth.Truth"/> lays the result out like astype(order='K')).
+            /// </remarks>
+            /// <exception cref="SystemError">The cast route over a <c>U</c> element that is one unit above U+10FFFF (NumPy's
+            ///     <c>PyUnicode_New</c> refusal).</exception>
+            internal override NDArray Execute(DefaultEngine engine, NDArray[] args)
+            {
+                var text = args[0];
+                var flavor = Rule switch
+                {
+                    NDExprTruthRule.Cast => NDStringTruth.Flavor.Cast,
+                    NDExprTruthRule.Nonzero => NDStringTruth.Flavor.Nonzero,
+                    _ => NDStringUfuncs.IsVString(text) ? NDStringTruth.Flavor.Cast : NDStringTruth.Flavor.Nonzero,
+                };
+                if (!text.Shape.IsBroadcasted)
+                    return NDStringTruth.Truth(text, flavor);
+
+                // One element along every stride-0 axis (the slice keeps the stride; the axis is now length 1).
+                var dims = text.Shape.dimensions;
+                var strides = text.Shape.strides;
+                var key = new StringBuilder();
+                for (int k = 0; k < dims.Length; k++)
+                    key.Append(k == 0 ? "" : ",").Append(strides[k] == 0 && dims[k] > 1 ? "0:1" : ":");
+                using var distinct = text[key.ToString()];
+                using var truth = NDStringTruth.Truth(distinct, flavor);
+                // The broadcast view holds its own reference on the truth buffer, so the compact array can be released here.
+                return NDArray.broadcast_to(truth, text.Shape);
+            }
+        }
     }
 
     /// <summary>How a stage reads one operand per call.</summary>
@@ -529,60 +602,6 @@ namespace NumSharp.Backends.Iteration
             => throw new InvalidOperationException($"np.evaluate's '{Name}' stage takes no out= / where= of its own: a driver bug.");
     }
 
-    /// <summary>
-    ///     A numeric value that several statements read and that calls a delegate: evaluated once, into the array NumPy's own
-    ///     statement makes of it (<see cref="NDExprSharedNodes.CallsReadByStatements"/>).
-    /// </summary>
-    internal sealed class NDExprValueStage : NDExprTextStage
-    {
-        /// <summary>Creates a value stage.</summary>
-        /// <param name="type">The value's dtype.</param>
-        /// <param name="value">The computed sub-tree.</param>
-        internal NDExprValueStage(NPTypeCode type, NDExprStageOperand value) : base("value", type, value)
-        {
-        }
-
-        /// <inheritdoc/>
-        /// <returns>The operand's own array: evaluating it was the statement. The caller keeps the operand it is handed back
-        ///     instead of releasing it.</returns>
-        internal override NDArray Execute(DefaultEngine engine, NDArray[] args) => args[0];
-    }
-
-    /// <summary>
-    ///     E1: a comparison with a text operand, through <see cref="NDStringUfuncs.BinaryGuard"/> — the guard <c>np.equal</c>
-    ///     and its siblings run, which computes NumPy's result or raises NumPy's error.
-    /// </summary>
-    internal sealed class NDExprComparisonStage : NDExprTextStage
-    {
-        /// <summary>Creates a comparison stage.</summary>
-        /// <param name="ufunc">NumPy's ufunc name of the comparison (<c>"equal"</c> … <c>"greater_equal"</c>).</param>
-        /// <param name="left">The first operand.</param>
-        /// <param name="right">The second operand.</param>
-        /// <param name="isOperator">Whether it is written <c>==</c> or <c>!=</c>.</param>
-        internal NDExprComparisonStage(string ufunc, NDExprStageOperand left, NDExprStageOperand right, bool isOperator = false)
-            : base(ufunc, NPTypeCode.Boolean, left, right)
-            => _isOperator = isOperator;
-
-        private readonly bool _isOperator;
-
-        /// <inheritdoc/>
-        /// <exception cref="TypeError">NumPy has no loop for the operand pair (S with U, text with a number: its
-        ///     <c>UFuncTypeError</c> text naming the operand classes). An operator answers with a constant there.</exception>
-        /// <exception cref="IncorrectShapeException">The operands do not broadcast (NumPy's ufunc text).</exception>
-        /// <exception cref="ValueError">A StringDType ordering meets an NA of a <c>None</c>-like descriptor, or two
-        ///     StringDType operands carry incompatible NA objects (NumPy's texts).</exception>
-        /// <exception cref="InvalidOperationException">Neither operand is text — a lowering bug (a stage is only made for a
-        ///     node with a text operand).</exception>
-        internal override NDArray Execute(DefaultEngine engine, NDArray[] args)
-            // The guard answers every pair with a text operand: the comparison of two strings (S/S, U/U, T/T, T/U, U/T, any
-            // widths and NA objects), or NumPy's refusal; it returns null only when neither operand is text. An operator has
-            // array_richcompare's constant where the ufunc refuses, null where it compares.
-            => (_isOperator ? NDStringUfuncs.FailedComparison(args[0], args[1], Name == "not_equal") : null)
-               ?? NDStringUfuncs.BinaryGuard(Name, args[0], args[1])
-               ?? throw new InvalidOperationException(
-                   $"np.evaluate's '{Name}' stage has no text operand ({args[0].dtype}, {args[1].dtype}): a lowering bug.");
-    }
-
     /// <summary>The route a NumPy reader takes to a string's truth value (<see cref="NDStringTruth.Flavor"/>).</summary>
     internal enum NDExprTruthRule : byte
     {
@@ -602,153 +621,6 @@ namespace NumSharp.Backends.Iteration
     }
 
     /// <summary>
-    ///     E2: the truth value of a text operand as a bool array, for a logical node, a where's condition or an
-    ///     Any / All / CountNonzero reduction that then reads it in the fused remainder (NumPy's structure: the cast, then
-    ///     the bool loop).
-    /// </summary>
-    internal sealed class NDExprTruthStage : NDExprTextStage
-    {
-        /// <summary>The truth route.</summary>
-        internal readonly NDExprTruthRule Rule;
-
-        /// <summary>Creates a truth stage.</summary>
-        /// <param name="rule">The route of the reader.</param>
-        /// <param name="text">The text operand.</param>
-        internal NDExprTruthStage(NDExprTruthRule rule, NDExprStageOperand text)
-            : base(rule == NDExprTruthRule.Cast ? "astype(bool)" : "nonzero", NPTypeCode.Boolean, text)
-        {
-            Rule = rule;
-        }
-
-        /// <inheritdoc/>
-        /// <remarks>
-        ///     NumPy casts inside its iterator, so the reader's result takes its layout from the ORIGINAL operand, in which a
-        ///     broadcast axis abstains: a dense truth array would vote instead (a row-broadcast text array's K-order cast is
-        ///     F-contiguous, probed). So a broadcast operand's truth is computed over the operand with every stride-0 axis
-        ///     cut to one element and broadcast back: the same stride-0 pattern, every distinct element read once. Any other
-        ///     layout keeps its memory order (<see cref="NDStringTruth.Truth"/> lays the result out like astype(order='K')).
-        /// </remarks>
-        /// <exception cref="SystemError">The cast route over a <c>U</c> element that is one unit above U+10FFFF (NumPy's
-        ///     <c>PyUnicode_New</c> refusal).</exception>
-        internal override NDArray Execute(DefaultEngine engine, NDArray[] args)
-        {
-            var text = args[0];
-            var flavor = Rule switch
-            {
-                NDExprTruthRule.Cast => NDStringTruth.Flavor.Cast,
-                NDExprTruthRule.Nonzero => NDStringTruth.Flavor.Nonzero,
-                _ => NDStringUfuncs.IsVString(text) ? NDStringTruth.Flavor.Cast : NDStringTruth.Flavor.Nonzero,
-            };
-            if (!text.Shape.IsBroadcasted)
-                return NDStringTruth.Truth(text, flavor);
-
-            // One element along every stride-0 axis (the slice keeps the stride; the axis is now length 1).
-            var dims = text.Shape.dimensions;
-            var strides = text.Shape.strides;
-            var key = new StringBuilder();
-            for (int k = 0; k < dims.Length; k++)
-                key.Append(k == 0 ? "" : ",").Append(strides[k] == 0 && dims[k] > 1 ? "0:1" : ":");
-            using var distinct = text[key.ToString()];
-            using var truth = NDStringTruth.Truth(distinct, flavor);
-            // The broadcast view holds its own reference on the truth buffer, so the compact array can be released here.
-            return NDArray.broadcast_to(truth, text.Shape);
-        }
-    }
-
-    /// <summary>
-    ///     E2: <c>np.isnan</c> of a text operand through the engine's ufunc: True for a <c>StringDType</c> NA whose NA object
-    ///     is NaN-like; <c>S</c> / <c>U</c> raise NumPy's own refusal.
-    /// </summary>
-    internal sealed class NDExprIsNanStage : NDExprTextStage
-    {
-        /// <summary>Creates an isnan stage.</summary>
-        /// <param name="x">The operand.</param>
-        internal NDExprIsNanStage(NDExprStageOperand x) : base("isnan", NPTypeCode.Boolean, x)
-        {
-        }
-
-        /// <inheritdoc/>
-        /// <exception cref="TypeError">An <c>S</c> / <c>U</c> operand (NumPy: <c>ufunc 'isnan' not supported for the input
-        ///     types ...</c>).</exception>
-        internal override NDArray Execute(DefaultEngine engine, NDArray[] args) => engine.IsNan(args[0], null, null, null);
-    }
-
-    /// <summary>
-    ///     A cast with text on either side, <c>x.astype(target)</c> — a statement of its own in NumPy, so its result is the
-    ///     K-order array astype returns. E2: text to a number (NumPy's parse: <c>int(str)</c>, <c>float(str)</c>, ...). E3: a
-    ///     number to text (NumPy's <c>str()</c> of each element, cut to a fixed width: <c>int64 → &lt;U21</c>, <c>U2</c> keeps two
-    ///     characters) and text to text (a recast between classes, widths and NA objects).
-    /// </summary>
-    internal sealed class NDExprCastStage : NDExprTextStage
-    {
-        /// <summary>The target dtype, a whole descriptor (a text one carries its class, width and NA object).</summary>
-        internal readonly DType Target;
-
-        /// <summary>Creates a cast stage.</summary>
-        /// <param name="x">The operand (text, or a number for a text target).</param>
-        /// <param name="target">The target dtype: a number, a bool, or a text descriptor.</param>
-        internal NDExprCastStage(NDExprStageOperand x, DType target) : base("astype", target.typecode, x)
-        {
-            Target = target;
-        }
-
-        /// <inheritdoc/>
-        /// <exception cref="ValueError">An element that does not parse (NumPy's <c>invalid literal for int() ...</c>, <c>could
-        ///     not convert string to float: ...</c>), or a <c>StringDType</c> NA cast to a non-nullable type.</exception>
-        /// <exception cref="OverflowError">A parsed integer out of the target's range (NumPy's
-        ///     <c>OverflowError</c>).</exception>
-        /// <exception cref="UnicodeEncodeError">A <c>U</c> / StringDType element outside ASCII cast to <c>S</c> (NumPy's
-        ///     ascii codec refusal).</exception>
-        internal override NDArray Execute(DefaultEngine engine, NDArray[] args) => args[0].astype(Target, copy: true);
-    }
-
-    /// <summary>
-    ///     E2: a numpy.strings function (<see cref="StringsNode"/>) through the engine's own implementation: the checks,
-    ///     the NA rules and the errors of <c>np.strings.{name}</c>.
-    /// </summary>
-    internal sealed class NDExprStringsStage : NDExprTextStage
-    {
-        /// <summary>The function.</summary>
-        internal readonly NDExprStringsFunction Function;
-
-        /// <summary>Creates a strings stage.</summary>
-        /// <param name="fn">The function.</param>
-        /// <param name="operands">Its operands: <c>x</c>, or <c>a, sub, start, end</c> for a search.</param>
-        internal NDExprStringsStage(NDExprStringsFunction fn, NDExprStageOperand[] operands)
-            : base(StringsNode.NumPyNameOf(fn), StringsNode.ResultTypeOf(fn), operands)
-        {
-            Function = fn;
-        }
-
-        /// <inheritdoc/>
-        /// <exception cref="TypeError">No loop for the operand classes (a non-text <c>x</c> / <c>a</c>, an <c>S</c> array with a
-        ///     <c>str</c> substring, <c>isdecimal</c> / <c>isnumeric</c> over <c>S</c>), or two <c>StringDType</c> operands
-        ///     with different NA objects.</exception>
-        /// <exception cref="TypeError">A <c>start</c> / <c>end</c> that cannot reach int64 by a same_kind cast.</exception>
-        /// <exception cref="IncorrectShapeException">The operands do not broadcast.</exception>
-        /// <exception cref="ValueError">A <c>StringDType</c> NA the function's rule refuses, or <c>index</c> / <c>rindex</c>
-        ///     without a match.</exception>
-        internal override NDArray Execute(DefaultEngine engine, NDArray[] args)
-        {
-            int predicate = StringsNode.PredicateKindOf(Function);
-            if (predicate >= 0)
-                return NDStringMethods.Predicate(predicate, args[0], null, null, null);
-            return Function switch
-            {
-                NDExprStringsFunction.StrLen => NDStringMethods.StrLen(args[0], null, null, null),
-                NDExprStringsFunction.Find => NDStringMethods.FindLike(Name, TextMethodOp.Find, args[0], args[1], args[2], args[3]),
-                NDExprStringsFunction.RFind => NDStringMethods.FindLike(Name, TextMethodOp.RFind, args[0], args[1], args[2], args[3]),
-                NDExprStringsFunction.Count => NDStringMethods.FindLike(Name, TextMethodOp.Count, args[0], args[1], args[2], args[3]),
-                // index / rindex are find / rfind whose ufunc name makes a missing match raise (np.strings.index's own call).
-                NDExprStringsFunction.Index => NDStringMethods.FindLike(Name, TextMethodOp.Find, args[0], args[1], args[2], args[3]),
-                NDExprStringsFunction.RIndex => NDStringMethods.FindLike(Name, TextMethodOp.RFind, args[0], args[1], args[2], args[3]),
-                NDExprStringsFunction.StartsWith => NDStringMethods.FindLike(Name, TextMethodOp.StartsWith, args[0], args[1], args[2], args[3]),
-                _ => NDStringMethods.FindLike(Name, TextMethodOp.EndsWith, args[0], args[1], args[2], args[3]),
-            };
-        }
-    }
-
-    /// <summary>
     ///     The text half of a program (see the file header): the stages in evaluation order and either the numeric remainder
     ///     over the numeric inputs and the numeric stage results, or the TEXT ROOT — the text value that is the evaluation's
     ///     whole result. Immutable after construction and shared by every call of its program.
@@ -764,13 +636,13 @@ namespace NumSharp.Backends.Iteration
         internal readonly NDExpr Remainder;
 
         /// <summary>The original input index of each of the remainder's numeric inputs, in order.</summary>
-        internal readonly int[] NumericInputs;
+        private readonly int[] NumericInputs;
 
         /// <summary>The remainder's input dtypes (the numeric inputs', then each numeric stage result's).</summary>
-        internal readonly NPTypeCode[] RemainderTypes;
+        private readonly NPTypeCode[] RemainderTypes;
 
         /// <summary>Per remainder input after <see cref="NumericInputs"/>: the stage whose result it is.</summary>
-        internal readonly int[] RemainderStages;
+        private readonly int[] RemainderStages;
 
         /// <summary>The evaluation's result when it is text: a text input of the call (a bare text leaf as the whole
         ///     expression) or a text stage's result; <see cref="NDExprStageOperandKind.Absent"/> when the result is the numeric
@@ -927,18 +799,15 @@ namespace NumSharp.Backends.Iteration
                 ? this
                 : new BinaryNode(_op, l.Node, r.Node));
         }
-
-        /// <summary>The operation (the stage's ufunc).</summary>
-        internal BinaryOp TextOp => _op;
     }
 
     public sealed partial class UnaryNode
     {
         /// <summary>The operation.</summary>
-        internal UnaryOp Op => _op;
+        public UnaryOp Op => _op;
 
         /// <summary>The operand.</summary>
-        internal NDExpr Child => _child;
+        public NDExpr Child => _child;
 
         /// <inheritdoc/>
         /// <remarks>IsNaN of text is the engine's np.isnan (StringDType's NaN-like NA; NumPy's refusal for S / U). np.real /
@@ -956,6 +825,24 @@ namespace NumSharp.Backends.Iteration
 
             return NDExprLowered.Numeric(ReferenceEquals(c.Node, _child) ? this : new UnaryNode(_op, c.Node));
         }
+
+        /// <summary>
+        ///     E2: <c>np.isnan</c> of a text operand through the engine's ufunc: True for a <c>StringDType</c> NA whose NA object
+        ///     is NaN-like; <c>S</c> / <c>U</c> raise NumPy's own refusal.
+        /// </summary>
+        private sealed class NDExprIsNanStage : NDExprTextStage
+        {
+            /// <summary>Creates an isnan stage.</summary>
+            /// <param name="x">The operand.</param>
+            public NDExprIsNanStage(NDExprStageOperand x) : base("isnan", NPTypeCode.Boolean, x)
+            {
+            }
+
+            /// <inheritdoc/>
+            /// <exception cref="TypeError">An <c>S</c> / <c>U</c> operand (NumPy: <c>ufunc 'isnan' not supported for the input
+            ///     types ...</c>).</exception>
+            internal override NDArray Execute(DefaultEngine engine, NDArray[] args) => engine.IsNan(args[0], null, null, null);
+        }
     }
 
     public sealed partial class CastNode
@@ -971,6 +858,35 @@ namespace NumSharp.Backends.Iteration
                 return ctx.AddStage(new NDExprCastStage(ctx.Operand(c, _child), _textTarget ?? (DType)_target));
 
             return NDExprLowered.Numeric(ReferenceEquals(c.Node, _child) ? this : new CastNode(c.Node, _target));
+        }
+
+        /// <summary>
+        ///     A cast with text on either side, <c>x.astype(target)</c> — a statement of its own in NumPy, so its result is the
+        ///     K-order array astype returns. E2: text to a number (NumPy's parse: <c>int(str)</c>, <c>float(str)</c>, ...). E3: a
+        ///     number to text (NumPy's <c>str()</c> of each element, cut to a fixed width: <c>int64 → &lt;U21</c>, <c>U2</c> keeps two
+        ///     characters) and text to text (a recast between classes, widths and NA objects).
+        /// </summary>
+        private sealed class NDExprCastStage : NDExprTextStage
+        {
+            /// <summary>The target dtype, a whole descriptor (a text one carries its class, width and NA object).</summary>
+            private readonly DType Target;
+
+            /// <summary>Creates a cast stage.</summary>
+            /// <param name="x">The operand (text, or a number for a text target).</param>
+            /// <param name="target">The target dtype: a number, a bool, or a text descriptor.</param>
+            public NDExprCastStage(NDExprStageOperand x, DType target) : base("astype", target.typecode, x)
+            {
+                Target = target;
+            }
+
+            /// <inheritdoc/>
+            /// <exception cref="ValueError">An element that does not parse (NumPy's <c>invalid literal for int() ...</c>, <c>could
+            ///     not convert string to float: ...</c>), or a <c>StringDType</c> NA cast to a non-nullable type.</exception>
+            /// <exception cref="OverflowError">A parsed integer out of the target's range (NumPy's
+            ///     <c>OverflowError</c>).</exception>
+            /// <exception cref="UnicodeEncodeError">A <c>U</c> / StringDType element outside ASCII cast to <c>S</c> (NumPy's
+            ///     ascii codec refusal).</exception>
+            internal override NDArray Execute(DefaultEngine engine, NDArray[] args) => args[0].astype(Target, copy: true);
         }
     }
 
@@ -991,10 +907,10 @@ namespace NumSharp.Backends.Iteration
     public sealed partial class ComparisonNode
     {
         /// <summary>The first operand (a truth test's <c>x</c>, read by the reduction that lowers it).</summary>
-        internal NDExpr Left => _left;
+        public NDExpr Left => _left;
 
         /// <summary>The second operand (a truth test's literal zero).</summary>
-        internal NDExpr Right => _right;
+        public NDExpr Right => _right;
 
         /// <inheritdoc/>
         /// <remarks>
@@ -1033,6 +949,41 @@ namespace NumSharp.Backends.Iteration
             ComparisonOp.Greater => "greater",
             _ => "greater_equal",
         };
+
+        /// <summary>
+        ///     E1: a comparison with a text operand, through <see cref="NDStringUfuncs.BinaryGuard"/> — the guard <c>np.equal</c>
+        ///     and its siblings run, which computes NumPy's result or raises NumPy's error.
+        /// </summary>
+        private sealed class NDExprComparisonStage : NDExprTextStage
+        {
+            /// <summary>Creates a comparison stage.</summary>
+            /// <param name="ufunc">NumPy's ufunc name of the comparison (<c>"equal"</c> … <c>"greater_equal"</c>).</param>
+            /// <param name="left">The first operand.</param>
+            /// <param name="right">The second operand.</param>
+            /// <param name="isOperator">Whether it is written <c>==</c> or <c>!=</c>.</param>
+            public NDExprComparisonStage(string ufunc, NDExprStageOperand left, NDExprStageOperand right, bool isOperator = false)
+                : base(ufunc, NPTypeCode.Boolean, left, right)
+                => _isOperator = isOperator;
+
+            private readonly bool _isOperator;
+
+            /// <inheritdoc/>
+            /// <exception cref="TypeError">NumPy has no loop for the operand pair (S with U, text with a number: its
+            ///     <c>UFuncTypeError</c> text naming the operand classes). An operator answers with a constant there.</exception>
+            /// <exception cref="IncorrectShapeException">The operands do not broadcast (NumPy's ufunc text).</exception>
+            /// <exception cref="ValueError">A StringDType ordering meets an NA of a <c>None</c>-like descriptor, or two
+            ///     StringDType operands carry incompatible NA objects (NumPy's texts).</exception>
+            /// <exception cref="InvalidOperationException">Neither operand is text — a lowering bug (a stage is only made for a
+            ///     node with a text operand).</exception>
+            internal override NDArray Execute(DefaultEngine engine, NDArray[] args)
+                // The guard answers every pair with a text operand: the comparison of two strings (S/S, U/U, T/T, T/U, U/T, any
+                // widths and NA objects), or NumPy's refusal; it returns null only when neither operand is text. An operator has
+                // array_richcompare's constant where the ufunc refuses, null where it compares.
+                => (_isOperator ? NDStringUfuncs.FailedComparison(args[0], args[1], Name == "not_equal") : null)
+                   ?? NDStringUfuncs.BinaryGuard(Name, args[0], args[1])
+                   ?? throw new InvalidOperationException(
+                       $"np.evaluate's '{Name}' stage has no text operand ({args[0].dtype}, {args[1].dtype}): a lowering bug.");
+        }
     }
 
     public sealed partial class MinMaxNode
@@ -1058,13 +1009,13 @@ namespace NumSharp.Backends.Iteration
     public sealed partial class WhereNode
     {
         /// <summary>The condition.</summary>
-        internal NDExpr Condition => _cond;
+        public NDExpr Condition => _cond;
 
         /// <summary>The values where the condition holds.</summary>
-        internal NDExpr Then => _a;
+        public NDExpr Then => _a;
 
         /// <summary>The values elsewhere.</summary>
-        internal NDExpr Else => _b;
+        public NDExpr Else => _b;
 
         /// <inheritdoc/>
         /// <remarks>
@@ -1275,7 +1226,7 @@ namespace NumSharp.Backends.Iteration
         }
     }
 
-    internal sealed partial class StringsNode
+    public sealed partial class StringsNode
     {
         /// <inheritdoc/>
         /// <remarks>Always a stage: the engine's numpy.strings function over the operands, in NumPy's argument order (an
@@ -1293,6 +1244,52 @@ namespace NumSharp.Backends.Iteration
             var start = ctx.OptionalOperand(_start);
             var end = ctx.OptionalOperand(_end);
             return ctx.AddStage(new NDExprStringsStage(_fn, new[] { x, subOperand, start, end }));
+        }
+
+        /// <summary>
+        ///     E2: a numpy.strings function (<see cref="StringsNode"/>) through the engine's own implementation: the checks,
+        ///     the NA rules and the errors of <c>np.strings.{name}</c>.
+        /// </summary>
+        private sealed class NDExprStringsStage : NDExprTextStage
+        {
+            /// <summary>The function.</summary>
+            private readonly NDExprStringsFunction Function;
+
+            /// <summary>Creates a strings stage.</summary>
+            /// <param name="fn">The function.</param>
+            /// <param name="operands">Its operands: <c>x</c>, or <c>a, sub, start, end</c> for a search.</param>
+            public NDExprStringsStage(NDExprStringsFunction fn, NDExprStageOperand[] operands)
+                : base(StringsNode.NumPyNameOf(fn), StringsNode.ResultTypeOf(fn), operands)
+            {
+                Function = fn;
+            }
+
+            /// <inheritdoc/>
+            /// <exception cref="TypeError">No loop for the operand classes (a non-text <c>x</c> / <c>a</c>, an <c>S</c> array with a
+            ///     <c>str</c> substring, <c>isdecimal</c> / <c>isnumeric</c> over <c>S</c>), or two <c>StringDType</c> operands
+            ///     with different NA objects.</exception>
+            /// <exception cref="TypeError">A <c>start</c> / <c>end</c> that cannot reach int64 by a same_kind cast.</exception>
+            /// <exception cref="IncorrectShapeException">The operands do not broadcast.</exception>
+            /// <exception cref="ValueError">A <c>StringDType</c> NA the function's rule refuses, or <c>index</c> / <c>rindex</c>
+            ///     without a match.</exception>
+            internal override NDArray Execute(DefaultEngine engine, NDArray[] args)
+            {
+                int predicate = StringsNode.PredicateKindOf(Function);
+                if (predicate >= 0)
+                    return NDStringMethods.Predicate(predicate, args[0], null, null, null);
+                return Function switch
+                {
+                    NDExprStringsFunction.StrLen => NDStringMethods.StrLen(args[0], null, null, null),
+                    NDExprStringsFunction.Find => NDStringMethods.FindLike(Name, TextMethodOp.Find, args[0], args[1], args[2], args[3]),
+                    NDExprStringsFunction.RFind => NDStringMethods.FindLike(Name, TextMethodOp.RFind, args[0], args[1], args[2], args[3]),
+                    NDExprStringsFunction.Count => NDStringMethods.FindLike(Name, TextMethodOp.Count, args[0], args[1], args[2], args[3]),
+                    // index / rindex are find / rfind whose ufunc name makes a missing match raise (np.strings.index's own call).
+                    NDExprStringsFunction.Index => NDStringMethods.FindLike(Name, TextMethodOp.Find, args[0], args[1], args[2], args[3]),
+                    NDExprStringsFunction.RIndex => NDStringMethods.FindLike(Name, TextMethodOp.RFind, args[0], args[1], args[2], args[3]),
+                    NDExprStringsFunction.StartsWith => NDStringMethods.FindLike(Name, TextMethodOp.StartsWith, args[0], args[1], args[2], args[3]),
+                    _ => NDStringMethods.FindLike(Name, TextMethodOp.EndsWith, args[0], args[1], args[2], args[3]),
+                };
+            }
         }
     }
 }

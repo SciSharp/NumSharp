@@ -36,23 +36,23 @@ namespace NumSharp.Backends.Iteration
     ///     An operand as it stands some places further along an axis (<see cref="NDExpr.Shift"/> without a fill). Only a program build
     ///     ever sees it: <see cref="NDExprShifts"/> puts views in its place.
     /// </summary>
-    internal sealed class ShiftNode : NDExpr
+    public sealed class ShiftNode : NDExpr
     {
         /// <summary>What is read.</summary>
-        internal readonly NDExpr Child;
+        public NDExpr Child { get; }
 
         /// <summary>How many places further on it stands; negative for back.</summary>
-        internal readonly long By;
+        public long By { get; }
 
         /// <summary>The axis of <see cref="Child"/>; negative from the last one.</summary>
-        internal readonly int Axis;
+        public int Axis { get; }
 
         /// <summary>Builds the node.</summary>
         /// <param name="child">What is read.</param>
         /// <param name="by">How many places further on it stands.</param>
         /// <param name="axis">The axis.</param>
         /// <exception cref="ArgumentNullException"><paramref name="child"/> is null.</exception>
-        internal ShiftNode(NDExpr child, long by, int axis)
+        public ShiftNode(NDExpr child, long by, int axis = -1)
         {
             Child = Reads(child, "x");
             By = by;
@@ -60,10 +60,10 @@ namespace NumSharp.Backends.Iteration
         }
 
         /// <inheritdoc/>
-        internal override int OperandCount => 1;
+        public override int OperandCount => 1;
 
         /// <inheritdoc/>
-        internal override NDExpr OperandAt(int index) => index == 0 ? Child : base.OperandAt(index);
+        public override NDExpr OperandAt(int index) => index == 0 ? Child : base.OperandAt(index);
 
         /// <inheritdoc/>
         internal override bool HasSimd => false;
@@ -399,110 +399,6 @@ namespace NumSharp.Backends.Iteration
         }
     }
 
-    /// <summary><c>NDExpr.Shift</c> with a fill: every element some places further along an axis, and the fill where there is
-    ///     none.</summary>
-    internal sealed class NDExprShifted : NDExprArrayFunction
-    {
-        /// <summary>How many places further on the elements stand; negative for back.</summary>
-        private readonly long _by;
-
-        /// <summary>The axis.</summary>
-        private readonly int _axis;
-
-        internal long Offset => _by;
-        internal int Axis => _axis;
-
-        /// <summary>Stores the settings.</summary>
-        /// <param name="by">How many places further on the elements stand.</param>
-        /// <param name="axis">The axis.</param>
-        internal NDExprShifted(long by, int axis) : base("Shift", string.Create(CultureInfo.InvariantCulture, $"{by},{axis}"))
-        {
-            _by = by;
-            _axis = axis;
-        }
-
-        /// <inheritdoc/>
-        internal override bool IsNumSharpsOwn => true;
-
-        /// <inheritdoc/>
-        /// <remarks>That of <c>np.where(there, x, fill)</c>: a number for the fill takes the operand's dtype, and a NaN beside integers makes
-        ///     float64.</remarks>
-        internal override NPTypeCode TypeOf(NDExprTypeInfo[] operands)
-            => operands[0].Own == NPTypeCode.String || operands[1].Own == NPTypeCode.String ? NPTypeCode.String : NDExprTypeRules.PromoteMixed(operands[0], operands[1]);
-
-        /// <inheritdoc/>
-        internal override bool TryShapeOver(Shape[] operands, out Shape result)
-        {
-            result = operands[0];
-            return _axis >= -result.NDim && _axis < result.NDim
-                && DefaultEngine.TryBroadcast(operands, out var joint) && joint.dimensions.AsSpan().SequenceEqual(result.dimensions);
-        }
-
-        /// <inheritdoc/>
-        /// <exception cref="StringComputationNotSupportedException">An operand is text.</exception>
-        /// <exception cref="AxisError">The operand does not have the axis.</exception>
-        /// <exception cref="OverflowError">The fill is an integer that the operand's dtype does not hold.</exception>
-        /// <exception cref="IncorrectShapeException">A fill that is an array does not go into the operand's shape.</exception>
-        internal override NDArray Run(TensorEngine engine, NDArray[] operands, NDArray @out)
-        {
-            NDArray x = operands[0], fill = operands[1];
-            if (x.typecode == NPTypeCode.String || fill.typecode == NPTypeCode.String)
-                throw new StringComputationNotSupportedException("NDExpr.Shift fills arrays of numbers, and one of its operands is text. Without a fill it reads text too.");
-            int axis = Shape.check_and_adjust_axis(x.ndim, _axis);
-            long length = x.Shape.dimensions[axis], by = Math.Clamp(_by, -length, length), gap = Math.Abs(by);
-            var type = NDExprTypeRules.PromoteMixed(NDExprTypeInfo.Strong(x.typecode), fill.WasPythonLiteral ? NDExprTypeInfo.OfLiteral(fill.typecode) : NDExprTypeInfo.Strong(fill.typecode));
-            using var literal = fill.WasPythonLiteral ? Number(fill) : null;
-            fill = literal ?? fill;
-            var result = engine.NewArray(type, Shape.NpyIterOutputShape((long[])x.Shape.dimensions.Clone(), new[] { x.Shape }), fillZeros: false);
-            if (by > 0)
-            {
-                Copy(gap, length, x, axis, 0);
-                Fill(0, gap);
-            }
-            else
-            {
-                Copy(0, length - gap, x, axis, gap);
-                Fill(length - gap, length);
-            }
-
-            return result;
-
-            // A C# number as an array of the result's dtype. It is packed as np.copyto packs one: a cast would let every value through.
-            unsafe NDArray Number(NDArray number)
-            {
-                byte* element = stackalloc byte[ReductionInitial.SlotBytes];
-                UnmanagedStorage.TryCopytoUnsafeScalarElement(number, type, new Span<byte>(element, ReductionInitial.SlotBytes));
-                var packed = engine.NewArray(type, Shape.NewScalar(), fillZeros: false);
-                Buffer.MemoryCopy(element, (byte*)packed.Address, packed.dtypesize, packed.dtypesize);
-                return packed;
-            }
-
-            // The elements of the result between two places, from those of another array.
-            void Copy(long start, long stop, NDArray from, int sourceAxis, long first)
-            {
-                using var target = NDArray.SliceAlongAxis(result, axis, start, stop);
-                using var source = NDArray.SliceAlongAxis(from, sourceAxis, first, first + stop - start);
-                UnmanagedStorage.Copyto(target, source, NPY_CASTING.NPY_UNSAFE_CASTING);
-            }
-
-            void Fill(long start, long stop)
-            {
-                int own = fill.ndim - (result.ndim - axis);
-                if (own >= 0 && fill.Shape.dimensions[own] == length && length != 1)
-                {
-                    Copy(start, stop, fill, own, start);   // the fill's own elements at these places
-                    return;
-                }
-
-                using var target = NDArray.SliceAlongAxis(result, axis, start, stop);
-                UnmanagedStorage.Copyto(target, fill, NPY_CASTING.NPY_UNSAFE_CASTING);
-            }
-        }
-
-        /// <inheritdoc/>
-        internal override void Write(NDExprFormula formula, NDExpr[] operands) => ShiftNode.WriteCall(formula, operands[0], _by, _axis, operands[1]);
-    }
-
     public sealed partial class NDExprProgram
     {
         /// <summary>The expression over views of its operands when it has shifts (NDExpr.Shifts.cs), or null. Such a program computes
@@ -534,6 +430,107 @@ namespace NumSharp.Backends.Iteration
 
     public abstract partial class NDExpr
     {
+        /// <summary><c>NDExpr.Shift</c> with a fill: every element some places further along an axis, and the fill where there is
+        ///     none.</summary>
+        private sealed class NDExprShifted : NDExprArrayFunction
+        {
+            /// <summary>How many places further on the elements stand; negative for back.</summary>
+            public long Offset { get; }
+
+            /// <summary>The axis.</summary>
+            public int Axis { get; }
+
+            /// <summary>Stores the settings.</summary>
+            /// <param name="by">How many places further on the elements stand.</param>
+            /// <param name="axis">The axis.</param>
+            public NDExprShifted(long by, int axis) : base("Shift", string.Create(CultureInfo.InvariantCulture, $"{by},{axis}"))
+            {
+                Offset = by;
+                Axis = axis;
+            }
+
+            /// <inheritdoc/>
+            internal override bool IsNumSharpsOwn => true;
+
+            /// <inheritdoc/>
+            /// <remarks>That of <c>np.where(there, x, fill)</c>: a number for the fill takes the operand's dtype, and a NaN beside integers makes
+            ///     float64.</remarks>
+            internal override NPTypeCode TypeOf(NDExprTypeInfo[] operands)
+                => operands[0].Own == NPTypeCode.String || operands[1].Own == NPTypeCode.String ? NPTypeCode.String : NDExprTypeRules.PromoteMixed(operands[0], operands[1]);
+
+            /// <inheritdoc/>
+            internal override bool TryShapeOver(Shape[] operands, out Shape result)
+            {
+                result = operands[0];
+                return Axis >= -result.NDim && Axis < result.NDim
+                    && DefaultEngine.TryBroadcast(operands, out var joint) && joint.dimensions.AsSpan().SequenceEqual(result.dimensions);
+            }
+
+            /// <inheritdoc/>
+            /// <exception cref="StringComputationNotSupportedException">An operand is text.</exception>
+            /// <exception cref="AxisError">The operand does not have the axis.</exception>
+            /// <exception cref="OverflowError">The fill is an integer that the operand's dtype does not hold.</exception>
+            /// <exception cref="IncorrectShapeException">A fill that is an array does not go into the operand's shape.</exception>
+            internal override NDArray Run(TensorEngine engine, NDArray[] operands, NDArray @out)
+            {
+                NDArray x = operands[0], fill = operands[1];
+                if (x.typecode == NPTypeCode.String || fill.typecode == NPTypeCode.String)
+                    throw new StringComputationNotSupportedException("NDExpr.Shift fills arrays of numbers, and one of its operands is text. Without a fill it reads text too.");
+                int axis = Shape.check_and_adjust_axis(x.ndim, Axis);
+                long length = x.Shape.dimensions[axis], by = Math.Clamp(Offset, -length, length), gap = Math.Abs(by);
+                var type = NDExprTypeRules.PromoteMixed(NDExprTypeInfo.Strong(x.typecode), fill.WasPythonLiteral ? NDExprTypeInfo.OfLiteral(fill.typecode) : NDExprTypeInfo.Strong(fill.typecode));
+                using var literal = fill.WasPythonLiteral ? Number(fill) : null;
+                fill = literal ?? fill;
+                var result = engine.NewArray(type, Shape.NpyIterOutputShape((long[])x.Shape.dimensions.Clone(), new[] { x.Shape }), fillZeros: false);
+                if (by > 0)
+                {
+                    Copy(gap, length, x, axis, 0);
+                    Fill(0, gap);
+                }
+                else
+                {
+                    Copy(0, length - gap, x, axis, gap);
+                    Fill(length - gap, length);
+                }
+
+                return result;
+
+                // A C# number as an array of the result's dtype. It is packed as np.copyto packs one: a cast would let every value through.
+                unsafe NDArray Number(NDArray number)
+                {
+                    byte* element = stackalloc byte[ReductionInitial.SlotBytes];
+                    UnmanagedStorage.TryCopytoUnsafeScalarElement(number, type, new Span<byte>(element, ReductionInitial.SlotBytes));
+                    var packed = engine.NewArray(type, Shape.NewScalar(), fillZeros: false);
+                    Buffer.MemoryCopy(element, (byte*)packed.Address, packed.dtypesize, packed.dtypesize);
+                    return packed;
+                }
+
+                // The elements of the result between two places, from those of another array.
+                void Copy(long start, long stop, NDArray from, int sourceAxis, long first)
+                {
+                    using var target = NDArray.SliceAlongAxis(result, axis, start, stop);
+                    using var source = NDArray.SliceAlongAxis(from, sourceAxis, first, first + stop - start);
+                    UnmanagedStorage.Copyto(target, source, NPY_CASTING.NPY_UNSAFE_CASTING);
+                }
+
+                void Fill(long start, long stop)
+                {
+                    int own = fill.ndim - (result.ndim - axis);
+                    if (own >= 0 && fill.Shape.dimensions[own] == length && length != 1)
+                    {
+                        Copy(start, stop, fill, own, start);   // the fill's own elements at these places
+                        return;
+                    }
+
+                    using var target = NDArray.SliceAlongAxis(result, axis, start, stop);
+                    UnmanagedStorage.Copyto(target, fill, NPY_CASTING.NPY_UNSAFE_CASTING);
+                }
+            }
+
+            /// <inheritdoc/>
+            internal override void Write(NDExprFormula formula, NDExpr[] operands) => ShiftNode.WriteCall(formula, operands[0], Offset, Axis, operands[1]);
+        }
+
         /// <summary>
         ///     An operand as it stands some places further along an axis, for formulas over neighbours: <c>x - Shift(x, 1)</c> is
         ///     np.diff(x).

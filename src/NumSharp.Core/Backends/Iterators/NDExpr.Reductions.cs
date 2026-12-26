@@ -1308,13 +1308,19 @@ namespace NumSharp.Backends.Iteration
         }
 
         /// <summary>The reduction.</summary>
-        internal NDExprReduceKind Kind => _kind;
+        public NDExprReduceKind Kind => _kind;
 
         /// <summary>The reduced expression as the streams read it (see <see cref="StatementOperand"/>).</summary>
-        internal NDExpr Child => _child;
+        public NDExpr Child => _child;
 
         /// <summary>The function's arguments.</summary>
         internal NDExprReduceArguments Arguments => _args;
+
+        /// <summary>The reduction axes, or null for a reduction over all elements.</summary>
+        public NDAxis? Axis => _args.Axis;
+
+        /// <summary>Whether reduced dimensions are retained with length one.</summary>
+        public bool Keepdims => _args.Keepdims;
 
         /// <summary>
         ///     Whether this is the <c>CountNonzero</c> factories' node, <c>Sum</c> of their truth test: NumPy's function is
@@ -1350,7 +1356,7 @@ namespace NumSharp.Backends.Iteration
         /// <param name="fill">Receives the fill (0 for NanSum, 1 for NanProd).</param>
         /// <returns>True for a NaN-family node whose child has the factories' shape; false otherwise (the general lowering
         ///     then applies, which is only reachable through a hand-built node).</returns>
-        internal bool TryGetNanReplacement(out NDExpr x, out NDExpr fill)
+        private bool TryGetNanReplacement(out NDExpr x, out NDExpr fill)
         {
             if (_nanFamily && _child is WhereNode { Condition: UnaryNode { Op: UnaryOp.IsNan } } where)
             {
@@ -1414,7 +1420,7 @@ namespace NumSharp.Backends.Iteration
         /// <param name="child">The reduced expression.</param>
         /// <param name="arguments">The arguments.</param>
         /// <returns>This node when neither changed, else a new one with the same kind and marks.</returns>
-        internal ReduceNode With(NDExpr child, NDExprReduceArguments arguments)
+        private ReduceNode With(NDExpr child, NDExprReduceArguments arguments)
             => ReferenceEquals(child, _child) && ReferenceEquals(arguments, _args)
                 ? this
                 : new ReduceNode(_kind, child, arguments, _nanFamily);
@@ -1556,16 +1562,16 @@ namespace NumSharp.Backends.Iteration
         }
 
         /// <summary>The value sub-tree.</summary>
-        internal NDExpr Values => _values;
+        public NDExpr Values => _values;
 
         /// <summary>The weight sub-tree.</summary>
-        internal NDExpr Weights => _weights;
+        public NDExpr Weights => _weights;
 
         /// <summary>The reduction axis (or tuple) as given, or null for a flat average.</summary>
-        internal NDAxis? Axis => _axis;
+        public NDAxis? Axis => _axis;
 
         /// <summary>True when the reduced axis is kept as a size-1 dimension.</summary>
-        internal bool Keepdims => _keepdims;
+        public bool Keepdims => _keepdims;
 
         /// <summary>Never SIMD — a reduction has no elementwise vector body; the host drives it.</summary>
         internal override bool HasSimd => false;
@@ -1642,7 +1648,7 @@ namespace NumSharp.Backends.Iteration
         /// <param name="values">The values sub-tree's resolved dtype.</param>
         /// <param name="weights">The weights sub-tree's resolved dtype.</param>
         /// <returns>The weighted average's result dtype.</returns>
-        internal static NPTypeCode ResolveAverageResultType(NPTypeCode values, NPTypeCode weights)
+        private static NPTypeCode ResolveAverageResultType(NPTypeCode values, NPTypeCode weights)
         {
             var common = NDExprTypeRules.PromoteStrong(values, weights);
             bool valuesIntBool = values == NPTypeCode.Boolean || NDExprTypeRules.IsIntegerKind(values);

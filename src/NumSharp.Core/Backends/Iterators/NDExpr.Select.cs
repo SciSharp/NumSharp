@@ -31,19 +31,34 @@ namespace NumSharp.Backends.Iteration
     /// <summary>
     ///     <c>np.select(condlist, choicelist, default)</c> (see the file header). Built by <see cref="NDExpr.Select"/>.
     /// </summary>
-    internal sealed partial class SelectNode : NDExpr
+    public sealed partial class SelectNode : NDExpr
     {
         private readonly NDExpr[] _conditions;
         private readonly NDExpr[] _choices;   // as many as conditions
         private readonly NDExpr _default;
 
-        /// <summary>Builds the node.</summary>
-        /// <param name="conditions">The conditions, at least one; the node keeps the array.</param>
-        /// <param name="choices">As many choices; the node keeps the array.</param>
-        /// <param name="default">The value where no condition holds.</param>
-        /// <exception cref="ArgumentNullException">One of them is null.</exception>
-        internal SelectNode(NDExpr[] conditions, NDExpr[] choices, NDExpr @default)
+        /// <summary>Choose the first matching value. Both lists are copied.</summary>
+        /// <param name="condlist">One or more conditions in priority order.</param>
+        /// <param name="choicelist">One value per condition.</param>
+        /// <param name="default">The value where no condition holds. Defaults to zero.</param>
+        public SelectNode(NDExpr[] condlist, NDExpr[] choicelist, NDExpr @default = null)
+            : this(CopyLists(condlist, choicelist), @default ?? Const(0)) { }
+
+        private static (NDExpr[], NDExpr[]) CopyLists(NDExpr[] condlist, NDExpr[] choicelist)
         {
+            if (condlist is null) throw new ArgumentNullException(nameof(condlist));
+            if (choicelist is null) throw new ArgumentNullException(nameof(choicelist));
+            // np.select's order: a difference in length is reported before emptiness.
+            if (condlist.Length != choicelist.Length)
+                throw new ValueError("list of cases must be same length as list of conditions");
+            if (condlist.Length == 0)
+                throw new ValueError("select with an empty condition list is not possible");
+            return ((NDExpr[])condlist.Clone(), (NDExpr[])choicelist.Clone());
+        }
+
+        private SelectNode((NDExpr[], NDExpr[]) lists, NDExpr @default)
+        {
+            var (conditions, choices) = lists;
             foreach (var condition in conditions)
                 Reads(condition, "condlist");
             foreach (var choice in choices)
@@ -55,14 +70,14 @@ namespace NumSharp.Backends.Iteration
         }
 
         /// <inheritdoc/>
-        internal override int OperandCount => 2 * _choices.Length + 1;
+        public override int OperandCount => 2 * _choices.Length + 1;
 
         /// <inheritdoc/>
         internal override bool KeepsSubclass(NDArray[] operands) => false;
 
         /// <inheritdoc/>
         /// <remarks>The conditions, the choices and the default: the order NumPy evaluates the arguments in.</remarks>
-        internal override NDExpr OperandAt(int index)
+        public override NDExpr OperandAt(int index)
         {
             int n = _choices.Length;
             return index < 0 || index > 2 * n ? base.OperandAt(index)
@@ -85,7 +100,7 @@ namespace NumSharp.Backends.Iteration
             for (int i = 0; i < n; i++)
                 same &= ReferenceEquals(choices[i] = operands(n + i), _choices[i]);
             var other = operands(2 * n);
-            return same && ReferenceEquals(other, _default) ? this : new SelectNode(conditions, choices, other);
+            return same && ReferenceEquals(other, _default) ? this : new SelectNode((conditions, choices), other);
         }
 
         // ---- the dtype -----------------------------------------------------------------------
@@ -326,28 +341,28 @@ namespace NumSharp.Backends.Iteration
                 operands[i] = ctx.Operand(lowered[i], OperandAt(i));
             return ctx.AddStage(new NDExprSelectStage(operands));
         }
-    }
 
-    /// <summary>
-    ///     <c>np.select</c> with text among its operands, through the array object's own (<see cref="NDArray.select"/>): choices
-    ///     of text give the widest one's dtype, and np.select's refusals are its own.
-    /// </summary>
-    internal sealed class NDExprSelectStage : NDExprTextStage
-    {
-        /// <summary>Creates a select stage.</summary>
-        /// <param name="operands">The conditions, as many choices, and the default.</param>
-        internal NDExprSelectStage(NDExprStageOperand[] operands) : base("select", NPTypeCode.String, operands)
+        /// <summary>
+        ///     <c>np.select</c> with text among its operands, through the array object's own (<see cref="NDArray.select"/>): choices
+        ///     of text give the widest one's dtype, and np.select's refusals are its own.
+        /// </summary>
+        private sealed class NDExprSelectStage : NDExprTextStage
         {
-        }
+            /// <summary>Creates a select stage.</summary>
+            /// <param name="operands">The conditions, as many choices, and the default.</param>
+            public NDExprSelectStage(NDExprStageOperand[] operands) : base("select", NPTypeCode.String, operands)
+            {
+            }
 
-        /// <inheritdoc/>
-        /// <exception cref="TypeError">A condition is not bool, or the choices and the default have no common dtype (text beside
-        ///     a number, the default 0 included).</exception>
-        /// <exception cref="IncorrectShapeException">The operands do not broadcast.</exception>
-        internal override NDArray Execute(DefaultEngine engine, NDArray[] args)
-        {
-            int n = args.Length / 2;
-            return NDArray.select(args[..n], Array.ConvertAll<NDArray, object>(args[n..(2 * n)], choice => choice), args[2 * n]);
+            /// <inheritdoc/>
+            /// <exception cref="TypeError">A condition is not bool, or the choices and the default have no common dtype (text beside
+            ///     a number, the default 0 included).</exception>
+            /// <exception cref="IncorrectShapeException">The operands do not broadcast.</exception>
+            internal override NDArray Execute(DefaultEngine engine, NDArray[] args)
+            {
+                int n = args.Length / 2;
+                return NDArray.select(args[..n], Array.ConvertAll<NDArray, object>(args[n..(2 * n)], choice => choice), args[2 * n]);
+            }
         }
     }
 

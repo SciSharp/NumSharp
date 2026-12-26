@@ -72,11 +72,11 @@ namespace NumSharp.Backends.Iteration
         internal readonly bool[] IsParam;
 
         /// <summary>Number of hoisted parameters (0 when <see cref="IsParam"/> is null).</summary>
-        internal readonly int ParamCount;
+        private readonly int ParamCount;
 
         /// <summary>The places of the numbers that <see cref="Kernel"/> reads behind the parameters: the literals of the
         /// expression, whose values each evaluation brings (NDExpr.Literals.cs). Empty for a program without a kernel.</summary>
-        internal readonly NDExprLiteralSlot[] Literals;
+        private readonly NDExprLiteralSlot[] Literals;
 
         /// <summary>The slots of the aux block that <see cref="PackParams"/> fills and <see cref="Kernel"/> reads: the hoisted
         /// parameters and the literals. 0 when the kernel needs no block.</summary>
@@ -84,9 +84,6 @@ namespace NumSharp.Backends.Iteration
 
         /// <summary>How it was compiled: anything but <see cref="NDExprKernels.Planned"/> is a test's (its own cache entry).</summary>
         internal readonly NDExprKernels Kernels;
-
-        /// <summary>True when compiled under the <see cref="NDExpr.ForceScalar"/> test hook.</summary>
-        internal bool ForcedScalar => Kernels == NDExprKernels.ByElement;
 
         /// <summary>The fused elementwise kernel over the ITERATOR operands; null when the root is a reduction.</summary>
         internal readonly NDInnerLoopFunc Kernel;
@@ -623,7 +620,7 @@ namespace NumSharp.Backends.Iteration
         /// Whether the expression is one of literals alone. A kernel streams at least one operand, so such a program is compiled
         /// for one bool that it does not read; it is evaluated over an empty input list, and the engine supplies the bool.
         /// </summary>
-        internal bool ReadsNothing => !Bound.Holds(NDExprContent.Input);
+        private bool ReadsNothing => !Bound.Holds(NDExprContent.Input);
 
         /// <summary>Is every input the program hoists as a parameter still a 0-d array? (A 0-d array can be resized in place.)</summary>
         /// <param name="inputs">The inputs the program was resolved for.</param>

@@ -36,10 +36,10 @@ namespace NumSharp.Backends.Iteration
     ///     The element before, in the body of a scan (<see cref="NDExpr.Prev"/>). <see cref="NDExprRecurrence"/> puts an input in its
     ///     place, so a pass that meets it has an expression without a scan around it.
     /// </summary>
-    internal sealed class PrevNode : NDExpr
+    public sealed class PrevNode : NDExpr
     {
         /// <summary>The only one: it says nothing but where it stands.</summary>
-        internal static readonly PrevNode Instance = new();
+        public static PrevNode Instance { get; } = new();
 
         /// <summary>Makes the leaf.</summary>
         private PrevNode() : base(NDExprContent.Nothing)

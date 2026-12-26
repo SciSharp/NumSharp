@@ -52,8 +52,8 @@ namespace NumSharp.Tests.Backends.Iterators
         }
 
         /// <summary>
-        ///     Every factory that is a function of NumPy by its name has the function as an overload, and what is left are the factories that
-        ///     NumPy has no function for.
+        ///     Track the exact set of graph-only factories. These include combinators and the narrower
+        ///     array operations for differentiation, which have different contracts from the np.* APIs.
         /// </summary>
         [TestMethod]
         public void EveryFunctionWithANode_TakesAnExpression()
@@ -67,8 +67,11 @@ namespace NumSharp.Tests.Backends.Iterators
             var without = typeof(NDExpr).GetMethods(BindingFlags.Public | BindingFlags.Static)
                 .Where(m => !m.IsSpecialName && (m.ReturnType == typeof(NDExpr) || typeof(ITuple).IsAssignableFrom(m.ReturnType)))
                 .Select(m => m.Name).Distinct().Where(name => !overloads.Contains(by.GetValueOrDefault(Plain(name), Plain(name)))).OrderBy(n => n, StringComparer.Ordinal);
-            without.Should().Equal("Arr", "Between", "Bucketize", "Call", "Clamp", "ClampMax", "ClampMin", "Cmp", "Coalesce", "Complex", "Const", "Elu", "Gelu", "HardSigmoid", "If", "IfNot", "Implies", "Input", "IsInteger", "IsNegative", "IsPositive",
-                "LeakyRelu", "Lerp", "Majority3", "MaxMagnitude", "Median3", "Mux", "NanTo", "Nand", "Nor", "Relu", "SameSign", "Saturate", "Scan", "Shift", "Sigmoid", "Softplus", "Step", "StepToward", "StopGradient", "Swish", "Switch", "Threshold", "Unless", "When", "Xnor");
+            without.Should().Equal("Arr", "Between", "BroadcastTo", "Bucketize", "Call", "Clamp", "ClampMax", "ClampMin", "Cmp", "Coalesce", "Complex", "Concatenate",
+                "Const", "CustomGradient", "Elu", "Flip", "Gelu", "HardSigmoid", "If", "IfNot", "Implies", "Input", "IsInteger", "IsNegative",
+                "IsPositive", "LeakyRelu", "Lerp", "Majority3", "MatMul", "MaxMagnitude", "Median3", "Mux", "NanTo", "Nand", "Nor", "Pick",
+                "Relu", "Reshape", "SameSign", "Saturate", "Scan", "Shift", "Sigmoid", "Slice", "Softplus", "Step", "StepToward", "StopGradient",
+                "Swish", "Switch", "Threshold", "Transpose", "Unless", "When", "Xnor");
 
             // And under every name that the function has over arrays: np.absolute is np.abs.
             foreach (var (one, other) in new[]

@@ -1,6 +1,5 @@
 using System;
 using System.Runtime.CompilerServices;
-using NumSharp.Backends.Iteration.Differentiation;
 
 namespace NumSharp.Backends.Iteration;
 
@@ -63,7 +62,7 @@ public abstract partial class NDExpr
         }
         if (loss is ArrayNode && !identity)
             throw new ArgumentException("The loss is an array with no recorded operations. Build the loss as an NDExpr before evaluating it.", nameof(loss));
-        return NDExprStack.WithRoom(() => new Reverse(loss, null, null).Run(seed, wrt, isPartial: false));
+        return NDExprStack.WithRoom(() => new ReversePass(loss, null, null).Run(seed, wrt, isPartial: false));
     }
 
     /// <summary>Return an identity node that stops the reverse pass along this edge only.</summary>
@@ -73,13 +72,30 @@ public abstract partial class NDExpr
         return CustomGradient(x);
     }
 
-    internal sealed record GradientRule(NDExpr Input, Func<NDExpr, NDExpr, NDExpr> Contribution);
+    private sealed record GradientRule(NDExpr Input, Func<NDExpr, NDExpr, NDExpr> Contribution);
     private static readonly ConditionalWeakTable<NDExpr, GradientRule[]> Derivatives = new();
 
-    // Keep the forward node immutable. The identity carries the rule so unrelated readers of value are unaffected.
-    internal static NDExpr CustomGradient(NDExpr value,
+    /// <summary>
+    /// Give a new expression the value of <paramref name="value"/> and a custom reverse rule for each input.
+    /// Other uses of the original value keep their original derivatives.
+    /// </summary>
+    /// <param name="value">The forward expression.</param>
+    /// <param name="rules">Each input is an array or intermediate in the forward expression. Its callback
+    /// receives the upstream gradient and the new output node and returns that input's contribution.
+    /// Omitted inputs receive no contribution through this node. An empty list stops differentiation.</param>
+    /// <returns>A separate node with the specified reverse rules.</returns>
+    public static NDExpr CustomGradient(NDExpr value,
         params (NDExpr Input, Func<NDExpr, NDExpr, NDExpr> Contribution)[] rules)
-        => WithGradient(Positive(value), rules);
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        ArgumentNullException.ThrowIfNull(rules);
+        foreach (var (input, contribution) in rules)
+        {
+            ArgumentNullException.ThrowIfNull(input);
+            ArgumentNullException.ThrowIfNull(contribution);
+        }
+        return WithGradient(Positive(value), rules);
+    }
 
     // Only for a newly built, unpublished node. Combinators keep their forward formula and kernels.
     private static NDExpr WithGradient(NDExpr node,
@@ -89,36 +105,67 @@ public abstract partial class NDExpr
         return node;
     }
 
-    internal static bool TryGradientRules(NDExpr node, out GradientRule[] rules)
-        => Derivatives.TryGetValue(node, out rules);
+    /// <summary>Multiply two matrices or batches of matrices. The transpose flags swap the last two axes.</summary>
+    public static NDExpr MatMul(NDExpr a, NDExpr b, bool transposeA = false, bool transposeB = false)
+        => new ArrayFunctionNode(new MatMulFunction(transposeA, transposeB), a, b);
 
-    // Whole-array nodes needed by the reverse rules. Public np.* overloads have their own
-    // signature, rank, axis and subclass contracts. Keep these narrower helpers internal.
-    /// <summary>Matrix product of rank-two or batched operands, with optional last-axis swaps.</summary>
-    internal static NDExpr MatMul(NDExpr a, NDExpr b, bool transposeA = false, bool transposeB = false)
-        => new ArrayFunctionNode(new Differentiation.MatMul(transposeA, transposeB), a, b);
+    /// <summary>Reshape in C order. Supply every dimension explicitly, or none for a scalar.</summary>
+    public static NDExpr Reshape(NDExpr x, params long[] dims)
+    {
+        CheckDimensions(dims);
+        return new ArrayFunctionNode(new ReshapeFunction(dims), x);
+    }
 
-    /// <summary>Reshape an expression in C order. All dimensions must be specified.</summary>
-    internal static NDExpr Reshape(NDExpr x, params long[] dims)
-        => new ArrayFunctionNode(new Differentiation.Reshape(dims), x);
+    /// <summary>Permute the axes using an explicit permutation of nonnegative axis numbers.</summary>
+    public static NDExpr Transpose(NDExpr x, params int[] axes)
+    {
+        ArgumentNullException.ThrowIfNull(axes);
+        for (int i = 0; i < axes.Length; i++)
+        {
+            if ((uint)axes[i] >= (uint)axes.Length)
+                throw new ArgumentOutOfRangeException(nameof(axes), "Expected a permutation of the input axes.");
+            if (axes.AsSpan(0, i).Contains(axes[i]))
+                throw new ValueError("repeated axis in transpose");
+        }
+        return new ArrayFunctionNode(new TransposeFunction(axes), x);
+    }
 
-    /// <summary>Permute the axes of an expression using an explicit permutation of nonnegative axes.</summary>
-    internal static NDExpr Transpose(NDExpr x, params int[] axes)
-        => new ArrayFunctionNode(new Differentiation.Transpose(axes), x);
+    /// <summary>Broadcast an expression to an explicit shape.</summary>
+    public static NDExpr BroadcastTo(NDExpr x, params long[] dims)
+    {
+        CheckDimensions(dims);
+        return new ArrayFunctionNode(new BroadcastToFunction(dims), x);
+    }
 
-    /// <summary>Broadcast an expression to the given shape.</summary>
-    internal static NDExpr BroadcastTo(NDExpr x, params long[] dims)
-        => new ArrayFunctionNode(new Differentiation.BroadcastTo(dims), x);
+    private static void CheckDimensions(long[] dims)
+    {
+        ArgumentNullException.ThrowIfNull(dims);
+        foreach (long dim in dims)
+            ArgumentOutOfRangeException.ThrowIfNegative(dim, nameof(dims));
+    }
 
-    internal static NDExpr Flip(NDExpr x, int axis) => new ArrayFunctionNode(new Differentiation.Flip(axis), x);
+    /// <summary>Reverse the elements along one axis. Negative axes count from the end.</summary>
+    public static NDExpr Flip(NDExpr x, int axis) => new ArrayFunctionNode(new FlipFunction(axis), x);
 
-    /// <summary>Read an in-bounds, unit-stride slice, using a nonnegative axis, start and exclusive stop.</summary>
-    internal static NDExpr Slice(NDExpr x, int axis, long start, long stop)
-        => new ArrayFunctionNode(new SliceOf(axis, start, stop), x);
+    /// <summary>Read a unit-stride slice on a nonnegative axis. Both bounds must be in range and the stop is exclusive.</summary>
+    public static NDExpr Slice(NDExpr x, int axis, long start, long stop)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(axis);
+        ArgumentOutOfRangeException.ThrowIfNegative(start);
+        ArgumentOutOfRangeException.ThrowIfLessThan(stop, start);
+        return new ArrayFunctionNode(new SliceFunction(axis, start, stop), x);
+    }
 
-    /// <summary>Concatenate expressions along a nonnegative axis.</summary>
-    internal static NDExpr Concatenate(int axis, params NDExpr[] parts)
-        => new ArrayFunctionNode(new Concat(axis), (NDExpr[])parts.Clone());
+    /// <summary>Join one or more expressions along a nonnegative axis.</summary>
+    public static NDExpr Concatenate(int axis, params NDExpr[] parts)
+    {
+        ArgumentNullException.ThrowIfNull(parts);
+        ArgumentOutOfRangeException.ThrowIfNegative(axis);
+        if (parts.Length == 0)
+            throw new ValueError("need at least one array to concatenate");
+        return new ArrayFunctionNode(new ConcatFunction(axis), (NDExpr[])parts.Clone());
+    }
 
-    internal static NDExpr Pick(NDExpr x, NDExpr at) => new ArrayFunctionNode(Differentiation.Pick.Instance, x, at);
+    /// <summary>Gather indices along the last axis. The indices and data must have matching leading dimensions.</summary>
+    public static NDExpr Pick(NDExpr x, NDExpr at) => new ArrayFunctionNode(PickFunction.Instance, x, at);
 }

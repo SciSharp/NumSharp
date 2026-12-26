@@ -163,10 +163,13 @@ namespace NumSharp.Backends.Iteration
     ///     A call of an <see cref="NDExprArrayFunction"/>. A program that holds one runs it as a statement
     ///     (<see cref="NDExprStatementPlan"/>); no kernel ever sees it.
     /// </summary>
-    internal sealed partial class ArrayFunctionNode : NDExpr
+    public sealed partial class ArrayFunctionNode : NDExpr
     {
         /// <summary>The function; in a program, what the program knows of it.</summary>
         internal readonly NDExprArrayFunction Function;
+
+        /// <summary>The operation name, independent of the compiled kernel.</summary>
+        public string Name => Function.Name;
 
         /// <summary>Which of the objects that an evaluation brings the function is, once bound
         ///     (<see cref="NDExprArrayFunction.IsBrought"/>); else -1.</summary>
@@ -194,10 +197,10 @@ namespace NumSharp.Backends.Iteration
         private ArrayFunctionNode(NDExprArrayFunction function, int number, NDExpr[] operands) : this(function, operands) => Number = number;
 
         /// <inheritdoc/>
-        internal override int OperandCount => _operands.Length;
+        public override int OperandCount => _operands.Length;
 
         /// <inheritdoc/>
-        internal override NDExpr OperandAt(int index) => (uint)index < (uint)_operands.Length ? _operands[index] : base.OperandAt(index);
+        public override NDExpr OperandAt(int index) => (uint)index < (uint)_operands.Length ? _operands[index] : base.OperandAt(index);
 
         /// <inheritdoc/>
         internal override bool TryShapeOver(Shape[] operands, out Shape result) => Function.TryShapeOver(operands, out result);
@@ -322,67 +325,34 @@ namespace NumSharp.Backends.Iteration
                 operands[i] = ctx.Operand(lowered[i], _operands[i]);
             return ctx.AddStage(new NDExprArrayFunctionStage(Function, Number, operands));
         }
-    }
 
-    /// <summary>An <see cref="NDExprArrayFunction"/> as a statement before the fused rest.</summary>
-    internal sealed class NDExprArrayStatement : NDExprStatement
-    {
-        private readonly NDExprArrayFunction _function;
-        private readonly int _number;
-
-        /// <summary>Stores the call.</summary>
-        /// <param name="function">The function.</param>
-        /// <param name="number">Its number among the objects that the evaluation brings, or -1.</param>
-        /// <param name="dtype">The dtype of its result.</param>
-        /// <param name="operands">Its operands.</param>
-        internal NDExprArrayStatement(NDExprArrayFunction function, int number, NPTypeCode dtype, NDExprStatementOperand[] operands) : base(dtype, operands)
+        /// <summary>An <see cref="NDExprArrayFunction"/> with a text operand.</summary>
+        private sealed class NDExprArrayFunctionStage : NDExprTextStage
         {
-            _function = function;
-            _number = number;
-        }
+            private readonly NDExprArrayFunction _function;
+            private readonly int _number;
 
-        /// <inheritdoc/>
-        internal override bool TakesOut => _function.HasOut;
+            /// <summary>Stores the call.</summary>
+            /// <param name="function">The function.</param>
+            /// <param name="number">Its number among the objects that the evaluation brings, or -1.</param>
+            /// <param name="operands">Its operands.</param>
+            public NDExprArrayFunctionStage(NDExprArrayFunction function, int number, NDExprStageOperand[] operands)
+                : base(function.Name, function.TypeOf(Array.ConvertAll(operands, _ => NDExprTypeInfo.Strong(NPTypeCode.String))), operands)
+            {
+                _function = function;
+                _number = number;
+            }
 
-        /// <inheritdoc/>
-        /// <exception cref="Exception">NumPy's refusal.</exception>
-        /// <remarks>In a scope of its own: an engine's member leaves its temporaries to the scope of the np.* function that calls it,
-        ///     and here no such function does.</remarks>
-        [NDScoped]
-        internal override NDArray Run(DefaultEngine engine, NDArray[] args, NDArray @out, NDArray where)
-        {
-            var result = NDExprArrayFunction.Current(_function, _number).Run(engine, args, @out);
-            // An evaluation answers with an array, where the function may have given NumPy's scalar.
-            return ReferenceEquals(result, @out) ? result : DefaultEngine.AsOwnWriteableResult(result);
-        }
-    }
-
-    /// <summary>An <see cref="NDExprArrayFunction"/> with a text operand.</summary>
-    internal sealed class NDExprArrayFunctionStage : NDExprTextStage
-    {
-        private readonly NDExprArrayFunction _function;
-        private readonly int _number;
-
-        /// <summary>Stores the call.</summary>
-        /// <param name="function">The function.</param>
-        /// <param name="number">Its number among the objects that the evaluation brings, or -1.</param>
-        /// <param name="operands">Its operands.</param>
-        internal NDExprArrayFunctionStage(NDExprArrayFunction function, int number, NDExprStageOperand[] operands)
-            : base(function.Name, function.TypeOf(Array.ConvertAll(operands, _ => NDExprTypeInfo.Strong(NPTypeCode.String))), operands)
-        {
-            _function = function;
-            _number = number;
-        }
-
-        /// <inheritdoc/>
-        /// <exception cref="Exception">NumPy's refusal.</exception>
-        /// <remarks>In a scope of its own, for the reason that <see cref="NDExprArrayStatement.Run"/> is.</remarks>
-        [NDScoped]
-        internal override NDArray Execute(DefaultEngine engine, NDArray[] args)
-        {
-            var result = NDExprArrayFunction.Current(_function, _number).Run(engine, args, null);
-            // A stage's result is the call's own, whatever the function hands back.
-            return Array.Exists(args, arg => ReferenceEquals(arg, result)) ? result.copy('K') : DefaultEngine.AsOwnWriteableResult(result);
+            /// <inheritdoc/>
+            /// <exception cref="Exception">NumPy's refusal.</exception>
+            /// <remarks>In a scope of its own, for the reason that <see cref="NDExprArrayStatement.Run"/> is.</remarks>
+            [NDScoped]
+            internal override NDArray Execute(DefaultEngine engine, NDArray[] args)
+            {
+                var result = NDExprArrayFunction.Current(_function, _number).Run(engine, args, null);
+                // A stage's result is the call's own, whatever the function hands back.
+                return Array.Exists(args, arg => ReferenceEquals(arg, result)) ? result.copy('K') : DefaultEngine.AsOwnWriteableResult(result);
+            }
         }
     }
 

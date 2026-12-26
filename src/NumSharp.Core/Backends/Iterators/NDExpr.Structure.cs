@@ -138,7 +138,7 @@ namespace NumSharp.Backends.Iteration
 
         /// <summary>The most numbers an evaluation brings; literals beyond them are part of the formula. Every kernel that runs
         /// has its numbers on the stack, 16 bytes each, and an expression may have been built by a loop.</summary>
-        internal const int MostNumbers = 256;
+        private const int MostNumbers = 256;
 
         // The hash walk's nodes, each with the position it was entered at, and its REVISITS: the positions where it met one of
         // them again, each followed by the position of that node's entry. The comparing walk follows the second list.
@@ -254,7 +254,7 @@ namespace NumSharp.Backends.Iteration
         /// list and nothing has to be picked from it.</summary>
         /// <param name="operands">The length of the list.</param>
         /// <returns>True when leaf <c>i</c> names position <c>i</c> and no operand is left over.</returns>
-        internal bool AreTheOperands(int operands)
+        private bool AreTheOperands(int operands)
         {
             if (_count != operands)
                 return false;

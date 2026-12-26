@@ -449,17 +449,7 @@ namespace NumSharp.Backends.Iteration
         /// choice calls a delegate or would raise.</para>
         /// </remarks>
         public static NDExpr Select(NDExpr[] condlist, NDExpr[] choicelist, NDExpr @default = null)
-        {
-            if (condlist is null) throw new ArgumentNullException(nameof(condlist));
-            if (choicelist is null) throw new ArgumentNullException(nameof(choicelist));
-            // np.select's order: a difference in length is reported before emptiness.
-            if (condlist.Length != choicelist.Length)
-                throw new ValueError("list of cases must be same length as list of conditions");
-            if (condlist.Length == 0)
-                throw new ValueError("select with an empty condition list is not possible");
-            // Copies: the lists stay the caller's, who may fill them again for the next expression.
-            return new SelectNode((NDExpr[])condlist.Clone(), (NDExpr[])choicelist.Clone(), @default ?? Const(0));
-        }
+            => new SelectNode(condlist, choicelist, @default);
 
         /// <summary>
         /// Limits the values of <paramref name="x"/> to a range: <c>np.clip(x, lo, hi)</c>, with np.clip's dtype, its treatment
@@ -1126,17 +1116,17 @@ namespace NumSharp.Backends.Iteration
         /// through the iterator (<see cref="ParamLocals"/>). Null = every input is an operand at its
         /// own index (the legacy / positional-handle contract).
         /// </summary>
-        internal int[]? InputSlots { get; }
+        private int[]? InputSlots { get; }
 
         /// <summary>Per input index: its index into <see cref="ParamLocals"/>, or -1 for an iterator operand. Null when there are no parameters.</summary>
-        internal int[]? InputParams { get; }
+        private int[]? InputParams { get; }
 
         /// <summary>
         /// The parameters' locals, loaded ONCE by the kernel prologue: the scalar value in scalar
         /// mode, its broadcast <c>Vector&lt;lane(W)&gt;</c> (a lane mask for a bool parameter in
         /// W-mode) in vector mode — so a parameter costs nothing per element, exactly like a literal.
         /// </summary>
-        internal LocalBuilder[]? ParamLocals { get; }
+        private LocalBuilder[]? ParamLocals { get; }
 
         public NDExprCompileContext(
             NPTypeCode[] inputTypes, NPTypeCode outputType,
@@ -1366,9 +1356,8 @@ namespace NumSharp.Backends.Iteration
         /// </summary>
         internal readonly bool IsCarried;
 
-        // `new`: the leaf's input index hides the inherited factory NDExpr.Index (np.strings.index), which is a static
-        // method of the base class and never called through a leaf.
-        internal new int Index => _index;
+        /// <summary>The zero-based position in the evaluation's operand list.</summary>
+        public new int Index => _index;
 
         /// <inheritdoc/>
         internal override bool HasSimd => true;
@@ -1440,7 +1429,7 @@ namespace NumSharp.Backends.Iteration
     /// <c>long.MaxValue</c> is still a Python int, but only <c>uint64</c> can carry it (NumPy:
     /// <c>np.uint64(1) + 2**64-1</c> is uint64; <c>np.int64(1) + 2**64-1</c> raises OverflowError).
     /// </summary>
-    internal enum NDExprLiteralKind : byte
+    public enum NDExprLiteralKind : byte
     {
         Bool,      // weak — Python bool
         Int,       // weak — Python int (fits long)
@@ -1538,11 +1527,11 @@ namespace NumSharp.Backends.Iteration
         }
 
         /// <summary>How the literal is typed: which of Python's numbers it is, or a scalar with a dtype of its own.</summary>
-        internal NDExprLiteralKind Kind => _value.Kind;
+        public NDExprLiteralKind Kind => _value.Kind;
 
         /// <summary>The dtype of the C# type the literal was written with: what a weak one is beside an array of a lower kind, where
         /// it has no dtype to adopt (<see cref="NDExprTypeRules.PromoteUfunc"/>).</summary>
-        internal NPTypeCode Own => _value.Own;
+        public NPTypeCode Own => _value.Own;
 
         /// <summary>
         ///     Whether each evaluation brings the value: then the ones below are not the literal's but those of the number that
@@ -1555,7 +1544,7 @@ namespace NumSharp.Backends.Iteration
         internal bool IsShortExponent => _value.IsShortExponent;
 
         /// <summary>True for a Python-int literal that fits <c>long</c> (the negative-exponent check reads <see cref="IntegerValue"/>).</summary>
-        internal bool IsIntegerLiteral => Kind == NDExprLiteralKind.Int;
+        public bool IsIntegerLiteral => Kind == NDExprLiteralKind.Int;
 
         /// <summary>The value as an int64, a bool as 0 or 1: of a numbered literal the one that stands for its class
         /// (<see cref="IsNumbered"/>), whose sign and range are the literal's and whose digits are not.</summary>
@@ -1565,10 +1554,10 @@ namespace NumSharp.Backends.Iteration
         internal double FloatValue => _value.AsDouble();
 
         /// <summary>Whether the literal is a NaN, or a complex number with a NaN part.</summary>
-        internal bool HoldsNaN => _value.HoldsNaN;
+        public bool HoldsNaN => _value.HoldsNaN;
 
         /// <summary>Strong literals (Half / decimal / char) participate in promotion as a 0-d array of that dtype.</summary>
-        internal bool IsStrong => Kind is NDExprLiteralKind.Half or NDExprLiteralKind.Decimal or NDExprLiteralKind.Char;
+        public bool IsStrong => Kind is NDExprLiteralKind.Half or NDExprLiteralKind.Decimal or NDExprLiteralKind.Char;
 
         /// <summary>The literal's value in the running evaluation.</summary>
         /// <exception cref="InvalidOperationException">It is numbered and no evaluation runs: a defect of the caller.</exception>
@@ -1888,7 +1877,7 @@ namespace NumSharp.Backends.Iteration
             return true;
         }
 
-        internal const string NegativeIntegerPowerMessage = "Integers to negative integer powers are not allowed.";
+        private const string NegativeIntegerPowerMessage = "Integers to negative integer powers are not allowed.";
 
         /// <summary>
         /// Emits the check of an integer power's exponent: <see cref="ValueError"/> when it is negative, as NumPy raises it.
@@ -2460,6 +2449,47 @@ namespace NumSharp.Backends.Iteration
             nodes.Write(_child);
             sb.Append(')');
         }
+
+        /// <summary>
+        /// NumPy's integer reciprocal loop is <c>1/x</c> in C with the platform's 1/0 result, probed
+        /// per dtype against 2.4.2 (win-amd64): the sign-bit sentinel for int32 / int64 / uint64, 0 for
+        /// every narrower type and uint32. Mirrors <c>DefaultEngine.ReciprocalInteger</c> so the fused
+        /// and unfused paths agree bit-for-bit; one static per dtype, resolved once for the emitters.
+        /// </summary>
+        private static class NDExprIntegerReciprocal
+        {
+            public static sbyte SByte(sbyte x) => x == 0 ? (sbyte)0 : (sbyte)(1 / x);
+            public static byte Byte(byte x) => x == 0 ? (byte)0 : (byte)(1 / x);
+            public static short Int16(short x) => x == 0 ? (short)0 : (short)(1 / x);
+            public static ushort UInt16(ushort x) => x == 0 ? (ushort)0 : (ushort)(1 / x);
+            public static char Char(char x) => x == 0 ? (char)0 : (char)(1 / x);
+            public static int Int32(int x) => x == 0 ? int.MinValue : 1 / x;
+            public static uint UInt32(uint x) => x == 0 ? 0u : 1u / x;
+            public static long Int64(long x) => x == 0 ? long.MinValue : 1 / x;
+            public static ulong UInt64(ulong x) => x == 0 ? 0x8000000000000000UL : 1UL / x;
+
+            private static readonly System.Collections.Concurrent.ConcurrentDictionary<NPTypeCode, System.Reflection.MethodInfo> s_cache = new();
+
+            public static System.Reflection.MethodInfo For(NPTypeCode t)
+                => s_cache.GetOrAdd(t, static tc =>
+                {
+                    string name = tc switch
+                    {
+                        NPTypeCode.SByte => nameof(SByte),
+                        NPTypeCode.Byte => nameof(Byte),
+                        NPTypeCode.Int16 => nameof(Int16),
+                        NPTypeCode.UInt16 => nameof(UInt16),
+                        NPTypeCode.Char => nameof(Char),
+                        NPTypeCode.Int32 => nameof(Int32),
+                        NPTypeCode.UInt32 => nameof(UInt32),
+                        NPTypeCode.Int64 => nameof(Int64),
+                        NPTypeCode.UInt64 => nameof(UInt64),
+                        _ => throw new NotSupportedException($"integer reciprocal has no {tc} loop"),
+                    };
+                    return typeof(NDExprIntegerReciprocal).GetMethod(name)
+                           ?? throw new MissingMethodException(typeof(NDExprIntegerReciprocal).FullName, name);
+                });
+        }
     }
 
     /// <summary>
@@ -2519,10 +2549,10 @@ namespace NumSharp.Backends.Iteration
 
         /// <summary>The target dtype this node converts to (its result dtype; <see cref="NPTypeCode.String"/> for a text
         ///     target, whose descriptor is <see cref="TextTarget"/>).</summary>
-        internal NPTypeCode Target => _target;
+        public NPTypeCode Target => _target;
 
         /// <summary>The descriptor of a text target, or null for a numeric cast.</summary>
-        internal DType TextTarget => _textTarget;
+        public DType TextTarget => _textTarget;
 
         // NDComplexMath.RealPart(Complex)->double — np.astype's complex→real rule is "take the real
         // part" (with a ComplexWarning), so a complex source is reduced to its real lane BEFORE the
@@ -2627,7 +2657,7 @@ namespace NumSharp.Backends.Iteration
         }
 
         /// <summary>The decimals this node rounds to (part of its program identity).</summary>
-        internal int Decimals => _decimals;
+        public int Decimals => _decimals;
 
         // NDComplexMath.RealPart/ImagPart(Complex)->double and the Complex(double,double) ctor — the
         // complex child is rounded LANE BY LANE at float64 (its real/imag parts are float64), then
@@ -2779,47 +2809,6 @@ namespace NumSharp.Backends.Iteration
         }
     }
 
-    /// <summary>
-    /// NumPy's integer reciprocal loop is <c>1/x</c> in C with the platform's 1/0 result, probed
-    /// per dtype against 2.4.2 (win-amd64): the sign-bit sentinel for int32 / int64 / uint64, 0 for
-    /// every narrower type and uint32. Mirrors <c>DefaultEngine.ReciprocalInteger</c> so the fused
-    /// and unfused paths agree bit-for-bit; one static per dtype, resolved once for the emitters.
-    /// </summary>
-    internal static class NDExprIntegerReciprocal
-    {
-        public static sbyte SByte(sbyte x) => x == 0 ? (sbyte)0 : (sbyte)(1 / x);
-        public static byte Byte(byte x) => x == 0 ? (byte)0 : (byte)(1 / x);
-        public static short Int16(short x) => x == 0 ? (short)0 : (short)(1 / x);
-        public static ushort UInt16(ushort x) => x == 0 ? (ushort)0 : (ushort)(1 / x);
-        public static char Char(char x) => x == 0 ? (char)0 : (char)(1 / x);
-        public static int Int32(int x) => x == 0 ? int.MinValue : 1 / x;
-        public static uint UInt32(uint x) => x == 0 ? 0u : 1u / x;
-        public static long Int64(long x) => x == 0 ? long.MinValue : 1 / x;
-        public static ulong UInt64(ulong x) => x == 0 ? 0x8000000000000000UL : 1UL / x;
-
-        private static readonly System.Collections.Concurrent.ConcurrentDictionary<NPTypeCode, System.Reflection.MethodInfo> s_cache = new();
-
-        public static System.Reflection.MethodInfo For(NPTypeCode t)
-            => s_cache.GetOrAdd(t, static tc =>
-            {
-                string name = tc switch
-                {
-                    NPTypeCode.SByte => nameof(SByte),
-                    NPTypeCode.Byte => nameof(Byte),
-                    NPTypeCode.Int16 => nameof(Int16),
-                    NPTypeCode.UInt16 => nameof(UInt16),
-                    NPTypeCode.Char => nameof(Char),
-                    NPTypeCode.Int32 => nameof(Int32),
-                    NPTypeCode.UInt32 => nameof(UInt32),
-                    NPTypeCode.Int64 => nameof(Int64),
-                    NPTypeCode.UInt64 => nameof(UInt64),
-                    _ => throw new NotSupportedException($"integer reciprocal has no {tc} loop"),
-                };
-                return typeof(NDExprIntegerReciprocal).GetMethod(name)
-                       ?? throw new MissingMethodException(typeof(NDExprIntegerReciprocal).FullName, name);
-            });
-    }
-
     // =========================================================================
     // Node: Comparison op (produces numeric 0/1 at output dtype)
     //
@@ -2897,7 +2886,7 @@ namespace NumSharp.Backends.Iteration
         internal bool IsTruthTest => _form == NDExprComparisonForm.TruthTest;
 
         /// <summary>The comparison.</summary>
-        internal ComparisonOp Op => _op;
+        public ComparisonOp Op => _op;
 
         /// <inheritdoc/>
         internal override bool IsOperator => _form == NDExprComparisonForm.Operator;
@@ -3085,10 +3074,11 @@ namespace NumSharp.Backends.Iteration
     public sealed partial class MinMaxNode : NDExpr
     {
         private readonly bool _isMin;
-
-        internal bool IsMinimum => _isMin;
         private readonly NDExpr _left;
         private readonly NDExpr _right;
+
+        /// <summary>True for a minimum and false for a maximum.</summary>
+        public bool IsMinimum => _isMin;
 
         /// <summary>
         /// Builds an np.minimum / np.maximum node: NaN-propagating, and for complex128 NumPy's <c>CLE</c> / <c>CGE</c>
@@ -3392,6 +3382,9 @@ namespace NumSharp.Backends.Iteration
         private readonly LogicalOp _op;
         private readonly NDExpr _left;
         private readonly NDExpr _right;
+
+        /// <summary>The logical operation.</summary>
+        public LogicalOp Op => _op;
 
         public LogicalNode(LogicalOp op, NDExpr left, NDExpr right)
         {

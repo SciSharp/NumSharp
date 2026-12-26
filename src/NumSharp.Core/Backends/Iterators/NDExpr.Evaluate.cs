@@ -631,7 +631,7 @@ namespace NumSharp.Backends.Iteration
             => _array = array ?? throw new ArgumentNullException(nameof(array));
 
         /// <summary>The caller's array.</summary>
-        internal NDArray Array => _array;
+        public NDArray Array => _array;
 
         /// <inheritdoc/>
         internal override bool HasSimd => true;

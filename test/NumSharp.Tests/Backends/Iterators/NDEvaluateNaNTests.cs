@@ -1,4 +1,5 @@
 using System;
+using System.Reflection;
 using System.Collections.Generic;
 using NumSharp.Backends;
 using NumSharp.Backends.Iteration;
@@ -47,17 +48,19 @@ namespace NumSharp.Tests.Backends.Iterators
         [TestMethod]
         public void TheKindOfEveryFormula()
         {
+            var classify = typeof(NDExpr).GetMethod("NaNsOf", BindingFlags.Static | BindingFlags.NonPublic)!
+                .CreateDelegate<Func<IReadOnlyDictionary<NDExpr, NPTypeCode>, NPTypeCode, NDExprNaNs>>();
             foreach (NPTypeCode type in new[] { NPTypeCode.Single, NPTypeCode.Double })
                 foreach (var (name, of, kind) in Formulas())
                 {
                     NDExpr tree = of(NDExpr.Input(0), NDExpr.Input(1), NDExpr.Input(2));
                     NPTypeCode result = tree.ResolveNumPyTypes(new[] { type, type, type }, out var types);
-                    NDExpr.NaNsOf(types, result).Should().Be(kind, $"{name} over {type}");
+                    classify(types, result).Should().Be(kind, $"{name} over {type}");
                 }
 
             NDExpr half = NDExpr.Input(0) * NDExpr.Input(1) + NDExpr.Input(0);
             NPTypeCode lane = half.ResolveNumPyTypes(new[] { NPTypeCode.Half, NPTypeCode.Half }, out var halves);
-            NDExpr.NaNsOf(halves, lane).Should().Be(NDExprNaNs.Kept, "float16 has a rule of its own");
+            classify(halves, lane).Should().Be(NDExprNaNs.Kept, "float16 has a rule of its own");
         }
 
         /// <summary>Every length up to a few vectors and some longer ones, every density, runs, repeated, reversed and stepped inputs.</summary>

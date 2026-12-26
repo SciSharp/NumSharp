@@ -233,7 +233,7 @@ namespace NumSharp.Backends.Iteration
         ///     them from a local or as a constant wherever they are written, so nothing is gained or lost by treating two
         ///     readers of one leaf as two leaves.
         /// </summary>
-        internal bool IsLeaf => (_word & LeafMark) != 0;
+        public bool IsLeaf => (_word & LeafMark) != 0;
 
         /// <summary>Whether this node's expression holds something, itself included.</summary>
         /// <param name="what">What to look for; any one of several is enough.</param>
@@ -241,14 +241,14 @@ namespace NumSharp.Backends.Iteration
         internal bool Holds(NDExprContent what) => (_word & (ulong)what) != 0;
 
         /// <summary>The number of nodes this one reads.</summary>
-        internal virtual int OperandCount => 0;
+        public virtual int OperandCount => 0;
 
         /// <summary>One of the nodes this one reads, in the order every pass visits them (NumPy's evaluation order, which also
         ///     numbers the arrays).</summary>
         /// <param name="index">The position, below <see cref="OperandCount"/>.</param>
         /// <returns>The operand, never null: an argument left out (a search's <c>end</c>) is not counted.</returns>
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="index"/> is not a position of this node.</exception>
-        internal virtual NDExpr OperandAt(int index)
+        public virtual NDExpr OperandAt(int index)
             => throw new ArgumentOutOfRangeException(nameof(index));
 
         /// <summary>
@@ -329,9 +329,8 @@ namespace NumSharp.Backends.Iteration
             return null;
         }
 
-        /// <summary>Whether a reduction sits anywhere in this expression, at its root included: a program reduces once, at the
-        ///     end, so the build refuses one below the root.</summary>
-        internal bool ContainsReduce => Holds(NDExprContent.Reduction);
+        /// <summary>Whether this expression contains a reduction, including at its root.</summary>
+        public bool ContainsReduce => Holds(NDExprContent.Reduction);
 
         /// <summary>Whether every node of this expression passes a test, each node asked once.</summary>
         /// <param name="test">The test; it must not depend on the order of the nodes.</param>
@@ -372,28 +371,28 @@ namespace NumSharp.Backends.Iteration
     public sealed partial class BinaryNode
     {
         /// <inheritdoc/>
-        internal override int OperandCount => 2;
+        public override int OperandCount => 2;
 
         /// <inheritdoc/>
-        internal override NDExpr OperandAt(int index) => index switch { 0 => _left, 1 => _right, _ => base.OperandAt(index) };
+        public override NDExpr OperandAt(int index) => index switch { 0 => _left, 1 => _right, _ => base.OperandAt(index) };
     }
 
     public sealed partial class UnaryNode
     {
         /// <inheritdoc/>
-        internal override int OperandCount => 1;
+        public override int OperandCount => 1;
 
         /// <inheritdoc/>
-        internal override NDExpr OperandAt(int index) => index == 0 ? _child : base.OperandAt(index);
+        public override NDExpr OperandAt(int index) => index == 0 ? _child : base.OperandAt(index);
     }
 
     public sealed partial class CastNode
     {
         /// <inheritdoc/>
-        internal override int OperandCount => 1;
+        public override int OperandCount => 1;
 
         /// <inheritdoc/>
-        internal override NDExpr OperandAt(int index) => index == 0 ? _child : base.OperandAt(index);
+        public override NDExpr OperandAt(int index) => index == 0 ? _child : base.OperandAt(index);
     }
 
     public sealed partial class RoundNode
@@ -403,48 +402,48 @@ namespace NumSharp.Backends.Iteration
         internal override bool KeepsSubclass(NDArray[] operands) => _decimals == 0;
 
         /// <inheritdoc/>
-        internal override int OperandCount => 1;
+        public override int OperandCount => 1;
 
         /// <inheritdoc/>
-        internal override NDExpr OperandAt(int index) => index == 0 ? _child : base.OperandAt(index);
+        public override NDExpr OperandAt(int index) => index == 0 ? _child : base.OperandAt(index);
     }
 
     public sealed partial class ComparisonNode
     {
         /// <inheritdoc/>
-        internal override int OperandCount => 2;
+        public override int OperandCount => 2;
 
         /// <inheritdoc/>
-        internal override NDExpr OperandAt(int index) => index switch { 0 => _left, 1 => _right, _ => base.OperandAt(index) };
+        public override NDExpr OperandAt(int index) => index switch { 0 => _left, 1 => _right, _ => base.OperandAt(index) };
     }
 
     public sealed partial class MinMaxNode
     {
         /// <inheritdoc/>
-        internal override int OperandCount => 2;
+        public override int OperandCount => 2;
 
         /// <inheritdoc/>
-        internal override NDExpr OperandAt(int index) => index switch { 0 => _left, 1 => _right, _ => base.OperandAt(index) };
+        public override NDExpr OperandAt(int index) => index switch { 0 => _left, 1 => _right, _ => base.OperandAt(index) };
     }
 
     public sealed partial class LogicalNode
     {
         /// <inheritdoc/>
-        internal override int OperandCount => 2;
+        public override int OperandCount => 2;
 
         /// <inheritdoc/>
-        internal override NDExpr OperandAt(int index) => index switch { 0 => _left, 1 => _right, _ => base.OperandAt(index) };
+        public override NDExpr OperandAt(int index) => index switch { 0 => _left, 1 => _right, _ => base.OperandAt(index) };
     }
 
     public sealed partial class WhereNode
     {
         /// <inheritdoc/>
-        internal override int OperandCount => 3;
+        public override int OperandCount => 3;
 
         /// <inheritdoc/>
         /// <remarks>The condition, then the two branches (<see cref="NDExprSharedNodes"/> relies on positions 1 and 2 being the
         ///     operands the scalar kernel computes for the chosen elements only).</remarks>
-        internal override NDExpr OperandAt(int index)
+        public override NDExpr OperandAt(int index)
             => index switch { 0 => _cond, 1 => _a, 2 => _b, _ => base.OperandAt(index) };
 
         /// <inheritdoc/>
@@ -454,22 +453,22 @@ namespace NumSharp.Backends.Iteration
     public sealed partial class CallNode
     {
         /// <inheritdoc/>
-        internal override int OperandCount => _args.Length;
+        public override int OperandCount => _args.Length;
 
         /// <inheritdoc/>
-        internal override NDExpr OperandAt(int index)
+        public override NDExpr OperandAt(int index)
             => (uint)index < (uint)_args.Length ? _args[index] : base.OperandAt(index);
     }
 
     public sealed partial class ReduceNode
     {
         /// <inheritdoc/>
-        internal override int OperandCount
+        public override int OperandCount
             => 1 + (_args.Initial is null ? 0 : 1) + (_args.Where is null ? 0 : 1) + (_args.Mean is null ? 0 : 1);
 
         /// <inheritdoc/>
         /// <remarks>The reduced expression, then the arguments that are expressions: initial, where, mean.</remarks>
-        internal override NDExpr OperandAt(int index)
+        public override NDExpr OperandAt(int index)
         {
             if (index == 0)
                 return _child;
@@ -501,25 +500,25 @@ namespace NumSharp.Backends.Iteration
     public sealed partial class WeightedAverageNode
     {
         /// <inheritdoc/>
-        internal override int OperandCount => 2;
+        public override int OperandCount => 2;
 
         /// <inheritdoc/>
-        internal override NDExpr OperandAt(int index) => index switch { 0 => _values, 1 => _weights, _ => base.OperandAt(index) };
+        public override NDExpr OperandAt(int index) => index switch { 0 => _values, 1 => _weights, _ => base.OperandAt(index) };
 
         /// <inheritdoc/>
         /// <remarks>The weights only stand along the axis of the values.</remarks>
         internal override bool TryShapeOver(Shape[] operands, out Shape result) => NDExprReduceArguments.TryReduce(operands[0], _axis, _keepdims, out result);
     }
 
-    internal sealed partial class StringsNode
+    public sealed partial class StringsNode
     {
         /// <inheritdoc/>
-        internal override int OperandCount
+        public override int OperandCount
             => 1 + (_sub is null ? 0 : 1) + (_start is null ? 0 : 1) + (_end is null ? 0 : 1);
 
         /// <inheritdoc/>
         /// <remarks>The strings, then the arguments given: the substring, start, end.</remarks>
-        internal override NDExpr OperandAt(int index)
+        public override NDExpr OperandAt(int index)
         {
             if (index == 0)
                 return _a;

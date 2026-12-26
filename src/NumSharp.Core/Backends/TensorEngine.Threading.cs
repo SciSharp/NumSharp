@@ -119,50 +119,7 @@ namespace NumSharp
             /// </param>
             /// <returns>The registered (or upgraded) knob.</returns>
             public static Variable Register(string name, string envVar = null, Func<int?> reader = null, Action<int?> applier = null)
-            {
-                if (string.IsNullOrWhiteSpace(name))
-                    throw new ArgumentException("Threading variable name must be non-empty.", nameof(name));
-
-                Variable v;
-                long revision = 0;
-                int? seedValue = null;
-
-                lock (_gate)
-                {
-                    if (!_vars.TryGetValue(name, out v))
-                    {
-                        v = new Variable(name);
-                        _vars[name] = v;
-                    }
-
-                    if (envVar != null) v.EnvVar = envVar;
-                    if (reader != null) v.Reader = reader;
-                    if (applier != null) v.Applier = applier;
-
-                    // Source of truth: a value already in the environment seeds the knob and is pushed to
-                    // the applier. It is NOT written back (it is already there) and never clobbered by a
-                    // later default. Re-registration re-seeds, so a module attaching an applier receives
-                    // the source-of-truth value.
-                    if (v.EnvVar != null)
-                    {
-                        var parsed = ParseThreads(Environment.GetEnvironmentVariable(v.EnvVar));
-                        if (parsed.HasValue)
-                        {
-                            v.Cached = parsed;
-                            v.IsEnvSourced = true;
-                            revision = ++v.Revision;
-                            seedValue = parsed;
-                        }
-                    }
-                }
-
-                // Push the source-of-truth value to the applier OUTSIDE the lock — an applier may call
-                // into native code (or back into this class) and must not run under _gate.
-                if (seedValue.HasValue)
-                    Publish(v, revision, seedValue);
-
-                return v;
-            }
+                => Variable.Register(name, envVar, reader, applier);
 
             /// <summary>The registered knob named <paramref name="name"/>.</summary>
             /// <exception cref="ArgumentException">No knob of that name is registered.</exception>
@@ -196,7 +153,7 @@ namespace NumSharp
             ///     override. Writes the backing env var (process scope only), records the value, and runs
             ///     the applier. Passing null clears the env var / requests auto.
             /// </summary>
-            public static void SetThreads(string name, int? threads) => Apply(Get(name), threads);
+            public static void SetThreads(string name, int? threads) => Get(name).Apply(threads);
 
             /// <summary>
             ///     Applies <paramref name="threads"/> as a DEFAULT — honouring the source-of-truth rule:
@@ -205,7 +162,7 @@ namespace NumSharp
             ///     Modules use this to suggest a value without overriding what the user configured.
             /// </summary>
             public static bool TrySetDefault(string name, int? threads)
-                => Apply(Get(name), threads, onlyIfUnset: true);
+                => Get(name).Apply(threads, onlyIfUnset: true);
 
             /// <summary>
             ///     Sets every registered knob to <paramref name="threads"/> — a deliberate override of all
@@ -214,100 +171,7 @@ namespace NumSharp
             public static void SetAll(int threads)
             {
                 foreach (var v in Variables)
-                    Apply(v, threads);
-            }
-
-            private static bool Apply(Variable v, int? threads, bool onlyIfUnset = false)
-            {
-                long revision;
-                lock (_gate)
-                {
-                    // Claim the default and commit the value in one operation.
-                    if (onlyIfUnset && (v.IsEnvSourced || v.IsExplicitlySet))
-                        return false;
-                    if (v.EnvVar != null)
-                        // Process scope ONLY — the persistent User / Machine environment is never touched.
-                        Environment.SetEnvironmentVariable(
-                            v.EnvVar,
-                            threads?.ToString(CultureInfo.InvariantCulture),
-                            EnvironmentVariableTarget.Process);
-
-                    v.Cached = threads;
-                    v.IsExplicitlySet = true;
-                    revision = ++v.Revision;
-                }
-
-                Publish(v, revision, threads);
-                return true;
-            }
-
-            [ThreadStatic] private static bool _inApplier;
-            [ThreadStatic] private static Queue<(Variable Variable, long Revision, int? Value)> _deferred;
-
-            private static void Publish(Variable v, long revision, int? value)
-            {
-                // A module can set another module's limit from its callback. Commit that change
-                // immediately, then deliver it after releasing the first module's gate. Two
-                // modules that set each other's limits can never hold each other's gates.
-                if (_inApplier)
-                {
-                    (_deferred ??= new()).Enqueue((v, revision, value));
-                    return;
-                }
-
-                _inApplier = true;
-                try
-                {
-                    ExceptionDispatchInfo failure = null;
-                    while (true)
-                    {
-                        try
-                        {
-                            Deliver(v, revision, value);
-                        }
-                        catch (Exception ex)
-                        {
-                            // Apply changes already committed by the callback even if it failed.
-                            failure ??= ExceptionDispatchInfo.Capture(ex);
-                        }
-                        if (_deferred is not { Count: > 0 })
-                            break;
-                        (v, revision, value) = _deferred.Dequeue();
-                    }
-                    failure?.Throw();
-                }
-                finally
-                {
-                    _deferred = null;
-                    _inApplier = false;
-                }
-            }
-
-            private static void Deliver(Variable v, long revision, int? value)
-            {
-                // Serialize side effects for this variable only. A writer that was descheduled
-                // after committing must not overwrite a newer value. No registry lock is held
-                // while waiting for a previous callback or calling into a module.
-                lock (v.ApplyGate)
-                {
-                    Action<int?> applier;
-                    lock (_gate)
-                    {
-                        if (v.Revision != revision)
-                            return;
-                        applier = v.Applier;
-                    }
-                    applier?.Invoke(value);
-                }
-            }
-
-            private static int? ParseThreads(string raw)
-            {
-                if (string.IsNullOrWhiteSpace(raw))
-                    return null;
-                return int.TryParse(raw.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int n)
-                    ? n
-                    : (int?)null;
+                    v.Apply(threads);
             }
 
             /// <summary>
@@ -317,29 +181,29 @@ namespace NumSharp
             /// </summary>
             public sealed class Variable
             {
-                internal Variable(string name) => Name = name;
+                private Variable(string name) => Name = name;
 
                 /// <summary>Logical knob name.</summary>
                 public string Name { get; }
 
                 /// <summary>Backing environment variable, or null for a knob with no env backing.</summary>
-                public string EnvVar { get; internal set; }
+                public string EnvVar { get; private set; }
 
                 /// <summary>True when the value was seeded from a pre-existing env var (the source of truth).</summary>
-                public bool IsEnvSourced { get; internal set; }
+                public bool IsEnvSourced { get; private set; }
 
                 /// <summary>True once the value has been set through the API (as opposed to only seeded).</summary>
-                public bool IsExplicitlySet { get; internal set; }
+                public bool IsExplicitlySet { get; private set; }
 
-                internal Func<int?> Reader;
-                internal Action<int?> Applier;
-                internal int? Cached;
-                internal readonly object ApplyGate = new();
-                internal long Revision;
+                private Func<int?> _reader;
+                private Action<int?> _applier;
+                private int? _cached;
+                private readonly object _applyGate = new();
+                private long _revision;
 
                 /// <summary>
                 ///     The current thread count (null = unset / auto). A knob with a live
-                ///     <see cref="Reader"/> reports that; otherwise an env-backed knob reports the env var's
+                ///     <see cref="_reader"/> reports that; otherwise an env-backed knob reports the env var's
                 ///     current value (so an externally-changed env var stays authoritative); otherwise the
                 ///     last value set through the API.
                 /// </summary>
@@ -350,12 +214,151 @@ namespace NumSharp
                         Func<int?> reader;
                         lock (_gate)
                         {
-                            reader = Reader;
+                            reader = _reader;
                             if (reader == null)
-                                return EnvVar == null ? Cached : ParseThreads(Environment.GetEnvironmentVariable(EnvVar)) ?? Cached;
+                                return EnvVar == null ? _cached : ParseThreads(Environment.GetEnvironmentVariable(EnvVar)) ?? _cached;
                         }
                         return reader();
                     }
+                }
+
+                internal static Variable Register(string name, string envVar, Func<int?> reader, Action<int?> applier)
+                {
+                    if (string.IsNullOrWhiteSpace(name))
+                        throw new ArgumentException("Threading variable name must be non-empty.", nameof(name));
+
+                    Variable v;
+                    long revision = 0;
+                    int? seedValue = null;
+
+                    lock (_gate)
+                    {
+                        if (!_vars.TryGetValue(name, out v))
+                        {
+                            v = new Variable(name);
+                            _vars[name] = v;
+                        }
+
+                        if (envVar != null) v.EnvVar = envVar;
+                        if (reader != null) v._reader = reader;
+                        if (applier != null) v._applier = applier;
+
+                        // Source of truth: a value already in the environment seeds the knob and is pushed to
+                        // the applier. It is NOT written back (it is already there) and never clobbered by a
+                        // later default. Re-registration re-seeds, so a module attaching an applier receives
+                        // the source-of-truth value.
+                        if (v.EnvVar != null)
+                        {
+                            var parsed = ParseThreads(Environment.GetEnvironmentVariable(v.EnvVar));
+                            if (parsed.HasValue)
+                            {
+                                v._cached = parsed;
+                                v.IsEnvSourced = true;
+                                revision = ++v._revision;
+                                seedValue = parsed;
+                            }
+                        }
+                    }
+
+                    // Push the source-of-truth value to the applier OUTSIDE the lock — an applier may call
+                    // into native code (or back into this class) and must not run under _gate.
+                    if (seedValue.HasValue)
+                        Publish(v, revision, seedValue);
+
+                    return v;
+                }
+
+                internal bool Apply(int? threads, bool onlyIfUnset = false)
+                {
+                    long revision;
+                    lock (_gate)
+                    {
+                        // Claim the default and commit the value in one operation.
+                        if (onlyIfUnset && (IsEnvSourced || IsExplicitlySet))
+                            return false;
+                        if (EnvVar != null)
+                            // Process scope ONLY — the persistent User / Machine environment is never touched.
+                            Environment.SetEnvironmentVariable(
+                                EnvVar,
+                                threads?.ToString(CultureInfo.InvariantCulture),
+                                EnvironmentVariableTarget.Process);
+
+                        _cached = threads;
+                        IsExplicitlySet = true;
+                        revision = ++_revision;
+                    }
+
+                    Publish(this, revision, threads);
+                    return true;
+                }
+
+                [ThreadStatic] private static bool _inApplier;
+                [ThreadStatic] private static Queue<(Variable Variable, long Revision, int? Value)> _deferred;
+
+                private static void Publish(Variable v, long revision, int? value)
+                {
+                    // A module can set another module's limit from its callback. Commit that change
+                    // immediately, then deliver it after releasing the first module's gate. Two
+                    // modules that set each other's limits can never hold each other's gates.
+                    if (_inApplier)
+                    {
+                        (_deferred ??= new()).Enqueue((v, revision, value));
+                        return;
+                    }
+
+                    _inApplier = true;
+                    try
+                    {
+                        ExceptionDispatchInfo failure = null;
+                        while (true)
+                        {
+                            try
+                            {
+                                Deliver(v, revision, value);
+                            }
+                            catch (Exception ex)
+                            {
+                                // Apply changes already committed by the callback even if it failed.
+                                failure ??= ExceptionDispatchInfo.Capture(ex);
+                            }
+                            if (_deferred is not { Count: > 0 })
+                                break;
+                            (v, revision, value) = _deferred.Dequeue();
+                        }
+                        failure?.Throw();
+                    }
+                    finally
+                    {
+                        _deferred = null;
+                        _inApplier = false;
+                    }
+                }
+
+                private static void Deliver(Variable v, long revision, int? value)
+                {
+                    // Serialize side effects for this variable only. A writer that was descheduled
+                    // after committing must not overwrite a newer value. No registry lock is held
+                    // while waiting for a previous callback or calling into a module.
+                    lock (v._applyGate)
+                    {
+                        Action<int?> applier;
+                        lock (_gate)
+                        {
+                            if (v._revision != revision)
+                                return;
+                            applier = v._applier;
+                        }
+                        applier?.Invoke(value);
+                    }
+                }
+
+                private static int? ParseThreads(string raw)
+                {
+                    if (string.IsNullOrWhiteSpace(raw))
+                        return null;
+                    return int.TryParse(raw.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int n)
+                        ? n
+                        : (int?)null;
                 }
 
                 public override string ToString() =>

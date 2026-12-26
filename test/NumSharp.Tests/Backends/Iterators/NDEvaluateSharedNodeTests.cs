@@ -436,6 +436,9 @@ namespace NumSharp.Tests.Backends.Iterators
                     if (type == typeof(NDExpr))
                         return p.Name switch
                         {
+                            "a" when factory.Name == nameof(NDExpr.MatMul) => NDExpr.Reshape(make(k++), 3, 4),
+                            "b" when factory.Name == nameof(NDExpr.MatMul) => NDExpr.Reshape(make(k++), 4, 3),
+                            "at" when factory.Name == nameof(NDExpr.Pick) => NDExpr.Cast(make(k++), NPTypeCode.Int64),
                             "q" => make(k++) / 4,   // a fraction is 1 at most
                             // The body of a scan reads the element before, and all of its elements are one row.
                             "body" => NDExpr.Prev + make(k++),
@@ -444,6 +447,12 @@ namespace NumSharp.Tests.Backends.Iterators
                         };
                     if (type == typeof(NDExpr[]))
                         return new[] { make(k++), make(k++) };
+                    if (type == typeof((NDExpr, Func<NDExpr, NDExpr, NDExpr>)[]))
+                        return Array.Empty<(NDExpr, Func<NDExpr, NDExpr, NDExpr>)>();
+                    if (type == typeof(long[]))
+                        return new long[] { n };
+                    if (type == typeof(long) && factory.Name == nameof(NDExpr.Slice))
+                        return p.Name == "stop" ? (long)n : 0L;
                     if (type == typeof((NDExpr, NDExpr)[]))
                         return new[] { (make(k++), make(k++)), (make(k++), make(k++)) };
                     return type == typeof(int) ? p.Name == "decimals" ? 1 : 0 : type == typeof(int?) ? 0

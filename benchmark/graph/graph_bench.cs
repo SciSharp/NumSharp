@@ -175,7 +175,7 @@ static NDArray Eager(string name, NDArray x, NDArray y, NDArray z)
     }
 }
 
-readonly record struct Output(NDArray Value, NDArray? Auxiliary = null) : IDisposable
+file readonly record struct Output(NDArray Value, NDArray? Auxiliary = null) : IDisposable
 {
     public void Dispose()
     {

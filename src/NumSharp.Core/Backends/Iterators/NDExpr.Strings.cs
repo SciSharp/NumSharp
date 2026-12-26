@@ -252,7 +252,7 @@ namespace NumSharp.Backends.Iteration
     ///     The numpy.strings function a <see cref="StringsNode"/> runs. The member names are the factories' (PascalCase),
     ///     NumPy's names are <see cref="StringsNode.NumPyName"/>.
     /// </summary>
-    internal enum NDExprStringsFunction : byte
+    public enum NDExprStringsFunction : byte
     {
         /// <summary><c>str_len(x)</c> → int64.</summary>
         StrLen,
@@ -317,7 +317,7 @@ namespace NumSharp.Backends.Iteration
     ///     expression: a text leaf, a literal, a numeric sub-tree; the engine's function decides what computes and raises
     ///     NumPy's error for what does not.
     /// </remarks>
-    internal sealed partial class StringsNode : NDExpr
+    public sealed partial class StringsNode : NDExpr
     {
         /// <summary>The function.</summary>
         private readonly NDExprStringsFunction _fn;
@@ -369,16 +369,16 @@ namespace NumSharp.Backends.Iteration
         }
 
         /// <summary>The function this node runs.</summary>
-        internal NDExprStringsFunction Function => _fn;
+        public NDExprStringsFunction Function => _fn;
 
         /// <summary>NumPy's name of the function (<c>str_len</c>, <c>isalpha</c>, ..., <c>find</c>, <c>startswith</c>).</summary>
-        internal string NumPyName => NumPyNameOf(_fn);
+        public string NumPyName => NumPyNameOf(_fn);
 
         /// <summary>
         ///     The dtype the function always returns: int64 for the length and the index searches, bool for the
         ///     predicates and <c>startswith</c> / <c>endswith</c> (NumPy's loops have no other output).
         /// </summary>
-        internal NPTypeCode ResultType => ResultTypeOf(_fn);
+        public NPTypeCode ResultType => ResultTypeOf(_fn);
 
         /// <summary>NumPy's name of a function.</summary>
         /// <param name="fn">The function.</param>

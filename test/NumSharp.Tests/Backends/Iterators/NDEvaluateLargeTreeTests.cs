@@ -618,7 +618,7 @@ namespace NumSharp.Tests.Backends.Iterators
         /// <summary>The number of kernels one evaluation of an expression calls per block.</summary>
         /// <param name="tree">The expression, over embedded arrays.</param>
         /// <returns>1 for an expression in one piece.</returns>
-        private static int KernelsOf(NDExpr tree) => tree.GetProgram(null).Kernel.Target is NDExprBlockLoop loop ? loop.Parts : 1;
+        private static int KernelsOf(NDExpr tree) => tree.GetProgram(null).Kernel.Target is NDExprBlockLoop loop ? loop.Steps.Length : 1;
 
         /// <summary>
         ///     The first evaluation of a new expression compiles one method, the loop for the memory it was given, and another

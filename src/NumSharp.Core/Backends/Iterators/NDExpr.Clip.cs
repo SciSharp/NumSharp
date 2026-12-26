@@ -31,15 +31,22 @@ namespace NumSharp.Backends.Iteration
     ///     <c>np.clip(x, lo, hi)</c>, either bound of which may be absent (see the file header). Built by
     ///     <see cref="NDExpr.Clip"/>.
     /// </summary>
-    internal sealed partial class ClipNode : NDExpr
+    public sealed partial class ClipNode : NDExpr
     {
         private readonly NDExpr _x;
         private readonly NDExpr _lo;   // null: no lower bound
         private readonly NDExpr _hi;   // null: no upper bound
-
-        internal NDExpr Lower => _lo;
-        internal NDExpr Upper => _hi;
         private readonly bool _boundsStandStill;   // settled so for one call's shapes, although a bound reads arrays
+
+        /// <summary>The lower bound, or null when omitted.</summary>
+        public NDExpr Lower => _lo;
+
+        /// <summary>The upper bound, or null when omitted.</summary>
+        public NDExpr Upper => _hi;
+
+        /// <summary>Clip an expression between the supplied bounds.</summary>
+        public ClipNode(NDExpr x, NDExpr lo = null, NDExpr hi = null)
+            : this(x, lo, hi, boundsStandStill: false) { }
 
         /// <summary>Builds the node.</summary>
         /// <param name="x">The values.</param>
@@ -48,7 +55,7 @@ namespace NumSharp.Backends.Iteration
         /// <param name="boundsStandStill">Whether it runs NumPy's loop for bounds that stand still, whatever they read
         ///     (<see cref="WithTheOtherLoop"/>).</param>
         /// <exception cref="ArgumentNullException"><paramref name="x"/> is null.</exception>
-        internal ClipNode(NDExpr x, NDExpr lo, NDExpr hi, bool boundsStandStill = false)
+        private ClipNode(NDExpr x, NDExpr lo, NDExpr hi, bool boundsStandStill)
         {
             _boundsStandStill = boundsStandStill;
             _x = Reads(x, nameof(x));
@@ -59,10 +66,10 @@ namespace NumSharp.Backends.Iteration
         }
 
         /// <inheritdoc/>
-        internal override int OperandCount => 1 + (_lo is null ? 0 : 1) + (_hi is null ? 0 : 1);
+        public override int OperandCount => 1 + (_lo is null ? 0 : 1) + (_hi is null ? 0 : 1);
 
         /// <inheritdoc/>
-        internal override NDExpr OperandAt(int index) => index switch
+        public override NDExpr OperandAt(int index) => index switch
         {
             0 => _x,
             1 when (_lo ?? _hi) is { } first => first,

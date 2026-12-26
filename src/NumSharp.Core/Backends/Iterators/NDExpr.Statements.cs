@@ -38,7 +38,7 @@ namespace NumSharp.Backends.Iteration
     public sealed partial class BinaryNode
     {
         /// <summary>The binary op this node applies (read by the lowering, which makes statements of fmax / fmin only).</summary>
-        internal BinaryOp Op => _op;
+        public BinaryOp Op => _op;
     }
 
     /// <summary>
@@ -78,49 +78,6 @@ namespace NumSharp.Backends.Iteration
         /// <returns>The result: a fresh array, <paramref name="out"/>, or one of <paramref name="args"/> that the call
         /// made.</returns>
         internal abstract NDArray Run(DefaultEngine engine, NDArray[] args, NDArray @out, NDArray where);
-    }
-
-    /// <summary><c>np.fmax</c> / <c>np.fmin</c> of two operands at the node's float loop dtype.</summary>
-    internal sealed class NDExprUfuncStatement : NDExprStatement
-    {
-        /// <summary><see cref="BinaryOp.FMax"/> or <see cref="BinaryOp.FMin"/>.</summary>
-        internal readonly BinaryOp Op;
-
-        /// <summary>Stores the call.</summary>
-        /// <param name="op">The op.</param>
-        /// <param name="left">The first operand.</param>
-        /// <param name="right">The second operand.</param>
-        /// <param name="dtype">The node's NEP 50 dtype (float32 or float64).</param>
-        internal NDExprUfuncStatement(BinaryOp op, NDExprStatementOperand left, NDExprStatementOperand right, NPTypeCode dtype)
-            : base(dtype, left, right)
-            => Op = op;
-
-        /// <inheritdoc/>
-        internal override bool TakesOutAndWhere => true;
-
-        /// <inheritdoc/>
-        /// <remarks><c>dtype=</c> is the node's NEP 50 dtype: the fused typing reads a 0-d array as strong, which the engine (it
-        /// takes any 0-d operand for a Python scalar) would not. It never changes NumPy's loop.</remarks>
-        /// <exception cref="IncorrectShapeException">The operands do not broadcast, or not into <paramref name="out"/>.</exception>
-        /// <exception cref="TypeError"><paramref name="out"/> cannot hold the result's dtype.</exception>
-        internal override NDArray Run(DefaultEngine engine, NDArray[] args, NDArray @out, NDArray where)
-            => engine.ExecuteBinaryOp(args[0], args[1], Op, @out, where, Dtype);
-    }
-
-    /// <summary>A value that is evaluated once, before what reads it: a reduction, a value that calls a delegate and is read by
-    /// several statements or reads no array, or one that the call would repeat (NDExpr.Repeats.cs).</summary>
-    internal sealed class NDExprValueStatement : NDExprStatement
-    {
-        /// <summary>Stores the value.</summary>
-        /// <param name="value">The computed subtree.</param>
-        /// <param name="dtype">Its dtype.</param>
-        internal NDExprValueStatement(NDExprStatementOperand value, NPTypeCode dtype) : base(dtype, value)
-        {
-        }
-
-        /// <inheritdoc/>
-        /// <remarks>Evaluating the operand was the statement: its array is the result, and the call keeps it.</remarks>
-        internal override NDArray Run(DefaultEngine engine, NDArray[] args, NDArray @out, NDArray where) => args[0];
     }
 
     /// <summary>
@@ -446,6 +403,82 @@ namespace NumSharp.Backends.Iteration
                     if (reader.OperandAt(k) is var value && value.Holds(NDExprContent.Call) && still.Contains(value))
                         (values ??= new HashSet<NDExpr>(ReferenceEqualityComparer.Instance)).Add(value);
             }
+        }
+
+        /// <summary>An <see cref="NDExprArrayFunction"/> as a statement before the fused rest.</summary>
+        private sealed class NDExprArrayStatement : NDExprStatement
+        {
+            private readonly NDExprArrayFunction _function;
+            private readonly int _number;
+
+            /// <summary>Stores the call.</summary>
+            /// <param name="function">The function.</param>
+            /// <param name="number">Its number among the objects that the evaluation brings, or -1.</param>
+            /// <param name="dtype">The dtype of its result.</param>
+            /// <param name="operands">Its operands.</param>
+            public NDExprArrayStatement(NDExprArrayFunction function, int number, NPTypeCode dtype, NDExprStatementOperand[] operands) : base(dtype, operands)
+            {
+                _function = function;
+                _number = number;
+            }
+
+            /// <inheritdoc/>
+            internal override bool TakesOut => _function.HasOut;
+
+            /// <inheritdoc/>
+            /// <exception cref="Exception">NumPy's refusal.</exception>
+            /// <remarks>In a scope of its own: an engine's member leaves its temporaries to the scope of the np.* function that calls it,
+            ///     and here no such function does.</remarks>
+            [NDScoped]
+            internal override NDArray Run(DefaultEngine engine, NDArray[] args, NDArray @out, NDArray where)
+            {
+                var result = NDExprArrayFunction.Current(_function, _number).Run(engine, args, @out);
+                // An evaluation answers with an array, where the function may have given NumPy's scalar.
+                return ReferenceEquals(result, @out) ? result : DefaultEngine.AsOwnWriteableResult(result);
+            }
+        }
+
+        /// <summary><c>np.fmax</c> / <c>np.fmin</c> of two operands at the node's float loop dtype.</summary>
+        private sealed class NDExprUfuncStatement : NDExprStatement
+        {
+            /// <summary><see cref="BinaryOp.FMax"/> or <see cref="BinaryOp.FMin"/>.</summary>
+            private readonly BinaryOp Op;
+
+            /// <summary>Stores the call.</summary>
+            /// <param name="op">The op.</param>
+            /// <param name="left">The first operand.</param>
+            /// <param name="right">The second operand.</param>
+            /// <param name="dtype">The node's NEP 50 dtype (float32 or float64).</param>
+            public NDExprUfuncStatement(BinaryOp op, NDExprStatementOperand left, NDExprStatementOperand right, NPTypeCode dtype)
+                : base(dtype, left, right)
+                => Op = op;
+
+            /// <inheritdoc/>
+            internal override bool TakesOutAndWhere => true;
+
+            /// <inheritdoc/>
+            /// <remarks><c>dtype=</c> is the node's NEP 50 dtype: the fused typing reads a 0-d array as strong, which the engine (it
+            /// takes any 0-d operand for a Python scalar) would not. It never changes NumPy's loop.</remarks>
+            /// <exception cref="IncorrectShapeException">The operands do not broadcast, or not into <paramref name="out"/>.</exception>
+            /// <exception cref="TypeError"><paramref name="out"/> cannot hold the result's dtype.</exception>
+            internal override NDArray Run(DefaultEngine engine, NDArray[] args, NDArray @out, NDArray where)
+                => engine.ExecuteBinaryOp(args[0], args[1], Op, @out, where, Dtype);
+        }
+
+        /// <summary>A value that is evaluated once, before what reads it: a reduction, a value that calls a delegate and is read by
+        /// several statements or reads no array, or one that the call would repeat (NDExpr.Repeats.cs).</summary>
+        private sealed class NDExprValueStatement : NDExprStatement
+        {
+            /// <summary>Stores the value.</summary>
+            /// <param name="value">The computed subtree.</param>
+            /// <param name="dtype">Its dtype.</param>
+            public NDExprValueStatement(NDExprStatementOperand value, NPTypeCode dtype) : base(dtype, value)
+            {
+            }
+
+            /// <inheritdoc/>
+            /// <remarks>Evaluating the operand was the statement: its array is the result, and the call keeps it.</remarks>
+            internal override NDArray Run(DefaultEngine engine, NDArray[] args, NDArray @out, NDArray where) => args[0];
         }
     }
 }

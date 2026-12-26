@@ -44,7 +44,7 @@ namespace NumSharp.Backends.Iteration
         /// <param name="nodeTypes">Every node of the tree with its dtype.</param>
         /// <param name="result">The dtype of the result.</param>
         /// <returns><see cref="NDExprNaNs.Kept"/> also where no operation keeps anything, so that nothing changes there.</returns>
-        internal static NDExprNaNs NaNsOf(IReadOnlyDictionary<NDExpr, NPTypeCode> nodeTypes, NPTypeCode result)
+        private static NDExprNaNs NaNsOf(IReadOnlyDictionary<NDExpr, NPTypeCode> nodeTypes, NPTypeCode result)
         {
             int keeping = 0;
             foreach (var pair in nodeTypes)
@@ -145,7 +145,7 @@ namespace NumSharp.Backends.Iteration
         internal override bool ShowsTheBitsOfANaN => false;
     }
 
-    internal sealed partial class ClipNode
+    public sealed partial class ClipNode
     {
         /// <inheritdoc/>
         internal override bool ShowsTheBitsOfANaN => false;

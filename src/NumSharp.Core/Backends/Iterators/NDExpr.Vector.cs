@@ -825,7 +825,7 @@ namespace NumSharp.Backends.Iteration
         /// <summary>The float16 binary ops the fused vector path serves (<see cref="NDExprVec"/> /
         /// <c>HalfArithVec256</c>): the widen-compute-narrow arithmetic four. Every other op keeps a
         /// Half tree scalar.</summary>
-        internal static bool IsHalfVectorArith(BinaryOp op)
+        private static bool IsHalfVectorArith(BinaryOp op)
             => op == BinaryOp.Add || op == BinaryOp.Subtract || op == BinaryOp.Multiply || op == BinaryOp.Divide;
 
         /// <inheritdoc/>
