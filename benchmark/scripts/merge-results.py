@@ -358,12 +358,16 @@ def normalize_op_name(name: str) -> str:
     also disambiguated up front so structurally different benchmarks cannot collide.
     """
     import re
-    name = re.sub(r'\s*\((int32|int64|float32|float64|uint8|int16|uint16|uint32|uint64|bool|decimal)\)\s*$', '', name)
     name = name.strip("'\"")
     name = re.sub(r'\s+', ' ', name).lower()
+    name = re.sub(r'\s*\((?:u?int(?:8|16|32|64)|float(?:16|32|64)|bool|char|decimal|complex128)\)\s*$', '', name)
 
     # Disambiguate the two where ops before arg-stripping would collapse both to "np.where".
     pre = {
+        # Both suites call the same ndarray method with different fixtures. Keep the
+        # established a.min / a.max identities for [ndarray] and distinguish [method].
+        'a.min() [method]': 'a.min reduction',
+        'a.max() [method]': 'a.max reduction',
         'np.where(cond, a, b)': 'np.where ternary',
         'np.where(cond)': 'np.where nonzero',
         'np.sum(contiguous_slice)': 'np.sum contiguous_slice',
