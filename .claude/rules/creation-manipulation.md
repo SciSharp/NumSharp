@@ -592,4 +592,10 @@ Ported from NumPy's C (gates `Backends/AllocationGuardTests.cs`, `Manipulation/R
 - Divergences (house conventions): the exception types (TypeError → `ArgumentException` for the mask,
   `InvalidCastException` for casts); a 0-d non-bool mask always raises (NumPy takes
   `where=1`); LP64 texts for a Python int past int64; one complex width.
+- Every same-dtype copy (`copyto`, `copy`, the copy `reshape` makes of a transposed array, `concatenate`'s parts) ends in
+  `NDIter.TryCopySameType`: one block when both layouts are the same dense one; `RowCopy.TryCopy` when the last axis is
+  adjacent on both sides and a row has 512 bytes or less (many rows in one loop, over the longest axis whose rows lie
+  near each other: turning (16, 4, 32, 16) into (16, 32, 4, 16) takes 6 us and not 19, a 512 x 512 image of three bytes
+  0.3 ms and not 2.1); the strided kernels otherwise, one library call per longer row. Elements are bits there, so one
+  route serves every dtype. Gate: `Backends/Kernels/RowCopyTests.cs`.
 - Gates: `copyto_full.jsonl` (zero excuses) and `Manipulation/np.copyto.NumPyPort.Test.cs`.

@@ -336,6 +336,73 @@ namespace NumSharp.Backends.Kernels
             return Avx2.Permute2x128(halves, halves, 0x01);
         }
 
+        /// <summary>The bytes of a row up to which <see cref="TryCopy"/> copies it: a longer one is worth a call of the library's own
+        ///     memory move, which picks wider registers and better instructions than a loop here does.</summary>
+        private const int ShortRow = 512;
+
+        /// <summary>The rows from which a call for them is cheap beside them.</summary>
+        private const int ManyRows = 8;
+
+        /// <summary>The bytes that the rows of one call may lie apart: what the first-level cache holds, so no row is evicted before the
+        ///     next call goes on beside it.</summary>
+        private const long NearBytes = 32 << 10;
+
+        /// <summary>
+        ///     Copies an array between two layouts that both have its last axis adjacent, when the rows along it are short: a transposed
+        ///     array whose last axis stayed the last, as the heads of an attention have it. Copied row by row, a row of 64 bytes costs a
+        ///     call and a step of the odometer, five times what its bytes cost.
+        /// </summary>
+        /// <param name="src">Element 0 of the source.</param>
+        /// <param name="dst">Element 0 of the destination, whose elements are all different places and do not overlap the source's.</param>
+        /// <param name="srcStrides">The source's strides, in elements; any on the axes before the last one.</param>
+        /// <param name="dstStrides">The destination's.</param>
+        /// <param name="shape">The lengths, none of them 0.</param>
+        /// <param name="ndim">The axes.</param>
+        /// <param name="size">An element's bytes. Elements are moved as bits, so any dtype can be copied.</param>
+        /// <returns>False, with nothing copied, for one axis, another last axis and longer rows.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        internal static bool TryCopy(byte* src, byte* dst, long* srcStrides, long* dstStrides, long* shape, int ndim, int size)
+        {
+            int last = ndim - 1;
+            if (last < 1 || srcStrides[last] != 1 || dstStrides[last] != 1 || shape[last] > ShortRow / size)
+                return false;
+            // The axis whose rows go into one call: the one next to the rows, unless it is short (the four heads) and there is a longer
+            // one whose rows are near each other as well. No order of the rows shows in a copy.
+            int many = last - 1;
+            if (shape[many] < ManyRows)
+                for (int d = many - 1; d >= 0; d--)
+                    if (shape[d] > shape[many] && shape[d] * Math.Max(Math.Abs(srcStrides[d]), Math.Abs(dstStrides[d])) * size <= NearBytes)
+                        many = d;
+
+            long calls = 1;
+            long* at = stackalloc long[last];
+            for (int d = 0; d < last; d++)
+            {
+                at[d] = 0;
+                if (d != many)
+                    calls *= shape[d];
+            }
+
+            for (; calls > 0; calls--)
+            {
+                Adjacent(dst, dstStrides[many] * size, src, srcStrides[many] * size, shape[last] * size, shape[many]);
+                for (int d = last - 1; d >= 0; d--)
+                {
+                    if (d == many)
+                        continue;
+                    src += srcStrides[d] * size;
+                    dst += dstStrides[d] * size;
+                    if (++at[d] < shape[d])
+                        break;
+                    at[d] = 0;
+                    src -= srcStrides[d] * shape[d] * size;
+                    dst -= dstStrides[d] * shape[d] * size;
+                }
+            }
+
+            return true;
+        }
+
         /// <summary>Copies rows of adjacent bytes, and reads and writes none beside them.</summary>
         /// <param name="dst">The first byte of the first row to write.</param>
         /// <param name="dstOuter">The bytes from it to the next one's.</param>

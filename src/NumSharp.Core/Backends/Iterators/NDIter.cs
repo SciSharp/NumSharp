@@ -4897,6 +4897,12 @@ namespace NumSharp.Backends.Iteration
                     }
                 }
 
+                // Short rows of adjacent elements on both sides: many of them in one loop instead of a call for each, for every
+                // dtype (the kernels below differ in what they do with a stepped row).
+                if (RowCopy.TryCopy((byte*)state.GetDataPointer(0), (byte*)state.GetDataPointer(1), state.GetStridesPointer(0),
+                        state.GetStridesPointer(1), state.GetShapePointer(), state.NDim, dst.InternalArray.ItemLength))
+                    return true;
+
                 // General path (strided / broadcast): route through the IL StridedCastKernel —
                 // detects unit-stride innermost axis and uses Buffer.MemoryCopy per row; falls
                 // back to scalar incremental-coord inner loop when inner is also strided. Returns

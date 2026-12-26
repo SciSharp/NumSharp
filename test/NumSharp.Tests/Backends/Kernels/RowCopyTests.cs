@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Runtime.InteropServices;
 using NumSharp.Backends.Kernels;
 
@@ -173,6 +174,103 @@ namespace NumSharp.Tests.Backends.Kernels
                         if (!new ReadOnlySpan<byte>(block + (long)r * row, row).SequenceEqual(new ReadOnlySpan<byte>(block, row)))
                             Assert.Fail($"{rows} rows of {row} bytes: row {r}");
                 }
+        }
+
+        /// <summary>
+        ///     Arrays of two to five axes between two random layouts that both have the last axis adjacent: the other axes in any order, with
+        ///     gaps, reversed, and in the source repeated. Every element lands in its place, the bytes between the rows keep their value, and
+        ///     a copy that is not of this kind is left alone.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception for a wrong byte.</exception>
+        [TestMethod]
+        public void TryCopy_MovesShortRowsBetweenAnyTwoLayouts()
+        {
+            var random = new System.Random(17);
+            int copied = 0, longer = 0;
+            using Room from = new(), to = new();
+            long* shape = stackalloc long[5], source = stackalloc long[5], target = stackalloc long[5], at = stackalloc long[5];
+            for (int turn = 0; turn < 3000; turn++)
+            {
+                int size = 1 << random.Next(5), ndim = random.Next(2, 6), last = ndim - 1;
+                shape[last] = random.Next(8) == 0 ? 512 / size + random.Next(3) : random.Next(1, System.Math.Max(2, 80 / size));
+                for (int d = 0; d < last; d++)
+                    shape[d] = random.Next(1, ndim > 3 ? 5 : 12);
+                (long lowest, long span) sourceRange = Lay(source, repeats: true), targetRange = Lay(target, repeats: false);
+                if (sourceRange.span * size > 150000 || targetRange.span * size > 150000)
+                    continue;
+                byte* a = from.Place(sourceRange.span * size, turn % 2 == 0), b = to.Place(targetRange.span * size, turn % 2 == 0);
+                random.NextBytes(new Span<byte>(a, (int)(sourceRange.span * size)));
+                new Span<byte>(b, (int)(targetRange.span * size)).Fill(Untouched);
+                byte* first = a - sourceRange.lowest * size, place = b - targetRange.lowest * size;
+                bool served = RowCopy.TryCopy(first, place, source, target, shape, ndim, size);
+                served.Should().Be(shape[last] * size <= 512, "{0} elements of {1} bytes", shape[last], size);
+                if (served)
+                    copied++;
+                else
+                    longer++;
+
+                // What a loop over every element writes; the rest of the block is untouched.
+                var expected = new byte[targetRange.span * size];
+                expected.AsSpan().Fill(Untouched);
+                long elements = 1;
+                for (int d = 0; d < ndim; d++)
+                {
+                    elements *= shape[d];
+                    at[d] = 0;
+                }
+
+                for (long e = 0; e < elements && served; e++)
+                {
+                    long x = 0, y = -targetRange.lowest;
+                    for (int d = 0; d < ndim; d++)
+                    {
+                        x += at[d] * source[d];
+                        y += at[d] * target[d];
+                    }
+
+                    new ReadOnlySpan<byte>(first + x * size, size).CopyTo(expected.AsSpan((int)(y * size)));
+                    for (int d = last; d >= 0 && ++at[d] == shape[d]; d--)
+                        at[d] = 0;
+                }
+
+                if (!new ReadOnlySpan<byte>(b, expected.Length).SequenceEqual(expected))
+                    Assert.Fail($"turn {turn}: {ndim} axes, {shape[last]} elements of {size} bytes");
+
+                // Strides for the axes in a random order from the inside out, and the elements they span.
+                (long, long) Lay(long* strides, bool repeats)
+                {
+                    long step = shape[last], lowest = 0, highest = shape[last] - 1;
+                    strides[last] = 1;
+                    var order = Enumerable.Range(0, last).OrderBy(_ => random.Next()).ToArray();
+                    foreach (int d in order)
+                    {
+                        step += random.Next(3) == 0 ? random.Next(1, 4) : 0;
+                        strides[d] = repeats && random.Next(6) == 0 ? 0 : random.Next(4) == 0 ? -step : step;
+                        long reach = strides[d] * (shape[d] - 1);
+                        lowest += System.Math.Min(reach, 0);
+                        highest += System.Math.Max(reach, 0);
+                        step *= shape[d];
+                    }
+
+                    return (lowest, highest - lowest + 1);
+                }
+            }
+
+            copied.Should().BeGreaterThan(1500);
+            longer.Should().BeGreaterThan(50);
+        }
+
+        /// <summary>A copy of one axis, or with a stepped last axis on either side, is not one of short rows.</summary>
+        [TestMethod]
+        public void TryCopy_LeavesOtherCopiesAlone()
+        {
+            byte* memory = stackalloc byte[256];
+            new Span<byte>(memory, 256).Fill(Untouched);
+            long* shape = stackalloc long[] { 3, 4 }, dense = stackalloc long[] { 4, 1 }, stepped = stackalloc long[] { 8, 2 };
+            RowCopy.TryCopy(memory, memory + 128, dense + 1, dense + 1, shape + 1, 1, 4).Should().BeFalse("one axis");
+            RowCopy.TryCopy(memory, memory + 128, stepped, dense, shape, 2, 1).Should().BeFalse("a stepped source");
+            RowCopy.TryCopy(memory, memory + 128, dense, stepped, shape, 2, 1).Should().BeFalse("a stepped destination");
+            new ReadOnlySpan<byte>(memory, 256).IndexOfAnyExcept(Untouched).Should().Be(-1);
         }
 
         /// <summary>An element of three bytes is refused: there is no such dtype, and a vector would mix its elements.</summary>
