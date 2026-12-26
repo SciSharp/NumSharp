@@ -26,7 +26,14 @@ public abstract partial class NDExpr
                     // the input's shape, as PyTorch does with what a Function returns.
                     if (!DefaultEngine.TryBroadcast(new[] { ShapeOf(contribution), ShapeOf(rule.Input) }, out var joint))
                         throw new NotSupportedException($"The gradient that {node} gives to an operand of shape {GradientArrayFunction.Tuple(DimsOf(rule.Input))} has shape {GradientArrayFunction.Tuple(DimsOf(contribution))}.");
-                    Accumulate(rule.Input, InTypeOf(rule.Input, node, Unbroadcast(contribution, joint, ShapeOf(rule.Input))));
+                    var reduced = Unbroadcast(contribution, joint, ShapeOf(rule.Input));
+                    // A rule can return a mask or a wider value even when its input and output
+                    // share a dtype. Convert each contribution before adding paths (bool + bool is OR).
+                    var target = TypeOf(rule.Input);
+                    if (IsFloating(target) && !(ReferenceEquals(contribution, g) && target == TypeOf(node))
+                        && !(reduced is CastNode cast && cast.Target == target))
+                        reduced = E.Cast(reduced, target);
+                    Accumulate(rule.Input, reduced);
                 }
 
                 return;

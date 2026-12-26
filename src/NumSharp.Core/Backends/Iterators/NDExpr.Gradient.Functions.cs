@@ -121,8 +121,8 @@ public abstract partial class NDExpr
         private readonly long[] _dims;
 
         /// <summary>Stores the shape.</summary>
-        /// <param name="dims">The dimensions, all known.</param>
-        public ReshapeFunction(long[] dims) : base("reshape", Tuple(dims)) => _dims = (long[])dims.Clone();
+        /// <param name="dims">The validated dimensions. Takes ownership of the array.</param>
+        public ReshapeFunction(long[] dims) : base("reshape", Tuple(dims)) => _dims = dims;
 
         /// <inheritdoc/>
         protected override string Keywords => Tuple(_dims);
@@ -145,8 +145,8 @@ public abstract partial class NDExpr
         public readonly int[] Axes;
 
         /// <summary>Stores the order.</summary>
-        /// <param name="axes">A permutation of the axes.</param>
-        public TransposeFunction(int[] axes) : base("transpose", string.Join(",", axes)) => Axes = (int[])axes.Clone();
+        /// <param name="axes">The validated permutation. Takes ownership of the array.</param>
+        public TransposeFunction(int[] axes) : base("transpose", string.Join(",", axes)) => Axes = axes;
 
         /// <inheritdoc/>
         protected override string Keywords => Tuple(Array.ConvertAll(Axes, axis => (long)axis));
@@ -169,8 +169,8 @@ public abstract partial class NDExpr
         private readonly long[] _dims;
 
         /// <summary>Stores the shape.</summary>
-        /// <param name="dims">The dimensions.</param>
-        public BroadcastToFunction(long[] dims) : base("broadcast_to", Tuple(dims)) => _dims = (long[])dims.Clone();
+        /// <param name="dims">The validated dimensions. Takes ownership of the array.</param>
+        public BroadcastToFunction(long[] dims) : base("broadcast_to", Tuple(dims)) => _dims = dims;
 
         /// <inheritdoc/>
         protected override string Keywords => Tuple(_dims);

@@ -51,6 +51,9 @@ public abstract partial class NDExpr
             throw new ArgumentException("At least one differentiation variable is required.", nameof(wrt));
         if (loss.Holds(NDExprContent.Input) || seed?.Holds(NDExprContent.Input) == true)
             throw new NotSupportedException("Gradients require embedded arrays with known shapes and dtypes.");
+        // A reverse rule may itself reuse the caller's argument array. Validation, reachability
+        // and the final result order must all see the same variables.
+        wrt = (NDExpr[])wrt.Clone();
         bool identity = false;
         foreach (var variable in wrt)
         {
@@ -62,7 +65,9 @@ public abstract partial class NDExpr
         }
         if (loss is ArrayNode && !identity)
             throw new ArgumentException("The loss is an array with no recorded operations. Build the loss as an NDExpr before evaluating it.", nameof(loss));
-        return NDExprStack.WithRoom(() => new ReversePass(loss, null, null).Run(seed, wrt, isPartial: false));
+        // Never move or retry the caller's callbacks. Only the individual recursive walks
+        // inside the pass can start over on a larger stack.
+        return new ReversePass(loss, null, null).Run(seed, wrt, isPartial: false);
     }
 
     /// <summary>Return an identity node that stops the reverse pass along this edge only.</summary>
@@ -89,11 +94,6 @@ public abstract partial class NDExpr
     {
         ArgumentNullException.ThrowIfNull(value);
         ArgumentNullException.ThrowIfNull(rules);
-        foreach (var (input, contribution) in rules)
-        {
-            ArgumentNullException.ThrowIfNull(input);
-            ArgumentNullException.ThrowIfNull(contribution);
-        }
         return WithGradient(Positive(value), rules);
     }
 
@@ -101,7 +101,14 @@ public abstract partial class NDExpr
     private static NDExpr WithGradient(NDExpr node,
         params (NDExpr Input, Func<NDExpr, NDExpr, NDExpr> Contribution)[] rules)
     {
-        Derivatives.Add(node, Array.ConvertAll(rules, rule => new GradientRule(rule.Input, rule.Contribution)));
+        // Validate exactly the pair we store. The caller can reuse the rules array.
+        Derivatives.Add(node, Array.ConvertAll(rules, static rule =>
+        {
+            var (input, contribution) = rule;
+            ArgumentNullException.ThrowIfNull(input);
+            ArgumentNullException.ThrowIfNull(contribution);
+            return new GradientRule(input, contribution);
+        }));
         return node;
     }
 
@@ -111,15 +118,13 @@ public abstract partial class NDExpr
 
     /// <summary>Reshape in C order. Supply every dimension explicitly, or none for a scalar.</summary>
     public static NDExpr Reshape(NDExpr x, params long[] dims)
-    {
-        CheckDimensions(dims);
-        return new ArrayFunctionNode(new ReshapeFunction(dims), x);
-    }
+        => new ArrayFunctionNode(new ReshapeFunction(CheckedDimensions(dims)), x);
 
     /// <summary>Permute the axes using an explicit permutation of nonnegative axis numbers.</summary>
     public static NDExpr Transpose(NDExpr x, params int[] axes)
     {
         ArgumentNullException.ThrowIfNull(axes);
+        axes = (int[])axes.Clone();
         for (int i = 0; i < axes.Length; i++)
         {
             if ((uint)axes[i] >= (uint)axes.Length)
@@ -132,16 +137,16 @@ public abstract partial class NDExpr
 
     /// <summary>Broadcast an expression to an explicit shape.</summary>
     public static NDExpr BroadcastTo(NDExpr x, params long[] dims)
-    {
-        CheckDimensions(dims);
-        return new ArrayFunctionNode(new BroadcastToFunction(dims), x);
-    }
+        => new ArrayFunctionNode(new BroadcastToFunction(CheckedDimensions(dims)), x);
 
-    private static void CheckDimensions(long[] dims)
+    // Validate, key and execute with one private copy, including when an argument array is reused.
+    private static long[] CheckedDimensions(long[] dims)
     {
         ArgumentNullException.ThrowIfNull(dims);
+        dims = (long[])dims.Clone();
         foreach (long dim in dims)
             ArgumentOutOfRangeException.ThrowIfNegative(dim, nameof(dims));
+        return dims;
     }
 
     /// <summary>Reverse the elements along one axis. Negative axes count from the end.</summary>

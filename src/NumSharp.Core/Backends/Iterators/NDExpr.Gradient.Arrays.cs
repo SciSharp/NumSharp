@@ -217,7 +217,11 @@ public abstract partial class NDExpr
             var types = Enumerable.Range(0, inputs).Select(i => i == scan.Carried ? TypeOf(y) : TypeOf(Operand(i))).ToArray();
             var factors = new ReversePass(scan.Body, Enumerable.Repeat(Shape.NewScalar(), inputs).ToArray(), types)
                 .Run(null, Enumerable.Range(0, inputs).Select(i => (E)E.Input(i)).ToArray(), isPartial: true);
-            E Factor(int input) => factors[input]?.BindArrays(new NDExprBindContext { KeepsLeaves = true, LeafRewrite = leaf => leaf is InputNode read ? read.Index == scan.Carried ? before : Operand(read.Index) : null });
+            E Factor(int input) => NDExprStack.WithRoom(() => factors[input]?.BindArrays(new NDExprBindContext
+            {
+                KeepsLeaves = true,
+                LeafRewrite = leaf => leaf is InputNode read ? read.Index == scan.Carried ? before : Operand(read.Index) : null
+            }));
 
             E back = InFull(g, y), step = Factor(scan.Carried);
             if (step is not null)

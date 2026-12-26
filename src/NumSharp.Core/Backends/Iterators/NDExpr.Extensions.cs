@@ -68,12 +68,12 @@ public abstract partial class NDExpr
                 var contribution = rule.Contribution(upstream, this);
                 if (contribution is null || ReferenceEquals(contribution, upstream))
                     return contribution;
-                return contribution.BindArrays(new NDExprBindContext
+                return NDExprStack.WithRoom(() => contribution.BindArrays(new NDExprBindContext
                 {
                     KeepsLeaves = true,
                     NodeInstead = StepNode,
                     LeafRewrite = stepLeaf
-                });
+                }));
             });
         }
 

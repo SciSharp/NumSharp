@@ -65,7 +65,12 @@ are pinned in `NDEvaluateTests.cs`. After a change to the engine, run random exp
 - Consumers can inspect a graph through `IsLeaf`, `ContainsReduce`, `OperandCount`, `OperandAt` and the read-only
   properties on the concrete nodes. Keep compiler state out of this surface. The private reverse pass adds
   contributions from every reader, reduces broadcast axes and casts each gradient to its parameter's dtype.
-  See `NDExprPublicSurfaceTests`, `NDExprGradientTests` and `NDExprGradientEdgeTests`.
+  See `NDExprPublicSurfaceTests`, `NDExprGradientTests`, `NDExprGradientEdgeTests` and `NDExprReverseRuleTests`.
+- Snapshot `wrt` before the pass. Validate each rule as it is copied. A reshape, broadcast or transpose must
+  validate, key and execute with the same private copy of its dimensions or permutation.
+- Keep user callbacks on the calling thread. A caller may hold a lock the rule needs. Use `NDExprStack.WithRoom`
+  for individual recursive walks with fresh state on retry. Wrapping the entire reverse pass can run a callback
+  twice or wait on its own caller. Cast rule contributions before accumulating them so masks add numerically.
 
 ## Consumer-defined expressions
 

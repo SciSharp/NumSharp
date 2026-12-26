@@ -39,7 +39,7 @@ public abstract partial class NDExpr
             _root = root;
             _inputShapes = inputShapes;
             _inputTypes = inputTypes;
-            _order = root.IsLeaf ? new List<E>() : NDExprSharedNodes.OperandsFirst(root, out _);
+            _order = root.IsLeaf ? new List<E>() : NDExprStack.WithRoom(() => NDExprSharedNodes.OperandsFirst(root, out _));
         }
 
         /// <summary>Two leaves are one variable when they read the same array, or have the same number.</summary>
@@ -245,15 +245,19 @@ public abstract partial class NDExpr
             if (node is ArrayNode array)
                 return array.Array.typecode;
             if (_types is null)
-            {
-                var context = new NDExprBindContext();
-                var bound = _root.BindArrays(context);
-                _twins = context.Rebuilt;
-                bound.ResolveNumPyTypes(_inputTypes ?? context.Operands.Select(a => a.typecode).ToArray(), out _types);
-            }
+                _types = NDExprStack.WithRoom(ResolveTypes);
 
             // A node without an array below it is its own twin.
             return node is InputNode input ? _inputTypes[input.Index] : _types[_twins.TryGet(node, out var twin) ? twin : node];
+        }
+
+        private Dictionary<E, NPTypeCode> ResolveTypes()
+        {
+            var context = new NDExprBindContext();
+            var bound = _root.BindArrays(context);
+            bound.ResolveNumPyTypes(_inputTypes ?? context.Operands.Select(a => a.typecode).ToArray(), out var types);
+            _twins = context.Rebuilt;
+            return types;
         }
 
         // Gradients on their way down
