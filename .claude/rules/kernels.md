@@ -50,7 +50,17 @@ unsafe delegate void NDInnerLoopFunc(
 - `KernelOp.cs`: the `BinaryOp`, `UnaryOp`, `ReductionOp`, `ComparisonOp` and `ExecutionPath` enums.
 - `BinaryKernel.cs`, `CopyKernel.cs`, `ReductionKernel.cs`, `ScalarKernel.cs`: kernel key structs and delegate types.
 - `StrideDetector.cs`: layout classification (Contiguous / Strided / Broadcast).
-- `SimdMatMul.*.cs`: matmul SIMD primitives.
+- `SimdMatMul.*.cs`: the managed float32 and float64 products. `SimdMatMul.Panels.cs` computes nearly all of them: panels of two registers
+  of columns, tiles of six or eight rows whose sums stay in registers over the depth, one emitted kernel for each register width, number of
+  registers and rows (`Direct/DirectILKernelGenerator.MatMul.Panel.cs`), and a copy of an operand only where that pays.
+  - The bits: an element adds its products one after the other in increasing depth, so blocks and register widths change none. Whether a
+    product is rounded before it is added does, and there the panels follow the older routes of the class column by column (`fusedCols`):
+    whole groups of 256 bits are fused, the columns left over are rounded, and so is every column of a small product whose right operand
+    has no adjacent rows (float32: all three lengths up to 128; float64: fewer than 4,096 multiplications).
+  - The older routes stay for small products with adjacent rows, which they start sooner (`PanelsServe`), and for results that are not
+    finite, where the order of an instruction's operands decides which NaN survives.
+  - Gate: `LinearAlgebra/ManagedProductPanelTests.cs` compares with the older routes at both register widths; run it with
+    `DOTNET_EnableAVX512F=0` too, where tiles have six rows. A copy of the LEFT operand in C order never paid, also not for (960, 960).
 
 ## Coverage
 

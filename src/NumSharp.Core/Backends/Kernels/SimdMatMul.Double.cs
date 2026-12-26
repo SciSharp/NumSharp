@@ -80,10 +80,23 @@ namespace NumSharp.Backends.Kernels
             if (M == 0 || N == 0 || K == 0)
                 return;
 
+            bool small = M <= BLOCKING_THRESHOLD && N <= BLOCKING_THRESHOLD && K <= BLOCKING_THRESHOLD;
+
+            // The panels compute what the routes below do, at the registers' full width. Those round every product of a very small product
+            // whose right operand has no adjacent rows, and fuse whole groups of four columns everywhere else.
+            if (PanelsServe(M, N, K, bStride1 == 1, 4))
+            {
+                bool rounds = !Fma.IsSupported || (bStride1 != 1 && small && M * N * K < SCALAR_FALLBACK_MAX_WORK);
+                if (TryPanels(false, (byte*)A, (nint)aStride0 * sizeof(double), (nint)aStride1 * sizeof(double),
+                        (byte*)B, (nint)bStride0 * sizeof(double), (nint)bStride1 * sizeof(double), (byte*)C, M, N, K, rounds ? 0 : N & -4L))
+                    return;
+                // A number that isn't finite: the routes below decide which NaN survives.
+                new UnmanagedSpan<double>(C, M * N).Clear();
+            }
+
             // For a cache-sized problem the old vectorized IKJ path fuses
             // groups of four columns. Use packed FMA only on full 8x8 tiles
             // there, leaving the scalar tails and exceptional values alone.
-            bool small = M <= BLOCKING_THRESHOLD && N <= BLOCKING_THRESHOLD && K <= BLOCKING_THRESHOLD;
             bool fullTiles = M % MR == 0 && N % NR_D == 0;
             if (Fma.IsSupported && (small ? fullTiles : Avx512F.IsSupported) &&
                 M >= 32 && N >= 32 && K >= 32 && N * K >= 8192 &&

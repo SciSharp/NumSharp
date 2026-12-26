@@ -54,6 +54,18 @@ namespace NumSharp.Backends.Kernels
             if (M == 0 || N == 0 || K == 0)
                 return;
 
+            // The panels compute what the routes below do, at the registers' full width. Those round every product of a small product whose
+            // right operand has no adjacent rows, and fuse whole groups of eight columns everywhere else.
+            if (PanelsServe(M, N, K, bStride1 == 1, 8))
+            {
+                bool rounds = !Fma.IsSupported || (bStride1 != 1 && M <= BLOCKING_THRESHOLD && N <= BLOCKING_THRESHOLD && K <= BLOCKING_THRESHOLD);
+                if (TryPanels(true, (byte*)A, (nint)aStride0 * sizeof(float), (nint)aStride1 * sizeof(float),
+                        (byte*)B, (nint)bStride0 * sizeof(float), (nint)bStride1 * sizeof(float), (byte*)C, M, N, K, rounds ? 0 : N & -8L))
+                    return;
+                // A number that isn't finite: the routes below decide which NaN survives.
+                new UnmanagedSpan<float>(C, M * N).Clear();
+            }
+
             // The small IKJ loop fuses complete vectors and rounds
             // the products separately in the final one to seven columns.
             if (Fma.IsSupported && Avx2.IsSupported && M is >= 4 and <= BLOCKING_THRESHOLD &&

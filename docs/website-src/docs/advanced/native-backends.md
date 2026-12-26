@@ -102,7 +102,7 @@ Read the operands as `(T*)a.GetData().Address + a.Shape.Offset` with `a.Shape.St
 
 | Operation class | Without a backend | With `NumSharp.Interop.OpenBLAS` |
 |-----------------|-------------------|-----------------------------------|
-| float32/float64/complex128 `dot`/`matmul` + product gufuncs | managed GEMM (fast, ~ULP off NumPy) | **cblas, byte-identical to NumPy, faster** |
+| float32/float64/complex128 `dot`/`matmul` + product gufuncs | managed GEMM (fast, ~ULP off NumPy) | **cblas, byte-identical to NumPy**, and faster on large matrices |
 | integer / bool products | managed (bit-exact by construction) | managed (associativity makes native pointless) |
 | LU family (`det`/`slogdet`/`solve`/`inv`) | **managed fallback** (`allclose`) | LAPACK, byte-identical |
 | eigen / SVD / QR / Cholesky / `lstsq` | **`NotSupportedException`** (no managed impl) | LAPACK, byte-identical |

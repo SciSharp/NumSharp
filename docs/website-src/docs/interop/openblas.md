@@ -35,8 +35,8 @@ product *should* return.
 This package hands you that reference directly. Rather than NumSharp's own managed GEMM - correct and
 portable, but its own code - `np.dot` / `np.matmul` compute through the exact OpenBLAS build NumPy
 ships: a decades-tuned, widely-deployed, **proven-reliable-and-stable** library, bundled per-RID so
-there is nothing to install and no Python needed. On large matrices it is also markedly faster than
-the managed kernel.
+there is nothing to install and no Python needed. Small and medium matrices take about the same time
+either way; large ones, and several threads, are where OpenBLAS pulls ahead.
 
 Being a native, threaded, arch-tuned BLAS, its results are correct floating-point products whose
 last bits depend on the thread count and the CPU - ordinary IEEE behaviour, shared by NumPy and every
