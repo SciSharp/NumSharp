@@ -3085,6 +3085,8 @@ namespace NumSharp.Backends.Iteration
     public sealed partial class MinMaxNode : NDExpr
     {
         private readonly bool _isMin;
+
+        internal bool IsMinimum => _isMin;
         private readonly NDExpr _left;
         private readonly NDExpr _right;
 

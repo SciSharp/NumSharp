@@ -36,6 +36,9 @@ namespace NumSharp.Backends.Iteration
         private readonly NDExpr _x;
         private readonly NDExpr _lo;   // null: no lower bound
         private readonly NDExpr _hi;   // null: no upper bound
+
+        internal NDExpr Lower => _lo;
+        internal NDExpr Upper => _hi;
         private readonly bool _boundsStandStill;   // settled so for one call's shapes, although a bound reads arrays
 
         /// <summary>Builds the node.</summary>

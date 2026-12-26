@@ -46,6 +46,23 @@ short rows to them: `Backends/Iterators/NDIter.Execution.Runs.cs`, `Backends/Ker
 are pinned in `NDEvaluateTests.cs`. After a change to the engine, run random expressions too: `test/oracle/ndexpr_tree_fuzz`
 (the commands stand in its `replay.cs`) compares each with NumPy's statements and with itself on every internal route.
 
+## Differentiating an expression
+
+- `NDExpr.Gradient(loss, x, w)` returns reusable derivative expressions in argument order. Pass them to
+  `np.evaluate`, optionally in the same array as the loss. `loss.Backward(x, w)` builds and evaluates those
+  expressions once. Both use the reverse pass in `NDExpr.Gradient.*.cs`. No eager operations are recorded, and there
+  is no mutable gradient state. `np.gradient` continues to take finite differences between samples.
+- The loss must be built as an expression. Use `NDExpr x = array;` before the first operation. A detached eager
+  loss, a positional input without shape and dtype, an alias read through another array, or a missing derivative
+  raises an error. A disconnected variable of a valid graph receives zeros. Variables are identified by array
+  reference, or by node identity for an intermediate. Only real floating-point variables are supported.
+- An array output is differentiated as a sum. `NDExpr.Vjp(output, seed, x)` uses the caller's seed with exactly
+  the output shape. `NDExpr.StopGradient(expr)` stops one path. The derivative expressions can be differentiated
+  again. Rebuild after changing shapes. Ordinary value updates can reuse the same graph.
+- The reverse pass adds contributions from every reader before processing a shared node, reduces broadcast axes,
+  and casts gradients back to their parameter's dtype. The internal whole-array helpers serve the reverse pass
+  and have narrower contracts than NumPy's general public operations. Tests live in `NDExprGradientTests`.
+
 ## Nodes: one value, however many read it
 
 - An expression is a graph. `var t = a * b; t + t * c` holds one multiply node with two readers, and it is computed once per

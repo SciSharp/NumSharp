@@ -210,6 +210,14 @@ namespace NumSharp.Backends
         /// <exception cref="Exception">Whatever one of them raises.</exception>
         private void EvaluateTuple(NDExprProgram program, NDArray[] inputs, TupleCall call)
         {
+            // Like EvaluateLiterals, a tuple of constants was compiled with one unread input.
+            // Statement slots start after that input even when all gradients are constant.
+            if (inputs.Length == 0)
+            {
+                using var unread = NDArray.Scalar(false);
+                EvaluateTuple(program, new[] { unread }, call);
+                return;
+            }
             if (program.StatementPlan is not null)
             {
                 EvaluateTupleStatements(program, program.StatementPlanFor(inputs), inputs, call);

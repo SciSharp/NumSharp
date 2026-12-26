@@ -16,6 +16,16 @@ namespace NumSharp.Tests.Backends.Iterators
     [TestClass]
     public class NDEvaluateTupleTests
     {
+        [TestMethod, NDScoped]
+        public void LiteralOnlyStatements_ReserveTheUnreadProgramInput()
+        {
+            var twice = NDExpr.Sum(NDExpr.Const(2.0));
+            var tuple = new[] { twice, twice + 3.0, NDExpr.Sum(NDExpr.Const(7.0)) };
+            var values = np.evaluate(tuple);
+            values.Select(value => value.GetDouble(0)).Should().Equal(2.0, 5.0, 7.0);
+            values.Should().OnlyContain(value => value.ndim == 0);
+        }
+
         /// <summary>An array as text: dtype, shape, strides and bytes.</summary>
         /// <param name="r">The array.</param>
         /// <returns>The text; of an array that was released before it was handed out, one that equals no other.</returns>
@@ -568,7 +578,11 @@ namespace NumSharp.Tests.Backends.Iterators
             using var scope = new AssertionScope();
             loop.Parts.Should().BeGreaterThan(25);
             loop.Steps.ToArray().Should().NotContain(step => step.Kernel.Target is NDExprBlockLoop, "a loop inside would lay its blocks out anew for every block");
-            loop.Steps.ToArray().Count(step => step.IsEngine).Should().BeGreaterThan(type == NPTypeCode.Double ? 8 : 0, "np.hypot is a loop of the engine, in float64 every function");
+            if (type == NPTypeCode.Double || NumSharp.Utilities.NDHypotMath.SimdAvailable)
+                loop.Steps.ToArray().Count(step => step.IsEngine).Should().BeGreaterThan(type == NPTypeCode.Double ? 8 : 0, "np.hypot has a vector loop, and in float64 the engine also computes the other functions");
+            else
+                np.evaluate(exprs).Select(Text).Should().Equal(OneByOne(exprs).Select(Text),
+                    "without a vector hypot loop the float32 fallback must still agree with each expression alone");
             loop.BlockElements.Should().BeInRange(256, 512, "of {0} buffers", loop.BufferBytes.Length);
             loop.BufferBytes.Length.Should().BeLessThan(loop.Parts, "a buffer is taken again when nothing reads it any more");
 

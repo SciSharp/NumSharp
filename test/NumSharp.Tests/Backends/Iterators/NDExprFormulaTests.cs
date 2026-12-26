@@ -36,6 +36,7 @@ namespace NumSharp.Tests.Backends.Iterators
             (nameof(NDExpr.BitwiseAnd), NDExpr.BitwiseAnd(x, y), "in0 & in1"), (nameof(NDExpr.BitwiseOr), NDExpr.BitwiseOr(x, y), "in0 | in1"),
             (nameof(NDExpr.BitwiseXor), NDExpr.BitwiseXor(x, y), "in0 ^ in1"), (nameof(NDExpr.BitwiseNot), NDExpr.BitwiseNot(x), "~in0"),
             (nameof(NDExpr.LeftShift), NDExpr.LeftShift(x, y), "in0 << in1"), (nameof(NDExpr.RightShift), NDExpr.RightShift(x, y), "in0 >> in1"),
+            (nameof(NDExpr.StopGradient), NDExpr.StopGradient(x), "+in0"),
             (nameof(NDExpr.Negate), NDExpr.Negate(x), "-in0"), (nameof(NDExpr.Positive), NDExpr.Positive(x), "+in0"),
             (nameof(NDExpr.Less), NDExpr.Less(x, y), "in0 < in1"), (nameof(NDExpr.LessEqual), NDExpr.LessEqual(x, y), "in0 <= in1"),
             (nameof(NDExpr.Greater), NDExpr.Greater(x, y), "in0 > in1"), (nameof(NDExpr.GreaterEqual), NDExpr.GreaterEqual(x, y), "in0 >= in1"),

@@ -210,7 +210,9 @@ namespace NumSharp.Backends.Iteration
 
         /// <summary>Logistic sigmoid: <c>1 / (1 + exp(-x))</c>.</summary>
         /// <param name="x">Input.</param><returns>A fused reciprocal-of-one-plus-exp node.</returns>
-        public static NDExpr Sigmoid(NDExpr x) => Const(1.0) / (Const(1.0) + Exp(-x));
+        public static NDExpr Sigmoid(NDExpr x)
+            // Reuse the rounded output. Differentiating the exponential directly can multiply infinity by zero.
+            => WithGradient(Const(1.0) / (Const(1.0) + Exp(-x)), (x, static (g, y) => g * (1.0 - y) * y));
 
         /// <summary>SiLU / Swish: <c>x * sigmoid(x)</c>.</summary>
         /// <param name="x">Input.</param><returns>A fused product of <paramref name="x"/> and its sigmoid.</returns>
@@ -226,7 +228,15 @@ namespace NumSharp.Backends.Iteration
         /// (large <c>|x|</c>), exactly where that whole term is dominated by <c>max(x,0)</c>.
         /// </summary>
         /// <param name="x">Input.</param><returns>A fused, vectorizable stable-softplus node.</returns>
-        public static NDExpr Softplus(NDExpr x) => Max(x, Const(0.0)) + Log(Const(1.0) + Exp(-Abs(x)));
+        public static NDExpr Softplus(NDExpr x)
+            => WithGradient(Max(x, Const(0.0)) + Log(Const(1.0) + Exp(-Abs(x))), (x, (g, _) =>
+            {
+                // Softplus is smooth at zero even though the two terms used to compute it have corners.
+                // Keep the exponential at most one and take the same branch at zero in both factors.
+                var negative = IsNegative(x);
+                var t = Exp(Where(negative, x, -x));
+                return g * Where(negative, t, 1.0) / (1.0 + t);
+            }));
 
         /// <summary>
         /// GELU, the tanh approximation: <c>0.5·x·(1 + tanh(√(2/π)·(x + 0.044715·x³)))</c> (the form

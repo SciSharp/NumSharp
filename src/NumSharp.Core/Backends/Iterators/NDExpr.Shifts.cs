@@ -409,6 +409,9 @@ namespace NumSharp.Backends.Iteration
         /// <summary>The axis.</summary>
         private readonly int _axis;
 
+        internal long Offset => _by;
+        internal int Axis => _axis;
+
         /// <summary>Stores the settings.</summary>
         /// <param name="by">How many places further on the elements stand.</param>
         /// <param name="axis">The axis.</param>
@@ -448,17 +451,17 @@ namespace NumSharp.Backends.Iteration
             int axis = Shape.check_and_adjust_axis(x.ndim, _axis);
             long length = x.Shape.dimensions[axis], by = Math.Clamp(_by, -length, length), gap = Math.Abs(by);
             var type = NDExprTypeRules.PromoteMixed(NDExprTypeInfo.Strong(x.typecode), fill.WasPythonLiteral ? NDExprTypeInfo.OfLiteral(fill.typecode) : NDExprTypeInfo.Strong(fill.typecode));
-            if (fill.WasPythonLiteral)
-                fill = Number(fill);
+            using var literal = fill.WasPythonLiteral ? Number(fill) : null;
+            fill = literal ?? fill;
             var result = engine.NewArray(type, Shape.NpyIterOutputShape((long[])x.Shape.dimensions.Clone(), new[] { x.Shape }), fillZeros: false);
             if (by > 0)
             {
-                Copy(gap, length, x, 0);
+                Copy(gap, length, x, axis, 0);
                 Fill(0, gap);
             }
             else
             {
-                Copy(0, length - gap, x, gap);
+                Copy(0, length - gap, x, axis, gap);
                 Fill(length - gap, length);
             }
 
@@ -475,10 +478,10 @@ namespace NumSharp.Backends.Iteration
             }
 
             // The elements of the result between two places, from those of another array.
-            void Copy(long start, long stop, NDArray from, long first)
+            void Copy(long start, long stop, NDArray from, int sourceAxis, long first)
             {
                 using var target = NDArray.SliceAlongAxis(result, axis, start, stop);
-                using var source = NDArray.SliceAlongAxis(from, axis, first, first + stop - start);
+                using var source = NDArray.SliceAlongAxis(from, sourceAxis, first, first + stop - start);
                 UnmanagedStorage.Copyto(target, source, NPY_CASTING.NPY_UNSAFE_CASTING);
             }
 
@@ -487,7 +490,7 @@ namespace NumSharp.Backends.Iteration
                 int own = fill.ndim - (result.ndim - axis);
                 if (own >= 0 && fill.Shape.dimensions[own] == length && length != 1)
                 {
-                    Copy(start, stop, fill, start);   // the fill's own elements at these places
+                    Copy(start, stop, fill, own, start);   // the fill's own elements at these places
                     return;
                 }
 
