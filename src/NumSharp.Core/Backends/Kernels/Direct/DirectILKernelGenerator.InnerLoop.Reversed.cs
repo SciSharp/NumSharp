@@ -242,6 +242,7 @@ namespace NumSharp.Backends.Kernels
             {
                 Reversal.ArmTable or Reversal.ShuffleBytes => NPTypeCode.Byte,
                 Reversal.Permute16 => NPTypeCode.Int16,
+                Reversal.Permute32 when VectorBits == 256 && dtype == NPTypeCode.UInt32 => NPTypeCode.UInt32,
                 Reversal.Permute32 => NPTypeCode.Int32,
                 Reversal.Permute64 when VectorBits == 512 => NPTypeCode.Int64,
                 _ => NPTypeCode.Empty
@@ -310,11 +311,15 @@ namespace NumSharp.Backends.Kernels
                     Call(typeof(Sse2), nameof(Sse2.Shuffle), typeof(Vector128<int>), typeof(byte));
                     lane.From(il, typeof(int));
                     break;
+                // Bind the original AVX2 overloads so floating-point lanes keep
+                // vpermpd / vpermps and integer lanes keep vpermq / vpermd.
                 case Reversal.Permute64 when lane.Bits == 256:
-                    lane.As(il, typeof(long));
                     il.Emit(OpCodes.Ldc_I4, 0x1B);
-                    Call(typeof(Avx2), nameof(Avx2.Permute4x64), typeof(Vector256<long>), typeof(byte));
-                    lane.From(il, typeof(long));
+                    Call(typeof(Avx2), nameof(Avx2.Permute4x64), lane.Register, typeof(byte));
+                    break;
+                case Reversal.Permute32 when lane.Bits == 256:
+                    il.Emit(OpCodes.Ldloc, locControl!);
+                    Call(typeof(Avx2), nameof(Avx2.PermuteVar8x32), lane.Register, locControl!.LocalType);
                     break;
                 case Reversal.Permute64:
                 case Reversal.Permute32:
@@ -323,8 +328,7 @@ namespace NumSharp.Backends.Kernels
                     {
                         Reversal.Permute16 => (typeof(Avx512BW), nameof(Avx512BW.PermuteVar32x16), typeof(short)),
                         Reversal.Permute64 => (typeof(Avx512F), nameof(Avx512F.PermuteVar8x64), typeof(long)),
-                        _ when lane.Bits == 512 => (typeof(Avx512F), nameof(Avx512F.PermuteVar16x32), typeof(int)),
-                        _ => (typeof(Avx2), nameof(Avx2.PermuteVar8x32), typeof(int))
+                        _ => (typeof(Avx512F), nameof(Avx512F.PermuteVar16x32), typeof(int))
                     };
                     lane.As(il, element);
                     il.Emit(OpCodes.Ldloc, locControl!);
