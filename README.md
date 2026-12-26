@@ -38,7 +38,7 @@ learning infrastructure, and projects that want NumPy-style array operations in
 ordinary .NET code.
 
 NumSharp's edge is utilizing the power of [C#'s dynamic IL generation](https://scisharp.github.io/NumSharp/docs/il-generation.html) and [fused kernels](https://scisharp.github.io/NumSharp/docs/NDIter.html) translating to assembly generated with [JIT optimizations](https://learn.microsoft.com/en-us/dotnet/standard/managed-execution-process#compilation-by-the-jit-compiler) and [SIMD CPU acceleration](https://en.wikipedia.org/wiki/Hardware_acceleration).
-This edge leads the design of NumSharp's backend and by that to higher performance mark than NumPy on many functions as can be seen in [Performance](#performance).
+This edge leads the design of NumSharp's backend and by that to higher performance mark than NumPy on many functions as can be seen in [Performance](#performance-1).
 
 NumSharp focuses on:
 
@@ -53,27 +53,58 @@ NumSharp focuses on:
   <a href="https://scisharp.github.io/NumSharp/docs/NDArray.html">Click here to see code <strong>Getting Started</strong></a>
 </p>
 
+<p align="center">
+  <a href="https://scisharp.github.io/NumSharp/docs/microgpt.html">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/website-src/images/microgpt-side-by-side-dark.png">
+      <img alt="Karpathy's microgpt.py beside its C# translation on NumSharp, statement for statement: the Adam update, softmax and rmsnorm, one attention head, and the forward pass, loss and backward pass of a training step" src="docs/website-src/images/microgpt-side-by-side-light.png">
+    </picture>
+  </a>
+</p>
+
+<p align="center">
+  <strong>Karpathy's <a href="https://gist.github.com/karpathy/8627fe009c40f57531cb18360106ce95">microgpt.py</a>, line for line in C#.</strong>
+  Same data, same random numbers, the same output byte for byte.
+  <a href="https://scisharp.github.io/NumSharp/docs/microgpt.html">See both files side by side</a>
+</p>
+
 ## Features
+
+### The array
 
 - **NumPy-style `NDArray`** - N-dimensional arrays with shape, strides, offsets,
   slicing, and view semantics. Start with [NDArray fundamentals](https://scisharp.github.io/NumSharp/docs/intro.html)
   and [NDArray](https://scisharp.github.io/NumSharp/docs/NDArray.html).
 - **Broadcasting** - NumPy-style shape expansion without materializing repeated
   values. See [Broadcasting](https://scisharp.github.io/NumSharp/docs/broadcasting.html).
+- **NumPy's memory layouts** - C and Fortran order throughout (`order: 'C'`, `'F'`, `'A'`,
+  `'K'`), and ufunc and reduction results come back with the strides NumPy gives them. See
+  [Memory layout](https://scisharp.github.io/NumSharp/docs/compliance.html#memory-layout-strides-and-views).
 - **Dtype-aware operations** - 15 core dtypes with NumPy-oriented promotion and
   conversion behavior. See [Dtypes](https://scisharp.github.io/NumSharp/docs/dtypes.html) and
   [NumPy compliance](https://scisharp.github.io/NumSharp/docs/compliance.html).
 - **Strings and character arrays** - NumPy's fixed-width `S` / `U` and variable-width
   `StringDType` arrays with missing values, all of `np.strings`, the `np.@char` module and
   `chararray` (`NDCharArray`). See [Strings, bytes and chararrays](https://scisharp.github.io/NumSharp/docs/fundamentals/strings-and-bytes.html).
-- **Broad `np.*` API surface** - Creation, manipulation, math, reductions,
-  comparisons, logic, random sampling, I/O, and formatting. Browse the
-  [API reference](https://scisharp.github.io/NumSharp/api/index.html).
-- **Generated IL and SIMD kernels** - Runtime-specialized kernels for supported
-  dtype and layout combinations. See [IL generation](https://scisharp.github.io/NumSharp/docs/il-generation.html).
-- **Iterator and fusion infrastructure** - NDIter-style execution and fused
-  `np.evaluate` expressions for reducing intermediate allocations. See
-  [NDIter](https://scisharp.github.io/NumSharp/docs/NDIter.html).
+
+### NumPy's modules
+
+- **96% of NumPy 2.x** - 538 of the 559 APIs in NumPy 2.5.4's catalog: creation, manipulation,
+  math, reductions, statistics, sorting, sets, logic, I/O and formatting. Browse the [coverage dashboard](https://scisharp.github.io/NumSharp/docs/coverage-support-dashboard.html)
+  and the [API reference](https://scisharp.github.io/NumSharp/api/index.html).
+- **Linear algebra, FFT, polynomials and more** - `np.linalg` (its factorizations through
+  [NumSharp.Interop.OpenBLAS](https://scisharp.github.io/NumSharp/docs/interop/openblas.html)), all 18 functions of `np.fft`,
+  `np.polynomial` with its six bases and series classes, `np.einsum` with `np.einsum_path`,
+  `np.matrix` as `NDMatrix`, and NumPy's index tricks and grids (`np.r_`, `np.c_`, `np.ix_`,
+  `np.s_`, `np.mgrid`, `np.ogrid`, `np.meshgrid`).
+
+### Performance
+
+- **Generated IL and SIMD kernels** - Runtime-specialized kernels, powered by CPU acceleration,
+  for supported dtype and layout combinations. See [IL generation](https://scisharp.github.io/NumSharp/docs/il-generation.html).
+- **Fused expressions** - `np.evaluate((NDExpr)a * b + 2)` runs a whole expression, reductions
+  included, as one pass over the data with no temporary arrays, with NumPy's dtypes and values.
+  It runs on NDIter, NumPy's iterator design. See [NDIter](https://scisharp.github.io/NumSharp/docs/NDIter.html).
 - **Tracked performance reports** - Release snapshots with dashboard summaries,
   raw reports, and subsystem matrices. See the
   [benchmark dashboard](https://scisharp.github.io/NumSharp/docs/benchmarks-dashboard.html).
@@ -84,6 +115,10 @@ NumSharp arrays cross into the Python, .NET and native libraries around them, wi
 wherever the other side can share memory. Each color names the package that brings the
 integration, and the [Interoperability](https://scisharp.github.io/NumSharp/docs/interop/index.html)
 pages document every bridge: what crosses as a view, what crosses as a copy, and who frees the memory.
+
+<p align="center">
+  <a href="https://scisharp.github.io/NumSharp/docs/interop/index.html">See all interoperabilities</a>
+</p>
 
 <p align="center">
   <a href="https://scisharp.github.io/NumSharp/docs/interop/index.html"><img alt="NumSharp at the center of its integrations: NumPy, PyTorch, pandas, SciPy, scikit-learn, Matplotlib, Pillow, OpenCV, PyArrow and polars through NumSharp.Interop.pythonnet; ONNX Runtime, ML.NET, System.Numerics.Tensors, TorchSharp, System.Drawing and Numpy.NET in .NET; OpenBLAS; .npy and .npz files" src="docs/website-src/images/integrations.svg"></a>

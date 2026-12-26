@@ -1,4 +1,5 @@
 # Karpathy's learning algorithms, running on NumSharp
+**[microgpt.py and microgpt.cs, side by side](https://scisharp.github.io/NumSharp/docs/microgpt.html)**: every row of the page pairs Karpathy's lines with the C# lines that translate them. `tools/gen_microgpt_side_by_side.py` writes the page and the root README's picture of it from both files.
 
 Latest testing: [two explicit parity levels](PARITY.md)—short runs of the hash-pinned original definitions through pythonnet, followed by strict NumPy byte checks at every update (40 live cases plus 38 managed regressions on each of .NET 8/10, 2026-09-09). microGPT is held to its original's own run: **[microgpt.cs](microgpt.cs) prints what `python microgpt.py` prints, byte for byte.**
 

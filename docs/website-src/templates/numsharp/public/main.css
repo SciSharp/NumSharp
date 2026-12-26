@@ -88,13 +88,19 @@ pre code {
    Home page (index.md, `_layout: landing`)
 
    Three bands: the hero (headline, install, and a split editor that shows a
-   NumPy program beside its C# translation, with the "Crazier" button that
-   steps through ten wilder pairs), the integrations picture on its own night
-   ground with a link layer over every octagon, and the documentation map.
+   NumPy program beside its C# translation, with the "Pick" button whose ring
+   of topics leads to "Crazier", stepping through the picked topic's pairs)
+   beside a copy of the docs pages' side menu; the integrations picture under
+   its "Integrations" title on its own full-width night ground with a link
+   layer over every octagon; and the documentation map beside a second copy of
+   the side menu.
    Colors come from the logo (an N of array cells: lavender faces, a cyan edge,
    plum depth) and from the picture (its night ground and neon ecosystem
    colors). The hero and the map follow the site theme; the picture's band is
    night in both themes because the picture itself is.
+   The picture with its link layer is not the home page's alone: the
+   Interoperability guide includes the same file, so its rules ("The
+   integrations picture" below) are scoped to .ns-picture, not .ns-home.
    ========================================================================== */
 
 /* The landing layout keeps DocFX's container (up to 1768px wide, 12px gutters,
@@ -105,11 +111,104 @@ pre code {
 body[data-layout="landing"] > main:has(.ns-home) {
   max-width: none;
   padding: 0;
+  /* The side menus' width: the 12px gutter, the 0.85rem entry indent, the
+     longest top-level entry of docs/toc.yml ("The absolute basics for
+     beginners": 207px in Segoe UI at the menu's 14px, so 237px of column on
+     Windows, which wraps it at 236) and room for the wider system fonts of
+     macOS and Linux. The docs pages give the same menu flex 0.35 (283px at a
+     1440px window, 360px at most); the home page keeps that room for its
+     bands. A longer nested entry wraps, as on docs pages. */
+  --ns-side-width: 252px;
 }
 
-/* The tokens the interactive integrations picture needs, on the home page and
-   on any other page that embeds the picture's container (.ns-picture, which
-   the Interoperability page uses without the rest of the home page). */
+/* ---- The docs side menus ------------------------------------------------ */
+
+/* The home page shows the docs pages' table of contents twice, as two static
+   copies: beside its first area (the hero) and beside its last (the
+   documentation map), while the integrations band between them keeps the
+   whole width. Each area is a grid, the menu's column and the band's own
+   column. DocFX renders the real table into #toc, which the landing layout
+   keeps hidden (body > main > :not(.content)); home.js mirrors it into each
+   [data-ns-side] (installSideMenus), so both copies have the docs pages'
+   entries, look, filter, active entry and expand/collapse, and the column is
+   reserved even before (or without) JavaScript, as DocFX reserves it on docs
+   pages. */
+.ns-area {
+  display: grid;
+  grid-template-columns: var(--ns-side-width) minmax(0, 1fr);
+}
+
+/* The band column decides the hero's and the map's width. A grid item with
+   auto inline margins (.ns-wrap centers that way) is not stretched to its
+   column but sized to fit its content, so a line that cannot wrap widened it:
+   before 2026-12-03, at 800 px FizzBuzz's printed line grew the hero from
+   548 to 575 px past its column, the page scrolled sideways, and the
+   centered "Pick" button moved 13 px under the pointer. With the width set,
+   such a line scrolls inside its own pane, as the editor intends; max-width
+   and the auto margins still cap and center the column on wide screens. */
+.ns-area > .ns-wrap {
+  width: 100%;
+}
+
+/* A copy is static: it sits in its column at its whole height and never
+   scrolls on its own (DocFX's .toc is height:100% with a scrolling list, made
+   for the docs pages' sticky column), so every entry shows and an opened
+   section lengthens the area. Its top padding is the docs pages' 1.6rem
+   beside the hero, where the default table (Interoperability open, 633px of
+   entries at 1440px) then fits within the hero's own 716px, and 72px beside
+   the map, level with its "Documentation" title. */
+.ns-side > .toc {
+  height: auto;
+  padding: var(--ns-side-top, 1.6rem) 4px 12px 12px;
+}
+
+.ns-area-docs {
+  --ns-side-top: 72px;
+}
+
+body[data-layout="landing"] > main:has(.ns-home) > .content {
+  /* DocFX sizes the content column width:100%; beside the phone drawer's
+     column it must take the remainder instead, and min-width:0 lets the
+     editor's non-wrapping code lines scroll rather than widen the page. */
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+@media (max-width: 767.98px) {
+  /* A phone has no room for a side column: the copies go, and the real table
+     is the docs pages' slide-in drawer, opened by the action bar's menu
+     button at the top of the page (the breadcrumb beside that button stays
+     hidden, because the home page is the root). The drawer is position:fixed;
+     its column only has to be displayed for Bootstrap's offcanvas to slide
+     it in, and takes no width. */
+  .ns-area {
+    display: block;
+  }
+
+  .ns-side {
+    display: none;
+  }
+
+  body[data-layout="landing"] > main:has(.ns-home) > .toc-offcanvas {
+    display: block;
+    flex: 0 0 0;
+  }
+
+  body[data-layout="landing"] > main:has(.ns-home) > .content > .actionbar {
+    display: flex;
+    padding: 8px 12px 0;
+  }
+
+  body[data-layout="landing"] > main:has(.ns-home) > .content > .actionbar > #breadcrumb {
+    display: none;
+  }
+}
+
+/* The tokens the integrations picture's link layer needs (the buttons' font
+   and night fill, the picture link's focus ring on the band), on the home page
+   and on every other page that includes the picture: the Interoperability
+   guide shows .ns-picture without the rest of the home page
+   (includes/integrations-picture.md). */
 .ns-home,
 .ns-picture {
   --ns-mono: 'JetBrains Mono', 'Cascadia Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace;
@@ -167,10 +266,8 @@ body[data-layout="landing"] > main:has(.ns-home) {
   overflow: visible;
 }
 
-/* 1320px of content: wide enough for the editor's two panes to show the
-   ladder's densest lines (about 75 characters) at a readable size. */
 .ns-wrap {
-  max-width: 1368px;
+  max-width: 1188px;
   margin-inline: auto;
   padding-inline: 24px;
 }
@@ -207,7 +304,10 @@ body[data-layout="landing"] > main:has(.ns-home) {
 
 .ns-hero-sub {
   display: grid;
-  grid-template-columns: minmax(0, 6fr) minmax(0, 5fr);
+  /* The right column never drops below its min-content: the install command
+     cannot wrap, and beside the side menu a 1024px window leaves the hero
+     772px, where 5fr (303px) would let the box overrun the editor's edge. */
+  grid-template-columns: minmax(0, 6fr) minmax(min-content, 5fr);
   gap: 56px;
   align-items: start;
   margin-top: 26px;
@@ -304,16 +404,39 @@ body[data-layout="landing"] > main:has(.ns-home) {
 
 /* ---- The split editor --------------------------------------------------- */
 
+/* --ns-ed-scale sizes the whole editor with one factor: its width (a share of
+   the hero column, centered), every fixed size of the frame, its tabs and its
+   button below, and the code's font bounds, which home.js reads from this
+   property (editorScale), so the editor keeps its proportions at any factor.
+   0.8 is the owner's "20% smaller" of 2026-11-21. Narrow screens, where the
+   editor stacks its two programs, reset it to 1: there the code is already at
+   its smallest legible size.
+   The width never drops under --ns-ed-min-width (or the whole column, when
+   that is narrower): side by side, each pane must hold a 60-character line at
+   the smallest code size, and beside the side menu a 1024px window leaves a
+   724px column whose 80% (579px) made most rungs' lines scroll. */
 .ns-editor {
-  margin-top: 30px;
+  --ns-ed-scale: 0.8;
+  --ns-ed-min-width: 760px;
+  width: max(calc(100% * var(--ns-ed-scale)), min(100%, var(--ns-ed-min-width)));
+  margin: 30px auto 0;
 }
 
-/* The caption sits on the editor's top-left; it names the shown pair and is a
-   polite live region, so a screen reader hears each new rung's title. */
+/* The caption is the shown pair's title, centered over the editor and so
+   directly above the button that floats between the two panes. Its bottom
+   margin clears the half of the button that rises above the frame (about 19px
+   at scale 0.8, breathing included) plus a gap, and scales with the editor.
+   It is a polite live region, so a screen reader hears each new title.
+   home.js sets its min-height to the tallest caption the editor can show at
+   its width, so a longer title never pushes the button down; a balanced wrap
+   keeps a two-line title's lines of even length. */
 .ns-ed-caption {
-  margin: 0 0 22px;
+  margin: 0 0 calc(34px * var(--ns-ed-scale));
   color: var(--bs-secondary-color);
   font-size: 0.98rem;
+  text-align: center;
+  text-wrap: balance;
+  transition: opacity 0.16s ease;
 }
 
 .ns-ed-caption b {
@@ -332,11 +455,12 @@ body[data-layout="landing"] > main:has(.ns-home) {
 .ns-ed-frame {
   overflow: hidden;
   border: 1px solid var(--ns-paper-line);
-  border-radius: 12px;
+  border-radius: calc(12px * var(--ns-ed-scale));
   background: var(--ns-paper);
   font-family: var(--ns-mono);
-  /* home.js fits this to the longest line of the shown pair. */
-  font-size: var(--ns-ed-font, 15px);
+  /* home.js fits this to the longest line of the shown pair; the fallback is
+     for the moment before it runs (and for readers without JavaScript). */
+  font-size: var(--ns-ed-font, calc(15px * var(--ns-ed-scale)));
   line-height: 1.75;
 }
 
@@ -356,11 +480,11 @@ body[data-layout="landing"] > main:has(.ns-home) {
 .ns-ed-tabs > div {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 12px 20px;
+  gap: calc(10px * var(--ns-ed-scale));
+  padding: calc(12px * var(--ns-ed-scale)) calc(20px * var(--ns-ed-scale));
   border-bottom: 1px solid var(--ns-paper-line);
   color: var(--bs-emphasis-color);
-  font-size: 14px;
+  font-size: calc(14px * var(--ns-ed-scale));
   line-height: 1.4;
 }
 
@@ -368,24 +492,25 @@ body[data-layout="landing"] > main:has(.ns-home) {
   margin-left: auto;
   color: var(--bs-secondary-color);
   font-family: var(--bs-font-sans-serif);
-  font-size: 13px;
+  font-size: calc(13px * var(--ns-ed-scale));
 }
 
-/* The "Crazier" button floats over the middle of the tab bar: keep each tab's
-   text out from under it (half the button's width plus a margin). */
+/* The picker's button floats over the middle of the tab bar: keep each tab's
+   text out from under it (half the button's width plus a margin). The open
+   ring covers the tabs on purpose, on its own panel. */
 .ns-ed-tabs > :first-child {
-  padding-right: 96px;
+  padding-right: calc(96px * var(--ns-ed-scale));
 }
 
 .ns-ed-tabs > :last-child {
-  padding-left: 96px;
+  padding-left: calc(96px * var(--ns-ed-scale));
 }
 
 .ns-ed-dot {
   flex: 0 0 auto;
-  width: 10px;
-  height: 10px;
-  border-radius: 3px;
+  width: calc(10px * var(--ns-ed-scale));
+  height: calc(10px * var(--ns-ed-scale));
+  border-radius: calc(3px * var(--ns-ed-scale));
 }
 
 .ns-ed-dot-py {
@@ -414,40 +539,31 @@ body[data-layout="landing"] > main:has(.ns-home) {
 }
 
 .ns-ed-body {
-  padding: 10px 0;
+  padding: calc(10px * var(--ns-ed-scale)) 0;
 }
 
 .ns-ed-row:hover {
   background: var(--ns-row-hover);
 }
 
-/* home.js sizes the code so its longest line fits; a line that still cannot
-   fit at the smallest size (a narrow window) wraps under itself instead of
-   growing a scrollbar, and the hanging indent (the gutter's 3.2ch pulled back
-   by text-indent) keeps every continuation clear of the line number. */
 .ns-ed-row code {
   display: block;
   min-width: 0;
-  padding-right: 16px;
-  padding-left: 3.2ch;
+  padding-right: calc(16px * var(--ns-ed-scale));
   color: var(--bs-emphasis-color);
-  text-indent: -3.2ch;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  white-space: pre;
+  overflow-x: auto;
 }
 
-/* The gutter is 2ch (two-digit line numbers: a rung has at most ten lines)
-   plus a 1.2ch gap: home.js counts those 3.2 characters when it fits the font
-   (GUTTER_CH), so change both together. text-indent is reset because the
-   inline-block would otherwise inherit the cell's negative indent. */
+/* The gutter is 3ch plus a 1.2ch gap: home.js counts those 4.2 characters
+   when it fits the font (GUTTER_CH), so change both together. */
 .ns-ed-row code::before {
   content: counter(ns-py);
   display: inline-block;
-  width: 2ch;
+  width: 3ch;
   margin-right: 1.2ch;
   color: var(--ns-gutter);
   text-align: right;
-  text-indent: 0;
 }
 
 .ns-ed-row code:last-child::before {
@@ -461,7 +577,7 @@ body[data-layout="landing"] > main:has(.ns-home) {
 
 .ns-ed-run > div {
   min-width: 0;
-  padding: 12px 20px 14px;
+  padding: calc(12px * var(--ns-ed-scale)) calc(20px * var(--ns-ed-scale)) calc(14px * var(--ns-ed-scale));
 }
 
 .ns-ed-run > div + div {
@@ -474,16 +590,14 @@ body[data-layout="landing"] > main:has(.ns-home) {
 }
 
 /* home.js sizes the printed result on its own (--ns-ed-out-font, never above
-   the code's size), so one wide result line does not shrink the code. A line
-   too wide even at the smallest size wraps, as a terminal would, instead of
-   scrolling. */
+   the code's size), so one wide result line does not shrink the code. */
 .ns-ed-run pre {
   color: #ffffff;
   font-size: var(--ns-ed-out-font, 1em);
   font-weight: 700;
   line-height: 1.5;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  white-space: pre;
+  overflow-x: auto;
 }
 
 .ns-tok-k { color: var(--ns-tok-keyword); }
@@ -509,36 +623,81 @@ body[data-layout="landing"] > main:has(.ns-home) {
   }
 }
 
-/* "Crazier": a cell of the logo (lavender face, cyan edge, plum depth) that
-   floats on the editor's top edge between the two panes and breathes until the
-   pointer reaches it. The meter under its label fills one cell per rung.
-   Placement uses the translate property and the breathing the scale property,
-   so a narrow screen can move the button without touching the animation. */
-.ns-crazier {
+/* ---- Pick: the button and its ring of topics ---------------------------- */
+
+/* The picker is the button plus its ring, floating on the editor's top edge
+   between the two panes (the stage positions it, because the frame clips its
+   own corners). Its box is exactly the button's (display:flex, so no line box
+   adds a descender gap), and the ring's slots hang off the button's edges.
+   Placement uses the translate property here, the breathing the button's
+   scale property and the options' flight their transform, so none of the
+   three overrides another, and a narrow screen can move the picker without
+   touching the animations. */
+.ns-pick {
+  /* The ring's geometry, scaled with the editor: an option's smallest box,
+     the gap between the button and the two option columns, and the gap
+     between the button's row and the corner rows. */
+  --ns-opt-w: calc(136px * var(--ns-ed-scale));
+  --ns-opt-h: calc(34px * var(--ns-ed-scale));
+  --ns-ring-gap-x: calc(14px * var(--ns-ed-scale));
+  --ns-ring-gap-y: calc(8px * var(--ns-ed-scale));
   position: absolute;
   top: 0;
   left: 50%;
+  z-index: 3;
+  display: flex;
+  translate: -50% -50%;
+}
+
+/* The button is only the hit box: a transparent box exactly the size of its
+   face at rest, which never changes, so a resting pointer is either on it or
+   not, whatever the face does. It stays above the ring (z-index) so the
+   ring's panel never takes its clicks. Before 2026-12-03 the button itself
+   breathed (scale 1 to 1.09): its edge swept across a pointer resting beside
+   it, the pointer entered and left by itself, and the ring opened untouched,
+   or re-opened right after a click on "Crazier". */
+.ns-crazier {
+  position: relative;
   z-index: 2;
+  display: inline-flex;
+  padding: 0;
+  border: 0;
+  border-radius: calc(10px * var(--ns-ed-scale));
+  color: #ffffff;
+  background: transparent;
+  cursor: pointer;
+}
+
+/* The face: a cell of the logo (lavender face, cyan edge, plum depth) that
+   breathes until the pointer reaches the button. It takes no pointer events,
+   so its breathing never changes what the pointer is over. It says "Pick"
+   until a topic is picked, then "Crazier" while the topic has a wilder
+   example left; the meter under its label fills one cell per example of the
+   topic. Its size never changes: the label reserves its wider word and the
+   meter always holds cells (home.js), so neither a pick nor a label change
+   moves the button's edges. */
+.ns-crazier-face {
   display: inline-flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
-  padding: 10px 24px 9px;
-  border: 0;
-  border-radius: 10px;
-  color: #ffffff;
+  justify-content: center;
+  min-width: calc(104px * var(--ns-ed-scale));
+  gap: calc(6px * var(--ns-ed-scale));
+  padding: calc(10px * var(--ns-ed-scale)) calc(24px * var(--ns-ed-scale)) calc(9px * var(--ns-ed-scale));
+  border-radius: calc(10px * var(--ns-ed-scale));
   background: var(--ns-lavender);
-  box-shadow: inset -7px 0 0 var(--ns-cyan), 4px 4px 0 var(--ns-plum);
-  font-size: 15px;
+  box-shadow: inset calc(-7px * var(--ns-ed-scale)) 0 0 var(--ns-cyan),
+              calc(4px * var(--ns-ed-scale)) calc(4px * var(--ns-ed-scale)) 0 var(--ns-plum);
+  font-size: calc(15px * var(--ns-ed-scale));
   font-weight: 800;
   line-height: 1;
-  cursor: pointer;
-  translate: -50% -50%;
+  pointer-events: none;
   animation: ns-breathe 2.4s ease-in-out infinite;
 }
 
-.ns-crazier:hover,
-.ns-crazier:focus-visible {
+.ns-crazier:hover .ns-crazier-face,
+.ns-crazier:focus-visible .ns-crazier-face,
+.ns-pick[data-open] .ns-crazier-face {
   background: #7a52b8;
   animation-play-state: paused;
 }
@@ -548,20 +707,188 @@ body[data-layout="landing"] > main:has(.ns-home) {
   outline-offset: 4px;
 }
 
+/* Both words of the label share one grid cell, so the label is always as wide
+   as the wider one ("Crazier"); button[data-mode] (home.js) names the word on
+   show, and the idle one is invisible, which also keeps it out of the
+   button's accessible name. */
+.ns-crazier-label {
+  display: grid;
+  justify-items: center;
+}
+
+.ns-crazier-label > [data-word] {
+  grid-area: 1 / 1;
+}
+
+.ns-crazier[data-mode="pick"] [data-word="step"],
+.ns-crazier[data-mode="step"] [data-word="pick"] {
+  visibility: hidden;
+}
+
+/* The meter always shows cells (home.js: one per topic before the first pick,
+   one per example of the topic after it), so it always takes its row and the
+   face keeps its height. It is a bar of one fixed width, the face's content
+   box at its minimum width (104 px less two 24 px paddings), which its cells
+   share: any count of cells, two or eight, keeps the face's width. Cells of
+   a fixed 7 px made eight of them 70 px wide, and the first pick of an
+   eight-example topic widened the face from 104 to 118 px and moved the
+   button's edges (measured 2026-12-03 in the eight-per-topic QA build). */
 .ns-crazier-meter {
   display: flex;
-  gap: 2px;
+  gap: calc(2px * var(--ns-ed-scale));
+  width: calc(56px * var(--ns-ed-scale));
+  min-height: calc(4px * var(--ns-ed-scale));
 }
 
 .ns-crazier-meter i {
-  width: 7px;
-  height: 4px;
+  flex: 1 1 0;
+  height: calc(4px * var(--ns-ed-scale));
   border-radius: 1px;
   background: rgba(255, 255, 255, 0.35);
 }
 
 .ns-crazier-meter i.on {
   background: var(--ns-cyan);
+}
+
+/* The ring's box is the button's; the options hang off its edges. Closed, it
+   takes no pointer events, so it never blocks the code under it. */
+.ns-pick-ring {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+}
+
+/* Open, a soft panel spreads behind the six options. It keeps their labels
+   legible over the code, and it is the hover bridge: the pointer crosses the
+   gaps between options without leaving the picker, so the ring stays open.
+   Its extent is an option's smallest box plus the gaps and a margin, so an
+   option whose label outgrows --ns-opt-w may reach past it. */
+.ns-pick-ring::before {
+  content: "";
+  position: absolute;
+  inset: calc(-1 * (var(--ns-opt-h) + var(--ns-ring-gap-y) + 12px))
+         calc(-1 * (var(--ns-opt-w) + var(--ns-ring-gap-x) + 14px));
+  border: 1px solid var(--ns-paper-line);
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--bs-body-bg) 74%, transparent);
+  box-shadow: 0 12px 32px rgba(43, 31, 92, 0.22);
+  backdrop-filter: blur(3px);
+  opacity: 0;
+  transition: opacity 0.16s ease;
+}
+
+.ns-pick[data-open] .ns-pick-ring {
+  pointer-events: auto;
+}
+
+.ns-pick[data-open] .ns-pick-ring::before {
+  opacity: 1;
+}
+
+/* An option: a smaller logo cell, a paper face with a lavender rim and the
+   plum depth, so it reads as the button's satellite. Closed, it waits by the
+   button, scaled down and transparent, and visibility:hidden keeps it away
+   from the pointer, the tab order and screen readers (after the 0.18s fade,
+   so it can animate out). Open, it flies to its slot, staggered by --i (its
+   place in the ring, set by home.js). */
+.ns-pick-opt {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--ns-opt-w);
+  height: var(--ns-opt-h);
+  padding: 0 calc(14px * var(--ns-ed-scale));
+  border: 1.5px solid var(--ns-lavender);
+  border-radius: calc(9px * var(--ns-ed-scale));
+  color: var(--ns-accent);
+  background: var(--ns-paper);
+  box-shadow: calc(3px * var(--ns-ed-scale)) calc(3px * var(--ns-ed-scale)) 0 var(--ns-plum);
+  font-size: calc(14px * var(--ns-ed-scale));
+  font-weight: 750;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  opacity: 0;
+  visibility: hidden;
+  transform: translate(var(--ns-fly-x, 0), var(--ns-fly-y, 0)) scale(0.6);
+  transition: opacity 0.14s ease, transform 0.18s ease, visibility 0s linear 0.18s;
+}
+
+.ns-pick[data-open] .ns-pick-opt {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+  transition: opacity 0.18s ease calc(var(--i, 0) * 30ms),
+              transform 0.28s cubic-bezier(0.2, 0.9, 0.3, 1.35) calc(var(--i, 0) * 30ms),
+              visibility 0s;
+}
+
+/* The six slots: the four corners of a box around the button (diagonal from
+   it) and its two sides (level with it), in two columns whose inner edges
+   face the button. --ns-fly-x / --ns-fly-y is where an option starts its
+   flight: beside the button, on its own side. */
+.ns-pick-opt[data-slot="tl"],
+.ns-pick-opt[data-slot="l"],
+.ns-pick-opt[data-slot="bl"] {
+  --ns-fly-x: calc(40px * var(--ns-ed-scale));
+  right: calc(100% + var(--ns-ring-gap-x));
+}
+
+.ns-pick-opt[data-slot="tr"],
+.ns-pick-opt[data-slot="r"],
+.ns-pick-opt[data-slot="br"] {
+  --ns-fly-x: calc(-40px * var(--ns-ed-scale));
+  left: calc(100% + var(--ns-ring-gap-x));
+}
+
+.ns-pick-opt[data-slot="tl"],
+.ns-pick-opt[data-slot="tr"] {
+  --ns-fly-y: calc(24px * var(--ns-ed-scale));
+  bottom: calc(100% + var(--ns-ring-gap-y));
+}
+
+.ns-pick-opt[data-slot="l"],
+.ns-pick-opt[data-slot="r"] {
+  top: 50%;
+  translate: 0 -50%;
+}
+
+.ns-pick-opt[data-slot="bl"],
+.ns-pick-opt[data-slot="br"] {
+  --ns-fly-y: calc(-24px * var(--ns-ed-scale));
+  top: calc(100% + var(--ns-ring-gap-y));
+}
+
+.ns-pick-opt:hover,
+.ns-pick-opt:focus-visible {
+  border-color: transparent;
+  color: #ffffff;
+  background: #7a52b8;
+}
+
+/* The topic on show wears the button's own face: lavender, the cyan edge. */
+.ns-pick-opt[aria-current="true"] {
+  border-color: transparent;
+  color: #ffffff;
+  background: var(--ns-lavender);
+  box-shadow: inset calc(-5px * var(--ns-ed-scale)) 0 0 var(--ns-cyan),
+              calc(3px * var(--ns-ed-scale)) calc(3px * var(--ns-ed-scale)) 0 var(--ns-plum);
+}
+
+.ns-pick-opt:focus-visible {
+  outline: 2px solid var(--ns-cyan);
+  outline-offset: 3px;
+}
+
+/* The ring's top corners rise over the caption; while it is open the caption
+   fades out instead of colliding with them. Fully: a long title is wider than
+   the ring's panel, and any trace of it showed as stray letters at the
+   panel's edges. */
+.ns-editor:has(.ns-pick[data-open]) .ns-ed-caption {
+  opacity: 0;
 }
 
 @keyframes ns-breathe {
@@ -595,7 +922,30 @@ body[data-layout="landing"] > main:has(.ns-home) {
   align-items: end;
 }
 
-.ns-home .ns-band h2 {
+/* "Integrations": the band's title, centered on the picture's axis (the wrap
+   and the picture are both centered in the band) above the heading-and-text
+   row, with a little of the picture's neon glow. */
+.ns-home .ns-band .ns-band-title {
+  position: relative;
+  margin: 0 auto 28px;
+  color: var(--ns-mist);
+  font-size: clamp(2.2rem, 4vw, 3.2rem);
+  font-weight: 800;
+  line-height: 1.05;
+  letter-spacing: -0.025em;
+  text-align: center;
+  text-shadow: 0 0 28px rgba(180, 124, 255, 0.55);
+}
+
+/* DocFX's anchor.js appends a "#" link (about 49px with its padding) to every
+   heading with an id. In flow it widened the centered line and pushed the
+   title half of that off the picture's axis; out of flow it keeps its place
+   right after the title and still appears there on hover. */
+.ns-home .ns-band-title .anchorjs-link {
+  position: absolute;
+}
+
+.ns-home .ns-band-head h3 {
   margin: 0;
   color: var(--ns-mist);
   font-size: clamp(1.8rem, 3vw, 2.5rem);
@@ -614,18 +964,31 @@ body[data-layout="landing"] > main:has(.ns-home) {
   color: var(--ns-pale);
 }
 
-/* The link layer is positioned in percentages of this box, so the box must be
+/* The picture is one file that two pages include
+   (includes/integrations-picture.md): the home page's band and the
+   Interoperability guide. These rules style it wherever it appears; only its
+   size and its focus ring's color depend on the page around it.
+   The link layer is positioned in percentages of this box, so the box must be
    exactly the picture: no padding, and any side margins come from its width.
-   On a docs page it fills the article column; the home page's band sizes it
-   below. */
+   On a docs page it fills the article column (the picture is already about
+   two-thirds of its 1324px there); the band sizes it below. */
 .ns-picture {
   position: relative;
   margin: 1.5rem 0;
 }
 
+/* --ns-picture-scale is the picture's share of the band: 0.7 is the owner's
+   "30% smaller" of 2026-11-21, applied to the width rather than with zoom.
+   Measured: zoom 0.7 shrank only the max-width (a 1324px picture to 927px at
+   a 1920px window, but a 1140px one also to 927px at 1440, 19% smaller, and
+   at 1024 it grew from 724 to 738px, its 48px margin zoomed and 100% not),
+   and it set the octagons' "Open Library" / "Open Docs" text at 8.75px. The
+   width is 70% at every desktop size, the buttons keep their size, and the
+   link layer follows either way. Narrow screens reset it to 1. */
 .ns-band .ns-picture {
-  width: calc(100% - 48px);
-  max-width: 1324px;
+  --ns-picture-scale: 0.7;
+  width: calc((100% - 48px) * var(--ns-picture-scale));
+  max-width: calc(1324px * var(--ns-picture-scale));
   margin: 40px auto 0;
 }
 
@@ -634,9 +997,17 @@ body[data-layout="landing"] > main:has(.ns-home) {
   border-radius: 16px;
 }
 
+/* The ring sits 4px outside the picture, on the page's own ground: the
+   theme's link color on a docs page (the picture's pale purple measures about
+   1.6:1 on the light theme's white), the picture's pale purple on the band's
+   night ground. */
 .ns-picture-link:focus-visible {
-  outline: 2px solid var(--ns-pale);
+  outline: 2px solid var(--bs-link-color);
   outline-offset: 4px;
+}
+
+.ns-band .ns-picture-link:focus-visible {
+  outline-color: var(--ns-pale);
 }
 
 .ns-picture img {
@@ -647,8 +1018,8 @@ body[data-layout="landing"] > main:has(.ns-home) {
 
 /* Written by tools/gen_integrations_diagram.py: one .ns-hot per octagon, in
    percentages of the picture. The layer lets clicks between octagons through
-   to the picture's own link (the Interoperability guide on the home page, the
-   full-size picture on the guide itself). */
+   to the picture's own link (the Interoperability guide; on the guide itself,
+   the picture at full size in a new tab, which picture.js sets). */
 .ns-hot-layer {
   position: absolute;
   inset: 0;
@@ -746,7 +1117,9 @@ body[data-layout="landing"] > main:has(.ns-home) {
 /* Drawn like the picture's octagons: a chamfered box, a stroke and text in the
    ecosystem's color on the night fill. The stroke is the button's own
    background showing around an inset layer, because clip-path would cut a real
-   border off at the chamfers. */
+   border off at the chamfers. Scoped to the picture, not the home page, so a
+   docs page's link rules (Bootstrap's underline and link color) never reach
+   the buttons: two classes outrank them. */
 .ns-picture .ns-hot-btn {
   position: relative;
   display: inline-flex;
@@ -867,13 +1240,21 @@ body[data-layout="landing"] > main:has(.ns-home) {
     grid-template-columns: 1fr;
     gap: 28px;
   }
-}
 
-/* The editor stacks earlier than the rest of the page: the ladder's densest
-   lines (about 75 characters) fit side by side only from about 1200px, and
-   below that two whole-width programs read better than wrapped lines at the
-   smallest size. */
-@media (max-width: 1199.98px) {
+  /* Stacked, each program has the whole column to itself and its code fits at
+     the editor's full-size bounds; at 0.8 a phone's code would drop below the
+     smallest legible size. */
+  .ns-editor {
+    --ns-ed-scale: 1;
+  }
+
+  /* Its octagons are already small at the column's full width. The selector
+     repeats the band rule's, so this later rule wins on order: a plain
+     .ns-picture would lose to .ns-band .ns-picture on specificity. */
+  .ns-band .ns-picture {
+    --ns-picture-scale: 1;
+  }
+
   /* The panes stack as two whole programs: the Python tab, its lines and its
      output, then the same for C#. The rows hold one line of each language, so
      the tabs, body, rows and run strip dissolve (display:contents) and every
@@ -916,13 +1297,19 @@ body[data-layout="landing"] > main:has(.ns-home) {
     padding-inline: 20px;
   }
 
-  /* Stacked panes leave no middle to float over: the button takes its own
-     line above the editor, centered, and keeps breathing. */
-  .ns-crazier {
+  /* The button no longer rises above the frame, so the caption needs only a
+     gap above the button's own line. */
+  .ns-ed-caption {
+    margin-bottom: 14px;
+  }
+
+  /* Stacked panes leave no middle to float over: the picker takes its own
+     line above the editor, centered; the button keeps breathing and the ring
+     opens around it there. */
+  .ns-pick {
     position: relative;
     top: auto;
     left: auto;
-    display: flex;
     width: max-content;
     margin: 0 auto 16px;
     translate: none;
@@ -944,18 +1331,41 @@ body[data-layout="landing"] > main:has(.ns-home) {
     font-size: 13px;
   }
 
-  /* An octagon is a few millimeters wide on a phone: the picture opens the
-     Interoperability guide as a whole instead. */
+  /* A phone's column is about 340px: the two option columns and the button
+     must fit it side by side (two 106px options with their 8px gaps and the
+     104px button make 332px), so the options shrink to their labels. */
+  .ns-pick {
+    --ns-opt-w: 92px;
+    --ns-opt-h: 32px;
+    --ns-ring-gap-x: 8px;
+  }
+
+  .ns-pick-opt {
+    padding: 0 8px;
+    font-size: 12px;
+  }
+
+  /* An octagon is a few millimeters wide on a phone: the picture's own link
+     takes the tap instead (the Interoperability guide, or on the guide itself
+     the picture at full size). */
   .ns-hot-layer {
     display: none;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ns-crazier,
+  .ns-crazier-face,
   .ns-ed-swap .ns-ed-body,
   .ns-ed-swap .ns-ed-run pre {
     animation: none;
+  }
+
+  /* The ring appears and disappears in place: no flight, no fades. */
+  .ns-pick-opt,
+  .ns-pick[data-open] .ns-pick-opt,
+  .ns-pick-ring::before,
+  .ns-ed-caption {
+    transition: none;
   }
 
   .ns-hot-box polygon,
@@ -963,3 +1373,30 @@ body[data-layout="landing"] > main:has(.ns-home) {
     transition: none;
   }
 }
+
+/* ---- Articles (generated by make_docs_articles.py in the NumSharp Medium series folder) ---- */
+/* The Articles section (docs/articles/): a card index and the series' articles in full. Colours come from the
+   site's Bootstrap variables, so both themes follow. */
+.ns-articles{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:18px;margin:22px 0 8px}
+.ns-articles a.ns-card{display:flex;flex-direction:column;border:1px solid var(--bs-border-color);border-radius:10px;
+  overflow:hidden;color:inherit;text-decoration:none;background:var(--bs-body-bg);transition:border-color .15s,box-shadow .15s}
+.ns-articles a.ns-card:hover,.ns-articles a.ns-card:focus-visible{border-color:var(--bs-primary);
+  box-shadow:0 2px 12px rgba(var(--bs-primary-rgb),.15)}
+.ns-articles .ns-card-pic{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;background:#fff;
+  border-bottom:1px solid var(--bs-border-color)}
+.ns-articles .ns-card-body{display:grid;gap:6px;padding:12px 14px 14px}
+.ns-articles .ns-card-title{font-weight:600;line-height:1.3}
+.ns-articles .ns-card-sub{font-size:.875rem;color:var(--bs-secondary-color);line-height:1.4;display:-webkit-box;
+  -webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.ns-article-sub{font-size:1.15rem;color:var(--bs-secondary-color);margin-top:-.4rem}
+.ns-article-read{display:inline-block;margin:2px 0 10px;padding:7px 16px;border-radius:999px;font-weight:600;
+  background:var(--bs-primary);color:#fff !important;text-decoration:none}
+.ns-article-read:hover{filter:brightness(1.08)}
+figure.ns-figure{margin:22px 0;text-align:center}
+/* A picture keeps its proportions inside the column AND under a height cap: the owner (2026-12-17) found tall ones
+   "wayyy too long" - the neural-network article's Figure 8 (720 x 1440) filled 1,380 px at the column's width, the
+   square charts 690 px. Each picture links to its full-size file, so the scaled-down ones lose no detail. */
+figure.ns-figure img{max-width:100%;max-height:min(560px,72vh);width:auto;height:auto;border-radius:4px}
+figure.ns-figure a.ns-figure-full{display:inline-block;line-height:0}
+figure.ns-figure figcaption{margin-top:6px;font-size:.875rem;color:var(--bs-secondary-color)}
+/* ---- end of Articles ---- */

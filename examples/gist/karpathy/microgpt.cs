@@ -14,8 +14,7 @@ var random = new PythonRandom(); // random.seed, random.choices, random.gauss, r
 random.seed(42); // Let there be order among chaos
 
 // Let there be a Dataset `docs`: List<string> of documents (e.g. a list of names)
-if (!File.Exists("input.txt"))
-{
+if (!File.Exists("input.txt")) {
     var names_url = "https://raw.githubusercontent.com/karpathy/makemore/988aa59/names.txt";
     File.WriteAllBytes("input.txt", await new HttpClient().GetByteArrayAsync(names_url));
 }
@@ -37,8 +36,7 @@ var n_head = 4;      // number of attention heads
 var head_dim = n_embd / n_head; // derived dimension of each head
 var matrix = (int nout, int nin, double std = 0.08) => new Value(np.array(Enumerable.Range(0, nout * nin).Select(_ => random.gauss(0, std)).ToArray()).reshape(nout, nin));
 var state_dict = new Dictionary<string, Value> { ["wte"] = matrix(vocab_size, n_embd), ["wpe"] = matrix(block_size, n_embd), ["lm_head"] = matrix(vocab_size, n_embd) };
-for (int i = 0; i < n_layer; i++)
-{
+for (int i = 0; i < n_layer; i++) {
     state_dict[$"layer{i}.attn_wq"] = matrix(n_embd, n_embd);
     state_dict[$"layer{i}.attn_wk"] = matrix(n_embd, n_embd);
     state_dict[$"layer{i}.attn_wv"] = matrix(n_embd, n_embd);
@@ -51,35 +49,29 @@ Console.WriteLine($"num params: {@params.Sum(p => p.data.size)}");
 
 // Define the model architecture: a function mapping tokens and parameters to logits over what comes next
 // Follow GPT-2, blessed among the GPTs, with minor differences: layernorm -> rmsnorm, no biases, GeLU -> ReLU
-Value linear(Value x, Value w)
-{
-    return w.matmul(x);
-}
+Value linear(Value x, Value w) =>
+    w.matmul(x);
 
-Value softmax(Value logits)
-{
+Value softmax(Value logits) {
     var max_val = np.max(logits.data);
     var exps = (logits - max_val).exp();
     var total = exps.sum();
     return exps / total;
 }
 
-Value rmsnorm(Value x)
-{
+Value rmsnorm(Value x) {
     var ms = (x * x).sum() / x.data.size;
     var scale = (ms + 1e-5).pow(-0.5);
     return x * scale;
 }
 
-Value gpt(int token_id, int pos_id, List<List<Value>> keys, List<List<Value>> values)
-{
+Value gpt(int token_id, int pos_id, List<List<Value>> keys, List<List<Value>> values) {
     var tok_emb = state_dict["wte"][token_id]; // token embedding
     var pos_emb = state_dict["wpe"][pos_id]; // position embedding
     var x = tok_emb + pos_emb; // joint token and position embedding
     x = rmsnorm(x); // note: not redundant due to backward pass via the residual connection
 
-    for (int li = 0; li < n_layer; li++)
-    {
+    for (int li = 0; li < n_layer; li++) {
         // 1) Multi-head Attention block
         var x_residual = x;
         x = rmsnorm(x);
@@ -89,8 +81,7 @@ Value gpt(int token_id, int pos_id, List<List<Value>> keys, List<List<Value>> va
         keys[li].Add(k);
         values[li].Add(v);
         var x_attn = new List<Value>();
-        for (int h = 0; h < n_head; h++)
-        {
+        for (int h = 0; h < n_head; h++) {
             var hs = h * head_dim;
             var q_h = q[hs..(hs + head_dim)];
             var k_h = stack(keys[li].Select(ki => ki[hs..(hs + head_dim)]));
@@ -122,8 +113,7 @@ var v = @params.Select(p => np.zeros_like(p.data)).ToList(); // second moment bu
 
 // Repeat in sequence
 var num_steps = 1000; // number of training steps
-for (int step = 0; step < num_steps; step++)
-{
+for (int step = 0; step < num_steps; step++) {
 
     // Take single document, tokenize it, surround it with BOS special token on both sides
     var doc = docs[step % docs.Count];
@@ -133,8 +123,7 @@ for (int step = 0; step < num_steps; step++)
     // Forward the token sequence through the model, building up the computation graph all the way to the loss
     var (keys, values) = (Enumerable.Range(0, n_layer).Select(_ => new List<Value>()).ToList(), Enumerable.Range(0, n_layer).Select(_ => new List<Value>()).ToList());
     var losses = new List<Value>();
-    for (int pos_id = 0; pos_id < n; pos_id++)
-    {
+    for (int pos_id = 0; pos_id < n; pos_id++) {
         var (token_id, target_id) = (tokens[pos_id], tokens[pos_id + 1]);
         var logits = gpt(token_id, pos_id, keys, values);
         var probs = softmax(logits);
@@ -148,8 +137,7 @@ for (int step = 0; step < num_steps; step++)
 
     // Adam optimizer update: update the model parameters based on the corresponding gradients
     var lr_t = learning_rate * (1 - (double)step / num_steps); // linear learning rate decay
-    foreach (var (i, p) in @params.Index())
-    {
+    foreach (var (i, p) in @params.Index()) {
         m[i] = beta1 * m[i] + (1 - beta1) * p.grad;
         v[i] = beta2 * v[i] + (1 - beta2) * np.power(p.grad, 2);
         var m_hat = m[i] / (1 - Math.Pow(beta1, step + 1));
@@ -164,28 +152,23 @@ for (int step = 0; step < num_steps; step++)
 // Inference: may the model babble back to us
 var temperature = 0.5; // in (0, 1], control the "creativity" of generated text, low to high
 Console.WriteLine("\n--- inference (new, hallucinated names) ---");
-for (int sample_idx = 0; sample_idx < 20; sample_idx++)
-{
+for (int sample_idx = 0; sample_idx < 20; sample_idx++) {
     var (keys, values) = (Enumerable.Range(0, n_layer).Select(_ => new List<Value>()).ToList(), Enumerable.Range(0, n_layer).Select(_ => new List<Value>()).ToList());
     var token_id = BOS;
     var sample = new List<char>();
-    for (int pos_id = 0; pos_id < block_size; pos_id++)
-    {
+    for (int pos_id = 0; pos_id < block_size; pos_id++) {
         var logits = gpt(token_id, pos_id, keys, values);
         var probs = softmax(logits / temperature);
         token_id = random.choices(Enumerable.Range(0, vocab_size).ToList(), weights: [.. probs.data.ToArray<double>()])[0];
         if (token_id == BOS)
-        {
             break;
-        }
         sample.Add(uchars[token_id]);
     }
     Console.WriteLine($"sample {sample_idx + 1,2}: {string.Concat(sample)}");
 }
 
 // Let there be Autograd to recursively apply the chain rule through a computation graph
-partial class Value(NDArray data, Value[]? children = null, Func<NDArray, NDArray>[]? local_grads = null)
-{
+partial class Value(NDArray data, Value[]? children = null, Func<NDArray, NDArray>[]? local_grads = null) {
     public NDArray data = data;                                         // array value of this node calculated during forward pass
     public NDArray grad = 0.0;                                          // derivative of the loss w.r.t. this node, calculated in backward pass
     readonly Value[] _children = children ?? [];                        // children of this node in the computation graph
@@ -211,49 +194,34 @@ partial class Value(NDArray data, Value[]? children = null, Func<NDArray, NDArra
     public static Value operator /(Value self, NDArray other) => self * np.power(other, -1.0);
     public static Value operator /(NDArray other, Value self) => other * self.pow(-1);
 
-    public void backward()
-    {
+    public void backward() {
         var topo = new List<Value>();
         var visited = new HashSet<Value>();
-        void build_topo(Value v)
-        {
-            if (!visited.Contains(v))
-            {
+        void build_topo(Value v) {
+            if (!visited.Contains(v)) {
                 visited.Add(v);
                 foreach (var child in v._children)
-                {
                     build_topo(child);
-                }
                 topo.Add(v);
             }
         }
         build_topo(this);
         grad = 1.0;
         foreach (var v in Enumerable.Reverse(topo))
-        {
             foreach (var (child, local_grad) in v._children.Zip(v._local_grads))
-            {
                 child.grad += local_grad(v.grad);
-            }
-        }
     }
 }
 
 // Only in C#: the vector forms of his per-number list comprehensions, and Python's built-in sum
-partial class Value
-{
-    public Value matmul(Value other)
-    {
+partial class Value {
+    public Value matmul(Value other) {
         if (data.ndim == 2 && other.data.ndim == 1)
-        {
             // (m, k) @ (k,): d/dA = outer(g, b), d/db = A.T @ g
             return new(np.matmul(data, other.data), [this, other], [g => np.outer(g, other.data), g => np.matmul(data.T, g)]);
-        }
         if (data.ndim == 1 && other.data.ndim == 2)
-        {
             // (t,) @ (t, k): d/da = B @ g, d/dB = outer(a, g)
             return new(np.matmul(data, other.data), [this, other], [g => np.matmul(other.data, g), g => np.outer(data, g)]);
-        }
         throw new ArgumentException("matmul takes a matrix and a vector, in either order");
     }
 
@@ -267,56 +235,45 @@ partial class Value
     static NDArray fit(NDArray g, Value operand) => operand.data.ndim == 0 && g.ndim != 0 ? np.sum(g) : g;
 
     // Python's sum: 0 + the first item, then left to right
-    public static Value sum(IEnumerable<Value> items)
-    {
+    public static Value sum(IEnumerable<Value> items) {
         Value? total = null;
         foreach (var item in items)
-        {
             total = total is null ? 0.0 + item : total + item;
-        }
         return total ?? throw new InvalidOperationException("sum() of no Values");
     }
 
-    public static Value stack(IEnumerable<Value> items)
-    {
+    public static Value stack(IEnumerable<Value> items) {
         var rows = items.ToArray();
         return new(np.stack(rows.Select(r => r.data).ToArray()), rows, [.. rows.Select((_, t) => (Func<NDArray, NDArray>)(g => g[t]))]);
     }
 
-    public static Value concat(IEnumerable<Value> items)
-    {
+    public static Value concat(IEnumerable<Value> items) {
         var parts = items.ToArray();
         var starts = new long[parts.Length + 1];
         for (int j = 0; j < parts.Length; j++)
-        {
             starts[j + 1] = starts[j] + parts[j].data.size;
-        }
         return new(np.concatenate(parts.Select(p => p.data).ToArray()), parts, [.. parts.Select((_, j) => (Func<NDArray, NDArray>)(g => g[$"{starts[j]}:{starts[j + 1]}"]))]);
     }
 }
 
 // Only in C#: CPython 3.12's random (seed, shuffle, gauss, choices), drawing the numbers Python draws for the same seed.
 // Its words come from NumSharp's MT19937, which Python seeds the same way (init_by_array).
-sealed class PythonRandom
-{
+sealed class PythonRandom {
     readonly MT19937 _mt = np.random.MT19937();
     ulong[] _words = [];
     int _next;
     double? _gauss_next;
 
-    public void seed(uint a)
-    {
-        _mt._legacy_seeding(new[] { a });
+    public void seed(uint a) {
+        _mt._legacy_seeding([a]);
         _words = [];
         _next = 0;
         _gauss_next = null;
     }
 
     // Python takes whole words in stream order, so reading them a twist (624) at a time gives the same stream.
-    uint genrand_uint32()
-    {
-        if (_next == _words.Length)
-        {
+    uint genrand_uint32() {
+        if (_next == _words.Length) {
             using var raw = _mt.random_raw(new Shape(624));
             _words = raw.ToArray<ulong>();
             _next = 0;
@@ -324,8 +281,7 @@ sealed class PythonRandom
         return (uint)_words[_next++];
     }
 
-    public double random()
-    {
+    public double random() {
         var a = genrand_uint32() >> 5;
         var b = genrand_uint32() >> 6;
         return (a * 67108864.0 + b) * (1.0 / 9007199254740992.0);
@@ -333,32 +289,25 @@ sealed class PythonRandom
 
     long getrandbits(int k) => genrand_uint32() >> (32 - k);
 
-    int _randbelow(int n)
-    {
+    int _randbelow(int n) {
         var k = 32 - System.Numerics.BitOperations.LeadingZeroCount((uint)n);
         var r = getrandbits(k);
         while (r >= n)
-        {
             r = getrandbits(k);
-        }
         return (int)r;
     }
 
-    public void shuffle<T>(List<T> x)
-    {
-        for (int i = x.Count - 1; i >= 1; i--)
-        {
+    public void shuffle<T>(List<T> x) {
+        for (int i = x.Count - 1; i >= 1; i--) {
             var j = _randbelow(i + 1);
             (x[i], x[j]) = (x[j], x[i]);
         }
     }
 
-    public double gauss(double mu = 0.0, double sigma = 1.0)
-    {
+    public double gauss(double mu = 0.0, double sigma = 1.0) {
         var z = _gauss_next;
         _gauss_next = null;
-        if (z is null)
-        {
+        if (z is null) {
             var x2pi = random() * (2.0 * Math.PI);
             var g2rad = Math.Sqrt(-2.0 * Math.Log(1.0 - random()));
             z = Math.Cos(x2pi) * g2rad;
@@ -367,41 +316,28 @@ sealed class PythonRandom
         return mu + z.Value * sigma;
     }
 
-    public List<T> choices<T>(List<T> population, List<double> weights, int k = 1)
-    {
+    public List<T> choices<T>(List<T> population, List<double> weights, int k = 1) {
         var n = population.Count;
         var cum_weights = new List<double>(weights.Count);
         foreach (var w in weights)
-        {
             cum_weights.Add(cum_weights.Count == 0 ? w : cum_weights[^1] + w);
-        }
         if (cum_weights.Count != n)
-        {
             throw new ArgumentException("The number of weights does not match the population");
-        }
         var total = cum_weights[^1] + 0.0;
         if (!(total > 0.0) || !double.IsFinite(total))
-        {
             throw new ArgumentException("Total of weights must be greater than zero and finite");
-        }
         var hi = n - 1;
         var result = new List<T>(k);
-        for (int i = 0; i < k; i++)
-        {
+        for (int i = 0; i < k; i++) {
             // bisect.bisect_right(cum_weights, x, 0, hi)
             var x = random() * total;
             int lo = 0, high = hi;
-            while (lo < high)
-            {
+            while (lo < high) {
                 var mid = (lo + high) / 2;
                 if (x < cum_weights[mid])
-                {
                     high = mid;
-                }
                 else
-                {
                     lo = mid + 1;
-                }
             }
             result.Add(population[lo]);
         }
