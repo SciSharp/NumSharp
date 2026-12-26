@@ -26,15 +26,19 @@ code{font-size:13px;overflow-wrap:anywhere}small{display:block;color:#688096}a{c
 <label>Clock<select id="metric"><option value="best_ms">Best warm window</option><option value="median_ms">Median warm window</option><option value="first">Setup + first call</option></select></label>
 <label>Graph<select id="graph"><option value="">All graphs</option></select></label>
 <label>Type<select id="dtype"><option value="">Both precisions</option></select></label>
-<label>Elements<select id="size"><option value="">All sizes</option></select></label>
+<label>Size tier<select id="size"><option value="">All sizes</option></select></label>
 </form>
 <div id="summary" aria-live="polite"></div>
 <p id="caption"></p>
 <div class="sheet scroll"><table><thead id="head"></thead><tbody id="body"></tbody></table></div>
 <footer>
 <details open><summary>How to read these measurements</summary>
-<p>Each colored cell shows peer time divided by NDExpr time. Green means NDExpr was faster. The geometric mean and win count at the top use the selected peer or the fastest peer for each row. In the latter view a row needs every selected runtime. The local warm summaries exclude timings below 1 µs on either side and speedups over 20×. A dash means a missing comparison. NumExpr has no mean primitive in this suite. Only autograd runtimes compete on the gradient and SGD cases. These are local diagnostic results, with no worker1 interference verdict.</p>
-<p>The same three arrays go to every runtime. Each result is checked for shape, dtype and numerical agreement with NumPy before the warm timings. Allocation and evaluation count. File I/O and initial input conversion are outside the timer. The first call includes graph setup and may reuse code from other cases or disk caches. It does not measure a fresh process. Small margins can move on a busy host.</p></details>
+<p>Each colored cell shows peer time divided by NDExpr time. Green means NDExpr was faster. The geometric mean and win count at the top use the selected peer or the fastest peer for each row. In the latter view a row needs every selected runtime. The local warm summaries exclude timings below 1 µs on either side and speedups over 20×. A dash means a missing comparison. NumExpr has no mean primitive in this suite. Only autograd runtimes compete in the backward tracks. These are local diagnostic results, with no worker1 interference verdict.</p>
+<p>Every runtime receives the same input arrays per case. Hover over a size to see the input shapes. Each result is checked for shape, dtype and numerical agreement with NumPy before the warm timings. Allocation and evaluation count. File I/O and initial input conversion are outside the timer. The first call includes graph setup and may reuse code from other cases or disk caches. It does not measure a fresh process. Small margins can move on a busy host.</p></details>
+<details><summary>Backward tracks and sizes</summary>
+<p>Matrix products contract a batch of ceil(N/64) eight-feature vectors with a shared 8×8 weight matrix by broadcasting and summing. The loss is half the mean squared error. The MLP adds tanh and an eight-weight output layer. Both layers receive gradients.</p>
+<p>Softmax returns probabilities and a vector-Jacobian product with a supplied seed. Cross-entropy uses one-hot labels and returns the summed loss and logit gradient. Both use ceil(N/8) rows of eight logits and subtract each row maximum for stability.</p>
+<p>Adam computes step 12 with nonzero starting moments, bias correction and learning rate 0.001. It returns the loss, new weights and both new moments. Training calls reuse the same starting state.</p></details>
 <details><summary>Formulas and software</summary><p>Affine <code>x*y+z</code> · Ratio <code>(x-y)/(x+y)</code> · Activation <code>tanh(x*y-z)</code> · Select <code>where(x&gt;y, x*z, y+z)</code> · Shared <code>p=(x*y-z)², (p+y)/(p+z)</code> · Horner <code>h=y, h=h*x+c</code> with nine alternating coefficients z, y, …, z · MSE <code>mean((x*y-z)²)</code>. The gradient case returns half the sum of squared residuals and its derivative with respect to y. SGD returns the same loss and the updated y using a step of 0.125.</p><p id="versions"></p></details>
 <p id="stamp"></p></footer>
 </main>
@@ -52,8 +56,8 @@ get('versions').textContent=Object.entries(m.versions).map(([k,v])=>(labels[k]||
 function choices(id,values,fmt){ for(const v of values)get(id).add(new Option(fmt(v),v)) }
 choices('against',peers,p=>labels[p]);choices('graph',m.cases,v=>v);choices('size',m.sizes,number);choices('dtype',m.dtypes,v=>v);
 const time=(d,key)=>key==='first'?d.build+d.first:d[key];
-const trackOf=r=>['gradient','sgd'].includes(r.case)?r.case:'forward';
-choices('track',[...new Set(rows.map(trackOf))],v=>({forward:'Forward',gradient:'Loss + gradient',sgd:'SGD step'})[v]);
+const trackOf=r=>m.track_labels[r.case]?r.case:'forward';
+choices('track',[...new Set(rows.map(trackOf))],v=>m.track_labels[v]);
 function trackChanged(){
  const subset=rows.filter(r=>trackOf(r)===get('track').value);
  get('graph').options.length=1;
@@ -70,13 +74,14 @@ function draw(){
  const active=filter?[filter]:[...get('against').options].slice(1).map(o=>o.value);
  const set=rows.filter(r=>trackOf(r)===get("track").value&&[['size',r.n],['graph',r.case],['dtype',r.dtype]].every(([id,v])=>!get(id).value||get(id).value===String(v)));
  let ratios=[];
- get('head').innerHTML='<tr><th>Graph</th><th>Type</th><th>Elements</th><th>NDExpr</th>'+active.map(p=>'<th>'+labels[p]+'</th>').join('')+'</tr>';
+ get('head').innerHTML='<tr><th>Graph</th><th>Type</th><th>Size tier</th><th>NDExpr</th>'+active.map(p=>'<th>'+labels[p]+'</th>').join('')+'</tr>';
  get('body').innerHTML=set.map(r=>{
     const ns=time(r.engines.ndexpr,key);
     const vals=active.map(p=>r.engines[p]?time(r.engines[p],key)/ns:null);
     const best=vals.every(v=>v!==null)?Math.min(...vals):null;
     if(best!==null && (key==="first" || (ns>=0.001 && best*ns>=0.001 && best<=20))) ratios.push(best);
-    return '<tr><td>'+r.case+'</td><td>'+r.dtype+'</td><td>'+number(r.n)+'</td><td class="strong">'+duration(ns)+'</td>'+
+    const shapes=(r.input_shapes||[]).map(d=>d.join('×')).join(', ');
+    return '<tr><td>'+r.case+'</td><td>'+r.dtype+'</td><td title="'+shapes+'">'+number(r.n)+'</td><td class="strong">'+duration(ns)+'</td>'+
       vals.map(v=>v===null?'<td class="missing">—</td>':'<td class="'+(v>1?'up':v<1?'down':'')+(v===best?' strong':'')+'" title="'+duration(ns*v)+'">'+v.toPrecision(3)+'×</td>').join('')+'</tr>';
  }).join('');
  const avg=ratios.length?Math.exp(ratios.reduce((s,r)=>s+Math.log(r),0)/ratios.length):0;

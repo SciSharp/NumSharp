@@ -36,15 +36,20 @@ os.environ["JAX_PLATFORMS"] = "cpu"
 os.environ["XLA_FLAGS"] = "--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=1"
 os.environ["TORCHINDUCTOR_COMPILE_THREADS"] = "1"
 import numpy as np
-from graph_bench import formula
+from graph_bench import TRAIN_LABELS, formula, input_keys, inputs_for
 from graph_report import publish
 
 FORWARD = ("affine", "ratio", "shared", "horner", "select", "mse", "activation")
-TRAIN = ("gradient", "sgd")
+TRAIN = tuple(TRAIN_LABELS)
 CASES = FORWARD + TRAIN
 PEERS = ("numexpr", "numba", "jax", "torch", "torch-compile")
 TIERS = (1_000, 100_000, 10_000_000)
 DLL = HERE / "bin/Release/net10.0/GraphBench.dll"
+
+
+def save_inputs(work, inputs):
+    for key, value in zip("xyzuv", inputs):
+        np.save(work / f"{key}.npy", value, allow_pickle=False)
 
 
 def verify(actual, expected):
@@ -143,20 +148,24 @@ class Worker:
 
     def check(self, case, expected, warmups):
         self.path.unlink(missing_ok=True)
-        aux = self.path.with_name("auxiliary.npy")
-        aux.unlink(missing_ok=True)
-        self.send(f"{case} {warmups}")
+        for aux in self.path.parent.glob("auxiliary*.npy"):
+            aux.unlink()
+        self.send(f"{case} {warmups} {len(input_keys(case))}")
         times = json.loads(self.read())
-        try:
-            if isinstance(expected, tuple):
-                verify(np.load(self.path, allow_pickle=False), expected[0])
-                verify(np.load(aux, allow_pickle=False), expected[1])
-            else:
-                verify(np.load(self.path, allow_pickle=False), expected)
-        except (ValueError, AssertionError) as e:
-            raise ValueError(f"{self.name} failed validation for {case}: {e}") from e
-        times["results"] = [digest(np.load(p, mmap_mode="r", allow_pickle=False))
-                            for p in (self.path, aux) if p.exists()]
+        targets = expected if isinstance(expected, tuple) else (expected,)
+        results = [self.path, *sorted(self.path.parent.glob("auxiliary*.npy"))]
+        if len(results) != len(targets):
+            raise ValueError(f"{self.name} failed validation for {case}: "
+                             f"expected {len(targets)} outputs, received {len(results)}")
+        times["results"] = []
+        for i, (path, expected_value) in enumerate(zip(results, targets, strict=True)):
+            try:
+                value = np.load(path, allow_pickle=False)
+                verify(value, expected_value)
+                times["results"].append(digest(value))
+                del value
+            except (OSError, ValueError, AssertionError) as e:
+                raise ValueError(f"{self.name} failed validation for {case} output {i}: {e}") from e
         return times
 
     def sample(self, count, timeout=600):
@@ -167,11 +176,12 @@ class Worker:
         return ms
 
 
-def race(workers, case, expected, depth, n):
+def race(workers, case, expected, depth, n, hashes=None):
     mode = DEPTHS[depth]
     warmups = min(mode.numpy_warmups, 1) if n >= 1_000_000 else mode.numpy_warmups
     data = {w.name: w.check(case, expected, warmups) for w in workers}
-    if len({tuple(t.get("inputs", ())) for t in data.values()}) != 1:
+    observed = {tuple(t.get("inputs", ())) for t in data.values()}
+    if len(observed) != 1 or (hashes is not None and tuple(hashes) not in observed):
         raise ValueError(f"Input bytes differ across runtimes for {case}")
     if depth == "pass":
         for w in workers:
@@ -234,16 +244,21 @@ def run(opts, dtypes, metadata):
                 todo = [c for c in opts.cases if (dtype, n, c) not in done]
                 if not todo:
                     continue
-                rng = np.random.default_rng(metadata["seed"])
-                inputs = [rng.uniform(0.125, 1.125, n).astype(dtype) for _ in "xyz"]
-                for key, value in zip("xyz", inputs):
-                    np.save(work / f"{key}.npy", value, allow_pickle=False)
+                previous = None
                 for case in todo:
                     print(f"{case} {dtype} {n:,}", flush=True)
+                    fixture = "vector" if case in FORWARD or case in ("gradient", "sgd") else case
+                    if fixture != previous:
+                        inputs = inputs_for(case, dtype, n, metadata["seed"])
+                        save_inputs(work, inputs)
+                        hashes = [hashlib.sha256(a.tobytes()).hexdigest() for a in inputs]
+                        previous = fixture
                     expected = formula(np, case)(*inputs)
                     eligible = [w for w in workers if supports(w.name, case)]
-                    results = race(eligible, case, expected, opts.depth, n)
-                    rows.append(dict(case=case, dtype=dtype, n=n, engines=results))
+                    results = race(eligible, case, expected, opts.depth, n, hashes)
+                    del expected
+                    rows.append(dict(case=case, dtype=dtype, n=n, input_shapes=[list(a.shape) for a in inputs],
+                                     engines=results))
                     atomic_json(partial, dict(metadata=metadata, rows=rows))
                     if opts.depth != "pass":
                         elapsed = results["ndexpr"]["best_ms"]

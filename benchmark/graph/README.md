@@ -10,6 +10,7 @@ Use Python with the checkout's pinned NumPy and a .NET 10 SDK. The first command
 python benchmark/run_benchmark.py graph --depth pass --sizes 1000
 python benchmark/run_benchmark.py graph --depth light --dtypes f32 --cases shared horner
 python benchmark/run_benchmark.py graph --depth pass --cases gradient sgd --sizes 1000 --peers torch torch-compile jax
+python benchmark/run_benchmark.py graph --depth pass --cases matmul mlp softmax cross_entropy adam --sizes 1000 100000 --peers torch torch-compile jax
 python benchmark/run_benchmark.py graph --depth measure --peers numexpr numba jax torch torch-compile --output benchmark/results/graph-lab
 ```
 
@@ -19,7 +20,7 @@ To include this sheet in a regular op-matrix run, append `--with-graph` for NumP
 
 ## Workloads
 
-Each case has 1,000, 100,000 and 10,000,000 elements in float32 and float64. The arrays x, y and z use the same seeded NumPy input files for every worker. They are contiguous and uniformly distributed in [0.125, 1.125). The ratio and shared denominators stay positive.
+Each case runs at size tiers N = 1,000, 100,000 and 10,000,000 in float32 and float64. All workers read the same seeded NumPy input files for each case. The forward formulas use contiguous vectors x, y and z of length N sampled uniformly in [0.125, 1.125). The ratio and shared denominators stay positive.
 
 | Graph | Expression | What it measures |
 |---|---|---|
@@ -31,7 +32,23 @@ Each case has 1,000, 100,000 and 10,000,000 elements in float32 and float64. The
 | mse | `mean((x*y-z)²)` | Reduction of a computed array |
 | activation | `tanh(x*y-z)` | Arithmetic with a transcendental |
 
-The forward table is separate from two automatic differentiation tracks. Both compute `L = 0.5 * sum((x*y-z)²)` with y as the trainable vector. The gradient track returns L and dL/dy. The SGD track returns L and the weight vector after one out-of-place step with learning rate 0.125. Each call starts from the identical input weights. NumPy's analytic derivative is a correctness reference only. JAX uses `value_and_grad`, PyTorch uses `torch.func.grad_and_value`, and NumSharp builds `NDExpr.Gradient(loss, y)` once. The driver adds these tracks by default when at least one AD peer is selected.
+### Automatic differentiation
+
+Each backward case has its own track and score. Selecting JAX, PyTorch or compiled PyTorch includes all seven by default. Use `--cases` to narrow the selection. A correctness-only run with `--depth pass` also works without an AD peer. NumPy supplies independent analytic references and never earns a training time. JAX uses `value_and_grad`, PyTorch uses `torch.func.grad_and_value`, and NumSharp builds `NDExpr.Gradient` once. The softmax case uses each library's vector-Jacobian product (VJP). Every call starts from the same weights and optimizer state and produces fresh outputs.
+
+| Case | Computation | Checked outputs |
+|---|---|---|
+| `gradient` | `L = 0.5 * sum((x*w-z)²)` on vectors of length N | L, dL/dw |
+| `sgd` | Same loss and one step of size 0.125 | L, updated w |
+| `matmul` | `A = X @ W`, `L = 0.5 * mean((A-target)²)` | L, dL/dW |
+| `mlp` | `h = tanh(X @ W)`, `L = 0.5 * mean((h @ head-target)²)` | L, dL/dW, dL/dhead |
+| `softmax` | Row probabilities p and their VJP with a nonuniform signed seed s | p, `p * (s - sum(s*p, axis=1, keepdims=True))` |
+| `cross_entropy` | Summed negative log probability of one-hot targets | L, gradient with respect to logits |
+| `adam` | Same vector loss as `gradient` and one bias-corrected Adam step | L, updated w, first moment, second moment |
+
+- The matrix product and two-layer perceptron (MLP) use B = ceil(N/64) rows of eight features. Each worker receives X as (B,8,1) and shared W as (8,8). All timed engines implement the product as `sum(X * W, axis=1)`, so these cases measure broadcast and reduction graphs independently of native GEMM libraries. The NumPy oracle uses matrix products for both the forward value and reverse derivatives. The MLP has an eight-element output vector and one target per row. The matrix case has eight targets per row. Features and targets are uniform in [−1,1), weights in [−0.25,0.25).
+- Softmax and cross-entropy use ceil(N/8) rows of eight logits in [−4,4). Each timed graph subtracts the detached row maximum before exponentiation. Cross-entropy computes log probabilities directly from the shifted logits and log normalizer. The VJP uses a seed in [−1,1) because summing a row of probabilities yields a constant.
+- Adam shares the same x, w and target bytes as `gradient`. It starts at step 12 with nonzero incoming moments sampled in [−0.1,0.1) and [0.01,0.1). It uses β₁ = 0.9, β₂ = 0.999, learning rate 0.001 and ε = 10⁻⁸ outside the square root. Both moments and the updated weights are returned out of place.
 
 The public C# entry points share one reverse pass. For a quick evaluation, use `loss.Backward(y)`. To reuse the derivative graph or run it with the loss, use the following pattern.
 
@@ -56,7 +73,7 @@ Start with the expression cast before arithmetic. An eagerly computed loss has n
 
 ## Output
 
-`graph_results.html` is an offline viewer with graph, dtype, size, metric and competitor filters. `graph_results.md` contains the summary and `graph_results.tsv` contains per-engine times. `graph_results.json` includes all warm windows, versions, binary hashes and CPU context. The default standalone directory is `benchmark/results/graph`. A pass produces no HTML or warm comparisons.
+`graph_results.html` is an offline viewer with track, graph, dtype, size, metric and competitor filters. `graph_results.md` contains the summary and `graph_results.tsv` contains per-engine times and exact input shapes. `graph_results.json` includes shapes, input and output hashes, all warm windows, versions, binary hashes and CPU context. The default standalone directory is `benchmark/results/graph`. A pass produces no HTML or warm comparisons.
 
 The driver saves each finished case atomically in `graph_partial.json`. To continue after an interruption, repeat the same graph command with `--resume`. An incompatible build, selection, host or runtime set is rejected. A successful run removes the partial file. Both graph runners use an OS lock under `.graph/` so that only one can write to a given result directory at a time. The OS releases it on exit.
 
@@ -77,7 +94,7 @@ Start with the input and output audit. Set `GRAPH_PYTHON` to the Python interpre
 ```sh
 export GRAPH_PYTHON=/absolute/path/to/env/bin/python
 experiment="$PWD/benchmark/results/graph-paired"
-cases=(--cases gradient sgd --peers torch torch-compile jax --dtypes f32 --sizes 1000)
+cases=(--cases gradient sgd matmul mlp softmax cross_entropy adam --peers torch torch-compile jax --dtypes f32 --sizes 1000)
 "$GRAPH_PYTHON" benchmark/graph/paired_graph.py --audit --output "$experiment" "${cases[@]}"
 ```
 

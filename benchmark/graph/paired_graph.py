@@ -21,7 +21,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from graph_sheet import (CASES, DLL, FORWARD, HERE, PEERS, Worker, digest,
-                         formula, np, parse_dtypes, selected, source, supports)
+                         formula, inputs_for, np, parse_dtypes, save_inputs, selected, source, supports)
 from benchmark_session import RunLock, atomic_json
 from graph_report import performance_status
 
@@ -115,10 +115,8 @@ def one(lab, job, attempt, monitor, deadline, audit=False):
                   fixed_mhz=3000 if not audit else None, status="audited", **{"pass": attempt})
     with tempfile.TemporaryDirectory(prefix="graph-pair-") as tmp, ExitStack() as stack:
         work = Path(tmp)
-        rng = np.random.default_rng(247)
-        inputs = [rng.uniform(0.125, 1.125, n).astype(dtype) for _ in "xyz"]
-        for k, a in zip("xyz", inputs):
-            np.save(work / f"{k}.npy", a, allow_pickle=False)
+        inputs = inputs_for(case, dtype, n)
+        save_inputs(work, inputs)
         expected = formula(np, case)(*inputs)
         buffers = [digest(a) for a in inputs]
         record["inputs"] = {}

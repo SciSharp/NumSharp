@@ -6,6 +6,8 @@ import json
 import statistics
 from pathlib import Path
 
+from graph_bench import TRAIN_LABELS
+
 
 def load_status():
     spec = importlib.util.spec_from_file_location(
@@ -33,17 +35,19 @@ def scores(rows, peers):
 
 def publish(directory: Path, metadata, rows):
     directory.mkdir(parents=True, exist_ok=True)
+    metadata = dict(metadata, track_labels={"forward": "Forward", **TRAIN_LABELS})
     (directory / "graph_results.json").write_text(
         json.dumps(dict(metadata=metadata, rows=rows), indent=2, allow_nan=False) + "\n", encoding="utf-8")
     with (directory / "graph_results.tsv").open("w", newline="", encoding="utf-8") as file:
         out = csv.writer(file, delimiter="\t")
-        out.writerow(("case", "dtype", "n", "engine", "build_ms", "first_ms", "best_ms", "median_ms", "peer_over_ndexpr"))
+        out.writerow(("case", "dtype", "n", "engine", "build_ms", "first_ms", "best_ms", "median_ms",
+                      "peer_over_ndexpr", "input_shapes"))
         for r in rows:
             ns = r["engines"]["ndexpr"].get("best_ms")
             for engine, t in r["engines"].items():
                 ratio = t["best_ms"] / ns if ns and "best_ms" in t else ""
                 out.writerow([r["case"], r["dtype"], r["n"], engine, t["build"], t["first"],
-                              t.get("best_ms", ""), t.get("median_ms", ""), ratio])
+                              t.get("best_ms", ""), t.get("median_ms", ""), ratio, json.dumps(r.get("input_shapes"))])
 
     md = ["# Expression graphs · development measurements", "",
           f"{metadata['host']} · {metadata['cpu']} · {metadata['source'][:12]} · {metadata['depth']} · "
@@ -59,8 +63,8 @@ def publish(directory: Path, metadata, rows):
         md += ["A ratio above 1 means NDExpr ran faster. Ratios use the best warm window for each engine. "
                "The geometric mean covers credible matched cases. The paired worker1 report is separate.", "",
                "| Peer | Comparable | NDExpr wins | Peer / NDExpr |", "|---|---:|---:|---:|"]
-        for track in ("forward", "gradient", "sgd"):
-            group = [r for r in rows if (r["case"] if r["case"] in ("sgd", "gradient") else "forward") == track]
+        for track in metadata["track_labels"]:
+            group = [r for r in rows if (r["case"] if r["case"] in TRAIN_LABELS else "forward") == track]
             if not group:
                 continue
             for name in peers:
@@ -70,14 +74,16 @@ def publish(directory: Path, metadata, rows):
         if "numexpr" in peers:
             md.extend(["", "NumExpr has no mean primitive in this suite. MSE is excluded from its comparisons."])
         md += ["", "## Warm execution", "",
-               "| Case | Type | Elements | NDExpr ms | " + " | ".join(f"{k} / NDExpr" for k in peers) + " |",
+               "| Case | Type | Size tier | NDExpr ms | " + " | ".join(f"{k} / NDExpr" for k in peers) + " |",
                "|---|---|---:|---:|" + "---:|" * len(peers)]
         for r in rows:
             data = r["engines"]
             ns = data["ndexpr"]["best_ms"]
             cells = [f"{data[p]['best_ms']/ns:.2f}×" if p in data else "—" for p in peers]
             md.append(f"| {r['case']} | {r['dtype']} | {r['n']:,} | {ns:.6g} | " + " | ".join(cells) + " |")
-        md += ["", "The TSV includes setup, first execution and warm medians. "
+        md += ["", "The TSV includes input shapes, setup, first execution and warm medians. "
+               "Matrix products and MLPs use a batch of ceil(N/64) with eight features and eight outputs in the first layer. "
+               "Softmax and cross-entropy use ceil(N/8) rows of eight logits. "
                "Workers reuse their process, so a first execution may reuse previously compiled kernels. "
                "The JSON keeps every timing window."]
     else:

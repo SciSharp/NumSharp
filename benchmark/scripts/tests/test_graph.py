@@ -63,6 +63,12 @@ class GraphTests(unittest.TestCase):
             graph_sheet.race([Stub("ndexpr", events), Stub("numpy", events, True)], "ratio", None, "measure", 8)
         self.assertEqual([("check", "ndexpr"), ("check", "numpy")], events)
 
+    def test_one_worker_still_checks_the_reference_input_hashes(self):
+        events = []
+        with self.assertRaisesRegex(ValueError, "Input bytes differ"):
+            graph_sheet.race([Stub("ndexpr", events)], "mlp", None, "pass", 8, hashes=["actual"])
+        self.assertEqual([("check", "ndexpr")], events)
+
     def test_pass_is_one_call_and_light_rotates_workers(self):
         events = []
         workers = [Stub(name, events) for name in ("ndexpr", "numpy")]
@@ -84,7 +90,7 @@ class GraphTests(unittest.TestCase):
         self.assertEqual((0, 0, None), scores([case(ndexpr=1, numpy=21), case(ndexpr=0.0009, numpy=0.002)], ["numpy"]))
 
     def test_autograd_only_includes_automatic_derivatives(self):
-        for case in ("gradient", "sgd"):
+        for case in graph_sheet.TRAIN:
             self.assertEqual(["jax", "torch", "torch-compile"], [
                 name for name in ("eager", "numpy", *graph_sheet.PEERS) if graph_sheet.supports(name, case)])
 
@@ -92,21 +98,121 @@ class GraphTests(unittest.TestCase):
     def test_compiled_training_cases_fit_one_persistent_worker(self):
         import torch
 
-        # Exercise all twelve specializations in order. The eager backend tests Dynamo's
+        # Exercise all six specializations per track. The eager backend tests Dynamo's
         # graph cache with small arrays and requires no native compiler.
         for dtype in ("float32", "float64"):
-            for n in (8, 32, 128):
-                rng = np.random.default_rng(247)
-                inputs = [rng.uniform(0.125, 1.125, n).astype(dtype) for _ in "xyz"]
-                tensors = tuple(map(torch.from_numpy, inputs))
+            for n in (65, 193, 320):
                 for case in graph_sheet.TRAIN:
                     with self.subTest(dtype=dtype, n=n, case=case):
+                        inputs = graph_sheet.inputs_for(case, dtype, n)
+                        tensors = tuple(map(torch.from_numpy, inputs))
                         run = torch.compile(graph_sheet.formula(torch, case), backend="eager",
                                             fullgraph=True, dynamic=False)
                         actual = run(*tensors)
                         expected = graph_sheet.formula(np, case)(*inputs)
                         for value, reference in zip(actual, expected, strict=True):
                             graph_sheet.verify(value.detach().numpy(), reference)
+
+    def test_derivative_fixtures_and_gradient_shapes(self):
+        # A nonmultiple of 64 also exercises the last row of each rounded batch.
+        shapes = {
+            "matmul": ([(2, 8, 1), (8, 8), (2, 8)], [(), (8, 8)]),
+            "mlp": ([(2, 8, 1), (8, 8), (8,), (2,)], [(), (8, 8), (8,)]),
+            "softmax": ([(9, 8), (9, 8)], [(9, 8), (9, 8)]),
+            "cross_entropy": ([(9, 8), (9, 8)], [(), (9, 8)]),
+            "adam": ([(65,)] * 5, [(), (65,), (65,), (65,)]),
+        }
+        for case, (inputs, outputs) in shapes.items():
+            for dtype in ("float32", "float64"):
+                with self.subTest(case=case, dtype=dtype):
+                    xs = graph_sheet.inputs_for(case, dtype, 65)
+                    self.assertEqual(len(xs), len(graph_sheet.input_keys(case)))
+                    self.assertEqual(inputs, [v.shape for v in xs])
+                    result = graph_sheet.formula(np, case)(*xs)
+                    self.assertEqual(outputs, [v.shape for v in result])
+                    self.assertTrue(all(v.dtype.name == dtype for v in (*xs, *result)))
+                    for actual, repeat in zip(xs, graph_sheet.inputs_for(case, dtype, 65), strict=True):
+                        np.testing.assert_array_equal(actual, repeat)
+
+    def test_numpy_derivatives_against_central_differences(self):
+        for case, variables in (("matmul", [1]), ("mlp", [1, 2]), ("softmax", [0]), ("cross_entropy", [0])):
+            xs = graph_sheet.inputs_for(case, "float64", 129)
+            reference = graph_sheet.formula(np, case)
+            _, *gradients = reference(*xs)
+
+            def objective():
+                value = reference(*xs)[0]
+                # The VJP differentiates a weighted sum of probabilities.
+                return np.sum(value * xs[1]) if case == "softmax" else value
+
+            for k, g in zip(variables, gradients, strict=True):
+                with self.subTest(case=case, parameter=k):
+                    difference = np.empty_like(g)
+                    for index in np.ndindex(g.shape):
+                        old = xs[k][index]
+                        xs[k][index] = old + 1e-5
+                        above = objective()
+                        xs[k][index] = old - 1e-5
+                        below = objective()
+                        xs[k][index] = old
+                        difference[index] = (above - below) / 2e-5
+                    np.testing.assert_allclose(g, difference, atol=2e-9, rtol=1e-7)
+
+    def test_stable_classification_and_adam_step(self):
+        logits = np.array([[1000.0, -1000.0, 1000.0]])
+        target = np.array([[0.0, 1.0, 0.0]])
+        p, pull = graph_sheet.formula(np, "softmax")(logits, target)
+        np.testing.assert_array_equal(p, [[0.5, 0, 0.5]])
+        np.testing.assert_array_equal(pull, [[0, 0, 0]])
+        loss, grad = graph_sheet.formula(np, "cross_entropy")(logits, target)
+        self.assertAlmostEqual(loss, 2000 + np.log(2))
+        np.testing.assert_array_equal(grad, [[0.5, -1, 0.5]])
+
+        inputs = tuple(np.array([x], dtype="float64") for x in (2, 3, 5, 0.1, 0.02))
+        value, new, m, v = graph_sheet.formula(np, "adam")(*inputs)
+        self.assertEqual(0.5, value)
+        np.testing.assert_allclose(m, [0.29])
+        np.testing.assert_allclose(v, [0.02398])
+        delta = (0.29 / (1 - 0.9**12)) / (np.sqrt(0.02398 / (1 - 0.999**12)) + 1e-8)
+        np.testing.assert_allclose(new, [3 - 0.001 * delta], rtol=1e-14)
+        np.testing.assert_array_equal([a.item() for a in inputs], [2, 3, 5, 0.1, 0.02])
+
+    def test_all_outputs_are_verified_before_timing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            worker = graph_sheet.Worker.__new__(graph_sheet.Worker)
+            worker.name, worker.path = "ndexpr", Path(tmp) / "result.npy"
+            worker.read = lambda: "{}"
+            inputs = graph_sheet.inputs_for("adam", "float64", 8)
+            correct = graph_sheet.formula(np, "adam")(*inputs)
+            files = ("result.npy", "auxiliary.npy", "auxiliary2.npy", "auxiliary3.npy")
+
+            def save(_):
+                for path, data in zip(files, returned):
+                    np.save(Path(tmp) / path, data)
+
+            worker.send = save
+            returned = correct
+            self.assertEqual(4, len(worker.check("adam", correct, 0)["results"]))
+            # A previous call left all four files. A missing last output must still fail.
+            for returned in (correct[:-1], (*correct[:-1], correct[-1] + 1)):
+                with self.assertRaisesRegex(ValueError, "failed validation"):
+                    worker.check("adam", correct, 0)
+
+    def test_training_reports_separate_tracks(self):
+        meta = dict(host="test", cpu="cpu", mask=12, depth="measure", source="abc", clock="unlocked",
+                    versions={"ndexpr": "1", "jax": "2"})
+        rows = [dict(case=name, dtype="float32", n=1000,
+                     engines={k: dict(build=0.1, first=1, best_ms=v, median_ms=v)
+                              for k, v in (("ndexpr", 1), ("jax", 2))}) for name in graph_sheet.TRAIN]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            publish(path, meta, rows)
+            report = (path / "graph_results.md").read_text(encoding="utf-8")
+            html = (path / "graph_results.html").read_text(encoding="utf-8")
+            self.assertNotIn("forward · jax", report)
+            for case, label in graph_sheet.TRAIN_LABELS.items():
+                self.assertIn(f"| {case} · jax | 1 | 1 | 2.00× |", report)
+                self.assertIn(label, html)
 
     def test_paired_quality_rejects_unmonitored_wide_and_unsteady_runs(self):
         clean = dict(np_ms=2, cs_ms=1, inputs="same", result="exact", ci_half=.01,

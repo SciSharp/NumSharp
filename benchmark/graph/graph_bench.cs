@@ -20,19 +20,22 @@ while (Console.ReadLine() is string line)
 {
     var parts = line.Split(' ');
     var (name, warmups) = (parts[0], int.Parse(parts[1]));
+    int count = parts.Length > 2 ? int.Parse(parts[2]) : 3;
     using var x = np.load_npy("x.npy");
     using var y = np.load_npy("y.npy");
-    using var z = np.load_npy("z.npy");
-    var inputs = new[] { Hash(x), Hash(y), Hash(z) };
+    using var z = count >= 3 ? np.load_npy("z.npy") : null;
+    using var u = count >= 4 ? np.load_npy("u.npy") : null;
+    using var v = count >= 5 ? np.load_npy("v.npy") : null;
+    var buffers = new[] { x, y, z, u, v }.OfType<NDArray>().ToArray();
+    var inputs = Array.ConvertAll(buffers, Hash);
     long start = Stopwatch.GetTimestamp();
-    var run = Build(engine, name, x, y, z);
+    var run = Build(engine, name, buffers);
     var build = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
     start = Stopwatch.GetTimestamp();
     using (var first = run())
     {
         var firstMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
-        np.save("result.npy", first.Value);
-        if (first.Auxiliary is not null) np.save("auxiliary.npy", first.Auxiliary);
+        first.Save();
         Console.WriteLine(JsonSerializer.Serialize(new { build, first = firstMs, inputs }));
     }
     if (Console.ReadLine() != "warm") continue;
@@ -66,26 +69,66 @@ static string Hash(NDArray array) => Convert.ToHexString(array.typecode switch
     _ => throw new ArgumentException("Expected a floating-point fixture.")
 }).ToLowerInvariant();
 
-static Func<Output> Build(string engine, string name, NDArray x, NDArray y, NDArray z)
+static Func<Output> Build(string engine, string name, NDArray[] args)
 {
-    if (engine == "eager") return () => new Output(Eager(name, x, y, z));
+    if (engine == "eager") return () => new Output(Eager(name, args[0], args[1], args[2]));
     if (engine != "ndexpr") throw new ArgumentException(engine);
-    if (name is "gradient" or "sgd")
-    {
-        // w is y. Every framework starts from the same weights, and returns both
-        // the loss and either its derivative or the updated weights (out of place).
-        NDExpr error = (NDExpr)x * y - z;
-        var loss = NDExpr.Sum(error * error) * 0.5;
-        var gradient = NDExpr.Gradient(loss, y)[0];
-        var pair = new[] { loss, name == "gradient" ? gradient : y - gradient * 0.125 };
-        return () =>
-        {
-            var result = np.evaluate(pair);
-            return new Output(result[0], result[1]);
-        };
-    }
-    var expr = Fused(name, x, y, z);
+    NDExpr[]? outputs = Training(name, args);
+    if (outputs != null) return () => new Output(np.evaluate(outputs));
+    var expr = Fused(name, args[0], args[1], args[2]);
     return () => new Output(np.evaluate(expr));
+}
+
+static NDExpr[]? Training(string name, NDArray[] args)
+{
+    NDExpr x = args[0], w = args[1];
+    if (name is "gradient" or "sgd" or "adam")
+    {
+        NDExpr error = x * w - args[2];
+        var loss = NDExpr.Sum(error * error) * 0.5;
+        var g = NDExpr.Gradient(loss, w)[0];
+        if (name == "gradient") return [loss, g];
+        if (name == "sgd") return [loss, w - g * 0.125];
+
+        // One out-of-place Adam step, starting from nonzero moments at t = 11.
+        var m = 0.9 * (NDExpr)args[3] + 0.1 * g;
+        var v = 0.999 * (NDExpr)args[4] + 0.001 * g * g;
+        var correctedM = m / (1 - Math.Pow(0.9, 12));
+        var correctedV = v / (1 - Math.Pow(0.999, 12));
+        return [loss, w - 0.001 * correctedM / (NDExpr.Sqrt(correctedV) + 1e-8), m, v];
+    }
+    if (name is "matmul" or "mlp")
+    {
+        // X[B,8,1] and shared W[8,8]. All timed runtimes use the same broadcast
+        // and contraction, so this compares expression graphs independently of BLAS.
+        var dense = NDExpr.Sum(x * w, 1);
+        if (name == "matmul")
+        {
+            var residual = dense - args[2];
+            var loss = NDExpr.Mean(residual * residual) * 0.5;
+            return [loss, NDExpr.Gradient(loss, w)[0]];
+        }
+        NDExpr head = args[2];
+        var error = NDExpr.Sum(NDExpr.Tanh(dense) * head, 1) - args[3];
+        var objective = NDExpr.Mean(error * error) * 0.5;
+        var gradients = NDExpr.Gradient(objective, w, head);
+        return [objective, gradients[0], gradients[1]];
+    }
+    if (name is "softmax" or "cross_entropy")
+    {
+        // The shift stabilizes the normalization and cancels algebraically.
+        var centered = x - NDExpr.StopGradient(NDExpr.Max(x, 1, keepdims: true));
+        var exp = NDExpr.Exp(centered);
+        var normalizer = NDExpr.Sum(exp, 1, keepdims: true);
+        if (name == "softmax")
+        {
+            var probabilities = exp / normalizer;
+            return [probabilities, NDExpr.Vjp(probabilities, w, x)[0]];
+        }
+        var loss = -NDExpr.Sum(w * (centered - NDExpr.Log(normalizer)));
+        return [loss, NDExpr.Gradient(loss, x)[0]];
+    }
+    return null;
 }
 
 static NDExpr Fused(string name, NDExpr x, NDExpr y, NDExpr z)
@@ -175,11 +218,21 @@ static NDArray Eager(string name, NDArray x, NDArray y, NDArray z)
     }
 }
 
-file readonly record struct Output(NDArray Value, NDArray? Auxiliary = null) : IDisposable
+file readonly record struct Output(NDArray Value, NDArray[]? All = null) : IDisposable
 {
+    public Output(NDArray[] results) : this(results[0], results) { }
+
+    public void Save()
+    {
+        np.save("result.npy", Value);
+        if (All is not null)
+            for (int i = 1; i < All.Length; i++)
+                np.save(i == 1 ? "auxiliary.npy" : $"auxiliary{i}.npy", All[i]);
+    }
+
     public void Dispose()
     {
-        Value.Dispose();
-        Auxiliary?.Dispose();
+        if (All is null) Value.Dispose();
+        else foreach (var result in All) result.Dispose();
     }
 }
