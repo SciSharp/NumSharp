@@ -24,7 +24,7 @@
 //                              cod 0/0, chained 3,172 wrong pairs + 1 transient absence, oa-novalidate 2,862
 //                              wrong pairs, oa 0/0 — the chained key-path tear and the validated read's fix, live.
 //
-// Findings + the design they support: src/NumSharp.Core/Collections/Concurrent/ConcurrentOrderedDictionary.COMPACT.md
+// Findings + the design they support: docs/stale-docs/ConcurrentOrderedDictionary.COMPACT.md
 //
 // Five compact-layout prototypes (one copy of each key/value; slot == insertion-order index; no per-entry heap
 // node) are measured against today's ConcurrentOrderedDictionary, the vendored ConcurrentDictionary clone, the BCL

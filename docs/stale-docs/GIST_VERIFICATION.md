@@ -9,7 +9,7 @@ The source-demonstration audit is complete for the **ten selected numerical port
 
 **143 cases per framework, 286 passing executions.** Three live cases test the parity assertion itself; the other 52 exercise numerical examples. These are the Gist suites, not every NumSharp test. Release builds succeeded for both projects and frameworks with warnings, no errors.
 
-[Source-to-test coverage](DEMONSTRATION_COVERAGE.md) · [Machine-readable evidence](demonstration-verification.json) · [Actual demo transcript](demo-output.txt) · [Original source pins](sources.json)
+[Source-to-test coverage](../../examples/gist/DEMONSTRATION_COVERAGE.md) · [Machine-readable evidence](../../examples/gist/demonstration-verification.json) · [Actual demo transcript](../../examples/gist/demo-output.txt) · [Original source pins](../../examples/gist/sources.json)
 
 ## What is now checked
 
@@ -35,7 +35,7 @@ The larger fixtures exposed three reduction-order differences:
 2. **Histogram:** the dense float32 square buffer's flat sum differed by three float32 ULP. Flattening that result in memory order and using an explicit-axis sum selects the matching pairwise fold.
 3. **Zero crossings:** crossing positions and period differences were already exact; the flat period mean caused a one-ULP estimate difference on two larger fixtures. Explicit-axis mean matches NumPy.
 
-These changes use public NumSharp operations in the examples. **No Core numerical implementation was changed and none of these exact gates was relaxed.** The [preserved reduction probe](../../outputs/gist-demonstrations-2026-09-09/reduction-probe/README.md) records the pre-fix assemblies, stage measurements and replay.
+These changes use public NumSharp operations in the examples. **No Core numerical implementation was changed and none of these exact gates was relaxed.** The preserved reduction probe (`outputs/gist-demonstrations-2026-09-09/reduction-probe/README.md`) records the pre-fix assemblies, stage measurements and replay.
 
 Earlier work also fixed a widened float32 Slerp scalar, detached Catch/replay-owned arrays from temporary scopes, preserved histogram input-dtype arithmetic, and explicitly enabled/restored the native backend for the polynomial companion.
 
@@ -63,14 +63,14 @@ dotnet run --file examples/gist/run.cs -c Release -- all
 
 Repeat with `net8.0` and `net8` in the log names. The four `final-v3` TRX files are the final passing records. Earlier failed/diagnostic logs remain separate and are not substituted for final results. The parent live runs explicitly set `PYTHONNET_PYDLL`; child diagnostics with different discovery settings are identified separately.
 
-The reusable [coverage verifier](verify-demonstrations.ps1) joins the audit's test references to actual TRX definitions/outcomes, requires both frameworks, includes every data row, checks source/log hashes, and retains exclusions without counting them as passed experiments.
+The reusable [coverage verifier](../../examples/gist/verify-demonstrations.ps1) joins the audit's test references to actual TRX definitions/outcomes, requires both frameworks, includes every data row, checks source/log hashes, and retains exclusions without counting them as passed experiments.
 
 ## Historical evidence and limits
 
-[verification.json](verification.json) remains the **initial** run record, not the current version's source pin. Its original 23 pinned files are preserved byte-for-byte under `outputs/gist-demonstrations-2026-09-09/initial-source-snapshot/`, at their original repository-relative paths. Initial logs remain under `outputs/gist-ports-2026-09-09/`.
+[verification.json](../../examples/gist/verification.json) remains the **initial** run record, not the current version's source pin. Its original 23 pinned files are preserved byte-for-byte under `outputs/gist-demonstrations-2026-09-09/initial-source-snapshot/`, at their original repository-relative paths. Initial logs remain under `outputs/gist-ports-2026-09-09/`.
 
 A counting correction: the initial `ClassName~Gist` filter also matched **13 unrelated RandomLogistic tests**. Thus its recorded 49 managed cases contained 36 actual Gist cases. Current runs use `FullyQualifiedName~.Gist`, selecting exactly the Gist classes; the 88 managed / 55 live totals above do not include those unrelated tests.
 
-The agreed scope remains functional **numerical routines**, not full Keras/Torch/TensorFlow applications. Missing original audio/timing inputs and external theoretical/perceptual claims are explicitly unverified. See the coverage report for each exclusion. Source attribution does not create a license grant; keep [SOURCES.md](SOURCES.md) with redistribution.
+The agreed scope remains functional **numerical routines**, not full Keras/Torch/TensorFlow applications. Missing original audio/timing inputs and external theoretical/perceptual claims are explicitly unverified. See the coverage report for each exclusion. Source attribution does not create a license grant; keep [SOURCES.md](../../examples/gist/SOURCES.md) with redistribution.
 
 Unrelated concurrent repository changes and the original research data were left untouched. The evidence records source hashes and observed repository state, not a pristine-checkout claim.

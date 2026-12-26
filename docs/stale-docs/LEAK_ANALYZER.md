@@ -18,7 +18,7 @@ Every case below is **probe-verified and pinned**: the fixture files in
 the exact-match gate fails on both a **missing and an unexpected** diagnostic, and
 `test/NumSharp.Tests.Build.Analyzer/` (125 in-process + 4 build tests, green on net8.0 and net10.0)
 adds metamorphic pairs, invariant sweeps, and a 100-seed property fuzz on top. The backlog and its
-history live in `test/NumSharp.Tests.Build.Analyzer/COVERAGE_PLAN.md`.
+history live in [COVERAGE_PLAN.md](COVERAGE_PLAN.md).
 
 ---
 
@@ -369,5 +369,5 @@ guaranteed to load). That is why collection expressions are matched by **syntax*
 syntax match works on a 4.8 host (unrecognized operation) and newer hosts (typed operation) alike.
 
 Related: `DISPOSAL-GUIDELINES.md` (the ownership rules), `docs/website-src/docs/numsharp-build-compiler.md` (the
-user-facing `[NDScoped]`/NDW012/NDW013 page), `test/NumSharp.Tests.Build.Analyzer/COVERAGE_PLAN.md`
+user-facing `[NDScoped]`/NDW012/NDW013 page), [COVERAGE_PLAN.md](COVERAGE_PLAN.md)
 (the scenario backlog and its design guardrails — §10 there lists the do-not-regress rules).

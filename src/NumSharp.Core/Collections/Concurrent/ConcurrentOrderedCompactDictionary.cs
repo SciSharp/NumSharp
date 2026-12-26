@@ -30,7 +30,7 @@ namespace NumSharp.Collections;
 ///         of slot numbers): the index holds one 8-byte word per probe position, so the same entry costs ~16–25
 ///         bytes, appends allocate 0 bytes in capacity, growth copies arrays instead of re-creating nodes, and
 ///         removals repair the index with a streaming pass instead of a hash walk per shifted key. Measured against
-///         the node design (the discovery ledger <c>ConcurrentOrderedDictionary.COMPACT.md</c>): key lookups at parity at
+///         the node design (the discovery ledger <c>docs/stale-docs/ConcurrentOrderedDictionary.COMPACT.md</c>): key lookups at parity at
 ///         DRAM scale and 1.1–2.7× faster while the table fits cache, builds 3–4× faster, pop/swap-back drains ~3×
 ///         faster, front interior removals 5× faster; near-tail interior removals ~3× slower (the index is copied
 ///         along with the arrays).

@@ -449,7 +449,7 @@ html[data-bs-theme="dark"] .ns-bench-dashboard {
       <li><a href="../../../refs/data/tests-oracle/latest/summary.md">Generated inventory summary</a> - headline counts and strength queue.</li>
       <li><a href="https://github.com/SciSharp/NumSharp/blob/master/test/NumSharp.Tests.Oracle/Fuzz/README.md">Oracle architecture and divergence ledger</a>.</li>
       <li><a href="https://github.com/SciSharp/NumSharp/blob/master/test/NumSharp.Tests.Oracle/Fuzz/COVERAGE_GAPS.md">Coverage map and expansion techniques</a>.</li>
-      <li><a href="https://github.com/SciSharp/NumSharp/blob/master/test/NumSharp.Tests.Oracle/Fuzz/JOURNEY3_TOUCHED_FUNCTIONS.md">Journey3 touched-function receipt</a>.</li>
+      <li><a href="https://github.com/SciSharp/NumSharp/blob/master/docs/stale-docs/JOURNEY3_TOUCHED_FUNCTIONS.md">Journey3 touched-function receipt</a>.</li>
     </ul>
   </section>
 </div>

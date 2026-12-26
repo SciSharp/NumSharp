@@ -1,8 +1,8 @@
 # Fuzz & Oracle Completeness — 2026-07 Remediation Plan (HISTORICAL)
 
 > This completed plan is retained as the audit trail for the 2026-07 three-workstream remediation.
-> It is **not** the current coverage map. Use `COVERAGE_GAPS.md` for the measured live surface,
-> `README.md` for the divergence ledger, and `OracleSurfaceCoverageTests.cs` for mechanical
+> It is **not** the current coverage map. Use [COVERAGE_GAPS.md](../../test/NumSharp.Tests.Oracle/Fuzz/COVERAGE_GAPS.md) for the measured live surface,
+> [README.md](../../test/NumSharp.Tests.Oracle/Fuzz/README.md) for the divergence ledger, and [OracleSurfaceCoverageTests.cs](../../test/NumSharp.Tests.Oracle/Fuzz/OracleSurfaceCoverageTests.cs) for mechanical
 > completeness enforcement.
 
 | Meta | Value |
@@ -384,7 +384,7 @@ COVERAGE_GAPS gets the true post-branch picture.
 | `Fuzz/MisalignedRegistry.cs`, `Fuzz/FuzzCorpusTests.cs`, `Fuzz/BitDiff.cs`, `OpenBugs.FuzzGate.cs`, `src/NumSharp.Core/**` | BUGS |
 | `test/oracle/**`, `Fuzz/corpus/**`, `Fuzz/OpRegistry.cs`, `OpenBugs.FuzzGaps.cs`, `Fuzz/MetamorphicTests.cs`, `Fuzz/IndexOracleTests.cs` | GAPS |
 | `Fuzz/README.md`, `Fuzz/COVERAGE_GAPS.md`, `.claude/CLAUDE.md` (fuzz paragraphs), doc-only line ranges listed in §4 | DOCS |
-| `Fuzz/COMPLETENESS_PLAN.md` (this file) | shared — own Status section + Bug Ledger appends only |
+| `docs/stale-docs/COMPLETENESS_PLAN.md` (this file) | shared — own Status section + Bug Ledger appends only |
 
 ---
 

@@ -5,7 +5,7 @@ namespace NumSharp.Tests
     /// <summary>
     ///     Open bugs surfaced by the WS-GAPS fuzz-completeness pass (closing false-premise
     ///     exclusions and dead wiring in the differential-fuzz corpus — see
-    ///     Fuzz/COMPLETENESS_PLAN.md). Each is a NumPy-parity gap found while widening a
+    ///     docs/stale-docs/COMPLETENESS_PLAN.md). Each is a NumPy-parity gap found while widening a
     ///     corpus tier; the offending (op, dtype/param) cell is CARVED OUT of the green corpus
     ///     (carve comment at the generator site points here) and reproduced under [OpenBugs].
     ///     NumPy 2.4.2 is the source of truth (probed 2026-07-07). Remove the generator carve

@@ -21,7 +21,7 @@ namespace NumSharp.Tests.Collections
     ///         write lock (an AddRange source, a RemoveWhere predicate, <b>a key comparer</b>) that writes back is
     ///         "refused with LockRecursionException instead of being allowed to corrupt", and "a throw ... always lands the
     ///         collection in a consistent 'applied everything up to the failure' state — never with a key that resolves but
-    ///         does not enumerate" (ConcurrentOrderedDictionary remarks, ConcurrentOrderedDictionary.TODO.md "Thread-safety
+    ///         does not enumerate" (ConcurrentOrderedDictionary remarks, docs/stale-docs/ConcurrentOrderedDictionary.TODO.md "Thread-safety
     ///         contract").
     ///     </para>
     ///     <para>

@@ -70,7 +70,7 @@ namespace NumSharp.Tests.Fuzz
                 // NumPy's np.ma.around IS the round ufunc (around == round). NumSharp's ONE-ARG around(a)
                 // is the matching ufunc (it collapses a 0-d all-masked input to the float64 `masked`
                 // singleton like NumPy); the TWO-ARG around(a, decimals)=round path does NOT (a latent
-                // 0-d dtype inconsistency, see docs/MA_ORACLE_DESIGN.md). Route decimals=0 to the ufunc.
+                // 0-d dtype inconsistency, see docs/stale-docs/MA_ORACLE_DESIGN.md). Route decimals=0 to the ufunc.
                 case "around":
                     return p.TryGetValue("decimals", out var dc) && dc.GetInt32() != 0
                         ? np.ma.around(ops[0], dc.GetInt32())

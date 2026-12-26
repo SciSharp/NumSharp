@@ -1,8 +1,8 @@
 # Karpathy ports: executed verification
 
-This is the initial port-verification stage. The later [two-level parity report](PARITY.md) expands live coverage from 22 to 40 cases per framework and adds original-source execution; its new machine-readable record is [parity-verification.json](parity-verification.json).
+This is the initial port-verification stage. The later [two-level parity report](../../examples/gist/karpathy/PARITY.md) expands live coverage from 22 to 40 cases per framework and adds original-source execution; its new machine-readable record is [parity-verification.json](../../examples/gist/karpathy/parity-verification.json).
 
-**microGPT was replaced on 2026-12-15.** The matrix port this record describes (`karpathy.MicroGpt.cs`; its row and paragraphs below are marked *replaced*) gave way to [microgpt.cs](microgpt.cs): Karpathy's file statement for statement on NumSharp arrays, which prints his recorded run byte for byte ([microgpt-output.txt](microgpt-output.txt)). [PARITY.md](PARITY.md) has the new check.
+**microGPT was replaced on 2026-12-15.** The matrix port this record describes (`karpathy.MicroGpt.cs`; its row and paragraphs below are marked *replaced*) gave way to [microgpt.cs](../../examples/gist/karpathy/microgpt.cs): Karpathy's file statement for statement on NumSharp arrays, which prints his recorded run byte for byte ([microgpt-output.txt](../../examples/gist/karpathy/microgpt-output.txt)). [PARITY.md](../../examples/gist/karpathy/PARITY.md) has the new check.
 
 All four new numerical implementations and the six-example runner work. Final Release tests passed on **.NET 8 and .NET 10**, with no failures or skipped cases.
 
@@ -17,7 +17,7 @@ All four new numerical implementations and the six-example runner work. Final Re
 
 That is **120 passing Karpathy executions** across both frameworks. The previous top-ten Gist suite also passed on both: 88 managed + 55 live each, **286 regression executions**. Together: **406 executed cases**, zero failures/skips. These are selected example suites, not a rerun of all NumSharp tests.
 
-[Machine-readable evidence](verification.json) · [Actual runner transcript](demo-output.txt) · [Source pins](sources.json) · [Verifier](verify.ps1)
+[Machine-readable evidence](../../examples/gist/karpathy/verification.json) · [Actual runner transcript](../../examples/gist/karpathy/demo-output.txt) · [Source pins](../../examples/gist/karpathy/sources.json) · [Verifier](../../examples/gist/karpathy/verify.ps1)
 
 ## Numerical evidence
 
@@ -61,6 +61,6 @@ Both projects built successfully for both target frameworks. Existing warnings w
 
 `runner-final.json` and `runner-final.txt` in that output directory record the successful freshly rebuilt six-example run. Tests execute each actual `Demo()` and assert the full corresponding transcript, including sample characters. This is regression coverage, not a circular substitute for independent references.
 
-The [verifier](verify.ps1) derives test/DataRow counts from current test sources, resolves each coverage-map reference against actual TRX definitions/outcomes, requires both frameworks, checks pins, retains excluded cases and produces [verification.json](verification.json). It does not fabricate evidence of compilation from source timestamps; current file hashes and historical test execution records are identified separately. Original top-ten verification files remain historical snapshots and were not overwritten.
+The [verifier](../../examples/gist/karpathy/verify.ps1) derives test/DataRow counts from current test sources, resolves each coverage-map reference against actual TRX definitions/outcomes, requires both frameworks, checks pins, retains excluded cases and produces [verification.json](../../examples/gist/karpathy/verification.json). It does not fabricate evidence of compilation from source timestamps; current file hashes and historical test execution records are identified separately. Original top-ten verification files remain historical snapshots and were not overwritten.
 
-Source acquisition and its failures are documented in [sources.json](sources.json). Immutable raw-file revisions are distinguished from verified Gist history revisions. The original article/repository/Gist usage-research counts were not recalculated or rewritten, and unrelated concurrent worktree changes were preserved.
+Source acquisition and its failures are documented in [sources.json](../../examples/gist/karpathy/sources.json). Immutable raw-file revisions are distinguished from verified Gist history revisions. The original article/repository/Gist usage-research counts were not recalculated or rewritten, and unrelated concurrent worktree changes were preserved.

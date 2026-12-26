@@ -14,7 +14,7 @@
 > lost-update variant on `TryRemove`'s result. New
 > findings reported, not fixed: an out-of-memory-only strand on COD's add paths (the vendored map grows its table AFTER
 > inserting), and two named relaxations of OrderedDictionary's lock-free replace (documented in its remarks and in the
-> proposal §7.2). The measured costs are in the OrderedDictionary remarks and `ConcurrentOrderedDictionary.TODO.md`.
+> proposal §7.2). The measured costs are in the OrderedDictionary remarks and [ConcurrentOrderedDictionary.TODO.md](stale-docs/ConcurrentOrderedDictionary.TODO.md).
 
 **Branch:** `journey4` (draft PR #631). **Never commit on `master`.** Base: `fe756f9e` (the test commit).
 **Scope:** `src/NumSharp.Core/Collections/Concurrent/` — `OrderedDictionary<TKey,TValue>` (lean, lock-free replace, value
@@ -89,7 +89,7 @@ other expression that reads `_t` twice.
 **B2 — wide-value replace shares index/keys across generations** (`:361-368`: `Clone()` of values only, then
 `new Tables(t._index, t._keys, values, t._count)`). The next in-place append writes the SHARED index word and key, and
 an older-generation reader (no count gate by design) returns its own unwritten `values[slot]`. Fix: copy the WHOLE
-generation (`t._index`, `t._keys`, `t._values` all cloned) — the rule `ConcurrentOrderedDictionary.COMPACT.md` §4.7
+generation (`t._index`, `t._keys`, `t._values` all cloned) — the rule [ConcurrentOrderedDictionary.COMPACT.md](stale-docs/ConcurrentOrderedDictionary.COMPACT.md) §4.7
 states and COCD follows. Same O(n) class as today. Do NOT fix it with a reader-side count gate (that throws away the
 count-gate-free read the design is built on).
 
@@ -161,7 +161,7 @@ values array and `Store` first, then swap the node, then publish (the order `Add
 2. Re-run the three storm tests (B1, B3, and B6's harness) about 20 times in a loop: zero flakes.
 3. The CI filter over the Collections folder is green: 172 → **182** tests on both TFMs.
 4. The full `NumSharp.Tests` suite under the CI filter (`TestCategory!=OpenBugs&TestCategory!=HighMemory`) is green.
-5. Measure and record in `ConcurrentOrderedDictionary.TODO.md` (COD) and the type remarks (OrderedDictionary):
+5. Measure and record in [ConcurrentOrderedDictionary.TODO.md](stale-docs/ConcurrentOrderedDictionary.TODO.md) (COD) and the type remarks (OrderedDictionary):
    - OrderedDictionary `SetByKey` replace, before vs after (expect about +3 ns);
    - COD interior removal and swap-back, before vs after the node-handle change (expect about neutral);
    - the probes in `benchmark/collections/probes/` can be adapted for this; follow their methodology (pinned P-core,
@@ -184,8 +184,8 @@ values array and `Store` first, then swap the node, then publish (the order `Add
 
 ## 5. Background
 
-- Design ledgers: `ConcurrentOrderedDictionary.TODO.md` (COD contract, memory, gates) and
-  `ConcurrentOrderedDictionary.COMPACT.md` (compact-table research; §4 = the publication rules a port must keep).
+- Design ledgers: [ConcurrentOrderedDictionary.TODO.md](stale-docs/ConcurrentOrderedDictionary.TODO.md) (COD contract, memory, gates) and
+  [ConcurrentOrderedDictionary.COMPACT.md](stale-docs/ConcurrentOrderedDictionary.COMPACT.md) (compact-table research; §4 = the publication rules a port must keep).
 - Test harness notes:
   - B2 is deterministic because `OrderedDictionary.TryGetValue` captures `_t` BEFORE calling `GetHashCode`, so a
     comparer hook can run the competing writer inside that window.

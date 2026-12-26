@@ -15,7 +15,7 @@ namespace NumSharp.Tests.Fuzz
     ///     <c>getmaskarray</c> bytes (bit-exact bool). Masked slots collapse to 0 on both sides, so the
     ///     underlying masked-slot data is a wildcard (arbitrary for unique/set-ops, input-restored for
     ///     ufuncs), while every unmasked value AND the mask position are gated. This is exactly the
-    ///     pass-13 "M-token + hex" scheme (docs/MA_MODULE_AUDIT.md) now committed and CI-gated.</para>
+    ///     pass-13 "M-token + hex" scheme (docs/stale-docs/MA_MODULE_AUDIT.md) now committed and CI-gated.</para>
     ///
     ///     <para><b>Excuses.</b> np.ma delegates to the identical <c>np.*</c> op on the data, so every
     ///     value divergence is routed through the SHARED <see cref="MisalignedRegistry"/> with the
@@ -648,7 +648,7 @@ namespace NumSharp.Tests.Fuzz
 
         /// <summary>
         ///     KNOWN-GAP return-dtype divergences (tightly scoped to the two ops that have one), documented
-        ///     in docs/MA_ORACLE_DESIGN.md "Known gaps". A dtype diff on any OTHER op still fails.
+        ///     in docs/stale-docs/MA_ORACLE_DESIGN.md "Known gaps". A dtype diff on any OTHER op still fails.
         /// </summary>
         private static string MaDtypeExcuse(FuzzCorpus.Case sc) => sc.Op switch
         {
@@ -663,7 +663,7 @@ namespace NumSharp.Tests.Fuzz
         ///     anom were in this class until they became numpy.ma's statements, plan api-parameter-parity A6), and
         ///     ma.sort places a masked slot differently when the UNMASKED data carries NaN (NaN-ordering vs
         ///     strict masked-to-end). Scoped to those ops at a float/complex dtype so a real mask-propagation
-        ///     bug in any other op still fails. Documented in docs/MA_ORACLE_DESIGN.md "Known gaps".
+        ///     bug in any other op still fails. Documented in docs/stale-docs/MA_ORACLE_DESIGN.md "Known gaps".
         /// </summary>
         private static string MaReductionMaskExcuse(FuzzCorpus.Case sc)
         {
@@ -690,14 +690,14 @@ namespace NumSharp.Tests.Fuzz
         ///     KNOWN-GAP value divergences the mask/dtype branches do not already cover: ma.average over
         ///     non-finite unmasked data (NumPy masks the slot -> filled(0)=0, NumSharp keeps nan/inf).
         ///     var/std/mean/anom have no value excuse (numpy.ma's statements since plan api-parameter-parity A6).
-        ///     Scoped to average at a float/complex dtype. Documented in docs/MA_ORACLE_DESIGN.md.
+        ///     Scoped to average at a float/complex dtype. Documented in docs/stale-docs/MA_ORACLE_DESIGN.md.
         /// </summary>
         private static string MaValueExcuse(FuzzCorpus.Case sc)
         {
             // median VALUE diverges on a NON-CONTIGUOUS input (1-D strided/negstride/offset AND the 2-D
             // strided/negstride edge layouts) — a real strided-reduction gap (its internal sort over a strided
             // view reads the wrong stride), any dtype; contiguous/F/transposed are byte-exact. anom shared it until
-            // it became numpy.ma's statements (plan api-parameter-parity A6). Documented in docs/MA_ORACLE_DESIGN.md.
+            // it became numpy.ma's statements (plan api-parameter-parity A6). Documented in docs/stale-docs/MA_ORACLE_DESIGN.md.
             if (sc.Op == "median" &&
                 (sc.Layout is "strided_step2_1d" or "negstride_1d" or "simple_slice_offset_1d"
                     or "strided_2d_cols" or "negstride_2d_offset"))

@@ -541,7 +541,7 @@ namespace NumSharp.Tests.Fuzz
             // now, so the ma.average op covers the one member.)
         };
 
-        // Gated by the NDMaskedArrayTests suite + the ledger in docs/MA_ORACLE_DESIGN.md. Since 2026-10-08 the
+        // Gated by the NDMaskedArrayTests suite + the ledger in docs/stale-docs/MA_ORACLE_DESIGN.md. Since 2026-10-08 the
         // numpy.ma surface tier (ma_surface.jsonl, gen_ma_surface_oracle.py) gives the creation wrappers, the
         // callable-taking wrappers (a function menu), the fill-value helpers, the predicates, ids, putmask, the
         // products, the edge finders and the joins direct ops, so their entries here retired (the self-retirement

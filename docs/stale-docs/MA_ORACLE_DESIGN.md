@@ -3,7 +3,7 @@
 **Goal:** bring `numpy.ma` (masked arrays) under the committed NumPy 2.4.2 differential corpus, the same
 way every NDIter-backed `np.*` op already is — so a masked-array regression turns the `FuzzMatrix` gate red
 with no Python at test time. Until now `np.ma` was byte-validated only by **throwaway** dotnet-run
-differentials (the pass-13 6055-case run, `docs/MA_MODULE_AUDIT.md`) plus 90 `MaskedArrayTests`; nothing
+differentials (the pass-13 6055-case run, [MA_MODULE_AUDIT.md](MA_MODULE_AUDIT.md)) plus 90 `MaskedArrayTests`; nothing
 committed replays NumPy bytes for it in CI.
 
 Source of truth: NumPy 2.4.2. Implementation under test: `src/NumSharp.Core/Ma/NDMaskedArray.cs`. This doc is

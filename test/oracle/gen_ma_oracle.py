@@ -4,7 +4,7 @@ gen_ma_oracle.py — emit the committed, bytes-exact NumPy 2.5.4 (the pin) oracl
 numbering and writes ma_*.jsonl into ../NumSharp.Tests.Oracle/Fuzz/corpus/.
 
 A MaskedArray is (data + optional bool mask), which the single-buffer NDArray corpus cannot
-carry, so this corpus extends the schema minimally (see docs/MA_ORACLE_DESIGN.md):
+carry, so this corpus extends the schema minimally (see docs/stale-docs/MA_ORACLE_DESIGN.md):
 
   operand  = { <the DATA descriptor from layout_catalog.describe>, mask? }   # mask = C-contig bool hex
   expected = { kind:"masked", dtype, shape, buffer, mask }                   # buffer = filled(0); mask = getmaskarray
@@ -272,7 +272,7 @@ def gen_ma_reduce():
                         # KNOWN GAP (documented): np.ma all/any/median ignore keepdims on the flat
                         # (axis=None) path — NumSharp returns a 0-d result where NumPy returns (1,)*ndim.
                         # Exclude that one combo so the byte-exact surface stays gated; every axis'd and
-                        # every other-op keepdims case is kept. See docs/MA_ORACLE_DESIGN.md "Known gaps".
+                        # every other-op keepdims case is kept. See docs/stale-docs/MA_ORACLE_DESIGN.md "Known gaps".
                         kds = [False, True] if has_kd else [False]
                         if ax is None and opname in ("all", "any", "median"):
                             kds = [False]
@@ -634,13 +634,13 @@ def gen_ma_sortsetops():
                     # KNOWN GAP (documented): np.ma.argsort's CURRENT default axis is None (flatten), but
                     # numpy 2.5.4 (as 2.4.2) emits a FutureWarning that it WILL become -1 to match np.argsort; NumSharp
                     # has no axis=None flatten and uses -1 (numpy's documented FUTURE default). They agree
-                    # for 1-D (axis -1 == None), so restrict argsort to 1-D. See docs/MA_ORACLE_DESIGN.md.
+                    # for 1-D (axis -1 == None), so restrict argsort to 1-D. See docs/stale-docs/MA_ORACLE_DESIGN.md.
                     # KNOWN GAP (documented): masked argsort's tie-break / masked-slot INDEX ordering
                     # diverges (NumPy fills masked with a sentinel then argsorts; the order among equal
                     # values and masked positions differs from NumSharp's stable radix), and even nomask
                     # argsort's tie order differs on a REVERSED (negative-stride) float view. The
                     # contiguous/strided/offset nomask path is byte-exact, so restrict argsort there.
-                    # See docs/MA_ORACLE_DESIGN.md "Known gaps".
+                    # See docs/stale-docs/MA_ORACLE_DESIGN.md "Known gaps".
                     if view.ndim == 1 and mp == "none" and ln != "negstride_1d":
                         try:
                             cases.append(_case("argsort", {"endwith": ew}, [operand],
@@ -650,7 +650,7 @@ def gen_ma_sortsetops():
                 # KNOWN GAP (documented): np.ma.unique treats each MASKED element as a distinct value
                 # (its underlying datum participates), an ill-specified numpy quirk NumSharp does not
                 # reproduce; the NOMASK path is byte-exact, so restrict unique to nomask inputs here and
-                # cover masked-unique by unit tests. See docs/MA_ORACLE_DESIGN.md "Known gaps".
+                # cover masked-unique by unit tests. See docs/stale-docs/MA_ORACLE_DESIGN.md "Known gaps".
                 if mp == "none":
                     try:
                         cases.append(_case("unique", {}, [operand], _ma_expected(ma.unique(m)), ln, f"{s}.{mp}", n))
