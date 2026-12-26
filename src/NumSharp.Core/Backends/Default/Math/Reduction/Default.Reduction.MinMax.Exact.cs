@@ -1299,6 +1299,8 @@ namespace NumSharp.Backends
             }
 
             bool rows = inner == axis;
+            if (rows && !hasSeed && TryReduceRows<T, TLane>(x, dims, xs, o, os, axis))
+                return;
 
             // P rules in SLAB mode: NumPy's call tiling of the P region and each axis' place factor in it. `inner` is the
             // iterator's innermost axis by the same rule Build sorts by, so it is the P region's first axis (place 1).

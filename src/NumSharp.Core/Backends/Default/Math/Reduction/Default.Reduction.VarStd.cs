@@ -106,6 +106,17 @@ namespace NumSharp.Backends
             bool integerOrBool = inT.IsInteger() || inT == NPTypeCode.Boolean || inT == NPTypeCode.Char;
             DType loop = dtype ?? (integerOrBool ? np.float64 : null);
 
+            // Rows of a float32 or float64 array: the statements below in one pass over the rows, without an array of the
+            // deviations. What is left of _var and _std is the same.
+            if (axis is { } rowAxis && @out is null && (loop is null || loop.GetTypeCode() == inT)
+                && RowDeviationSums(arr, rowAxis, keepdims) is { } sums)
+            {
+                DivideByCountLikeNumPy(sums, Math.Max(rcount - ddof, 0));
+                if (takeSqrt)
+                    SqrtLikeNumPy(sums, scalarResult: false);
+                return sums;
+            }
+
             // arrmean = umr_sum(arr, axis, dtype, keepdims=True), then divided by the count IN PLACE (NumPy's out=arrmean
             // keeps the reduction's layout, which votes for x's layout below). A 0-d sum comes back as the read-only
             // reduction scalar, so it is copied first (0-d has no layout to keep).
@@ -234,6 +245,60 @@ namespace NumSharp.Backends
         private static TypeError BooleanSubtractError() => new TypeError(
             "numpy boolean subtract, the `-` operator, is not supported, " +
             "use the bitwise_xor, the `^` operator, or the logical_xor function instead.");
+
+        /// <summary>
+        ///     <c>umr_sum((arr - mean)**2, axis, keepdims=keepdims)</c> of <c>_var</c> over many dense float32 or float64 rows
+        ///     (<see cref="NumPyRowReduce.TrySumOfSquaredDeviations"/>): each row is read for its mean and, still in the cache, for
+        ///     its deviations. NumPy's bits and its layout, a tenth of the time for rows of 64 elements.
+        /// </summary>
+        /// <param name="arr">The operand.</param>
+        /// <param name="axis">The reduced axis, normalized.</param>
+        /// <param name="keepdims">Whether the result keeps it with length 1.</param>
+        /// <returns>The fresh, writeable sums; null for another dtype or layout, for a single row, and when a sum is NaN: the
+        ///     caller then computes the statements one by one, which decide which NaN it is.</returns>
+        private NDArray RowDeviationSums(NDArray arr, int axis, bool keepdims)
+        {
+            var shape = arr.Shape;
+            Span<bool> reduced = stackalloc bool[shape.NDim];
+            reduced.Clear();
+            reduced[axis] = true;
+            if (!NumPyRowReduce.Serves(arr, reduced))
+                return null;
+            // NumPy sums an array of deviations it has laid out itself, so the result follows that layout and not arr's.
+            var layout = DeviationLayout(shape, axis);
+            var sums = AllocateReductionResult(arr.GetTypeCode, Shape.GetAxis(shape, axis), layout, axis);
+            if (!NumPyRowReduce.TrySumOfSquaredDeviations(arr, sums, reduced, keepdims: false))
+            {
+                sums.Dispose();
+                return null;
+            }
+
+            if (keepdims)
+                ExpandReducedAxis(sums, layout, axis);
+            return sums;
+        }
+
+        /// <summary>
+        ///     <see cref="RowDeviationSums(NDArray, int, bool)"/> along several axes at once, for a C-contiguous array whose last axes
+        ///     are the reduced ones: the variance of each image, or of each channel of one.
+        /// </summary>
+        /// <param name="arr">The operand.</param>
+        /// <param name="reduced">Per axis, whether it is reduced.</param>
+        /// <param name="keepdims">Whether the result keeps those axes with length 1.</param>
+        /// <returns>The fresh, writeable sums, or null as the other form gives it; also null for an array in another order, whose
+        ///     deviations NumPy lays out by both operands.</returns>
+        private NDArray RowDeviationSums(NDArray arr, bool[] reduced, bool keepdims)
+        {
+            if (!arr.Shape.IsContiguous || !NumPyRowReduce.Serves(arr, reduced))
+                return null;
+            // The deviations of a C-contiguous array are one too, so the last sum's result is laid out as a sum over arr is.
+            var it = NumPyReduceIterator.Build(arr.Shape, reduced, keepdims, null, null, outCast: false, inCast: false, NDIterBufferManager.CurrentBufferSize);
+            var sums = NewArray(arr.GetTypeCode, new Shape(it.ResultDims, it.ResultStrides, copy: false), false);
+            if (NumPyRowReduce.TrySumOfSquaredDeviations(arr, sums, reduced, keepdims))
+                return sums;
+            sums.Dispose();
+            return null;
+        }
 
         /// <summary>
         ///     Whether a flat reduction of the fused deviation child over <paramref name="arr"/> walks the same element order
@@ -831,11 +896,18 @@ namespace NumSharp.Backends
         /// <param name="count">The divisor (the element count, or <c>max(n - ddof, 0)</c>); 0 gives NumPy's NaN / ±inf.</param>
         internal static void DivideByCountLikeNumPy(NDArray a, long count)
         {
+            // A dense float32 or float64 array: one division an element, without the float64 loop's buffers for a float32 one,
+            // whose quotient is the same up to that count (NumPyRowReduce.MostDivisor). Every float64 count here is exact.
+            var type = a.GetTypeCode;
+            if ((type == NPTypeCode.Double || type == NPTypeCode.Single && count <= NumPyRowReduce.MostDivisor) && a.size > 0
+                && ILKernelGenerator.TryDivideDenseBlockByCount(a, type, a.size, count))
+                return;
+
             // The divisor and the integer branch's quotient are this method's own temporaries: disposed here, because
             // np.mean's route (MeanLikeNumPy) runs outside any [NDScoped] member (np.var / np.std's scopes disposed them
             // before; Dispose is idempotent, so those scopes are unaffected). The out= calls return `a` itself.
             using var divisor = NDArray.Scalar(count);
-            switch (a.GetTypeCode)
+            switch (type)
             {
                 case NPTypeCode.Double:
                 case NPTypeCode.Complex:

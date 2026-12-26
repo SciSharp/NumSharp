@@ -546,9 +546,9 @@ namespace NumSharp.Backends.Kernels
         /// <param name="output">The accumulated sums.</param>
         /// <param name="tc">The output dtype.</param>
         /// <param name="n">The output element count (≥ 1).</param>
-        /// <param name="count">The reduced-axis length (≥ 1).</param>
+        /// <param name="count">The reduced-axis length; 0 for a float dtype gives IEEE's NaN and infinities.</param>
         /// <returns>True when divided here; false when the output is not a writeable dense block or the dtype is not a mean accumulator (the caller's boxed loop then runs, raising for an unsupported dtype).</returns>
-        private static unsafe bool TryDivideDenseBlockByCount(NDArray output, NPTypeCode tc, long n, long count)
+        internal static unsafe bool TryDivideDenseBlockByCount(NDArray output, NPTypeCode tc, long n, long count)
         {
             if (!TryGetDenseOutputBlock(output, out byte* block, out _))
                 return false;

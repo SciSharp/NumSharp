@@ -248,14 +248,21 @@ namespace NumSharp.Backends
                 // (npyiter_new_temp_array). raw_array_assign_scalar then sets every output to the start value, cast from the
                 // loop dtype into the result's (an int8 out of an int16 loop holds the initial wrapped, as NumPy's does).
                 result = @out ?? NewArray(loop, it.ResultDims.Length == 0 ? Shape.Scalar : new Shape(it.ResultDims, it.ResultStrides, copy: false), false);
-                using (var init = NewArray(loop, Shape.Scalar, false))
+                // A plain sum from zero over many dense float32 or float64 rows: eight at a time, each in the order of the loops
+                // below (NumPyRowReduce.cs).
+                if (multiply || @out is not null || mask is not null || inT != loop || *(long*)seed != 0
+                    || !NumPyRowReduce.TrySum(input, result, flags, keepdims))
                 {
-                    Buffer.MemoryCopy(seed, (byte*)init.Address, loop.SizeOf(), loop.SizeOf());
-                    UnmanagedStorage.Copyto(result, init, NPY_CASTING.NPY_UNSAFE_CASTING);
+                    using (var init = NewArray(loop, Shape.Scalar, false))
+                    {
+                        Buffer.MemoryCopy(seed, (byte*)init.Address, loop.SizeOf(), loop.SizeOf());
+                        UnmanagedStorage.Copyto(result, init, NPY_CASTING.NPY_UNSAFE_CASTING);
+                    }
+
+                    // Every output starts from a value, so no element is skipped (NumPy's skip_first_count is 0).
+                    RunAddMul(it, result, input, mask, loop, multiply);
                 }
 
-                // Every output starts from a value, so no element is skipped (NumPy's skip_first_count is 0).
-                RunAddMul(it, result, input, mask, loop, multiply);
                 if (@out is not null)
                     return @out;
                 var r = result;

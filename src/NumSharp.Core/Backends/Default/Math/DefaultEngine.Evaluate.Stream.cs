@@ -1218,10 +1218,10 @@ namespace NumSharp.Backends
         private static unsafe void StreamPinnedRows(ref NDExprChildStream stream, NPTypeCode childType,
             long outer, long axisSize, byte* dst)
         {
+            int es = childType.SizeOf();
             if (axisSize > stream.Block)
             {
                 // Long rows: each row is its own streamed flat reduction.
-                int es = childType.SizeOf();
                 for (long o = 0; o < outer; o++)
                     StreamRowInto(ref stream, childType, o * axisSize, axisSize, dst + o * es);
                 return;
@@ -1232,6 +1232,8 @@ namespace NumSharp.Backends
             {
                 long rows = Math.Min(rowsPer, outer - o0);
                 stream.Produce(o0 * axisSize, rows * axisSize, stream.Scratch);
+                if (NumPyRowReduce.TrySumDense(childType, stream.Scratch, rows, axisSize, dst + o0 * es))
+                    continue;
                 switch (childType)
                 {
                     case NPTypeCode.Double:

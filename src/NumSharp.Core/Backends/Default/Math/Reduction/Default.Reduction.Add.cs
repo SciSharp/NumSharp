@@ -848,12 +848,20 @@ namespace NumSharp.Backends
             var shape = arr.Shape;
             var result = AllocateReductionResult(outputType, Shape.GetAxis(shape, axis), shape, axis);
 
-            // The per-chunk kernel folds into the existing output slot(s), so the output
-            // must carry the reduction identity (0/1/±inf) before the iterator runs.
-            ILKernelGenerator.SeedReduceIdentity(result, kernelOp);
+            // Many float32 or float64 rows whose elements lie next to each other: eight at a time, each in the order the
+            // iterator and the kernel below would add it in (NumPyRowReduce.cs).
+            Span<bool> reduced = stackalloc bool[shape.NDim];
+            reduced.Clear();
+            reduced[axis] = true;
+            if (kernelOp != ReductionOp.Sum || !NumPyRowReduce.TrySum(arr, result, reduced, keepdims: false))
+            {
+                // The per-chunk kernel folds into the existing output slot(s), so the output
+                // must carry the reduction identity (0/1/±inf) before the iterator runs.
+                ILKernelGenerator.SeedReduceIdentity(result, kernelOp);
 
-            using (var iter = NDIterRef.NewReduce(arr, result, axis))
-                iter.ForEach(kernel);
+                using (var iter = NDIterRef.NewReduce(arr, result, axis))
+                    iter.ForEach(kernel);
+            }
 
             // Mean: divide the accumulated sums by the reduced-axis length (NumPy parity).
             if (op == ReductionOp.Mean)

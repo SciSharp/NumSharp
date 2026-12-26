@@ -272,6 +272,32 @@ engine's exact pieces:
   special values, `np.setbufsize` fills, order-sensitive sizes) with `VarStdChunked`, `decimal_varstd.jsonl`,
   `Math/np.var.NumPyPort.Test.cs`.
 
+## Dense float32 / float64 rows: eight at a time
+
+`Backends/Default/Math/Reduction/NumPyRowReduce.cs` (sum, mean, var, std) and `Default.Reduction.MinMax.Rows.cs` (max,
+min, nanmax, nanmin). One row of 32 elements is four vector additions between a call and a sum across a vector, 27 ns;
+eight rows side by side take 3 to 4 ns a row.
+- Which rows (`RowWalk.TryStart`): the reduced axes are one dense run from stride 1 (several axes each going on where the
+  ones inside it end: an image's pixels), every kept axis has a larger positive stride, two rows or more of two elements
+  or more, AVX. NumPy's iterator then hands its loop a whole row at a time, unbuffered. The kept axes may lie in any
+  order. Reversed, repeated and stepped layouts keep their routes.
+- The bits: each row has its own eight accumulators and NumPy's order (`pairwise_sum`: below 8 elements one after another
+  from -0.0, up to 128 the eight and their tree, then the rest, above 128 two halves), and the reduction's +0 at the end.
+  Only WHICH NaN comes out depends on the operands' order, which the JIT may exchange: a row whose sum is NaN is summed
+  again by the emitted fold (`SumAgain`), and a variance with a NaN goes to `_var`'s statements as a whole. A maximum
+  shows NumPy's schedule only in the sign of a zero and in a NaN: rows that end in a zero, and a group with a NaN
+  anywhere, are reduced again by `ReduceRow`. An array of zeros therefore costs both passes.
+- Callers: `ExecuteAxisReductionNDIter` (every float axis sum without a cast), `AddMulThroughIterator` (a set of axes),
+  `VarStdNumPy` and `VarStdKeywordsNumPy` (`RowDeviationSums`: mean and deviations of a row while it is in the cache, no
+  array of deviations), `NumPyMinMaxReduce.ReduceAxis`, `StreamPinnedRows` (np.evaluate's sum over a computed operand,
+  whose blocks hold rows up to 4 KB two at a time). A new reduction over rows belongs behind `IRows<T>`, not in a loop of
+  its own.
+- `DivideByCountLikeNumPy` divides a dense float32 sum in float32 up to a count of 2**24 (`MostDivisor`): NumPy's float64
+  quotient rounded to float32 is the same number there, because float64 has more than twice the digits.
+- Hooks (thread-static): `NumPyRowReduce.Disabled` gives the other routes' bytes, `Runs` proves which route ran. Gates:
+  `Math/ReductionOverRowsTests.cs` (NumPy's digests for every row length, every layout and special value against the other
+  routes), and the oracle's reduce tiers.
+
 ## `np.mean`: NumPy's `_mean`
 
 `Backends/Default/Math/Reduction/Default.Reduction.Mean.cs`, `MeanLikeNumPy`.
