@@ -781,6 +781,7 @@ namespace NumSharp.Backends
         /// <param name="src">The operand's data start; the plan's source offsets are element offsets from it.</param>
         /// <param name="dst">The result's data start (C-contiguous int64).</param>
         [SkipLocalsInit]
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void RunAxisArg<T, TRule>(in AxisArgPlan p, void* src, long* dst)
             where T : unmanaged where TRule : struct, IArgRule<T>
         {
@@ -794,7 +795,9 @@ namespace NumSharp.Backends
             {
                 case AxisArgMode.Rows:
                     // Outputs are visited in result order (see the plan), so the result is written sequentially.
-                    if (axisLength < AxisArgRowSimdMin)
+                    if (total >= Vector256<T>.Count && FoldsRowsSideBySide<T>(axisLength))
+                        FoldRowsSideBySide<T, TRule>(p, baseT, dst);
+                    else if (axisLength < AxisArgRowSimdMin)
                     {
                         for (long t = 0; t < total; t++)
                         {
@@ -837,7 +840,9 @@ namespace NumSharp.Backends
                     {
                         T* row0 = baseT + cur.In;
                         long* lanes = dstBase + cur.Out;
-                        for (long l0 = 0; l0 < laneCount; l0 += chunk)
+                        // Dense rows of a few elements: several of them as one (Default.Reduction.ArgAxis.Rows.cs).
+                        bool grouped = laneStride == 1 && laneOut == 1 && axisStride == laneCount && FoldGroupedRows<T, TRule>(row0, axisLength, laneCount, lanes, best);
+                        for (long l0 = 0; !grouped && l0 < laneCount; l0 += chunk)
                         {
                             FoldSlabChunk<T, TRule>(row0 + l0 * laneStride, axisStride, axisLength, laneStride,
                                 (int)Math.Min(chunk, laneCount - l0), lanes + l0 * laneOut, laneOut, best);

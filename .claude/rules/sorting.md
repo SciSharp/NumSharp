@@ -119,6 +119,16 @@ oracle's argwhere / flatnonzero families, the string oracle (no layout excuse) a
   index written only for improved lanes.
 - AxisWalk: the axis is the tightest non-contiguous stride.
 
+Short rows and narrow slabs have loops of their own (`Default.Reduction.ArgAxis.Rows.cs`): the class of a sample is the argmax
+of ten scores, and a call per row costs 30 ns before anything is compared.
+- Rows of at most 128 elements of 4 bytes (64 of 8 bytes) with AVX2: eight (four) rows are transposed a square at a time and
+  folded column by column, `IArgRule.BetterMask` choosing the winner and its index. A row shorter than a square is filled up
+  with its first element, which is never better than itself. 1M float32 in rows of ten: 0.8 ms and not 3.9.
+- A slab whose rows have less than 64 bytes: as many rows as make 2 KB (512 elements at most) are folded as one row, then each
+  column's lanes are compared, equal values going to the smaller index.
+- Neither has a fallback: the rule leaves nothing to the order. Hooks (thread-static): `DisableArgRowsSideBySide`,
+  `ArgRowsSideBySideRuns`. Gate: `Math/ArgMaxOverShortRowsTests.cs`.
+
 Float16 has a separate shared row kernel in `DirectILKernelGenerator.Reduction.Arg.cs`.
 `HalfArgExtreme` handles the contiguous flat arg reductions and `ArgReductionAxisHalf`'s rows.
 On AVX2, a unit-stride row of at least 16 elements checks its leading vector for NaNs, then takes
