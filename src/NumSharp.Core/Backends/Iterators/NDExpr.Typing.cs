@@ -897,6 +897,9 @@ namespace NumSharp.Backends.Iteration
                     callees?.EmitPrologue(il);
                 };
 
+            // Whether the operations have to keep NumPy's NaN, or the loop need only look for one in the result (NDExpr.NaNs.cs).
+            var nans = NaNsOf(nodeTypes, resolved);
+
             // The loop loads an iterator operand when a body asks for it: an element's value, or its vector (in uniform mode the
             // lane's vector, a bool operand a mask of it; in mixed-width mode each operand's own container; in same-width mode
             // its own dtype at full width).
@@ -905,22 +908,19 @@ namespace NumSharp.Backends.Iteration
                 scalarShared?.BeginBody(il);
                 var ctx = new NDExprCompileContext(inputTypes, resolved, Array.Empty<LocalBuilder>(), vectorMode: false, nodeTypes,
                     NPTypeCode.Empty, plan.Slots, plan.ParamIndex, paramScalar)
-                    { Shared = scalarShared, Operand = operand, Still = still, Callees = callees, Literals = given };
+                    { Shared = scalarShared, Operand = operand, Still = still, Callees = callees, Literals = given, AnyNaN = nans == NDExprNaNs.Hidden };
                 ctx.EmitScalar(il, this);
             };
 
-            DirectILKernelGenerator.FusedBody? vectorBody = null;
-            if (wantSimd)
+            DirectILKernelGenerator.FusedBody VectorBody(bool anyNaN) => (il, operand) =>
             {
-                vectorBody = (il, operand) =>
-                {
-                    vectorShared?.BeginBody(il);
-                    var ctx = new NDExprCompileContext(inputTypes, resolved, Array.Empty<LocalBuilder>(), vectorMode: true, nodeTypes,
-                        laneType, plan.Slots, plan.ParamIndex, paramVector, mixedWidth)
-                        { Shared = vectorShared, Operand = operand, Still = still, Literals = given };
-                    ctx.EmitVector(il, this);
-                };
-            }
+                vectorShared?.BeginBody(il);
+                var ctx = new NDExprCompileContext(inputTypes, resolved, Array.Empty<LocalBuilder>(), vectorMode: true, nodeTypes,
+                    laneType, plan.Slots, plan.ParamIndex, paramVector, mixedWidth)
+                    { Shared = vectorShared, Operand = operand, Still = still, Literals = given, AnyNaN = anyNaN };
+                ctx.EmitVector(il, this);
+            };
+            DirectILKernelGenerator.FusedBody? vectorBody = wantSimd ? VectorBody(nans == NDExprNaNs.Hidden) : null;
 
             var operandTypes = new NPTypeCode[nOps + 1];
             Array.Copy(plan.OperandTypes, operandTypes, nOps);
@@ -934,6 +934,7 @@ namespace NumSharp.Backends.Iteration
                 Lane = wantSimd ? lane : resolved,
                 ScalarBody = scalarBody,
                 VectorBody = vectorBody,
+                WatchedBody = wantSimd && nans == NDExprNaNs.Watched ? VectorBody(anyNaN: true) : null,
                 Prologue = prologue,
                 MixedWidth = mixedWidth,
                 SameWidth = sameWidth,

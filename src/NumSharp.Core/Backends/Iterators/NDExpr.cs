@@ -1088,6 +1088,10 @@ namespace NumSharp.Backends.Iteration
 
         internal bool ByteMode => VectorLaneType == NPTypeCode.Boolean;
 
+        /// <summary>Whether any NaN will do where two meet: the loop looks for one in the result itself and then uses another body, or the
+        /// result is of a dtype that has none (NDExpr.NaNs.cs). False, and NumPy's is kept, unless the caller has made sure.</summary>
+        internal bool AnyNaN { get; init; }
+
         /// <summary>The element type of a mask's vector: the lane's, or the 16 bits of a float16 lane, which no vector type
         /// takes. An operation between masks emitted for the lane's own CLR type fails there when the kernel runs.</summary>
         internal Type MaskElement => DirectILKernelGenerator.GetSimdLaneType(VectorLaneType);
@@ -1842,16 +1846,9 @@ namespace NumSharp.Backends.Iteration
         /// <returns><see cref="NaNOperandOrder.Unpinned"/> for an operand that is never NaN (a literal but NaN itself, an integer,
         /// a bool), or one node read twice; NumPy's order otherwise.</returns>
         private NaNOperandOrder NaNOrder(NDExprCompileContext ctx)
-        {
-            return ReferenceEquals(_left, _right) || NeverNaN(_left) || NeverNaN(_right)
+            => ctx.AnyNaN || ReferenceEquals(_left, _right) || IsNeverNaN(_left, ctx.NodeTypes) || IsNeverNaN(_right, ctx.NodeTypes)
                 ? NaNOperandOrder.Unpinned
                 : NaNOperandOrder.NumPyUfunc;
-
-            bool NeverNaN(NDExpr operand)
-                => operand is ConstNode literal
-                    ? !literal.HoldsNaN
-                    : ctx.NodeTypes is not null && (ctx.TypeOf(operand) == NPTypeCode.Boolean || NDExprTypeRules.IsIntegerKind(ctx.TypeOf(operand)));
-        }
 
         /// <summary>
         /// Emits an operand that leaves every number as it is, the literal of <c>x * 1</c>, <c>x / 1</c>, <c>x - 0</c> and

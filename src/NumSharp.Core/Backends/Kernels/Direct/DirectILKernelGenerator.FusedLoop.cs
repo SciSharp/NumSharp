@@ -74,6 +74,11 @@ namespace NumSharp.Backends.Kernels
             /// <summary>The tree for one vector, or null for a tree that only computes element by element.</summary>
             internal FusedBody VectorBody { get; init; }
 
+            /// <summary>The same tree with whichever NaN the instructions happen to keep where two meet, or null when that saves nothing. The
+            /// loop over runs computes with it and looks at each vector of a result, which has the output's dtype, before it is stored; one with
+            /// a NaN is left to <see cref="VectorBody"/>. Any other element must come out the same from both.</summary>
+            internal FusedBody WatchedBody { get; init; }
+
             /// <summary>Emitted once at the start of every method, where np.evaluate loads its parameters into locals the bodies
             /// read; null for none. Leaves the evaluation stack empty.</summary>
             internal Action<ILGenerator> Prologue { get; init; }
@@ -382,8 +387,8 @@ namespace NumSharp.Backends.Kernels
                 var i = EmitZero(il);
 
                 // One vector of the result, at element i + offset.
-                void Group(long offset)
-                    => _source.VectorBody(il, Operands(il, repeatedVector, VectorTypeOf, ahead: false, op =>
+                void Group(long offset, FusedBody body = null)
+                    => (body ?? _source.VectorBody)(il, Operands(il, repeatedVector, VectorTypeOf, ahead: false, op =>
                     {
                         if (!Has(backwards, op))
                         {
@@ -397,22 +402,99 @@ namespace NumSharp.Backends.Kernels
                         EmitReverseLanes(il, stored, turns[stored]);
                     }));
 
-                if (unroll > 1)
+                if (_source.WatchedBody is not null)
+                    EmitWatched(il, i, lanes, watched => Group(0, watched ? _source.WatchedBody : null), () => EmitFusedStore(il, types[nIn], lane, ptrs[nIn], i, 0));
+                else
+                {
+                    if (unroll > 1)
+                        EmitWhile(il, i, _ =>
+                        {
+                            for (int u = 0; u < unroll; u++)
+                            {
+                                Group(u * lanes);
+                                EmitFusedStore(il, types[nIn], lane, ptrs[nIn], i, u * lanes);
+                            }
+                        }, unroll * lanes);
+
                     EmitWhile(il, i, _ =>
                     {
-                        for (int u = 0; u < unroll; u++)
-                        {
-                            Group(u * lanes);
-                            EmitFusedStore(il, types[nIn], lane, ptrs[nIn], i, u * lanes);
-                        }
-                    }, unroll * lanes);
+                        Group(0);
+                        EmitFusedStore(il, types[nIn], lane, ptrs[nIn], i, 0);
+                    }, lanes);
+                }
 
-                EmitWhile(il, i, _ =>
-                {
-                    Group(0);
-                    EmitFusedStore(il, types[nIn], lane, ptrs[nIn], i, 0);
-                }, lanes);
                 EmitWhile(il, i, _ => EmitElement(il, ptrs, i, repeatedElement, backwards), 1);
+            }
+
+            /// <summary>The vectors that <see cref="FusedLoopSource.VectorBody"/> computes once a NaN has shown, before
+            /// <see cref="FusedLoopSource.WatchedBody"/> is tried again: where NaNs are, others often follow, and each try that meets one is
+            /// lost.</summary>
+            private const int VectorsAfterANaN = 32;
+
+            /// <summary>
+            /// Emits the loop over whole vectors that looks for a NaN in each vector of the result before storing it, and leaves the vector
+            /// with one and a stretch behind it to the body that keeps NumPy's.
+            /// </summary>
+            /// <param name="il">The method.</param>
+            /// <param name="i">The counter: set by the caller, and left at the first element that fills no vector.</param>
+            /// <param name="lanes">The elements of a vector.</param>
+            /// <param name="group">Emits the vector at the counter: by the watched body for true, by the other for false.</param>
+            /// <param name="store">Emits the storing of the vector on the stack.</param>
+            /// <remarks>Nothing is stored before the look, so an output that is an input as well can be computed again from what it still
+            /// holds.</remarks>
+            private void EmitWatched(ILGenerator il, LocalBuilder i, long lanes, Action<bool> group, Action store)
+            {
+                var element = GetClrType(_source.Lane);
+                LocalBuilder last = il.DeclareLocal(typeof(long)), stop = il.DeclareLocal(typeof(long)), result = il.DeclareLocal(VectorMethodCache.V(VectorBits, element));
+                Label watched = il.DefineLabel(), kept = il.DefineLabel(), near = il.DefineLabel(), next = il.DefineLabel(), done = il.DefineLabel();
+                void Forward(long elements)
+                {
+                    il.Emit(OpCodes.Ldloc, i);
+                    il.Emit(OpCodes.Ldc_I8, elements);
+                    il.Emit(OpCodes.Add);
+                }
+
+                il.Emit(OpCodes.Ldarg_2);
+                il.Emit(OpCodes.Ldc_I8, lanes);
+                il.Emit(OpCodes.Sub);
+                il.Emit(OpCodes.Stloc, last);
+
+                il.MarkLabel(watched);
+                il.Emit(OpCodes.Ldloc, i);
+                il.Emit(OpCodes.Ldloc, last);
+                il.Emit(OpCodes.Bgt, done);
+                group(true);
+                il.Emit(OpCodes.Stloc, result);
+                il.Emit(OpCodes.Ldloc, result);
+                il.Emit(OpCodes.Ldloc, result);
+                il.EmitCall(OpCodes.Call, VectorMethodCache.EqualsAll(VectorBits, element), null);
+                il.Emit(OpCodes.Brfalse, kept);     // only a NaN is not equal to itself
+                il.Emit(OpCodes.Ldloc, result);
+                store();
+                Forward(lanes);
+                il.Emit(OpCodes.Stloc, i);
+                il.Emit(OpCodes.Br, watched);
+
+                // stop = min(last, i + the rest of the stretch)
+                il.MarkLabel(kept);
+                Forward((VectorsAfterANaN - 1) * lanes);
+                il.Emit(OpCodes.Stloc, stop);
+                il.Emit(OpCodes.Ldloc, stop);
+                il.Emit(OpCodes.Ldloc, last);
+                il.Emit(OpCodes.Ble, near);
+                il.Emit(OpCodes.Ldloc, last);
+                il.Emit(OpCodes.Stloc, stop);
+                il.MarkLabel(near);
+                il.MarkLabel(next);
+                group(false);
+                store();
+                Forward(lanes);
+                il.Emit(OpCodes.Stloc, i);
+                il.Emit(OpCodes.Ldloc, i);
+                il.Emit(OpCodes.Ldloc, stop);
+                il.Emit(OpCodes.Ble, next);
+                il.Emit(OpCodes.Br, watched);
+                il.MarkLabel(done);
             }
 
             /// <summary>Whether a set of inputs holds one.</summary>

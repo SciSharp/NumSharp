@@ -705,6 +705,12 @@ literal is the weak literal of the part (`NDExpr.Real` / `NDExpr.Imag` fold it, 
 - Repeated NDArray references deduplicate to one iterator operand; `out=` follows the ufunc rules; `ExecuteExpression`
   (Tier 3C) throws without EXTERNAL_LOOP (a per-element walk would be about 40× slower); `np.evaluate` configures the
   iterator itself.
+- NUMPY'S NaN COSTS ONLY WHERE THERE IS ONE (`NDExpr.NaNs.cs`). A float sum or product keeps the second operand's NaN, which the JIT
+  has to be made to do: two or three instructions beside each. `NaNsOf` sorts the trees: HIDDEN (the result is a bool or an integer:
+  nothing is kept), WATCHED (a float32 / float64 result and two such operations or more: the loop over runs computes with
+  `FusedLoopSource.WatchedBody`, compares each vector with itself before storing it, and leaves one with a NaN and the next 31 to
+  `VectorBody`), KEPT (the rest). A node that can make a NUMBER from a NaN's sign or payload (signbit, copysign, a call) must have
+  `ShowsTheBitsOfANaN`, which is the default: a new node that doesn't overrides it, and is added to `NDEvaluateNaNTests`.
 - On a host where .NET uses 512-bit vectors by itself (Ice Lake and later, Zen 4 and 5) a formula with a bool operand or result has
   a vector body like any other (`FusedBoolLanesAvailable`; element by element until 2026-12); only the mixed-width plan and float16
   need 256 bits. `DOTNET_PreferredVectorBitWidth=512` reproduces such a host on any processor with AVX-512.
