@@ -172,8 +172,7 @@ namespace NumSharp.Backends
             // A 1-D input at element stride -1 (a[::-1], np.flip) of a same-width op
             // with a vector body loads each vector with one contiguous load and a
             // lane reversal (InnerLoop.Reversed.cs) — any SIMD dtype, where the
-            // strided kernel below assembles float vectors from scalar loads and the
-            // integers go through the buffered tile gather.
+            // strided kernel below assembles vectors from individual scalar loads.
             {
                 var reversed = TryReversedSimdUnaryOp(nd, op, inputType, outputType);
                 if (reversed is not null) return reversed;
@@ -186,7 +185,7 @@ namespace NumSharp.Backends
             // applies the op, and stores contiguously — one pass, no scratch tile,
             // no per-chunk delegate dispatch (cf. the gather-to-scratch buffered
             // path below). Same-width SIMD only; promoting (sqrt(int32)->double)
-            // and integer cases fall through to the buffered/NDIter routes.
+            // and most integer cases fall through to the buffered/NDIter routes.
             // Measured ~4x the buffered path and beats NumPy on strided sqrt.
             {
                 var fused = TryStridedSimdUnaryOp(nd, op, inputType, outputType);
@@ -350,7 +349,7 @@ namespace NumSharp.Backends
         /// <returns>
         ///     A fresh contiguous 1-D result — the layout the strided routes return — or null (→ the strided / buffered /
         ///     iterator routes, unchanged) for any other input, a promoting op, an op without a vector body, or a host
-        ///     without the 256-bit AVX2 lane reversal.
+        ///     without a lane reversal for the selected width and element size.
         /// </returns>
         /// <remarks>
         ///     The kernel's last <c>n mod V</c> elements take the op's scalar body, as in the routes it replaces, so every
@@ -394,16 +393,9 @@ namespace NumSharp.Backends
         ///     dispatch (contrast <see cref="TryBufferedStridedUnaryOp"/>, which gathers into
         ///     a stack tile then calls the contiguous kernel per chunk).
         ///
-        ///     Gated to <b>same-width</b> SIMD (input == output dtype) on Single / Double:
-        ///     the kernel builds <c>Vector{W}&lt;T&gt;</c> in place, so the op must have a
-        ///     vector body and there is no lane-width conversion. The float/double restriction
-        ///     captures the measured win (expensive vector ops like Sqrt) and keeps the
-        ///     per-lane <c>Vector.Create</c> cheap (4–8 lanes). Returns null (→ buffered /
-        ///     NDIter routes) for non-1-D, contiguous, broadcast, promoting (in != out),
-        ///     integer, or non-SIMD-capable inputs — including the promoting cases (e.g.
-        ///     <c>sqrt(int32) → double</c>) that <see cref="TryBufferedStridedUnaryOp"/> still
-        ///     handles. The result is a fresh contiguous 1-D array — the same shape/layout
-        ///     NumPy returns for a unary over a strided 1-D view.
+        ///     Same-dtype float32 and float64 kernels can use this path. So can
+        ///     integer sign on 32- and 64-bit lanes when NDIter has no hardware
+        ///     gather for the current width. The result is a fresh 1-D array.
         /// </summary>
         private unsafe NDArray? TryStridedSimdUnaryOp(
             NDArray nd, UnaryOp op, NPTypeCode inputType, NPTypeCode outputType)
@@ -414,13 +406,11 @@ namespace NumSharp.Backends
             if (s.NDim != 1 || s.IsContiguous || s.IsBroadcasted)
                 return null;
 
-            // Same-width SIMD only: the fused kernel assembles Vector<T> in place, so the
-            // input and output dtype must match. Restrict to float/double — the proven win
-            // and where Vector.Create over a few lanes is cheap. Promoting/integer cases
-            // fall through to the buffered path / NDIter.
             if (inputType != outputType)
                 return null;
-            if (inputType != NPTypeCode.Single && inputType != NPTypeCode.Double)
+            bool integerSign = op == UnaryOp.Sign && !DirectILKernelGenerator.HasInnerLoopGather(inputType) &&
+                inputType is NPTypeCode.Int32 or NPTypeCode.Int64 or NPTypeCode.UInt32 or NPTypeCode.UInt64;
+            if (inputType is not (NPTypeCode.Single or NPTypeCode.Double) && !integerSign)
                 return null;
 
             // Reuse the contiguous SIMD key so the (op, in, out) triple is shared; the op
@@ -510,6 +500,11 @@ namespace NumSharp.Backends
             // Only genuinely strided 1-D. (Contiguous — including an offset slice with
             // stride 1 — reports IsContiguous and is handled by the trivial bypass.)
             if (s.NDim != 1 || s.IsContiguous || s.IsBroadcasted)
+                return null;
+
+            // Integer sign costs less than packing a tile. The reversed run was
+            // already handled above. Let NDIter walk other strides directly.
+            if (op == UnaryOp.Sign && inputType.IsInteger())
                 return null;
 
             // Gate to ops whose contiguous kernel vectorizes: the point is to convert a

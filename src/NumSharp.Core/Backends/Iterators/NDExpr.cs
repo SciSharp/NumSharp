@@ -2052,16 +2052,16 @@ namespace NumSharp.Backends.Iteration
         // hardware FMA, so the fused path must defer to the same capability gate the direct kernel
         // uses (at f8/f2 or without FMA it stays scalar — same bits, one lane at a time).
         private static bool IsSimdUnaryAt(UnaryOp op, NPTypeCode t)
-            => IsRoundingOp(op)
-                ? DirectILKernelGenerator.RoundingVectorSimdAvailable(op, t)
-                : (op == UnaryOp.Exp || op == UnaryOp.Exp2 || op == UnaryOp.Log ||
-                   op == UnaryOp.Sin || op == UnaryOp.Cos || op == UnaryOp.Tanh)
-                    ? DirectILKernelGenerator.NumPyFloatKernelSimdAvailable(op, t)
-                    // integer reciprocal is the sentinel'd C division (no vector integer divide);
-                    // integer sqrt does not exist (the node types to a float tier first).
-                    : op == UnaryOp.Reciprocal
-                        ? (t == NPTypeCode.Single || t == NPTypeCode.Double)
-                        : IsSimdUnary(op);
+            => op switch
+            {
+                UnaryOp.Sign => DirectILKernelGenerator.CanUseSimd(t),
+                _ when IsRoundingOp(op) => DirectILKernelGenerator.RoundingVectorSimdAvailable(op, t),
+                UnaryOp.Exp or UnaryOp.Exp2 or UnaryOp.Log or UnaryOp.Sin or UnaryOp.Cos or UnaryOp.Tanh
+                    => DirectILKernelGenerator.NumPyFloatKernelSimdAvailable(op, t),
+                // Integer reciprocal uses scalar division with a sentinel for zero.
+                UnaryOp.Reciprocal => t is NPTypeCode.Single or NPTypeCode.Double,
+                _ => IsSimdUnary(op)
+            };
 
         // Structural SIMD set used by the type-independent HasSimd. The rounding family
         // (Floor/Ceil/Round/Truncate) is gated per type+runtime by IsSimdUnaryAt instead, so it is

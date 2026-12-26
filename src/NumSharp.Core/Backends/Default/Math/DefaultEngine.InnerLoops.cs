@@ -152,7 +152,7 @@ namespace NumSharp.Backends
                     // arctan2(0, x) of an x without a sign is 0.
                     return input is NPTypeCode.Boolean or NPTypeCode.Byte or NPTypeCode.UInt16 or NPTypeCode.Char or NPTypeCode.UInt32 or NPTypeCode.UInt64
                         ? new StagedLoop((at, _, n, _) => NativeMemory.Clear(at[1], (nuint)(n * to)), 0, from, to).InnerLoop
-                        : new StagedLoop((at, _, n, _) => RealSign.Angle(input, at[0], at[1], n), 0, from, to).InnerLoop;
+                        : new StagedLoop((at, _, n, _) => DirectILKernelGenerator.RealAngle(input, at[0], at[1], n), 0, from, to).InnerLoop;
                 case UnaryOp.Reciprocal when IsNumPyIntegerKind(input):
                     return input == output || (input == NPTypeCode.Boolean && output == NPTypeCode.SByte)
                         ? new StagedLoop((at, _, n, _) => IntegerReciprocals(input, at[0], at[1], n), 0, from, to).InnerLoop
@@ -536,7 +536,7 @@ namespace NumSharp.Backends
                 bool better = op switch
                 {
                     UnaryOp.BitwiseCount => true,
-                    UnaryOp.Sign when input == output => input == NPTypeCode.Half || RealSign.Kernel(input) is not null,
+                    UnaryOp.Sign when input == output => input is NPTypeCode.Half or NPTypeCode.Char || DirectILKernelGenerator.CanUseUnarySimd(key),
                     // Float16's own bit kernels (DirectILKernelGenerator.GetUnaryKernel) and its tables.
                     _ when input == NPTypeCode.Half => output == input && (HalfUnaryLookup.For(op) is not null || op is UnaryOp.Conjugate or UnaryOp.Negate
                         or UnaryOp.Abs or UnaryOp.Fabs or UnaryOp.Floor or UnaryOp.Ceil or UnaryOp.Truncate or UnaryOp.Round or UnaryOp.Spacing),
