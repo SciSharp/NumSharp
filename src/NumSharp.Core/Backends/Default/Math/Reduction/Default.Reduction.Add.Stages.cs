@@ -20,6 +20,9 @@ using NumSharp.Backends.Iteration;
 //     that is -0.0 comes out of the first stage as +0.0, which changes nothing: the output starts from +0.0 and adding either leaves it.
 //   * the maximum and the minimum, one axis at a time as for integers. Of floats the order shows in which NaN survives and in the sign of a
 //     zero, so a result with a NaN goes back to the walk, and one with a zero does when the operand holds a -0.0 at all.
+//
+// Neighbouring reduced axes that are one run of memory are one axis first (MergeNeighbours): the height and the width of an image in planes. The
+// loops over one axis are the best there are, and two stages over the two of them took up to twenty times longer than the walk's one.
 // =============================================================================
 
 namespace NumSharp.Backends
@@ -74,7 +77,8 @@ namespace NumSharp.Backends
             if (IsOrderFreeSum(type, loop, count))
             {
                 // Outermost first. An axis that is gone moves the ones behind it forward.
-                NDArray current = input;
+                NDArray current = MergeNeighbours(input, flags, out bool[] reduced);
+                (dims, steps, nd) = (current.Shape.dimensions, current.Shape.strides, reduced.Length);
                 Span<bool> gone = stackalloc bool[nd];
                 gone.Clear();
                 while (true)
@@ -84,7 +88,7 @@ namespace NumSharp.Backends
                     {
                         if (gone[d])
                             continue;
-                        if (flags[d] && (next < 0 || Math.Abs(steps[d]) > Math.Abs(steps[next])))
+                        if (reduced[d] && (next < 0 || Math.Abs(steps[d]) > Math.Abs(steps[next])))
                             (next, place) = (d, at);
                         at++;
                     }
@@ -100,9 +104,14 @@ namespace NumSharp.Backends
 
             // Integers whose sum leaves what float64 holds exactly: NumPy rounds each on its way into the iterator's buffer and adds row after
             // row to a few kept columns, which is the slab's loop over the rounded numbers. With the innermost axis reduced its buffers cut
-            // the pairwise sums, and only the walk knows where.
+            // the pairwise sums, and only the walk knows where. The cast is made only for what the slab's loop is sure to take.
             if (loop == NPTypeCode.Double && IntegerMaxMagnitude(type) >= 0)
-                return NumPySlabReduce.TrySum(Cast(input, NPTypeCode.Double, copy: true), result, flags, keepdims);
+            {
+                for (int d = 0; d < nd; d++)
+                    if (flags[d] && dims[d] > 1 && steps[d] is >= -1 and <= 1)
+                        return false;
+                return result.size * sizeof(double) <= NumPySlabReduce.MostBytes && NumPySlabReduce.TrySum(Cast(input, NPTypeCode.Double, copy: true), result, flags, keepdims);
+            }
 
             if (type != loop || loop is not (NPTypeCode.Single or NPTypeCode.Double) || HasReversedOrBroadcastAxis(shape))
                 return false;
@@ -131,6 +140,30 @@ namespace NumSharp.Backends
         }
 
         /// <summary>
+        ///     A view of an array in which reduced axes that lie beside each other and go on in memory where the inner one ends are one axis.
+        /// </summary>
+        /// <param name="a">The array.</param>
+        /// <param name="flags">Per axis, whether it is reduced.</param>
+        /// <param name="merged">Receives the same for the view's axes.</param>
+        /// <returns>The view, or <paramref name="a"/> itself when nothing can be merged. The kept axes are the same in both.</returns>
+        private static NDArray MergeNeighbours(NDArray a, bool[] flags, out bool[] merged)
+        {
+            Shape shape = a.Shape;
+            int nd = flags.Length, n = 0;
+            long[] dims = new long[nd], steps = new long[nd];
+            merged = new bool[nd];
+            for (int d = 0; d < nd; d++)
+                if (flags[d] && n > 0 && merged[n - 1] && steps[n - 1] == shape.dimensions[d] * shape.strides[d])
+                    (dims[n - 1], steps[n - 1]) = (dims[n - 1] * shape.dimensions[d], shape.strides[d]);
+                else
+                    (dims[n], steps[n], merged[n++]) = (shape.dimensions[d], shape.strides[d], flags[d]);
+            if (n == nd)
+                return a;
+            Array.Resize(ref merged, n);
+            return new NDArray(a.Storage.Alias(new Shape(dims[..n], steps[..n], shape.offset, shape.bufferSize))) { TensorEngine = a.TensorEngine };
+        }
+
+        /// <summary>
         ///     The maximum or the minimum over several axes in stages, where that gives the bits of NumPy's one walk (see the file header).
         /// </summary>
         /// <param name="a">The array.</param>
@@ -156,7 +189,8 @@ namespace NumSharp.Backends
             if (NumPySlabReduce.Disabled || axes < 2 || a.size < StagedSumMinimum || !NumPyMinMaxReduce.Supports(type) || inexact && !dense)
                 return null;
 
-            NDArray current = a;
+            NDArray current = MergeNeighbours(a, flags, out bool[] reduced);
+            (dims, steps, nd) = (current.Shape.dimensions, current.Shape.strides, reduced.Length);
             Span<bool> gone = stackalloc bool[nd];
             gone.Clear();
             while (true)
@@ -166,7 +200,7 @@ namespace NumSharp.Backends
                 {
                     if (gone[d])
                         continue;
-                    if (flags[d] && (next < 0 || Math.Abs(steps[d]) > Math.Abs(steps[next])))
+                    if (reduced[d] && (next < 0 || Math.Abs(steps[d]) > Math.Abs(steps[next])))
                         (next, place) = (d, at);
                     at++;
                 }

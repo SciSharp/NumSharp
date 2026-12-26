@@ -311,7 +311,8 @@ one row to the result at a time, which for ten numbers is a call, a load and a s
   NumPy's walk (`NumPyReduceIterator`), where that gives the same bits: integer sums, their float64 sums while
   `count * max|x| <= 2^53` (`IsOrderFreeSum`), and float sums whose innermost run of memory is reduced (NumPy adds the pairwise sum
   of each run: the runs first, then their sums in the iterator's order). The mean of the pixels of a (512, 512, 3) uint8 image:
-  0.16 ms, was 13. Integers whose float64 sum may leave 2^53 are rounded first, as NumPy's buffer does, and summed by
+  0.16 ms, was 13. Neighbouring reduced axes that are one run of memory are merged into one axis first (`MergeNeighbours`): as two
+  stages they took longer than the walk. Integers whose float64 sum may leave 2^53 are rounded first, as NumPy's buffer does, and summed by
   `NumPySlabReduce` while the innermost axis is kept. Everything else (such sums with the innermost axis reduced, whose pairwise runs
   NumPy's buffers cut; stepped or reversed floats) keeps the walk.
 - The bits that depend on the order go back to the older routes: a result that is NaN (which payload survives), and an extreme
