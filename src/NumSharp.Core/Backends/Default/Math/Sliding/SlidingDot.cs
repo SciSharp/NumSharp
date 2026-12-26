@@ -180,7 +180,7 @@ namespace NumSharp.Backends
         /// <param name="n2">Kernel length.</param>
         /// <param name="mode">The mode.</param>
         /// <returns>The number of output elements.</returns>
-        internal static long SlidingOutputLength(long n1, long n2, SlidingMode mode) => mode switch
+        private static long SlidingOutputLength(long n1, long n2, SlidingMode mode) => mode switch
         {
             SlidingMode.Valid => n1 - n2 + 1,
             SlidingMode.Same => n1,
@@ -323,7 +323,7 @@ namespace NumSharp.Backends
         // complex kernel, falls to the cblas dotfunc. The managed outer-vec middle reproduces that
         // sequential sum bit-for-bit, so at or below this the managed path already matches NumPy without
         // a backend — this is the boundary above which the ISlidingDotBackend route takes over.
-        internal const long SmallCorrelateMaxKernel = 11;
+        private const long SmallCorrelateMaxKernel = 11;
 
         // --------------------------------------------------------------------------------------
         //  Byte-parity BLAS path — float32 / float64 / complex128 when a byte-parity backend is
@@ -753,7 +753,7 @@ namespace NumSharp.Backends
         ///     2.4.2 loads: <c>scipy_cblas_zdotu_sub64_</c> on 1..8-term operands). Neither Roslyn nor the JIT folds a
         ///     floating-point <c>x * 0.0</c> (it is not an identity under IEEE rules), and the unit tests pin the NaN.
         /// </remarks>
-        internal static Complex ZdotuResult(double re, double im)
+        private static Complex ZdotuResult(double re, double im)
         {
             double sum0 = 0, sum1 = 0;   // CDOUBLE_dot's `sum += tmp` over its one chunk
             sum0 += re + im * 0.0;

@@ -37,7 +37,7 @@ namespace NumSharp.Backends.Strings
     internal static unsafe class NDVStringCasting
     {
         /// <summary>NumPy's text when an NA element meets a numeric target (<c>load_non_nullable_string</c>).</summary>
-        internal const string MissingDataText = "Arrays with missing data cannot be converted to a non-nullable type";
+        private const string MissingDataText = "Arrays with missing data cannot be converted to a non-nullable type";
 
         /// <summary>
         ///     <c>dst[...] = src</c> where exactly one of the two storages holds <c>StringDType</c> text: the source broadcasts
@@ -748,7 +748,7 @@ namespace NumSharp.Backends.Strings
         /// </summary>
         /// <param name="run">The run body.</param>
         /// <returns>The loop; it ignores <c>auxdata</c> (the run captures what it needs).</returns>
-        internal static NDInnerLoopFunc AsLoop(RunAction run)
+        private static NDInnerLoopFunc AsLoop(RunAction run)
             => (ptrs, strides, count, aux) => run((byte*)ptrs[0], strides[0], (byte*)ptrs[1], strides[1], count);
 
         // ---------------------------------------------------------------------------------------------

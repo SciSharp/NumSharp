@@ -23,7 +23,7 @@ namespace NumSharp.Backends
         /// <returns>True when the operand cannot move the K layout away from C.</returns>
         /// <remarks>O(1) through the cached flags for the common C-contiguous operand; one pass over the axes otherwise (no
         ///     allocation, linear at any rank).</remarks>
-        internal static bool IsKOrderCVoter(in Shape s)
+        private static bool IsKOrderCVoter(in Shape s)
         {
             if (s.IsScalar || s.size <= 1 || s.IsContiguous)
                 return true;
@@ -52,7 +52,7 @@ namespace NumSharp.Backends
         /// <param name="a">The first operand's shape.</param>
         /// <param name="b">The second operand's shape.</param>
         /// <returns>True when <see cref="TryKOrderPlan"/> has to be asked.</returns>
-        internal static bool MayNeedKOrder(in Shape a, in Shape b)
+        private static bool MayNeedKOrder(in Shape a, in Shape b)
             => (a.NDim > 1 || b.NDim > 1) && !(IsKOrderCVoter(a) && IsKOrderCVoter(b));
 
         /// <summary>
@@ -76,7 +76,7 @@ namespace NumSharp.Backends
         ///     loop's allocation), so their K-order step skips exactly these sets; every other non-C set - a broadcast F
         ///     set, an F set with a cast input - is NpyIter's, whose extent-1 strides only the plan reproduces.
         /// </remarks>
-        internal static bool TrivialLoopLaysOut(NDArray a, NDArray b, bool aCasts, bool bCasts, out bool fortran)
+        private static bool TrivialLoopLaysOut(NDArray a, NDArray b, bool aCasts, bool bCasts, out bool fortran)
         {
             fortran = false;
             var sa = a.Shape;
@@ -98,7 +98,7 @@ namespace NumSharp.Backends
         /// <param name="fortran">When this returns true: whether the trivial loop allocates F (else C).</param>
         /// <returns>True when the trivial loop runs: a 0-d or 1-D input, or a C- or F-contiguous, aligned input read in its
         ///     own dtype.</returns>
-        internal static bool TrivialLoopLaysOut(NDArray x, bool xCasts, out bool fortran)
+        private static bool TrivialLoopLaysOut(NDArray x, bool xCasts, out bool fortran)
         {
             fortran = false;
             var s = x.Shape;
@@ -300,7 +300,7 @@ namespace NumSharp.Backends
         /// <returns>A fresh, dense array of <paramref name="x"/>'s dims in <paramref name="to"/>.</returns>
         /// <remarks>Unsafe casting, as astype: the callers have already decided the cast (bool → the int64 accumulator of
         ///     the scans, a real dtype → np.angle's float64).</remarks>
-        internal static NDArray CastInUfuncLayout(NDArray x, NPTypeCode to)
+        private static NDArray CastInUfuncLayout(NDArray x, NPTypeCode to)
         {
             Shape layout = TryKOrderPlan(x.Shape.dimensions, new[] { x.Shape }, out var kLayout, out _)
                 ? kLayout
@@ -338,7 +338,7 @@ namespace NumSharp.Backends
         /// <returns>The route's result in NumPy's layout: the trivial loop's plain C / F when it runs, else NpyIter's.</returns>
         /// <exception cref="IncorrectShapeException">The operands do not broadcast (raised before the route runs, with the
         ///     broadcast's text, only when the K order has to be computed).</exception>
-        internal NDArray KOrderBinary<TState>(NDArray a, NDArray b, TState state, Func<TState, NDArray, NDArray, NDArray> compute,
+        private NDArray KOrderBinary<TState>(NDArray a, NDArray b, TState state, Func<TState, NDArray, NDArray, NDArray> compute,
             bool aCasts, bool bCasts)
         {
             if (MayNeedKOrder(a.Shape, b.Shape))
@@ -379,7 +379,7 @@ namespace NumSharp.Backends
         /// <returns>The route's two results in NumPy's layout.</returns>
         /// <exception cref="IncorrectShapeException">The operands do not broadcast (raised before the route runs, only when
         ///     the K order has to be computed).</exception>
-        internal (NDArray, NDArray) KOrderBinaryPair<TState>(NDArray a, NDArray b, TState state,
+        private (NDArray, NDArray) KOrderBinaryPair<TState>(NDArray a, NDArray b, TState state,
             Func<TState, NDArray, NDArray, (NDArray, NDArray)> compute)
         {
             if (MayNeedKOrder(a.Shape, b.Shape))
@@ -412,7 +412,7 @@ namespace NumSharp.Backends
         /// </summary>
         /// <param name="pair">The two FRESH results of the route (never a caller's out=).</param>
         /// <returns>The pair, each 0-d member made the read-only scalar.</returns>
-        internal static (NDArray, NDArray) ReturnPair((NDArray, NDArray) pair)
+        private static (NDArray, NDArray) ReturnPair((NDArray, NDArray) pair)
             => (pair.Item1.PyArray_Return(), pair.Item2.PyArray_Return());
 
         /// <summary>
@@ -431,7 +431,7 @@ namespace NumSharp.Backends
         /// <returns>The route's two results in NumPy's layout.</returns>
         /// <remarks>Only for FRESH outputs: a caller's <c>out=</c> keeps its own layout, so the routes call themselves
         ///     directly then.</remarks>
-        internal (NDArray, NDArray) KOrderUnaryPair<TState>(NDArray x, NDArray where, TState state,
+        private (NDArray, NDArray) KOrderUnaryPair<TState>(NDArray x, NDArray where, TState state,
             Func<TState, NDArray, NDArray, (NDArray, NDArray)> compute)
         {
             bool maskVotes = where is not null && !IsKOrderCVoter(where.Shape);
@@ -492,7 +492,7 @@ namespace NumSharp.Backends
         ///     <paramref name="x"/> the caller must dispose (it shares <paramref name="x"/>'s buffer and keeps it alive).</returns>
         /// <remarks>Only views are made, never copies: a dense permuted operand comes out C-contiguous, so the kernel that
         ///     runs over it walks memory in order — the reason this route is not slower than NumPy's own K-order walk.</remarks>
-        internal NDArray IntoKOrder(NDArray x, int nd, int[] perm)
+        private NDArray IntoKOrder(NDArray x, int nd, int[] perm)
         {
             if (x.ndim == 0)
                 return null;

@@ -18,6 +18,20 @@ namespace NumSharp.Backends.Kernels
 {
     public static partial class DirectILKernelGenerator
     {
+        // NumPy's HALF_log domain result is 0xfe00 for negative nonzero
+        // numbers, including -inf. Half.Log instead returns 0x7e00 on
+        // Linux .NET 8. Keep the two zero signs and preserve NaN payloads.
+        [MethodImpl(OptimizeAndInline)]
+        private static Half LogHalfNumPy(Half h)
+        {
+            ushort bits = BitConverter.HalfToUInt16Bits(h);
+            if (bits is > 0x8000 and <= 0xfc00)
+                return BitConverter.UInt16BitsToHalf(0xfe00);
+            if ((bits & 0x7fff) > 0x7c00)
+                return BitConverter.UInt16BitsToHalf((ushort)(bits | 0x0200));
+            return Half.Log(h);
+        }
+
         /// <summary>
         /// One element of NumPy's <c>HALF_arctan2</c>: both halves widened to float32 bit for bit, the CRT's <c>atan2f</c>
         /// (<see cref="MathF.Atan2(float, float)"/> calls the same UCRT function NumPy's float32 loop does), then NumPy's
@@ -48,7 +62,7 @@ namespace NumSharp.Backends.Kernels
         /// sign of <c>x</c> over its whole real domain <c>(-1, inf)</c>, so this is exact there.
         /// </remarks>
         [MethodImpl(OptimizeAndInline)]
-        internal static Half Log1pHalfNumPy(Half h)
+        private static Half Log1pHalfNumPy(Half h)
         {
             ushort bits = BitConverter.HalfToUInt16Bits(h);
             // A NaN passes through log1pf untouched; widening and narrowing it changes nothing, so return the bits.
@@ -79,7 +93,7 @@ namespace NumSharp.Backends.Kernels
         /// (3 differences, the double-rounding at <c>0x11A8</c> among them), which is why this route rounds once.
         /// </remarks>
         [MethodImpl(OptimizeAndInline)]
-        internal static Half Expm1HalfNumPy(Half h)
+        private static Half Expm1HalfNumPy(Half h)
         {
             ushort bits = BitConverter.HalfToUInt16Bits(h);
             if ((bits & 0x7FFF) > 0x7C00)

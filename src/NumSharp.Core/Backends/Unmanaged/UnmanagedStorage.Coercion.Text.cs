@@ -526,7 +526,7 @@ namespace NumSharp.Backends
         /// <param name="value">A collected value: a <see cref="string"/>, a <c>byte[]</c>, or anything else.</param>
         /// <returns>The items of the sequence (empty for an empty text), or null when the value is an element there: a text
         ///     of exactly one character or byte, or any value that is no text.</returns>
-        internal static object[] CharacterSequence(object value)
+        private static object[] CharacterSequence(object value)
         {
             switch (value)
             {

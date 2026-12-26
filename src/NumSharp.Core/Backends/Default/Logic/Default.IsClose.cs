@@ -1,4 +1,6 @@
 ﻿using NumSharp.Generic;
+using NumSharp.Backends.Iteration;
+using NumSharp.Backends.Kernels;
 
 namespace NumSharp.Backends
 {
@@ -65,6 +67,21 @@ namespace NumSharp.Backends
         {
             // NumPy promotes y with a weak Python float first (text refuses), then a string x meets subtract with no loop.
             Strings.NDStringUfuncs.ThrowIfIsClose(a, b);
+            var path = GetClosePath(a, b);
+            if (path != ClosePath.Composed)
+            {
+                // Keep NumPy's result[()] view, including its order and ownership flags.
+                var shape = path == ClosePath.Iterator
+                    ? CloseScan.MaskShape(a, b)
+                    : NDIter.CopyAsShape(a.ndim == 0 ? b.Shape : a.Shape, 'K');
+                var mask = NDArray.ForOverwrite(NPTypeCode.Boolean, shape, this);
+                if (path == ClosePath.Iterator)
+                    CloseScan.RunViews(a, b, rtol, atol, equal_nan, mask);
+                else
+                    CloseScan.Run(a, b, rtol, atol, equal_nan, mask);
+                return mask.ndim == 0 ? mask.PyArray_Return().AsGeneric<bool>() : mask.MakeGeneric<bool>();
+            }
+
             // NumPy implementation (from numpy/_core/numeric.py):
             // result = (less_equal(abs(x - y), atol + rtol * abs(y))
             //           & isfinite(y)
@@ -99,10 +116,11 @@ namespace NumSharp.Backends
             NDArray y, tolerance;
             if (b.WasPythonLiteral)
             {
-                // `atol + rtol * abs(y)` of a Python y is Python arithmetic: a Python float, weak against x like y itself.
+                // `atol + rtol * abs(y)` of a Python y is Python arithmetic: a Python float, weak against x like y itself. Python's
+                // abs of a complex number is the C library's hypot.
                 object value = b.Storage.GetAtIndex(0);
                 double magnitude = value is System.Numerics.Complex z
-                    ? System.Numerics.Complex.Abs(z)
+                    ? Utilities.NDHypotMath.Hypot(z.Real, z.Imaginary)
                     : System.Math.Abs(Utilities.Converts.ToDouble(value));
                 // float(y) for an int literal; a float / complex literal is its own Python scalar already.
                 y = value is System.Numerics.Complex || b.typecode is NPTypeCode.Double or NPTypeCode.Single
@@ -133,22 +151,53 @@ namespace NumSharp.Backends
             // Combine: (within tolerance & y finite) | exact equality
             var toleranceMet = withinTolerance & yFinite;
 
-            // MakeGeneric<bool>() returns a typed alias that takes its own reference on the combined
-            // array's buffer: the weaver yields the alias, and releasing the backing temp with the rest
-            // of the scope leaves the returned buffer alive.
-            if (!equal_nan)
-            {
-                var close = toleranceMet | exactEqual;
-                return close.MakeGeneric<bool>();
-            }
+            var close = toleranceMet | exactEqual;
+            if (equal_nan)
+                close = close | (IsNan(x) & IsNan(y));
 
-            // Handle NaN comparison if requested: result | (isnan(x) & isnan(y))
-            var toleranceClose = toleranceMet | exactEqual;
-            var nanX = IsNan(x);
-            var nanY = IsNan(y);
-            var bothNan = nanX & nanY;
-            var close2 = toleranceClose | bothNan;
-            return close2.MakeGeneric<bool>();
+            // NumPy's result[()] is a view for arrays but an owned, immutable scalar for 0-d.
+            return close.ndim == 0 ? close.PyArray_Return().AsGeneric<bool>() : close.MakeGeneric<bool>();
+        }
+
+        private enum ClosePath { Composed, Dense, Iterator }
+
+        private ClosePath GetClosePath(NDArray a, NDArray b)
+        {
+            if (a.size == 0 || b.size == 0 || GetType() != typeof(DefaultEngine) ||
+                b.TensorEngine.GetType() != typeof(DefaultEngine))
+                return ClosePath.Composed;
+            if (!a.typecode.IsNumerical() || !b.typecode.IsNumerical())
+                return ClosePath.Composed;
+            if (a.ndim > 0 && b.ndim > 0 && InexactPromote(a.typecode) == InexactPromote(b.typecode)
+                && CloseScan.SameLayout(a, b))
+                return ClosePath.Dense;
+            if ((a.ndim == 0) != (b.ndim == 0) && a.typecode == b.typecode &&
+                a.typecode is NPTypeCode.Half or NPTypeCode.Double)
+            {
+                var array = a.ndim == 0 ? b : a;
+                if (array.Shape.IsContiguous || array.Shape.IsFContiguous)
+                    return ClosePath.Dense;
+            }
+            // The operator composition needs generated kernels. Diagnostic
+            // runs with generation disabled can still use the iterator.
+            if (a.typecode == NPTypeCode.Decimal && InexactPromote(b.typecode) == NPTypeCode.Double &&
+                DirectILKernelGenerator.Enabled)
+            {
+                // A Decimal outer broadcast amortizes casting the two inputs
+                // before expanding them. Repeating the cast for every pair lost.
+                if (!BroadcastsInto(a.Shape, b.Shape) && !BroadcastsInto(b.Shape, a.Shape))
+                    return ClosePath.Composed;
+                // The paired size sweep also ruled out medium Decimal pairs
+                // and scalar references. A narrow reference still benefits
+                // from fusing its separately rounded tolerance.
+                const int smallDecimal = 1_024;
+                long size = System.Math.Max(a.size, b.size);
+                if (size > smallDecimal && size < CloseScan.LargeCast &&
+                    (b.typecode == NPTypeCode.Decimal || b.ndim == 0))
+                    return ClosePath.Composed;
+            }
+            // Leave broadcast failures to the original operators.
+            return Shape.AreBroadcastable(a.Shape, b.Shape) ? ClosePath.Iterator : ClosePath.Composed;
         }
 
         /// <summary>

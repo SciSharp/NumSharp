@@ -72,7 +72,7 @@ namespace NumSharp.Backends.Kernels
     public static partial class DirectILKernelGenerator
     {
         /// <summary>The emitted outer walkers, one per element width (1, 2, 4, 8, 16 bytes).</summary>
-        internal static readonly ConcurrentDictionary<int, MaskedAssignKernel> _maskedAssignCache = new();
+        private static readonly ConcurrentDictionary<int, MaskedAssignKernel> _maskedAssignCache = new();
 
         /// <summary>
         /// The masked-assign kernel for elements of <paramref name="elementSize"/> bytes, emitted on first use.
@@ -374,7 +374,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="shape">See <see cref="MaskedAssignKernel"/>.</param>
         /// <param name="ndim">See <see cref="MaskedAssignKernel"/>.</param>
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="elementSize"/> is not one of the five widths.</exception>
-        internal static unsafe void MaskedAssignFallback(
+        private static unsafe void MaskedAssignFallback(
             int elementSize, byte* src, byte* dst, byte* mask,
             long* srcStrides, long* dstStrides, long* maskStrides, long* shape, int ndim)
         {
@@ -489,7 +489,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="elementSize">The element width in bytes (at least 1).</param>
         /// <returns>The lane width: 16, 8, 4, 2 or 1.</returns>
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="elementSize"/> is not positive.</exception>
-        internal static int MaskedAssignLaneWidth(int elementSize)
+        private static int MaskedAssignLaneWidth(int elementSize)
         {
             if (elementSize <= 0)
                 throw new ArgumentOutOfRangeException(nameof(elementSize), elementSize.ToString(CultureInfo.InvariantCulture), "element width must be positive");
@@ -579,7 +579,7 @@ namespace NumSharp.Backends.Kernels
         /// even for an overlapping 1-D run.
         /// </remarks>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal static unsafe void MaskedAssignRun<T>(
+        private static unsafe void MaskedAssignRun<T>(
             byte* src, long srcStride, byte* dst, long dstStride, byte* mask, long maskStride, long n)
             where T : unmanaged
         {
@@ -848,7 +848,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="maskStride">The mask byte stride (0: one byte decides the run).</param>
         /// <param name="n">The number of elements.</param>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal static unsafe void MaskedAssignRun16(
+        private static unsafe void MaskedAssignRun16(
             byte* src, long srcStride, byte* dst, long dstStride, byte* mask, long maskStride, long n)
         {
             if (maskStride == 0)

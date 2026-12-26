@@ -112,6 +112,9 @@ to `NumSharp.NDMatrix` (all members but `ctypes` / `dump` / `dumps`, which ndarr
     own Python code, NumSharp does not reproduce it: gaps MO02 to MO05, `np.linalg.vector_norm(m)` (an array of `|x|` in
     NumPy), `np.average(m, axis=1, weights=ndarray)` (an N × N matrix in NumPy), `np.apply_along_axis` when `func1d`
     depends on the slice's rank (NumPy hands it a 1 × N matrix).
+  - `np.evaluate` reads the class itself (`[SubclassAware]`): its operands sit inside the expression, where a woven prologue
+    cannot see them (`evaluate.md`, Typing). Its `*` is the matrix product where the VALUE of an operand is a matrix, as in NumPy;
+    the statement's goes by the static type.
   - Cost: plain arrays pay one or two exact type tests per operand; a matrix operand pays the subclass path (the scope,
     the plain views, the second call, the matrix view), the same order as the `NDMatrix` operators.
 
@@ -162,7 +165,8 @@ to `NumSharp.NDMatrix` (all members but `ctypes` / `dump` / `dumps`, which ndarr
 
 - `*` and `**` (`NDMatrix.Operators.cs`): `m * x` is `np.dot(m, asmatrix(x))` (a 1-d `x` becomes a ROW), `x * m` is
   `np.dot(x, m)`. Each binary operator has five forms (matrix/matrix, matrix/array, array/matrix, matrix/object,
-  object/matrix).
+  object/matrix). The shifts lack the last two orders: C# lets only NDArray declare `array << matrix`, and an overload for a
+  matrix there would take `array << 2` over (a number converts to both), so NDArray's shift finds the matrix at run time.
 - Scaling is `np.dot`'s scalar route: the dtype is `promote_types` of both operands (not the weak-scalar ufunc rule).
   For float32 / float64 / complex128 the result is a new C-contiguous owner and each element is `0 + scalar * x`, so a
   product of -0.0 is +0.0 (`?axpy` into zeros), except a one-element result (the direct product keeps -0.0). Every other

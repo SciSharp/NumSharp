@@ -95,7 +95,7 @@ namespace NumSharp.Backends
         ///     where NumPy's sort compares an NA (<see cref="UniqueVString"/>).</exception>
         /// <exception cref="NotSupportedException">A dtype no route serves (none of the 15 numeric dtypes or the three
         ///     text dtypes reaches it).</exception>
-        internal NDArray[] UniqueCompute(
+        private NDArray[] UniqueCompute(
             NDArray a,
             bool return_index,
             bool return_inverse = false,
@@ -141,6 +141,12 @@ namespace NumSharp.Backends
                     return uniqueAxisKwargs(a, resolved, return_index, return_inverse, return_counts, equal_nan);
             }
 
+            if (axis is null && !return_index && !return_inverse && !return_counts &&
+                TryDistinctInput(a, out var representatives))
+            {
+                using (representatives)
+                    return uniqueFlatKwargs(representatives, false, false, false, equal_nan);
+            }
             var outputs = uniqueFlatKwargs(a, return_index, return_inverse, return_counts, equal_nan);
             if (return_inverse)
                 ReshapeFlatInverseToInput(a, outputs, return_index ? 2 : 1);
@@ -159,7 +165,7 @@ namespace NumSharp.Backends
         ///     bounds for array of dimension 1</c>; a 0-d array refuses every axis).</exception>
         /// <exception cref="TypeError">A <c>StringDType</c> array of two or more dimensions with an axis (see
         ///     <see cref="ThrowIfVStringUnique"/>).</exception>
-        internal static void ThrowIfTextUnique(NDArray a, int? axis)
+        private static void ThrowIfTextUnique(NDArray a, int? axis)
         {
             // StringDType first: IsString refuses it loudly (its callers are fixed-width routes).
             if (Backends.Strings.NDStringUfuncs.IsVString(a))
@@ -245,7 +251,49 @@ namespace NumSharp.Backends
             if (Backends.Strings.NDStringUfuncs.IsVString(x) || Backends.Strings.NDStringUfuncs.IsString(x))
                 return UniqueCompute(x, return_index: false, return_inverse: false, return_counts: false, axis: null, equal_nan: false,
                                sorted: false)[0];
+            if (TryDistinctInput(x, out var representatives))
+            {
+                using (representatives)
+                    return uniqueValuesFast(representatives);
+            }
             return uniqueValuesFast(x);
+        }
+
+        // A values-only unique can omit repetitions introduced by a zero
+        // stride. Keep the full sort when NaN multiplicity or the choice of
+        // representation among equal keys (zero signs, decimal scales) matters.
+        private static unsafe bool TryDistinctInput(NDArray a, out NDArray compact)
+        {
+            compact = null;
+            if (!a.Shape.IsBroadcasted || a.size < 1024 || a.ndim is not (1 or 2)) return false;
+            var s = a.Shape;
+            int axis = s.strides[0] == 0 ? 0 : 1;
+            if (axis >= a.ndim || s.strides[axis] != 0 || s.dimensions[axis] < 4) return false;
+            bool single = a.ndim == 1 || s.strides[1 - axis] == 0;
+            if (a.typecode == NPTypeCode.Decimal && !single) return false;
+            long n = single ? 1 : s.dimensions[1 - axis];
+            long stride = single ? 0 : s.strides[1 - axis];
+            if (a.typecode is NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Double or
+                NPTypeCode.Complex or NPTypeCode.Boolean)
+            {
+                byte* p = (byte*)a.Address + s.offset * a.itemsize;
+                for (long i = 0; i < n; i++, p += stride * a.itemsize)
+                {
+                    bool ambiguous = a.typecode switch
+                    {
+                        NPTypeCode.Half => Half.IsNaN(*(Half*)p) || *(ushort*)p == 0x8000,
+                        NPTypeCode.Single => float.IsNaN(*(float*)p) || *(uint*)p == 0x80000000,
+                        NPTypeCode.Double => Ambiguous((double*)p),
+                        NPTypeCode.Complex => Ambiguous((double*)p) || Ambiguous((double*)p + 1),
+                        _ => *p > 1
+                    };
+                    if (ambiguous) return false;
+                }
+            }
+            compact = a.ndim == 1 ? a[":1"] : single ? a["0,:1"] : axis == 0 ? a["0,:"] : a[":,0"];
+            return true;
+
+            static bool Ambiguous(double* x) => double.IsNaN(*x) || *(ulong*)x == 0x8000000000000000;
         }
 
         /// <summary>
@@ -279,19 +327,12 @@ namespace NumSharp.Backends
         /// <returns>[values, inverse_indices]; the inverse has <paramref name="x"/>'s shape.</returns>
         /// <exception cref="ValueError">A <c>StringDType</c> operand whose sort compares a None-like NA.</exception>
         /// <exception cref="MemoryError">A corrupt <c>StringDType</c> cell (NumPy's <c>MemoryError</c> text).</exception>
-        /// <remarks>Owns its scope (a public entry since the plan's phase PE). The flat inverse that the reshape views is
-        ///     not returned, so the scope disposes it at this method's return (np.unique_inverse's scope did, before);
-        ///     the view holds its own reference and keeps the buffer alive.</remarks>
+        /// <remarks>UniqueCompute already returns the inverse as a view of the input's shape, including
+        ///     scalar and empty operands. The engine scope yields that view with the other requested arrays.</remarks>
         [NDScoped]
         public override NDArray[] UniqueInverse(NDArray x)
-        {
-            // NumPy sorts text: text of every class computes in UniqueCompute below (this guard refuses only StringDType's
-            // structured axis path, which no axis-less call reaches).
-            ThrowIfTextUnique(x, null);
-            var r = UniqueCompute(x, return_index: false, return_inverse: true, return_counts: false,
-                            axis: null, equal_nan: false);
-            return new[] { r[0], ReshapeInverseToInput(r[1], x) };
-        }
+            => UniqueCompute(x, return_index: false, return_inverse: true, return_counts: false,
+                             axis: null, equal_nan: false);
 
         /// <summary>
         ///     DefaultEngine's <see cref="TensorEngine.UniqueAll"/>: <c>np.unique_all</c>'s statements after its class
@@ -302,32 +343,11 @@ namespace NumSharp.Backends
         /// <returns>[values, indices, inverse_indices, counts]; the inverse has <paramref name="x"/>'s shape.</returns>
         /// <exception cref="ValueError">A <c>StringDType</c> operand whose sort compares a None-like NA.</exception>
         /// <exception cref="MemoryError">A corrupt <c>StringDType</c> cell (NumPy's <c>MemoryError</c> text).</exception>
-        /// <remarks>Owns its scope (a public entry since the plan's phase PE). The flat inverse that the reshape views is
-        ///     not returned, so the scope disposes it at this method's return (np.unique_all's scope did, before); the
-        ///     view holds its own reference and keeps the buffer alive.</remarks>
+        /// <remarks>UniqueCompute already returns the inverse as a view of the input's shape, including
+        ///     scalar and empty operands. The engine scope yields that view with the other requested arrays.</remarks>
         [NDScoped]
         public override NDArray[] UniqueAll(NDArray x)
-        {
-            // NumPy sorts text: text of every class computes in UniqueCompute below (this guard refuses only StringDType's
-            // structured axis path, which no axis-less call reaches).
-            ThrowIfTextUnique(x, null);
-            var r = UniqueCompute(x, return_index: true, return_inverse: true, return_counts: true,
-                            axis: null, equal_nan: false);
-            return new[] { r[0], r[1], ReshapeInverseToInput(r[2], x), r[3] };
-        }
-
-        /// <summary>
-        ///     Reshapes the flat inverse-index array to the ORIGINAL input shape, matching NumPy's
-        ///     <c>inv_idx.reshape(ar.shape)</c> so the input can be reconstructed with
-        ///     <c>np.take(values, inverse_indices)</c>. The underlying kwargs path already yields the
-        ///     input shape for ndim ≥ 1; a 0-d input needs its <c>()</c> scalar shape restored (the flat
-        ///     path returns it as <c>(1,)</c>). Reshape is a zero-copy view over the freshly-allocated
-        ///     inverse array.
-        /// </summary>
-        /// <param name="inverse">The inverse the computation returned.</param>
-        /// <param name="x">The operand whose shape the inverse takes.</param>
-        /// <returns>A view of <paramref name="inverse"/> with <paramref name="x"/>'s shape.</returns>
-        private static NDArray ReshapeInverseToInput(NDArray inverse, NDArray x)
-            => inverse.reshape(new Shape(x.Shape.dimensions, copy: false));
+            => UniqueCompute(x, return_index: true, return_inverse: true, return_counts: true,
+                             axis: null, equal_nan: false);
     }
 }

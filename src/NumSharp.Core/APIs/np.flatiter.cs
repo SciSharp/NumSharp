@@ -123,7 +123,8 @@ namespace NumSharp
             private readonly long _size;
             private long _cursor;
 
-            internal FlatIterator(NDArray a)
+            /// <summary>Walk the borrowed array in C order, as <c>np.flat(a)</c> does.</summary>
+            public FlatIterator(NDArray a)
             {
                 _base = a ?? throw new ArgumentNullException(nameof(a));
                 _ndim = a.ndim;
@@ -513,7 +514,8 @@ namespace NumSharp
             private readonly NDArray _op;
             private readonly bool _writeable;
 
-            internal FlatRefIter(NDArray op, bool writeable)
+            /// <summary>Walk elements of the exact type <typeparamref name="T"/> in C order.</summary>
+            public FlatRefIter(NDArray op, bool writeable = false)
             {
                 Backends.Iteration.TypedIterHelpers.Validate<T>(op, writeable, nameof(op));
                 _op = op;

@@ -54,7 +54,7 @@ namespace NumSharp.Tests.Fuzz
             // NumPy computed the case under np.setbufsize(bufsize): its buffer fills decide where a cast out round-trips and
             // where the calls are cut. np.setbufsize is thread-local, so restoring the previous size keeps other tests clean.
             long previous = p.TryGetValue("bufsize", out var bs) ? np.setbufsize(bs.GetInt64()) : -1;
-            NDArray returned;
+            NDArray returned = null;
             try
             {
                 returned = fn switch
@@ -74,6 +74,8 @@ namespace NumSharp.Tests.Fuzz
             {
                 if (previous >= 0)
                     np.setbufsize(previous);
+                // On success a target is what was returned, and stays; after an error it is one more argument.
+                DisposeMade(ops, returned, a, where, target);
             }
 
             // A "facet": "strides" case records WHERE the fresh result's elements live (NumPy's npyiter_new_temp_array

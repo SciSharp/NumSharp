@@ -1,18 +1,23 @@
 using System;
+using System.Collections.Concurrent;
 using System.Globalization;
+using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
 using NumSharp.Backends.Iteration;
 
 // =============================================================================
-// DirectILKernelGenerator.InnerLoop.Fused.cs — the np.evaluate (NDExpr) inner-loop shell
+// DirectILKernelGenerator.InnerLoop.Fused.cs — vector lanes, masks and loads of the np.evaluate (NDExpr) inner loop
 // =============================================================================
 //
 // The Tier-3B shell in InnerLoop.cs vectorizes only when EVERY operand shares one SIMD
 // dtype — the right contract for a single ufunc, and the reason a fused tree with a
 // comparison, a where, a mask or a bool operand used to fall to the scalar path whole.
 //
-// This shell is the "vector v2" contract of docs/plans/ndexpr-evaluate.md Phase 1:
+// This is the "vector v2" contract of docs/plans/ndexpr-evaluate.md Phase 1; the loops themselves, one method per memory
+// pattern, are DirectILKernelGenerator.FusedLoop.cs:
 //
 //   * ONE compute lane dtype W per kernel (the unique non-bool operand dtype; Boolean when
 //     every operand is bool — "byte mode").
@@ -23,13 +28,9 @@ using NumSharp.Backends.Iteration;
 //     without it (every ARM64 host) a tree with a bool INPUT takes the scalar shell —
 //     FusedBoolInputMasksAvailable. The output pack is portable and stays vectorized.
 //   * the vector body sees N vectors of the SAME CLR type (Vector<lane(W)>) and leaves one.
-//   * runtime dispatch, in order: all operands inner-contiguous -> the 4x unrolled SIMD
-//     loop; every input contiguous OR broadcast (stride 0, hoisted once) with a contiguous
-//     output -> the broadcast-aware SIMD loop; strided 32/64-bit W with no bool operand ->
-//     the AVX2 gather loop of the production shell; else the scalar strided fallback.
 //
 // The scalar body contract is the Tier-3B one (bool as an int32 0/1 scalar), so the tail
-// and the fallback are the SAME code the scalar-only kernel runs — the vector path can only
+// and the strided loop are the SAME code the scalar-only kernel runs — the vector path can only
 // differ from it by a kernel bug, which the metamorphic sweep (NDEvaluateVectorTests) and
 // the evaluate.jsonl tier are there to catch.
 // =============================================================================
@@ -39,11 +40,11 @@ namespace NumSharp.Backends.Kernels
     public static partial class DirectILKernelGenerator
     {
         /// <summary>
-        /// Bool operands ride the lane-mask expansion (<see cref="EmitInlineMaskCreation"/>) and the
-        /// mask->byte pack, both written for 128/256-bit vectors. A 512-bit host keeps the
-        /// bool-free trees vectorized and lets bool-carrying trees take the scalar path.
+        /// Whether a bool operand can ride as a lane mask: expanded by <see cref="EmitInlineMaskCreation"/> on the way in, packed to
+        /// bytes by <see cref="EmitStoreMaskAsBool"/> on the way out. True on every host with vectors; until 2026-12 a 512-bit host ran
+        /// formulas with a bool operand or result element by element, five times slower than a 256-bit one.
         /// </summary>
-        internal static bool FusedBoolLanesAvailable => VectorBits == 128 || VectorBits == 256;
+        internal static bool FusedBoolLanesAvailable => VectorBits is 128 or 256 or 512;
 
         /// <summary>
         /// Whether a BOOL INPUT operand can be expanded into a lane mask of
@@ -113,7 +114,7 @@ namespace NumSharp.Backends.Kernels
         /// Same-width mode: the uniform rules with "W" read as "a SIMD dtype of W's size" for the
         /// inputs, and an output of W or Boolean.
         /// </returns>
-        internal static bool FusedSimdViable(NPTypeCode[] operandTypes, NPTypeCode laneType, bool mixedWidth = false, bool sameWidth = false)
+        private static bool FusedSimdViable(NPTypeCode[] operandTypes, NPTypeCode laneType, bool mixedWidth = false, bool sameWidth = false)
         {
             if (sameWidth)
             {
@@ -176,15 +177,14 @@ namespace NumSharp.Backends.Kernels
                 return true;
             }
 
-            // A Half tree: every operand AND the output must be Half (the plan keeps any Half tree
-            // with a comparison / where / bool operand / transcendental scalar, so only pure f16
-            // arithmetic reaches the vector shell — no bool masks to widen here).
+            // A Half tree is f16 arithmetic alone (the plan has no vector body for a comparison, a where or a function
+            // there), so its result is Half; a bool input is 1 and 0 to it, a mask of 16-bit lanes.
             if (laneType == NPTypeCode.Half)
             {
-                if (!FusedHalfArithAvailable)
+                if (!FusedHalfArithAvailable || operandTypes[^1] != NPTypeCode.Half)
                     return false;
                 foreach (var t in operandTypes)
-                    if (t != NPTypeCode.Half)
+                    if (t != NPTypeCode.Half && (t != NPTypeCode.Boolean || !FusedBoolInputMasksAvailable(laneType)))
                         return false;
                 return true;
             }
@@ -216,391 +216,40 @@ namespace NumSharp.Backends.Kernels
         }
 
         /// <summary>
-        /// Compile a fused-expression inner loop (see the file header for the contract).
-        /// <paramref name="operandTypes"/> is [inputs..., output]; <paramref name="laneType"/> is the
-        /// compute lane dtype W of the vector body (ignored when <paramref name="vectorBody"/> is null).
+        /// The inner loops of expressions, by <see cref="FusedLoopSource.Key"/>. Apart from <see cref="_innerLoopCache"/>, whose
+        /// kernels are one per ufunc and dtypes, because formulas have no end: at 25 to 50 KB a kernel this cache must let go of
+        /// them. It is cleared with the programs' (<see cref="NDExprProgramCache"/>), whose kernels nobody can reach then, and by
+        /// itself when raw kernels have filled it, which no program holds.
         /// </summary>
-        /// <param name="operandTypes">The ITERATOR operands' dtypes, [inputs..., output].</param>
-        /// <param name="laneType">The vector body's lane dtype W (ignored without a vector body).</param>
-        /// <param name="scalarBody">Stack [operand scalars…] → [result scalar].</param>
-        /// <param name="vectorBody">Stack [operand vectors…] → [result vector], or null for a scalar-only kernel.</param>
-        /// <param name="cacheKey">The kernel's identity — everything the emitted IL depends on.</param>
-        /// <param name="prologue">
-        /// Emitted ONCE at kernel entry, after the operand pointers/strides are in locals and before any
-        /// loop — where np.evaluate loads its parameters (0-d inputs hoisted into the aux block,
-        /// <c>Ldarg_3</c>) into locals the bodies then read. May declare locals; must leave the stack empty.
-        /// </param>
-        /// <param name="mixedWidth">
-        /// P5.2 mixed-width mode: the vector body consumes each operand at its OWN dtype's partial
-        /// container (<c>Vector128</c> for a half-lane operand) instead of one shared
-        /// <c>Vector&lt;lane&gt;</c>; the shell then loads/broadcasts per-operand containers and checks
-        /// contiguity against each operand's own element size. The scalar bodies are unaffected.
-        /// </param>
-        /// <param name="sameWidth">
-        /// P5.3 same-width mode: a non-bool input may be any SIMD dtype of the lane's size; it streams
-        /// (and broadcasts) at its OWN dtype in a full-width vector, which the vector body's locals are
-        /// typed to, while bool operands stay <c>Vector&lt;lane&gt;</c> masks. Contiguity, the unrolled
-        /// block and the packed bool store are the uniform mode's (every operand has the lane's size);
-        /// the gather tier is skipped unless every operand IS the lane. The scalar bodies are unaffected.
-        /// </param>
-        /// <returns>The compiled (cached) inner loop.</returns>
-        /// <exception cref="ArgumentNullException">A required argument is null.</exception>
+        /// <remarks>A kernel lives on for whoever has it: a program, a handle, a caller of the custom-op API. The same formula
+        /// compiled again is another kernel, equal to it.</remarks>
+        internal static readonly ConcurrentDictionary<string, NDInnerLoopFunc> _fusedLoopCache = new();
+
+        /// <summary>
+        /// The inner loop of a fused expression, from the cache or prepared now (<see cref="FusedLoop"/>).
+        /// </summary>
+        /// <param name="source">What the loop is made from; <see cref="FusedLoopSource.Key"/> names everything the emitted IL
+        /// depends on.</param>
+        /// <returns>The inner loop, over the iterator's operands and then the output.</returns>
         /// <exception cref="ArgumentException">Fewer than one input plus the output.</exception>
-        internal static NDInnerLoopFunc CompileFusedInnerLoop(
-            NPTypeCode[] operandTypes,
-            NPTypeCode laneType,
-            Action<ILGenerator> scalarBody,
-            Action<ILGenerator>? vectorBody,
-            string cacheKey,
-            Action<ILGenerator>? prologue = null,
-            bool mixedWidth = false,
-            bool sameWidth = false)
+        internal static unsafe NDInnerLoopFunc CompileFusedInnerLoop(FusedLoopSource source)
         {
-            if (operandTypes is null) throw new ArgumentNullException(nameof(operandTypes));
-            if (operandTypes.Length < 2)
-                throw new ArgumentException("Need at least 1 input + 1 output operand.", nameof(operandTypes));
-            if (scalarBody is null) throw new ArgumentNullException(nameof(scalarBody));
-            if (cacheKey is null) throw new ArgumentNullException(nameof(cacheKey));
-
-            return _innerLoopCache.GetOrAdd(cacheKey, _ =>
-                GenerateFusedInnerLoop(operandTypes, laneType, scalarBody, vectorBody, cacheKey, prologue, mixedWidth, sameWidth));
+            if (source.OperandTypes.Length < 2)
+                throw new ArgumentException("Need at least 1 input + 1 output operand.", "operandTypes");
+            return _fusedLoopCache.TryGetValue(source.Key, out var known) ? known : CachedFusedLoop(source.Key, new FusedLoop(source).Run);
         }
 
-        /// <summary>
-        /// Emits one fused inner loop: the parameter prologue, then — when a vector body is viable — the contiguous
-        /// SIMD loop, the contiguous-output / broadcast-input SIMD loop and the strided gather tier, each falling to the
-        /// scalar strided loop; without a vector body, the scalar contiguous loop or the scalar strided one.
-        /// </summary>
-        /// <param name="operandTypes">The iterator operands' dtypes, [inputs..., output].</param>
-        /// <param name="laneType">The vector body's lane dtype W.</param>
-        /// <param name="scalarBody">Stack [operand scalars…] → [result scalar].</param>
-        /// <param name="vectorBody">Stack [operand vectors…] → [result vector], or null.</param>
-        /// <param name="cacheKey">The kernel's identity (names the DynamicMethod).</param>
-        /// <param name="prologue">Emitted once at entry, or null.</param>
-        /// <param name="mixedWidth">P5.2 mixed-width mode (see <see cref="CompileFusedInnerLoop"/>).</param>
-        /// <param name="sameWidth">P5.3 same-width mode (see <see cref="CompileFusedInnerLoop"/>).</param>
-        /// <returns>The compiled inner loop.</returns>
-        private static NDInnerLoopFunc GenerateFusedInnerLoop(
-            NPTypeCode[] operandTypes,
-            NPTypeCode laneType,
-            Action<ILGenerator> scalarBody,
-            Action<ILGenerator>? vectorBody,
-            string cacheKey,
-            Action<ILGenerator>? prologue,
-            bool mixedWidth,
-            bool sameWidth)
+        /// <summary>The inner loop of an expression known under a key, which is <paramref name="loop"/> unless there is one
+        /// already.</summary>
+        /// <param name="key">What the loop was made from, as <see cref="FusedLoopSource.Key"/>.</param>
+        /// <param name="loop">An inner loop.</param>
+        /// <returns>The one every later caller with this key gets, until the cache is cleared.</returns>
+        internal static NDInnerLoopFunc CachedFusedLoop(string key, NDInnerLoopFunc loop)
         {
-            int nOp = operandTypes.Length;
-            int nIn = nOp - 1;
-            NPTypeCode outType = operandTypes[nIn];
-
-            var dm = new DynamicMethod(
-                name: $"NDInnerLoop_Fused_{Sanitize(cacheKey)}",
-                returnType: typeof(void),
-                parameterTypes: new[] { typeof(void**), typeof(long*), typeof(long), typeof(void*) },
-                owner: typeof(DirectILKernelGenerator),
-                skipVisibility: true);
-
-            var il = dm.GetILGenerator();
-
-            var ptrLocals = new LocalBuilder[nOp];
-            var strideLocals = new LocalBuilder[nOp];
-            for (int op = 0; op < nOp; op++)
-            {
-                ptrLocals[op] = il.DeclareLocal(typeof(byte*));
-                strideLocals[op] = il.DeclareLocal(typeof(long));
-            }
-            EmitLoadInnerLoopArgs(il, nOp, ptrLocals, strideLocals);
-            // Parameters are loaded here, once per kernel call, ahead of the runtime dispatch — every
-            // path below (SIMD, gather, scalar) then reads them from locals.
-            prologue?.Invoke(il);
-
-            var lblScalarStrided = il.DefineLabel();
-            var lblEnd = il.DefineLabel();
-
-            bool simd = vectorBody != null && FusedSimdViable(operandTypes, laneType, mixedWidth, sameWidth);
-            if (simd)
-            {
-                bool byteMode = laneType == NPTypeCode.Boolean;
-                int laneSize = byteMode ? 1 : GetTypeSize(laneType);
-
-                // The byte stride each operand must show for a "contiguous" inner axis: W-sized for
-                // a W operand, 1 for a bool operand (mask in, packed mask out) — and in mixed-width
-                // mode each operand's OWN element size (a half-lane operand streams its own dtype).
-                int ElemSize(int op) => mixedWidth ? GetTypeSize(operandTypes[op])
-                    : operandTypes[op] == NPTypeCode.Boolean ? 1 : laneSize;
-
-                // ── 1. every operand contiguous → straight SIMD loop ───────────────────────────
-                var lblNotAllContig = il.DefineLabel();
-                for (int op = 0; op < nOp; op++)
-                {
-                    il.Emit(OpCodes.Ldloc, strideLocals[op]);
-                    il.Emit(OpCodes.Ldc_I8, (long)ElemSize(op));
-                    il.Emit(OpCodes.Bne_Un, lblNotAllContig);
-                }
-                EmitFusedSimdLoop(il, operandTypes, laneType, ptrLocals, strideLocals, vectorBody!, scalarBody, allowBroadcast: false, mixedWidth, sameWidth);
-                il.Emit(OpCodes.Br, lblEnd);
-                il.MarkLabel(lblNotAllContig);
-
-                // ── 2. contiguous output, every input contiguous OR broadcast (stride 0) ───────
-                var lblTryGather = il.DefineLabel();
-                il.Emit(OpCodes.Ldloc, strideLocals[nIn]);
-                il.Emit(OpCodes.Ldc_I8, (long)ElemSize(nIn));
-                il.Emit(OpCodes.Bne_Un, lblTryGather);
-                for (int op = 0; op < nIn; op++)
-                {
-                    var lblOk = il.DefineLabel();
-                    il.Emit(OpCodes.Ldloc, strideLocals[op]);
-                    il.Emit(OpCodes.Ldc_I8, (long)ElemSize(op));
-                    il.Emit(OpCodes.Beq, lblOk);
-                    il.Emit(OpCodes.Ldloc, strideLocals[op]);
-                    il.Emit(OpCodes.Ldc_I8, 0L);
-                    il.Emit(OpCodes.Bne_Un, lblTryGather);
-                    il.MarkLabel(lblOk);
-                }
-                EmitFusedSimdLoop(il, operandTypes, laneType, ptrLocals, strideLocals, vectorBody!, scalarBody, allowBroadcast: true, mixedWidth, sameWidth);
-                il.Emit(OpCodes.Br, lblEnd);
-                il.MarkLabel(lblTryGather);
-
-                // ── 3. strided 32/64-bit lanes, no bool operand anywhere → AVX2 gather ────────
-                // (Mixed-width kernels skip the gather tier — its loads are lane-shaped — and fall
-                // to the scalar strided loop, whose per-operand strides already handle mixed dtypes.
-                // A same-width kernel reaches it only when every operand IS the lane: the check
-                // below compares dtypes, not sizes.)
-                bool allLane = !byteMode && !mixedWidth && outType == laneType;
-                for (int op = 0; allLane && op < nIn; op++)
-                    allLane = operandTypes[op] == laneType;
-                if (allLane && TryGetGatherSupport(laneType, out var gatherSupport))
-                {
-                    for (int op = 0; op < nIn; op++)
-                    {
-                        il.Emit(OpCodes.Ldloc, strideLocals[op]);
-                        il.Emit(OpCodes.Ldc_I8, GatherStrideLimit);
-                        il.Emit(OpCodes.Bgt, lblScalarStrided);
-                        il.Emit(OpCodes.Ldloc, strideLocals[op]);
-                        il.Emit(OpCodes.Ldc_I8, -GatherStrideLimit);
-                        il.Emit(OpCodes.Blt, lblScalarStrided);
-                    }
-
-                    var lblGatherScatter = il.DefineLabel();
-                    il.Emit(OpCodes.Ldloc, strideLocals[nIn]);
-                    il.Emit(OpCodes.Ldc_I8, (long)laneSize);
-                    il.Emit(OpCodes.Bne_Un, lblGatherScatter);
-                    EmitSimdGatherLoop(il, operandTypes, ptrLocals, strideLocals,
-                        vectorBody!, scalarBody, gatherSupport, scatterOut: false);
-                    il.Emit(OpCodes.Br, lblEnd);
-
-                    il.MarkLabel(lblGatherScatter);
-                    il.Emit(OpCodes.Ldloc, strideLocals[nIn]);
-                    il.Emit(OpCodes.Ldc_I8, GatherStrideLimit);
-                    il.Emit(OpCodes.Bgt, lblScalarStrided);
-                    il.Emit(OpCodes.Ldloc, strideLocals[nIn]);
-                    il.Emit(OpCodes.Ldc_I8, -GatherStrideLimit);
-                    il.Emit(OpCodes.Blt, lblScalarStrided);
-                    EmitSimdGatherLoop(il, operandTypes, ptrLocals, strideLocals,
-                        vectorBody!, scalarBody, gatherSupport, scatterOut: true);
-                    il.Emit(OpCodes.Br, lblEnd);
-                }
-
-                il.MarkLabel(lblScalarStrided);
-            }
-            else
-            {
-                // No vector body: the contiguous scalar loop when every stride is its element size
-                // (constant-stride addressing the JIT folds), else the strided fallback.
-                for (int op = 0; op < nOp; op++)
-                {
-                    il.Emit(OpCodes.Ldloc, strideLocals[op]);
-                    il.Emit(OpCodes.Ldc_I8, (long)GetTypeSize(operandTypes[op]));
-                    il.Emit(OpCodes.Bne_Un, lblScalarStrided);
-                }
-                EmitScalarContigLoop(il, operandTypes, ptrLocals, scalarBody);
-                il.Emit(OpCodes.Br, lblEnd);
-                il.MarkLabel(lblScalarStrided);
-            }
-
-            EmitScalarStridedLoop(il, operandTypes, ptrLocals, strideLocals, scalarBody);
-
-            il.MarkLabel(lblEnd);
-            il.Emit(OpCodes.Ret);
-            return dm.CreateDelegate<NDInnerLoopFunc>();
-        }
-
-        /// <summary>
-        /// The fused SIMD loop: 4x unrolled + one-vector remainder + a stride-aware scalar tail.
-        /// With <paramref name="allowBroadcast"/> every input may also be a stride-0 operand: its
-        /// vector is hoisted ONCE before the loop and selected per group by a loop-invariant
-        /// (perfectly predicted) branch — an N-ary generalization of the production shell's
-        /// scalar-lhs / scalar-rhs paths that needs no per-pattern specialization.
-        /// </summary>
-        /// <param name="il">The kernel's IL generator.</param>
-        /// <param name="operandTypes">The iterator operands' dtypes, [inputs..., output].</param>
-        /// <param name="laneType">The lane dtype W (Boolean = byte mode).</param>
-        /// <param name="ptrLocals">Each operand's data pointer local.</param>
-        /// <param name="strideLocals">Each operand's byte stride local.</param>
-        /// <param name="vectorBody">Stack [operand vectors…] → [result vector].</param>
-        /// <param name="scalarBody">Stack [operand scalars…] → [result scalar], for the tail.</param>
-        /// <param name="allowBroadcast">Whether inputs may be stride-0 (hoisted) operands.</param>
-        /// <param name="mixedWidth">P5.2 mixed-width mode: operands at their own (possibly partial) containers.</param>
-        /// <param name="sameWidth">P5.3 same-width mode: non-bool operands at their own dtype, full width.</param>
-        private static void EmitFusedSimdLoop(
-            ILGenerator il,
-            NPTypeCode[] operandTypes,
-            NPTypeCode laneType,
-            LocalBuilder[] ptrLocals,
-            LocalBuilder[] strideLocals,
-            Action<ILGenerator> vectorBody,
-            Action<ILGenerator> scalarBody,
-            bool allowBroadcast,
-            bool mixedWidth = false,
-            bool sameWidth = false)
-        {
-            int nOp = operandTypes.Length;
-            int nIn = nOp - 1;
-            bool byteMode = laneType == NPTypeCode.Boolean;
-            long lanes = byteMode ? VectorBytes : GetVectorCount(laneType);
-            long unrollStep = lanes * 4;
-            var vecType = VectorMethodCache.V(VectorBits, GetSimdLaneType(laneType));
-
-            // A mixed-width operand rides its OWN container: elemCount (the lane's) times its own
-            // element size — 256-bit for a lane-sized operand, 128-bit for a half-lane one (the
-            // viability gate admits nothing else, so a partial load is always exactly 16 bytes).
-            // A same-width operand rides its own dtype at full width (a bool one stays a W mask).
-            int MixedBits(NPTypeCode t) => VectorBits * GetTypeSize(t) / GetTypeSize(laneType);
-            Type OperandVecType(int op) => mixedWidth
-                ? VectorMethodCache.V(MixedBits(operandTypes[op]), GetClrType(operandTypes[op]))
-                : IsSameWidthOperand(sameWidth, operandTypes[op], laneType)
-                    ? VectorMethodCache.V(VectorBits, GetClrType(operandTypes[op]))
-                    : vecType;
-
-            LocalBuilder[]? isBroadcast = null;
-            LocalBuilder[]? hoisted = null;
-            if (allowBroadcast)
-            {
-                isBroadcast = new LocalBuilder[nIn];
-                hoisted = new LocalBuilder[nIn];
-                for (int op = 0; op < nIn; op++)
-                {
-                    isBroadcast[op] = il.DeclareLocal(typeof(int));
-                    hoisted[op] = il.DeclareLocal(OperandVecType(op));
-
-                    // isBroadcast = (stride == 0)
-                    il.Emit(OpCodes.Ldloc, strideLocals[op]);
-                    il.Emit(OpCodes.Ldc_I8, 0L);
-                    il.Emit(OpCodes.Ceq);
-                    il.Emit(OpCodes.Stloc, isBroadcast[op]);
-
-                    // if (isBroadcast) hoisted = broadcast(*ptr)
-                    var lblSkip = il.DefineLabel();
-                    il.Emit(OpCodes.Ldloc, isBroadcast[op]);
-                    il.Emit(OpCodes.Brfalse, lblSkip);
-                    EmitFusedBroadcastScalar(il, operandTypes[op], laneType, ptrLocals[op], mixedWidth, sameWidth);
-                    il.Emit(OpCodes.Stloc, hoisted[op]);
-                    il.MarkLabel(lblSkip);
-                }
-            }
-
-            var locI = il.DeclareLocal(typeof(long));
-            var locUnrollEnd = il.DeclareLocal(typeof(long));
-            var locVectorEnd = il.DeclareLocal(typeof(long));
-
-            var lblUnroll = il.DefineLabel();
-            var lblUnrollEnd = il.DefineLabel();
-            var lblRem = il.DefineLabel();
-            var lblRemEnd = il.DefineLabel();
-            var lblTail = il.DefineLabel();
-            var lblTailEnd = il.DefineLabel();
-
-            // unrollEnd = count - unrollStep; vectorEnd = count - lanes; i = 0
-            il.Emit(OpCodes.Ldarg_2);
-            il.Emit(OpCodes.Ldc_I8, unrollStep);
-            il.Emit(OpCodes.Sub);
-            il.Emit(OpCodes.Stloc, locUnrollEnd);
-            il.Emit(OpCodes.Ldarg_2);
-            il.Emit(OpCodes.Ldc_I8, lanes);
-            il.Emit(OpCodes.Sub);
-            il.Emit(OpCodes.Stloc, locVectorEnd);
-            il.Emit(OpCodes.Ldc_I8, 0L);
-            il.Emit(OpCodes.Stloc, locI);
-
-            void EmitGroup(long offset)
-            {
-                for (int op = 0; op < nIn; op++)
-                    EmitFusedLoad(il, operandTypes[op], laneType, ptrLocals[op], locI, offset,
-                        isBroadcast?[op], hoisted?[op], mixedWidth, sameWidth);
-                vectorBody(il);
-                EmitFusedStore(il, operandTypes[nIn], laneType, ptrLocals[nIn], locI, offset);
-            }
-
-            // A bool OUTPUT of 2/4/8-byte lanes packs the four masks of an unrolled block with
-            // vector narrows into ONE 16/32-byte store (NumPy's npyv_pack_b8_b64/b32 shape) instead
-            // of four PDEP + 4-byte stores — the comparison kernels are store-bound at L2 sizes.
-            // (Unreachable in mixed-width mode — the mixed plan excludes Boolean-typed nodes, so the
-            // output is always the lane dtype there. A same-width tree's masks are Vector<W> like the
-            // uniform plan's, so its bool output packs the same way.)
-            bool packBlock = !byteMode && !mixedWidth && operandTypes[nIn] == NPTypeCode.Boolean
-                             && VectorBits == 256 && GetTypeSize(laneType) >= 2;
-            LocalBuilder[]? maskLocals = null;
-            if (packBlock)
-            {
-                maskLocals = new LocalBuilder[4];
-                for (int u = 0; u < 4; u++) maskLocals[u] = il.DeclareLocal(vecType);
-            }
-
-            // === 4× UNROLLED ===
-            il.MarkLabel(lblUnroll);
-            il.Emit(OpCodes.Ldloc, locI);
-            il.Emit(OpCodes.Ldloc, locUnrollEnd);
-            il.Emit(OpCodes.Bgt, lblUnrollEnd);
-            if (packBlock)
-            {
-                for (int u = 0; u < 4; u++)
-                {
-                    for (int op = 0; op < nIn; op++)
-                        EmitFusedLoad(il, operandTypes[op], laneType, ptrLocals[op], locI, u * lanes,
-                            isBroadcast?[op], hoisted?[op], mixedWidth: false, sameWidth);
-                    vectorBody(il);
-                    il.Emit(OpCodes.Stloc, maskLocals![u]);
-                }
-                EmitPackedMaskBlockStore(il, laneType, maskLocals!, ptrLocals[nIn], locI);
-            }
-            else
-            {
-                for (int u = 0; u < 4; u++)
-                    EmitGroup(u * lanes);
-            }
-            il.Emit(OpCodes.Ldloc, locI);
-            il.Emit(OpCodes.Ldc_I8, unrollStep);
-            il.Emit(OpCodes.Add);
-            il.Emit(OpCodes.Stloc, locI);
-            il.Emit(OpCodes.Br, lblUnroll);
-            il.MarkLabel(lblUnrollEnd);
-
-            // === REMAINDER (one vector) ===
-            il.MarkLabel(lblRem);
-            il.Emit(OpCodes.Ldloc, locI);
-            il.Emit(OpCodes.Ldloc, locVectorEnd);
-            il.Emit(OpCodes.Bgt, lblRemEnd);
-            EmitGroup(0);
-            il.Emit(OpCodes.Ldloc, locI);
-            il.Emit(OpCodes.Ldc_I8, lanes);
-            il.Emit(OpCodes.Add);
-            il.Emit(OpCodes.Stloc, locI);
-            il.Emit(OpCodes.Br, lblRem);
-            il.MarkLabel(lblRemEnd);
-
-            // === SCALAR TAIL — stride-aware, so a broadcast (stride 0) operand reads its one element ===
-            il.MarkLabel(lblTail);
-            il.Emit(OpCodes.Ldloc, locI);
-            il.Emit(OpCodes.Ldarg_2);
-            il.Emit(OpCodes.Bge, lblTailEnd);
-            EmitScalarElement(il, operandTypes, ptrLocals, strideLocals, locI, contig: false, scalarBody);
-            il.Emit(OpCodes.Ldloc, locI);
-            il.Emit(OpCodes.Ldc_I8, 1L);
-            il.Emit(OpCodes.Add);
-            il.Emit(OpCodes.Stloc, locI);
-            il.Emit(OpCodes.Br, lblTail);
-            il.MarkLabel(lblTailEnd);
+            // A program has one kernel, seldom more (the parts of a large expression, a reduction's child).
+            if (_fusedLoopCache.Count >= 2 * NDExprProgramCache.Capacity)
+                _fusedLoopCache.Clear();
+            return _fusedLoopCache.GetOrAdd(key, loop);
         }
 
         /// <summary>
@@ -649,8 +298,8 @@ namespace NumSharp.Backends.Kernels
 
             // A Half operand's lane is Vector256<ushort> of its raw f16 bits, so the broadcast reads the
             // 2 bytes AS ushort (Ldind_U2) — EmitLoadIndirect(Half) would leave a Half struct, which
-            // Vector256.Create(ushort) can't consume. (opType == Half is guaranteed by FusedSimdViable.)
-            if (laneType == NPTypeCode.Half)
+            // Vector256.Create(ushort) can't consume.
+            if (opType == NPTypeCode.Half && laneType == NPTypeCode.Half)
             {
                 il.Emit(OpCodes.Ldloc, ptr);
                 il.Emit(OpCodes.Ldind_U2);
@@ -667,7 +316,7 @@ namespace NumSharp.Backends.Kernels
             }
 
             // bool operand in W-mode: *ptr != 0 ? AllBitsSet : Zero (the mask of a broadcast bool)
-            var clr = GetClrType(laneType);
+            var clr = GetSimdLaneType(laneType);
             var lblTrue = il.DefineLabel();
             var lblDone = il.DefineLabel();
             il.Emit(OpCodes.Ldloc, ptr);
@@ -682,7 +331,7 @@ namespace NumSharp.Backends.Kernels
 
         /// <summary>
         /// Stack: [] → [Vector&lt;lane&gt;] — operand <c>op</c>'s vector at element (i + offset): a
-        /// contiguous load (a bool operand expands to a lane mask), or the hoisted broadcast. In
+        /// contiguous load (a bool operand expands to a lane mask). In
         /// mixed-width mode a non-lane operand loads its OWN partial container instead (addressed by
         /// its own element size — the shared element counter times a per-operand byte scale); in
         /// same-width mode a non-lane, non-bool operand loads one full vector of its own dtype.
@@ -693,25 +342,13 @@ namespace NumSharp.Backends.Kernels
         /// <param name="ptr">The operand's data pointer local.</param>
         /// <param name="locI">The element counter.</param>
         /// <param name="offset">The element offset of this group within the unrolled block.</param>
-        /// <param name="isBroadcast">The operand's stride-0 flag local, or null when broadcast is not allowed.</param>
-        /// <param name="hoisted">The operand's hoisted broadcast vector, or null.</param>
         /// <param name="mixedWidth">P5.2 mixed-width mode.</param>
         /// <param name="sameWidth">P5.3 same-width mode.</param>
         private static void EmitFusedLoad(
             ILGenerator il, NPTypeCode opType, NPTypeCode laneType,
             LocalBuilder ptr, LocalBuilder locI, long offset,
-            LocalBuilder? isBroadcast, LocalBuilder? hoisted,
             bool mixedWidth = false, bool sameWidth = false)
         {
-            Label lblBroadcast = default, lblDone = default;
-            if (isBroadcast != null)
-            {
-                lblBroadcast = il.DefineLabel();
-                lblDone = il.DefineLabel();
-                il.Emit(OpCodes.Ldloc, isBroadcast);
-                il.Emit(OpCodes.Brtrue, lblBroadcast);
-            }
-
             if (mixedWidth && opType != laneType)
             {
                 // Half-lane operand: exactly elemCount elements = one 16-byte Vector128 load (the
@@ -737,14 +374,6 @@ namespace NumSharp.Backends.Kernels
                 EmitAddrIPlusOffset(il, ptr, locI, offset, 1);
                 EmitBoolBytesToLaneMask(il, laneType);
             }
-
-            if (isBroadcast != null)
-            {
-                il.Emit(OpCodes.Br, lblDone);
-                il.MarkLabel(lblBroadcast);
-                il.Emit(OpCodes.Ldloc, hoisted!);
-                il.MarkLabel(lblDone);
-            }
         }
 
         /// <summary>Stack: [Vector&lt;lane&gt;] → [] — store the group's result at element (i + offset).</summary>
@@ -769,7 +398,7 @@ namespace NumSharp.Backends.Kernels
         /// all-ones / zero lane mask of W's width (the np.where kernels' expansion), reinterpreted
         /// as W's CLR lane type so it composes with W-typed vectors in ConditionalSelect / And.
         /// </summary>
-        internal static void EmitBoolBytesToLaneMask(ILGenerator il, NPTypeCode laneType)
+        private static void EmitBoolBytesToLaneMask(ILGenerator il, NPTypeCode laneType)
         {
             int size = GetTypeSize(laneType);
             EmitInlineMaskCreation(il, VectorBits, size);
@@ -781,18 +410,44 @@ namespace NumSharp.Backends.Kernels
                 8 => typeof(ulong),
                 _ => throw new NotSupportedException(string.Create(CultureInfo.InvariantCulture, $"lane size {size} has no bool mask expansion")),
             };
-            var clr = GetClrType(laneType);
+            var clr = GetSimdLaneType(laneType);
             if (produced != clr)
                 il.EmitCall(OpCodes.Call, VectorMethodCache.As(VectorBits, produced, clr), null);
         }
 
         /// <summary>
-        /// Stack: [mask(Vector&lt;W&gt;), byte* dst] → [] — one 0/1 byte per lane. 1-byte lanes store
-        /// <c>mask &amp; 1</c> whole; 2-byte lanes narrow the 0/1 lanes to bytes (256-bit); 4/8-byte
-        /// lanes (and the 128-bit 2-byte case) extract the MSB bits and deposit them as bytes with
-        /// one BMI2 PDEP + one store, or per lane without BMI2 — the comparison kernel's pack.
+        /// Per byte value, its eight bits as eight 0/1 bytes, bit 0 first: what turns the sign bits of a mask's lanes into bools.
+        /// Lives as long as the process, because kernels hold its address.
         /// </summary>
-        internal static void EmitStoreMaskAsBool(ILGenerator il, NPTypeCode laneType)
+        /// <remarks>
+        /// A load of 2 KB of which a kernel touches at most half, instead of BMI2's PDEP: as fast where PDEP takes a cycle, and
+        /// not the fifty it takes on AMD before Zen 3, which would be most of a comparison's time.
+        /// </remarks>
+        private static readonly unsafe ulong* s_bitsAsBools = BitsAsBools();
+
+        /// <summary>Fills <see cref="s_bitsAsBools"/>.</summary>
+        /// <returns>The table: 256 entries of 8 bytes on a cache line.</returns>
+        /// <exception cref="OutOfMemoryException">The operating system has no 2 KB left.</exception>
+        private static unsafe ulong* BitsAsBools()
+        {
+            var table = (ulong*)NativeMemory.AlignedAlloc(256 * sizeof(ulong), 64);
+            for (int bits = 0; bits < 256; bits++)
+            {
+                ulong bools = 0;
+                for (int k = 0; k < 8; k++)
+                    bools |= (ulong)(bits >> k & 1) << (8 * k);
+                table[bits] = bools;
+            }
+
+            return table;
+        }
+
+        /// <summary>
+        /// Stack: [mask(Vector&lt;W&gt;), byte* dst] → [] — one 0/1 byte per lane.
+        /// </summary>
+        /// <param name="il">The kernel's IL generator.</param>
+        /// <param name="laneType">The lane dtype W; every lane of the mask is all-ones or zero.</param>
+        private static unsafe void EmitStoreMaskAsBool(ILGenerator il, NPTypeCode laneType)
         {
             var clr = GetClrType(laneType);
             int size = GetTypeSize(laneType);
@@ -813,148 +468,193 @@ namespace NumSharp.Backends.Kernels
 
             if (size == 2 && VectorBits == 256)
             {
-                // 16 ushort lanes of 0/1 → Narrow(v, v) puts them in the LOWER 16 bytes → one V128 store.
-                if (clr != typeof(ushort))
-                    il.EmitCall(OpCodes.Call, VectorMethodCache.As(VectorBits, clr, typeof(ushort)), null);
-                il.EmitCall(OpCodes.Call, VectorMethodCache.One(VectorBits, typeof(ushort)), null);
-                il.EmitCall(OpCodes.Call, VectorMethodCache.Generic(VectorBits, "BitwiseAnd", typeof(ushort), paramCount: 2), null);
-                var locV = il.DeclareLocal(VectorMethodCache.V(VectorBits, typeof(ushort)));
-                il.Emit(OpCodes.Stloc, locV);
-                il.Emit(OpCodes.Ldloc, locV);
-                il.Emit(OpCodes.Ldloc, locV);
-                il.EmitCall(OpCodes.Call, VectorMethodCache.Narrow(VectorBits, typeof(ushort)), null);   // V256<byte>
-                il.EmitCall(OpCodes.Call, VectorMethodCache.GetLower(VectorBits, typeof(byte)), null);   // V128<byte>
+                // Sixteen lanes: the halves packed with saturation, which keeps -1 and 0, into one 16-byte store.
+                var mask = il.DeclareLocal(VectorMethodCache.V(VectorBits, typeof(short)));
+                if (clr != typeof(short))
+                    il.EmitCall(OpCodes.Call, VectorMethodCache.As(VectorBits, clr, typeof(short)), null);
+                il.Emit(OpCodes.Stloc, mask);
+                il.Emit(OpCodes.Ldloc, mask);
+                il.EmitCall(OpCodes.Call, VectorMethodCache.GetLower(VectorBits, typeof(short)), null);
+                il.Emit(OpCodes.Ldloc, mask);
+                il.EmitCall(OpCodes.Call, VectorMethodCache.GetUpper(VectorBits, typeof(short)), null);
+                il.EmitCall(OpCodes.Call, s_packWords, null);
+                il.EmitCall(OpCodes.Call, VectorMethodCache.As(128, typeof(sbyte), typeof(byte)), null);
+                il.EmitCall(OpCodes.Call, VectorMethodCache.One(128, typeof(byte)), null);
+                il.EmitCall(OpCodes.Call, VectorMethodCache.Generic(128, "BitwiseAnd", typeof(byte), paramCount: 2), null);
                 il.Emit(OpCodes.Ldloc, locDst);
                 il.EmitCall(OpCodes.Call, VectorMethodCache.Store(128, typeof(byte)), null);            // [v, ptr] → []
                 return;
             }
 
-            // MSB extraction: one bit per lane (comparison masks are all-ones / zero).
             il.EmitCall(OpCodes.Call, VectorMethodCache.ExtractMostSignificantBits(VectorBits, clr), null);
+            il.Emit(OpCodes.Conv_U4);
             var locBits = il.DeclareLocal(typeof(uint));
             il.Emit(OpCodes.Stloc, locBits);
-
-            if (s_bmi2X64Pdep != null && lanes <= 8 && (lanes == 8 || lanes == 4 || lanes == 2))
+            if (lanes > 8)
             {
-                il.Emit(OpCodes.Ldloc, locDst);
-                il.Emit(OpCodes.Ldloc, locBits);
-                il.Emit(OpCodes.Conv_U8);
-                il.Emit(OpCodes.Ldc_I8, unchecked((long)0x0101010101010101UL));
-                il.EmitCall(OpCodes.Call, s_bmi2X64Pdep, null);                // [ptr, packed(ulong)]
-                switch (lanes)
+                // Sixteen or thirty-two lanes of a 512-bit vector: each eight of their sign bits choose eight bytes.
+                for (int first = 0; first < lanes; first += 8)
                 {
-                    case 8: il.Emit(OpCodes.Stind_I8); break;
-                    case 4: il.Emit(OpCodes.Conv_U4); il.Emit(OpCodes.Stind_I4); break;
-                    default: il.Emit(OpCodes.Conv_U2); il.Emit(OpCodes.Stind_I2); break;
+                    il.Emit(OpCodes.Ldloc, locDst);
+                    il.Emit(OpCodes.Ldc_I4, first);
+                    il.Emit(OpCodes.Add);
+                    il.Emit(OpCodes.Ldc_I8, (long)s_bitsAsBools);
+                    il.Emit(OpCodes.Conv_I);
+                    il.Emit(OpCodes.Ldloc, locBits);
+                    il.Emit(OpCodes.Ldc_I4, first);
+                    il.Emit(OpCodes.Shr_Un);
+                    il.Emit(OpCodes.Ldc_I4, 255);
+                    il.Emit(OpCodes.And);
+                    il.Emit(OpCodes.Conv_U);
+                    il.Emit(OpCodes.Ldc_I4_3);
+                    il.Emit(OpCodes.Shl);
+                    il.Emit(OpCodes.Add);
+                    il.Emit(OpCodes.Ldind_I8);
+                    il.Emit(OpCodes.Stind_I8);
                 }
+
                 return;
             }
 
-            for (int j = 0; j < lanes; j++)
+            // Two to eight lanes: their sign bits choose the bytes.
+            il.Emit(OpCodes.Ldloc, locDst);
+            il.Emit(OpCodes.Ldc_I8, (long)s_bitsAsBools);
+            il.Emit(OpCodes.Conv_I);
+            il.Emit(OpCodes.Ldloc, locBits);
+            il.Emit(OpCodes.Conv_U);
+            il.Emit(OpCodes.Ldc_I4_3);
+            il.Emit(OpCodes.Shl);
+            il.Emit(OpCodes.Add);
+            switch (lanes)
             {
-                il.Emit(OpCodes.Ldloc, locDst);
-                if (j > 0)
-                {
-                    il.Emit(OpCodes.Ldc_I4, j);
-                    il.Emit(OpCodes.Conv_I);
-                    il.Emit(OpCodes.Add);
-                }
-                il.Emit(OpCodes.Ldloc, locBits);
-                if (j > 0)
-                {
-                    il.Emit(OpCodes.Ldc_I4, j);
-                    il.Emit(OpCodes.Shr_Un);
-                }
-                il.Emit(OpCodes.Ldc_I4_1);
-                il.Emit(OpCodes.And);
-                il.Emit(OpCodes.Stind_I1);
+                case 8:
+                    il.Emit(OpCodes.Ldind_I8);
+                    il.Emit(OpCodes.Stind_I8);
+                    return;
+                case 4:
+                    il.Emit(OpCodes.Ldind_I4);
+                    il.Emit(OpCodes.Stind_I4);
+                    return;
+                default:
+                    il.Emit(OpCodes.Ldind_I2);
+                    il.Emit(OpCodes.Stind_I2);
+                    return;
             }
         }
 
+        /// <summary>SSE2's packing of sixteen words into sixteen bytes with signed saturation; a 256-bit host always has
+        /// it.</summary>
+        private static readonly MethodInfo s_packWords =
+            typeof(Sse2).GetMethod(nameof(Sse2.PackSignedSaturate), new[] { typeof(Vector128<short>), typeof(Vector128<short>) })
+            ?? throw new MissingMethodException(typeof(Sse2).FullName, nameof(Sse2.PackSignedSaturate));
+
         /// <summary>
-        /// Store the four lane masks of one unrolled block (256-bit, lane size 2/4/8) as
-        /// <c>4·lanes</c> 0/1 bytes at <c>out + i</c> with vector narrows: 8-byte lanes
-        /// (4×4 = 16 bools) narrow ulong→uint→ushort→byte and store 16 bytes; 4-byte lanes
-        /// (4×8 = 32) narrow uint→ushort→byte and store 32; 2-byte lanes (4×16 = 64) narrow
-        /// ushort→byte twice and store 2×32. <c>Vector256.Narrow(lower, upper)</c> keeps lane order
-        /// (lower's lanes first) and truncates, so an all-ones mask stays all-ones down to the byte;
-        /// <c>&amp; 1</c> then makes the canonical 0/1.
+        /// Stack: [x] → [-x] for a float32 or float64 element or vector: its sign bit flipped in the integer view, a negation the
+        /// JIT does not recognize as one.
         /// </summary>
-        private static void EmitPackedMaskBlockStore(ILGenerator il, NPTypeCode laneType, LocalBuilder[] masks, LocalBuilder outPtr, LocalBuilder locI)
+        /// <param name="il">The kernel's IL generator.</param>
+        /// <param name="type">Single or Double.</param>
+        /// <param name="bits">The vector's width, or 0 for an element.</param>
+        /// <remarks>
+        /// RyuJIT folds a negation into its neighbour: <c>-x + c</c> becomes <c>c - x</c>, <c>c - -x</c> becomes <c>c + x</c>,
+        /// <c>-x * c</c> and <c>-(x / c)</c> become <c>x * -c</c> and <c>x / -c</c>. Every number comes out the same, but a NaN
+        /// no longer passes the negation, and NumPy's <c>np.negative</c> flips a NaN's sign. .NET 10 also sees through an
+        /// exclusive or with <c>-0.0</c>. A kernel of a single operation has no neighbour and keeps the plain form.
+        /// </remarks>
+        internal static void EmitFusedNegate(ILGenerator il, NPTypeCode type, int bits)
         {
-            var clr = GetClrType(laneType);
-            int size = GetTypeSize(laneType);
-            Type u8 = typeof(byte), u16 = typeof(ushort), u32 = typeof(uint), u64 = typeof(ulong);
+            var real = GetClrType(type);
+            var integer = type == NPTypeCode.Single ? typeof(int) : typeof(long);
+            int width = bits == 0 ? 128 : bits;
+            if (bits == 0)
+                il.EmitCall(OpCodes.Call, VectorMethodCache.CreateScalar(128, real), null);
+            il.EmitCall(OpCodes.Call, VectorMethodCache.As(width, real, integer), null);
+            if (type == NPTypeCode.Single)
+                il.Emit(OpCodes.Ldc_I4, int.MinValue);
+            else
+                il.Emit(OpCodes.Ldc_I8, long.MinValue);
+            il.EmitCall(OpCodes.Call, VectorMethodCache.CreateBroadcast(width, integer), null);
+            il.EmitCall(OpCodes.Call, VectorMethodCache.BinaryX86(width, "Xor", integer)
+                                      ?? VectorMethodCache.Generic(width, "Xor", integer, paramCount: 2), null);
+            il.EmitCall(OpCodes.Call, VectorMethodCache.As(width, integer, real), null);
+            if (bits != 0)
+                return;
+            il.Emit(OpCodes.Ldc_I4_0);
+            il.EmitCall(OpCodes.Call, VectorMethodCache.GetElement(128, real), null);
+        }
 
-            void LoadAs(int k, Type unsignedElem)
-            {
-                il.Emit(OpCodes.Ldloc, masks[k]);
-                if (clr != unsignedElem)
-                    il.EmitCall(OpCodes.Call, VectorMethodCache.As(VectorBits, clr, unsignedElem), null);
-            }
+        /// <summary>The numbers that a kernel reads from memory because the JIT must not know them: 1, 0, -0 and -1 as float64 and then as
+        /// float32 (<see cref="EmitHiddenLiteral"/>), and -1 to 2 as int64 (<see cref="EmitHiddenInteger"/>). Lives as long as the
+        /// process, because kernels hold its address.</summary>
+        private static readonly unsafe double* s_hiddenLiterals = HiddenLiterals();
 
-            void Narrow(Type fromElem) => il.EmitCall(OpCodes.Call, VectorMethodCache.Narrow(VectorBits, fromElem), null);
+        /// <summary>Where the float32 numbers and the integers start in <see cref="s_hiddenLiterals"/>, counted in float64 numbers.</summary>
+        private const int HiddenSingles = 4, HiddenIntegers = 6;
 
-            void AndOneBytes()
-            {
-                il.EmitCall(OpCodes.Call, VectorMethodCache.One(VectorBits, u8), null);
-                il.EmitCall(OpCodes.Call, VectorMethodCache.Generic(VectorBits, "BitwiseAnd", u8, paramCount: 2), null);
-            }
+        /// <summary>Fills <see cref="s_hiddenLiterals"/>.</summary>
+        /// <returns>The table.</returns>
+        /// <exception cref="OutOfMemoryException">The operating system has no memory left.</exception>
+        private static unsafe double* HiddenLiterals()
+        {
+            var table = (double*)NativeMemory.AlignedAlloc(10 * sizeof(double), 64);
+            var singles = (float*)(table + HiddenSingles);
+            var integers = (long*)(table + HiddenIntegers);
+            table[0] = singles[0] = 1;
+            table[1] = singles[1] = 0;
+            table[2] = singles[2] = -0.0f;
+            table[3] = singles[3] = -1;
+            for (int k = 0; k < 4; k++)
+                integers[k] = k - 1;
+            return table;
+        }
 
-            void OutAddr(long byteOffset)
-            {
-                il.Emit(OpCodes.Ldloc, outPtr);
-                il.Emit(OpCodes.Ldloc, locI);
-                if (byteOffset != 0)
-                {
-                    il.Emit(OpCodes.Ldc_I8, byteOffset);
-                    il.Emit(OpCodes.Add);
-                }
-                il.Emit(OpCodes.Conv_I);
-                il.Emit(OpCodes.Add);
-            }
+        /// <summary>
+        /// Stack: [] → [value]: a literal 1, 0, -0 or -1 the JIT does not know the value of. Known, it drops the operations they
+        /// change no number in (<c>x * 1</c>, <c>x / 1</c>, <c>x - 0</c>, <c>x + -0.0</c>), and with them the one thing the
+        /// instruction does: a signaling NaN comes out quiet. Of <c>x * -1</c> the one of .NET 11 makes <c>-x</c>, which turns the sign
+        /// of a NaN and the multiplication does not.
+        /// </summary>
+        /// <param name="il">The kernel's IL generator.</param>
+        /// <param name="type">Single or Double.</param>
+        /// <param name="value">1, 0, -0.0 or -1.</param>
+        internal static unsafe void EmitHiddenLiteral(ILGenerator il, NPTypeCode type, double value)
+        {
+            int k = value == 1 ? 0 : value == -1 ? 3 : double.IsNegative(value) ? 2 : 1;
+            bool single = type == NPTypeCode.Single;
+            il.Emit(OpCodes.Ldc_I8, single ? (long)((float*)(s_hiddenLiterals + HiddenSingles) + k) : (long)(s_hiddenLiterals + k));
+            il.Emit(OpCodes.Conv_I);
+            il.Emit(single ? OpCodes.Ldind_R4 : OpCodes.Ldind_R8);
+        }
 
-            switch (size)
-            {
-                case 8:
-                {
-                    var locN = il.DeclareLocal(VectorMethodCache.V(VectorBits, u16));
-                    LoadAs(0, u64); LoadAs(1, u64); Narrow(u64);            // V<uint>  lanes 0..7
-                    LoadAs(2, u64); LoadAs(3, u64); Narrow(u64);            // V<uint>  lanes 8..15
-                    Narrow(u32);                                            // V<ushort> 16 lanes
-                    il.Emit(OpCodes.Stloc, locN);
-                    il.Emit(OpCodes.Ldloc, locN);
-                    il.Emit(OpCodes.Ldloc, locN);
-                    Narrow(u16);                                            // V<byte>, lower 16 valid
-                    AndOneBytes();
-                    il.EmitCall(OpCodes.Call, VectorMethodCache.GetLower(VectorBits, u8), null);  // V128<byte>
-                    OutAddr(0);
-                    il.EmitCall(OpCodes.Call, VectorMethodCache.Store(128, u8), null);            // [v, ptr] → []
-                    return;
-                }
-                case 4:
-                {
-                    LoadAs(0, u32); LoadAs(1, u32); Narrow(u32);            // V<ushort> lanes 0..15
-                    LoadAs(2, u32); LoadAs(3, u32); Narrow(u32);            // V<ushort> lanes 16..31
-                    Narrow(u16);                                            // V<byte> 32 lanes
-                    AndOneBytes();
-                    OutAddr(0);
-                    EmitVectorStore(il, NPTypeCode.Byte);
-                    return;
-                }
-                default: // 2
-                {
-                    LoadAs(0, u16); LoadAs(1, u16); Narrow(u16);            // V<byte> lanes 0..31
-                    AndOneBytes();
-                    OutAddr(0);
-                    EmitVectorStore(il, NPTypeCode.Byte);
-                    LoadAs(2, u16); LoadAs(3, u16); Narrow(u16);            // V<byte> lanes 32..63
-                    AndOneBytes();
-                    OutAddr(32);
-                    EmitVectorStore(il, NPTypeCode.Byte);
-                    return;
-                }
-            }
+        /// <summary>
+        /// Stack: [] → [value]: an integer the JIT does not know, for another one to be compared with.
+        /// </summary>
+        /// <param name="il">The kernel's IL generator.</param>
+        /// <param name="type">An integer dtype, whose form on the stack the number takes.</param>
+        /// <param name="value">-1 to 2.</param>
+        /// <exception cref="ArgumentOutOfRangeException">Another value.</exception>
+        /// <remarks>
+        /// <para>For kernels with branches. The JIT of .NET 7 to 11 (not of .NET 6) takes a bitwise complement in front of
+        /// <c>!= 0</c> for a logical one: in <c>where(~sign(p), where(p, p, 1), 0)</c> over uint32 it concludes from the first condition,
+        /// which always holds, that <c>p &gt; 0</c> does not, and answers 1 for every <c>p</c>. In C#:</para>
+        /// <code>int positive = p &gt; 0 ? 1 : 0;  return ~positive != 0 ? p != 0 ? p : 1 : 0;   // 1 for p = 45</code>
+        /// <para>The complement has many spellings (an xor with -1; <c>-x - 1</c> since .NET 11; a function of the caller that the JIT
+        /// inlines), the test has one: against a zero, or against a number the JIT makes one of (an unsigned <c>x &gt;= 1</c>). From a
+        /// number it does not know it concludes nothing. The comparison reads it from memory, which costs what a constant does.</para>
+        /// <para>The bug is <see href="https://github.com/dotnet/runtime/issues/133557">dotnet/runtime#133557</see>: a rule of the phase
+        /// "redundant branch opts" (<c>Compiler::optRelopImpliesRelop</c>) reads <c>~x != 0</c> as "not x".
+        /// <see href="https://github.com/dotnet/runtime/pull/133700">dotnet/runtime#133700</see> removed the rule, in .NET 12 only: on
+        /// 2026-12-24 neither .NET 10 nor .NET 11 had a backport. This workaround can go when NumSharp supports no runtime that has the
+        /// rule: load the number as a constant here, and run <c>NDEvaluateRouteTests.ComplementsOfComparisons_DecideBranches</c> on each
+        /// of them.</para>
+        /// </remarks>
+        internal static unsafe void EmitHiddenInteger(ILGenerator il, NPTypeCode type, long value)
+        {
+            if (value is < -1 or > 2)
+                throw new ArgumentOutOfRangeException(nameof(value), "the table of hidden integers holds -1 to 2.");
+            il.Emit(OpCodes.Ldc_I8, (long)((long*)(s_hiddenLiterals + HiddenIntegers) + value + 1));
+            il.Emit(OpCodes.Conv_I);
+            il.Emit(type is NPTypeCode.Int64 or NPTypeCode.UInt64 ? OpCodes.Ldind_I8 : OpCodes.Ldind_I4);
         }
 
         /// <summary>

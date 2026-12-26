@@ -531,7 +531,7 @@ namespace NumSharp.Backends.Kernels
         /// Two-pass algorithm: (1) compute mean with count, (2) compute squared differences.
         /// </summary>
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
-        internal static unsafe float NanVarSimdHelperFloat(float* src, long size, int ddof = 0)
+        private static unsafe float NanVarSimdHelperFloat(float* src, long size, int ddof = 0)
         {
             if (size == 0)
                 return float.NaN;
@@ -701,7 +701,7 @@ namespace NumSharp.Backends.Kernels
         /// Two-pass algorithm: (1) compute mean with count, (2) compute squared differences.
         /// </summary>
         [System.Runtime.CompilerServices.MethodImpl(OptimizeAndInline)]
-        internal static unsafe double NanVarSimdHelperDouble(double* src, long size, int ddof = 0)
+        private static unsafe double NanVarSimdHelperDouble(double* src, long size, int ddof = 0)
         {
             if (size == 0)
                 return double.NaN;

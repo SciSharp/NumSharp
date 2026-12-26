@@ -77,7 +77,7 @@ namespace NumSharp
         ///     relabelling it changes no unrelated array. The storage lane must be this array's (the relabel is a no-op
         ///     otherwise).
         /// </remarks>
-        internal NDArray KeepLaneSharingClass(NDArray result)
+        private NDArray KeepLaneSharingClass(NDArray result)
         {
             // The common case — a lane owner's class — costs one cached-descriptor read and a type test.
             if (result is not null && Storage.Descr?.Meta is LegacyBuiltinDTypeMeta { OwnsTypeCode: false } && !ReferenceEquals(result.Storage, Storage))

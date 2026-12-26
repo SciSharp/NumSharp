@@ -6,7 +6,7 @@ namespace NumSharp.Backends
         ///     NumPy's refusal text for a <c>dtype=</c> / <c>signature=</c> argument that names more than a DType class
         ///     (<c>_get_dtype</c>, <c>numpy/_core/src/umath/ufunc_object.c</c>), verbatim.
         /// </summary>
-        internal const string GeneralDTypeOnlyText =
+        private const string GeneralDTypeOnlyText =
             "The `dtype` and `signature` arguments to ufuncs only select the general DType and not details such as the byte " +
             "order or time unit. You can avoid this error by using the scalar types `np.float64` or the dtype string notation.";
 
@@ -69,9 +69,14 @@ namespace NumSharp.Backends
         ///     Two null tests for <c>out=</c> / <c>where=</c>, two reference compares and two typecode reads when no operand
         ///     holds text and no string class is requested; the hot numeric path pays nothing else.
         /// </remarks>
-        internal static NPTypeCode? UfuncLoopCode(DType dtype, string ufunc, NDArray x1, NDArray x2 = null,
+        private static NPTypeCode? UfuncLoopCode(DType dtype, string ufunc, NDArray x1, NDArray x2 = null,
             NDArray @out = null, NDArray where = null)
         {
+            // No loop request, arguments to validate or text dispatch.
+            if (dtype is null && @out is null && where is null &&
+                x1?.typecode != NPTypeCode.String && x2?.typecode != NPTypeCode.String)
+                return null;
+
             var code = UfuncLoopCode(dtype);
             // NumPy parses out= and where= before it resolves any loop (convert_ufunc_arguments; _wheremask_converter), for
             // every operand: a read-only out is reported first, then a non-bool mask, then the loop's own refusals (probed

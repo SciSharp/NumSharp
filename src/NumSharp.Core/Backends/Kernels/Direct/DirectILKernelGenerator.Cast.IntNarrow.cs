@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
@@ -28,7 +29,7 @@ namespace NumSharp.Backends.Kernels
         //   i32->i8 1.51x, i32->i16 1.63x, i64->i8 1.01x strided, 0-diff.
         // =====================================================================
 
-        internal static unsafe StridedCastKernel TryGetIntToNarrowStridedKernel(NPTypeCode srcType, NPTypeCode dstType)
+        private static unsafe StridedCastKernel TryGetIntToNarrowStridedKernel(NPTypeCode srcType, NPTypeCode dstType)
         {
             if (!Avx2.IsSupported) return null;
             int ss = srcType switch { NPTypeCode.Int32 or NPTypeCode.UInt32 => 4, NPTypeCode.Int64 or NPTypeCode.UInt64 => 8, _ => 0 };
@@ -250,6 +251,7 @@ namespace NumSharp.Backends.Kernels
         }
 
         // Shared outer-dim incremental-offset odometer (element strides).
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void AdvanceOdometer(long* coord, long* srcStrides, long* dstStrides, long* shape, int outer, ref long srcOff, ref long dstOff)
         {
             for (int ax = outer - 1; ax >= 0; ax--)

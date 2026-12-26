@@ -30,7 +30,7 @@ namespace NumSharp.Backends.Kernels
         public unsafe delegate void DivModKernel(void* a, void* b, void* q, void* r, long n);
 
         /// <summary>Cache of fused divmod kernels keyed by (contiguous) element dtype.</summary>
-        internal static readonly ConcurrentDictionary<NPTypeCode, DivModKernel> _divModCache = new();
+        private static readonly ConcurrentDictionary<NPTypeCode, DivModKernel> _divModCache = new();
 
         /// <summary>
         ///     Get or generate the fused divmod kernel for <paramref name="dt"/>. Returns <c>null</c>

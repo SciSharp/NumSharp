@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using AwesomeAssertions;
 using NumSharp.Backends.Unmanaged.Pooling;
 
@@ -21,6 +23,93 @@ namespace NumSharp.Tests.Backends.Unmanaged
     [TestClass]
     public unsafe class PoolBufferAlignmentTests : TestClass
     {
+        [TestMethod]
+        public void ClearRecycledChecksEveryLaneAndClearsPartialTails()
+        {
+            foreach (int n in new[] { 32767, 32768, 32769, 32895, 32896, 33023, 33024, 200000 })
+            {
+                var ptr = SizeBucketedBufferPool.Take(n);
+                try
+                {
+                    var bytes = new Span<byte>((void*)ptr, n);
+                    bytes.Clear();
+                    for (int lane = 0; lane < 256; lane++)
+                    {
+                        // The last full block is preceded by zeros. In guard mode
+                        // the last byte of the tail borders an inaccessible page.
+                        bytes[(n / 256 - 1) * 256 + lane] = (byte)(1 << (lane % 8));
+                        bytes[n - 1] |= 1;
+                        SizeBucketedBufferPool.ClearRecycled((byte*)ptr, n);
+                        Assert.AreEqual(-1, bytes.IndexOfAnyExcept((byte)0), $"{n}/{lane}");
+                    }
+                }
+                finally { SizeBucketedBufferPool.Return(ptr, n); }
+            }
+        }
+
+        [TestMethod]
+        [DoNotParallelize]
+        public void ZeroedHandoutsClearEveryByteOfReturnedBuffers()
+        {
+            foreach (int size in new[] { 511, 512, 513, 1000, 2000, 4095, 4096, 4097, 100000,
+                         131071, 131072, 131073, 200000, 1048575, 1048576, 1048577 })
+            {
+                var dirty = SizeBucketedBufferPool.Take(size);
+                try { new Span<byte>((void*)dirty, size).Fill(0xa5); }
+                finally { SizeBucketedBufferPool.Return(dirty, size); }
+
+                var first = SizeBucketedBufferPool.TakeZeroed(size);
+                try
+                {
+                    var a = new Span<byte>((void*)first, size);
+                    Assert.AreEqual(-1, a.IndexOfAnyExcept((byte)0), $"size {size}");
+                    a.Fill(0x5a);
+                    var second = SizeBucketedBufferPool.TakeZeroed(size);
+                    try
+                    {
+                        Assert.AreNotEqual(first, second);
+                        Assert.AreEqual(-1, new Span<byte>((void*)second, size).IndexOfAnyExcept((byte)0));
+                        Assert.AreEqual(-1, a.IndexOfAnyExcept((byte)0x5a));
+                    }
+                    finally { SizeBucketedBufferPool.Return(second, size); }
+                }
+                finally { SizeBucketedBufferPool.Return(first, size); }
+            }
+        }
+
+        [TestMethod]
+        [DoNotParallelize]
+        public void SimultaneousRentalsKeepExclusiveOwnershipAcrossPoolClears()
+        {
+            var active = new ConcurrentDictionary<IntPtr, byte>();
+            foreach (int size in new[] { 1000, 4097, 100000 })
+            {
+                Parallel.For(0, 8, worker =>
+                {
+                    for (int iteration = 0; iteration < 32; iteration++)
+                    {
+                        var ptr = SizeBucketedBufferPool.TakeZeroed(size);
+                        Assert.IsTrue(active.TryAdd(ptr, 0));
+                        try
+                        {
+                            var span = new Span<byte>((void*)ptr, size);
+                            Assert.AreEqual(-1, span.IndexOfAnyExcept((byte)0));
+                            byte value = (byte)(worker + 1);
+                            span.Fill(value);
+                            if (worker == 0 && iteration % 8 == 0)
+                                SizeBucketedBufferPool.Clear();
+                            Assert.AreEqual(-1, span.IndexOfAnyExcept(value));
+                        }
+                        finally
+                        {
+                            active.TryRemove(ptr, out _);
+                            SizeBucketedBufferPool.Return(ptr, size);
+                        }
+                    }
+                });
+            }
+        }
+
         /// <summary>Sizes from one page up: at the threshold, off a power of two, large, and one outside the pooled window.</summary>
         private static readonly long[] AlignedSizes =
         {

@@ -403,7 +403,7 @@ namespace NumSharp
         /// <exception cref="ValueError">Out of range, wrong element count, NaN, or an unparsable string.</exception>
         /// <exception cref="OverflowError">An infinity, or an integer element beyond uint64.</exception>
         /// <exception cref="TypeError">A complex or non-numeric value.</exception>
-        internal static ulong[] IntToArray(object value, string name, int bits)
+        private static ulong[] IntToArray(object value, string name, int bits)
         {
             int len = bits / 64;
 

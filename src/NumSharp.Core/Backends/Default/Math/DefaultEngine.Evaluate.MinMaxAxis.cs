@@ -1,26 +1,21 @@
 using System;
+using System.Linq;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using NumSharp.Backends.Iteration;
 
 // =============================================================================
-// DefaultEngine.Evaluate.MinMaxAxis.cs — NumPy-EXACT axis Min / Max for np.evaluate
-// (plan docs/plans/ndexpr-evaluate.md, "Perf review 2026-09-23", axis min/max lever)
+// DefaultEngine.Evaluate.MinMaxAxis.cs — NumPy-EXACT axis Min / Max of a computed child, streamed; and the layout of
+// NumPy's temporaries (plan docs/plans/ndexpr-evaluate.md, "Perf review 2026-09-23", axis min/max lever)
 // =============================================================================
 //
 // np.max(child, axis) in NumPy reduces the array the child's ufunc chain materializes, with the per-element schedule
 // Default.Reduction.MinMax.Exact.cs ports (contiguous ROW simd_reduce_c / strided-row 8-accumulator unroll / SLAB
-// sequential fold). The fold path np.evaluate used before (seeded identity + 4-accumulator kernel) matched the VALUE
-// but not those bits — which zero sign survives a ±0 tie, whether a NaN comes back canonical or with its payload —
-// and missed 204 of 600 probed axis cases. Routes, each reducing exactly the buffer NumPy reduces:
-//
-//   * a bare leaf: the array itself, through the engine's exact axis core (every non-broadcast layout);
-//   * a computed child whose operands all share C or F order: STREAMED — the child kernel evaluates rows or slabs
-//     block by block into L1 scratch (NumPy's ufunc output would be C / F, so its reduce walks exactly these rows /
-//     slabs), no temp;
-//   * any other float child: materialized in the layout NumPy's own ufunc would allocate (NpyIter's K-order axis
-//     permutation — MaterializeChildNumPyLayout), then reduced by the exact core over THAT layout.
-//
-// Integer children that do not stream keep the fold: an integer min/max is order-free, so it is already exact.
+// sequential fold): it decides which zero sign survives a ±0 tie, and whether a NaN comes back canonical or with its
+// payload. A computed child is STREAMED here: the child kernel evaluates rows or
+// slabs of the array NumPy's ufunc would leave, in its memory order, block by block into L1 scratch, no temp
+// (DefaultEngine.Evaluate.Stream.Child.cs). A plain array is the engine's np.max / np.min; so is a child the streams decline,
+// evaluated into the layout NumPy's own ufunc allocates (MaterializeChildNumPyLayout below: NpyIter's K-order axis permutation).
 // =============================================================================
 
 namespace NumSharp.Backends
@@ -28,342 +23,60 @@ namespace NumSharp.Backends
     public partial class DefaultEngine
     {
         /// <summary>
-        /// The NumPy-exact AXIS <c>Min</c> / <c>Max</c> for np.evaluate: picks the route that reduces the same buffer,
-        /// in the same per-element schedule, NumPy's <c>np.max(child, axis)</c> would (see the file header).
+        /// The <c>Min</c> / <c>Max</c> / <c>NanMin</c> / <c>NanMax</c> of a computed child along one axis, streamed in NumPy's
+        /// per-element schedule (see the file header).
         /// </summary>
-        /// <remarks>
-        /// Declines (null, nothing allocated — the seeded axis fold, or for NanMin / NanMax the delegated
-        /// <c>np.nanmin</c> / <c>np.nanmax</c>, runs as before) for any other reduce kind, when
-        /// <see cref="NDExpr.DisableExactMinMax"/> is set, for an empty axis or result (the fold's empty handling and
-        /// NumPy's errors stay in charge), for a dtype outside <see cref="NumPyMinMaxReduce.Supports"/>, for a child with no
-        /// iterator operand, for a broadcast bare leaf, and for a non-streamable INTEGER child (order-free, so the fold is
-        /// exact and materializing would only cost). The result is a fresh array holding the child dtype (== the
-        /// reduction's accumulator and result dtype for Min / Max / NanMin / NanMax); it may be F-contiguous (an F-walked
-        /// stream, or an F input's engine result) — callers treat it as a dense block.
-        /// </remarks>
-        /// <param name="program">The axis reduction program.</param>
+        /// <param name="child">The reduction's child elementwise program.</param>
         /// <param name="inputs">Every input of the call, in input order.</param>
+        /// <param name="array">The child as NumPy's statements would leave it, not empty.</param>
         /// <param name="axis">The already-normalized reduction axis.</param>
-        /// <param name="kind">The reduce kind (only <see cref="NDExprReduceKind.Min"/> / <see cref="NDExprReduceKind.Max"/>
-        /// and the NaN-suppressing <see cref="NDExprReduceKind.NanMin"/> / <see cref="NDExprReduceKind.NanMax"/> engage).</param>
-        /// <param name="axisSize">The reduced axis' extent.</param>
-        /// <param name="reducedShape">The result shape (input shape with <paramref name="axis"/> removed; scalar for 1-D).</param>
-        /// <returns>The fresh reduced array (the caller owns it), or null.</returns>
-        private unsafe NDArray TryExactAxisMinMaxEval(NDExprProgram program, NDArray[] inputs, int axis, NDExprReduceKind kind,
-            long axisSize, Shape reducedShape)
+        /// <param name="op">The reduction op.</param>
+        /// <returns>The fresh reduced array at the child's dtype without the axis (the caller owns it), or null, nothing allocated,
+        /// when the hook <see cref="NDExpr.DisableExactMinMax"/> is set, the dtype has no lane schedule or the child is a part of
+        /// complex numbers (another schedule).</returns>
+        /// <exception cref="Exception">Whatever the child's kernel raises.</exception>
+        private NDArray TryStreamAxisMinMax(NDExprProgram child, NDArray[] inputs, in StreamedArray array, int axis, MinMaxOp op)
         {
-            MinMaxOp op;
-            switch (kind)
-            {
-                case NDExprReduceKind.Max: op = MinMaxOp.Max; break;
-                case NDExprReduceKind.Min: op = MinMaxOp.Min; break;
-                case NDExprReduceKind.NanMax: op = MinMaxOp.FMax; break;   // np.nanmax IS np.fmax.reduce on an ndarray
-                case NDExprReduceKind.NanMin: op = MinMaxOp.FMin; break;
-                default: return null;
-            }
-
-            if (NDExpr.DisableExactMinMax)
-                return null;
-            if (axisSize == 0 || reducedShape.size == 0)
-                return null;
-
-            var child = program.ChildElementwiseProgram;
             var t = child.ResultType;
-            if (!NumPyMinMaxReduce.Supports(t))
+            if (NDExpr.DisableExactMinMax || !NumPyMinMaxReduce.Supports(t) || child.Layouts.IsOfHalves)
                 return null;
 
-            var ops = child.IteratorOperands(inputs);
-            if (ops.Length == 0)
-                return null;
-
-            // NumPy reduces the array itself: the engine's exact core honors every non-broadcast layout through its
-            // strides (null for a broadcast leaf → the fold).
-            if (child.Bound is InputNode && ops.Length == 1)
-                return TryExactAxisMinMax(ops[0], axis, op);
-
-            if (CanStreamChild(child, ops, allowF: true))
-            {
-                var streamed = StreamExactAxisMinMax(child, inputs, ops, axis, op, t, reducedShape);
-                NDExpr.StreamingReductions++;
-                NDExpr.ExactMinMaxRuns++;
-                return streamed;
-            }
-
-            if (!NumPyMinMaxReduce.IsFloat(t))
-                return null;
-
-            // A computed float child NumPy would materialize: materialize it in NumPy's own layout and reduce THAT —
-            // the layout decides the schedule (which axis is innermost, whether it is contiguous). Both the logical view
-            // and its dense buffer are released as soon as the reduction has read them.
-            var view = MaterializeChildNumPyLayout(child, inputs, ops, out var buffer);
-            try
-            {
-                return TryExactAxisMinMax(view, axis, op);
-            }
-            finally
-            {
-                if (!ReferenceEquals(view, buffer))
-                    view.Dispose();
-                buffer.Dispose();
-            }
+            var streamed = StreamExactAxisMinMax(child, inputs, array, axis, op, t);
+            NDExpr.StreamingReductions++;
+            NDExpr.ExactMinMaxRuns++;
+            return streamed;
         }
 
         /// <summary>
-        /// np.evaluate's <c>NanMax</c> / <c>NanMin</c> (flat and axis) through NumPy's own <c>fmax</c> / <c>fmin</c>
-        /// reduction schedules — the same routes as <c>Max</c> / <c>Min</c> (a bare leaf in place, a streamable computed
-        /// child block by block, any other float child materialized in NumPy's layout), with the NaN-suppressing lane
-        /// rules. Returns exactly what <see cref="EvaluateDelegatingReduce"/>'s engine call would: a 0-d child-dtype result
-        /// for a flat reduction (the caller applies flat keepdims), the reduced array with keepdims applied for an axis one.
+        /// The streamed form of the exact axis reduction over a computed child: walks the array NumPy's ufunc would materialize
+        /// as <c>outer · K · inner</c>, its axes as they lie in memory, and folds each output in NumPy's schedule for that buffer.
         /// </summary>
         /// <remarks>
-        /// Why not the delegation it precedes: <c>np.nanmax(materialized)</c> reduces the child in the layout
-        /// <see cref="EvaluateCore"/> picks (C, or F for strictly-F operands), where NumPy reduces the buffer its ufunc
-        /// allocated in K order — for a permuted child the two walk different call boundaries, and for <c>fmax</c> the
-        /// boundaries decide a ±0 tie's sign and an all-NaN reduction's payload. It also skips the materialization for
-        /// streamable children. A float16 / complex128 child takes <see cref="NanMinMaxSequentialEval"/> — the engine's
-        /// sequential fold over the leaf itself or the child materialized in K order (its flat visiting order is the
-        /// buffer's memory order, so the layout matters there too). Declines (null, nothing allocated,
-        /// <paramref name="childNdim"/> 0) when <see cref="NDExpr.DisableExactMinMax"/> is set, for an integer / bool child
-        /// (the delegated <c>np.nanmax</c> IS the exact, order-free <c>np.amax</c>), for a child with no iterator operand or
-        /// a 0-d one (NumPy returns its element whatever the axis), for an empty reduction (the delegated call raises
-        /// NumPy's "zero-size array" error), and for anything the float32 / float64 exact core declines (a broadcast leaf).
+        /// The result is fresh and dense in the SAME walk, so output <c>(o, i)</c> sits at memory position <c>o · inner + i</c>
+        /// whatever the order is. It is disposed if a kernel throws, so a failing reduction never strands its buffer.
         /// </remarks>
-        /// <param name="program">The reduction program (kind NanMax / NanMin).</param>
+        /// <param name="child">The child program.</param>
         /// <param name="inputs">Every input of the call, in input order.</param>
-        /// <param name="childNdim">Receives the child's rank on success (the flat keepdims rank), else 0.</param>
-        /// <returns>The fresh result (the caller owns it), or null.</returns>
-        /// <exception cref="AxisError">The reduction's axis is out of bounds for the child.</exception>
-        private unsafe NDArray TryExactNanMinMaxEval(NDExprProgram program, NDArray[] inputs, out int childNdim)
-        {
-            childNdim = 0;
-            var reduce = program.Reduce;
-            if (NDExpr.DisableExactMinMax || (reduce.Kind != NDExprReduceKind.NanMax && reduce.Kind != NDExprReduceKind.NanMin))
-                return null;
-
-            var child = program.ChildElementwiseProgram;
-            var t = child.ResultType;
-            // float16 / complex128 have NumPy's sequential fmax / fmin (Default.Reduction.Nan.Sequential.cs), whose answer
-            // depends on the flat visiting order — which a reduction over EvaluateCore's layout would not reproduce.
-            bool sequential = t == NPTypeCode.Half || t == NPTypeCode.Complex;
-            if (!NumPyMinMaxReduce.IsFloat(t) && !sequential)
-                return null;
-
-            var ops = child.IteratorOperands(inputs);
-            if (ops.Length == 0)
-                return null;
-            Shape inputShape = ResolveInputShape(ops);
-            int nd = inputShape.NDim;
-            if (nd == 0 || inputShape.size == 0)
-                return null;
-
-            if (sequential)
-            {
-                childNdim = nd;
-                return NanMinMaxSequentialEval(program, child, inputs, ops);
-            }
-
-            var op = reduce.Kind == NDExprReduceKind.NanMax ? MinMaxOp.FMax : MinMaxOp.FMin;
-            if (reduce.Axis is null)
-            {
-                byte* slot = stackalloc byte[NDExprParamPlan.SlotBytes];
-                if (!TryExactFlatMinMax(child, inputs, inputShape.size, op, t, slot))
-                    return null;
-
-                var flat = NewArray(t, Shape.Scalar, false);
-                Buffer.MemoryCopy(slot, (byte*)flat.Address + flat.Shape.offset * t.SizeOf(), t.SizeOf(), t.SizeOf());
-                childNdim = nd;
-                // The engine's np.nanmax returns a read-only numpy-scalar 0-d (PyArray_Return); keep that contract.
-                return flat.PyArray_Return();
-            }
-
-            int axis = NormalizeAxis(reduce.Axis.Value, nd);
-            long axisSize = inputShape[axis];
-            var reducedDims = new long[nd - 1];
-            for (int d = 0, rd = 0; d < nd; d++)
-                if (d != axis)
-                    reducedDims[rd++] = inputShape[d];
-            Shape reducedShape = reducedDims.Length > 0 ? new Shape(reducedDims, copy: false) : Shape.NewScalar();
-
-            var reduced = TryExactAxisMinMaxEval(program, inputs, axis, reduce.Kind, axisSize, reducedShape);
-            if (reduced is null)
-                return null;
-
-            childNdim = nd;
-            if (reduce.Keepdims)
-                reduced.Storage.ExpandDimension(axis);   // a fresh result: relabelling its shape in place is safe
-            return reduced.PyArray_Return();
-        }
-
-        /// <summary>
-        /// np.evaluate's complex128 <c>Max</c> / <c>Min</c> root reduction as NumPy computes it (parity QA-21): the engine's
-        /// <c>np.max</c> / <c>np.min</c> — NumPy's <c>CDOUBLE_maximum</c> / <c>minimum</c> selection in NumPy's visiting
-        /// order (logical along a reversed axis, K order for a flat reduction) — over the very buffer NumPy reduces, through
-        /// <see cref="NanMinMaxSequentialEval"/>. The selection's answer depends on that order: the first NaN-bearing element
-        /// sticks and a tie keeps the earlier element, so the fused fold, which walks the iterator's memory order, returned
-        /// another NaN for a reversed view.
-        /// </summary>
-        /// <remarks>
-        /// Declines (null, nothing allocated, <paramref name="childNdim"/> 0) for a child that is not complex128 (the
-        /// dispatcher only sends complex here), for a child with no iterator operand or a 0-d one, and for an empty
-        /// reduction; the caller's materialize route then runs the same engine reduction, which returns the lone element or
-        /// raises NumPy's "zero-size array to reduction operation maximum / minimum" error.
-        /// </remarks>
-        /// <param name="program">The reduction program (kind Max / Min over a complex128 child).</param>
-        /// <param name="inputs">Every input of the call, in input order.</param>
-        /// <param name="childNdim">Receives the child's rank on success (the flat keepdims rank), else 0.</param>
-        /// <returns>The fresh result (the caller owns it), or null.</returns>
-        /// <exception cref="AxisError">The reduction's axis is out of bounds for the child.</exception>
-        private NDArray TryComplexMinMaxEval(NDExprProgram program, NDArray[] inputs, out int childNdim)
-        {
-            childNdim = 0;
-            var child = program.ChildElementwiseProgram;
-            if (child.ResultType != NPTypeCode.Complex)
-                return null;
-
-            var ops = child.IteratorOperands(inputs);
-            if (ops.Length == 0)
-                return null;
-            Shape inputShape = ResolveInputShape(ops);
-            int nd = inputShape.NDim;
-            if (nd == 0 || inputShape.size == 0)
-                return null;
-
-            childNdim = nd;
-            return NanMinMaxSequentialEval(program, child, inputs, ops);
-        }
-
-        /// <summary>
-        /// The float16 / complex128 arm of <see cref="TryExactNanMinMaxEval"/>, and the complex128 route of
-        /// <see cref="TryComplexMinMaxEval"/>: the engine's <c>np.nanmax</c> / <c>np.nanmin</c> / <c>np.max</c> /
-        /// <c>np.min</c> (NumPy's sequential fold, exact on every layout) applied to the very buffer NumPy reduces — a
-        /// bare leaf as it is (no copy), any computed child materialized in the layout NumPy's own ufunc would allocate
-        /// (<see cref="MaterializeChildNumPyLayout"/>, K order), since a flat fold's visiting order is that buffer's memory
-        /// order.
-        /// </summary>
-        /// <remarks>
-        /// Same contract as the float arm: a 0-d result for a flat reduction (the caller applies flat keepdims), the reduced
-        /// array with keepdims applied for an axis one. Always fresh — the engine never returns a view of its input (a
-        /// single element is cloned, every reduction allocates) — so returning it never aliases the caller's leaf; the
-        /// materialized temp is released before returning.
-        /// </remarks>
-        /// <param name="program">The reduction program (kind NanMax / NanMin, or Max / Min over a complex128 child; a
-        /// non-empty child of rank &gt;= 1).</param>
-        /// <param name="child">The reduction's child elementwise program (float16 or complex128 result).</param>
-        /// <param name="inputs">Every input of the call, in input order.</param>
-        /// <param name="ops">The child's iterator operands.</param>
-        /// <returns>The fresh result (the caller owns it).</returns>
-        /// <exception cref="AxisError">The reduction's axis is out of bounds for the child.</exception>
-        /// <exception cref="NotSupportedException">The program's kind is none of the four this route serves (a dispatch
-        /// bug).</exception>
-        private NDArray NanMinMaxSequentialEval(NDExprProgram program, NDExprProgram child, NDArray[] inputs, NDArray[] ops)
-        {
-            var reduce = program.Reduce;
-            // A flat reduce runs without keepdims (the caller reshapes the 0-d result); an axis one passes it through.
-            bool axisKd = reduce.Axis is int && reduce.Keepdims;
-
-            // The engine reduction each kind stands for: np.nanmax / np.nanmin (fmax / fmin.reduce) or np.max / np.min
-            // (maximum / minimum.reduce); each walks NumPy's visiting order over whatever layout it is handed.
-            NDArray Reduce(NDArray source) => reduce.Kind switch
-            {
-                NDExprReduceKind.NanMax => NanMax(source, reduce.Axis, axisKd),
-                NDExprReduceKind.NanMin => NanMin(source, reduce.Axis, axisKd),
-                NDExprReduceKind.Max => ReduceAMax(source, reduce.Axis, axisKd),
-                NDExprReduceKind.Min => ReduceAMin(source, reduce.Axis, axisKd),
-                _ => throw new NotSupportedException($"NanMinMaxSequentialEval reached with kind {reduce.Kind}: dispatch bug."),
-            };
-
-            if (child.Bound is InputNode && ops.Length == 1)
-                return Reduce(ops[0]);
-
-            var view = MaterializeChildNumPyLayout(child, inputs, ops, out var buffer);
-            try
-            {
-                return Reduce(view);
-            }
-            finally
-            {
-                if (!ReferenceEquals(view, buffer))
-                    view.Dispose();
-                buffer.Dispose();
-            }
-        }
-
-        /// <summary>
-        /// The streamed form of the exact axis reduction over a computed child whose operands all share C or F order:
-        /// binds the child for streaming and reduces it in its memory walk — the C order of its dims, or for an all-F
-        /// operand set the C order of its REVERSED dims — so that <c>outer · K · inner</c> is exactly the layout of the
-        /// C / F buffer NumPy's ufunc would materialize, and each output is folded in NumPy's schedule for that buffer.
-        /// </summary>
-        /// <remarks>
-        /// The result is fresh and dense in the SAME walk: C-contiguous, or F-contiguous for an F walk of a
-        /// rank &gt;= 2 result, so output <c>(o, i)</c> sits at memory position <c>o · inner + i</c> either way. It is
-        /// disposed if a kernel throws, so a failing reduction never strands its buffer.
-        /// </remarks>
-        /// <param name="child">The child program (validated by <see cref="CanStreamChild"/> with F allowed).</param>
-        /// <param name="inputs">Every input of the call, in input order (for the parameter block).</param>
-        /// <param name="ops">The child's iterator operands.</param>
+        /// <param name="array">The child as NumPy's statements would leave it, not empty.</param>
         /// <param name="axis">The already-normalized reduction axis.</param>
         /// <param name="op">The reduction op.</param>
         /// <param name="t">The child dtype (satisfies <see cref="NumPyMinMaxReduce.Supports"/>).</param>
-        /// <param name="reducedShape">The result shape.</param>
         /// <returns>The fresh reduced array.</returns>
         /// <exception cref="NotSupportedException"><paramref name="t"/> is not a supported dtype.</exception>
-        private unsafe NDArray StreamExactAxisMinMax(NDExprProgram child, NDArray[] inputs, NDArray[] ops, int axis,
-            MinMaxOp op, NPTypeCode t, Shape reducedShape)
+        [SkipLocalsInit]
+        private unsafe NDArray StreamExactAxisMinMax(NDExprProgram child, NDArray[] inputs, in StreamedArray array, int axis,
+            MinMaxOp op, NPTypeCode t)
         {
-            var stream = new NDExprChildStream { Kernel = child.Kernel };
-            int nop = ops.Length;
-            byte** bases = stackalloc byte*[nop];
-            long* elemBytes = stackalloc long[nop];
-            void** ptrs = stackalloc void*[nop + 1];
-            long* strides = stackalloc long[nop + 1];
-            BindChildStream(ref stream, ops, t, bases, elemBytes, ptrs, strides);
-
-            if (child.ParamCount > 0)
-            {
-                // Elementwise aux layout (slot 0 onward); stackalloc lives until the method returns.
-                byte* paramBlock = stackalloc byte[NDExprParamPlan.SlotBytes * child.ParamCount];
-                child.PackParams(inputs, paramBlock);
-                stream.Aux = paramBlock;
-            }
-
-            byte* scratch = stackalloc byte[EvaluateStreamScratchBytes];
-            stream.Scratch = scratch;
-            stream.Block = EvaluateStreamScratchBytes / t.SizeOf();
-
-            // CanStreamChild accepted all-C or all-F; an operand that is not C-contiguous means the shared order is F
-            // (an operand contiguous in BOTH orders fits either, so it never decides).
-            bool fOrder = false;
-            for (int j = 0; j < ops.Length; j++)
-            {
-                if (!ops[j].Shape.IsContiguous)
-                {
-                    fOrder = true;
-                    break;
-                }
-            }
-
-            var dims = ops[0].Shape.dimensions;
-            int nd = dims.Length;
-            long K = dims[axis];
-            long outer = 1, inner = 1;
-            if (!fOrder)
-            {
-                for (int d = 0; d < axis; d++) outer *= dims[d];
-                for (int d = axis + 1; d < nd; d++) inner *= dims[d];
-            }
-            else
-            {
-                // Memory is the C order of the reversed dims: the axes AFTER `axis` are the slow (outer) ones.
-                for (int d = axis + 1; d < nd; d++) outer *= dims[d];
-                for (int d = 0; d < axis; d++) inner *= dims[d];
-            }
-
-            var result = fOrder && reducedShape.NDim > 1
-                ? NewArray(t, new Shape(reducedShape.dimensions, 'F', copy: false), false)
-                : NewArray(t, reducedShape, false);
+            var ops = child.IteratorOperands(inputs);
+            int bytes = NDExprChildStream.StackBytes(child, ops, array);
+            byte* memory = stackalloc byte[bytes];
+            var stream = new NDExprChildStream(child, inputs, ops, array, memory, bytes);
+            var (outer, K, inner) = array.Around(axis);
+            byte* scratch = stream.Scratch;
+            NDArray result = null;
             try
             {
+                result = NewArray(t, array.Reduced(axis, keepdims: false), false);
                 byte* dst = (byte*)result.Address;
                 // Integer lanes serve FMax / FMin through the max / min lanes (identical results, see MinMaxOp); only the
                 // float P rules read the buffer size (their SLAB calls follow NumPy's call tiling).
@@ -406,8 +119,12 @@ namespace NumSharp.Backends
             }
             catch
             {
-                result.Dispose();
+                result?.Dispose();
                 throw;
+            }
+            finally
+            {
+                stream.Dispose();
             }
         }
 
@@ -441,6 +158,7 @@ namespace NumSharp.Backends
         /// <param name="scratch">The stream's scratch block.</param>
         /// <param name="maximumSize">The buffer size in elements (<see cref="np.getbufsize"/>) — shapes NumPy's call tiling,
         /// read only by the P rules.</param>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void StreamAxisMinMax<T, TLane>(ref NDExprChildStream stream, long outer, long K, long inner,
             T* dst, byte* scratch, long maximumSize)
             where T : unmanaged, INumber<T> where TLane : struct, NumPyMinMaxReduce.ILane<T>
@@ -545,9 +263,9 @@ namespace NumSharp.Backends
         }
 
         /// <summary>
-        /// Materialize a computed child in the layout NumPy's own ufunc would allocate for it: a dense, positive-stride
-        /// array whose memory axis order is NpyIter's K-order permutation over the child's operands
-        /// (<see cref="NumPyIteratorAxisOrder"/> — <c>npyiter_new_temp_array</c> lays the output out in the iterator's
+        /// Materialize a computed child in the layout NumPy's last statement would allocate for it: a dense, positive-stride
+        /// array in the memory order that <see cref="NumPyMemoryOrder"/> finds, usually NpyIter's K order over the child's
+        /// operands (<c>npyiter_new_temp_array</c> lays the output out in the iterator's
         /// axis order and never negates its strides, even on an axis the iterator flipped). When that is the layout
         /// <see cref="EvaluateCore"/> would pick on its own (C, or F for an all-strictly-F operand set) the plain fresh
         /// evaluation is returned; otherwise a C buffer over the permuted dims is allocated and the child is evaluated
@@ -565,19 +283,18 @@ namespace NumSharp.Backends
         /// <param name="ops">The child's iterator operands (at least one).</param>
         /// <param name="buffer">Receives the dense buffer in memory order (the returned array itself, or its base).</param>
         /// <returns>The materialized child in logical axis order (a view over <paramref name="buffer"/> when permuted).</returns>
+        /// <exception cref="IncorrectShapeException">The child's operands do not broadcast.</exception>
         private NDArray MaterializeChildNumPyLayout(NDExprProgram child, NDArray[] inputs, NDArray[] ops, out NDArray buffer)
         {
             Shape iter = ResolveInputShape(ops);
             int nd = iter.NDim;
-            int[] mem = NumPyIteratorAxisOrder(ops, iter);
+            int[] mem = NumPyMemoryOrder(child, inputs, ops, null, iter);
             bool heuristicF = AreAllInputsStrictFContig(ops, iter);
 
-            bool isC = true, isF = true;
+            bool isC = mem is null, isF = true;
+            mem ??= Enumerable.Range(0, nd).ToArray();
             for (int i = 0; i < nd; i++)
-            {
-                isC &= mem[i] == i;
                 isF &= mem[i] == nd - 1 - i;
-            }
 
             if ((isC && !heuristicF) || (isF && heuristicF))
             {
@@ -626,7 +343,7 @@ namespace NumSharp.Backends
         /// <param name="ops">The operands (each broadcastable to <paramref name="iter"/>).</param>
         /// <param name="iter">The iteration (broadcast) shape.</param>
         /// <returns>The logical axes in memory order, OUTERMOST first (<c>[0, 1, …]</c> is C order).</returns>
-        internal static int[] NumPyIteratorAxisOrder(NDArray[] ops, Shape iter)
+        private static int[] NumPyIteratorAxisOrder(NDArray[] ops, Shape iter)
         {
             int nd = iter.NDim;
             int nop = ops.Length;
@@ -648,8 +365,26 @@ namespace NumSharp.Backends
             var perm = new int[nd];
             for (int d = 0; d < nd; d++)
                 perm[d] = d;
+            SortAxesByVote(st, nop, perm);
 
-            for (int i0 = 1; i0 < nd; i0++)
+            // perm[0] is the innermost axisdata index; memory order outermost-first reads it backwards, and axisdata index
+            // d is logical axis nd-1-d.
+            var mem = new int[nd];
+            for (int i = 0; i < nd; i++)
+                mem[i] = nd - 1 - perm[nd - 1 - i];
+            return mem;
+        }
+
+        /// <summary>
+        /// The sort of <c>npyiter_find_best_axis_ordering</c> (see <see cref="NumPyIteratorAxisOrder"/>) over a table of strides.
+        /// </summary>
+        /// <param name="st">Operand <c>k</c>'s stride along axisdata index <c>d</c>, the last logical axis first, at
+        /// <c>[d * nop + k]</c>; 0 where the operand has no say.</param>
+        /// <param name="nop">The number of operands.</param>
+        /// <param name="perm">The axisdata indices, innermost first, in row-major order; receives the sorted ones.</param>
+        private static void SortAxesByVote(ReadOnlySpan<long> st, int nop, Span<int> perm)
+        {
+            for (int i0 = 1; i0 < perm.Length; i0++)
             {
                 int ipos = i0;
                 int j0 = perm[i0];
@@ -686,13 +421,6 @@ namespace NumSharp.Backends
                     perm[ipos] = j0;
                 }
             }
-
-            // perm[0] is the innermost axisdata index; memory order outermost-first reads it backwards, and axisdata index
-            // d is logical axis nd-1-d.
-            var mem = new int[nd];
-            for (int i = 0; i < nd; i++)
-                mem[i] = nd - 1 - perm[nd - 1 - i];
-            return mem;
         }
     }
 }

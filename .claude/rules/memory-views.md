@@ -18,12 +18,12 @@ paths:
 public readonly partial struct Shape
 {
     internal readonly int _flags;         // cached ArrayFlags bitmask
-    internal readonly int _hashCode;      // precomputed hash code
-    internal readonly long size;          // total element count
-    internal readonly long[] dimensions;  // dimension sizes
-    internal readonly long[] strides;     // stride values (0 = broadcast dimension)
-    internal readonly long bufferSize;    // size of the underlying buffer
-    internal readonly long offset;        // base offset into storage
+    private readonly int _hashCode;       // read through GetHashCode()
+    public readonly long size;            // total element count
+    public readonly long[] dimensions;    // dimension sizes
+    public readonly long[] strides;       // stride values (0 = broadcast dimension)
+    public readonly long bufferSize;      // size of the underlying buffer
+    public readonly long offset;          // base offset into storage
 }
 ```
 
@@ -49,7 +49,7 @@ and method that takes a caller's `long[]` copies it (NumPy's `PyArray_IntpConver
 `Shape(dims, order = 'C', copy = true)` and `Shape(dims, strides, copy = true)` constructors keep the array itself under
 `copy: false`, for an array nothing will write into again (a later write changes the dimensions of every array built on
 the shape but not its size or buffer). Inside Core:
-- read the internal fields `x.Shape.dimensions` / `x.Shape.strides`, never `x.shape`, `x.Shape.Dimensions` or
+- read the shared fields `x.Shape.dimensions` / `x.Shape.strides`, never `x.shape`, `x.Shape.Dimensions` or
   `x.Shape.Strides`, each of which allocates on every read;
 - build a shape over an array Core created with `new Shape(arr, copy: false)` (also `new Shape(arr, order, copy: false)`,
   `new Shape(dims, strides, copy: false)`, and `x.reshape(new Shape(arr, copy: false))`), never `new Shape(arr)` or
@@ -84,8 +84,23 @@ A view keeps its source's engine (`UnmanagedStorage.Engine`: `Alias`, the new-st
   `Selection/NDArray.Indexing*.cs` (`selection-indexing.md`).
 
 A view keeps its owner's buffer alive, and so does a byte-reinterpreting alias:
-- Every NDArray holds one counted reference on its storage's slice (`TryAddRef` at construction, `Release` on `Dispose`,
-  `Abandon` from the finalizer), and an ordinary view shares the owner's slice.
+- Every NDArray holds one counted reference on its storage's slice (`TryAddRef` at construction, `Release` on `Dispose`),
+  and an ordinary view shares the owner's slice.
+- An array costs the garbage collector ONE finalizable object, the `OwningDisposer` of its buffer, and a view none:
+  `NDArray` has no finalizer. .NET registers a finalizable object under a lock of its heap, so a second one per array (or
+  one per view) made eight threads slower in all than one. So the reference of a DROPPED array stays counted: the buffer
+  goes with the last `Dispose` when every array over it was disposed, else with the collection that finds the `Disposer`
+  unreachable, and the count is an upper bound of the arrays alive. Never add a finalizer to `NDArray` or a view-like class; a
+  holder that is no array and takes a reference of its own (a bridge's lease) gives it back with `IArraySlice.Abandon` in its
+  finalizer, never `Release`. Gates: `Backends/Unmanaged/DroppedArrayTests.cs`, `ArcLifecycleTests.cs`.
+- WHETHER A BUFFER IS SHARED (`ndarray.resize`'s refcheck, `UnmanagedStorage.References.cs`): a count of one is a no. A larger
+  one may be a dropped view's, and only the collector knows: `TryExchange` gives the array its new storage, takes its arrays
+  out of the thread's open scopes, collects, and asks a weak handle whether anything still reaches the old buffer's
+  `Owner`; if so, everything goes back. It costs nothing where nobody shared the buffer, 0.1 to 0.4 ms after a recent view and a
+  full collection after an old one or a refusal. Unoptimized code (a Debug build, a method's first calls) keeps a method's
+  temporaries until it returns, so a view that the resizing method dropped itself still counts there: `using`, or
+  `refcheck: false`. A method that runs before the collection and touches the old storage must have returned: `NoInlining`, and
+  no `self.Storage` in the caller. Gate: `ResizeReferenceTests.cs`.
 - A view that reinterprets the bytes as another element type (a complex array's real/imaginary lane through
   `np.real`/`np.imag`/`.real`/`.imag`, `view(dtype)`, `getfield`) gets a slice of its own from `ArraySlice.WrapShared`,
   with an `AllocationType.Forward` disposer that forwards `TryAddRef`/`Release`/`Abandon`/`IsReleased`/
@@ -97,8 +112,11 @@ A view keeps its owner's buffer alive, and so does a byte-reinterpreting alias:
   rooted, or optimized code lets a temporary operand's block be finalized under the kernel: an `[NDScoped]` method gets
   its operands rooted by the weaver (`ScopeWeaver.InjectParameterAnchors`), an unscoped entry point carries
   `[NDAnchored]`; never a hand-placed `GC.KeepAlive` (the lifetime gate: `oracle.md`).
-- An internal alias must be disposed, or created inside an `[NDScoped]` member: an undisposed one holds the owner's
-  buffer out of the pool until the finalizer runs. The `real`/`imag` setters and `setfield` are `[NDScoped]`;
+- An internal alias must be disposed, or created inside an `[NDScoped]` member: with an undisposed one the CALLER's own
+  `Dispose` frees nothing, for good (the ownership gate of `oracle.md` fails on it). The same goes for a result returned
+  through a second object: `a.reshape(...).T` and `fresh.AsGeneric<T>()` leave the first one counted on the result's
+  buffer (scope the method, or hand a fresh array over with `IntoGeneric<T>()` / make a 0-d one with
+  `TensorEngine.NewTypedScalar`). The `real`/`imag` setters and `setfield` are `[NDScoped]`;
   `view<T>()` and `getfield<T>()` construct the typed array directly (an untyped NDArray followed by `AsGeneric<T>()`
   would build a second NDArray).
 
@@ -146,6 +164,43 @@ route returns NumPy's strided view (`_attempt_nocopy_reshape`), a view/copy diff
 Gate: `Manipulation/TypedReshapeViewShapeTests.cs`.
 
 ## The buffer pool
+
+- Each exact-size bucket holds its newest pointer in `_first` and older returns in `_overflow`.
+  Both count toward the same depth limit. A take can leave the slot empty above a nonempty stack.
+  Keep `PoolScan` in the ownership oracle synchronized with both fields.
+
+- On a miss or low-water hit, `SizeBucketedBufferPool` checks for net growth of at least
+  `PaceThresholdBytes` **before** charging the incoming buffer. `Take` and `TakeZeroed` charge only
+  after successful allocation. `Return` and `AccountForeignRelease` reduce that window with a
+  compare-and-swap loop, floored at zero because a finalizer may belong to an older window.
+  `BookForeign` / `ReturnForeign` use a separate growth window. All routes still balance the shared
+  outstanding bytes and coarse GC pressure. A paced gen-0 collection does not guarantee that a
+  promoted wrapper has been reclaimed. See `PoolPacingTests` and [empty-allocation.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/empty-allocation.md).
+
+- Zeroed requests can reuse exact-size buffers from 512 B through 1 MiB on Linux and from
+  512 B up to the 128 KiB VirtualAlloc threshold (exclusive) on Windows.
+  `ClearRecycled` skips writes only over complete blocks whose bytes were all checked for zero.
+  It clears any other suffix in full. Never infer contents from a previous owner's flags or
+  dtype. Misses and other sizes retain calloc, and guard pages bypass reuse. The handout
+  increments `ZeroedAllocs` once. See [float16-110.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/float16-110.md).
+
+- At 64 MiB and above, the typed scalar fill constructor uses zeroed storage only for an all-zero
+  bit pattern after conversion. Signed zero and Decimal scale matter. `NUMSHARP_STREAMING_FILL_MB`
+  controls aligned AVX stores for scalar fills. Zero disables them. See [creation-fill.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/creation-fill.md).
+
+- All uninitialized `UnmanagedMemoryBlock<T>` requests from 64 MiB, including nonzero fills,
+  can reuse one exact-size block across dtypes after the last owner releases it. The first return
+  records the size. A second matching return can retain the block subject to memory pressure and
+  the lower of `NUMSHARP_FILL_CACHE_MB` (default and maximum 256 MiB) and 1/16 of the process
+  memory budget. Zero disables retention. This slot is separate from the ordinary buckets.
+  Use `NewArray(dtype, shape, false)` when the kernel overwrites the result. Never assume a
+  fresh allocation contains zeroes based on its size. See [journey5-float64-reuse.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/journey5-float64-reuse.md).
+
+- The same single slot serves square `tri` from 64 MiB and square float32 `eye` from 128 KiB to below
+  64 MiB. `TakeMatrix` reports a known zeroed allocation on a miss. Treat every hit as dirty, even
+  for a previous diagonal matrix. Free a declined return directly so it cannot accumulate in an ordinary
+  bucket for each distinct side. View lifetime, pressure checks and the cap still apply.
+  See [square-matrices.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/square-matrices.md) and `SquareMatrixTests`.
 
 - Buffers of one page or more (`SizeBucketedBufferPool.AlignedMinBytes` = 4096) start on a 64-byte boundary
   (`BufferAlignment`), whether fresh, zeroed, reused from a bucket or outside the pooled window. The C allocator aligns to

@@ -158,6 +158,9 @@ namespace NumSharp.Backends
                 // accumulate's iterator allocates it (LengthOneAxisScan), not as astype's K copy.
                 return LengthOneAxisScan(arr, retTypeCode);
 
+            if (retTypeCode == NPTypeCode.Half)
+                return ScanHalf(arr, axis, multiply: false);
+
             // NumPy-aligned accumulate: np.cumsum IS np.add.accumulate. NumPy allocates the
             // output through the iterator with KEEPORDER, so its memory layout follows the
             // source (C-contig source -> C output, F-contig -> F, a permuted source -> its own
@@ -182,7 +185,8 @@ namespace NumSharp.Backends
             {
                 try
                 {
-                    return AccumulateAxis(arr, axis, retTypeCode, layout);
+                    return AccumulateAxis(arr, axis, retTypeCode, layout,
+                        ILKernelGenerator.GetCumSumInnerLoop(arr.GetTypeCode, retTypeCode));
                 }
                 catch (Exception ex) when (ex is not OutOfMemoryException)
                 {
@@ -292,11 +296,11 @@ namespace NumSharp.Backends
         }
 
         /// <summary>
-        /// NumPy-aligned axis cumulative sum — the np.add.accumulate structure
+        /// NumPy's axis accumulation for a supplied scan kernel
         /// (numpy/_core/src/umath/ufunc_object.c : PyUFunc_Accumulate). Builds a 2-operand
         /// [input, output] iterator (KEEPORDER, MULTI_INDEX), removes the scan axis
         /// (<see cref="NDIterRef.RemoveAxis"/>) so the iterator walks every OTHER axis, then
-        /// drives a single generic running-sum kernel along the removed axis per outer position.
+        /// drives the kernel along the removed axis per outer position.
         /// Handles every layout (contiguous / strided / transposed / broadcast / reversed) through
         /// the iterator and honors the chosen <paramref name="layout"/> exactly (the
         /// kernel reads the output's own scan-axis stride), replacing the legacy per-dtype tree.
@@ -305,10 +309,9 @@ namespace NumSharp.Backends
         /// <param name="axis">The scan axis, already normalized.</param>
         /// <param name="retType">The accumulator dtype.</param>
         /// <param name="layout">The output layout (<see cref="AccumulateOutputLayout"/>: NumPy's K order of the input).</param>
+        /// <param name="kernel">The inner loop for the resolved accumulation operation and dtypes.</param>
         /// <returns>A fresh array laid out as <paramref name="layout"/>.</returns>
-        /// <exception cref="Exception">Whatever the iterator's construction raises for a view it cannot walk: the caller
-        ///     catches it and takes the legacy fallback.</exception>
-        private unsafe NDArray AccumulateAxis(NDArray input, int axis, NPTypeCode retType, Shape layout)
+        private unsafe NDArray AccumulateAxis(NDArray input, int axis, NPTypeCode retType, Shape layout, NDInnerLoopFunc kernel)
         {
             var shape = input.Shape;
             var ret = NewArray(retType, layout, false);
@@ -321,8 +324,6 @@ namespace NumSharp.Backends
                 OutByteStride = ret.Shape.strides[axis] * ret.dtypesize,
                 AxisLen = shape[axis],
             };
-
-            var kernel = ILKernelGenerator.GetCumSumInnerLoop(input.GetTypeCode, retType);
 
             // Construct in C-order (a FORCED order → identity axis permutation, no negative-stride
             // flip): NumSharp's RemoveAxis is index-based (unlike NumPy's perm-mapped one), so the
@@ -406,12 +407,8 @@ namespace NumSharp.Backends
         /// The IL scan kernel walks the input in C-order via coordinate decode
         /// (<c>EmitScanStridedLoop</c>), so it consumes strided / transposed / sliced /
         /// reversed views directly — there is no need to materialize a contiguous copy first
-        /// (the rejected anti-pattern). The combine emits <c>il Add/Mul</c>, which is invalid
-        /// for Half/Complex struct arithmetic; those have a valid IL path only when
-        /// same-type-contiguous (a C# helper). So for a non-contiguous Half/Complex, a Half/Complex
-        /// accumulator over another input dtype (or when IL is disabled, or decimal-cumprod which the
-        /// kernel does not emit) we materialize a single C-order copy — the very ravel NumPy itself
-        /// performs — cast it to the accumulator dtype, and run the scalar scan.
+        /// for these kernels. Half accumulators use the dedicated float16 loop. Complex
+        /// arithmetic needs a C# helper or a cast to the accumulator dtype before scanning.
         /// </remarks>
         private unsafe NDArray ScanElementwiseFlat(NDArray arr, NPTypeCode? typeCode, ReductionOp op)
         {
@@ -420,22 +417,27 @@ namespace NumSharp.Backends
 
             var retType = typeCode ?? (arr.GetTypeCode.GetAccumulatingType());
 
+            if (retType == NPTypeCode.Half)
+                return arr.size == 0 ? NewArray(retType, Shape.Vector(0), false)
+                    : ScanHalf(arr, null, op == ReductionOp.CumProd);
+
             if (DirectILKernelGenerator.Enabled)
             {
-                // Half/Complex accumulators cannot be combined with il Add/Mul: the only valid kernel for them is the
-                // same-type contiguous one (a C# helper). A CONVERTING kernel into them emits il add / mul on the
-                // struct, which the JIT rejects for float16 (InvalidProgramException) and runs over the raw bits for
-                // complex128, reading 16 bytes per input element: wrong values, and past the end of the input buffer
+                // Complex accumulators need the same-type contiguous C# helper. A converting
+                // kernel would run il add / mul on the raw bits, reading 16 bytes per input
+                // element: wrong values, and past the end of the input buffer
                 // (an access violation when it ends at unmapped memory). Those scans take the fallback, which casts the
                 // input to the accumulator dtype first (NumPy's buffered cast to the loop dtype) and accumulates there.
-                bool combineEmittable = retType != NPTypeCode.Half && retType != NPTypeCode.Complex;
+                bool combineEmittable = retType != NPTypeCode.Complex;
                 if (combineEmittable || (arr.Shape.IsContiguous && arr.GetTypeCode == retType))
                 {
                     var key = new CumulativeKernelKey(arr.GetTypeCode, retType, op, IsContiguous: arr.Shape.IsContiguous);
                     var kernel = DirectILKernelGenerator.TryGetCumulativeKernel(key);
                     if (kernel != null)
                     {
-                        var ret = NewArray(retType, Shape.Vector(arr.size), true);
+                        // Each flat scan writes every prefix, including element zero. Its accumulator
+                        // is local, so the destination never needs a separate zeroing pass.
+                        var ret = NewArray(retType, Shape.Vector(arr.size), false);
                         // Strided / reversed / 2-D-sliced views keep their base in Shape.offset
                         // (simple contiguous slices bake it into Address, leaving offset==0); the
                         // kernel reads from a raw base, so fold the offset in here — same base
@@ -451,7 +453,7 @@ namespace NumSharp.Backends
                 }
             }
 
-            // Fallback: IL disabled, non-contiguous Half/Complex, a Half/Complex accumulator over another
+            // Fallback: IL disabled, non-contiguous Complex, a Complex accumulator over another
             // dtype, or decimal-cumprod — materialize a C-order copy (NumPy's ravel), then the contiguous
             // scalar scan casts it to the accumulator dtype and accumulates.
             if (!arr.Shape.IsContiguous)

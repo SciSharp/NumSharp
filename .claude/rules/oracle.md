@@ -44,7 +44,9 @@ test/NumSharp.Tests.Oracle/Fuzz/      C# replay harness (no Python)
 
 - Generators write into `test/NumSharp.Tests.Oracle/Fuzz/corpus/` (the path resolved relative to `test/oracle/`); CI
   replays the committed corpus, never the generators.
-- Run: `dotnet test --filter "TestCategory=FuzzMatrix"`. Each case is bit-exact (pass), a documented difference in
+- Run: `dotnet test --filter "TestCategory=FuzzMatrix"`. That also replays the oracle under every CPU profile the host can
+  reach, for minutes and with a child per processor (up to 6): add `&TestCategory!=CpuProfileReplay` in a quick loop. Each
+  case is bit-exact (pass), a documented difference in
   `MisalignedRegistry` (excused, never silent), or a failure (red). A failing value case auto-shrinks.
 - Result kinds (`expected.kind`): `array` (the default: dtype + shape + bytes), `scalar` (a C# scalar wrapped 0-d), `dtype`
   (compared by NumPy dtype NAME: it gates the promotion table), `text` (printing, verbatim), `tuple` (N slots, arity
@@ -94,10 +96,76 @@ test/NumSharp.Tests.Oracle/Fuzz/      C# replay harness (no Python)
   does not compile), L (`null` refused for None), Q (an integer sequence refused), N (credited through another name).
   A row turns `identical` by itself once its API is fixed. Strict: a credited call the index cannot resolve, a gap
   spelling that joins no row or an uncredited row, and a stale `GAP_JOIN_EXEMPT` entry fail the generator. Gates
-  `coverage/test_signature_parity.py` (with the committed `docs/plans/numpy-signature-diff.csv`),
+  `coverage/test_signature_parity.py` (with the committed `coverage/fixtures/numpy-signature-diff.csv`),
   `test_object_surfaces.py`, `test_dashboard.cjs`. The marks are raw: `tools/api-parameter-parity/validate_findings.py`
   checks each against the compiler and NumPy's runtime (stubs and docstrings can misstate NumPy's keywords), and
-  `parity_diff.py` writes the validated change list `docs/plans/API_PARITY_DIFF.md` (commands: `API_DIFF_GAP.md` §10).
+  `parity_diff.py` writes the validated change list. See [the original commands](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/API_DIFF_GAP.md) in section 10.
+
+## CPU profiles (every CPU path, one reference)
+
+- NumSharp picks its kernels per process (`DirectILKernelGenerator.VectorBits` 512 / 256 / 128 / 0 from .NET's
+  `Vector*.IsHardwareAccelerated`, plus ~350 `Avx2` / `Avx` / `Fma` / `Sse*` / `Bmi2` / `Avx512F` branches; no NumSharp
+  switch), so an ordinary run proves only the host's path. Every CPU path reproduces the ONE committed corpus (the
+  owner's rule, 2026-12-17): a profile that diverges is a NumSharp bug in that path, fixed or pinned, never excused.
+- `Fuzz/Cpu/`: `CpuProfiles.All` (x64-v4, x64-v4@256, x64-v3, x64-v3@128, x64-avx, x64-v2, x64-v1, x64-scalar, arm64,
+  arm64-scalar: each a union of the .NET 8 / 10 `DOTNET_*` switch spellings and an expected identity);
+  `CpuProfileReplayTests.TheOracle_PassesUnder(<profile>)` (FuzzMatrix + `CpuProfileReplay`) re-runs this assembly's
+  suite as a child `dotnet test` per reachable profile, in parallel (`NUMSHARP_CPU_PROFILE_PARALLEL`) and the slowest
+  first; the host's own profile is the in-process run, or a child too with `NUMSHARP_CPU_PROFILE_HOST=1`; unreachable
+  profiles (AVX-512 without it, arm64 on x64, x64-v1 on .NET 11+) are Inconclusive with the reason (the runner lottery:
+  an AVX-512 runner or worker2 adds the v4 profiles by itself).
+- CI replays the x64 profiles in the job `oracle-cpu-profiles`, not in `Test Oracle`: the oracle's tests run one after the
+  other, so children started among them add their time to them. A leg per framework on Windows (it alone has the tiers
+  pinned to the UCRT) and one for both on Ubuntu, 35 minutes at most each. Its runner may have another CPU than `test`'s,
+  hence `NUMSHARP_CPU_PROFILE_HOST=1` there. `arm64-scalar` is a step of `test (macos-latest)`: a leg would take a third
+  macOS runner, and GitHub gave up on two of three such jobs on 2026-12-26 ("not acquired by Runner of type hosted").
+  Both call `.github/scripts/replay_cpu_profiles.sh`. A Linux Arm64 runner (`ubuntu-24.04-arm`) cannot take that step yet:
+  the references for glibc's math are recorded for `linux-x64` only (`libm.linux-x64.json`, `ctan.linux-x64.json`,
+  `buffer_linux_x64`).
+- Trust only a guarded child: `CpuProfileGuardTests` runs in every child and fails on a VectorBits / ISA mismatch,
+  because a switch is a silent no-op when a runtime ignores it (.NET 10 ignores `DOTNET_EnableFMA=0`; .NET 8's
+  `DOTNET_EnableAVX2=0` alone keeps FMA; .NET 11 cannot leave x86-64-v2). `CpuProfileRunnerSelfTests` proves the runner
+  reports a guard failure and a failing test.
+- A child runs every test that compares a number with NumPy's. It skips `Layering` (source scans), the replay class itself
+  (no recursion) and, unless it is `x64-scalar`, the ownership sweeps (category `OwnershipSweep`:
+  `LifetimeOracleTests`, `LeakSurfaceCoverageTests`, `UndisposedIntermediateTests`, the two `..._LibraryNeverReaches...`):
+  three quarters of a child's time on Linux, and no CPU path changes their answer but by taking another route. A new test
+  is in every child unless it carries that category. Knobs: `NUMSHARP_CPU_PROFILES` (`none` or a list),
+  `NUMSHARP_CPU_PROFILE_HOST`, `NUMSHARP_CPU_PROFILE_FILTER`, `NUMSHARP_CPU_PROFILE_TIMEOUT_MINUTES`,
+  `NUMSHARP_CPU_PROFILE_HANG_MINUTES`.
+- Off Windows a replay does not reach the UCRT tiers, so it proves less there than on Windows. To compare the profiles over
+  them on Linux, take `RunHostLibmCorpus`'s gate out of a scratch copy, run each profile with
+  `NUMSHARP_ORACLE_FAILURE_DUMP=<file>` and compare the files: glibc makes the same cases differ under every profile, and a
+  line that only one profile has is a CPU path of NumSharp's (2026-12-25: 937 lines, and two of complex reciprocal without
+  AVX that were a bug).
+- Every child runs under VSTest's hang blame (`--blame-hang`, one test past half the child's budget ends its test host,
+  no dump): the report then names the tests in flight (the sequence file's `Completed="False"` entries). A cut-off child
+  writes a TRX that counts NO failure, so `CpuProfileRun.Clean` also requires exit code 0 and an empty in-flight list;
+  `CpuProfileRunnerSelfTests.AHungTestInAChild_IsCutOffAndNamed` proves both (mutation-checked). Why: the net10.0
+  x64-scalar child hung once on 2026-12-17 outside the case watchdog's reach and left only "TIMED OUT, no TRX".
+- The long-run tier (`gen_oracle.py long_runs` → `long_runs.jsonl` replayed by `LongRuns`, `long_runs_host.jsonl` by
+  `LongRunsHost`): the layout catalog's operands hold 1..40 elements (97 % of the corpus is under 32), so the profiles
+  would prove only each width's scalar tail. Its rows hold 5 × 64 bytes + 7 elements (one unrolled 512-bit iteration, one
+  remainder vector and a scalar tail; more iterations at 256 / 128 bits) for the binary / comparison / bitwise ufuncs, the
+  reductions and their NaN forms, scans, clip, astype, the unary ufuncs and divmod / power, over C / strided / reversed /
+  2-D C and F layouts with extremes and NaNs planted late, plus matmul across each SimdMatMul edge (blocking threshold,
+  KC, the k remainder's FMA body, panel edges, gemv) over small integers (exact in every order). It is registered only in
+  its own mode, so every other file is unchanged.
+- A profile switches every NumSharp path (NumSharp reads no CPUID of its own) but not the platform libm: the x64 UCRT
+  picks FMA3 versions of exp / sin / cos / tan / asin / acos / atan / sinh / cosh / tanh from CPUID itself (up to 2.6 %
+  of float64 results differ with `_set_FMA3_enable(0)`), so the host-libm tiers replay the reference libm under every
+  profile; a real CPU without FMA3 changes those answers for NumSharp and NumPy alike. `gen_cpu_drift.py` turns the
+  UCRT's FMA3 routines off at its x86-64-v2 level.
+- Path reach: `tools/cpu-path-reach/reach.py` (`find_gates.cs` + per-profile line coverage) → `outputs/cpu/REACH.md`;
+  `--bin` replays a private build output (`dotnet build -c Release -f net10.0 -o DIR`). NumPy's own CPU drift:
+  `test/oracle/gen_cpu_drift.py` → `outputs/cpu/CPU_DRIFT.md` (documentation, not a gate).
+- Traps: a `dotnet run` file-based app targets the newest SDK (.NET 11 here), whose switches differ: pin
+  `#:property TargetFramework=net10.0` in a repro. Never rebuild the Oracle project while profile children run from its
+  output folder (they load its DLLs): replay a private `-o` build instead, INSIDE the checkout (e.g.
+  `test/NumSharp.Tests.Oracle/bin/private/<tag>/<tfm>`: the random-surface inventory tests look for an ancestor holding
+  `test/oracle/gen_oracle.py` and fail from a folder outside it). A route the host never takes can still hold a
+  runtime-dependent conversion: the long tier's first net8.0 replay found np.mean / np.nanmean over uint64 one ulp off
+  under every profile without AVX2 (the scalar axis reducer's `(double)ulong`, `CLAUDE.md`'s uint64 trap).
 
 ## Tiers
 
@@ -179,7 +247,10 @@ test/NumSharp.Tests.Oracle/Fuzz/      C# replay harness (no Python)
   recent buffers of the caller memory's bucket sizes. `Corpus_ForeignOperands_StayTheCallers` replays one case per (op,
   layout, dtype) with every operand rebuilt over six `ForeignKind`s (pooled, a pinned caller `T[]`, `np.ndarray(buffer:
   byte[])`, `np.frombuffer`, a non-owning raw pointer, caller memory with a release action). `ReferenceRetained` (a
-  reference to the caller's memory outlived the call) is printed, not judged.
+  reference to the caller's memory outlived the call, so the caller's `Dispose` frees nothing) is judged too: every family
+  at zero but `KnownRetentions`, the functions that hand views to the caller's delegate. A view the HARNESS makes for a
+  case reads the same way: dispose it in the vehicle (`OpRegistry.DisposeMade`, `PickAndDisposeRest`). Compare arrays by
+  reference there: `Array.IndexOf` calls `NDArray.Equals`, which compares contents.
 - Lifetime, lost GC anchors (`Fuzz/Lifetime/`, `test/oracle/gen_lifetime_oracle.py`; README "Lifetime gate" and "Scaled
   lifetime tier"): a method that reads an operand's raw pointer and runs its kernel with no later use of the operand lets
   optimized code drop the operand at the pointer read; when the caller passed a temporary, a collection during the kernel
@@ -223,7 +294,10 @@ test/NumSharp.Tests.Oracle/Fuzz/      C# replay harness (no Python)
   start (silent wrong values); fixed in `np.where`, `np.ldexp`, the flat `np.nansum` / `np.nanprod`, `np.repeat`,
   `np.unique`, the set routines and `np.searchsorted`; `a[:, idx]` on such a view still throws. Coverage join:
   `oracle_map.json` `viewflags` / `outflags` / `shapearg` param keys (`params.fn`); the leak sweep labels these keys'
-  families `op:fn`, and the leaks they found sit in `KnownEscapes` with ceilings. Portability: libm-backed `out=` rows
+  families `op:fn` (`KnownEscapes`, the registry of leaks found and not fixed, is empty). The backend sweeps need a native
+  library: a worktree without `src/NumSharp.Interop.OpenBLAS/runtimes` sets `OPENBLAS_HOME` to a folder that has one, or
+  they are Inconclusive. Take the `numpy.libs` folder of a NumPy 2.5.4 install: the byte pins of the backend's LAPACK
+  results hold against that build, and an older OpenBLAS fails four of them. Portability: libm-backed `out=` rows
   take zeros; FFT lengths stay in {2, 3, 4, 6}.
 - The relayout tiers (`test/oracle/gen_relayout_oracle.py`; README "The relayout tiers"; run it AFTER every other
   generator, its sources are their files): every (op key, operand position, dtype class) cell is surveyed for 19 ndarray

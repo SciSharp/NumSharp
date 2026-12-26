@@ -202,7 +202,7 @@ namespace NumSharp
         /// <param name="state">The 128-bit state (the NEW state — PCG64 steps first).</param>
         /// <returns>The 64-bit output.</returns>
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-        internal static ulong OutputXslRr(UInt128 state)
+        private static ulong OutputXslRr(UInt128 state)
         {
             ulong hi = (ulong)(state >> 64);
             ulong lo = (ulong)state;
@@ -218,7 +218,7 @@ namespace NumSharp
         /// <param name="state">The 128-bit state (the OLD state — DXSM outputs before stepping).</param>
         /// <returns>The 64-bit output.</returns>
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-        internal static ulong OutputDxsm(UInt128 state)
+        private static ulong OutputDxsm(UInt128 state)
         {
             ulong hi = (ulong)(state >> 64);
             ulong lo = (ulong)state | 1UL;

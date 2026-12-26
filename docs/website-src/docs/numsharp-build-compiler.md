@@ -847,6 +847,44 @@ downstream. Three layers keep it that way, and NDW018 is the third:
 | `-p:NDScopeWeaveILVerify=true` | additionally run `dotnet-ilverify` on the woven output (opt-in, so machines without the tool still build). The weave adds **zero** ILVerify findings over the unwoven baseline. |
 | `<NumSharpBuildToolEnvironment>` | extra environment variables for the weaver process (`NAME=value;NAME=value`, empty by default). NumSharp itself sets `DOTNET_gcServer=1;DOTNET_GCHeapCount=4` for its own multi-megabyte self-weave (about a quarter faster); a typical project's assembly is small enough that the default GC starts faster, so leave it empty unless your assembly is several megabytes. |
 
+## Expressions - NDW032
+
+<a id="ndw032"></a>
+
+### NDW032 - arithmetic on arrays runs before the expression that it is written in
+
+[`np.evaluate`](NDIter.md#general-expression-fusion---npevaluate) computes a formula in one pass over its arrays, without the
+temporaries that NumPy's statements make. It does so for an `NDExpr`, and an `NDArray` converts to one by itself. So a formula
+without a single cast compiles too, and gives the same numbers:
+
+```csharp
+NDArray r = np.evaluate(a * b + c);              // ⚠ NDW032: a * b + c is computed first, by NDArray's operators
+NDArray s = np.evaluate((NDExpr)a * b + c * d);  // ⚠ NDW032: c * d is
+NDArray t = np.evaluate(NDExpr.Sum(a * b));      // ⚠ NDW032: the product that the call is meant to avoid
+NDArray u = np.evaluate((NDExpr)a + np.sqrt(b)); // ⚠ NDW032: np.sqrt(b)
+```
+
+C# runs the operators and functions of `NDArray` before the conversion. Both temporaries of the first line are made, and
+`np.evaluate` receives a finished array to copy. One operand that is an expression makes the operator one, so the message names
+the line with the casts it needs:
+
+```csharp
+NDArray r = np.evaluate((NDExpr)a * b + c);
+NDArray s = np.evaluate((NDExpr)a * b + (NDExpr)c * d);
+NDArray t = np.evaluate(NDExpr.Sum((NDExpr)a * b));
+NDArray u = np.evaluate((NDExpr)a + np.sqrt((NDExpr)b));
+```
+
+A formula of several arrays reads best with one conversion at the head: `NDExpr x = a, y = b;`.
+
+It is a warning, because the numbers are right. Not reported is what loses nothing or is meant: an array from a variable, a
+slice or a creation function; a function of plain numbers (`x * np.sqrt(2.0)`), which is computed once; a function that
+`np.evaluate` runs as a statement of its own in any case (`np.mean`, `np.cumsum`, `np.take`); a call with a keyword that the function has over arrays only (`out:`, `dtype:`); an `np.evaluate` inside the
+expression; the product of two matrices, which no expression has. To compute an array by itself on purpose, assign it to a
+variable first, or say `NDExpr.Arr(a * b)`. A file that names neither `NDExpr` nor `evaluate` is not looked at. Tune it like the others (`dotnet_diagnostic.NDW032.severity = none|suggestion|warning|error`).
+
+<!-- Tests: EagerOperandTests (what is reported, the corrections compile and are silent, every np function on its side); NDExprOpenBugsTests -->
+
 ## Troubleshooting
 
 **A `[NDScoped]` / `[NDScopedAsync]` build error.** A shape whose egress cannot be seen is refused
@@ -855,8 +893,9 @@ flags the SOURCE-detectable mistakes at **compile time** - in the editor, with a
 a build error that runs before (and preempts) the weave - and the **IL weaver** (this package) reports
 the rest post-compile.
 The analyzer covers **NDW002, NDW003, NDW005, NDW006, NDW009, NDW010, NDW011, NDW015** (the
-`[NDScoped]`-target gate) plus **NDW012** (the [leak warning](#ndw012), a separate always-on analyzer)
-and **NDW016 / NDW017** (the [type-level ownership warnings](#ndw016), a third always-on analyzer);
+`[NDScoped]`-target gate) plus **NDW012** (the [leak warning](#ndw012), a separate always-on analyzer),
+**NDW016 / NDW017** (the [type-level ownership warnings](#ndw016), a third always-on analyzer) and
+**NDW032** (the [forgotten cast](#ndw032) in front of an expression, a fourth);
 the weaver covers the IL-only **NDW001, NDW004, NDW007, NDW008, NDW014, NDW019** (a resolution failure, an
 unrecognized state machine, a tail-call, a NumSharp too old for the async seam, a bad
 `[NDScopedExit]` parameter, or an `[NDAnchored]` method it cannot root). **NDW013** also ships in NumSharp itself
@@ -894,6 +933,7 @@ Same code, same fix, whichever layer fires.
 | `NDW019` | an [`[NDAnchored]`](#ndanchored---roots-without-a-scope) method the weaver cannot or need not root: no body (abstract, interface, `extern`), an `async` method or an iterator, a tail call, a method that is also `[NDScoped]`/`[NDScopedAsync]` (or inherits one), nothing to root, or a NumSharp that predates `NDScope.Anchor` | mark the implementation that runs the kernel; remove the attribute from a state machine or a scoped method (their parameters are already rooted); update the `NumSharp` package |
 | [`NDW016`](#ndw016) | a class/struct stores NDArrays (a field or auto-property holding an NDArray, an array/tuple/collection/generic of them, a carrier struct, or another NDArray-owning type - ownership is contagious) but implements neither `IDisposable` nor `IAsyncDisposable` | implement `IDisposable`/`IAsyncDisposable` and dispose the members, make a transient result struct an `INDArrayCarrier`, give a `ref struct` a `Dispose()`, or mark a member / the type `[NDBorrowed]` when the arrays are owned elsewhere |
 | [`NDW017`](#ndw017) | a disposable type never disposes an NDArray-holding member on any path from its `Dispose`/`Dispose(bool)`/`DisposeAsync`/`DisposeAsyncCore` | dispose it there (directly, in a helper the path calls, in a `foreach`/`ForEach` over a collection, by handing it to a method), override an inherited `Dispose(bool)`, or mark it `[NDBorrowed]` |
+| [`NDW032`](#ndw032) | arithmetic between NDArrays, or an np function over them, whose result goes straight into an `NDExpr`: C# computes it before `np.evaluate` starts, with the temporaries that the call is meant to avoid | cast one operand, as the message shows: `(NDExpr)a * b`, `np.sqrt((NDExpr)b)`; or start from `NDExpr x = a;`. An array that is meant to be computed by itself goes into a variable |
 | [`NDW018`](#ndw018) | `dotnet pack` of a project whose reference to `NumSharp.Build` lacks `PrivateAssets="all"` - the weaver would ship as a **dependency** of your package and every consumer would restore it (a hand-written reference or Central Package Management; `dotnet add package` writes the metadata itself) | add `PrivateAssets="all"` to the `PackageReference`, restore and pack again; or `-p:NumSharpBuildAllowAsDependency=true` to ship it as a dependency on purpose (consumers are still never woven) |
 
 **An `[NDScoped]` method still allocates cold buffers in a loop.** Check the coverage gate - a method

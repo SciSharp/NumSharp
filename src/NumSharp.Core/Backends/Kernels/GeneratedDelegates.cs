@@ -2,12 +2,12 @@ namespace NumSharp.Backends.Kernels
 {
     /// <summary>
     ///     Central registry for every runtime-generated kernel cache. Each cache exposes a
-    ///     public read-only <c>*Count</c> (live cache size) and an <c>internal</c> reset.
+    ///     public read-only <c>*Count</c> (live cache size) and a private reset.
     /// </summary>
     /// <remarks>
     ///     Counts are public observability: callers may read them but cannot mutate the caches,
     ///     which fill automatically as kernels are JIT-emitted on first use and reused thereafter.
-    ///     Resetting a cache (<c>Clear*</c>) is internal, test-only — clearing forces recompilation.
+    ///     Resetting a cache (<c>Clear*</c>) is private and used only by tests — clearing forces recompilation.
     ///     The reflection <see cref="VectorMethodCache"/>/<see cref="ScalarMethodCache"/> method
     ///     caches are not generated delegates and are intentionally excluded.
     /// </remarks>
@@ -55,8 +55,10 @@ namespace NumSharp.Backends.Kernels
         /// <summary>Cached kernels in <c>DirectILKernelGenerator._filterAxis</c>.</summary>
         public static int FilterAxisCount => DirectILKernelGenerator._filterAxis.Count;
         // DirectILKernelGenerator.InnerLoop.cs
-        /// <summary>Cached kernels in <c>DirectILKernelGenerator._innerLoopCache</c>.</summary>
-        public static int InnerLoopCount => DirectILKernelGenerator._innerLoopCache.Count;
+        /// <summary>Cached kernels in <c>DirectILKernelGenerator._innerLoopCache</c>, the ufuncs' and custom ones, and in
+        /// <c>DirectILKernelGenerator._fusedLoopCache</c>, the expressions' (np.evaluate). It can go down: expressions have no end,
+        /// so their kernels are dropped when there are too many.</summary>
+        public static int InnerLoopCount => DirectILKernelGenerator._innerLoopCache.Count + DirectILKernelGenerator._fusedLoopCache.Count;
         // DirectILKernelGenerator.InnerLoop2D.cs
         /// <summary>Cached kernels in <c>DirectILKernelGenerator._innerLoop2DCache</c> (2-D block kernels for narrow strided rows).</summary>
         public static int InnerLoop2DCount => DirectILKernelGenerator._innerLoop2DCache.Count;
@@ -174,24 +176,24 @@ namespace NumSharp.Backends.Kernels
             WeightedSumCount + WhereScalarXCount + WhereScalarXYCount + WhereScalarYCount +
             WhereKernelCount + PwFoldsCount + ReduceCount + CumSumCount + WhereInnerCount;
 
-        // ---- Per-cache reset (internal, test-only) ----
+        // ---- Per-cache reset (private, test-only) ----
 
-        internal static void ClearArgwhereCount() => DirectILKernelGenerator._argwhereCount.Clear();
-        internal static void ClearArgwhereFlat() => DirectILKernelGenerator._argwhereFlat.Clear();
-        internal static void ClearContiguousKernel() => DirectILKernelGenerator._contiguousKernelCache.Clear();
-        internal static void ClearMaskedCast() => DirectILKernelGenerator._maskedCastCache.Clear();
-        internal static void ClearMaskedCastUnsupported() => DirectILKernelGenerator._maskedCastUnsupported.Clear();
-        internal static void ClearInnerCast() => DirectILKernelGenerator._innerCastCache.Clear();
-        internal static void ClearCast() => DirectILKernelGenerator._castCache.Clear();
-        internal static void ClearCastUnsupported() => DirectILKernelGenerator._castUnsupported.Clear();
-        internal static void ClearStridedCast() => DirectILKernelGenerator._stridedCastCache.Clear();
-        internal static void ClearStridedCastUnsupported() => DirectILKernelGenerator._stridedCastUnsupported.Clear();
-        internal static void ClearClipKernel() => DirectILKernelGenerator._clipKernelCache.Clear();
-        internal static void ClearComparison() => DirectILKernelGenerator._comparisonCache.Clear();
-        internal static void ClearComparisonScalar() => DirectILKernelGenerator._comparisonScalarCache.Clear();
-        internal static void ClearCopyKernel() => DirectILKernelGenerator._copyKernelCache.Clear();
-        internal static void ClearFilterAxis() => DirectILKernelGenerator._filterAxis.Clear();
-        internal static void ClearInnerLoop()
+        private static void ClearArgwhereCount() => DirectILKernelGenerator._argwhereCount.Clear();
+        private static void ClearArgwhereFlat() => DirectILKernelGenerator._argwhereFlat.Clear();
+        private static void ClearContiguousKernel() => DirectILKernelGenerator._contiguousKernelCache.Clear();
+        private static void ClearMaskedCast() => DirectILKernelGenerator._maskedCastCache.Clear();
+        private static void ClearMaskedCastUnsupported() => DirectILKernelGenerator._maskedCastUnsupported.Clear();
+        private static void ClearInnerCast() => DirectILKernelGenerator._innerCastCache.Clear();
+        private static void ClearCast() => DirectILKernelGenerator._castCache.Clear();
+        private static void ClearCastUnsupported() => DirectILKernelGenerator._castUnsupported.Clear();
+        private static void ClearStridedCast() => DirectILKernelGenerator._stridedCastCache.Clear();
+        private static void ClearStridedCastUnsupported() => DirectILKernelGenerator._stridedCastUnsupported.Clear();
+        private static void ClearClipKernel() => DirectILKernelGenerator._clipKernelCache.Clear();
+        private static void ClearComparison() => DirectILKernelGenerator._comparisonCache.Clear();
+        private static void ClearComparisonScalar() => DirectILKernelGenerator._comparisonScalarCache.Clear();
+        private static void ClearCopyKernel() => DirectILKernelGenerator._copyKernelCache.Clear();
+        private static void ClearFilterAxis() => DirectILKernelGenerator._filterAxis.Clear();
+        private static void ClearInnerLoop()
         {
             // The packed-key front cache aliases the same delegates; clear both so a recompile
             // is forced through every route. The 2-D block kernels are a separate delegate type
@@ -199,43 +201,44 @@ namespace NumSharp.Backends.Kernels
             // variants of both (same identity, compiled from the same bodies).
             DirectILKernelGenerator._innerLoopKeyCache.Clear();
             DirectILKernelGenerator._innerLoopCache.Clear();
+            DirectILKernelGenerator._fusedLoopCache.Clear();
             DirectILKernelGenerator._innerLoop2DCache.Clear();
             DirectILKernelGenerator._innerLoopReversedKeyCache.Clear();
             DirectILKernelGenerator._innerLoop2DReversedCache.Clear();
             DirectILKernelGenerator._innerLoop2DStationaryCache.Clear();
         }
-        internal static void ClearMatmulKernel() => DirectILKernelGenerator._matmulKernelCache.Clear();
-        internal static void ClearMixedType() => DirectILKernelGenerator._mixedTypeCache.Clear();
-        internal static void ClearQuantileKernel() => DirectILKernelGenerator._quantileKernelCache.Clear();
-        internal static void ClearBoolAxisReduction() => DirectILKernelGenerator._boolAxisReductionCache.Clear();
-        internal static void ClearNanAxisReduction() => DirectILKernelGenerator._nanAxisReductionCache.Clear();
-        internal static void ClearAxisReduction() => DirectILKernelGenerator._axisReductionCache.Clear();
-        internal static void ClearNanElementReduction() => DirectILKernelGenerator._nanElementReductionCache.Clear();
-        internal static void ClearElementReduction() => DirectILKernelGenerator._elementReductionCache.Clear();
-        internal static void ClearRepeatBroadcast() => DirectILKernelGenerator._repeatBroadcastCache.Clear();
-        internal static void ClearRepeatPerJ() => DirectILKernelGenerator._repeatPerJCache.Clear();
-        internal static void ClearBinaryScalar() => DirectILKernelGenerator._binaryScalarCache.Clear();
-        internal static void ClearUnaryScalar() => DirectILKernelGenerator._unaryScalarCache.Clear();
-        internal static void ClearAxisScan() => DirectILKernelGenerator._axisScanCache.Clear();
-        internal static void ClearScan() => DirectILKernelGenerator._scanCache.Clear();
-        internal static void ClearSearch() => DirectILKernelGenerator._searchCache.Clear();
-        internal static void ClearShiftKernel() => DirectILKernelGenerator._shiftKernelCache.Clear();
-        internal static void ClearTrace() => DirectILKernelGenerator._trace.Clear();
-        internal static void ClearStridedUnary() => DirectILKernelGenerator._stridedUnaryCache.Clear();
-        internal static void ClearReversedUnary() => DirectILKernelGenerator._reversedUnaryCache.Clear();
-        internal static void ClearUnary() => DirectILKernelGenerator._unaryCache.Clear();
-        internal static void ClearWeightedSum() => DirectILKernelGenerator._weightedSumCache.Clear();
-        internal static void ClearWhereScalarX() => DirectILKernelGenerator._whereScalarXCache.Clear();
-        internal static void ClearWhereScalarXY() => DirectILKernelGenerator._whereScalarXYCache.Clear();
-        internal static void ClearWhereScalarY() => DirectILKernelGenerator._whereScalarYCache.Clear();
-        internal static void ClearWhereKernel() => DirectILKernelGenerator._whereKernelCache.Clear();
-        internal static void ClearPwFolds() => ILKernelGenerator._pwFolds.Clear();
-        internal static void ClearReduce() => ILKernelGenerator._reduceCache.Clear();
-        internal static void ClearCumSum() => ILKernelGenerator._cumSumCache.Clear();
-        internal static void ClearWhereInner() => ILKernelGenerator._whereInnerCache.Clear();
+        private static void ClearMatmulKernel() => DirectILKernelGenerator._matmulKernelCache.Clear();
+        private static void ClearMixedType() => DirectILKernelGenerator._mixedTypeCache.Clear();
+        private static void ClearQuantileKernel() => DirectILKernelGenerator._quantileKernelCache.Clear();
+        private static void ClearBoolAxisReduction() => DirectILKernelGenerator._boolAxisReductionCache.Clear();
+        private static void ClearNanAxisReduction() => DirectILKernelGenerator._nanAxisReductionCache.Clear();
+        private static void ClearAxisReduction() => DirectILKernelGenerator._axisReductionCache.Clear();
+        private static void ClearNanElementReduction() => DirectILKernelGenerator._nanElementReductionCache.Clear();
+        private static void ClearElementReduction() => DirectILKernelGenerator._elementReductionCache.Clear();
+        private static void ClearRepeatBroadcast() => DirectILKernelGenerator._repeatBroadcastCache.Clear();
+        private static void ClearRepeatPerJ() => DirectILKernelGenerator._repeatPerJCache.Clear();
+        private static void ClearBinaryScalar() => DirectILKernelGenerator._binaryScalarCache.Clear();
+        private static void ClearUnaryScalar() => DirectILKernelGenerator._unaryScalarCache.Clear();
+        private static void ClearAxisScan() => DirectILKernelGenerator._axisScanCache.Clear();
+        private static void ClearScan() => DirectILKernelGenerator._scanCache.Clear();
+        private static void ClearSearch() => DirectILKernelGenerator._searchCache.Clear();
+        private static void ClearShiftKernel() => DirectILKernelGenerator._shiftKernelCache.Clear();
+        private static void ClearTrace() => DirectILKernelGenerator._trace.Clear();
+        private static void ClearStridedUnary() => DirectILKernelGenerator._stridedUnaryCache.Clear();
+        private static void ClearReversedUnary() => DirectILKernelGenerator._reversedUnaryCache.Clear();
+        private static void ClearUnary() => DirectILKernelGenerator._unaryCache.Clear();
+        private static void ClearWeightedSum() => DirectILKernelGenerator._weightedSumCache.Clear();
+        private static void ClearWhereScalarX() => DirectILKernelGenerator._whereScalarXCache.Clear();
+        private static void ClearWhereScalarXY() => DirectILKernelGenerator._whereScalarXYCache.Clear();
+        private static void ClearWhereScalarY() => DirectILKernelGenerator._whereScalarYCache.Clear();
+        private static void ClearWhereKernel() => DirectILKernelGenerator._whereKernelCache.Clear();
+        private static void ClearPwFolds() => ILKernelGenerator._pwFolds.Clear();
+        private static void ClearReduce() => ILKernelGenerator._reduceCache.Clear();
+        private static void ClearCumSum() => ILKernelGenerator._cumSumCache.Clear();
+        private static void ClearWhereInner() => ILKernelGenerator._whereInnerCache.Clear();
 
         /// <summary>Reset every generated-kernel cache (test-only).</summary>
-        internal static void ClearAll()
+        private static void ClearAll()
         {
             ClearArgwhereCount();
             ClearArgwhereFlat();

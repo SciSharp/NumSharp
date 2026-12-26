@@ -86,7 +86,7 @@ namespace NumSharp.Backends
         /// </summary>
         /// <param name="a">The array.</param>
         /// <returns>True for the 15 NumSharp element types.</returns>
-        internal static bool IsDtypeArray(Array a) => IsDtypeElement(a.GetType().GetElementType());
+        private static bool IsDtypeArray(Array a) => IsDtypeElement(a.GetType().GetElementType());
 
         /// <summary>
         ///     Whether <paramref name="o"/> is an ndarray-like value that <c>np.asanyarray</c> converts as a whole: a typed

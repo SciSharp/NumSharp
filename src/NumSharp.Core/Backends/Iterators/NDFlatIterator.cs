@@ -24,10 +24,11 @@ namespace NumSharp.Backends.Iteration
     {
         private readonly NDArray _view;
 
+        /// <summary>Iterate a borrowed view in C order. The caller keeps the view alive for the enumeration.</summary>
         /// <param name="broadcastView">An operand already broadcast to the target (result) shape.</param>
-        internal NDFlatIterator(NDArray broadcastView)
+        public NDFlatIterator(NDArray broadcastView)
         {
-            _view = broadcastView;
+            _view = broadcastView ?? throw new System.ArgumentNullException(nameof(broadcastView));
         }
 
         /// <summary>Total number of elements yielded (the broadcast result size).</summary>

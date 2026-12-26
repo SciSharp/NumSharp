@@ -1,4 +1,4 @@
-"""numpy_twins.py — the NumPy 2.4.2 side of the NDIter probes (same shapes, same timing policy).
+"""numpy_twins.py — the NumPy side of the NDIter probes (same shapes, same timing policy).
 
     python benchmark/nditer/probes/numpy_twins.py fixed     # twin of fixed_cost_probe.cs
     python benchmark/nditer/probes/numpy_twins.py ab        # twin of ab_ops_probe.cs (id<TAB>ns rows)
@@ -6,6 +6,23 @@
     python benchmark/nditer/probes/numpy_twins.py narrow [ABCDE]   # twin of narrow_probe.cs (2-D block kernel)
     python benchmark/nditer/probes/numpy_twins.py fancy_where [ABC] # twin of fancy_where_probe.cs (fancy index, where= runs, masked narrow rows; its section D is C#-only)
     python benchmark/nditer/probes/numpy_twins.py neighbours [EFG]  # twin of neighbours_probe.cs (fancy-index neighbours, where= neighbours, Tier 2 claims)
+    python benchmark/nditer/probes/numpy_twins.py repeated_rows [types]  # twin of repeated_rows_probe.cs
+    python benchmark/nditer/probes/numpy_twins.py bool_half         # twin of bool_half_probe.cs
+    python benchmark/nditer/probes/numpy_twins.py half_scans DIR    # writes inputs for half_scans_probe.cs
+    python benchmark/nditer/probes/numpy_twins.py half_arg_math DIR # writes inputs for half_arg_math_probe.cs
+    python benchmark/nditer/probes/numpy_twins.py arg_math_dtypes DIR # all numeric types, half_arg_math_probe.cs
+    python benchmark/nditer/probes/numpy_twins.py unary_tables DIR [half] [scalar-reference] # six unary ufuncs, same C# probe
+    python benchmark/nditer/probes/numpy_twins.py repeat_two DIR    # inputs for repeat_two_probe.cs
+    python benchmark/nditer/probes/numpy_twins.py repeat_many DIR   # larger counts, same probe
+    python benchmark/nditer/probes/numpy_twins.py integer_masks DIR # reference for integer_masks_probe.cs
+    python benchmark/nditer/probes/numpy_twins.py numeric_predicates DIR # reference for numeric_predicates_probe.cs
+    python benchmark/nditer/probes/numpy_twins.py broadcast_unary DIR  # writes inputs for broadcast_unary_probe.cs
+    python benchmark/nditer/probes/numpy_twins.py unique_family DIR [extended]  # inputs for unique_probe.cs
+    python benchmark/nditer/probes/numpy_twins.py broadcast_cast [types|copies]  # twin of broadcast_cast_probe.cs
+    python benchmark/nditer/probes/numpy_twins.py close [half]      # twin of close_probe.cs
+    python benchmark/nditer/probes/numpy_twins.py complex_close DIR # reference for complex_close_probe.cs
+    python benchmark/nditer/probes/numpy_twins.py complex_close_views DIR # same probe for mixed inputs
+    python benchmark/nditer/probes/numpy_twins.py real_close DIR # same probe for real-only pairs
     python benchmark/nditer/probes/numpy_twins.py join before.tsv after.tsv [numpy.tsv]
 
 Run with OPENBLAS_NUM_THREADS=1 so nothing on the NumPy side fans out, and on a hybrid P/E-core host
@@ -547,6 +564,1097 @@ def neighbours(sections="EFG"):
         neighbours_g()
 
 
+def repeated_row_types():
+    """All integer accumulator inputs, plus the Boolean and Char layouts (Char uses uint16)."""
+    from math import prod
+
+    def measure(key, op, expected):
+        np.testing.assert_array_equal(op(), expected, strict=True)
+        _nb_row(key, best_us(op))
+
+    def check(name, row, rows, extended=False):
+        a = np.broadcast_to(row, (rows, row.size))
+        dtype = np.uint64 if row.dtype.kind == "u" else np.int64
+        values = row.tolist()
+        total = sum(values)
+        product = prod(values) % 2**64
+        if dtype == np.int64 and product >= 2**63:
+            product -= 2**64
+        sums = np.full(rows, total, dtype)
+        products = np.full(rows, product, dtype)
+        key = f"{name}/{rows}x{row.size}" if extended else name
+        measure(f"{key}/sum", lambda: np.sum(a, 1), sums)
+        measure(f"{key}/prod", lambda: np.prod(a, 1), products)
+        if not extended or rows != 1024:
+            return
+
+        columns, reverse = a.T, a[:, ::-1]
+        cube = np.broadcast_to(row.reshape(1, -1, 1), (32, row.size, 32))
+        measure(f"{name}/transposed/sum", lambda: np.sum(columns, 0), sums)
+        measure(f"{name}/transposed/prod", lambda: np.prod(columns, 0), products)
+        measure(f"{name}/reversed/sum", lambda: np.sum(reverse, -1), sums)
+        measure(f"{name}/reversed/prod", lambda: np.prod(reverse, -1), products)
+        measure(f"{name}/middle/sum", lambda: np.sum(cube, 1, keepdims=True), sums.reshape(32, 1, 32))
+        measure(f"{name}/middle/prod", lambda: np.prod(cube, 1, keepdims=True), products.reshape(32, 1, 32))
+        measure(f"{name}/explicit/sum", lambda: np.sum(a, 1, dtype=dtype), sums)
+        measure(f"{name}/explicit/prod", lambda: np.prod(a, 1, dtype=dtype), products)
+        measure(f"{name}/explicit/mean", lambda: np.mean(a, 1, dtype=dtype), np.full(rows, total // row.size, dtype))
+        if row.dtype == np.bool_:
+            measure("bool/logical/prod", lambda: np.prod(a, 1, dtype=bool), np.zeros(rows, bool))
+
+    data = 2 * (np.arange(1024) % 5) + 1
+    for t in ("i1", "u1", "i2", "u2", "i4", "u4", "i8", "u8"):
+        check(np.dtype(t).name, data.astype(t), 1024)
+    for rows, width in ((16, 33), (1024, 1024)):
+        check("bool", np.where(data[:width] == 1, 0, 128).astype("u1").view("?"), rows, True)
+        check("char", (data[:width] + 32768).astype("u2"), rows, True)
+
+
+def repeated_rows():
+    """Int32 reductions on repeated rows and two controls, in microseconds."""
+    from math import prod
+
+    def measure(key, op, expected):
+        np.testing.assert_array_equal(op(), expected, strict=True)
+        _nb_row(key, best_us(op))
+
+    for rows, width in [(2, 3), (16, 33), (1024, 1024), (2048, 2048), (65536, 7)]:
+        row = 2 * (np.arange(width, dtype=np.int32) % 5) + 1
+        a = np.broadcast_to(row, (rows, width))
+        sums = np.full(rows, sum(row.tolist()), dtype=np.int64)
+        product = (prod(row.tolist()) + 2**63) % 2**64 - 2**63
+        measure(f"sum/row/{rows}x{width}", lambda: np.sum(a, 1), sums)
+        measure(f"prod/row/{rows}x{width}", lambda: np.prod(a, 1), np.full(rows, product, np.int64))
+        if rows == 1024:
+            columns, reverse, dense = a.T, a[:, ::-1], a.copy()
+            measure("sum/transposed", lambda: np.sum(columns, 0), sums)
+            measure("sum/reversed", lambda: np.sum(reverse, -1), sums)
+            measure("sum/reduce_broadcast_axis", lambda: np.sum(a, 0), rows * row.astype(np.int64))
+            measure("sum/dense", lambda: np.sum(dense, 1), sums)
+
+
+def integer_masks(directory):
+    """Reference metadata and timings for integer_masks_probe.cs. Each call returns or fills a mask."""
+    from hashlib import sha256
+    from pathlib import Path
+
+    root = Path(directory)
+    root.mkdir(parents=True, exist_ok=True)
+    inputs = dict(Boolean="?", SByte="i1", Byte="u1", Int16="i2", UInt16="u2", Char="u2",
+                  Int32="i4", UInt32="u4", Int64="i8", UInt64="u8")
+    outputs = dict(inputs, Half="f2", Single="f4", Double="f8", Complex="c16")
+    rows = []
+
+    def measure(name, layout, a, out=None, where=None):
+        for fn in (np.isnan, np.isinf, np.isfinite):
+            key = f"{fn.__name__}/{name}/{layout}/{a.size}"
+            if where is not None:
+                call = lambda: fn(a, out=out, where=where)
+            elif out is not None:
+                call = lambda: fn(a, out=out)
+            else:
+                call = lambda: fn(a)
+            value = fn is np.isfinite
+            if out is not None:
+                out.fill(not value)
+            result = call()
+            assert out is None or result is out
+            assert result.dtype == (np.bool_ if out is None else out.dtype)
+            assert np.all(result == (value if where is None else np.where(where, value, not value)))
+            shape = ",".join(map(str, result.shape))
+            strides = ",".join(str(s // result.itemsize) for s in result.strides)
+            rows.append((key, shape, strides, sha256(result.tobytes()).hexdigest()))
+            del result
+            _nb_row(key, best_us(call))
+
+    n = 1 << 20
+    x = np.arange(2 * n, dtype=np.int32)
+    for name, dtype in inputs.items():
+        a = x[:n].astype(dtype)
+        measure(name, "flat", a)
+        measure(name, "out-Boolean", a, np.empty(n, dtype=bool))
+    for size in (33, 4096, 4 * n):
+        measure("Int32", "flat", np.arange(size, dtype=np.int32))
+    a = x[:n]
+    measure("Int32", "reversed", a[::-1])
+    measure("Int32", "step2", x[1::2])
+    measure("Int32", "F", a.reshape(1024, 1024).T)
+    measure("Int32", "permuted", a.reshape(32, 128, 256).transpose(1, 2, 0))
+    measure("Int32", "broadcast", np.broadcast_to(a[:1024], (1024, 1024)))
+    measure("Int32", "offset-out", a, np.empty(n + 1, dtype=bool)[1:])
+    measure("Int32", "F-out", a.reshape(1024, 1024), np.empty((1024, 1024), dtype=bool, order="F"))
+    for name, dtype in outputs.items():
+        if name != "Boolean":
+            measure("Int32", f"out-{name}", a, np.empty(n, dtype=dtype))
+    # Controls for the iterator fallback.
+    measure("Int32", "strided-out", a, np.empty(2 * n, dtype=bool)[1::2])
+    measure("Int32", "where", a, np.empty(n, dtype=bool), a % 3 != 1)
+    (root / "cases.tsv").write_text("".join("\t".join(r) + "\n" for r in rows), encoding="utf-8")
+
+
+def unique_family(directory, extended=False):
+    """NumPy inputs and byte checks for unique_probe.cs. Integer and complex unique_values are sets."""
+    from decimal import Decimal
+    from hashlib import sha256
+    from pathlib import Path
+
+    root = Path(directory)
+    root.mkdir(parents=True, exist_ok=True)
+    cases = []
+    ops = ("unique", "unique_values", "unique_counts", "unique_inverse", "unique_all")
+
+    def measure(dtype, layout, data, functions=ops, scale=0):
+        name = f"{dtype}-{layout}"
+        np.save(root / f"{name}.npy", data)
+        a = data[::-2] if layout == "reversed" else data
+        if dtype == "decimal" and extended:
+            # Use the actual fixed-point ordering in an object array. Exchange exact Int64
+            # coefficients with the probe, including at scale 28 where floats lose bits.
+            a = np.array([Decimal(int(x)).scaleb(-scale).quantize(Decimal("0.00"))
+                          if layout == "mixed" and i % 2 else Decimal(int(x)).scaleb(-scale)
+                          for i, x in enumerate(a)], dtype=object)
+        for op in functions:
+            fn = getattr(np, op)
+            key = f"{op}/{dtype}/{layout}/{a.size}"
+            out = fn(a)
+            if op == "unique_values" and a.dtype.kind in "biuc":
+                out = np.sort(out)
+            fields = [key]
+            for result in ((out,) if isinstance(out, np.ndarray) else out):
+                if result.dtype == object:
+                    result = np.array([int(x.scaleb(scale)) for x in result], dtype=np.int64)
+                fields.append(",".join(map(str, result.shape)) + ":" + sha256(result.tobytes()).hexdigest())
+            cases.append(fields)
+            del out
+            # NumPy has no native CLR char or decimal throughput comparison.
+            if dtype not in ("char", "decimal"):
+                _nb_row(key, best_us(lambda: fn(a)))
+
+    for dtype in ("bool", "uint8", "int8", "uint16", "int16", "uint32", "int32", "uint64", "int64",
+                  "char", "float16", "float32", "float64", "decimal", "complex128"):
+        rng = np.random.default_rng(4917)
+        dt = np.dtype({"char": "uint16", "decimal": "int64"}.get(dtype, dtype))
+        n = 65536
+        if dt.kind == "c":
+            data = rng.normal(size=n) + 1j * rng.normal(size=n)
+        elif dt.kind == "f":
+            data = rng.normal(size=n)
+        elif dt.kind == "b":
+            data = rng.integers(2, size=n)
+        else:
+            data = rng.integers(-n if dt.kind == "i" else 0, n, size=n)
+        measure(dtype, "random", data.astype(dt))
+        if dtype in ("float16", "float32", "float64", "complex128", "int32", "decimal"):
+            measure(dtype, "reversed", rng.integers(201, size=65537).astype(dt))
+        if dtype == "float64":
+            n = 1048576
+            measure(dtype, "distinct", rng.random(n))
+            measure(dtype, "ties", rng.integers(201, size=n).astype(dt))
+            measure(dtype, "sorted", np.arange(n, dtype=dt), ("unique",))
+            measure(dtype, "small", rng.normal(size=32))
+        if dtype == "int32":
+            measure(dtype, "distinct", rng.permutation(262144).astype(dt))
+
+    if extended:
+        rng = np.random.default_rng(7501)
+        indexed = ("unique_inverse", "unique_all")
+        for n in (1, 8, 16, 31, 32, 33, 64, 119, 120, 121, 256):
+            measure("float64", f"dense-{n}", rng.normal(size=n), indexed)
+            measure("float64", f"ties-{n}", rng.integers(-8, 8, size=n).astype("float64"), indexed)
+        for n in (64, 127, 128, 129, 256, 257, 4096, 65536):
+            measure("decimal", f"cents-{n}", rng.integers(-100000, 100000, size=n, dtype=np.int64),
+                    ("unique", "unique_inverse"), scale=2)
+        measure("decimal", "scale28", rng.integers(-2**62, 2**62, size=8193, dtype=np.int64), scale=28)
+        measure("decimal", "mixed", rng.integers(-1000, 1000, size=8193, dtype=np.int64))
+
+        # Reproduce the crossover sweep separately from the original random stream.
+        rng = np.random.default_rng(924)
+        for kind in ("random", "sorted", "few", "constant", "wide"):
+            sizes = ((320, 384, 512, 640, 768, 1023, 1024, 1025, 1536, 2047, 2048, 2049, 4096, 8192)
+                     if kind == "random" else (512, 1024, 2048, 4096, 16384))
+            for n in sizes:
+                data = rng.integers(-100000, 100000, size=n, dtype=np.int64)
+                if kind == "sorted":
+                    data.sort()
+                elif kind == "few":
+                    data = rng.integers(-2, 3, size=n, dtype=np.int64)
+                elif kind == "constant":
+                    data.fill(147)
+                elif kind == "wide":
+                    data = rng.integers(-2**62, 2**62, size=n, dtype=np.int64)
+                measure("decimal", f"cents-{kind}-{n}", data, ("unique", "unique_inverse"), scale=2)
+        for n in (4095, 4097):
+            measure("decimal", f"cents-{n}", rng.integers(-100000, 100000, size=n, dtype=np.int64),
+                    ("unique", "unique_inverse"), scale=2)
+
+    with (root / "cases.tsv").open("w", encoding="ascii") as f:
+        for case in cases:
+            print(*case, sep="\t", file=f)
+
+
+def broadcast_unary(directory):
+    """Match the allocating broadcast_unary_probe.cs calls, including output bits and layout."""
+    from hashlib import sha256
+    from pathlib import Path
+
+    root = Path(directory)
+    root.mkdir(parents=True, exist_ok=True)
+    cases = []
+    for dtype in ("float16", "float32", "float64", "complex128"):
+        rng = np.random.default_rng(4917)
+        values = rng.random(8192) * .5 + .25
+        if dtype == "complex128":
+            values = values + (rng.random(values.size) * .5 + .25) * 1j
+        data = values.astype(dtype)
+        np.save(root / f"{dtype}.npy", data)
+
+        def measure(op, layout, repeats, width):
+            row = data[1:width + 1]
+            if layout == "reverse":
+                row = row[::-1]
+            if layout == "step":
+                row = data[1:2 * width:2]
+            a = np.broadcast_to(row, (repeats, width))
+            if layout == "column":
+                a = a.T
+            if layout == "dense":
+                a = a.copy()
+            fn = getattr(np, op)
+            key = f"{op}/{dtype}/{layout}/{repeats}x{width}"
+            y = fn(a)
+            assert y.flags.owndata and y.flags.writeable
+            strides = ",".join(str(s // y.itemsize) for s in y.strides)
+            cases.append((key, y.dtype.name, ",".join(map(str, y.shape)), strides, sha256(y.tobytes()).hexdigest()))
+            del y
+            _nb_row(key, best_us(lambda: fn(a)))
+
+        for op in (("abs",) if dtype == "complex128" else ("exp", "sin", "cos", "log", "sqrt")):
+            for layout in ("row", "column"):
+                measure(op, layout, 1024, 1024)
+        op = "abs" if dtype == "complex128" else "exp"
+        for layout in ("reverse", "step", "dense"):
+            measure(op, layout, 1024, 1024)
+        for n in (128, 2048):
+            measure(op, "row", n, n)
+        for repeats in (2, 63, 64, 65):
+            measure(op, "row", repeats, 257)
+            measure(op, "column", repeats, 257)
+        for width in (3, 17):
+            measure(op, "row", 4096, width)
+    with (root / "cases.tsv").open("w", encoding="ascii") as f:
+        for case in cases:
+            print(*case, sep="\t", file=f)
+
+
+def numeric_predicates(directory):
+    """Generate classification cases for numeric_predicates_probe.cs, then time NumPy in µs."""
+    from hashlib import sha256
+    from pathlib import Path
+
+    root = Path(directory)
+    root.mkdir(parents=True, exist_ok=True)
+    rows = []
+
+    def measure(name, layout, a, out=None, where=None):
+        for fn in (np.isnan, np.isinf, np.isfinite):
+            key = f"{fn.__name__}/{name}/{layout}/{a.size}"
+            if where is not None:
+                call = lambda: fn(a, out=out, where=where)
+            elif out is not None:
+                call = lambda: fn(a, out=out)
+            else:
+                call = lambda: fn(a)
+            if out is not None:
+                out.fill(fn is not np.isfinite)
+            y = call()
+            assert y.shape == a.shape and y.dtype == np.bool_ and (out is None or y is out)
+            rows.append((key, ",".join(map(str, y.shape)), ",".join(map(str, y.strides)),
+                         sha256(y.tobytes()).hexdigest()))
+            del y
+            # Decimal fixtures contain small integers with exact float64 representations.
+            # NumPy has no corresponding dtype to time.
+            if name != "Decimal":
+                _nb_row(key, best_us(call))
+
+    n = 1 << 20
+    rng = np.random.default_rng(8754)
+    for name, dtype in (("Half", "f2"), ("Single", "f4"), ("Double", "f8"),
+                        ("Complex", "c16"), ("Decimal", "f8")):
+        if name == "Decimal":
+            x = rng.integers(-10000, 10000, n).astype(dtype)
+        else:
+            x = rng.standard_normal(n).astype(dtype)
+            x[::113], x[1::113], x[2::113] = np.nan, np.inf, -np.inf
+            if name == "Complex":
+                x.imag = rng.standard_normal(n)
+                x.imag[::127], x.imag[1::127] = np.inf, np.nan
+        np.save(root / f"{name}.npy", x)
+        for count in (33, 4096, 65536, n):
+            measure(name, "flat", x[:count])
+            measure(name, "out", x[:count], np.empty(count, dtype=bool))
+        m = x.reshape(1024, 1024).T
+        measure(name, "F-out", m, np.empty_like(m, dtype=bool))
+        measure(name, "offset-out", x[1:], np.empty(n, dtype=bool)[1:])
+        measure(name, "reversed", x[::-1])
+        measure(name, "where", x, np.empty(n, dtype=bool), np.arange(n) % 3 != 1)
+    (root / "cases.tsv").write_text("".join("\t".join(r) + "\n" for r in rows), encoding="utf-8")
+
+
+def half_scans(directory):
+    """Write inputs and NumPy prefix digests for half_scans_probe.cs, then time each call."""
+    from hashlib import sha256
+    from pathlib import Path
+
+    root = Path(directory)
+    root.mkdir(parents=True, exist_ok=True)
+    cases = []
+
+    def measure(op, layout, a, axis=None):
+        fn = np.cumsum if op == "sum" else np.cumprod
+        expected = fn(a, axis=axis)
+        assert expected.dtype == np.float16
+        key = f"{op}/{layout}/{a.size}"
+        digest = sha256(expected.tobytes()).hexdigest()
+        shape = ",".join(map(str, expected.shape))
+        strides = ",".join(str(s // expected.itemsize) for s in expected.strides)
+        cases.append((key, "flat" if axis is None else axis, shape, strides, digest))
+        del expected
+        _nb_row(key, best_us(lambda: fn(a, axis=axis)))
+
+    for n in (33, 16384, 1048576, 4194304):
+        # Same seed and distributions as the original survey. Avoid a product that reaches zero immediately.
+        values = (np.random.default_rng(4901 + n).random(2 * n) * .5 + .25).astype("f2")
+        for op, data in (("sum", values), ("prod", np.where(values > .5, -1, 1).astype("f2"))):
+            np.save(root / f"{op}-{n}.npy", data)
+            measure(op, "flat", data[:n])
+            if n != 1048576:
+                continue
+            m = data[:n].reshape(1024, 1024)
+            measure(op, "reversed", data[n-1::-1])
+            measure(op, "step2", data[1::2])
+            measure(op, "inner", m, -1)
+            measure(op, "outer", m, 0)
+            measure(op, "transpose", m.T, 0)
+            measure(op, "flat-T", m.T)
+            measure(op, "mixed", np.resize(np.array([1.25, -.8, -.5, 2], "f2"), n))
+            tiny = np.full(n, 1 if op == "prod" else 2**-24, "f2")
+            tiny[0] = 2**-24
+            measure(op, "subnormal", tiny)
+        if n == 1048576:
+            measure("prod", "underflow", values[:n])
+
+    with (root / "cases.tsv").open("w", encoding="ascii") as f:
+        for case in cases:
+            print(*case, sep="\t", file=f)
+
+
+def repeat_two(directory, many=False):
+    """Inputs and exact NumPy digests for repeat_two_probe.cs, with raw storage shared by width."""
+    from hashlib import sha256
+    from pathlib import Path
+
+    root = Path(directory)
+    root.mkdir(parents=True, exist_ok=True)
+    m = 1024 * 1024
+    cases = []
+    types = {"Boolean": "?", "Byte": "u1", "SByte": "i1", "Int16": "i2", "UInt16": "u2",
+             "Char": "u2", "Half": "f2", "Int32": "i4", "UInt32": "u4", "Single": "f4",
+             "Int64": "i8", "UInt64": "u8", "Double": "f8", "Decimal": "V16", "Complex": "c16"}
+    rng = np.random.default_rng(710)
+    for width in (1, 2, 4, 8, 16):
+        size = 2112**2 if width == 8 else 2*m
+        data = rng.integers(0, 256, size*width, dtype="u1")
+        if width == 16:
+            # Valid CLR decimal flags (little-endian). V16 provides the byte-copy reference only.
+            i = np.arange(size, dtype="u4")
+            data.view("u4")[::4] = ((i % 29) << 16) | ((i & 1) << 31)
+        data.tofile(root / f"data-{width}.bin")
+
+    def measure(name, layout, n, count=2, axis=None):
+        dt = np.dtype(types[name])
+        source = np.fromfile(root / f"data-{dt.itemsize}.bin", dtype=dt,
+                             count=2*n if layout == "step2" else n)
+        a = source
+        if layout in ("inner", "outer", "transpose", "chunk3"):
+            width = 3 if layout == "chunk3" else 1024
+            a = a.reshape(-1, width)
+            if layout == "transpose":
+                a = a.T
+        if layout == "step2":
+            a = source[1::2]
+        if layout == "reversed":
+            a = source[::-1]
+        if layout == "singleton":
+            count = np.array([count], dtype="i2")
+        fn = lambda: np.repeat(a, count, axis=axis)
+        y = fn()
+        assert y.flags.c_contiguous and y.flags.owndata and y.flags.writeable and y.dtype == a.dtype
+        key = f"{name}/{layout}/{n}"
+        digest = sha256(y.tobytes()).hexdigest()
+        shape = ",".join(map(str, y.shape))
+        strides = ",".join(str(s // dt.itemsize) for s in y.strides)
+        cases.append((key, dt.itemsize, int(np.asarray(count).item()), "" if axis is None else axis,
+                      shape, strides, digest))
+        del y
+        assert sha256(fn().tobytes()).hexdigest() == digest
+        if name != "Decimal":
+            _nb_row(key, best_us(fn))
+
+    for name, dtype in types.items():
+        if many:
+            measure(name, "flat", m, 3)
+            measure(name, "inner", m, 3, axis=-1)
+            for count in (4, 5, 8, 17, 64, 129):
+                # Limit the larger cases to 16 MiB so they stay below the pool cutoff.
+                n = min(65536, (16*m) // (np.dtype(dtype).itemsize * count))
+                measure(name, f"flat{count}", n, count)
+        else:
+            measure(name, "flat", 33)
+            measure(name, "flat", m)
+            measure(name, "inner", m, axis=-1)
+    for name in ("Byte", "Int32", "Double", "Complex"):
+        measure(name, "outer", m, 3 if many else 2, axis=0)
+        measure(name, "singleton", 65537, 5 if many else 2)
+        measure(name, "step2", 65537, 7 if many else 2)
+        measure(name, "transpose", 65536, 4 if many else 2, axis=0)
+        measure(name, "reversed", 65537, 3 if many else 2)
+        if many:
+            measure(name, "flat", 65536, 3)
+            measure(name, "control2", 65536, 2)
+        else:
+            measure(name, "control3", 65536, 3)
+    measure("Byte", "chunk3", 3*65536, 5 if many else 2, axis=0)
+    if many:
+        for n in (m-1, m, m+1):
+            measure("Complex", "flat4", n, 4)
+    else:
+        for side in (1984, 2048, 2112):
+            measure("Double", "flat", side**2)
+
+    # Fixed-width S/U inputs compare raw bytes. StringDType contains process-local pointers,
+    # so compare the UTF-8 encoding of its logical strings after duplication instead.
+    for name in ("S3", "S4", "U3", "U4", "T"):
+        size = 4096 if name == "T" else 65536
+        texts = ["Hi", "a rather long non-inline string", "abc" if name[0] == "S" else "λ😀", ""]
+        a = np.array(texts * (size//4), dtype=name)
+        copies = 3 if many else 2
+        result = np.repeat(a, copies)
+        assert result.dtype == a.dtype and result.tolist() == [v for v in a.tolist() for _ in range(copies)]
+        payload = "\n".join(result.tolist()).encode("utf8") if name == "T" else result.tobytes()
+        key = f"{name}/flat/{size}"
+        cases.append((key, a.itemsize, copies, "", str(result.size), "1", sha256(payload).hexdigest()))
+        _nb_row(key, best_us(lambda: np.repeat(a, copies)))
+
+    with (root / "cases.tsv").open("w", encoding="ascii") as sink:
+        for case in cases:
+            print(*case, sep="\t", file=sink)
+
+
+def arg_math_dtypes(directory):
+    """Dense arg reductions and unary loops. Exchange raw storage, exact digests and result metadata."""
+    from hashlib import sha256
+    from pathlib import Path
+
+    root = Path(directory)
+    root.mkdir(parents=True, exist_ok=True)
+    n = 1024**2
+    rng = np.random.default_rng(250461)
+    types = {"Boolean": "?", "Byte": "u1", "SByte": "i1", "Int16": "i2", "UInt16": "u2",
+             "Char": "u2", "Half": "f2", "Int32": "i4", "UInt32": "u4", "Single": "f4",
+             "Int64": "i8", "UInt64": "u8", "Double": "f8", "Decimal": "u4", "Complex": "c16"}
+    output = {"f2": "Half", "f4": "Single", "f8": "Double", "c16": "Complex"}
+    cases = []
+
+    def measure(name, op, layout, src, axis=None):
+        key = f"{name}/{op}/{layout}/{src.size}"
+        arg = op.startswith("arg")
+        fn = getattr(np, op)
+        call = (lambda: fn(src, axis=axis)) if arg else (lambda: fn(src))
+        if name == "Decimal" and not arg:
+            # NumPy has no CLR decimal loop. The probe independently checks the CLR result.
+            cases.append((key, "", "Decimal", str(src.size), "1", "CLR"))
+            return
+        y = np.asarray(call())
+        typ = "Int64" if arg else output[y.dtype.str[1:]]
+        assert not arg or y.dtype == np.int64
+        if name == "Complex" and op == "sin":
+            y.tofile(root / f"sin-{layout}.bin")
+        digest = sha256(y.tobytes()).hexdigest()
+        assert sha256(np.asarray(call()).tobytes()).hexdigest() == digest
+        shape = ",".join(map(str, y.shape))
+        strides = ",".join(str(s // y.itemsize) for s in y.strides)
+        cases.append((key, "" if axis is None else axis, typ, shape, strides, digest))
+        if name != "Decimal":
+            _nb_row(key, best_us(call))
+
+    with np.errstate(all="ignore"):
+        for name, dtype in types.items():
+            dt = np.dtype(dtype)
+            if dt.kind in "iu":
+                a = rng.integers(0, 256, size=n*dt.itemsize, dtype="u1").view(dt)
+            elif dt.kind == "b":
+                a = rng.integers(0, 2, size=n, dtype="u1").view(dt)
+            elif dt.kind == "c":
+                a = rng.standard_normal(2*n).view(dt)
+            else:
+                a = (rng.random(n) * 8 - 4).astype(dt)
+            a.tofile(root / f"{name}-arg.bin")
+            for op in ("argmax", "argmin"):
+                measure(name, op, "flat", a)
+                measure(name, op, "rows", a.reshape(1024, 1024), 1)
+
+            # Use a bounded range for promoting wide integers and a separate full-range control.
+            if name == "Decimal":
+                x = rng.integers(0, 32, size=n, dtype=dt)
+            elif dt.kind in "iu" and dt.itemsize >= 4:
+                x = rng.integers(-512 if dt.kind == "i" else 0, 512, size=n, dtype=dt)
+            else:
+                x = a
+            x.tofile(root / f"{name}-math.bin")
+            for op in ("exp", "sin"):
+                measure(name, op, "dense", x)
+                if dt.kind in "iu" and dt.itemsize >= 4 and name != "Decimal":
+                    measure(name, op, "wide", a)
+                if name in ("Single", "Double", "Complex", "Decimal"):
+                    measure(name, op, "runs", np.repeat(x[:n//64], 64))
+    with (root / "cases.tsv").open("w", encoding="ascii") as sink:
+        for case in cases:
+            print(*case, sep="\t", file=sink)
+
+
+def unary_tables(directory, half_only=False, scalar_reference=False):
+    """Six dense unary operations. Share input bytes and NumPy results with half_arg_math_probe.cs."""
+    from hashlib import sha256
+    from pathlib import Path
+
+    root = Path(directory)
+    root.mkdir(parents=True, exist_ok=True)
+    ops = ("exp2", "cosh", "sinh", "log10", "tan", "arctan")
+    differences = []
+    cases = []
+    output = {"f2": "Half", "f4": "Single", "f8": "Double", "c16": "Complex"}
+
+    def measure(name, op, layout, x):
+        key = f"{name}/{op}/{layout}/{x.size}"
+        if name == "Decimal":
+            cases.append((key, "", name, str(x.size), "1", "CLR"))
+            return
+        fn = getattr(np, op)
+        with np.errstate(all="ignore"):
+            result = fn(x)
+            assert result.shape == x.shape and result.strides == (result.itemsize,)
+            digest = sha256(result.tobytes()).hexdigest()
+            assert sha256(fn(x).tobytes()).hexdigest() == digest
+            if scalar_reference and name == "Half":
+                # NumPy's contiguous AVX-512 half loop can use SVML. The baseline engine
+                # follows its scalar libm loop. Record both digests and time the original x.
+                scalar = fn(np.repeat(x, 2)[::2])
+                assert np.array_equal(np.isnan(scalar), np.isnan(result))
+                delta = np.abs(scalar.view("u2").astype("i4") - result.view("u2"))
+                ulp = np.where(np.isnan(scalar), 0, delta)
+                scalar_hash = sha256(scalar.tobytes()).hexdigest()
+                differences.append((key, digest, scalar_hash, np.count_nonzero(ulp), ulp.max(),
+                                    np.count_nonzero(np.isnan(scalar) & (delta != 0))))
+                digest = scalar_hash
+            if name == "Complex" or (name in ("Single", "Double") and op == "exp2"):
+                result.tofile(root / f"{name}-{op}-{layout}.bin")
+            cases.append((key, "", output[result.dtype.str[1:]], str(x.size), "1", digest))
+            _nb_row(key, best_us(lambda: fn(x)))
+
+    # Use the ranges from the benchmark harness and prefix slices of identical bytes.
+    a = np.random.RandomState(42).rand(10_000_000)
+    for op in ops:
+        if op == "exp2":
+            values = a * 10
+        elif op in ("sinh", "cosh"):
+            values = a * 2 - 1
+        elif op == "log10":
+            values = a * 100 + 1
+        elif op == "tan":
+            values = (a * 4 - 2) * np.pi
+        else:
+            values = a * 8 - 4
+        data = values.astype("f2")
+        data.tofile(root / f"Half-{op}.bin")
+        for size in (33, 1000, 100_000, 262_144, 10_000_000):
+            measure("Half", op, "flat", data[:size])
+        measure("Half", op, "step2", data[1:200_000:2])
+        measure("Half", op, "domain", np.tile(np.arange(65536, dtype="u2"), 4).view("f2"))
+
+    if not half_only:
+        rng = np.random.default_rng(250461)
+        n = 524288
+        types = {"Boolean": "?", "Byte": "u1", "SByte": "i1", "Int16": "i2", "UInt16": "u2",
+                 "Char": "u2", "Int32": "i4", "UInt32": "u4", "Int64": "i8", "UInt64": "u8",
+                 "Single": "f4", "Double": "f8", "Decimal": "u4", "Complex": "c16"}
+        for name, dtype in types.items():
+            if name == "Decimal":
+                x = rng.integers(1, 9, n, dtype=dtype)
+            elif dtype[0] in "fc":
+                x = rng.uniform(.25, 1.25, n).astype(dtype)
+                if dtype == "c16":
+                    x += 0.125j
+            elif dtype in ("?", "i1", "u1", "i2", "u2"):
+                x = np.frombuffer(rng.bytes(n * np.dtype(dtype).itemsize), dtype=dtype)
+            else:
+                x = rng.integers(-1024 if dtype[0] == "i" else 0, 1024, n, dtype=dtype)
+            x.tofile(root / f"{name}-math.bin")
+            for op in ops:
+                measure(name, op, "flat", x)
+                if name in ("Single", "Double", "Complex", "Decimal"):
+                    measure(name, op, "runs", np.repeat(x[:n // 64], 64))
+    if differences:
+        header = "case\tdense_sha256\tscalar_sha256\tfinite_differences\tmax_ulp\tnan_bit_differences\n"
+        (root / "half-reference.tsv").write_text(
+            header + "".join("\t".join(map(str, row)) + "\n" for row in differences), encoding="utf8")
+    (root / "cases.tsv").write_text("".join("\t".join(row) + "\n" for row in cases), encoding="utf8")
+
+
+def half_arg_math(directory):
+    """NumPy fixtures and timings for half_arg_math_probe.cs. Hold all four operations to exact bytes."""
+    from hashlib import sha256
+    from pathlib import Path
+
+    root = Path(directory)
+    root.mkdir(parents=True, exist_ok=True)
+    rng = np.random.default_rng(4901)
+    data = (rng.random(4194304) * .5 + .25).astype("f2")
+    np.save(root / "finite.npy", data)
+    words = np.tile(np.arange(65536, dtype="u2"), 16)
+    rng.shuffle(words)
+    np.save(root / "domain.npy", words.view("f2"))
+    cases = []
+
+    def measure(op, layout, a, axis=None):
+        fn = getattr(np, op)
+        call = (lambda: fn(a, axis=axis)) if op.startswith("arg") else (lambda: fn(a))
+        key = f"{op}/{layout}/{a.size}"
+        result = np.asarray(call())
+        assert result.dtype == (np.int64 if op.startswith("arg") else np.float16)
+        digest = sha256(result.tobytes()).hexdigest()
+        assert sha256(np.asarray(call()).tobytes()).hexdigest() == digest
+        shape = ",".join(map(str, result.shape))
+        strides = ",".join(str(s // result.itemsize) for s in result.strides)
+        cases.append((key, "" if axis is None else axis, shape, strides, digest))
+        _nb_row(key, best_us(call))
+
+    n = 1024 * 1024
+    m = data[:n].reshape(1024, 1024)
+    for op in ("argmax", "argmin"):
+        for size in (33, 4097, n, 4 * n):
+            measure(op, "flat", data[:size])
+        for width in (15, 16, 31, 32, 33, 64, 127, 1024, 4097):
+            rows = min(4096, n // width)
+            measure(op, f"rows{width}", data[:rows*width].reshape(rows, width), 1)
+        measure(op, "reverse_rows", m[::-1], 1)
+        measure(op, "transpose", m.T, 0)
+        measure(op, "outer", m, 0)
+        measure(op, "step2", data[1:2*n:2], 0)
+        for index in (0, 3, 100, 1023):
+            z = m.copy()
+            z[:, index] = np.nan
+            measure(op, f"nan{index}", z, 1)
+
+    with np.errstate(all="ignore"):
+        for op in ("exp", "sin"):
+            for size in (33, 16384, 65536, 131072, 262143, 262144, 262145, n, 4 * n):
+                measure(op, "flat", data[:size])
+            measure(op, "domain", words.view("f2"))
+            measure(op, "transpose", m.T)
+            measure(op, "step2", data[1:2*n:2])
+            measure(op, "offset", data[1:n+1])
+
+    with (root / "cases.tsv").open("w", encoding="ascii") as sink:
+        for case in cases:
+            print(*case, sep="\t", file=sink)
+
+
+def bool_half():
+    """Twin of bool_half_probe.cs, comparing binary16 bits before timing."""
+    def measure(key, a, order="K"):
+        def cast():
+            return a.astype(np.float16, order=order)
+        bits = np.where(a.view("u1") != 0, 0x3c00, 0).astype("u2")
+        np.testing.assert_array_equal(cast().view("u2"), bits, strict=True)
+        _nb_row(key, best_us(cast))
+
+    n = 1024 * 1024
+    x = np.arange(1, 2 * n + 1, dtype="u4") * np.uint32(0x9e3779b9)
+    x ^= x >> 16
+    raw = np.where((x & 1) == 0, 0, 1 + (x >> 8) % 255).astype("u1")
+    for length in (15, 16, 17, 31, 32, 33, 65, 4097, 65536, n):
+        measure(f"bool/contiguous/{length}", raw[:length] != 0)
+
+    source = raw.view("?")
+    offset = source[n - 1:2 * n - 1]
+    matrix = offset.reshape(1024, 1024)
+    broadcast = np.broadcast_to(matrix[0], matrix.shape)
+    measure("raw/offset", offset)
+    measure("raw/stride2", source[1::2])
+    measure("raw/reversed", offset[::-1])
+    measure("raw/rows", source.reshape(2048, 1024)[1::2])
+    measure("raw/transpose-K", matrix.T)
+    measure("raw/transpose-C", matrix.T, "C")
+    measure("raw/broadcast-C", broadcast, "C")
+    measure("control/broadcast-K", broadcast)
+
+
+def broadcast_cast_types(copies=False):
+    """All NumPy-backed dtype pairs. Char uses uint16. Decimal has no NumPy equivalent."""
+    import warnings
+
+    names = ("bool", "int8", "uint8", "int16", "uint16", "int32", "uint32", "int64", "uint64",
+             "char", "float16", "float32", "float64", "complex128")
+    types = {name: np.dtype("uint16" if name == "char" else name) for name in names}
+    values = [0, 1, 2, 3, 7, 15, 31, 127] * 128
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", np.exceptions.ComplexWarning)
+        for src, source in types.items():
+            rows = np.broadcast_to(np.array(values, dtype=source), (1024, 1024))
+            for dst, target in types.items():
+                if (src == dst) != copies:
+                    continue
+                data = list(map(bool, values)) if src == "bool" else values
+                expected = np.broadcast_to(np.array(data, dtype=target), rows.shape)
+                for layout, a, want, strides in (("row", rows, expected, (1, 1024)),
+                                                  ("column", rows.T, expected.T, (1024, 1))):
+                    result = a.astype(target)
+                    np.testing.assert_array_equal(result, want, strict=True)
+                    assert tuple(s // target.itemsize for s in result.strides) == strides
+                    del result
+                    _nb_row(f"{src}-{dst}/{layout}", best_us(lambda: a.astype(target)))
+                    if copies:
+                        result = np.copy(a)
+                        np.testing.assert_array_equal(result, want, strict=True)
+                        assert tuple(s // target.itemsize for s in result.strides) == strides
+                        assert result.flags.owndata and result.flags.writeable
+                        del result
+                        _nb_row(f"copy/{src}-{dst}/{layout}", best_us(lambda: np.copy(a)))
+
+
+def broadcast_copy_controls():
+    """Allocating copies around the run cutoff and controls for memory order."""
+    for length, width in [(32, 1024), (63, 1024), (64, 1024), (65, 1024),
+                          (128, 128), (1024, 1024), (2048, 2048)]:
+        row = np.arange(width, dtype=np.int32)
+        rows = np.broadcast_to(row, (length, width))
+        expected = np.tile(row, (length, 1))
+
+        def measure(layout, a, order, want, strides):
+            result = np.copy(a, order=order)
+            np.testing.assert_array_equal(result, want, strict=True)
+            assert tuple(s // a.itemsize for s in result.strides) == strides
+            del result
+            _nb_row(f"copy/int32/{layout}/{length}x{width}", best_us(lambda: np.copy(a, order=order)))
+
+        measure("row", rows, "K", expected, (1, length))
+        measure("column", rows.T, "K", expected.T, (length, 1))
+        if length == 1024:
+            measure("reversed", rows[:, ::-1], "K", expected[:, ::-1], (1, length))
+            measure("dense", rows.copy(), "K", expected, (width, 1))
+            measure("row-C", rows, "C", expected, (width, 1))
+            measure("row-F", rows, "F", expected, (1, length))
+
+
+def broadcast_cast():
+    """Allocating KEEPORDER casts of repeated rows, columns and controls, in microseconds."""
+    def measure(key, a, expected, strides):
+        dtype = expected.dtype
+        result = a.astype(dtype)
+        np.testing.assert_array_equal(result, expected, strict=True)
+        assert tuple(s // dtype.itemsize for s in result.strides) == strides
+        del result
+        _nb_row(key, best_us(lambda: a.astype(dtype)))
+
+    for rows, width in [(8, 1024), (32, 1024), (63, 1024), (64, 1024), (65, 1024),
+                        (128, 128), (1024, 1024), (2048, 2048)]:
+        row = np.arange(-width // 2, width // 2, dtype=np.int32)
+        a = np.broadcast_to(row, (rows, width))
+        exact = np.broadcast_to(row.astype(np.float64), a.shape)
+        measure(f"i32-f64/row/{rows}x{width}", a, exact, (1, rows))
+        if rows != width:
+            continue
+        fractions = row + 0.75
+        b = np.broadcast_to(fractions, a.shape)
+        truncated = np.broadcast_to(np.array([int(x) for x in fractions], dtype=np.int64), a.shape)
+        measure(f"f64-i64/row/{rows}x{width}", b, truncated, (1, rows))
+        if rows == 1024:
+            measure("i32-f64/column", a.T, exact.T, (rows, 1))
+            measure("f64-i64/column", b.T, truncated.T, (rows, 1))
+            measure("i32-c128/column", a.T, np.broadcast_to(row.astype(np.complex128), a.shape).T, (rows, 1))
+            measure("i32-f64/reversed", a[:, ::-1], exact[:, ::-1], (1, rows))
+            measure("i32-f64/dense", a.copy(), exact, (width, 1))
+            multi = np.broadcast_to(row.reshape(1, 32, 1, 32), (9, 32, 8, 32))
+            values = np.broadcast_to(row.astype(np.float64).reshape(1, 32, 1, 32), multi.shape)
+            measure("i32-f64/9x32x8x32", multi, values, (8, 2304, 1, 72))
+
+
+def real_close(directory):
+    """Inputs, NumPy answers and full-scan timings for the paired close probe."""
+    from hashlib import sha256
+    from pathlib import Path
+
+    root = Path(directory)
+    root.mkdir(parents=True, exist_ok=True)
+    types = dict(Boolean="?", Byte="u1", SByte="i1", Int16="i2", UInt16="u2", Int32="i4",
+                 UInt32="u4", Int64="i8", UInt64="u8", Char="u2", Half="f2", Single="f4",
+                 Double="f8", Decimal="f8")
+    rows = []
+
+    def measure(case, x, y, left, right, rtol=1.e-5, atol=1.e-8, equal_nan=False):
+        name = f"real-{case}-{left}-{right}"
+        mask = np.isclose(x, y, rtol, atol, equal_nan)
+        assert mask.dtype == np.bool_
+        ok = np.allclose(x, y, rtol, atol, equal_nan)
+        assert ok == mask.all() and (ok or case == "first")
+        shape = ",".join(map(str, mask.shape))
+        strides = ",".join(map(str, mask.strides))
+        for fn in (np.isclose, np.allclose):
+            key = f"{fn.__name__}/{name}/{n}"
+            rows.append((key, repr(rtol), repr(atol), str(int(equal_nan)), shape, strides,
+                         sha256(mask.tobytes()).hexdigest(), str(int(ok))))
+            # A full matrix has over 700 rows. Calibrate batches separately for each size.
+            def batch(count):
+                start = time.perf_counter_ns()
+                for _ in range(count):
+                    fn(x, y, rtol, atol, equal_nan)
+                return (time.perf_counter_ns() - start) / count
+            count = max(1, min(512, round(1e6 / batch(3))))
+            _nb_row(key, min(batch(count) for _ in range(7)) / 1000.)
+
+    for n in (1024, 16384, 262144, 1048576):
+        side = int(np.sqrt(n))
+        # Distinct buffers. Both Booleans and numeric inputs can represent these exactly.
+        base = np.random.default_rng(724 + n).integers(0, 2, n, dtype=np.int32)
+        np.save(root / f"real-{n}.npy", base)
+        if n in (1024, 262144):
+            # One cast at the small and large ends of the measured size range.
+            wide = base.astype("f8")
+            for code, dt in types.items():
+                if code in ("Half", "Single", "Double", "Decimal"):
+                    continue
+                ints = base.astype(dt)
+                measure("dense", ints, wide, code, "Double")
+                measure("dense", wide, ints, "Double", code)
+            continue
+        for left, dtype in types.items():
+            a = base.astype(dtype)
+            b = a.copy()
+            ones = np.ones(n, dtype=dtype)
+            for right, other in types.items():
+                if n == 16384 or left == right or (left, right) in (
+                        ("Double", "Half"), ("Half", "Double"), ("Double", "Single"),
+                        ("Single", "Double"), ("Int32", "Double"), ("Double", "Int32")):
+                    measure("dense", a, base.astype(other), left, right)
+            if n == 16384 or left in ("Half", "Single", "Double", "Int32", "Decimal"):
+                measure("step", a[1::2], b[1::2], left, left)
+                measure("reverse", a[::-1], b[::-1], left, left)
+                measure("row", np.broadcast_to(a[:side], (side, side)), np.tile(b[:side], (side, 1)), left, left)
+                measure("column", ones.reshape(side, side), ones.copy().reshape(side, side)[:, :1], left, left)
+                measure("strongL", np.array(1, dtype=dtype), ones, left, left)
+                measure("strongR", ones, np.array(1, dtype=dtype), left, left)
+                measure("weakL", 1., ones, "Double", left)
+                measure("weakR", ones, 1., left, "Double")
+            if n == 16384:
+                measure("pair", np.array(1, dtype=dtype), np.array(1, dtype=dtype), left, left)
+                measure("outer", ones.reshape(side, side)[:, :1], ones[:side].copy(), left, left)
+                measure("c_f", ones.reshape(side, side), ones.copy().reshape(side, side).T, left, left)
+                measure("mixedstep", a[::-2], base.astype("f4")[::-2], left, "Single")
+                measure("mixedrow", ones.reshape(side, side), np.ones(side, "f2"), left, "Half")
+        for name in ("Half", "Single", "Double"):
+            x = np.ones(n, dtype=types[name])
+            y = x.copy()
+            x[::97] = y[::97] = np.nan
+            measure("nan", x[::-1], y[::-1], name, name, 1.e-3, 1.e-4, True)
+            x[-1], y[-1] = 1, 0
+            measure("first", x[::-1], y[::-1], name, name, equal_nan=True)
+    (root / "cases.tsv").write_text("".join("\t".join(row) + "\n" for row in rows), encoding="utf-8")
+
+
+def complex_close(directory, views=False):
+    """NumPy fixtures and timings for complex_close_probe.cs, including early exits."""
+    from hashlib import sha256
+    from pathlib import Path
+
+    root = Path(directory)
+    root.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for n in ((1, 16384, 1048576) if views else (33, 16384, 1048576)):
+        rng = np.random.default_rng(4901 + 2 * n)
+        # The two halves of the original survey's complex input.
+        z = rng.random(2 * n) * .5 + .25 + (rng.random(2 * n) * .5 + .25) * 1j
+        a, b = z[:n].copy(), z[n:].copy()
+        if views:
+            a = 1 + a * 1.e-7
+        near = a + complex(1e-8, -2e-8)
+        for key, values in (("a", a), ("b", b), ("near", near)):
+            np.save(root / f"{key}-{n}.npy", values)
+
+        def measure(case, x, y, rtol=1.e-5, atol=1.e-8, equal_nan=False):
+            mask = np.isclose(x, y, rtol, atol, equal_nan)
+            assert mask.dtype == np.bool_
+            all_match = np.allclose(x, y, rtol, atol, equal_nan)
+            assert all_match == mask.all()
+            if views:
+                assert all_match == (case != "early-row")
+            shape = ",".join(map(str, mask.shape))
+            strides = ",".join(map(str, mask.strides))
+            digest = sha256(mask.tobytes()).hexdigest()
+            for fn in (np.isclose, np.allclose):
+                key = f"{fn.__name__}/{case}/{n}"
+                rows.append((key, repr(rtol), repr(atol), str(int(equal_nan)), shape, strides, digest, str(int(all_match))))
+                _nb_row(key, best_us(lambda: fn(x, y, rtol, atol, equal_nan)))
+
+        if views and n == 1:
+            measure("strong-pair", np.array(a[0]), np.array(near[0]))
+            measure("weak-pair", complex(a[0]), complex(near[0]))
+            continue
+
+        if views:
+            # All these allclose rows must reach the last lane, apart from the named early exit.
+            side = int(np.sqrt(n))
+            left, right = a.reshape(side, side), near.reshape(side, side)
+            measure("step", a[1::2], near[1::2])
+            measure("reverse", a[::-1], near[::-1])
+            measure("opposite", a[::-1], near)
+            measure("c-f", left, right.T)
+            measure("permute", a.reshape(2, side, -1).transpose(1, 2, 0),
+                    near.reshape(2, side, -1).transpose(1, 2, 0))
+            measure("row", left, near[:side])
+            measure("column", left, right[:, :1])
+            measure("expand", np.broadcast_to(a[:side], right.shape), right)
+            measure("outer", left[:, :1], right[0])
+            measure("half-step", a[1::2], np.ones(n, dtype=np.float16)[1::2])
+            measure("int-row", np.ones(side, dtype=np.int32), left)
+            measure("single-column", left, np.ones((side, 1), dtype=np.float32))
+            measure("weak-right", a, complex(near[0]))
+            measure("weak-left", complex(near[0]), a)
+            measure("strong-right", a, np.array(near[0]))
+            measure("strong-left", np.array(near[0]), a)
+            changed = near.copy()
+            changed[0] = 0
+            measure("early-row", left, changed[:side])
+            # NumSharp Char and Decimal use uint16 and exactly represented float64 values as proxies.
+            for code, dtype in (("Half", "f2"), ("Single", "f4"), ("Double", "f8"), ("Boolean", "?"),
+                                ("Byte", "u1"), ("SByte", "i1"), ("Int16", "i2"), ("UInt16", "u2"),
+                                ("Int32", "i4"), ("UInt32", "u4"), ("Int64", "i8"), ("UInt64", "u8"),
+                                ("Char", "u2"), ("Decimal", "f8")):
+                real = np.ones(n, dtype=dtype)
+                measure("left-" + code, real, a)
+                measure("right-" + code, a, real)
+                if code in ("Half", "Single"):
+                    measure("literal-left-" + code, complex(a[0]), real)
+                    measure("literal-right-" + code, real, complex(a[0]))
+            continue
+
+        measure("random", a, b)
+        measure("same", a, a)
+        measure("equal", a, a.copy())
+        measure("near", a, near)
+        measure("custom", a, near, 2.e-8, 1.e-8)
+        for case, index in (("first", 0), ("middle", n // 2), ("last", n - 1)):
+            changed = near.copy()
+            changed[index] = 0
+            measure(case, a, changed)
+        left, right = a.copy(), near.copy()
+        left.real[::97], right.imag[::97] = np.nan, np.nan
+        measure("paired-nan", left, right, equal_nan=True)
+        measure("offset", a[1:], near[1:])
+        if n > 33:
+            side = int(np.sqrt(n))
+            measure("fortran", a.reshape(side, side).T, near.reshape(side, side).T)
+        if n == 16384:
+            measure("reverse", a[::-1], near[::-1])
+            measure("broadcast", a.reshape(128, 128), near[:128])
+            measure("mixed", a, near.real.copy())
+            measure("scalar", a, near[0])
+    (root / "cases.tsv").write_text("".join("\t".join(row) + "\n" for row in rows), encoding="utf-8")
+
+
+def close(half=False):
+    """Full scans, early exits and layout controls for close_probe.cs, in µs."""
+    def mask(key, a, b, expected=True, **kwargs):
+        def op():
+            return np.isclose(a, b, **kwargs)
+        want = np.broadcast_to(expected, np.broadcast_shapes(a.shape, b.shape))
+        np.testing.assert_array_equal(op(), want, strict=True)
+        _nb_row("isclose/" + key, best_us(op))
+
+    def reduce(key, op, expected=True):
+        assert op() == expected, key
+        _nb_row(key, best_us(op))
+
+    size = 1024 * 1024
+    if half:
+        for n in (17, 33, size, 4 * size):
+            a = (np.arange(n) % 127 + 1).astype(np.float16)
+            b = a.copy()
+            mask(f"default/{n}", a, b)
+            reduce(f"allclose/default/{n}", lambda: np.allclose(a, b))
+            if n != size:
+                continue
+            reduce("array_equal/same", lambda: np.array_equal(a, b))
+            reduce("array_equiv/same", lambda: np.array_equiv(a, b))
+            mask("scalar", a, np.array(1, np.float16), a == 1)
+            matrix = a.reshape(1024, 1024).T
+            mask("fortran", matrix, matrix.copy(order="F"))
+            mask("reversed", a[::-1], a[::-1])
+
+            adjacent = np.nextafter(a, np.float16(np.inf))
+            mask("adjacent", a, adjacent, False)
+            mask("relative", a, adjacent, rtol=0.001, atol=0)
+            reduce("allclose/relative", lambda: np.allclose(a, adjacent, 0.001, 0))
+            within = adjacent - a <= np.float16(0.002) + np.float16(0.0005) * adjacent
+            mask("custom", a, adjacent, within, rtol=0.0005, atol=0.002)
+            reduce("allclose/custom", lambda: np.allclose(a, adjacent, 0.001, 0.002))
+
+            b[-1] = 0
+            reduce("allclose/last", lambda: np.allclose(a, b), False)
+            b[0] = 0
+            reduce("allclose/first", lambda: np.allclose(a, b), False)
+            b[-1] = a[-1]
+            a[::257] = np.nan
+            b.view(np.uint16)[::257] = 0x7c01
+            mask("paired_nan", a, b, equal_nan=True)
+            reduce("allclose/paired_nan", lambda: np.allclose(a, b, equal_nan=True))
+            reduce("array_equal/paired_nan", lambda: np.array_equal(a, b, equal_nan=True))
+        return
+
+    for n in (17, size, 4 * size):
+        x = (np.arange(n) % 127 + 1).astype(np.float64)
+        y = x * 1.000001
+        mask(f"f64/{n}", x, y)
+        reduce(f"allclose/f64/{n}", lambda: np.allclose(x, y))
+        if n != size:
+            continue
+        y[-1] = -1
+        reduce("allclose/last", lambda: np.allclose(x, y), False)
+        y[0] = -1
+        reduce("allclose/first", lambda: np.allclose(x, y), False)
+        mask("scalar", x, np.array(1.), x == 1)
+        mask("reversed", x[::-1], x[::-1])
+        square = x.reshape(1024, 1024)
+        mask("fortran", square.T, square.T.copy(order="F"))
+        mask("broadcast", square, square[0], square == square[0])
+        paired = x.copy()
+        paired[::257] = x[::257] = np.nan
+        mask("paired_nan", x, paired, equal_nan=True)
+        reduce("allclose/paired_nan", lambda: np.allclose(x, paired, equal_nan=True))
+        reduce("array_equal/paired_nan", lambda: np.array_equal(x, paired, equal_nan=True))
+        paired[0] = 1
+        reduce("array_equal/first", lambda: np.array_equal(x, paired, equal_nan=True), False)
+
+    data = np.arange(size, dtype=np.int32) % 127
+    for name in ("bool", "int8", "uint8", "int16", "uint16", "char", "int32", "uint32", "int64",
+                 "uint64", "float16", "float32", "float64", "complex128"):
+        a = data.astype("uint16" if name == "char" else name)
+        b = a.copy()
+        mask(f"{name}/same", a, b)
+        reduce(f"allclose/{name}/same", lambda: np.allclose(a, b))
+        if name == "float32":
+            reduce("array_equal/float32/nan", lambda: np.array_equal(a, b, equal_nan=True))
+
+
 def join(before, after, numpy_tsv=None):
     def load(path):
         d = {}
@@ -599,6 +1707,49 @@ if __name__ == "__main__":
         fancy_where(sys.argv[2] if len(sys.argv) > 2 else "ABC")
     elif cmd == "neighbours":
         neighbours(sys.argv[2] if len(sys.argv) > 2 else "EFG")
+    elif cmd == "repeated_rows":
+        if "types" in sys.argv[2:]:
+            repeated_row_types()
+        else:
+            repeated_rows()
+    elif cmd == "broadcast_cast":
+        if "copies" in sys.argv[2:]:
+            broadcast_cast_types(copies=True)
+            broadcast_copy_controls()
+        elif "types" in sys.argv[2:]:
+            broadcast_cast_types()
+        else:
+            broadcast_cast()
+    elif cmd == "close":
+        close(half="half" in sys.argv[2:])
+    elif cmd == "complex_close":
+        complex_close(sys.argv[2])
+    elif cmd == "complex_close_views":
+        complex_close(sys.argv[2], views=True)
+    elif cmd == "real_close":
+        real_close(sys.argv[2])
+    elif cmd == "bool_half":
+        bool_half()
+    elif cmd == "half_scans":
+        half_scans(sys.argv[2])
+    elif cmd == "half_arg_math":
+        half_arg_math(sys.argv[2])
+    elif cmd == "arg_math_dtypes":
+        arg_math_dtypes(sys.argv[2])
+    elif cmd == "unary_tables":
+        unary_tables(sys.argv[2], "half" in sys.argv[3:], "scalar-reference" in sys.argv[3:])
+    elif cmd == "repeat_two":
+        repeat_two(sys.argv[2])
+    elif cmd == "repeat_many":
+        repeat_two(sys.argv[2], many=True)
+    elif cmd == "integer_masks":
+        integer_masks(sys.argv[2])
+    elif cmd == "numeric_predicates":
+        numeric_predicates(sys.argv[2])
+    elif cmd == "broadcast_unary":
+        broadcast_unary(sys.argv[2])
+    elif cmd == "unique_family":
+        unique_family(sys.argv[2], extended="extended" in sys.argv[3:])
     elif cmd == "join":
         join(*sys.argv[2:])
     else:

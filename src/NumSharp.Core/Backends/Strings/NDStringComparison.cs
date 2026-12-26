@@ -231,7 +231,7 @@ namespace NumSharp.Backends.Strings
         /// <param name="rstrip">True for NumPy's <c>rstrip</c> loop (each element without its trailing NULs and ASCII
         ///     whitespace).</param>
         /// <returns>The kernel (never null).</returns>
-        internal static NDInnerLoopFunc GetKernel(TextCompareOp op, int unit, int widthA, int widthB, int aIndex, bool rstrip = false)
+        private static NDInnerLoopFunc GetKernel(TextCompareOp op, int unit, int widthA, int widthB, int aIndex, bool rstrip = false)
             => ILKernelGenerator.GetTextCompareKernel(op, unit, widthA, widthB, aIndex, rstrip)
                ?? ManagedKernel(op, unit, widthA, widthB, aIndex, rstrip);
 
@@ -598,7 +598,7 @@ namespace NumSharp.Backends.Strings
         /// <param name="widthB">Its width in bytes.</param>
         /// <param name="unit">1 for <c>S</c>, 4 for <c>U</c>.</param>
         /// <returns>-1, 0 or 1.</returns>
-        internal static unsafe int CompareElements(byte* a, int widthA, byte* b, int widthB, int unit)
+        private static unsafe int CompareElements(byte* a, int widthA, byte* b, int widthB, int unit)
         {
             int common = Math.Min(widthA, widthB);
             for (int o = 0; o < common; o += unit)
@@ -633,7 +633,7 @@ namespace NumSharp.Backends.Strings
         ///     (<see cref="ILKernelGenerator.TextKeptBytes"/>, <see cref="ILKernelGenerator.TextCompareKept"/>); the tests
         ///     check both against a unit-by-unit port of NumPy's two functions.
         /// </remarks>
-        internal static unsafe int CompareStrippedElements(byte* a, int widthA, byte* b, int widthB, int unit)
+        private static unsafe int CompareStrippedElements(byte* a, int widthA, byte* b, int widthB, int unit)
             => ILKernelGenerator.TextCompareKept(a, ILKernelGenerator.TextKeptBytes(a, widthA, unit),
                                                  b, ILKernelGenerator.TextKeptBytes(b, widthB, unit), unit);
     }

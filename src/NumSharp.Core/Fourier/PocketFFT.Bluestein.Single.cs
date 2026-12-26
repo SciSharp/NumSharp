@@ -1,5 +1,6 @@
 using System;
 using System.Buffers;
+using System.Runtime.InteropServices;
 
 // =============================================================================
 // SINGLE-PRECISION port of pocketfft's fftblue<T0> — Bluestein's algorithm
@@ -14,7 +15,12 @@ using System.Buffers;
 
 namespace NumSharp.Fourier
 {
-    public sealed unsafe class FftblueF
+    /// <summary>
+    ///     pocketfft's Bluestein plan in single precision (<c>fftblue&lt;float&gt;</c>, numpy's complex64 path): the float
+    ///     chirp, its spectrum and the inner <see cref="CfftpF"/>, and the scalar transform of one line. The batched engine
+    ///     runs the same statements on several lines through this plan's <see cref="IFftblueData{TS}"/> view.
+    /// </summary>
+    public sealed unsafe class FftblueF : IFftblueData<float>
     {
         private readonly long n, n2;
         private readonly CfftpF plan;
@@ -22,6 +28,24 @@ namespace NumSharp.Fourier
         private readonly CmplxF[] bkf;  // length n2/2+1
 
         public long Length => n;
+
+        // ---- the batched engine's view of this plan (FftBatch<float>.BlueFft / BlueExecR): the very float tables and
+        //      inner plan the scalar statements read (CmplxF and Tw<float> share their layout) ----
+
+        /// <inheritdoc/>
+        long IFftblueData<float>.Length => n;
+
+        /// <inheritdoc/>
+        long IFftblueData<float>.PaddedLength => n2;
+
+        /// <inheritdoc/>
+        ICfftpData<float> IFftblueData<float>.Inner => plan;
+
+        /// <inheritdoc/>
+        ReadOnlySpan<Tw<float>> IFftblueData<float>.Chirp => MemoryMarshal.Cast<CmplxF, Tw<float>>(bk);
+
+        /// <inheritdoc/>
+        ReadOnlySpan<Tw<float>> IFftblueData<float>.ChirpSpectrum => MemoryMarshal.Cast<CmplxF, Tw<float>>(bkf);
 
         public FftblueF(long length)
         {

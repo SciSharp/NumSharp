@@ -65,9 +65,9 @@ namespace NumSharp
         ///     NOT the physical memory order — use <see cref="Order"/>, <see cref="IsContiguous"/>,
         ///     or <see cref="IsFContiguous"/> for actual memory layout information.
         /// </summary>
-        internal const char layout = 'C';
+        private const char layout = 'C';
 
-        internal readonly int _hashCode;
+        private readonly int _hashCode;
 
         /// <summary>
         ///     The element count (the product of <see cref="dimensions"/>; 1 for a 0-d shape), read without a property call -
@@ -493,7 +493,7 @@ namespace NumSharp
         ///     Create a new scalar shape
         /// </summary>
         [MethodImpl(Inline)]
-        internal static Shape NewScalar()
+        public static Shape NewScalar()
         {
             return new Shape();
         }
@@ -1161,7 +1161,7 @@ namespace NumSharp
         ///     Simplified offset calculation for 1D access.
         /// </summary>
         [MethodImpl(Inline)]
-        internal readonly long GetOffsetSimple(long index)
+        private readonly long GetOffsetSimple(long index)
         {
             // Scalar case: direct offset access
             if (strides.Length == 0)
@@ -1173,7 +1173,7 @@ namespace NumSharp
         ///     Simplified offset calculation for 2D access.
         /// </summary>
         [MethodImpl(Inline)]
-        internal readonly long GetOffsetSimple(long i, long j)
+        private readonly long GetOffsetSimple(long i, long j)
         {
             return offset + i * strides[0] + j * strides[1];
         }
@@ -1182,7 +1182,7 @@ namespace NumSharp
         ///     Simplified offset calculation for 3D access.
         /// </summary>
         [MethodImpl(Inline)]
-        internal readonly long GetOffsetSimple(long i, long j, long k)
+        private readonly long GetOffsetSimple(long i, long j, long k)
         {
             return offset + i * strides[0] + j * strides[1] + k * strides[2];
         }
@@ -1927,7 +1927,7 @@ namespace NumSharp
         ///     left alone; this is the spelling error messages need in order to read verbatim like
         ///     NumPy's — "shapes (2,3) and (3,2) not aligned", never "shapes (2, 3) and …".
         /// </remarks>
-        internal readonly string ToPythonTuple()
+        public readonly string ToPythonTuple()
         {
             if (dimensions == null || dimensions.Length == 0)
                 return "()";

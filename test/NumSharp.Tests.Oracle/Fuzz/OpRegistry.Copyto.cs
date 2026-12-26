@@ -48,10 +48,10 @@ namespace NumSharp.Tests.Fuzz
             }
 
             // A view of the destination's own buffer genuinely aliases it (the harness built operand 0 over that buffer).
-            NDArray src = p.TryGetValue("src_view", out var sv)
+            using NDArray view = p.TryGetValue("src_view", out var sv)
                 ? new NDArray(dst.Storage, ShapeFrom(sv, dst.Shape.bufferSize))
-                : ops[1];
-            np.copyto(dst, src, casting, where);
+                : null;
+            np.copyto(dst, view ?? ops[1], casting, where);
             return BaseBuffer(dst);
         }
 

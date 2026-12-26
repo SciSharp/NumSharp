@@ -50,10 +50,10 @@ namespace NumSharp.Backends.Strings
     internal sealed class TranslateError
     {
         /// <summary>The Python class: <c>TypeError</c>, <c>ValueError</c> or <c>SystemError</c>.</summary>
-        internal readonly string PyType;
+        private readonly string PyType;
 
         /// <summary>The text.</summary>
-        internal readonly string Message;
+        private readonly string Message;
 
         /// <summary>Creates one.</summary>
         /// <param name="pyType">The Python class.</param>
@@ -72,7 +72,7 @@ namespace NumSharp.Backends.Strings
         /// <summary>A <c>ValueError</c>.</summary>
         /// <param name="message">The text.</param>
         /// <returns>The error.</returns>
-        internal static TranslateError Value(string message) => new TranslateError("ValueError", message);
+        private static TranslateError Value(string message) => new TranslateError("ValueError", message);
 
         /// <summary>CPython's <c>SystemError: invalid maximum character passed to PyUnicode_New</c>: a <c>U</c> unit past
         ///     U+10FFFF in a str the call creates.</summary>
@@ -162,7 +162,7 @@ namespace NumSharp.Backends.Strings
         internal long MaxReplacement { get; private set; } = 1;
 
         /// <summary>The number of dense entries.</summary>
-        internal int DenseLength => _dense.Length;
+        private int DenseLength => _dense.Length;
 
         /// <summary>The table's entries are complete; built only by the factories.</summary>
         private StrTranslateTable() { }
@@ -173,7 +173,7 @@ namespace NumSharp.Backends.Strings
         ///     deleted or replaced by several (a table that changes the length of common text would send most elements down
         ///     the gather path and back).
         /// </summary>
-        internal bool VectorOk
+        private bool VectorOk
         {
             get
             {
@@ -378,16 +378,16 @@ namespace NumSharp.Backends.Strings
         ///     Whether some character can become a surrogate code point (U+D800–U+DFFF): a <c>StringDType</c> result cannot hold
         ///     one (its UTF-8 encoding refuses it), so its elements are checked after translating.
         /// </summary>
-        internal bool SurrogateOutput { get; private set; }
+        private bool SurrogateOutput { get; set; }
 
         /// <summary>Whether the ASCII map deletes some ASCII character (it is then a compaction map, not one-to-one).</summary>
-        internal bool AsciiDeletes { get; private set; }
+        private bool AsciiDeletes { get; set; }
 
         /// <summary>
         ///     Whether every character past the dense range is kept: no dict key, table tail or error lives past it, so a
         ///     lookup there never needs the managed table.
         /// </summary>
-        internal bool HighIdentity => _keys is null && _sequencePoints is null && _sequenceBytes is null && _default == Identity;
+        private bool HighIdentity => _keys is null && _sequencePoints is null && _sequenceBytes is null && _default == Identity;
 
         /// <summary>
         ///     Whether the table touches ASCII only: every non-ASCII character is kept, and every ASCII character becomes ASCII
@@ -395,7 +395,7 @@ namespace NumSharp.Backends.Strings
         ///     for byte — a byte of 0x80 or more belongs to a kept character and is copied — with no decoding (the
         ///     <c>str.maketrans</c> tables of ASCII text are all of this kind).
         /// </summary>
-        internal bool AsciiOnly { get; private set; }
+        private bool AsciiOnly { get; set; }
 
         /// <summary>
         ///     Computes <see cref="AsciiOnly"/> (see there) once the entries are complete.
@@ -531,7 +531,7 @@ namespace NumSharp.Backends.Strings
         /// <summary>The error an extended entry raises.</summary>
         /// <param name="entry">An extended entry whose length is -1.</param>
         /// <returns>The error.</returns>
-        internal TranslateError ErrorOf(int entry) => _errors[-3 - entry];
+        private TranslateError ErrorOf(int entry) => _errors[-3 - entry];
 
         /// <summary>
         ///     Whether a dict key equals an integer in <c>[0, 2^32)</c> under Python's <c>==</c>, with an equal hash (the dict
@@ -602,7 +602,7 @@ namespace NumSharp.Backends.Strings
         ///     surrogate stays the code point it is.</summary>
         /// <param name="s">The string.</param>
         /// <returns>The code points.</returns>
-        internal static uint[] CodePointsOf(string s)
+        private static uint[] CodePointsOf(string s)
         {
             var list = new List<uint>(s.Length);
             for (int i = 0; i < s.Length; i++)
@@ -740,7 +740,7 @@ namespace NumSharp.Backends.Strings
         private readonly int[] _trans;
 
         /// <summary>Whether no byte is deleted (an element keeps its length).</summary>
-        internal readonly bool NoDeletes;
+        private readonly bool NoDeletes;
 
         /// <summary>The error <c>bytes.translate</c> raises on every call with these arguments, or null.</summary>
         internal readonly TranslateError Error;

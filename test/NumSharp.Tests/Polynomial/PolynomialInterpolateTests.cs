@@ -69,6 +69,23 @@ namespace NumSharp.Tests.Polynomial
             ("i64", 12, "float64", new long[] { 13 }, "00000000000000004317c2027c9d22400000000000000000b16210ab68a6c13f143bb1133bb1b3bc6aef5118b8cbd2bf9ed8899dd8899dbcc0db311952a1c6bf143bb1133bb1933cb44c3f98658ea0bf0000000000000000cf77989dcbb7963f0000000000000000"),
         };
 
+        // C.chebinterpolate(f, d).tobytes().hex() from NumPy 2.5.4 on linux-x64 with one Haswell thread.
+        // Only these eleven results differ from Pins. All 28 dtypes and shapes are identical.
+        private static readonly Dictionary<(string Fn, int Deg), string> LinuxHaswell = new()
+        {
+            [("tanh_half", 1)] = "ffffffffffffdf3f3c97fdc4c78deb3f",
+            [("tanh_half", 5)] = "000000000000e03f7b9ee39144f9e93f000000000000b0bce5619c535bcaabbf000000000000b0bc95aae60f4111743f",
+            [("cubic", 1)] = "ffffffffffffef3ffefffffffffff7bf",
+            [("cubic", 5)] = "000000000000f03ffffffffffffff3bf555555555595b5bc070000000000d03f555555555555bfbc555555555595c53c",
+            [("expi", 1)] = "22d12c7aec53e83f00000000000000000000000000000000f57f32bf3266ed3f",
+            [("expi", 5)] = "c095d7db7f7ce83f555555555555853c000000000000000015569aeec929ec3f825ed994506acdbf000000000000000055555555555565bc156a67d06a08a4bf554e62d5b049743f555555555555753c0000000000000000aae932b97177403f",
+            [("stack2", 1)] = "000000000000000022d12c7aec53e83ff57f32bf3266ed3fc0e83bde2759693c",
+            [("stack2", 5)] = "55555555555575bcc195d7db7f7ce83f15569aeec929ec3f2bf23622b7a55abc2b17338b5853673c845ed994506acdbf146a67d06a08a4bf005573645584513cab14add374834bbc534e62d5b049743fa5ea32b97177403fd5d06dbd495b3abc",
+            [("pyfloat", 1)] = "000000000000f03f000000000000f03fcc3b7f669ea0f6bfcc3b7f669ea0f63f",
+            [("i64", 1)] = "00000000000000005254af998acc2340",
+            [("i64", 5)] = "00000000000000005ed95b6b86e122400000000000000000abaaaaaaaaaaf2bc0000000000000000ed5e6fca8560ddbf",
+        };
+
         /// <summary>2**63, where a Python int becomes np.asarray's uint64.</summary>
         private static readonly BigInteger T = BigInteger.One << 63;
 
@@ -152,13 +169,15 @@ namespace NumSharp.Tests.Polynomial
             {
                 Assert.Inconclusive("no CBLAS library on this host: " + e.Message.Split('\n')[0]);
             }
+            bool linuxHaswell = OpenBlasTestHost.IsLinuxHaswell;
             foreach (var (fn, deg, dtype, shape, hex) in Pins)
             {
                 NDArray r = np.polynomial.chebyshev.chebinterpolate(Functions[fn], deg);
                 string label = $"{fn}({deg})";
                 Assert.AreEqual(dtype, r.dtype.name, $"{label}: dtype");
                 CollectionAssert.AreEqual(shape, r.shape, $"{label}: shape");
-                Assert.AreEqual(hex, Hex(r), $"{label}: bytes");
+                string expected = linuxHaswell && LinuxHaswell.TryGetValue((fn, deg), out var bytes) ? bytes : hex;
+                Assert.AreEqual(expected, Hex(r), $"{label}: bytes");
             }
         }
 

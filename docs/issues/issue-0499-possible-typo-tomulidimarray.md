@@ -16,6 +16,6 @@ Is `ToMuliDimArray()` typo of `ToMultiDimArray()`?
 
 ## Comments
 
-### Comment 1 by @sappho192 (2024-06-12T04:11:55Z)
+### [Comment 1](https://github.com/SciSharp/NumSharp/issues/499#issuecomment-2162069570) by @sappho192 (2024-06-12T04:11:55Z)
 
 I've found that there'd been the pull request related to this #474  by @Karthick47v2 but don't know why it has been closed.

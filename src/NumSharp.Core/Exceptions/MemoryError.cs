@@ -164,7 +164,7 @@ namespace NumSharp
         /// <returns>The size text, e.g. <c>64.0 GiB</c>.</returns>
         /// <remarks>Sizes past the largest unit stay in EiB (<c>1024. EiB</c>, <c>1048576. EiB</c>), as NumPy prints them;
         ///     <c>1023.6 KiB</c> rounds to <c>1.00 MiB</c> through NumPy's "unit after rounding" step.</remarks>
-        internal static string SizeToString(BigInteger numBytes)
+        private static string SizeToString(BigInteger numBytes)
         {
             const int log2Step = 10, step = 1024;
             string[] units = { "bytes", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB" };

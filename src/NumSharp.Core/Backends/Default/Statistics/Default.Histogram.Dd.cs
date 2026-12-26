@@ -119,7 +119,7 @@ namespace NumSharp.Backends
         ///     </para>
         /// </remarks>
         [NDScopedCovered] // only callers: the [NDScoped] Histogramdd and Histogram2d overrides (Histogram2dFunction)
-        internal np.HistogramddResult HistogramddFunction(NDArray[] cols, object bins, (double, double)?[] range,
+        private np.HistogramddResult HistogramddFunction(NDArray[] cols, object bins, (double, double)?[] range,
             bool density, NDArray weights)
         {
             // NumPy builds the internal sample via `atleast_2d(sample).T`, which STACKS the D coordinate
@@ -765,7 +765,7 @@ namespace NumSharp.Backends
         ///     (<c>too many values to unpack (expected 2)</c>); and every refusal of the histogramdd engine the two arrays and
         ///     the arguments then meet.</exception>
         [NDScopedCovered] // only caller: the [NDScoped] Histogram2d override (the stacked column and every binning temporary are reclaimed)
-        internal np.Histogram2dResult Histogram2dFunction(NDArray x, NDArray y, object bins, (double, double)?[] range,
+        private np.Histogram2dResult Histogram2dFunction(NDArray x, NDArray y, object bins, (double, double)?[] range,
             bool density, NDArray weights)
         {
             if (x is null) throw new ArgumentNullException(nameof(x));

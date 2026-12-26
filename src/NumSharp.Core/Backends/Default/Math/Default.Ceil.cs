@@ -11,7 +11,7 @@ namespace NumSharp.Backends
         /// </summary>
         public override NDArray Ceil(NDArray nd, DType dtype = null, NDArray @out = null, NDArray where = null)
         {
-            NPTypeCode? typeCode = UfuncLoopCode(dtype, "ceil", nd, null, @out, where);
+            NPTypeCode? typeCode = UfuncLoopCode(dtype ?? NDArray.LoopOfInt(nd), "ceil", nd, null, @out, where);
             ValidateWhereMask(where);
             // ceil has no string loop: NumPy's legacy-resolver refusal (or the dtype= input-cast text), raised before the
             // integer-identity shortcut below reads the input's type code.
@@ -38,9 +38,10 @@ namespace NumSharp.Backends
             if (typeCode.HasValue)
                 ValidateUnaryInputCast(inputType, typeCode.Value, "ceil");
 
-            bool intLike = inputType == NPTypeCode.Boolean || inputType.IsInteger();
+            // char is NumSharp's 16-bit unsigned integer: uint16's identity loop, with its own dtype kept.
+            bool intLike = inputType is NPTypeCode.Boolean or NPTypeCode.Char || inputType.IsInteger();
             if (!typeCode.HasValue && intLike && @out is null && where is null)
-                return Cast(nd, inputType, copy: true); // fast identity memcpy
+                return IdentityLoopResult(nd, inputType, inputCast: false).PyArray_Return();   // the identity loop, a copy in the ufunc's layout
 
             var loopType = typeCode ?? (intLike ? inputType : ResolveUnaryReturnType(nd, null));
             return ExecuteUnaryOp(nd, UnaryOp.Ceil, loopType, @out, where);

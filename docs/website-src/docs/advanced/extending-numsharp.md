@@ -76,6 +76,93 @@ x.total;          // 10           ← instance extension property
 
 ---
 
+## Derive NDExpr and extend both APIs
+
+Use a **static extension** to give a computation a convenient name. Choose a **subclass** when the operation should also have a type you can recognize during graph inspection or a reverse rule of its own. A typed operation can offer both APIs.
+
+For example, the squared norm of a vector is the sum of its squared elements. Put the following declarations in `ExpressionExtensions.cs` in your application. Importing `MyMath` brings both sets of static members into scope.
+
+```csharp
+using NumSharp;
+using NumSharp.Backends.Iteration;
+
+namespace MyMath;
+
+public sealed class SquaredNormExpr(NDExpr x)
+    : NDExpr(NDExpr.Sum(NDExpr.Square(x))) { }
+
+public static class ExpressionExtensions
+{
+    extension(NDExpr)
+    {
+        public static NDExpr SquaredNorm(NDExpr x) => new SquaredNormExpr(x);
+    }
+
+    extension(np)
+    {
+        public static NDExpr squared_norm(NDExpr x) => NDExpr.SquaredNorm(x);
+        public static NDArray squared_norm(NDArray x) => np.evaluate(NDExpr.SquaredNorm(x));
+    }
+}
+```
+
+The argument's compile-time type selects the overload. In `Program.cs`, keep the input as an `NDExpr` when you want to compose, compile or differentiate the result.
+
+```csharp
+using System;
+using NumSharp;
+using NumSharp.Backends.Iteration;
+using MyMath;
+
+using var data = np.array(new[] { 1.0, 2.0, 3.0 });
+using var eager = np.squared_norm(data);             // NDArray, 14.0
+
+NDExpr x = data;
+NDExpr loss = np.squared_norm(x);                    // symbolic SquaredNormExpr
+using var value = loss.Compile().Evaluate();          // 14.0
+using var dx = loss.Backward(x)[0];                   // [2. 4. 6.]
+
+var plan = NDExpr.SquaredNorm(NDExpr.Input(0)).Compile(NPTypeCode.Double);
+using var other = np.array(new[] { 3.0, 4.0 });
+using var result = plan.Evaluate(new[] { other });    // 25.0
+```
+
+For a method alone, the body of `NDExpr.SquaredNorm` can simply return `NDExpr.Sum(NDExpr.Square(x))`.
+
+### Customize the reverse pass
+
+The protected `NDExpr(NDExpr definition)` constructor accepts the symbolic computation. The subclass can read it through `Definition`, and code walking the graph sees it at `OperandAt(0)`. Keep this graph immutable. The compiler expands it before dtype inference, caching and kernel selection. A repeated subexpression still shares its computation. The original subclass instance remains available through `CompiledExpression.Expression`.
+
+By default, gradients flow through the definition unchanged. To reverse the gradient on one path, add this class to `ExpressionExtensions.cs` in the same namespace.
+
+```csharp
+public sealed class ReverseGradient(NDExpr x) : NDExpr(x)
+{
+    protected override NDExpr PropagateGradient(NDExpr upstream) => -upstream;
+}
+```
+
+Use it in `Program.cs` with the same `x`.
+
+```csharp
+var reversedLoss = NDExpr.SquaredNorm(new ReverseGradient(x));
+using var reversed = reversedLoss.Backward(x)[0];    // [-2. -4. -6.]
+```
+
+The forward value stays 14. The reverse pass combines incoming gradients before calling the override. Its argument may be a broadcastable scalar. Return a symbolic contribution, or `null` to stop this path. The reverse pass then differentiates the definition, so include each derivative only once. For a separate derivative per input, use [`NDExpr.CustomGradient`](../NDIter.md#inspecting-and-differentiating-graphs) inside the definition.
+
+Inside `NDExpr.Scan`, a reverse rule sees the value of `Definition` at the current step. For example, suppose the definition is `NDExpr.Prev + x` and the override returns `upstream * Definition`. For input `[1, 2, 3]` and initial value zero, the scan produces `[1, 3, 6]`. Differentiating the sum with that custom rule gives `[22, 21, 6]`. Working backwards, the last step contributes 6, the middle step contributes `3 * (1 + 6)`, and the first contributes `1 * (1 + 21)`.
+
+The subclass contract is symbolic. Use `NDExpr.Call` in a definition for a scalar function that needs your own code. An override of the low-level IL emission methods does not replace the definition used by `np.evaluate`.
+
+Run the complete example from the repository root with the .NET 10 SDK.
+
+```bash
+dotnet run -c Release --file examples/NDExprExtensions.cs
+```
+
+---
+
 ## 1. Write your own element loop
 
 The lowest-friction extension point: iterate the array's elements in C# and do whatever you like. Prefer the **typed, unboxed** iterators - they yield `ref T` (or a `Span<T>` per chunk) straight into the array's memory, write-through, with no allocation:
@@ -116,9 +203,9 @@ NDArray s = np.evaluate(NDExpr.Sum((NDExpr)a * b));
 NDArray t = np.evaluate(NDExpr.Call((double x) => MyScalarFn(x), a));   // the function first, then its operands
 ```
 
-`np.evaluate` compiles **once per (tree structure, input dtype signature)** and caches, so building the tree inside a loop is cheap. Per-node dtypes follow the same NEP 50 rules as the built-in ufuncs. This is NumSharp's equivalent of `numexpr` and the closest thing to authoring a ufunc - see the fused-expressions section of [Universal functions](../fundamentals/ufuncs.md).
+`np.evaluate` compiles **once per (tree structure, input dtype signature)** and caches, so building the tree inside a loop is cheap. Per-node dtypes follow the same NEP 50 rules as the built-in ufuncs. Printing an expression shows the NumPy statement it stands for (`a0 * a1 + a2`), ready to run beside NumPy. This is NumSharp's equivalent of `numexpr` and the closest thing to authoring a ufunc - see the fused-expressions section of [Universal functions](../fundamentals/ufuncs.md).
 
-> Hold `Call` delegates in a field, not a per-call closure - a closure allocated per call is a new delegate identity and forces a fresh kernel JIT. See the `NDExpr` notes in the API reference.
+> A function can capture what it needs, written where you use it: all closures of one lambda run the same compiled kernel, each over its own captures.
 
 ---
 
@@ -208,7 +295,7 @@ OpenBlasEngine.Enable();     // reference NumSharp.Interop.OpenBLAS; products no
 Both exist. `np.vectorize((int a, int b) => a > b ? a - b : a + b)` returns a `Func<NDArray, NDArray, NDArray>` that reads like NumPy's `vfunc(a, b)` and broadcasts element-wise; a tuple-returning delegate (multi-output) or a gufunc `signature:` returns a `Vectorized` object you call with `.Call(...)` / `.CallMany(...)`. `np.frompyfunc(func, nin, nout)` is the typed sibling (NumSharp has no object dtype, so it produces typed arrays). The element-wise path is a fused `np.evaluate` + `NDExpr.Call` pass - a C# delegate call is ~50–100× cheaper than NumPy's per-element Python call, so it beats NumPy's for-loop `vectorize` by 3–30×. For a hot inner loop, drop to `np.evaluate` with `NDExpr.Call` or an `np.nditer<T>` loop directly.
 
 ### "My `np.evaluate` recompiles every call"
-A `Call` delegate captured in a per-call closure is a new identity each time. Hold the delegate in a field. Also prefer a 0-d `NDArray` over a literal for a runtime-varying scalar (a literal bakes one kernel per value).
+An expression is compiled once per form and dtypes. Its arrays, its numbers and the variables a lambda captures may change from call to call. A form that has not been seen before compiles: a sum whose number of terms grows, for example, or an integer that divides or shifts (`x % k`, `x << k`), because dividing by a number that the compiler knows is two to six times faster. Pass such a `k` as a 0-d `NDArray` when it changes (`NDArray.Scalar(k)`).
 
 ### "`nd.Unsafe.Span<T>()` threw"
 The Span/Memory/Bytes views require C-contiguity, the exact dtype, and ≤ `int.MaxValue` elements. Use `Pointer<T>()` + `nd.strides` for non-contiguous or huge arrays. See [Iterating & Enumerating → .NET interop](../iterating-and-enumerating.md).

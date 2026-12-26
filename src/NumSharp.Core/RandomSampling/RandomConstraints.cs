@@ -93,7 +93,7 @@ namespace NumSharp
         ///     NumPy's win-amd64 build has a 32-bit <c>long</c> and a bound of <c>2147020237.4999895</c>; there
         ///     <c>RandomState.poisson(9.2e18)</c> raises <c>lam value too large</c> where NumSharp (like NumPy on Linux) draws.
         /// </remarks>
-        internal const double LegacyPoissonLamMax = PoissonLamMax;
+        private const double LegacyPoissonLamMax = PoissonLamMax;
 
         /// <summary>
         ///     C <c>LONG_MAX</c> as the double NumPy compares against in

@@ -674,7 +674,7 @@ namespace NumSharp
         /// <param name="pos">The position in <c>[0, 624]</c>.</param>
         /// <exception cref="ArgumentException">The key is not 624 words long.</exception>
         /// <exception cref="ArgumentOutOfRangeException">The position is outside <c>[0, 624]</c>.</exception>
-        internal void SetState(uint[] key, int pos)
+        private void SetState(uint[] key, int pos)
         {
             if (key == null || key.Length != N)
                 throw new ArgumentException(string.Create(CultureInfo.InvariantCulture, $"Key array must be length {N}"), nameof(key));
@@ -692,7 +692,7 @@ namespace NumSharp
 
         /// <summary>Re-seeds with the legacy 32-bit initializer without the range check (callers have validated).</summary>
         /// <param name="seed">The 32-bit seed.</param>
-        internal void Seed(uint seed)
+        private void Seed(uint seed)
         {
             SeedInteger(seed);
             _seedSeq = null;
@@ -700,7 +700,7 @@ namespace NumSharp
 
         /// <summary>Re-seeds with <c>init_by_array</c> without validation (callers have validated a non-empty key).</summary>
         /// <param name="initKey">The key words.</param>
-        internal void SeedByArray(uint[] initKey)
+        private void SeedByArray(uint[] initKey)
         {
             InitByArray(initKey);
             _seedSeq = null;

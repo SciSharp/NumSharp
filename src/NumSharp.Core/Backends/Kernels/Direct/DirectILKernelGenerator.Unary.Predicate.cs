@@ -549,8 +549,31 @@ namespace NumSharp.Backends.Kernels
 
             il.Emit(OpCodes.Ldloc, locMask);
             il.EmitCall(OpCodes.Call, VectorMethodCache.ExtractMostSignificantBits(bits, clrType), null);
+            il.Emit(OpCodes.Conv_U4);   // sixteen lanes at most, but a 512-bit vector gives them as 64 bits
             var locBits = il.DeclareLocal(typeof(uint));
             il.Emit(OpCodes.Stloc, locBits);
+
+            // ── Sixteen lanes (float32 or int32 at 512 bits): eight at a time ──
+            if (s_bmi2X64Pdep != null && vectorCount == 16)
+            {
+                for (int first = 0; first < 16; first += 8)
+                {
+                    il.Emit(OpCodes.Ldarg_S, outputArg);    // output (bool*)
+                    il.Emit(OpCodes.Ldloc, locI);
+                    il.Emit(OpCodes.Ldc_I8, (long)first);
+                    il.Emit(OpCodes.Add);
+                    il.Emit(OpCodes.Add);
+                    il.Emit(OpCodes.Ldloc, locBits);
+                    il.Emit(OpCodes.Ldc_I4, first);
+                    il.Emit(OpCodes.Shr_Un);                // PDEP takes the lowest eight bits of what is left
+                    il.Emit(OpCodes.Conv_U8);
+                    il.Emit(OpCodes.Ldc_I8, unchecked((long)0x0101010101010101UL));
+                    il.EmitCall(OpCodes.Call, s_bmi2X64Pdep, null);
+                    il.Emit(OpCodes.Stind_I8);
+                }
+
+                return;
+            }
 
             // ── FAST PATH: BMI2 PDEP for ≤8 lanes ────────────────────────
             if (s_bmi2X64Pdep != null && vectorCount <= 8)

@@ -2,13 +2,18 @@
 # Counts may only go down. A rise is new dtype logic in the facade: move it down a layer, or pin it here by hand
 # with a reason in a fourth column. After a drop, rerun the test with NUMSHARP_WRITE_LAYERING_ALLOWLIST=1 and commit.
 # path<TAB>text<TAB>numeric[<TAB># reason]
+APIs/np.evaluate.Subclass.cs	0	1	# stays (no dtype test): a switch over the reduction a node stands for (NDExprReduceKind), which picks the np function that NumPy's statement calls on a matrix
+APIs/np.expressions.cs	0	1	# stays (no dtype test): np.iscomplex over an expression, whose node is made by the factory NDExpr.IsComplex
 APIs/np.finfo.cs	1	11	# stays (D): finfo describes a dtype - each float class's parameters
 APIs/np.flatiter.cs	1	1	# stays (D): the flat setter's same-type scalar store and its S / U element store
 APIs/np.iinfo.cs	1	21	# stays (D): iinfo describes a dtype - each integer class's range
 APIs/np.memoryview.cs	2	16	# stays (D): the buffer protocol's format characters of each dtype
 APIs/np.nditer.Typed.cs	0	1	# stays (C): nditer<T>'s C# element-type check (a typed ref needs the exact type)
 APIs/np.vectorize.cs	0	2	# stays (C): the C# delegate's return type and the output's dtype
-Casting/Implicit/NDArray.Implicit.ValueTypes.cs	4	7	# stays (C): the C# conversions of a 0-d array to a C# scalar (Python's int() / float() / bool() / complex(), a text parsed; the checked fit of int() into the C# integer type, the complex truth and CPython's int() / float() refusal texts, parity QA-42)
+Casting/Implicit/NDArray.Explicit.ManagedArrays.cs	18	2	# stays (C) CLR array casts write fixed-width and StringDType elements directly to the destination, check ASCII and preserve Char units and Decimal scale
+Casting/Implicit/NDArray.Explicit.ManagedLists.cs	2	0	# stays (C) CLR List<T> casts select text conversion for both the source array and direct storage reads
+Casting/Implicit/NDArray.Explicit.SpanViews.cs	0	1	# stays (C) a Span<T> or Memory<T> alias requires an exact match to the CLR element type
+Casting/Implicit/NDArray.Implicit.ValueTypes.cs	6	8	# stays (C) scalar CLR casts check integer ranges and complex truth or refusals (QA-42) and parse decimal directly from either text representation
 Casting/NDArray.ToString.cs	0	1	# stays (C): NumSharp's char dtype prints as text (no NumPy dtype)
 Creation/np.dtype.cs	0	3	# stays (D): np.dtype is the dtype layer's own parser (PyArray_DescrConverter), its None arm included (np.dtype(None) is float64)
 Creation/np.dtype.commastring.cs	1	0	# stays (D): the comma-string parser is np.dtype's (_convert_from_tuple / arraydescr_new_from_subarray); the text line is NumPy 2.5's StringDType sub-array refusal, NumPy's NPY_DT_has_finalize test of the base's DType class (finalize_descr is an unported slot, so the class test stands for it)
@@ -26,7 +31,7 @@ Manipulation/np.copyto.cs	1	0	# stays (C): a C# char into an S / U array is one 
 Matrixlib/NDMatrix.Construction.cs	0	8	# stays (D): numpy.matrix's own class code
 Matrixlib/NDMatrix.Indexing.cs	0	3	# stays (D): numpy.matrix's own class code
 Matrixlib/NDMatrix.Methods.cs	0	1	# stays (D): numpy.matrix's own class code
-Matrixlib/NDMatrix.Operators.cs	0	12	# stays (D): numpy.matrix's own class code
+Matrixlib/NDMatrix.Operators.cs	0	10	# stays (D): numpy.matrix's own class code
 Matrixlib/NDMatrix.Reductions.cs	0	2	# stays (D): numpy.matrix's own class code
 Matrixlib/NDMatrix.cs	0	1	# stays (D): numpy.matrix's own class code
 Operations/Elementwise/NDArray.TextComparison.cs	1	0	# stays (C): the C# comparison operators' text route

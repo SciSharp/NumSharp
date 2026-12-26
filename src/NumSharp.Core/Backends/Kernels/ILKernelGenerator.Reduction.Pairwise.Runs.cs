@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
 
@@ -58,7 +59,7 @@ namespace NumSharp.Backends.Kernels
         ///     The element step a per-kind pairwise fold walks. The value IS the step in elements, which the IL uses
         ///     directly for its scalar tails and its recursion offsets.
         /// </summary>
-        internal enum PairwiseRunKind
+        private enum PairwiseRunKind
         {
             /// <summary>Stride +1: plain vector loads.</summary>
             Contiguous = 1,
@@ -78,7 +79,7 @@ namespace NumSharp.Backends.Kernels
         ///     self-recursion) stay alive for the life of the process — a DynamicMethod referenced only from another
         ///     DynamicMethod's IL is otherwise collectable.
         /// </summary>
-        internal static readonly ConcurrentDictionary<(NPTypeCode Type, PairwiseRunKind Kind), DynamicMethod> _pwRunFolds = new();
+        private static readonly ConcurrentDictionary<(NPTypeCode Type, PairwiseRunKind Kind), DynamicMethod> _pwRunFolds = new();
 
         /// <summary>
         ///     Whether the reversed / stride-2 real folds can be emitted on this host: they are written against AVX2's
@@ -88,7 +89,7 @@ namespace NumSharp.Backends.Kernels
 
         /// <summary>
         ///     Whether the pairwise fold of <paramref name="type"/> reads a run at element stride <paramref name="stride"/>
-        ///     with SIMD loads: stride 1 always; on AVX2 hosts also -1 and 2 (float32 / float64 / float16 run kinds) and
+        ///     with SIMD loads: stride 1 on SIMD hosts, on AVX2 hosts also -1 and 2 (float32 / float64 / float16 run kinds) and
         ///     every stride for complex128 (two complexes per register). Any other stride falls to the folds' scalar
         ///     8-accumulator path — the same bits, but a caller that could copy the run into a contiguous block first
         ///     (a strided copy and a SIMD fold) should then prefer the copy.
@@ -97,7 +98,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="stride">The run's element stride (may be negative).</param>
         /// <returns>True when folding the run in place keeps the SIMD fold.</returns>
         internal static bool PairwiseFoldIsVectorized(NPTypeCode type, long stride)
-            => stride == 1
+            => (stride == 1 && DirectILKernelGenerator.VectorBits != 0)
                || (PairwiseRunKindsSupported
                    && (type == NPTypeCode.Complex || stride == -1 || stride == 2));
 
@@ -148,6 +149,10 @@ namespace NumSharp.Backends.Kernels
             MethodInfo mLoad = VectorMethodCache.LoadX86(simdBits, clrType) ?? VectorMethodCache.Load(simdBits, clrType);
             MethodInfo mAdd = VectorMethodCache.BinaryX86(simdBits, "Add", clrType) ?? VectorMethodCache.Generic(simdBits, "Add", clrType, paramCount: 2);
             MethodInfo mGet = VectorMethodCache.GetElement(simdBits, clrType);
+            MethodInfo mPartial = AdditionOf(nameof(AddPartialSums), clrType), mElement = AdditionOf(nameof(AddElement), clrType);
+            MethodInfo mExactLeaf = typeof(ILKernelGenerator).GetMethod(nameof(LeafKeepingNaN), BindingFlags.NonPublic | BindingFlags.Static,
+                                        new[] { clrType.MakePointerType(), typeof(long), typeof(long) })
+                                    ?? throw new MissingMethodException(typeof(ILKernelGenerator).FullName, nameof(LeafKeepingNaN));
             OpCode ldT = LdindFloat(elemSize);
 
             // The lane-rearranging intrinsics of the reversed / stride-2 kinds (256-bit only, see GetPairwiseRunFold).
@@ -246,9 +251,9 @@ namespace NumSharp.Backends.Kernels
             void EmitCombine(LocalBuilder[] acc)
             {
                 void LdR(int k) { il.Emit(OpCodes.Ldloc, acc[k / laneCount]); il.Emit(OpCodes.Ldc_I4, k % laneCount); il.Emit(OpCodes.Call, mGet); }
-                LdR(0); LdR(1); il.Emit(OpCodes.Add); LdR(2); LdR(3); il.Emit(OpCodes.Add); il.Emit(OpCodes.Add);
-                LdR(4); LdR(5); il.Emit(OpCodes.Add); LdR(6); LdR(7); il.Emit(OpCodes.Add); il.Emit(OpCodes.Add);
-                il.Emit(OpCodes.Add);
+                LdR(0); LdR(1); il.Emit(OpCodes.Call, mPartial); LdR(2); LdR(3); il.Emit(OpCodes.Call, mPartial); il.Emit(OpCodes.Call, mPartial);
+                LdR(4); LdR(5); il.Emit(OpCodes.Call, mPartial); LdR(6); LdR(7); il.Emit(OpCodes.Call, mPartial); il.Emit(OpCodes.Call, mPartial);
+                il.Emit(OpCodes.Call, mPartial);
             }
 
             // for (; i < end; i++) res += element i of the run at pushBase  (end pushed by pushEnd)
@@ -259,10 +264,25 @@ namespace NumSharp.Backends.Kernels
                 il.Emit(OpCodes.Ldloc, locI); pushEnd(); il.Emit(OpCodes.Bge, tE);
                 il.Emit(OpCodes.Ldloc, locRes);
                 PushElemPtr(pushBase, () => il.Emit(OpCodes.Ldloc, locI), step); il.Emit(ldT);
-                il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, locRes);
+                il.Emit(OpCodes.Call, mElement); il.Emit(OpCodes.Stloc, locRes);
                 il.Emit(OpCodes.Ldloc, locI); il.Emit(OpCodes.Ldc_I8, 1L); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, locI);
                 il.Emit(OpCodes.Br, tL);
                 il.MarkLabel(tE);
+            }
+
+            // A reversed or stepped block reaches the vector addition in a register, beside the accumulator in another, and there the JIT
+            // exchanges the two as it likes (it does since .NET 10): then an element's NaN beats the accumulator's. The leaf's sum tells
+            // that it holds a NaN; such a leaf is added again with additions that keep the accumulator's. A contiguous block is the
+            // instruction's memory operand, which is its second one.
+            void EmitKeepNaN(LocalBuilder sum, Action pushBase, Action pushCount)
+            {
+                if (kind == PairwiseRunKind.Contiguous)
+                    return;
+                var number = il.DefineLabel();
+                il.Emit(OpCodes.Ldloc, sum); il.Emit(OpCodes.Ldloc, sum); il.Emit(OpCodes.Beq, number);
+                pushBase(); pushCount(); il.Emit(OpCodes.Ldc_I8, step);
+                il.Emit(OpCodes.Call, mExactLeaf); il.Emit(OpCodes.Stloc, sum);
+                il.MarkLabel(number);
             }
 
             void PushA() => il.Emit(OpCodes.Ldarg_0);
@@ -281,7 +301,7 @@ namespace NumSharp.Backends.Kernels
             il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldloc, locN2); il.Emit(OpCodes.Call, dm);
             PushElemPtr(PushA, () => il.Emit(OpCodes.Ldloc, locN2), step);
             il.Emit(OpCodes.Ldloc, locNr); il.Emit(OpCodes.Call, dm);
-            il.Emit(OpCodes.Add); il.Emit(OpCodes.Ret);
+            il.Emit(OpCodes.Call, mPartial); il.Emit(OpCodes.Ret);
 
             // ---- BASE: res = -0; for i in [0, n): res += a[i·step] ----
             il.MarkLabel(LBASE);
@@ -318,6 +338,7 @@ namespace NumSharp.Backends.Kernels
             }
             EmitCombine(accL); il.Emit(OpCodes.Stloc, locRes);
             EmitScalarTail(PushA, () => il.Emit(OpCodes.Ldarg_1));
+            EmitKeepNaN(locRes, PushA, () => il.Emit(OpCodes.Ldarg_1));
             il.Emit(OpCodes.Ldloc, locRes); il.Emit(OpCodes.Ret);
 
             // ---- LEAF2: the leaves (a, n2) and (b = a + n2·step, nr) in one loop. n2 is a multiple of 8, so the left
@@ -370,10 +391,72 @@ namespace NumSharp.Backends.Kernels
             EmitCombine(accL); il.Emit(OpCodes.Stloc, locResL);
             EmitCombine(accR); il.Emit(OpCodes.Stloc, locRes);
             EmitScalarTail(PushB, () => il.Emit(OpCodes.Ldloc, locNr));
+            EmitKeepNaN(locResL, PushA, () => il.Emit(OpCodes.Ldloc, locN2));
+            EmitKeepNaN(locRes, PushB, () => il.Emit(OpCodes.Ldloc, locNr));
             // left + right, the recursion's own operand order
-            il.Emit(OpCodes.Ldloc, locResL); il.Emit(OpCodes.Ldloc, locRes); il.Emit(OpCodes.Add); il.Emit(OpCodes.Ret);
+            il.Emit(OpCodes.Ldloc, locResL); il.Emit(OpCodes.Ldloc, locRes); il.Emit(OpCodes.Call, mPartial); il.Emit(OpCodes.Ret);
 
             return dm;
+        }
+
+        /// <summary>
+        ///     The leaf of a reversed or stepped run (8 to 128 elements) once more, for one whose sum is a NaN: every addition keeps the NaN
+        ///     that NumPy's does.
+        /// </summary>
+        /// <param name="a">Address of logical element 0.</param>
+        /// <param name="n">Element count.</param>
+        /// <param name="step">-1 or 2; the blocks are loaded as <see cref="EmitPairwiseRunFold"/> loads them, never past the leaf.</param>
+        /// <returns>The leaf's sum.</returns>
+        /// <remarks>AVX2 (<see cref="PairwiseRunKindsSupported"/>). A run with a NaN in every leaf takes two to three times as long as one
+        ///     without; its sum is a NaN either way.</remarks>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe double LeafKeepingNaN(double* a, long n, long step)
+        {
+            Vector256<double> low = Block(a, 0, step), high = Block(a, 4, step);
+            long i = 8, end = n - n % 8;
+            for (; i < end; i += 8)
+            {
+                low = AddElements(low, Block(a, i, step));
+                high = AddElements(high, Block(a, i + 4, step));
+            }
+
+            double sum = AddPartialSums(
+                AddPartialSums(AddPartialSums(low.GetElement(0), low.GetElement(1)), AddPartialSums(low.GetElement(2), low.GetElement(3))),
+                AddPartialSums(AddPartialSums(high.GetElement(0), high.GetElement(1)), AddPartialSums(high.GetElement(2), high.GetElement(3))));
+            for (; i < n; i++)
+                sum = AddElement(sum, a[i * step]);
+            return sum;
+
+            // Elements off to off + 3: reversed, or the even ones of two loads that end on the last of them.
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            static Vector256<double> Block(double* a, long off, long step) => step < 0
+                ? Avx2.Permute4x64(Avx.LoadVector256(a - off - 3), 0b00_01_10_11)
+                : Avx2.Permute4x64(Avx.Blend(Avx.LoadVector256(a + 2 * off), Avx.LoadVector256(a + 2 * off + 3), 0b1010), 0b11_01_10_00);
+        }
+
+        /// <summary><see cref="LeafKeepingNaN(double*, long, long)"/> for float32.</summary>
+        /// <param name="a">Address of logical element 0.</param>
+        /// <param name="n">Element count.</param>
+        /// <param name="step">-1 or 2.</param>
+        /// <returns>The leaf's sum.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe float LeafKeepingNaN(float* a, long n, long step)
+        {
+            var order = step < 0 ? Vector256.Create(7, 6, 5, 4, 3, 2, 1, 0) : Vector256.Create(0, 2, 4, 6, 1, 3, 5, 7);
+            var sums = Block(a, 0, step, order);
+            long i = 8, end = n - n % 8;
+            for (; i < end; i += 8)
+                sums = AddElements(sums, Block(a, i, step, order));
+            float sum = CombineHalfLeaf(sums);
+            for (; i < n; i++)
+                sum = AddElement(sum, a[i * step]);
+            return sum;
+
+            // Elements off to off + 7, as above.
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            static Vector256<float> Block(float* a, long off, long step, Vector256<int> order) => Avx2.PermuteVar8x32(step < 0
+                ? Avx.LoadVector256(a - off - 7)
+                : Avx.Blend(Avx.LoadVector256(a + 2 * off), Avx.LoadVector256(a + 2 * off + 7), 0b1010_1010), order);
         }
 
         /// <summary>

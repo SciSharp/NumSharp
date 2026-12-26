@@ -49,7 +49,8 @@ namespace NumSharp
 
         private readonly NDArray _arr;
 
-        internal NDArrayFlags(NDArray arr)
+        /// <summary>Read and update the live flags of <paramref name="arr"/> through this wrapper.</summary>
+        public NDArrayFlags(NDArray arr)
         {
             _arr = arr ?? throw new ArgumentNullException(nameof(arr));
         }

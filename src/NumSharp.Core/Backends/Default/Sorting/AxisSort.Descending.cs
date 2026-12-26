@@ -258,7 +258,7 @@ namespace NumSharp.Backends.Sorting
         /// <exception cref="NotSupportedException">A Decimal line longer than <see cref="int.MaxValue"/> (the ascending
         ///     permutation's comparison sort uses managed buffers).</exception>
         [NDScoped]
-        internal static NDArray ArgSortDescending(NDArray a, int? axis, bool stable)
+        private static NDArray ArgSortDescending(NDArray a, int? axis, bool stable)
         {
             bool text = Strings.NDStringUfuncs.IsString(a);
             if (text)
@@ -286,7 +286,7 @@ namespace NumSharp.Backends.Sorting
         /// <param name="stable">True for the stable kind.</param>
         /// <exception cref="NotSupportedException">A Decimal line longer than <see cref="int.MaxValue"/>.</exception>
         [NDScoped]
-        internal static void SortInPlaceDescending(NDArray target, int axis, bool stable)
+        private static void SortInPlaceDescending(NDArray target, int axis, bool stable)
         {
             if (target.Shape.dimensions[axis] <= 1 || target.size == 0)
                 return;

@@ -88,6 +88,9 @@ namespace NumSharp.Backends
             //      wins over the OverflowError, the dtype= cast errors and the broadcast error; a read-only out wins over it).
             ValidateWhereMask(where);
 
+            // ---- A C# int that is clipped is Python's, an int64.
+            lhs = NDArray.AsPythonInt(lhs);
+
             // ---- numpy/_core/_methods.py::_clip, block 1. On an integer array a Python-int bound at or
             //      past the dtype's limit cannot clip any element, so NumPy drops it (sets it to None)
             //      before the ufunc runs. Kept, it would have to be packed into the array's dtype, where it
@@ -142,7 +145,7 @@ namespace NumSharp.Backends
             string ufunc = min is null ? "minimum" : max is null ? "maximum" : "clip";
 
             // ---- Loop dtype: an explicit `dtype=` wins; otherwise NEP-50 promotion of lhs with the bounds.
-            NPTypeCode outType = typeCode ?? PromoteClipBound(PromoteClipBound(lhs.typecode, min), max);
+            NPTypeCode outType = typeCode ?? PromoteClip(lhs.typecode, min, max);
 
             // ---- NEP 50: each kept Python-int bound is packed into the loop dtype, which raises rather than
             //      wraps. NumPy does it while resolving descriptors, so it precedes every cast check below
@@ -391,12 +394,87 @@ namespace NumSharp.Backends
         // The flat route
         // =============================================================================
 
+        private unsafe bool TryClipRows(NDArray lhs, NDArray min, NDArray max, NDArray @out, NPTypeCode outType,
+                                        DirectILKernelGenerator.ClipMode mode, long[] dims, out NDArray result)
+        {
+            // A new C result can double as the packed operand. For zero strides
+            // clip only the distinct row or column and replicate the result.
+            if (@out is null && lhs.ndim == 2 && lhs.size >= 512 && dims.Length == 2 &&
+                // Short repeated integer columns are cheaper in the iterator
+                // than dispatching a flat kernel once per scalar.
+                (lhs.Shape.strides[1] is 2 or -1 || lhs.Shape.strides[0] == 0 ||
+                 lhs.Shape.strides[1] == 0 && (lhs.dtypesize >= 8 || outType == NPTypeCode.Half) ||
+                 outType == NPTypeCode.Half && lhs.Shape.strides[1] == 1 &&
+                    (lhs.Shape.offset != 0 || lhs.Shape.strides[0] < 0) ||
+                 outType == NPTypeCode.Complex && System.Runtime.Intrinsics.X86.Avx.IsSupported) &&
+                lhs.typecode == outType && outType != NPTypeCode.Decimal &&
+                min is not null && max is not null && min.size == 1 && max.size == 1 &&
+                min.typecode == outType && max.typecode == outType &&
+                SameLongs(lhs.Shape.dimensions, dims) && DirectILKernelGenerator.Enabled &&
+                (outType is not (NPTypeCode.Single or NPTypeCode.Double) ||
+                 NumPyClipRunsConstLoop(lhs, min, max, null, null, outType, dims)))
+            {
+                Shape target = ClipResultLayout(dims, lhs, min, max, null, outType);
+                bool dense = target.IsContiguous && lhs.Shape.IsContiguous ||
+                             target.IsFContiguous && lhs.Shape.IsFContiguous;
+                if (target.IsContiguous || dense)
+                {
+                    var packed = NewArray(outType, target, false);
+                    var s = lhs.Shape;
+                    int width = lhs.dtypesize;
+                    byte* p = (byte*)lhs.Address + s.offset * width;
+                    byte* q = (byte*)packed.Address;
+                    byte* lo = (byte*)min.Address + min.Shape.offset * width;
+                    byte* hi = (byte*)max.Address + max.Shape.offset * width;
+                    long runs = s.strides[0] == 0 ? 1 : dims[0];
+                    long cols = dims[1];
+                    if (outType is NPTypeCode.Single or NPTypeCode.Double &&
+                        (ValueIsNaN(lo, outType) || ValueIsNaN(hi, outType)))
+                        FillWithNaNBound(packed, ValueIsNaN(lo, outType) ? lo : hi, outType);
+                    else
+                    {
+                        if (s.strides[1] == 0)
+                        {
+                            for (long row = 0; row < runs; row++)
+                            {
+                                byte* dest = q + row * cols * width;
+                                DirectILKernelGenerator.Clip(outType, mode, DirectILKernelGenerator.ClipBoundsKind.Scalar,
+                                    p + row * s.strides[0] * width, dest, 1, lo, hi);
+                                ILKernelGenerator.ReplicateFirstElement(dest, cols, width);
+                            }
+                        }
+                        else
+                        {
+                            if (!dense)
+                            {
+                                MatrixCopy.Copy(p, s.strides[0], s.strides[1], q, cols, runs, cols, outType);
+                                p = q;
+                            }
+                            DirectILKernelGenerator.Clip(outType, mode, DirectILKernelGenerator.ClipBoundsKind.Scalar,
+                                p, q, runs * cols, lo, hi);
+                        }
+                        if (runs == 1 && dims[0] > 1)
+                            NDIterRef.RepeatContiguousRow(q, cols * width, dims[0]);
+                    }
+                    GC.KeepAlive(lhs);
+                    GC.KeepAlive(min);
+                    GC.KeepAlive(max);
+                    result = packed;
+                    return true;
+                }
+            }
+
+            result = null;
+            return false;
+        }
+
         /// <summary>
         /// Runs the whole-array IL kernel when every operand can be walked as one C-contiguous run: the array and each
         /// array bound cover the whole iteration, and, with their axes put in the result's memory order, the array, the
         /// array bounds and <paramref name="out"/> are C-contiguous at offset 0. These are the calls NumPy runs through its
         /// trivial loop (one inner-loop call), so the bound kinds also give NumPy's float loop: two scalar bounds take the
-        /// const path, any full-size array bound the general one.
+        /// const path, any full-size array bound the general one. A pair of singleton array bounds can
+        /// also use the flat const loop after resolving NumPy's actual bound strides.
         /// </summary>
         /// <param name="lhs">The array being clipped (no broadcast allowed here).</param>
         /// <param name="min">The kept lower bound, or null.</param>
@@ -423,11 +501,31 @@ namespace NumSharp.Backends
         {
             result = null;
 
+            if (TryClipRows(lhs, min, max, @out, outType, mode, dims, out result))
+                return true;
+
             // Every operand must cover the whole iteration: a broadcast operand is not one flat run.
             if (lhs.Shape.IsBroadcasted || !SameLongs(lhs.Shape.dimensions, dims))
                 return false;
             bool minArray = min is not null && min.ndim != 0;
             bool maxArray = max is not null && max.ndim != 0;
+            // Two one-element arrays broadcast the same bounds over every axis. Keep the original
+            // operands for promotion and output order, but read each value once in the flat kernel.
+            // With an explicit destination either bound might alias a write. For float32/64 the
+            // NumPy loop decision also controls NaN propagation and the sign of a zero tie.
+            if (minArray && maxArray && @out is null && min.size == 1 && max.size == 1 &&
+                lhs.size > 1 && lhs.Shape.offset == 0 && (lhs.Shape.IsContiguous || lhs.Shape.IsFContiguous) &&
+                lhs.GetTypeCode == outType && min.GetTypeCode == outType && max.GetTypeCode == outType &&
+                // Keep scalar-only dtypes on the iterator. The flat scalar kernel regressed
+                // Complex on SSE and Decimal on .NET 10. For C-order byte inputs the iterator
+                // also wins at odd addresses. Dtype alignment alone is always true for bytes.
+                outType is not (NPTypeCode.Complex or NPTypeCode.Decimal) &&
+                (lhs.dtypesize != 1 || !lhs.Shape.IsContiguous || ((nuint)lhs.Address & 15) == 0) &&
+                (outType is not (NPTypeCode.Single or NPTypeCode.Double) ||
+                 NumPyClipRunsConstLoop(lhs, min, max, null, null, outType, dims)))
+            {
+                minArray = maxArray = false;
+            }
             if (minArray && (min.Shape.IsBroadcasted || !SameLongs(min.Shape.dimensions, dims)))
                 return false;
             if (maxArray && (max.Shape.IsBroadcasted || !SameLongs(max.Shape.dimensions, dims)))
@@ -687,32 +785,33 @@ namespace NumSharp.Backends
         // ---- Policy helpers ---------------------------------------------------
 
         /// <summary>
-        /// NEP-50 promotion of the running loop dtype with one bound. A weak bound — the 0-d array a C# number literal
-        /// became (<see cref="NDArray.WasPythonLiteral"/>, NumPy's Python int / float / complex) — is promoted through the
-        /// array-scalar table every binary ufunc uses (<see cref="np._FindCommonArrayScalarType(NPTypeCode, NPTypeCode)"/>),
-        /// so np.clip agrees with np.minimum / np.maximum, the ufuncs NumPy's <c>_clip</c> routes one-sided
-        /// clips to. A C# integer literal therefore adopts the array's dtype the way a Python int does
-        /// (clip(float32, 1, 3) stays float32), and a higher-kind scalar promotes (a float bound on an int array → float64).
-        /// Every other bound promotes strongly (<see cref="DTypePromotion.PromoteTypes(NPTypeCode, NPTypeCode)"/>, the engine
-        /// behind <see cref="np.result_type(NPTypeCode, NPTypeCode)"/>): an array, and a 0-d NumPy scalar or array
-        /// (<c>np.clip(int8, i64[0], i64[1])</c> is int64, as in NumPy).
+        /// The loop dtype of the ufunc np.clip runs: NumPy's <c>result_type</c> over the array and the bounds that are left, all
+        /// at once.
         /// </summary>
-        /// <param name="outType">The dtype promoted so far (the array's, then after the first bound).</param>
-        /// <param name="bound">The bound to fold in, or null for none.</param>
-        /// <returns>The promoted dtype; <paramref name="outType"/> itself when <paramref name="bound"/> is null.</returns>
+        /// <param name="a">The dtype of the array being clipped.</param>
+        /// <param name="min">The lower bound, or null.</param>
+        /// <param name="max">The upper bound, or null.</param>
+        /// <returns>The promoted dtype.</returns>
         /// <remarks>
-        /// The scalar branch used the kind-index rule of <c>np._FindCommonType(NPTypeCode[], NPTypeCode[])</c>.
-        /// That rule disagreed with the table on one family: a Char array (kind 'S' in the legacy kind list, ranked
-        /// above every number) kept the char dtype for a float or complex scalar, and astype then TRUNCATED the
-        /// bound. clip(char, 0.5, 100.5) clipped to [0, 100] as char, where NumPy's uint16 proxy computes in float64.
-        /// The two rules agree on every other dtype pair.
+        /// <para>The strong operands come first and together: an array, a 0-d array and a NumPy scalar
+        /// (<c>np.clip(int8, i64[0], i64[1])</c> is int64). Two at a time would answer (int16, uint16, float16) with float64
+        /// where NumPy's is float32, because NEP 50's promotion is not associative.</para>
+        /// <para>Then a C# number literal (<see cref="NDArray.WasPythonLiteral"/>, NumPy's Python int / float / complex) adopts
+        /// what they gave or lifts it to its own kind: <c>np.clip(float32, 1, 3)</c> stays float32, a float bound makes an
+        /// integer clip float64, <c>np.clip(bool, 1, int8)</c> is int8. A bool array beside integer literals alone is int64,
+        /// whatever their size: one past long.MaxValue then does not fit.</para>
         /// </remarks>
-        private static NPTypeCode PromoteClipBound(NPTypeCode outType, NDArray bound)
+        private static NPTypeCode PromoteClip(NPTypeCode a, NDArray min, NDArray max)
         {
-            if (bound is null) return outType;
-            if (bound.WasPythonLiteral)
-                return np._FindCommonArrayScalarType(outType, bound.typecode);
-            return DTypePromotion.PromoteTypes(outType, bound.typecode);
+            bool strongMin = min is not null && !min.WasPythonLiteral, strongMax = max is not null && !max.WasPythonLiteral;
+            NPTypeCode loop = strongMin && strongMax && !(min.typecode == a && max.typecode == a)
+                ? NDExprTypeRules.PromoteStrongSequence(new[] { a, min.typecode, max.typecode })
+                : NDExprTypeRules.PromoteStrong(a, strongMin ? min.typecode : strongMax ? max.typecode : a);
+            if (min is not null && !strongMin)
+                loop = NDExprTypeRules.PromoteMixed(NDExprTypeInfo.Strong(loop), NDExprTypeInfo.OfLiteral(min.typecode));
+            if (max is not null && !strongMax)
+                loop = NDExprTypeRules.PromoteMixed(NDExprTypeInfo.Strong(loop), NDExprTypeInfo.OfLiteral(max.typecode));
+            return loop;
         }
 
         /// <summary>

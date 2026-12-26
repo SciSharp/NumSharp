@@ -638,6 +638,15 @@ namespace NumSharp
             return wrapper;
         }
 
+        /// <summary>
+        ///     The choice of <see cref="ArrayWrap(NDArray, NDArray, NDArray, NDArray, NDArray)"/> one input at a time, for a call
+        ///     of any number of them.
+        /// </summary>
+        /// <param name="chosen">The operand chosen among the inputs before, or <c>null</c>.</param>
+        /// <param name="next">The next input, or <c>null</c>.</param>
+        /// <returns>The one of the two whose class wraps, or <c>null</c> when both are plain.</returns>
+        internal static NDArray WrapperOf(NDArray chosen, NDArray next) => FindWrap(chosen, next, null);
+
         /// <summary>One input of <see cref="FindWrap"/>'s loop.</summary>
         /// <param name="x">The input, or <c>null</c> (skipped).</param>
         /// <param name="wrapper">The subclass operand chosen so far, or <c>null</c>.</param>

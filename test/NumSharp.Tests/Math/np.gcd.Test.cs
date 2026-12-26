@@ -1,6 +1,7 @@
 using System;
 using System.Numerics;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using NumSharp.Backends.Iteration;
 
 namespace NumSharp.Tests.Math
 {
@@ -197,6 +198,35 @@ namespace NumSharp.Tests.Math
             var e = Assert.ThrowsException<UFuncNoLoopError>(() => np.gcd(np.array(new[] { 1L }), np.array(new ulong[] { 2 })));
             StringAssert.Contains(e.Message,
                 "(<class 'numpy.dtypes.Int64DType'>, <class 'numpy.dtypes.UInt64DType'>) -> None");
+        }
+
+        /// <summary>
+        ///     A C# number is named as Python's is, by the abstract class of its kind: every one beside an array, and between two
+        ///     numbers those that are Python's own. The others are NumPy scalars there, with the class of their dtype.
+        /// </summary>
+        /// <remarks>NumPy 2.5.4, where <c>2.5f</c> between numbers stands for <c>np.float32(2.5)</c>. The expression names what the
+        ///     statement does.</remarks>
+        [TestMethod]
+        public void ANumber_IsNamedAsPythons()
+        {
+            NDArray f8 = np.array(new[] { 1.5 }), b1 = np.array(new[] { true });
+            foreach (var (what, statement, tree, left, right) in new (string, Func<NDArray>, Func<NDExpr>, string, string)[]
+                     {
+                         ("array, int", () => np.gcd(f8, 2), () => np.gcd((NDExpr)f8, 2), "Float64DType", "_PyLongDType"), ("double, array", () => np.lcm(2.5, f8), () => np.lcm(2.5, (NDExpr)f8), "_PyFloatDType", "Float64DType"),
+                         ("array, float", () => np.gcd(f8, 2.5f), () => np.gcd((NDExpr)f8, 2.5f), "Float64DType", "_PyFloatDType"), ("array, short", () => np.gcd(f8, (short)3), () => np.gcd((NDExpr)f8, (short)3), "Float64DType", "_PyLongDType"),
+                         ("bools, Complex", () => np.gcd(b1, Complex.One), () => np.gcd((NDExpr)b1, Complex.One), "BoolDType", "_PyComplexDType"), ("bools, bool", () => np.gcd(b1, true), () => np.gcd((NDExpr)b1, true), "BoolDType", "BoolDType"),
+                         ("array, Half", () => np.lcm(f8, (Half)2), () => np.lcm((NDExpr)f8, (Half)2), "Float64DType", "Float16DType"),
+                         ("double, int", () => np.gcd(2.5, 2), () => np.gcd((NDExpr)2.5, 2), "_PyFloatDType", "_PyLongDType"), ("float, int", () => np.gcd(2.5f, 2), () => np.gcd((NDExpr)2.5f, 2), "Float32DType", "_PyLongDType"),
+                         ("ulong, short", () => np.gcd(2UL, (short)3), () => np.gcd((NDExpr)2UL, (short)3), "UInt64DType", "Int16DType"), ("Complex, Half", () => np.lcm(Complex.One, (Half)2), () => np.lcm((NDExpr)Complex.One, (Half)2), "_PyComplexDType", "Float16DType"),
+                     })
+            {
+                string expected = $"did not contain a loop with signature matching types (<class 'numpy.dtypes.{left}'>, <class 'numpy.dtypes.{right}'>) -> None";
+                StringAssert.EndsWith(Assert.ThrowsException<UFuncNoLoopError>(() => statement()).Message, expected, what);
+                StringAssert.EndsWith(Assert.ThrowsException<UFuncNoLoopError>(() => np.evaluate(tree())).Message, expected, what);
+            }
+
+            StringAssert.EndsWith(Assert.ThrowsException<UFuncNoLoopError>(() => np.gcd(f8, 2, dtype: np.float64)).Message,
+                "(<class 'numpy.dtypes.Float64DType'>, <class 'numpy.dtypes._PyLongDType'>) -> <class 'numpy.dtypes.Float64DType'>");
         }
 
         /// <summary>A non-integer dtype= names the missing OUTPUT loop: the tail becomes

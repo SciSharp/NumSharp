@@ -223,7 +223,7 @@ namespace NumSharp.Backends
         ///     overload's weak int64) the form it took before. A user's own NDArray holding a converted literal
         ///     (<c>NDArray q = 0.5;</c>) is that Python number too, as NumPy's <c>type(q) in (int, float)</c> reads a Python
         ///     number.</remarks>
-        internal NDArray QuantileQ(object q, out QuantileArgument argument)
+        private NDArray QuantileQ(object q, out QuantileArgument argument)
         {
             switch (q)
             {
@@ -352,7 +352,7 @@ namespace NumSharp.Backends
         ///     NumPy's one <c>_ureduce</c> prologue (<see cref="UReduce"/>), so the axes, keepdims' out index and the merge are
         ///     reported before anything the reduction function checks (plan Appendix B1).
         /// </remarks>
-        internal NDArray QuantileFunction(string op, NDArray a, QuantileArgument q, int[] axes, NDArray @out,
+        private NDArray QuantileFunction(string op, NDArray a, QuantileArgument q, int[] axes, NDArray @out,
             bool overwrite_input, string method, bool keepdims, NDArray weights, bool chararray)
         {
             // `if a.dtype.kind == "c": raise TypeError(...)` — NumPy's first statement, before q is read.
@@ -574,7 +574,7 @@ namespace NumSharp.Backends
         ///     (NumPy's <c>np.nanmean</c> comes first) and before the reduction function's checks; non-empty data cannot fail
         ///     its merge.
         /// </remarks>
-        internal NDArray NanQuantileFunction(string op, NDArray a, QuantileArgument q, int[] axes, NDArray @out,
+        private NDArray NanQuantileFunction(string op, NDArray a, QuantileArgument q, int[] axes, NDArray @out,
             bool overwrite_input, string method, bool keepdims, NDArray weights)
         {
             // `if a.dtype.kind == "c": raise TypeError(...)` — NumPy's first statement, before q is read.
@@ -892,7 +892,7 @@ namespace NumSharp.Backends
         /// </summary>
         /// <param name="a">The data operand (null passes; the null check of <see cref="QuantileCompute"/> reports it).</param>
         /// <exception cref="TypeError"><paramref name="a"/> is complex.</exception>
-        internal static void RejectComplexQuantileData(NDArray a)
+        private static void RejectComplexQuantileData(NDArray a)
         {
             if (a is not null && a.typecode == NPTypeCode.Complex)
                 throw new TypeError("a must be an array of real numbers");

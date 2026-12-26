@@ -342,6 +342,6 @@ namespace NumSharp
         /// <remarks>C# cannot tell an omitted optional <c>object</c> argument from an explicit <c>null</c>, so NumPy's
         ///     explicit <c>None</c> (an object array, NumPy's own TypeError in these functions) reads as the default
         ///     here.</remarks>
-        internal static NDArray OptionalOperand(object value) => value is null ? null : TextOperand(value, nameof(value));
+        private static NDArray OptionalOperand(object value) => value is null ? null : TextOperand(value, nameof(value));
     }
 }

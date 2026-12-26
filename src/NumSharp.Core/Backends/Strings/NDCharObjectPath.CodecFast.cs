@@ -871,7 +871,7 @@ namespace NumSharp.Backends.Strings
         ///     skipped: the walk raises CPython's SystemError there, in C order.</returns>
         /// <exception cref="System.IO.InvalidDataException">The embedded name table is corrupt (a build defect).</exception>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal static long NameReplacedWidest(byte* pa, long sa, long count, int chars, uint limit)
+        private static long NameReplacedWidest(byte* pa, long sa, long count, int chars, uint limit)
         {
             long widest = 0;
             if (!Avx2.IsSupported || chars > 32)

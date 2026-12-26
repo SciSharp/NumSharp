@@ -217,7 +217,7 @@ namespace NumSharp.Backends.Kernels
             if (n < 8)
             {
                 T res = -T.Zero; // preserve -0.0 (NumPy: summing only -0 must stay -0)
-                for (long i = 0; i < n; i++) res += a[i * stride];
+                for (long i = 0; i < n; i++) res = Element(res, a[i * stride]);
                 return res;
             }
             if (n <= PairwiseBlock)
@@ -235,17 +235,26 @@ namespace NumSharp.Backends.Kernels
                 for (i = 8; i < n - (n % 8); i += 8)
                 {
                     if (pf) Sse.Prefetch0((void*)(a + i + ahead)); // NPY_PREFETCH equivalent
-                    r0 += a[(i + 0) * stride]; r1 += a[(i + 1) * stride];
-                    r2 += a[(i + 2) * stride]; r3 += a[(i + 3) * stride];
-                    r4 += a[(i + 4) * stride]; r5 += a[(i + 5) * stride];
-                    r6 += a[(i + 6) * stride]; r7 += a[(i + 7) * stride];
+                    r0 = Element(r0, a[(i + 0) * stride]); r1 = Element(r1, a[(i + 1) * stride]);
+                    r2 = Element(r2, a[(i + 2) * stride]); r3 = Element(r3, a[(i + 3) * stride]);
+                    r4 = Element(r4, a[(i + 4) * stride]); r5 = Element(r5, a[(i + 5) * stride]);
+                    r6 = Element(r6, a[(i + 6) * stride]); r7 = Element(r7, a[(i + 7) * stride]);
                 }
-                T res = ((r0 + r1) + (r2 + r3)) + ((r4 + r5) + (r6 + r7));
-                for (; i < n; i++) res += a[i * stride];
+                T res = Partial(Partial(Partial(r0, r1), Partial(r2, r3)), Partial(Partial(r4, r5), Partial(r6, r7)));
+                for (; i < n; i++) res = Element(res, a[i * stride]);
                 return res;
             }
             long n2 = n / 2; n2 -= n2 % 8;
-            return PairwiseFold(a, n2, stride) + PairwiseFold(a + n2 * stride, n - n2, stride);
+            return Partial(PairwiseFold(a, n2, stride), PairwiseFold(a + n2 * stride, n - n2, stride));
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            static T Partial(T left, T right) => typeof(T) == typeof(double)
+                ? (T)(object)AddPartialSums((double)(object)left, (double)(object)right)
+                : (T)(object)AddPartialSums((float)(object)left, (float)(object)right);
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            static T Element(T sum, T element) => typeof(T) == typeof(double)
+                ? (T)(object)AddElement((double)(object)sum, (double)(object)element)
+                : (T)(object)AddElement((float)(object)sum, (float)(object)element);
         }
 
         /// <summary>
@@ -478,15 +487,17 @@ namespace NumSharp.Backends.Kernels
         /// <param name="n">The number of elements in the block (≥ 1).</param>
         /// <param name="itemSize">The element size in bytes (1, 2, 4, 8 or 16 — every NumSharp dtype).</param>
         /// <exception cref="NotSupportedException"><paramref name="itemSize"/> is not a NumSharp element width.</exception>
-        private static unsafe void ReplicateFirstElement(byte* block, long n, int itemSize)
+        internal static unsafe void ReplicateFirstElement(byte* block, long n, int itemSize)
         {
+            // Include the seed in the fill. Skipping one element misaligns every vector store
+            // in an aligned output column and makes some stores cross cache lines.
             switch (itemSize)
             {
-                case 1: FillWith(block + 1, n - 1, *block); return;
-                case 2: FillWith((ushort*)block + 1, n - 1, *(ushort*)block); return;
-                case 4: FillWith((uint*)block + 1, n - 1, *(uint*)block); return;
-                case 8: FillWith((ulong*)block + 1, n - 1, *(ulong*)block); return;
-                case 16: FillWith((Block16*)block + 1, n - 1, *(Block16*)block); return;
+                case 1: FillWith(block, n, *block); return;
+                case 2: FillWith((ushort*)block, n, *(ushort*)block); return;
+                case 4: FillWith((uint*)block, n, *(uint*)block); return;
+                case 8: FillWith((ulong*)block, n, *(ulong*)block); return;
+                case 16: FillWith((Block16*)block, n, *(Block16*)block); return;
                 default: throw new NotSupportedException(string.Create(CultureInfo.InvariantCulture, $"ReplicateFirstElement: element size {itemSize}"));
             }
         }
@@ -535,9 +546,10 @@ namespace NumSharp.Backends.Kernels
         /// <param name="output">The accumulated sums.</param>
         /// <param name="tc">The output dtype.</param>
         /// <param name="n">The output element count (≥ 1).</param>
-        /// <param name="count">The reduced-axis length (≥ 1).</param>
+        /// <param name="count">The reduced-axis length; 0 for a float dtype gives IEEE's NaN and infinities.</param>
         /// <returns>True when divided here; false when the output is not a writeable dense block or the dtype is not a mean accumulator (the caller's boxed loop then runs, raising for an unsupported dtype).</returns>
-        private static unsafe bool TryDivideDenseBlockByCount(NDArray output, NPTypeCode tc, long n, long count)
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        internal static unsafe bool TryDivideDenseBlockByCount(NDArray output, NPTypeCode tc, long n, long count)
         {
             if (!TryGetDenseOutputBlock(output, out byte* block, out _))
                 return false;

@@ -242,7 +242,7 @@ c[0] = 0;
 a[2];                        // still 999
 ```
 
-Detect views with `arr.@base is not null` (use the C# `is` pattern, not `!= null` - NDArray's `==`/`!=` operators are element-wise and return an array, not a bool). Force a copy with `.copy()` or `np.copy(arr)`.
+Detect views with `arr.@base is not null` (use the C# `is` pattern, not `!= null` - NDArray's `==`/`!=` operators are element-wise and return an array of answers, not a bool). Force a copy with `.copy()` or `np.copy(arr)`.
 
 Broadcasted arrays are a special case: they're views with stride=0 dimensions, and they're **read-only** (`Shape.IsWriteable == false`) to prevent cross-row corruption. See [Broadcasting](broadcasting.md#memory-behavior).
 
@@ -289,6 +289,8 @@ Each takes `NDArray × NDArray`, `NDArray × object`, and `object × NDArray` - 
 | `a >= b` | `a >= b` | `NDArray<bool>` |
 
 Comparisons with `NaN` return `False` (IEEE 754), just like NumPy.
+
+`null` is Python's `None`, which NumPy compares with every element: `a == null` is `False` and `a != null` is `True` for each of them, and `a < null` raises NumPy's `TypeError`. To ask whether there is an array, write `a is null`.
 
 ### Logical
 
@@ -356,9 +358,11 @@ Complex cx = (Complex)scalar;               // 42 + 0i
 
 Rules (match NumPy 2.x):
 
-- 0-d required. Casting an N-d array to a scalar throws `ScalarConversionException`.
+- 0-d required. Casting an N-d array to a scalar throws NumPy's `TypeError: only 0-dimensional arrays can be converted to Python scalars`.
 - Complex → non-complex throws `TypeError` (mirroring Python's `int(1+2j)` error). Use `np.real(arr)` first.
 - Numeric → numeric follows NEP 50 promotion: `int32 + float64 → float64`, `int32 * 1.0 → float64`, etc.
+
+To get a whole array out as a C# array (`(int[])arr`, `(double[][])arr`, `(string[])arr`), see [Saving, Loading, and Interop](#saving-loading-and-interop). Every way in and out of an `NDArray`, from these casts to `nd.Unsafe` pointers, is on one page: [Casts and conversions](fundamentals/casts-and-conversions.md).
 
 See [Dtypes](dtypes.md) for the full type table and conversion rules.
 
@@ -591,7 +595,58 @@ int[][] jag = (int[][])arr.ToJaggedArray<int>();
 NDArray fromMd = np.array(md);
 ```
 
-For unsafe interop with native code, use `arr.Data<T>()` (gets the `ArraySlice<T>` handle) or the underlying `arr.Storage.Address` pointer. Contiguous-only; check `arr.Shape.IsContiguous` first or copy with `arr.copy()`.
+Or cast the array itself. `NDArray` converts explicitly to the C# arrays of the 15 dtypes and of `string`: the vector `T[]`, the jagged `T[][]` … `T[][][][][][]` and the rectangular `T[,]` … `T[,,,,,]`, each from an array of its own rank (a 0-d array casts to `T[]` as one element), copied from any layout in logical C order, each element written once, straight into the result (see [Views first, one copy at most](fundamentals/casts-and-conversions.md#views-first-one-copy-at-most)); `(object[])arr` is `tolist()` as nested `object[]` rows.
+
+```csharp
+var m = np.array(new[,] {{1, 2}, {3, 4}});
+
+int[][] rows = (int[][])m;                                  // [[1, 2], [3, 4]]
+float[][] cols = (float[][])m.T;                            // [[1, 3], [2, 4]], converted as astype does
+string[] text = (string[])np.array(new[] { 1.5, 2.0 });     // ["1.5", "2.0"], NumPy's text of each value
+int[] parsed = (int[])np.array(new[] { "12", "-3" });       // [12, -3], parsed as astype parses
+string[] money = (string[])np.array(new[] { 1.50m, 0.3m }); // ["1.50", "0.3"]: a decimal's exact text,
+decimal[] back = (decimal[])np.array(money);                // [1.50m, 0.3m], which parses back exactly
+char[][] board = (char[][])np.array(new[,] {{"#", "."}, {".", "#"}});   // a character grid
+byte[][] ascii = (byte[][])np.array(new[] { "ab", "c" });   // [[97, 98], [99]]: each element's bytes
+object[] list = (object[])m;                                // [[1, 2], [3, 4]] as object[] rows
+```
+
+Numbers convert exactly as `astype` does, with no range check (`(byte[])` of `[300]` is `[44]`, where the scalar `(byte)arr` raises `OverflowError`). Text stays text: `char` reads each element's single character (a longer element throws), a `byte[]` leaf holds a text element's bytes one level deeper than the rank (ASCII for str), `string` is the text (a char-dtype element as its character, a `decimal` as its exact text: `1.50m` is `"1.50"`), and a StringDType missing value is `null`. Every other number parses text as `astype` does, truthiness included (`(bool[])` of `["False"]` is `[true]`), and text parses to `decimal` exactly (`(decimal[])` of `["0.3"]` is `[0.3m]`), so a decimal's text casts back to the same value. A rank mismatch throws `InvalidCastException` naming the shape, an axis longer than `int.MaxValue` throws `InvalidOperationException` before any element is read, and `null` converts to `null`. Ranks above 6 go through `ToJaggedArray<T>()` / `ToMuliDimArray<T>()`, and so does generic code: with no cast of its own, C# binds `(T[])arr` with a type parameter `T`, `(T[][])arr` and a jagged cast deeper than 6 to the `(Array)` or `(object[])` conversion plus a downcast, which succeeds only for an unconstrained `(T[])arr` of the array's own dtype.
+
+Lists follow the same rules: `List<T>` and nested `List<List<T>>` to depth 6 for the 15 dtypes and `string` (a byte list of text gives each element's bytes as a `List<byte>`, one level deeper), and `(List<object>)arr` is `tolist()` itself.
+
+```csharp
+List<List<int>> table = (List<List<int>>)m;                 // [[1, 2], [3, 4]], a fresh List per row
+List<double> values = (List<double>)np.arange(3);           // [0, 1, 2], converted as astype does
+List<string> names = (List<string>)np.array(new[] { "a", "b" });   // ["a", "b"]
+List<object> py = (List<object>)m;                          // NumPy's tolist(): [[1, 2], [3, 4]]
+```
+
+C# allows no conversion to an interface, so `(IList<int>)arr` compiles but always throws; cast to `List<int>` instead. A generic `(List<T>)arr` does not compile.
+
+Span and memory casts are VIEWS, not copies: `(Span<T>)arr`, `(ReadOnlySpan<T>)arr`, `(Memory<T>)arr` and `(ReadOnlyMemory<T>)arr` alias the array's buffer, the views `arr.Unsafe.Span<T>()` and its siblings give. They never convert: `T` must be the array's dtype, the array must be C-contiguous (an offset slice qualifies) with at most `int.MaxValue` elements, and a writable `Span` / `Memory` also refuses a read-only array (use the `ReadOnly` view); anything else throws `InvalidCastException`.
+
+```csharp
+var a = np.arange(6);                                       // int64
+Span<long> view = (Span<long>)a;
+view[0] = 100;                                              // a[0] is now 100: the span IS the buffer
+ReadOnlySpan<long> middle = (ReadOnlySpan<long>)a["2:5"];   // [2, 3, 4], no copy
+```
+
+A view does not keep the array alive: keep the `NDArray` referenced while the view is in use, never cast a temporary (`(Span<long>)np.arange(3)` can be collected under the span), and never use a view after `Dispose()`.
+
+`(NDArray[])arr` splits an array into its sub-arrays along the first axis - NumPy's `list(arr)`, `np.unstack(arr)` - as VIEWS; `(NDArray[][])arr` … `(NDArray[][][][][][])arr` split that many leading axes, and `(NDArray[,])arr` … `(NDArray[,,,,,])arr` hold the same pieces in one .NET array:
+
+```csharp
+var t = np.arange(6).reshape(2, 3);
+NDArray[] pieces = (NDArray[])t;                            // two (3,) row views
+pieces[1][0] = 30;                                          // t[1, 0] is now 30
+NDArray[,] cells = (NDArray[,])t;                           // 2 x 3 0-d views
+```
+
+Every cast but the scalar ones - array, list, view, `NDArray[]`, `(string)` and `(Array)` - refuses a disposed array with `ObjectDisposedException`: once disposed, its buffer may already belong to another array. The scalar casts skip the check to stay as cheap as an element read. A view of a disposed array keeps working, because the view holds its own reference to the buffer.
+
+For unsafe interop with native code, use `arr.Data<T>()` (the `ArraySlice<T>` handle: an alias of a C-contiguous array, a copy of any other layout) or the raw pointer `arr.Unsafe.Pointer<T>()` (logical element 0, any layout; walk it with `arr.strides`). Check `arr.Shape.IsContiguous` first or copy with `np.ascontiguousarray(arr)`. [Casts and conversions](fundamentals/casts-and-conversions.md#the-underlying-layers-ndunsafe-and-arrayslicet) lists the whole `nd.Unsafe` layer.
 
 ---
 
@@ -707,6 +762,11 @@ C# compound assignment reassigns the variable; it doesn't mutate. See [Compound 
 |-----------|------|-------|
 | scalar → `NDArray` | implicit | `bool`, `sbyte`, `byte`, `short`, `ushort`, `int`, `uint`, `long`, `ulong`, `char`, `Half`, `float`, `double`, `decimal`, `Complex`, `string` |
 | `NDArray` → scalar | explicit | Numeric values and `string`; use `item()` for `S` byte strings or a StringDType NA object; complex → non-complex throws `TypeError` |
+| `NDArray` → C# array | explicit | `T[]`, `T[][]` … `T[][][][][][]` and `T[,]` … `T[,,,,,]` for the 15 dtypes and `string`, plus `object[]` (`tolist()`); the rank must match; numbers convert as `astype` does, text stays text |
+| `NDArray` → `List` | explicit | `List<T>` … `List<List<List<List<List<List<T>>>>>>` for the 15 dtypes and `string` (the array casts' rules), plus `List<object>` (`tolist()`) |
+| `NDArray` → `Span` / `Memory` | explicit | `Span<T>`, `ReadOnlySpan<T>`, `Memory<T>`, `ReadOnlyMemory<T>` for the 15 dtypes: views of the buffer, the array's own dtype only, C-contiguous, writable views need a writeable array |
+| `NDArray` → `NDArray[]` | explicit | `NDArray[]` … `NDArray[][][][][][]` and `NDArray[,]` … `NDArray[,,,,,]`: the sub-arrays along the leading axes as views (nested `np.unstack`, NumPy's `list(arr)`); at most as many levels as axes |
+| `NDArray` → `NDMatrix` / `NDCharArray` / `NDArray<T>` | none | C# forbids a conversion to a subclass: `(NDMatrix)arr` is a type check; convert with `np.asmatrix`, `arr.view(typeof(NDMatrix))`, `np.@char.asarray`, `MakeGeneric<T>()` |
 
 ### Persistence & Buffers
 
@@ -722,7 +782,7 @@ C# compound assignment reassigns the variable; it doesn't mutate. See [Compound 
 | `np.fromfile(path, dtype)` | raw | copy | Pair with `tofile` |
 | `np.frombuffer(byte[], …)` | in-memory | view (pins array) | Endian-prefix dtype strings trigger a copy |
 | `np.frombuffer(ArraySegment<byte>, …)` | in-memory | view | Uses segment's offset |
-| `np.frombuffer(Memory<byte>, …)` | in-memory | view if array-backed, else copy | |
+| `np.frombuffer(Memory<byte>, …)` | in-memory | view | Any `Memory<byte>`, native ones too: pinned through `Memory<T>.Pin()` |
 | `np.frombuffer(ReadOnlySpan<byte>, …)` | in-memory | copy | Spans can't be pinned |
 | `np.frombuffer(IntPtr, byteLength, …, dispose)` | native | view (optional ownership) | Pass `dispose` to transfer ownership |
 | `np.frombuffer<T>(T[], …)` | in-memory | view | Reinterpret typed array as different dtype |

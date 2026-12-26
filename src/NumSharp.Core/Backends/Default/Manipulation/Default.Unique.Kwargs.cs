@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
+using SysUnsafe = System.Runtime.CompilerServices.Unsafe;
 using NumSharp.Backends;
 using NumSharp.Backends.Sorting;
 using NumSharp.Backends.Unmanaged;
@@ -27,7 +29,7 @@ namespace NumSharp.Backends
         //          complex values only: NumPy's hash path (a high-cardinality line, and above
         //          2^28 elements every line, gets the same answer from the stable argsort).
         //      the integer family, char, bool: the hash paths for values or counts alone (Default.Unique.Hash.cs), a
-        //          stable radix argsort of keys and permutation for an index or an inverse; decimal: the BCL sort.
+        //          stable radix argsort and gather for an index or an inverse; decimal: the BCL sort.
         //      above Array.MaxLength elements: the long-indexed fallback (uniqueFlatSortedLong*).
         // ============================================================
 
@@ -62,284 +64,88 @@ namespace NumSharp.Backends
                 case NPTypeCode.UInt64: return uniqueFlatSorted<ulong>(a, return_index, return_inverse, return_counts);
                 case NPTypeCode.Char: return uniqueFlatSorted<char>(a, return_index, return_inverse, return_counts);
                 case NPTypeCode.Decimal: return uniqueFlatSorted<decimal>(a, return_index, return_inverse, return_counts);
-                case NPTypeCode.Half: return uniqueFlatSortedHalf(a, return_index, return_inverse, return_counts, equal_nan);
-                case NPTypeCode.Single: return uniqueFlatSortedFloat(a, return_index, return_inverse, return_counts, equal_nan);
-                case NPTypeCode.Double: return uniqueFlatSortedDouble(a, return_index, return_inverse, return_counts, equal_nan);
+                case NPTypeCode.Half: return uniqueFlatFloat<Half>(a, return_index, return_inverse, return_counts, equal_nan);
+                case NPTypeCode.Single: return uniqueFlatFloat<float>(a, return_index, return_inverse, return_counts, equal_nan);
+                case NPTypeCode.Double: return uniqueFlatFloat<double>(a, return_index, return_inverse, return_counts, equal_nan);
                 case NPTypeCode.Complex: return uniqueFlatSortedComplex(a, return_index, return_inverse, return_counts, equal_nan);
                 default: throw new NotSupportedException();
             }
         }
 
-        // ----- Generic path for non-NaN-capable types -----
-
         /// <summary>
-        ///     The flat unique of a dtype without NaN (bool, the integers, char, decimal): the values-only route
-        ///     (<see cref="uniqueValuesOnly{T}"/>), the counts-only hash route, or the keys + permutation sort followed by the
-        ///     mask and the outputs. The radix argsort is stable, so the first occurrence of each value comes out of the
-        ///     permutation directly; decimal (no monotonic radix key) sorts with the BCL comparer, whose instability the
-        ///     emit's min-permutation scan undoes.
+        ///     Flat integer, boolean, char and decimal inputs. Keep the small-set hash for values or counts.
+        ///     With indices, reuse the stable radix order. Decimal uses an exact fixed-point key
+        ///     when possible. Otherwise the emit takes the minimum index per run after a BCL sort.
         /// </summary>
-        /// <typeparam name="T">The operand's element type.</typeparam>
-        /// <param name="a">The operand (any layout; only read).</param>
-        /// <param name="return_index">Also return the first-occurrence indices.</param>
-        /// <param name="return_inverse">Also return the reconstruction indices.</param>
-        /// <param name="return_counts">Also return the counts.</param>
-        /// <returns>[values, index?, inverse?, counts?] (see <see cref="uniqueFlatKwargs"/>).</returns>
-        /// <remarks>
-        ///     The counts-only hash route is taken only up to 2^28 elements: the hash path's own large-array bail-out
-        ///     re-enters np.unique's flat path, which would come back here. Above <see cref="Array.MaxLength"/> elements
-        ///     the long-indexed fallback runs (managed arrays cannot hold the keys).
-        /// </remarks>
         private unsafe NDArray[] uniqueFlatSorted<T>(NDArray a, bool return_index, bool return_inverse, bool return_counts)
             where T : unmanaged, IComparable<T>, IEquatable<T>
         {
             long n = a.size;
             if (n == 0) return BuildEmptyResults<T>(return_index, return_inverse, return_counts);
-
-            // Values-only fast path: skip perm allocation + parallel sort when caller doesn't
-            // need index/inverse/counts. Saves ~8MB allocation and ~10ms sort overhead on 1M elems.
-            if (!return_index && !return_inverse && !return_counts)
-                return new[] { uniqueValuesOnly<T>(a, n) };
-
-            // Counts-only (no index/inverse): the perm is unused (counts are run-lengths of the
-            // sorted values). Integer-family → the hash path (fast low/med, radix bail at high card),
-            // same routing as np.unique_counts; Decimal keeps the BCL perm path below.
-            if (return_counts && !return_index && !return_inverse && typeof(T) != typeof(decimal) && n <= (1L << 28))
-            {
-                var (cv, cc) = UniqueHashSortedInt<T>(a, wantCounts: true);
-                return new[] { cv, cc };
-            }
-
             if (!IsManagedSortableLength(n))
                 return uniqueFlatSortedLong<T>(a, n, return_index, return_inverse, return_counts, firstNaN: -1);
 
-            var (keys, perm) = ExtractKeysAndPerm<T>(a, n);
-            // Radix argsort (LSD, comparison-free) replaces the BCL introsort for every radix-able
-            // dtype; Decimal (no monotonic key) keeps Comparer<T>.Default. Radix is stable so ties
-            // resolve ascending-index (first occurrence) — which the min-perm-within-run emit also
-            // recovers, so the outputs are byte-identical to the BCL path.
-            if (typeof(T) != typeof(decimal)) RadixArgSortKeysPerm(keys, perm, (int)n);
-            else System.Array.Sort(keys, perm);
+            bool indexed = return_index || return_inverse;
+            if (typeof(T) != typeof(decimal))
+            {
+                if (indexed)
+                    return uniqueFlatArgsorted<T>(a, n, return_index, return_inverse, return_counts, false);
+                if (n <= (1L << 28))
+                {
+                    var (values, counts) = UniqueHashSortedInt<T>(a, return_counts);
+                    return return_counts ? new[] { values, counts } : new[] { values };
+                }
+            }
 
-            return BuildSortedResults<T>(a, keys, perm, n, return_index, return_inverse, return_counts, firstNaN: -1);
+            var sorted = a.flatten();
+            NDArray order = null;
+            if (typeof(T) == typeof(decimal))
+            {
+                if (indexed) order = NDArray.ForOverwrite(NPTypeCode.Int64, Shape.Vector(n), this);
+                long* indices = indexed ? (long*)order.Address : null;
+                if (n < DecimalUniqueRadixMin || !TrySortUniqueDecimal((decimal*)sorted.Address, indices, (int)n))
+                {
+                    var keys = new Span<T>(sorted.Address, (int)n);
+                    if (indexed)
+                    {
+                        var perm = new Span<long>(indices, (int)n);
+                        for (int i = 0; i < perm.Length; i++) perm[i] = i;
+                        keys.Sort(perm);
+                    }
+                    else keys.Sort();
+                }
+            }
+            else AxisSort.SortInPlace(sorted, 0);
+            return EmitOutputs<T>(sorted, order, return_index, return_inverse, return_counts, false);
         }
 
         /// <summary>
-        ///     Values-only path for non-float types: sort + dedup-emit, no perm tracking. The integer family (bool and
-        ///     char included) takes the open-addressing hash path up to 2^28 elements (it bails to a radix sort itself at
-        ///     high cardinality); decimal sorts with the BCL comparer, because its bit patterns are not a bijection with
-        ///     its values (<c>1.0m</c> and <c>1.00m</c> are equal).
+        ///     NumPy's _unique1d sorts a private flat copy for float32/64 values and counts. Its
+        ///     default sort and the stable index sort have different NaN and signed-zero tie orders.
+        ///     Half always uses the stable gather to retain the original payload and sign bits.
         /// </summary>
-        /// <typeparam name="T">The operand's element type.</typeparam>
-        /// <param name="a">The operand (any layout; only read).</param>
-        /// <param name="n">Its element count (positive).</param>
-        /// <returns>The sorted distinct values, a fresh 1-D array of <paramref name="a"/>'s dtype.</returns>
-        private unsafe NDArray uniqueValuesOnly<T>(NDArray a, long n)
+        private NDArray[] uniqueFlatFloat<T>(NDArray a, bool return_index, bool return_inverse, bool return_counts, bool equal_nan)
             where T : unmanaged, IComparable<T>, IEquatable<T>
         {
-            // Integer-family values-only: the open-addressing hash path (Default.Unique.Hash.cs)
-            // beats any sort at low/medium cardinality and bails to radix at high cardinality —
-            // mirroring NumPy's own hash selection for these dtypes, but bailing to radix where
-            // NumPy's std::unordered_set thrashes (int32 2M-distinct: NumPy 1540ms → us ~40ms). Its
-            // own n>2^28 guard falls back to the sort path, so route there only within that bound
-            // (else the fallback would re-enter here and recurse). Decimal has no monotonic radix key
-            // and no bitwise-hash (1.0m != 1.00m by bits) → BCL sort.
-            if (typeof(T) != typeof(decimal) && n <= (1L << 28))
-                return UniqueHashSortedInt<T>(a, wantCounts: false).values;
-
-            if (!IsManagedSortableLength(n))
-                return uniqueFlatSortedLong<T>(a, n, false, false, false, firstNaN: -1)[0];
-
-            var keys = ExtractKeysOnly<T>(a, n);
-            if (typeof(T) != typeof(decimal)) RadixSortValues(keys, (int)n);
-            else System.Array.Sort(keys);
-            return EmitValuesOnly<T>(keys, n);
-        }
-
-        // ----- NaN-aware float paths -----
-        //
-        //  Strategy (float32 / float64 values only, counts only): do an O(n) partition pass to push NaN values
-        //  to the end of the array, then sort the non-NaN prefix only, with the radix (RadixSortValues,
-        //  Default.Unique.Radix.cs; it was the default Array.Sort, and before that a custom NaN comparer). The
-        //  partition eliminated the Comparer<T> delegate overhead which had doubled
-        //  sort time (custom NaN comparer: ~22 ms / 100K doubles, default sort:
-        //  ~11 ms; partition cost: ~0.5 ms; net win is ~2× on float types).
-        //  An index or an inverse takes uniqueFlatArgsorted instead (NumPy's argsort and gather), and so does every
-        //  float16 call (its stable radix argsort is faster than a comparison sort of float16 keys).
-
-        /// <summary>
-        ///     The flat unique of a float64 operand, by NumPy's two routes: a values-only or counts-only call is NumPy's
-        ///     in-place sort (the NaNs partitioned to the tail in the order NumPy's sort leaves them, each with its bits, the
-        ///     non-NaN prefix radix-sorted, no permutation); a call with an index or an inverse is NumPy's argsort and gather
-        ///     (<see cref="uniqueFlatArgsorted{T}"/>).
-        /// </summary>
-        /// <param name="a">The operand (any layout; only read).</param>
-        /// <param name="return_index">Also return the first-occurrence indices.</param>
-        /// <param name="return_inverse">Also return the reconstruction indices.</param>
-        /// <param name="return_counts">Also return the counts.</param>
-        /// <param name="equal_nan">True: every NaN is one value (with an index or an inverse the first NaN in input
-        ///     order; on the values-only and counts-only routes the first NaN of the sorted tail, as NumPy's in-place sort
-        ///     leaves it, <see cref="PartitionNaN_DoubleKeysOnly"/>; its bits kept either way); false: each NaN is a value of
-        ///     its own.</param>
-        /// <returns>[values, index?, inverse?, counts?] (see <see cref="uniqueFlatKwargs"/>).</returns>
-        /// <remarks>
-        ///     On the values-only and counts-only routes the radix key orders <c>-0.0</c> below <c>+0.0</c>, so a run of
-        ///     zeros starts with <c>-0.0</c> whenever the input holds one, and that is the zero the values keep (the run
-        ///     itself is one value: the mask compares with IEEE equality). NumPy's in-place sort orders equal keys its own
-        ///     way and may keep <c>+0.0</c>. With an index or an inverse the values keep the zero NumPy's stable mergesort
-        ///     keeps, the first in input order (NumPy's quicksort argsort, an inverse without an index, may keep the other).
-        /// </remarks>
-        private unsafe NDArray[] uniqueFlatSortedDouble(NDArray a, bool return_index, bool return_inverse, bool return_counts, bool equal_nan)
-        {
             long n = a.size;
-            if (n == 0) return BuildEmptyResults<double>(return_index, return_inverse, return_counts);
+            if (n == 0) return BuildEmptyResults<T>(return_index, return_inverse, return_counts);
+            if (!IsManagedSortableLength(n))
+                return uniqueFlatSortedLongFloat<T>(a, n, equal_nan, return_index, return_inverse, return_counts);
+            if (return_index || return_inverse || typeof(T) == typeof(Half))
+                return uniqueFlatArgsorted<T>(a, n, return_index, return_inverse, return_counts, equal_nan);
 
-            // Values-only fast path: NumPy's in-place sort needs no permutation (no argsort, no gather)
-            // when the caller doesn't need index/inverse/counts. Saves ~8MB allocation and ~10ms sort
-            // overhead on 1M doubles. The mask/emit step also simplifies — no min-perm tracking.
-            if (!return_index && !return_inverse && !return_counts)
-                return new[] { uniqueValuesOnlyDouble(a, n, equal_nan) };
-
-            // Counts-only: skip the perm argsort — counts are run-lengths of the sorted values, which
-            // the emit derives from the mask alone (the perm is only read for index/inverse).
-            if (return_counts && !return_index && !return_inverse && IsManagedSortableLength(n))
+            if (n >= 512 && n <= 1L << 28)
             {
-                var kc = ExtractKeysOnly<double>(a, n);
-                long fn = PartitionNaN_DoubleKeysOnly(kc, n);
-                RadixSortValues(kc, (int)fn);
-                return EmitValuesAndCountsFloat<double>(kc, n, fn, equal_nan);
+                var small = typeof(T) == typeof(double)
+                    ? UniqueInterval<double>(a, return_counts)
+                    : UniqueInterval<float>(a, return_counts);
+                if (small.values is not null)
+                    return return_counts ? new[] { small.values, small.counts } : new[] { small.values };
             }
 
-            if (!IsManagedSortableLength(n))
-                return uniqueFlatSortedLongFloat<double>(a, n, equal_nan, return_index, return_inverse, return_counts);
-
-            // An index or an inverse: NumPy's argsort-and-gather statements (uniqueFlatArgsorted).
-            return uniqueFlatArgsorted<double>(a, n, return_index, return_inverse, return_counts, equal_nan);
-        }
-
-        /// <summary>
-        /// Values-only optimized path: extract → partition NaN → sort prefix → dedup-emit.
-        /// No perm array (skips ~8MB alloc + ~10ms parallel-sort overhead on 1M doubles).
-        /// </summary>
-        /// <param name="a">The float64 operand (any layout; only read).</param>
-        /// <param name="n">Its element count (positive).</param>
-        /// <param name="equal_nan">True keeps one NaN, false every NaN.</param>
-        /// <returns>The sorted distinct values (NaNs last, each with its bits, in the order NumPy's in-place sort leaves
-        ///     them), a fresh 1-D float64 array.</returns>
-        private unsafe NDArray uniqueValuesOnlyDouble(NDArray a, long n, bool equal_nan)
-        {
-            if (!IsManagedSortableLength(n))
-            {
-                // Fall through to long path; it does its own values-only optimization via flags.
-                return uniqueFlatSortedLongFloat<double>(a, n, equal_nan, false, false, false)[0];
-            }
-
-            var keys = ExtractKeysOnly<double>(a, n);
-            long firstNaN = PartitionNaN_DoubleKeysOnly(keys, n);
-            RadixSortValues(keys, (int)firstNaN);   // radix on the non-NaN prefix (NaN stays at the tail)
-            return EmitValuesOnlyFloat<double>(keys, n, firstNaN, equal_nan);
-        }
-
-        /// <summary>
-        ///     The flat unique of a float32 operand: <see cref="uniqueFlatSortedDouble"/>'s routes at single precision
-        ///     (NumPy's in-place sort for values or counts alone, NumPy's argsort and gather for an index or an inverse).
-        /// </summary>
-        /// <param name="a">The operand (any layout; only read).</param>
-        /// <param name="return_index">Also return the first-occurrence indices.</param>
-        /// <param name="return_inverse">Also return the reconstruction indices.</param>
-        /// <param name="return_counts">Also return the counts.</param>
-        /// <param name="equal_nan">True: every NaN is one value; false: each NaN is a value of its own.</param>
-        /// <returns>[values, index?, inverse?, counts?] (see <see cref="uniqueFlatKwargs"/>).</returns>
-        private unsafe NDArray[] uniqueFlatSortedFloat(NDArray a, bool return_index, bool return_inverse, bool return_counts, bool equal_nan)
-        {
-            long n = a.size;
-            if (n == 0) return BuildEmptyResults<float>(return_index, return_inverse, return_counts);
-
-            if (!return_index && !return_inverse && !return_counts)
-                return new[] { uniqueValuesOnlyFloat(a, n, equal_nan) };
-
-            // Counts-only: skip the perm argsort (see uniqueFlatSortedDouble).
-            if (return_counts && !return_index && !return_inverse && IsManagedSortableLength(n))
-            {
-                var kc = ExtractKeysOnly<float>(a, n);
-                long fn = PartitionNaN_FloatKeysOnly(kc, n);
-                RadixSortValues(kc, (int)fn);
-                return EmitValuesAndCountsFloat<float>(kc, n, fn, equal_nan);
-            }
-
-            if (!IsManagedSortableLength(n))
-                return uniqueFlatSortedLongFloat<float>(a, n, equal_nan, return_index, return_inverse, return_counts);
-
-            // An index or an inverse: NumPy's argsort-and-gather statements (uniqueFlatArgsorted).
-            return uniqueFlatArgsorted<float>(a, n, return_index, return_inverse, return_counts, equal_nan);
-        }
-
-        /// <summary>
-        ///     Values-only float32 path: extract, partition the NaNs to the tail, radix-sort the prefix, dedup-emit; no
-        ///     permutation.
-        /// </summary>
-        /// <param name="a">The float32 operand (any layout; only read).</param>
-        /// <param name="n">Its element count (positive).</param>
-        /// <param name="equal_nan">True keeps one NaN, false every NaN.</param>
-        /// <returns>The sorted distinct values (NaNs last, each with its bits, in the order NumPy's in-place sort leaves
-        ///     them), a fresh 1-D float32 array.</returns>
-        private unsafe NDArray uniqueValuesOnlyFloat(NDArray a, long n, bool equal_nan)
-        {
-            if (!IsManagedSortableLength(n))
-                return uniqueFlatSortedLongFloat<float>(a, n, equal_nan, false, false, false)[0];
-
-            var keys = ExtractKeysOnly<float>(a, n);
-            long firstNaN = PartitionNaN_FloatKeysOnly(keys, n);
-            RadixSortValues(keys, (int)firstNaN);   // radix on the non-NaN prefix (NaN stays at the tail)
-            return EmitValuesOnlyFloat<float>(keys, n, firstNaN, equal_nan);
-        }
-
-        /// <summary>
-        ///     The flat unique of a float16 operand: every call is NumPy's argsort and gather
-        ///     (<see cref="uniqueFlatArgsorted{T}"/>), over the stable order; for values or counts alone that is the answer
-        ///     of NumPy's in-place float16 sort where that sort keeps equal values in input order (see
-        ///     <see cref="uniqueValuesOnlyHalf"/>).
-        /// </summary>
-        /// <param name="a">The operand (any layout; only read).</param>
-        /// <param name="return_index">Also return the first-occurrence indices.</param>
-        /// <param name="return_inverse">Also return the reconstruction indices.</param>
-        /// <param name="return_counts">Also return the counts.</param>
-        /// <param name="equal_nan">True: every NaN is one value; false: each NaN is a value of its own.</param>
-        /// <returns>[values, index?, inverse?, counts?] (see <see cref="uniqueFlatKwargs"/>).</returns>
-        private unsafe NDArray[] uniqueFlatSortedHalf(NDArray a, bool return_index, bool return_inverse, bool return_counts, bool equal_nan)
-        {
-            long n = a.size;
-            if (n == 0) return BuildEmptyResults<Half>(return_index, return_inverse, return_counts);
-
-            if (!return_index && !return_inverse && !return_counts)
-                return new[] { uniqueValuesOnlyHalf(a, n, equal_nan) };
-
-            if (!IsManagedSortableLength(n))
-                return uniqueFlatSortedLongFloat<Half>(a, n, equal_nan, return_index, return_inverse, return_counts);
-
-            // An index, an inverse or counts: NumPy's argsort-and-gather statements (uniqueFlatArgsorted). NumPy sorts in
-            // place for counts alone; its float16 sort keeps the bits, so only the order of equal values could differ.
-            return uniqueFlatArgsorted<Half>(a, n, return_index, return_inverse, return_counts, equal_nan);
-        }
-
-        /// <summary>
-        ///     Values-only float16 path: the argsort statements without outputs (<see cref="uniqueFlatArgsorted{T}"/>). NumPy
-        ///     runs <c>ar.sort()</c> here, and on a host without AVX-512 its float16 sort is its scalar quicksort: the bits
-        ///     kept, and below 17 elements an insertion sort that keeps equal values in input order, which is the stable
-        ///     order's answer (the first zero of a run of zeros, the first NaN in input order); longer lines may differ in
-        ///     which of two equal values represents them. The stable radix argsort is also about six times faster than the
-        ///     comparison sort of the float16 keys this replaced (100,000 elements: 1.5 ms, was 8.9 ms; NumPy 8.5 ms).
-        /// </summary>
-        /// <param name="a">The float16 operand (any layout; only read).</param>
-        /// <param name="n">Its element count (positive).</param>
-        /// <param name="equal_nan">True keeps one NaN, false every NaN.</param>
-        /// <returns>The sorted distinct values (NaNs last), a fresh 1-D float16 array.</returns>
-        private unsafe NDArray uniqueValuesOnlyHalf(NDArray a, long n, bool equal_nan)
-        {
-            if (!IsManagedSortableLength(n))
-                return uniqueFlatSortedLongFloat<Half>(a, n, equal_nan, false, false, false)[0];
-
-            return uniqueFlatArgsorted<Half>(a, n, false, false, false, equal_nan)[0];
+            var sorted = a.flatten();
+            SortUniqueFloats(sorted);
+            return EmitOutputs<T>(sorted, null, false, false, return_counts, equal_nan);
         }
 
         /// <summary>
@@ -437,522 +243,131 @@ namespace NumSharp.Backends
         }
 
         /// <summary>
-        ///     NumPy's index and inverse routes of <c>_unique1d</c> over float16, float32, float64 and complex128, statement
-        ///     for statement: <c>perm = ar.argsort(kind='mergesort' if return_index else 'quicksort')</c>,
-        ///     <c>aux = ar[perm]</c>, the run starts <c>aux[1:] != aux[:-1]</c> (IEEE: a NaN differs from everything), the
-        ///     <c>equal_nan</c> rule (one run from the first NaN in sorted order), then the outputs with the index
-        ///     <c>perm[mask]</c>.
+        ///     NumPy's perm = ar.argsort(...), aux = ar[perm]. Read a single C-order ravel for both
+        ///     operations. The permutation and gather are fresh owning arrays, eligible for return
+        ///     as indices and values. The engine's boundary scope reclaims unreturned scratch.
         /// </summary>
-        /// <typeparam name="T">Half, float, double or Complex (the operand's element type).</typeparam>
-        /// <param name="a">The operand (any layout; only read).</param>
-        /// <param name="n">Its element count (positive, at most <see cref="Array.MaxLength"/>).</param>
-        /// <param name="return_index">Also return the first-occurrence indices.</param>
-        /// <param name="return_inverse">Also return the reconstruction indices.</param>
-        /// <param name="return_counts">Also return the counts.</param>
-        /// <param name="equal_nan">True: the NaNs (sorted last; for complex, every value with a NaN part) are one run from
-        ///     the first of them in sorted order; false: each is a run of its own.</param>
-        /// <param name="values">The elements of <paramref name="a"/> in C order when the caller extracted them already (the
-        ///     complex hash path handing a line over); null extracts them here. Only read.</param>
-        /// <returns>[values, index?, inverse?, counts?] (see <see cref="EmitOutputs{T}"/>): each value bitwise
-        ///     <c>ar[index]</c>.</returns>
-        /// <remarks>
-        ///     <para>
-        ///     NumSharp's numeric argsort (<c>AxisSort.ArgSort</c>) is one stable order for every kind, NumPy's mergesort
-        ///     order: NaNs last in input order, <c>-0.0</c> equal to <c>+0.0</c>, complex values as NumPy's complex sort
-        ///     orders them (the others lexicographically, then <c>R+nanj</c> by R, <c>nan+Rj</c> by R, <c>nan+nanj</c>). So
-        ///     on the return_index route (NumPy's mergesort) every output is NumPy's: a zero's sign, a NaN's payload and the
-        ///     NaN class that represents a collapsed run included. NumPy's quicksort argsort (an inverse without an index)
-        ///     orders equal keys its own way, which only changes the bits of a run's value (which zero, which NaN payload).
-        ///     </para>
-        ///     <para>
-        ///     Do not swap the argsort for the values-only routes' NaN partition plus a sort of the prefix carrying a
-        ///     permutation: the partition is unstable and the radix key orders <c>-0.0</c> below <c>+0.0</c>, so the
-        ///     values, the index and the inverse leave NumPy's answer (a run of zeros keeps <c>-0.0</c> whatever the input
-        ///     order, a collapsed NaN run's value can belong to another NaN than its index) and complex NaN classes come
-        ///     out in partition order.
-        ///     </para>
-        /// </remarks>
+        [NDAnchored]
         private unsafe NDArray[] uniqueFlatArgsorted<T>(NDArray a, long n, bool return_index, bool return_inverse,
-            bool return_counts, bool equal_nan, T[] values = null) where T : unmanaged
+            bool return_counts, bool equal_nan) where T : unmanaged, IEquatable<T>
         {
-            // ar = np.asanyarray(ar).flatten(): the elements in C order, bits kept.
-            values ??= ExtractKeysOnly<T>(a, n);
-            // perm = ar.argsort(kind=...): one stable order, NumPy's mergesort order, for every kind (see remarks).
-            var perm = new long[n];
-            using (var order = AxisSort.ArgSort(a, null, NPY_SORTKIND.NPY_STABLESORT))
+            using var ravel = a.ndim == 1 && a.Shape.IsContiguous ? null : a.ravel();
+            var flat = ravel ?? a;
+            T* src = (T*)flat.Address + flat.Shape.offset;
+            NDArray order;
+            if (typeof(T) == typeof(double) && n <= RadixSort.InsertionThreshold64)
             {
-                long* p = (long*)order.Address;   // a fresh C-contiguous int64 array: its first element is at its base
-                for (long i = 0; i < n; i++) perm[i] = p[i];
+                order = NDArray.ForOverwrite(NPTypeCode.Int64, Shape.Vector(n), this);
+                ArgSortShortUniqueDouble((double*)src, (long*)order.Address, (int)n);
             }
-            // aux = ar[perm]: a gather, so every value keeps its bits.
-            var aux = new T[n];
-            for (long i = 0; i < n; i++) aux[i] = values[perm[i]];
-
-            // mask[:1] = True; mask[1:] = aux[1:] != aux[:-1]
-            var mask = new bool[n];
-            mask[0] = true;
-            long uniqueCount = 1;
-            for (long i = 1; i < n; i++)
-                if (IeeeNotEqual(aux[i], aux[i - 1])) { mask[i] = true; uniqueCount++; }
-
-            // equal_nan and np.isnan(aux[-1]): aux_firstnan = the first NaN (sorted last, so a backward scan finds it);
-            // mask[aux_firstnan] = True; mask[aux_firstnan + 1:] = False. NumPy's prefix statement
-            // `mask[1:aux_firstnan] = aux[1:aux_firstnan] != aux[:aux_firstnan - 1]` is what the loop above computed.
-            if (equal_nan && IsNaNKey(aux[n - 1]))
-            {
-                long firstNaN = n - 1;
-                while (firstNaN > 0 && IsNaNKey(aux[firstNaN - 1])) firstNaN--;
-                // Always set already (a NaN differs from the value before it), kept as NumPy's statement.
-                if (!mask[firstNaN]) { mask[firstNaN] = true; uniqueCount++; }
-                for (long i = firstNaN + 1; i < n; i++)
-                    if (mask[i]) { mask[i] = false; uniqueCount--; }
-            }
-
-            return EmitOutputs(a, aux, perm, mask, n, uniqueCount, return_index, return_inverse, return_counts,
-                               indexAtRunStart: true);
+            else order = AxisSort.ArgSort(flat, 0, NPY_SORTKIND.NPY_STABLESORT);
+            var sorted = NDArray.ForOverwrite(a.dtype, Shape.Vector(n), this);
+            long* perm = (long*)order.Address;
+            T* aux = (T*)sorted.Address;
+            for (int i = 0; i < (int)n; i++) aux[i] = src[perm[i]];
+            return EmitOutputs<T>(sorted, order, return_index, return_inverse, return_counts, equal_nan);
         }
 
-        /// <summary>
-        ///     NumPy's <c>!=</c> of two float or complex values: IEEE inequality, so a NaN differs from every value (itself
-        ///     included) and <c>-0.0</c> equals <c>+0.0</c>; a complex pair differs when either part does.
-        /// </summary>
-        /// <typeparam name="T">Half, float, double or Complex; the <c>typeof</c> tests are JIT constants.</typeparam>
-        /// <param name="x">The first value.</param>
-        /// <param name="y">The second value.</param>
-        /// <returns>True when the values differ.</returns>
-        /// <exception cref="NotSupportedException"><typeparamref name="T"/> is another type (a bug in the caller).</exception>
+        // IEEE != keeps every NaN distinct, unlike IEquatable<T>.Equals. NumPy's equal_nan
+        // override is applied to the sorted tail once, before both passes.
         [MethodImpl(OptimizeAndInline)]
-        private static bool IeeeNotEqual<T>(T x, T y) where T : unmanaged
+        private static bool StartsRun<T>(T x, T y) where T : unmanaged, IEquatable<T>
         {
-            if (typeof(T) == typeof(double))
-                return System.Runtime.CompilerServices.Unsafe.As<T, double>(ref x) != System.Runtime.CompilerServices.Unsafe.As<T, double>(ref y);
-            if (typeof(T) == typeof(float))
-                return System.Runtime.CompilerServices.Unsafe.As<T, float>(ref x) != System.Runtime.CompilerServices.Unsafe.As<T, float>(ref y);
-            if (typeof(T) == typeof(Half))
-                return System.Runtime.CompilerServices.Unsafe.As<T, Half>(ref x) != System.Runtime.CompilerServices.Unsafe.As<T, Half>(ref y);
-            if (typeof(T) == typeof(Complex))
-            {
-                var cx = System.Runtime.CompilerServices.Unsafe.As<T, Complex>(ref x);
-                var cy = System.Runtime.CompilerServices.Unsafe.As<T, Complex>(ref y);
-                return cx.Real != cy.Real || cx.Imaginary != cy.Imaginary;
-            }
-            throw new NotSupportedException($"IeeeNotEqual: {typeof(T)} is not a float or complex type.");
+            if (typeof(T) == typeof(bool)) return (SysUnsafe.As<T, byte>(ref x) == 0) != (SysUnsafe.As<T, byte>(ref y) == 0);
+            if (typeof(T) == typeof(double)) return (double)(object)x != (double)(object)y;
+            if (typeof(T) == typeof(float)) return (float)(object)x != (float)(object)y;
+            if (typeof(T) == typeof(Half)) return (Half)(object)x != (Half)(object)y;
+            if (typeof(T) == typeof(Complex)) return (Complex)(object)x != (Complex)(object)y;
+            return !x.Equals(y);
         }
 
-        // ----- Helpers -----
-
         /// <summary>
-        ///     Returns true when n fits in a managed T[] (n ≤ Array.MaxLength). When false,
-        ///     the caller routes to the unmanaged long-indexed fallback
-        ///     (<see cref="uniqueFlatSortedLong{T}"/>) which is slower but supports any size.
+        ///     Count NumPy's adjacent differences without allocating a mask. A vector compares
+        ///     [i-1, i+w-1) with [i, i+w), including the pair across each vector boundary.
         /// </summary>
-        /// <param name="n">The element count.</param>
-        /// <returns>True when a managed key array of <paramref name="n"/> elements can be allocated.</returns>
-        private static bool IsManagedSortableLength(long n) => n <= System.Array.MaxLength;
-
-        /// <summary>
-        ///     Copies the operand's elements into a managed key array in C order and builds the identity permutation
-        ///     beside it: the sort inputs of every flat path that returns an index or an inverse. A C-contiguous operand is
-        ///     one block copy from its first element (its base address plus its offset); any other layout is read element
-        ///     by element through its strides.
-        /// </summary>
-        /// <typeparam name="T">The operand's element type (the caller dispatched on its dtype).</typeparam>
-        /// <param name="a">The operand (any layout; only read).</param>
-        /// <param name="n">Its element count; must not exceed <see cref="Array.MaxLength"/>
-        ///     (see <see cref="IsManagedSortableLength"/>).</param>
-        /// <returns>The keys (C order) and the permutation <c>0..n-1</c>.</returns>
-        private static unsafe (T[] keys, long[] perm) ExtractKeysAndPerm<T>(NDArray a, long n) where T : unmanaged
+        private static unsafe int CountRuns<T>(T* keys, int length) where T : unmanaged, IEquatable<T>
         {
-            var keys = new T[n];
-            var perm = new long[n];
-
-            if (a.Shape.IsContiguous)
+            int count = 1, i = 1;
+            if (Vector256.IsHardwareAccelerated && Vector256<T>.IsSupported)
             {
-                // Base address PLUS the shape's offset: a contiguous view may keep the base with a non-zero offset.
-                T* src = (T*)a.Address + a.Shape.offset;
-                fixed (T* dst = keys)
+                int width = Vector256<T>.Count;
+                for (; i <= length - width; i += width)
                 {
-                    long byteCount = n * System.Runtime.CompilerServices.Unsafe.SizeOf<T>();
-                    Buffer.MemoryCopy(src, dst, byteCount, byteCount);
+                    var equal = Vector256.Equals(Vector256.Load(keys + i - 1), Vector256.Load(keys + i));
+                    count += width - BitOperations.PopCount(equal.ExtractMostSignificantBits());
                 }
             }
-            else
-            {
-                var flat = a.flat;
-                T* src = (T*)flat.Address;
-                Func<long, long> getOffset = flat.Shape.GetOffset_1D;
-                for (long i = 0; i < n; i++) keys[i] = src[getOffset(i)];
-            }
-
-            for (long i = 0; i < n; i++) perm[i] = i;
-            return (keys, perm);
+            for (; i < length; i++)
+                if (StartsRun(keys[i], keys[i - 1])) count++;
+            return count;
         }
 
         /// <summary>
-        /// Values-only extract — skips the perm array allocation+fill (saves ~8N bytes and ~N writes).
+        ///     Emit aux[mask], perm[mask], the scattered ranks and run lengths in NumPy's field order.
+        ///     Only fresh, privately sorted storage reaches here. Return it directly when the mask
+        ///     is all true. Otherwise gather exact-sized owning outputs together in a single pass.
+        ///     The caller reshapes the flat inverse to the operand's shape.
         /// </summary>
-        /// <typeparam name="T">The operand's element type (the caller dispatched on its dtype).</typeparam>
-        /// <param name="a">The operand (any layout; only read): a C-contiguous one is one block copy from its first element
-        ///     (base address plus offset), any other is read through its strides.</param>
-        /// <param name="n">Its element count; must not exceed <see cref="Array.MaxLength"/>.</param>
-        /// <returns>The elements in C order, a fresh managed array.</returns>
-        private static unsafe T[] ExtractKeysOnly<T>(NDArray a, long n) where T : unmanaged
+        private unsafe NDArray[] EmitOutputs<T>(NDArray sorted, NDArray order, bool return_index, bool return_inverse,
+            bool return_counts, bool equal_nan) where T : unmanaged, IEquatable<T>
         {
-            var keys = new T[n];
-            if (a.Shape.IsContiguous)
+            int n = (int)sorted.size;
+            T* keys = (T*)sorted.Address;
+            int length = n;
+            // Keep the first sorted NaN (complex: either component). All remaining NaNs
+            // still contribute to the last count and scatter to the last rank.
+            if (equal_nan && IsNaNKey(keys[n - 1]))
+                while (length > 1 && IsNaNKey(keys[length - 2])) length--;
+
+            int count = CountRuns(keys, length);
+            var values = count == n ? sorted : NDArray.ForOverwrite(sorted.dtype, Shape.Vector(count), this);
+            var indices = !return_index ? null : count == n ? order : NDArray.ForOverwrite(NPTypeCode.Int64, Shape.Vector(count), this);
+            var inverse = return_inverse ? NDArray.ForOverwrite(NPTypeCode.Int64, Shape.Vector(n), this) : null;
+            var counts = return_counts ? NDArray.ForOverwrite(NPTypeCode.Int64, Shape.Vector(count), this) : null;
+            var result = new NDArray[1 + (return_index ? 1 : 0) + (return_inverse ? 1 : 0) + (return_counts ? 1 : 0)];
+            result[0] = values;
+            int pos = 1;
+            if (return_index) result[pos++] = indices;
+            if (return_inverse) result[pos++] = inverse;
+            if (return_counts) result[pos] = counts;
+
+            long* perm = order is null ? null : (long*)order.Address;
+            long* inv = return_inverse ? (long*)inverse.Address : null;
+            long* freq = return_counts ? (long*)counts.Address : null;
+            if (count == n)
             {
-                // Base address PLUS the shape's offset: a contiguous view may keep the base with a non-zero offset.
-                T* src = (T*)a.Address + a.Shape.offset;
-                fixed (T* dst = keys)
+                if (return_inverse)
+                    for (int i = 0; i < n; i++) inv[perm[i]] = i;
+                if (return_counts) new Span<long>(freq, n).Fill(1);
+                return result;
+            }
+
+            T* dst = (T*)values.Address;
+            long* idx = return_index ? (long*)indices.Address : null;
+            int rank = 0, start = 0;
+            dst[0] = keys[0];
+            if (return_index) idx[0] = perm[0];
+            if (return_inverse) inv[perm[0]] = 0;
+            for (int i = 1; i < length; i++)
+            {
+                if (StartsRun(keys[i], keys[i - 1]))
                 {
-                    long byteCount = n * System.Runtime.CompilerServices.Unsafe.SizeOf<T>();
-                    Buffer.MemoryCopy(src, dst, byteCount, byteCount);
+                    if (return_counts) freq[rank] = i - start;
+                    start = i;
+                    dst[++rank] = keys[i];
+                    if (return_index) idx[rank] = perm[i];
                 }
+                else if (typeof(T) == typeof(decimal) && return_index)
+                    idx[rank] = Math.Min(idx[rank], perm[i]); // the BCL pair sort is unstable
+                if (return_inverse) inv[perm[i]] = rank;
             }
-            else
-            {
-                var flat = a.flat;
-                T* src = (T*)flat.Address;
-                Func<long, long> getOffset = flat.Shape.GetOffset_1D;
-                for (long i = 0; i < n; i++) keys[i] = src[getOffset(i)];
-            }
-            return keys;
-        }
-
-        // ----- Partition-only helpers (no perm tracking) — used by the values-only and counts-only paths -----
-
-        /// <summary>
-        ///     Moves every NaN of <paramref name="keys"/><c>[0..n)</c> to the tail by a two-pointer swap: the NaN step of
-        ///     the values-only and counts-only routes, which run NumPy's in-place sort and carry no permutation. It is
-        ///     x86-simd-sort's <c>move_nans_to_end_of_array</c> statement for statement (a NaN met at <c>i</c> swaps with the
-        ///     last unexamined slot, whose element is examined next), so the NaN tail is in the order NumPy 2.5's default
-        ///     sort leaves it, every NaN's bits kept — the order that decides which NaN represents a collapsed run and the
-        ///     order of the NaNs <c>equal_nan=False</c> keeps. The values swapped forward lose their order, which the sort of
-        ///     the prefix restores.
-        /// </summary>
-        /// <param name="keys">The keys, partitioned in place (each NaN keeps its bits).</param>
-        /// <param name="n">The number of keys.</param>
-        /// <returns>The index of the first NaN (<paramref name="n"/> when there is none).</returns>
-        [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        private static long PartitionNaN_DoubleKeysOnly(double[] keys, long n)
-        {
-            long hi = n;
-            long i = 0;
-            while (i < hi)
-            {
-                if (double.IsNaN(keys[i])) { hi--; (keys[i], keys[hi]) = (keys[hi], keys[i]); }
-                else i++;
-            }
-            return hi;
-        }
-
-        /// <summary>
-        ///     The values-only NaN partition for float32 keys (see <see cref="PartitionNaN_DoubleKeysOnly"/>).
-        /// </summary>
-        /// <param name="keys">The keys, partitioned in place.</param>
-        /// <param name="n">The number of keys.</param>
-        /// <returns>The index of the first NaN (<paramref name="n"/> when there is none).</returns>
-        [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        private static long PartitionNaN_FloatKeysOnly(float[] keys, long n)
-        {
-            long hi = n;
-            long i = 0;
-            while (i < hi)
-            {
-                if (float.IsNaN(keys[i])) { hi--; (keys[i], keys[hi]) = (keys[hi], keys[i]); }
-                else i++;
-            }
-            return hi;
-        }
-
-        /// <summary>
-        /// Values-only emit for non-NaN-capable types: single dedup-scan over sorted keys.
-        /// </summary>
-        /// <typeparam name="T">The key type (no NaN: bool, the integers, char, decimal).</typeparam>
-        /// <param name="keys">The sorted keys.</param>
-        /// <param name="n">The number of keys; must be positive (the first key is always kept).</param>
-        /// <returns>The first key of each run of equal keys, a fresh 1-D array.</returns>
-        private unsafe NDArray EmitValuesOnly<T>(T[] keys, long n) where T : unmanaged, IEquatable<T>
-        {
-            // First pass: count uniques.
-            long uniqueCount = 1;
-            for (long i = 1; i < n; i++)
-                if (!keys[i].Equals(keys[i - 1])) uniqueCount++;
-
-            // Second pass: emit.
-            var valuesBlock = new UnmanagedMemoryBlock<T>(uniqueCount);
-            var valuesSlice = new ArraySlice<T>(valuesBlock);
-            T* vDst = valuesBlock.Address;
-            vDst[0] = keys[0];
-            long vIdx = 1;
-            for (long i = 1; i < n; i++)
-                if (!keys[i].Equals(keys[i - 1])) vDst[vIdx++] = keys[i];
-
-            return new NDArray(valuesSlice, Shape.Vector(uniqueCount)) { TensorEngine = this };
-        }
-
-        /// <summary>
-        /// Values-only emit for float types (Double/Single). Handles the NaN tail:
-        /// equal_nan=true → one NaN representative; equal_nan=false → every NaN unique.
-        /// </summary>
-        /// <typeparam name="T">The key type (float or double).</typeparam>
-        /// <param name="keys">The sorted non-NaN prefix followed by the NaN tail (partition order).</param>
-        /// <param name="n">The number of keys.</param>
-        /// <param name="firstNaN">The index where the NaN tail starts (<paramref name="n"/> without NaN).</param>
-        /// <param name="equal_nan">True keeps the tail's first NaN (its bits as they are), false every NaN.</param>
-        /// <returns>The distinct values, NaNs last, a fresh 1-D array.</returns>
-        private unsafe NDArray EmitValuesOnlyFloat<T>(T[] keys, long n, long firstNaN, bool equal_nan)
-            where T : unmanaged, IEquatable<T>
-        {
-            // Count uniques in non-NaN prefix.
-            long uniqueCount = firstNaN > 0 ? 1 : 0;
-            for (long i = 1; i < firstNaN; i++)
-                if (!keys[i].Equals(keys[i - 1])) uniqueCount++;
-
-            // Add NaN entries: 1 if equal_nan, else (n - firstNaN).
-            long nanCount = n - firstNaN;
-            if (nanCount > 0)
-                uniqueCount += equal_nan ? 1 : nanCount;
-
-            var valuesBlock = new UnmanagedMemoryBlock<T>(uniqueCount);
-            var valuesSlice = new ArraySlice<T>(valuesBlock);
-            T* vDst = valuesBlock.Address;
-            long vIdx = 0;
-
-            if (firstNaN > 0)
-            {
-                vDst[vIdx++] = keys[0];
-                for (long i = 1; i < firstNaN; i++)
-                    if (!keys[i].Equals(keys[i - 1])) vDst[vIdx++] = keys[i];
-            }
-
-            if (nanCount > 0)
-            {
-                if (equal_nan)
-                {
-                    vDst[vIdx++] = keys[firstNaN];
-                }
-                else
-                {
-                    for (long i = firstNaN; i < n; i++) vDst[vIdx++] = keys[i];
-                }
-            }
-
-            return new NDArray(valuesSlice, Shape.Vector(uniqueCount)) { TensorEngine = this };
-        }
-
-        /// <summary>
-        ///     Counts-only emit for the float paths (Double/Single): NumPy's counts-only route, which sorts in place and
-        ///     takes no argsort. Mirrors <see cref="EmitValuesOnlyFloat{T}"/> for the values AND
-        ///     <see cref="EmitOutputs{T}"/>'s counts branch (run-length between mask=true positions), with NO perm (counts
-        ///     are run-lengths of the sorted values). <paramref name="keys"/>[0..firstNaN) is radix-sorted ascending;
-        ///     [firstNaN..n) is the NaN run in NumPy's sort order, each NaN with its bits
-        ///     (<see cref="PartitionNaN_DoubleKeysOnly"/>).
-        /// </summary>
-        /// <typeparam name="T">The key type (float or double).</typeparam>
-        /// <param name="keys">The sorted non-NaN prefix followed by the NaN tail.</param>
-        /// <param name="n">The number of keys.</param>
-        /// <param name="firstNaN">The index where the NaN tail starts (<paramref name="n"/> without NaN).</param>
-        /// <param name="equal_nan">True: one NaN value counted as the whole tail; false: each NaN counted once.</param>
-        /// <returns>[values, counts]: fresh 1-D arrays, the counts int64.</returns>
-        private unsafe NDArray[] EmitValuesAndCountsFloat<T>(T[] keys, long n, long firstNaN, bool equal_nan)
-            where T : unmanaged, IEquatable<T>
-        {
-            long uniqueCount = firstNaN > 0 ? 1 : 0;
-            for (long i = 1; i < firstNaN; i++)
-                if (!keys[i].Equals(keys[i - 1])) uniqueCount++;
-            long nanCount = n - firstNaN;
-            if (nanCount > 0) uniqueCount += equal_nan ? 1 : nanCount;
-
-            var vblock = new UnmanagedMemoryBlock<T>(uniqueCount);
-            var cblock = new UnmanagedMemoryBlock<long>(uniqueCount);
-            T* vp = vblock.Address;
-            long* cp = cblock.Address;
-            long vi = 0;
-
-            if (firstNaN > 0)
-            {
-                vp[vi] = keys[0];
-                long runStart = 0;
-                for (long i = 1; i < firstNaN; i++)
-                {
-                    if (!keys[i].Equals(keys[i - 1]))
-                    {
-                        cp[vi++] = i - runStart;   // count of the run that just ended
-                        vp[vi] = keys[i];
-                        runStart = i;
-                    }
-                }
-                cp[vi++] = firstNaN - runStart;    // last prefix run (up to the NaN boundary)
-            }
-
-            if (nanCount > 0)
-            {
-                if (equal_nan)
-                {
-                    vp[vi] = keys[firstNaN]; cp[vi] = nanCount; vi++;
-                }
-                else
-                {
-                    for (long i = firstNaN; i < n; i++) { vp[vi] = keys[i]; cp[vi] = 1; vi++; }
-                }
-            }
-
-            return new[]
-            {
-                new NDArray(new ArraySlice<T>(vblock), Shape.Vector(uniqueCount)) { TensorEngine = this },
-                new NDArray(new ArraySlice<long>(cblock), Shape.Vector(uniqueCount)) { TensorEngine = this },
-            };
-        }
-
-        /// <summary>
-        ///     For non-NaN-capable types: mask[i] = !keys[i].Equals(keys[i-1]) (with mask[0]=true).
-        ///     Float/complex paths handle their own mask construction inline using IEEE != to
-        ///     preserve equal_nan=false semantics, then call EmitOutputs directly.
-        ///
-        ///     Index uses min-perm-within-run for first-occurrence semantics (Array.Sort is
-        ///     unstable in .NET; we recover stability cheaply in a single pass).
-        /// </summary>
-        /// <typeparam name="T">The key type (no NaN).</typeparam>
-        /// <param name="a">The operand (its rank decides the inverse's shape in <see cref="EmitOutputs{T}"/>).</param>
-        /// <param name="keys">The sorted keys.</param>
-        /// <param name="perm">The permutation that sorted them.</param>
-        /// <param name="n">The number of keys (positive).</param>
-        /// <param name="return_index">Also return the first-occurrence indices.</param>
-        /// <param name="return_inverse">Also return the reconstruction indices.</param>
-        /// <param name="return_counts">Also return the counts.</param>
-        /// <param name="firstNaN">Unused (always -1 here: these types hold no NaN); kept so the call sites read like the
-        ///     float paths'.</param>
-        /// <returns>[values, index?, inverse?, counts?] (see <see cref="EmitOutputs{T}"/>).</returns>
-        private unsafe NDArray[] BuildSortedResults<T>(
-            NDArray a, T[] keys, long[] perm, long n,
-            bool return_index, bool return_inverse, bool return_counts,
-            long firstNaN) where T : unmanaged, IEquatable<T>
-        {
-            var mask = new bool[n];
-            mask[0] = true;
-            long uniqueCount = 1;
-            for (long i = 1; i < n; i++)
-            {
-                if (!keys[i].Equals(keys[i - 1])) { mask[i] = true; uniqueCount++; }
-            }
-
-            // BuildSortedResults is only used for non-NaN-capable types (firstNaN always -1).
-            // The float / complex paths build their own masks (uniqueFlatArgsorted, EmitValuesAndCountsFloat).
-            _ = firstNaN;
-            return EmitOutputs(a, keys, perm, mask, n, uniqueCount, return_index, return_inverse, return_counts);
-        }
-
-        /// <summary>
-        ///     Builds NumPy's outputs from the sorted keys, their permutation and the run-start mask: the values
-        ///     <c>aux[mask]</c>, the index (<c>perm[mask]</c> with <paramref name="indexAtRunStart"/>; otherwise the smallest
-        ///     permutation entry of each run: the first occurrence, whether or not the sort was stable), the inverse
-        ///     <c>inv[perm[i]] = cumsum(mask)[i] - 1</c> and the counts (the run lengths).
-        /// </summary>
-        /// <typeparam name="T">The key type.</typeparam>
-        /// <param name="a">The operand: for more than one dimension the inverse takes its dimensions.</param>
-        /// <param name="keys">The sorted keys.</param>
-        /// <param name="perm">The permutation that sorted them.</param>
-        /// <param name="mask">True where a run of equal keys starts (<c>mask[0]</c> is true).</param>
-        /// <param name="n">The number of keys (positive).</param>
-        /// <param name="uniqueCount">The number of true mask entries.</param>
-        /// <param name="return_index">Also return the first-occurrence indices.</param>
-        /// <param name="return_inverse">Also return the reconstruction indices.</param>
-        /// <param name="return_counts">Also return the counts.</param>
-        /// <param name="indexAtRunStart">True: each index is the permutation entry at its run's start, NumPy's
-        ///     <c>perm[mask]</c> (for a permutation that is NumPy's argsort: a run collapsed by <c>equal_nan</c> holds
-        ///     different NaN values, and NumPy's index is the first of them in sorted order). False (the routes whose sort
-        ///     is unstable): the smallest permutation entry of each run, the first occurrence.</param>
-        /// <returns>[values, index?, inverse?, counts?]: fresh arrays, the index outputs int64.</returns>
-        private unsafe NDArray[] EmitOutputs<T>(
-            NDArray a, T[] keys, long[] perm, bool[] mask, long n, long uniqueCount,
-            bool return_index, bool return_inverse, bool return_counts, bool indexAtRunStart = false) where T : unmanaged
-        {
-            int outCount = 1 + (return_index ? 1 : 0) + (return_inverse ? 1 : 0) + (return_counts ? 1 : 0);
-            var results = new NDArray[outCount];
-
-            // values
-            var valuesBlock = new UnmanagedMemoryBlock<T>(uniqueCount);
-            var valuesSlice = new ArraySlice<T>(valuesBlock);
-            T* vDst = valuesBlock.Address;
-            long vIdx = 0;
-            for (long i = 0; i < n; i++)
-                if (mask[i]) vDst[vIdx++] = keys[i];
-            results[0] = new NDArray(valuesSlice, Shape.Vector(uniqueCount)) { TensorEngine = this };
-            int outPos = 1;
-
-            // index — perm[mask] (NumPy's statement, for NumPy's argsort), else min(perm) within each run of equal keys
-            // (and across collapsed-NaN runs: the first occurrence whatever order an unstable sort left)
-            if (return_index && indexAtRunStart)
-            {
-                var idxBlock = new UnmanagedMemoryBlock<long>(uniqueCount);
-                long* iDst = idxBlock.Address;
-                long oIdx = 0;
-                for (long i = 0; i < n; i++)
-                    if (mask[i]) iDst[oIdx++] = perm[i];
-                results[outPos++] = new NDArray(new ArraySlice<long>(idxBlock), Shape.Vector(uniqueCount)) { TensorEngine = this };
-            }
-            else if (return_index)
-            {
-                var idxBlock = new UnmanagedMemoryBlock<long>(uniqueCount);
-                var idxSlice = new ArraySlice<long>(idxBlock);
-                long* iDst = idxBlock.Address;
-                long oIdx = 0;
-                long currentMin = perm[0];
-                for (long i = 1; i < n; i++)
-                {
-                    if (mask[i])
-                    {
-                        iDst[oIdx++] = currentMin;
-                        currentMin = perm[i];
-                    }
-                    else if (perm[i] < currentMin)
-                    {
-                        currentMin = perm[i];
-                    }
-                }
-                iDst[oIdx++] = currentMin;
-                results[outPos++] = new NDArray(idxSlice, Shape.Vector(uniqueCount)) { TensorEngine = this };
-            }
-
-            // inverse — inv[perm[i]] = cumsum(mask)[i] - 1; reshape to input shape when ndim > 1
+            if (return_counts) freq[rank] = n - start;
             if (return_inverse)
-            {
-                var invBlock = new UnmanagedMemoryBlock<long>(n);
-                var invSlice = new ArraySlice<long>(invBlock);
-                long* invDst = invBlock.Address;
-                long rank = -1;
-                for (long i = 0; i < n; i++)
-                {
-                    if (mask[i]) rank++;
-                    invDst[perm[i]] = rank;
-                }
-                var invShape = a.ndim <= 1 ? Shape.Vector(n) : new Shape(a.Storage.Shape.dimensions, copy: false);
-                results[outPos++] = new NDArray(invSlice, invShape) { TensorEngine = this };
-            }
-
-            // counts — distance between consecutive mask=true positions
-            if (return_counts)
-            {
-                var cntBlock = new UnmanagedMemoryBlock<long>(uniqueCount);
-                var cntSlice = new ArraySlice<long>(cntBlock);
-                long* cDst = cntBlock.Address;
-                long prevPos = 0;
-                long cIdx = 0;
-                for (long i = 1; i < n; i++)
-                {
-                    if (mask[i])
-                    {
-                        cDst[cIdx++] = i - prevPos;
-                        prevPos = i;
-                    }
-                }
-                cDst[cIdx++] = n - prevPos;
-                results[outPos++] = new NDArray(cntSlice, Shape.Vector(uniqueCount)) { TensorEngine = this };
-            }
-
-            return results;
+                for (int i = length; i < n; i++) inv[perm[i]] = rank;
+            return result;
         }
+
+        private static bool IsManagedSortableLength(long n) => n <= System.Array.MaxLength;
 
         /// <summary>
         ///     The outputs of an empty operand: an empty values array of the operand's element type and empty int64 index
@@ -968,14 +383,14 @@ namespace NumSharp.Backends
         {
             int outCount = 1 + (return_index ? 1 : 0) + (return_inverse ? 1 : 0) + (return_counts ? 1 : 0);
             var results = new NDArray[outCount];
-            results[0] = new NDArray(new ArraySlice<T>(new UnmanagedMemoryBlock<T>(0)), Shape.Vector(0)) { TensorEngine = this };
+            results[0] = NewArray(NumSharp.Utilities.InfoOf<T>.NPTypeCode, Shape.Vector(0), false);
             int pos = 1;
             if (return_index)
-                results[pos++] = new NDArray(new ArraySlice<long>(new UnmanagedMemoryBlock<long>(0)), Shape.Vector(0)) { TensorEngine = this };
+                results[pos++] = NewArray(NPTypeCode.Int64, Shape.Vector(0), false);
             if (return_inverse)
-                results[pos++] = new NDArray(new ArraySlice<long>(new UnmanagedMemoryBlock<long>(0)), Shape.Vector(0)) { TensorEngine = this };
+                results[pos++] = NewArray(NPTypeCode.Int64, Shape.Vector(0), false);
             if (return_counts)
-                results[pos++] = new NDArray(new ArraySlice<long>(new UnmanagedMemoryBlock<long>(0)), Shape.Vector(0)) { TensorEngine = this };
+                results[pos++] = NewArray(NPTypeCode.Int64, Shape.Vector(0), false);
             return results;
         }
 

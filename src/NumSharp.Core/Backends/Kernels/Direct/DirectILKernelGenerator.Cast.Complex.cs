@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System;
 using System.Numerics;
 using System.Runtime.Intrinsics;
@@ -36,7 +37,7 @@ namespace NumSharp.Backends.Kernels
         /// Returns the contiguous <see cref="CastKernel"/> for Complex -&gt;
         /// {i32,i8,u8,i16,u16,char}, or null. Bit-exact with <see cref="Converts"/>.
         /// </summary>
-        internal static unsafe CastKernel TryGetComplexToIntKernel(NPTypeCode srcType, NPTypeCode dstType)
+        private static unsafe CastKernel TryGetComplexToIntKernel(NPTypeCode srcType, NPTypeCode dstType)
         {
             if (srcType != NPTypeCode.Complex) return null;
             switch (dstType)
@@ -64,6 +65,7 @@ namespace NumSharp.Backends.Kernels
                     Vector128.Store(DoubleToU32x4(ComplexReals4(p, i)).AsUInt32(), dst + i);
             return i;
         }
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastComplexToUInt32Contig(void* s, void* d, long n)
         {
             double* p = (double*)s; uint* dst = (uint*)d; Complex* c = (Complex*)s;
@@ -83,6 +85,7 @@ namespace NumSharp.Backends.Kernels
                     Vector256.Store(DoubleToU64x4(ComplexReals4(p, i)).AsUInt64(), dst + i);
             return i;
         }
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastComplexToUInt64Contig(void* s, void* d, long n)
         {
             double* p = (double*)s; ulong* dst = (ulong*)d; Complex* c = (Complex*)s;
@@ -134,6 +137,7 @@ namespace NumSharp.Backends.Kernels
         private static unsafe long BulkComplexToHalfV(void* s, void* d, long n) => BulkComplexToHalf((double*)s, (ushort*)d, n);
         private static unsafe void ConvComplexToHalf(void* s, void* d) => *(ushort*)d = DoubleToHalfBits((*(Complex*)s).Real);
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastComplexToHalfContig(void* s, void* d, long n)
         {
             double* p = (double*)s; ushort* dst = (ushort*)d; Complex* c = (Complex*)s;
@@ -156,6 +160,7 @@ namespace NumSharp.Backends.Kernels
             var ei = Avx.Compare(imags, Vector256<double>.Zero, FloatComparisonMode.OrderedEqualNonSignaling);
             return Avx2.AndNot(Avx.And(er, ei).AsInt64(), Vector256.Create(1L)); // ~(re==0 & im==0) & 1 -> 0/1
         }
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe long BulkComplexToBool(double* p, byte* dst, long count)
         {
             long i = 0;
@@ -172,13 +177,14 @@ namespace NumSharp.Backends.Kernels
         private static unsafe void ConvComplexToBool(void* s, void* d)
         { var c = *(Complex*)s; *(byte*)d = (byte)((c.Real != 0.0 || c.Imaginary != 0.0) ? 1 : 0); }
 
-        internal static unsafe void CastComplexToBoolContig(void* s, void* d, long n)
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe void CastComplexToBoolContig(void* s, void* d, long n)
         {
             double* p = (double*)s; byte* dst = (byte*)d; Complex* c = (Complex*)s;
             long i = BulkComplexToBool(p, dst, n);
             for (; i < n; i++) { var z = c[i]; dst[i] = (byte)((z.Real != 0.0 || z.Imaginary != 0.0) ? 1 : 0); }
         }
-        internal static unsafe void StridedComplexToBool(void* s, void* d, long* ss, long* ds, long* sh, int nd)
+        private static unsafe void StridedComplexToBool(void* s, void* d, long* ss, long* ds, long* sh, int nd)
         { if (UseFusedGather(ss, ds, nd)) FusedComplexToBool(s, d, ss, ds, sh, nd); else StridedComplexDriver(s, d, ss, ds, sh, nd, 1, &BulkComplexToBoolV, &ConvComplexToBool); }
 
         // Inner-strided: gather reals (idx) and imags (idx, base+1 double) per 4 logical complex.
@@ -307,36 +313,42 @@ namespace NumSharp.Backends.Kernels
         }
 
         // Typed contiguous kernels: SIMD bulk + NumPy-faithful scalar tail (Converts.To{X}(Complex)).
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastComplexToInt32Contig(void* s, void* d, long n)
         {
             double* p = (double*)s; int* dst = (int*)d; Complex* c = (Complex*)s;
             long i = BulkComplexToInt32(p, dst, n);
             for (; i < n; i++) dst[i] = Converts.ToInt32(c[i]);
         }
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastComplexToSByteContig(void* s, void* d, long n)
         {
             double* p = (double*)s; sbyte* dst = (sbyte*)d; Complex* c = (Complex*)s;
             long i = BulkComplexToByte(p, (byte*)dst, n);
             for (; i < n; i++) dst[i] = Converts.ToSByte(c[i]);
         }
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastComplexToByteContig(void* s, void* d, long n)
         {
             double* p = (double*)s; byte* dst = (byte*)d; Complex* c = (Complex*)s;
             long i = BulkComplexToByte(p, dst, n);
             for (; i < n; i++) dst[i] = Converts.ToByte(c[i]);
         }
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastComplexToInt16Contig(void* s, void* d, long n)
         {
             double* p = (double*)s; short* dst = (short*)d; Complex* c = (Complex*)s;
             long i = BulkComplexToShort(p, dst, n);
             for (; i < n; i++) dst[i] = Converts.ToInt16(c[i]);
         }
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastComplexToUInt16Contig(void* s, void* d, long n)
         {
             double* p = (double*)s; ushort* dst = (ushort*)d; Complex* c = (Complex*)s;
             long i = BulkComplexToShort(p, (short*)dst, n);
             for (; i < n; i++) dst[i] = Converts.ToUInt16(c[i]);
         }
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastComplexToCharContig(void* s, void* d, long n)
         {
             double* p = (double*)s; char* dst = (char*)d; Complex* c = (Complex*)s;
@@ -363,7 +375,7 @@ namespace NumSharp.Backends.Kernels
         private static unsafe long BulkComplexToShortV(void* s, void* d, long n) => BulkComplexToShort((double*)s, (short*)d, n);
         private static unsafe long BulkComplexToByteV(void* s, void* d, long n)  => BulkComplexToByte((double*)s, (byte*)d, n);
 
-        internal static unsafe StridedCastKernel TryGetComplexToIntStridedKernel(NPTypeCode srcType, NPTypeCode dstType)
+        private static unsafe StridedCastKernel TryGetComplexToIntStridedKernel(NPTypeCode srcType, NPTypeCode dstType)
         {
             if (srcType != NPTypeCode.Complex) return null;
             switch (dstType)
@@ -557,6 +569,7 @@ namespace NumSharp.Backends.Kernels
             }
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void StridedComplexDriver(
             void* srcV, void* dstV, long* srcStrides, long* dstStrides, long* shape, int ndim,
             int dstSize,

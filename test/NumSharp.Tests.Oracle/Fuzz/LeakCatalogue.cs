@@ -614,12 +614,15 @@ namespace NumSharp.Tests.Fuzz
             E(l, "np.histogram_bin_edges", "estimator bins", f => np.histogram_bin_edges(f.V, "fd"));
             E(l, "np.histogramdd", "int bins", f =>
             {
-                var (h, edges) = np.histogramdd(f.Cube.reshape(12, 2), 4);
+                using var points = f.Cube.reshape(12, 2);
+                var (h, edges) = np.histogramdd(points, 4);
                 return new object[] { h, edges };
             });
             E(l, "np.histogram2d", "int bins", f =>
             {
-                var (h, xe, ye) = np.histogram2d(f.V["0:25"], f.V["25:50"], 5);
+                using var x = f.V["0:25"];
+                using var y = f.V["25:50"];
+                var (h, xe, ye) = np.histogram2d(x, y, 5);
                 return new object[] { h, xe, ye };
             });
             E(l, "np.iinfo", "int32", f => np.iinfo(np.int32));
@@ -662,7 +665,9 @@ namespace NumSharp.Tests.Fuzz
             });
             E(l, "np.polyfit", "deg 2, full outputs", f =>
             {
-                var r = np.polyfit(f.V["0:10"], f.V["10:20"], 2, full: true);
+                using var x = f.V["0:10"];
+                using var y = f.V["10:20"];
+                var r = np.polyfit(x, y, 2, full: true);
                 return new object[] { r.coeffs, r.residuals, r.rank, r.singular_values, r.covariance };
             }, backend: true);
             E(l, "np.printoptions", "context", f =>
@@ -720,7 +725,7 @@ namespace NumSharp.Tests.Fuzz
         /// <param name="l">The entry list.</param>
         private static void AddLinalg(List<LeakCase> l)
         {
-            E(l, "np.linalg.cross", "3-vectors", f => np.linalg.cross(f.V3, f.Sq["0"]));
+            E(l, "np.linalg.cross", "3-vectors", f => { using var row = f.Sq["0"]; return np.linalg.cross(f.V3, row); });
             E(l, "np.linalg.diagonal", "last two axes", f => np.linalg.diagonal(f.Cube));
             E(l, "np.linalg.matmul", "matrix", f => np.linalg.matmul(f.M, f.MT));
             E(l, "np.linalg.matrix_transpose", "view", f => np.linalg.matrix_transpose(f.Cube));
@@ -736,7 +741,12 @@ namespace NumSharp.Tests.Fuzz
             E(l, "np.linalg.eigh", "symmetric", f => np.linalg.eigh(f.Sq), backend: true);
             E(l, "np.linalg.eigvals", "general", f => np.linalg.eigvals(f.Sq), backend: true);
             E(l, "np.linalg.eigvalsh", "symmetric", f => np.linalg.eigvalsh(f.Sq), backend: true);
-            E(l, "np.linalg.lstsq", "over-determined", f => np.linalg.lstsq(f.M.T, f.V["0:4"]), backend: true);
+            E(l, "np.linalg.lstsq", "over-determined", f =>
+            {
+                using var a = f.M.T;
+                using var b = f.V["0:4"];
+                return np.linalg.lstsq(a, b);
+            }, backend: true);
             E(l, "np.linalg.matrix_rank", "full", f => np.linalg.matrix_rank(f.M), backend: true);
             E(l, "np.linalg.norm", "nuclear", f => np.linalg.norm(f.M, "nuc"), backend: true);
             E(l, "np.linalg.pinv", "rectangular", f => np.linalg.pinv(f.M), backend: true);
@@ -1202,7 +1212,8 @@ namespace NumSharp.Tests.Fuzz
             });
             E(l, "Broadcast.GetEnumerator", "walk", f =>
             {
-                using var b = np.broadcast(f.M, f.V["0:4"]);
+                using var row = f.V["0:4"];
+                using var b = np.broadcast(f.M, row);
                 long n = 0;
                 foreach (var _ in b)
                     n++;
@@ -1210,7 +1221,8 @@ namespace NumSharp.Tests.Fuzz
             });
             E(l, "Broadcast.MoveNext", "manual", f =>
             {
-                using var b = np.broadcast(f.M, f.V["0:4"]);
+                using var row = f.V["0:4"];
+                using var b = np.broadcast(f.M, row);
                 long n = 0;
                 while (b.MoveNext())
                     n++;
@@ -1218,7 +1230,8 @@ namespace NumSharp.Tests.Fuzz
             });
             E(l, "Broadcast.reset", "walk + reset", f =>
             {
-                using var b = np.broadcast(f.M, f.V["0:4"]);
+                using var row = f.V["0:4"];
+                using var b = np.broadcast(f.M, row);
                 b.MoveNext();
                 b.reset();
                 return Box(b.index);

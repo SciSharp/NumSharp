@@ -798,6 +798,8 @@ namespace NumSharp.Backends
         /// <summary>
         /// An integer, bool, char or decimal element as a double (exact for every type but the 64-bit integers and decimal,
         /// which round to nearest like NumPy's cast; only a zero can meet the two rules' difference, and a zero is exact).
+        /// A uint64 goes through <see cref="NumSharp.Utilities.Converts.ToDouble(ulong)"/>: .NET 8's own conversion
+        /// rounds twice from 2⁶³ on.
         /// </summary>
         /// <param name="p">The element's address.</param>
         /// <param name="type">The element's dtype.</param>
@@ -814,7 +816,7 @@ namespace NumSharp.Backends
             NPTypeCode.Int32 => *(int*)p,
             NPTypeCode.UInt32 => *(uint*)p,
             NPTypeCode.Int64 => *(long*)p,
-            NPTypeCode.UInt64 => *(ulong*)p,
+            NPTypeCode.UInt64 => NumSharp.Utilities.Converts.ToDouble(*(ulong*)p),
             NPTypeCode.Decimal => (double)*(decimal*)p,
             _ => throw new NotSupportedException($"np.fmax / np.fmin: no float cast from {type}."),
         };

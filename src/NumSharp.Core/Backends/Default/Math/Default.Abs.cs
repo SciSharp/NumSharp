@@ -12,7 +12,7 @@ namespace NumSharp.Backends
         /// </summary>
         public override NDArray Abs(NDArray nd, DType dtype = null, NDArray @out = null, NDArray where = null)
         {
-            NPTypeCode? typeCode = UfuncLoopCode(dtype, "absolute", nd, null, @out, where);
+            NPTypeCode? typeCode = UfuncLoopCode(dtype ?? NDArray.LoopOfInt(nd), "absolute", nd, null, @out, where);
             // absolute has no string loop (NumPy's class-named UFuncTypeError); checked before the dtype-specific rules.
             Strings.NDStringUfuncs.ThrowIfUnary("absolute", nd, typeCode);
             var inputType = nd.GetTypeCode;
@@ -75,7 +75,7 @@ namespace NumSharp.Backends
             // way, but routing it through the kernel keeps one code path.)
             if (inputType.IsUnsigned() && resultType == inputType && @out is null && where is null)
             {
-                return Cast(nd, resultType, copy: true);
+                return IdentityLoopResult(nd, resultType, inputCast: false).PyArray_Return();   // in the ufunc's layout
             }
 
             return ExecuteUnaryOp(nd, UnaryOp.Abs, resultType, @out, where);

@@ -74,8 +74,11 @@ namespace NumSharp
             // empty strings (all-zero bytes), which only the descriptor can allocate (probed: np.imag(U3) is <U3 '').
             // The layout is array_imag_get's PyArray_ISFORTRAN(self): F order for an F-contiguous array that is not also
             // C-contiguous (a transposed C block's imaginary part is F-contiguous), C otherwise.
-            bool fortran = val.Shape.IsFContiguous && !val.Shape.IsContiguous;
-            var zeros = new NDArray(val.dtype, new Shape(val.Shape.dimensions, fortran ? 'F' : 'C', copy: false), true);
+            var shape = val.Shape;
+            var layout = shape.IsFContiguous && !shape.IsContiguous
+                ? new Shape(shape.dimensions, 'F', copy: false)
+                : shape.AsClean();
+            var zeros = new NDArray(val.dtype, layout, true);
             zeros.Storage.SetShapeUnsafe(zeros.Shape.WithFlags(flagsToClear: ArrayFlags.WRITEABLE));
             // The imaginary part of an ARRAY is an ndarray even when 0-d (np.array(2.5).imag is array(0.), read-only), so
             // it is marked explicit: read-only and unmarked would read as NumPy's scalar. Only a NumPy scalar's imaginary
@@ -103,7 +106,7 @@ namespace NumSharp
         ///     The caller (the <see cref="imag"/> setter) opens the numpy.matrix region first.
         /// </remarks>
         [NDScoped]
-        internal static void ImagSet(NDArray self, NDArray value)
+        private static void ImagSet(NDArray self, NDArray value)
         {
             if (self.typecode != NPTypeCode.Complex)
                 throw new TypeError("array does not have imaginary part to set");

@@ -169,8 +169,9 @@ namespace NumSharp.Backends
         /// The SIMD fast path for <c>np.hypot</c> (see the call site). Handles the contiguous
         /// (<see cref="ExecutionPath.SimdFull"/>) and scalar-broadcast
         /// (<see cref="ExecutionPath.SimdScalarLeft"/>/<see cref="ExecutionPath.SimdScalarRight"/>) cases;
-        /// returns false for strided/chunked/general layouts so they take the IL scalar kernel. hypot is
-        /// commutative, so a scalar-broadcast operand becomes the second argument regardless of side.
+        /// returns false for strided/chunked/general layouts so they take the IL scalar kernel. A
+        /// scalar-broadcast operand keeps its side: the hypotenuse does not depend on it, but of two NaN
+        /// operands NumPy returns the first.
         /// Logical-start pointers follow the house rule <c>Address + Shape.offset·itemsize</c>.
         /// </summary>
         private static unsafe bool TryExecuteHypotSimd(NDArray x1, NDArray x2, NDArray result,
@@ -202,8 +203,8 @@ namespace NumSharp.Backends
                 {
                     byte* p2 = (byte*)x2.Address + s2.offset * elem;
                     double sc = ConvertToDouble(x1, x1.GetTypeCode);
-                    if (f64) NDHypotMath.HypotScalarF64((double*)p2, sc, (double*)result.Address, n);
-                    else NDHypotMath.HypotScalarF32((float*)p2, (float)sc, (float*)result.Address, n);
+                    if (f64) NDHypotMath.HypotXScalarF64(sc, (double*)p2, (double*)result.Address, n);
+                    else NDHypotMath.HypotXScalarF32((float)sc, (float*)p2, (float*)result.Address, n);
                     return true;
                 }
                 default:

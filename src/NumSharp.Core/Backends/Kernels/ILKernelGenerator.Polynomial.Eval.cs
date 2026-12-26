@@ -178,7 +178,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="tc">Coefficient dtype.</param>
         /// <param name="unit">Single-element broadcast mode: its ndim state joins the dtype fixpoint.</param>
         /// <returns>The peel count.</returns>
-        internal static int PolyPeel(PolyBasis basis, PolyXMode xMode, NPTypeCode tx, PyKind weakKind, NPTypeCode tc, PolyUnitBroadcast unit)
+        private static int PolyPeel(PolyBasis basis, PolyXMode xMode, NPTypeCode tx, PyKind weakKind, NPTypeCode tc, PolyUnitBroadcast unit)
             => s_polyPeel.GetOrAdd((basis, xMode, tx, weakKind, tc, unit),
                 k => PolyTyping.PeelCount(PolyProgram(k.Item1, k.Item2, k.Item4), k.Item3, k.Item5, k.Item6));
 

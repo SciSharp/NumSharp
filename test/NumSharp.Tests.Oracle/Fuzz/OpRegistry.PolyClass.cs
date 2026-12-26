@@ -614,7 +614,10 @@ namespace NumSharp.Tests.Fuzz
                 var rows = new NDArray[items.Count];
                 for (int i = 0; i < rows.Length; i++)
                     rows[i] = (NDArray)items[i];
-                return np.stack(rows);
+                var stacked = np.stack(rows);
+                foreach (var row in rows)
+                    row.Dispose();   // a 2-D coefficient array yields its rows, each a view of it
+                return stacked;
             }
             Type t = self.coef.dtype.type;
             var typed = Array.CreateInstance(t, items.Count);

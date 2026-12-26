@@ -31,8 +31,9 @@ namespace NumSharp.Tests.Fuzz
     ///     <para>
     ///     <b>Retentions</b> (a counted reference to a caller's memory that outlived the call, see
     ///     <see cref="OwnershipViolation.ReferenceRetained"/>) are the opposite direction — the caller's memory lives longer,
-    ///     never shorter — and are printed, not judged: a non-array result object the harness does not dispose (an iterator,
-    ///     a result struct holding views) reads the same way.
+    ///     never shorter. They are judged too: an array has no finalizer, so the reference of a view that a function forgets
+    ///     stays counted, and the caller's own <c>Dispose</c> then frees nothing (a collection does, later). Only the functions
+    ///     that hand views of an operand to the caller's own delegate may leave one (<see cref="KnownRetentions"/>).
     ///     </para>
     /// </remarks>
     public partial class UndisposedIntermediateTests
@@ -46,11 +47,25 @@ namespace NumSharp.Tests.Fuzz
         };
 
         /// <summary>
-        ///     The corpus gate: no case of any family (ordinary, masked-array, index — success and error paths) disposed,
-        ///     released, under-counted or swapped an array it does not own, or any shared array.
+        ///     The functions that leave counted references on a caller's array BY CONTRACT (op key or surface id → why): each hands
+        ///     views of its operand to a delegate of the caller's, which may keep them, so nothing but the delegate's author can
+        ///     say when a view is done with. Every other family is gated at zero.
         /// </summary>
-        /// <exception cref="AssertFailedException">An unclassified over-disposal family, or too few cases were checked (a
-        ///     replay regression that would make the gate vacuous).</exception>
+        private static readonly Dictionary<string, string> KnownRetentions = new(StringComparer.Ordinal)
+        {
+            ["axis_arg"] = "np.apply_along_axis: func1d receives one view per 1-d slice and may keep it",
+            ["np.apply_along_axis"] = "func1d receives one view per 1-d slice and may keep it",
+            ["np.apply_over_axes"] = "func's result is a view the delegate made of its argument, and may keep",
+            ["np.ma.apply_over_axes"] = "func's result is a view the delegate made of its argument, and may keep",
+            ["np.vectorize"] = "a signature-mode function receives one core view per loop index and may keep it",
+        };
+
+        /// <summary>
+        ///     The corpus gate: no case of any family (ordinary, masked-array, index — success and error paths) disposed,
+        ///     released, under-counted or swapped an array it does not own, or any shared array, or left a reference on one.
+        /// </summary>
+        /// <exception cref="AssertFailedException">An unclassified over-disposal or retention family, or too few cases were
+        ///     checked (a replay regression that would make the gate vacuous).</exception>
         [TestMethod]
         [TestCategory("FuzzMatrix")]
         [TestCategory("ScopeAudit")]
@@ -70,7 +85,7 @@ namespace NumSharp.Tests.Fuzz
         ///     installed, so the LAPACK family and the BLAS product seams are checked too.
         /// </summary>
         /// <exception cref="AssertInconclusiveException">No CBLAS/LAPACK library loads on this host.</exception>
-        /// <exception cref="AssertFailedException">An unclassified over-disposal family.</exception>
+        /// <exception cref="AssertFailedException">An unclassified over-disposal or retention family.</exception>
         [TestMethod]
         [TestCategory("FuzzMatrix")]
         [TestCategory("ScopeAudit")]
@@ -91,9 +106,10 @@ namespace NumSharp.Tests.Fuzz
 
         /// <summary>
         ///     The catalogue gate: no catalogue entry (the members no corpus row reaches) damaged a fixture array or a shared
-        ///     array.
+        ///     array, or left a reference on a fixture array.
         /// </summary>
-        /// <exception cref="AssertFailedException">An unclassified over-disposal family, or no entry was checked.</exception>
+        /// <exception cref="AssertFailedException">An unclassified over-disposal or retention family, or no entry was
+        ///     checked.</exception>
         [TestMethod]
         [TestCategory("FuzzMatrix")]
         [TestCategory("ScopeAudit")]
@@ -106,9 +122,10 @@ namespace NumSharp.Tests.Fuzz
 
         /// <summary>
         ///     The property-read gate: no property or field read (or round-trip write) damaged a fixture array or a shared
-        ///     array.
+        ///     array, or left a reference on a fixture array.
         /// </summary>
-        /// <exception cref="AssertFailedException">An unclassified over-disposal family, or no read was checked.</exception>
+        /// <exception cref="AssertFailedException">An unclassified over-disposal or retention family, or no read was
+        ///     checked.</exception>
         [TestMethod]
         [TestCategory("FuzzMatrix")]
         [TestCategory("ScopeAudit")]
@@ -120,22 +137,19 @@ namespace NumSharp.Tests.Fuzz
         }
 
         /// <summary>
-        ///     The shared verdict: every over-disposal family must be in <see cref="KnownOverDisposals"/>; retentions are
-        ///     printed for review.
+        ///     The shared verdict: every over-disposal family must be in <see cref="KnownOverDisposals"/> and every retention
+        ///     family in <see cref="KnownRetentions"/>.
         /// </summary>
         /// <param name="r">A runner's result.</param>
         /// <param name="label">Console tag of the gate.</param>
-        /// <exception cref="AssertFailedException">An over-disposal family is not classified.</exception>
+        /// <exception cref="AssertFailedException">An over-disposal or retention family is not classified.</exception>
+        /// <remarks>Over-disposals are reported first and alone: they are the ones that corrupt memory.</remarks>
         private static void AssertNoOverDisposal(SweepResult r, string label)
         {
             var overDisposals = r.OverDisposals ?? new();
             var retentions = r.Retentions ?? new();
             Console.WriteLine($"[{label}] cases checked={r.OwnershipCases} over-disposal families={overDisposals.Count} " +
-                              $"retention families={retentions.Count} drained rebases={r.OwnershipRebases}");
-            if (retentions.Count > 0)
-                Console.WriteLine($"[{label}] retentions (a counted reference to a caller's memory outlived the call; not " +
-                                  "judged):\n  " + string.Join("\n  ", retentions.OrderByDescending(k => k.Value.count).Take(40)
-                                      .Select(k => $"{k.Value.count}x {k.Key}  e.g. {k.Value.file}/{k.Value.sampleId}: {k.Value.detail}")));
+                              $"retention families={retentions.Count}");
 
             var known = new List<string>();
             var unknown = new List<string>();
@@ -152,6 +166,23 @@ namespace NumSharp.Tests.Fuzz
             if (unknown.Count > 0)
                 Assert.Fail($"{unknown.Count} over-disposal families — a call disposed, released, under-counted or swapped an " +
                             "array it does not own:\n  " + string.Join("\n  ", unknown.Take(60)));
+
+            var byContract = new List<string>();
+            var forgotten = new List<string>();
+            foreach (var kv in retentions.OrderByDescending(k => k.Value.count))
+            {
+                string line = $"{kv.Value.count}x {kv.Key}  e.g. {kv.Value.file}/{kv.Value.sampleId}: {kv.Value.detail}";
+                if (KnownRetentions.TryGetValue(kv.Key, out var why))
+                    byContract.Add($"{line}  — {why}");
+                else
+                    forgotten.Add(line);
+            }
+            if (byContract.Count > 0)
+                Console.WriteLine($"[{label}] retentions by contract:\n  " + string.Join("\n  ", byContract));
+            if (forgotten.Count > 0)
+                Assert.Fail($"{forgotten.Count} retention families — a call left a counted reference on a caller's array, whose " +
+                            "Dispose then frees nothing (mark the function [NDScoped] or dispose the view it makes; when the " +
+                            "harness made the view, dispose it there):\n  " + string.Join("\n  ", forgotten.Take(60)));
         }
 
         // ---------------------------------------------------------------------------------
@@ -210,47 +241,41 @@ namespace NumSharp.Tests.Fuzz
 
         /// <summary>
         ///     Creates one view of <paramref name="a"/> and parks it in <paramref name="holder"/>: once the caller clears the
-        ///     slot, the undisposed view is garbage whose counted reference stays until a collection finalizes it (the
-        ///     retention an earlier sweep entry leaves on a shared fixture).
+        ///     slot, the undisposed view is garbage whose reference stays counted.
         /// </summary>
         /// <param name="a">The array the view aliases.</param>
         /// <param name="holder">A one-slot array that keeps the view reachable until the caller clears it.</param>
-        /// <remarks>Not inlined, so no local of the caller holds the view: clearing the slot is what makes it garbage,
-        ///     which pins the moment it can first be finalized to AFTER the ledger's baseline counted it.</remarks>
+        /// <returns>A weak reference to the view, which tells when it was collected.</returns>
+        /// <remarks>Not inlined, so no local of the caller holds the view: clearing the slot is what makes it garbage, AFTER
+        ///     the ledger's baseline counted it.</remarks>
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-        private static void ParkView(NDArray a, NDArray[] holder) => holder[0] = a["::2"];
+        private static WeakReference ParkView(NDArray a, NDArray[] holder) => new(holder[0] = a["::2"]);
 
         /// <summary>
-        ///     A dropped reference that an EARLIER undisposed view's finalizer caused (a collection ran after the
-        ///     snapshot) is not reported: the sweep drains, rebases and judges the case's next check instead. This is the
-        ///     flake the catalogue gate had: fixture M carried ~100 views earlier entries left, the measurement's own
-        ///     hygiene collection finalized them inside a later entry, and that entry was blamed (a different one per run).
+        ///     A view an EARLIER call left behind changes nothing when it is collected inside a later call: its reference stays
+        ///     counted, so the later call reads clean. The gate rests on it: a shared fixture may carry such views, and the
+        ///     measurement runs collections of its own.
         /// </summary>
-        /// <exception cref="AssertFailedException">The finalizer's drop was reported, or no rebase happened.</exception>
+        /// <exception cref="AssertFailedException">The collection changed the count, or the later call was blamed.</exception>
         [TestMethod]
         [TestCategory("FuzzMatrix")]
         [TestCategory("ScopeAudit")]
-        public void Ownership_FinalizedEarlierView_IsRebasedNotReported()
+        public void Ownership_CollectedEarlierView_ChangesNoCount()
         {
             var a = OwnershipOperand();
             try
             {
                 var holder = new NDArray[1];
-                ParkView(a, holder);
+                var view = ParkView(a, holder);
                 var ledger = OwnershipLedger.OfPositional(new[] { a });
                 holder[0] = null;             // the view becomes garbage only now, after the baseline counted its reference
-                GcQuiescence.CollectFull();   // finalizes the view inside the "region": its reference is abandoned
-                Assert.IsTrue(ledger.Check().Any(x => x.Kind == OwnershipViolation.ReferenceDropped),
-                    "the planted finalizer drop did not lower the count — the test no longer exercises the race");
-                Assert.IsTrue(ledger.DropMayBeFinalization, "a collection ran since the baseline");
+                GcQuiescence.CollectFull();   // the collection falls inside the "region"
+                Assert.IsFalse(view.IsAlive, "the view was not collected — the test no longer exercises the case");
+                Assert.AreEqual(0, ledger.Check().Count, "a collection must not change a count");
 
                 var acc = new SweepAccumulator();
-                Assert.IsFalse(acc.CheckOwnership("teeth", ledger, "teeth/1", "teeth", "warm"),
-                    "a drop a finalizer explains must not be reported");
-                Assert.AreEqual(1L, acc.OwnershipRebases);
-                Assert.IsFalse(acc.OverDisposals.ContainsKey(("teeth", OwnershipViolation.ReferenceDropped)));
-                Assert.IsFalse(ledger.DropMayBeFinalization, "the rebased baseline follows a full drain");
-                Assert.AreEqual(0, ledger.Check().Count(x => x.IsOverDisposal), "the rebased ledger reads clean");
+                Assert.IsFalse(acc.CheckOwnership("teeth", ledger, "teeth/1", "teeth", "warm"));
+                Assert.AreEqual(0, acc.OverDisposals.Count + acc.Retentions.Count);
             }
             finally
             {
@@ -259,21 +284,18 @@ namespace NumSharp.Tests.Fuzz
         }
 
         /// <summary>
-        ///     A REAL under-count that coincides with a collection is still reported: the first check rebases (it cannot
-        ///     tell the call from a finalizer), the call under-counts again on its next execution, and the check against
-        ///     the drained baseline reports it.
+        ///     An under-count that coincides with a collection is reported at the first check: no collection can explain it.
         /// </summary>
         /// <exception cref="AssertFailedException">The under-count escaped the gate.</exception>
         [TestMethod]
         [TestCategory("FuzzMatrix")]
         [TestCategory("ScopeAudit")]
-        public void Ownership_RealUnderCount_DuringACollection_IsReportedOnTheNextCheck()
+        public void Ownership_UnderCount_DuringACollection_IsReportedAtOnce()
         {
             var a = OwnershipOperand();
-            // Two more counted references, so the two planted releases below never take the count to zero (a release
-            // to zero frees the memory, which is the Released finding, not this one).
-            var v1 = a["::2"];
-            var v2 = a["1::2"];
+            // One more counted reference, so the planted release never takes the count to zero (a release to zero frees the
+            // memory, which is the Released finding, not this one).
+            var view = a["::2"];
             try
             {
                 var ledger = OwnershipLedger.OfPositional(new[] { a });
@@ -281,22 +303,14 @@ namespace NumSharp.Tests.Fuzz
                 a.Storage.InternalArray.Release();     // the warm execution's planted over-release
 
                 var acc = new SweepAccumulator();
-                Assert.IsFalse(acc.CheckOwnership("teeth", ledger, "teeth/2", "teeth", "warm"),
-                    "the first, ambiguous drop is rebased");
-                Assert.AreEqual(1L, acc.OwnershipRebases);
-
-                a.Storage.InternalArray.Release();     // the measured execution under-counts again
-                Assert.IsTrue(acc.CheckOwnership("teeth", ledger, "teeth/2", "teeth", "measured"),
-                    "the recurring under-count must be reported against the drained baseline");
+                Assert.IsTrue(acc.CheckOwnership("teeth", ledger, "teeth/2", "teeth", "warm"), "the under-count must be reported");
                 Assert.IsTrue(acc.OverDisposals.ContainsKey(("teeth", OwnershipViolation.ReferenceDropped)));
 
-                a.Storage.InternalArray.TryAddRef();   // restore the two references the plants took
-                a.Storage.InternalArray.TryAddRef();
+                a.Storage.InternalArray.TryAddRef();   // restore the reference the plant took
             }
             finally
             {
-                v2.Dispose();
-                v1.Dispose();
+                view.Dispose();
                 a.Dispose();
             }
         }
@@ -406,6 +420,32 @@ namespace NumSharp.Tests.Fuzz
                 leaked?.Dispose();
                 a.Dispose();
             }
+        }
+
+        /// <summary>
+        ///     The verdict fails on a retention family that is not in <see cref="KnownRetentions"/> and passes one that is: a
+        ///     function that forgets a view of its operand turns the gate red.
+        /// </summary>
+        /// <exception cref="AssertFailedException">A forgotten view passed, or a contract's one failed.</exception>
+        [TestMethod]
+        [TestCategory("FuzzMatrix")]
+        [TestCategory("ScopeAudit")]
+        public void Ownership_Verdict_FailsAForgottenView()
+        {
+            SweepResult Retaining(string op)
+            {
+                var a = OwnershipOperand();
+                var acc = new SweepAccumulator();
+                var ledger = OwnershipLedger.OfPositional(new[] { a });
+                using (a["1:"])   // the planted retention, alive while the case is checked
+                    acc.CheckOwnership(op, ledger, "teeth/3", "teeth", "warm");
+                a.Dispose();
+                return acc.ToResult(0);
+            }
+
+            AssertNoOverDisposal(Retaining("np.apply_along_axis"), "teeth");
+            var failure = Assert.ThrowsExactly<AssertFailedException>(() => AssertNoOverDisposal(Retaining("np.stack"), "teeth"));
+            StringAssert.Contains(failure.Message, "np.stack");
         }
 
         /// <summary>A call that disposes only its own result reads clean.</summary>

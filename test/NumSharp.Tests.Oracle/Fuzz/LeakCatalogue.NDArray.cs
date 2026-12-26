@@ -141,7 +141,8 @@ namespace NumSharp.Tests.Fuzz
             E(l, "ndarray.SetData", "NDArray row", f =>
             {
                 var t = f.Typed[NPTypeCode.Double];
-                using var row = t.GetData(new[] { 0 }).copy();
+                using var first = t.GetData(new[] { 0 });
+                using var row = first.copy();
                 t.SetData(row, 0);
                 return null;
             });
@@ -166,8 +167,11 @@ namespace NumSharp.Tests.Fuzz
             E(l, "ndarray.GetEnumerator", "walk rows", f =>
             {
                 long n = 0;
-                foreach (var _ in f.M)
+                foreach (var row in f.M)
+                {
+                    ((NDArray)row).Dispose();   // a view per row, the walker's to release
                     n++;
+                }
                 return Box(n);
             });
             E(l, "ndarray.__iter__", "walk rows", f =>
@@ -175,7 +179,10 @@ namespace NumSharp.Tests.Fuzz
                 var e = f.M.__iter__();
                 long n = 0;
                 while (e.MoveNext())
+                {
+                    ((NDArray)e.Current).Dispose();   // a view per row, the walker's to release
                     n++;
+                }
                 return Box(n);
             });
             E(l, "ndarray.__getitem__", "int", f => f.M.__getitem__(1));
@@ -183,7 +190,8 @@ namespace NumSharp.Tests.Fuzz
             E(l, "ndarray.__setitem__", "slice string, same values", f =>
             {
                 var t = f.Typed[NPTypeCode.Double];
-                using var row = t["0"].copy();
+                using var first = t["0"];
+                using var row = first.copy();
                 t.__setitem__("0", row);
                 return null;
             });
@@ -269,27 +277,27 @@ namespace NumSharp.Tests.Fuzz
         {
             // ---- NDArray arithmetic/bitwise/shift, all three overload shapes ----
             E(l, "ndarray.op_Addition", "NDArray+NDArray", f => f.M + f.M);
-            E(l, "ndarray.op_Addition", "NDArray+object", f => f.M + (object)f.V3["0:1"]);
+            E(l, "ndarray.op_Addition", "NDArray+object", f => { using var one = f.V3["0:1"]; return f.M + (object)one; });
             E(l, "ndarray.op_Addition", "object+NDArray", f => (object)f.I + f.I);
             E(l, "ndarray.op_Addition", "array+cast-needing held scalar", f => f.M + f.Zero);
-            E(l, "ndarray.op_Subtraction", "NDArray-NDArray", f => f.M - f.MT.T);
+            E(l, "ndarray.op_Subtraction", "NDArray-NDArray", f => { using var back = f.MT.T; return f.M - back; });
             E(l, "ndarray.op_Subtraction", "object-NDArray", f => (object)f.M - f.M);
             E(l, "ndarray.op_Multiply", "NDArray*NDArray", f => f.MT * f.MT);
             E(l, "ndarray.op_Multiply", "NDArray*object", f => f.M * (object)f.M);
             E(l, "ndarray.op_Division", "NDArray/NDArray", f => f.M / f.M);
             E(l, "ndarray.op_Division", "int true-divide", f => f.I / f.I);
-            E(l, "ndarray.op_Modulus", "NDArray%NDArray", f => f.I % f.I["::-1"]);
+            E(l, "ndarray.op_Modulus", "NDArray%NDArray", f => { using var reversed = f.I["::-1"]; return f.I % reversed; });
             E(l, "ndarray.op_BitwiseAnd", "int&int", f => f.I & f.I);
             E(l, "ndarray.op_BitwiseAnd", "bool&bool", f => f.B & f.B);
             E(l, "ndarray.op_BitwiseOr", "int|int", f => f.I | f.I);
             E(l, "ndarray.op_ExclusiveOr", "int^int", f => f.I ^ f.I);
-            E(l, "ndarray.op_LeftShift", "int<<int", f => f.I << f.I["::-1"]);
+            E(l, "ndarray.op_LeftShift", "int<<int", f => { using var reversed = f.I["::-1"]; return f.I << reversed; });
             E(l, "ndarray.op_LeftShift", "int<<object", f => f.I << (object)f.Zero);
-            E(l, "ndarray.op_RightShift", "int>>int", f => f.I >> f.I["::-1"]);
+            E(l, "ndarray.op_RightShift", "int>>int", f => { using var reversed = f.I["::-1"]; return f.I >> reversed; });
             // ---- NDArray comparisons ----
             E(l, "ndarray.op_Equality", "array==array", f => f.M == f.M);
             E(l, "ndarray.op_Equality", "array==object", f => f.M == (object)f.M);
-            E(l, "ndarray.op_Inequality", "array!=array", f => f.M != f.MT.T);
+            E(l, "ndarray.op_Inequality", "array!=array", f => { using var back = f.MT.T; return f.M != back; });
             E(l, "ndarray.op_LessThan", "array<array", f => f.M < f.M);
             E(l, "ndarray.op_LessThanOrEqual", "array<=array", f => f.M <= f.M);
             E(l, "ndarray.op_GreaterThan", "array>array", f => f.MT > f.MT);

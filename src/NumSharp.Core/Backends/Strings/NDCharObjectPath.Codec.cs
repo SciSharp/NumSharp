@@ -186,7 +186,7 @@ namespace NumSharp.Backends.Strings
         private sealed class CodecWalk : IDisposable
         {
             /// <summary>True for <c>str.encode</c>, false for <c>bytes.decode</c>.</summary>
-            internal readonly bool EncodeMode;
+            private readonly bool EncodeMode;
 
             /// <summary>a's reader (its kind, width, StringDType allocator and NA object).</summary>
             [NDBorrowed] // the driver creates and disposes the readers around the walk
@@ -194,11 +194,11 @@ namespace NumSharp.Backends.Strings
 
             /// <summary>The encoding argument's reader, or null when no encoding is given.</summary>
             [NDBorrowed]
-            internal readonly Operand EncReader;
+            private readonly Operand EncReader;
 
             /// <summary>The errors argument's reader, or null when none is given (or the encoding is not).</summary>
             [NDBorrowed]
-            internal readonly Operand ErrReader;
+            private readonly Operand ErrReader;
 
             /// <summary>The result rows (bytes for encode, code points for decode).</summary>
             internal readonly CodecRows Rows;
@@ -586,7 +586,7 @@ namespace NumSharp.Backends.Strings
         internal sealed class CodecRows : IDisposable
         {
             /// <summary>The number of first elements kept in the arena to choose the width.</summary>
-            internal const int RowSample = 64;
+            private const int RowSample = 64;
 
             /// <summary>The arena: the element being coded (or, while the width is sampled, the first elements back to back).</summary>
             internal readonly NDCodecSink Arena;
@@ -688,7 +688,7 @@ namespace NumSharp.Backends.Strings
             }
 
             /// <summary>The number of elements (the result's size).</summary>
-            internal long Size => _size;
+            private long Size => _size;
 
             /// <summary>
             ///     The first position whose row, written by a store of <paramref name="bytes"/> bytes from its start, could pass

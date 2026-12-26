@@ -121,6 +121,23 @@ namespace NumSharp.Backends
         }
 
         // ---- Composition path (array-valued fills, or non-contiguous in-place targets) ----
+
+        /// <summary>
+        ///     NumPy's three <c>copyto</c> statements over <paramref name="work"/>, for a fill the fused kernel cannot hold (an array,
+        ///     text, a complex number) or a target it cannot walk (copy=False over a view).
+        /// </summary>
+        /// <param name="work">The array written in place.</param>
+        /// <param name="tc">Its dtype.</param>
+        /// <param name="realTc">The dtype of the values replaced (float64 for complex128).</param>
+        /// <param name="nan">The fill of NaN, or null for 0.0.</param>
+        /// <param name="posinf">The fill of +inf, or null for the dtype's largest value.</param>
+        /// <param name="neginf">The fill of -inf, or null for the dtype's smallest value.</param>
+        /// <exception cref="InvalidCastException">A fill that <c>copyto</c> does not cast same_kind into the target, or a scalar of a
+        ///     type that does not convert to a number.</exception>
+        /// <exception cref="IncorrectShapeException">An array fill that does not broadcast into the target.</exception>
+        /// <remarks>Scoped by <c>[NDScoped]</c>: the fills' arrays, the masks and a complex target's parts are released on return,
+        ///     exceptions included; a fill array of the caller's is never disposed.</remarks>
+        [NDScoped]
         private void RunNanToNumComposition(NDArray work, NPTypeCode tc, NPTypeCode realTc,
             object nan, object posinf, object neginf)
         {
@@ -141,17 +158,17 @@ namespace NumSharp.Backends
             }
         }
 
-        // NumPy: copyto(d, nan, where=isnan(d)); copyto(d, maxf, where=isposinf(d)); copyto(d, minf,
-        // where=isneginf(d)). The three masks are disjoint, so evaluating each fresh is equivalent to
-        // NumPy pre-computing all three on the original values.
+        // NumPy finds the three masks first and then runs copyto(d, nan, where=idx_nan), copyto(d, maxf, where=idx_posinf) and
+        // copyto(d, minf, where=idx_neginf): a fill may be an infinity itself, which the next one must leave alone.
         private static void NanToNumReplaceInto(NDArray dest, NDArray nanArr, NDArray posArr, NDArray negArr)
         {
             // np.copyto at its default level (same_kind) and np.isnan / np.isposinf / np.isneginf as the operand's engine
             // members, with the arguments those facades pass (np.isposinf / np.isneginf ask for the bool loop).
             var engine = dest.TensorEngine;
-            UnmanagedStorage.Copyto(dest, nanArr, NPY_CASTING.NPY_SAME_KIND_CASTING, engine.IsNan(dest));
-            UnmanagedStorage.Copyto(dest, posArr, NPY_CASTING.NPY_SAME_KIND_CASTING, engine.IsPosInf(dest, typeof(bool), null, null));
-            UnmanagedStorage.Copyto(dest, negArr, NPY_CASTING.NPY_SAME_KIND_CASTING, engine.IsNegInf(dest, typeof(bool), null, null));
+            NDArray isNaN = engine.IsNan(dest), isPosInf = engine.IsPosInf(dest, typeof(bool), null, null), isNegInf = engine.IsNegInf(dest, typeof(bool), null, null);
+            UnmanagedStorage.Copyto(dest, nanArr, NPY_CASTING.NPY_SAME_KIND_CASTING, isNaN);
+            UnmanagedStorage.Copyto(dest, posArr, NPY_CASTING.NPY_SAME_KIND_CASTING, isPosInf);
+            UnmanagedStorage.Copyto(dest, negArr, NPY_CASTING.NPY_SAME_KIND_CASTING, isNegInf);
         }
 
         /// <summary>
@@ -204,8 +221,11 @@ namespace NumSharp.Backends
             if (a.GetTypeCode == NPTypeCode.String)
                 return NewArray(NPTypeCode.Boolean, new Shape(a.Shape.dimensions, copy: false), true);
 
+            // The zeros of imag(x) are laid out like x in one of two orders (PyArray_ISFORTRAN), and == keeps theirs.
             if (a.GetTypeCode != NPTypeCode.Complex)
-                return NDArray.ones(new Shape(a.Shape.dimensions, copy: false), NPTypeCode.Boolean);
+                return NDArray.ones(a.Shape.IsFContiguous && !a.Shape.IsContiguous
+                    ? new Shape(a.Shape.dimensions, 'F', copy: false)
+                    : new Shape(a.Shape.dimensions, copy: false), NPTypeCode.Boolean);
 
             // Complex: the imaginary lane (a strided float64 view via np.imag) compared to zero.
             // IEEE `==` gives NumPy's semantics exactly: -0.0 == 0 (real), NaN/Inf != 0 (not real).
@@ -213,7 +233,6 @@ namespace NumSharp.Backends
         }
 
         /// <inheritdoc />
-        [NDScoped] // reclaims the np.imag view and the Scalar(0) temp the complex branch hands to np.not_equal
         public override NDArray Iscomplex(NDArray a)
         {
             if (a is null)
@@ -227,17 +246,18 @@ namespace NumSharp.Backends
             {
                 // NumPy returns `res[()]` of `res = zeros(shape, bool)`: for an array that is a VIEW of the fresh buffer
                 // (flags.owndata false), for a 0-d input the scalar; the view takes its own reference on the buffer.
-                var res = NewArray(NPTypeCode.Boolean, new Shape(a.Shape.dimensions, copy: false), true);
-                if (res.ndim == 0)
-                    return res;
-                var view = new NDArray(res.Storage.Alias(res.Shape));
-                res.Dispose();
-                return view;
+                // Build the owner storage directly. Only the returned wrapper needs
+                // an ARC reference. The alias retains the owner as its base.
+                var owner = GetStorage(DType.Boolean);
+                owner.Allocate(a.Shape.AsClean(), DType.Boolean, fillZeros: true);
+                return new NDArray(a.ndim == 0 ? owner : owner.Alias(owner.Shape));
             }
 
             // Complex: the imaginary lane (a strided float64 view via np.imag) compared to zero.
             // IEEE `!=` gives NumPy's semantics exactly: -0.0 != 0 is False, NaN/Inf != 0 is True.
-            return NotEqual(NDArray.imag_(a), NewScalar(0d));
+            using var imaginary = NDArray.imag_(a);
+            using var zero = NewScalar(0d);
+            return NotEqual(imaginary, zero);
         }
 
         /// <summary>

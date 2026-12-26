@@ -119,7 +119,8 @@ namespace NumSharp
             private readonly bool _writeable;
             private readonly NPY_ORDER _order;
 
-            internal NDRefIter(NDArray op, bool writeable, char order)
+            /// <summary>Iterate by reference in the given order, using memory order by default.</summary>
+            public NDRefIter(NDArray op, bool writeable = false, char order = 'K')
             {
                 TypedIterHelpers.Validate<T>(op, writeable, nameof(op));
                 _op = op;
@@ -229,7 +230,8 @@ namespace NumSharp
             private readonly bool _writeable;
             private readonly NPY_ORDER _order;
 
-            internal NDChunkIter(NDArray op, bool writeable, char order)
+            /// <summary>Iterate contiguous spans in the given order. Each inner loop must have unit stride.</summary>
+            public NDChunkIter(NDArray op, bool writeable = false, char order = 'K')
             {
                 TypedIterHelpers.Validate<T>(op, writeable, nameof(op));
                 _op = op;

@@ -82,7 +82,7 @@ namespace NumSharp.Tests.Lifetime
 
             using (var outer = NDScope.Open())
             {
-                Assert.AreSame(outer, NDScope.Current, "the opening thread's scope is current here");
+                Assert.AreSame(outer, CoreTestAccess.CurrentScope, "the opening thread's scope is current here");
                 var mainTemp = np.arange(10);                         // tracked by outer
                 Assert.AreSame(outer, mainTemp.TrackingScope);
 
@@ -90,7 +90,7 @@ namespace NumSharp.Tests.Lifetime
                 {
                     try
                     {
-                        workerSawAScope = NDScope.Current != null;    // MUST be false — its own thread-static
+                        workerSawAScope = CoreTestAccess.CurrentScope != null;    // MUST be false — its own thread-static
                         workerArray = np.arange(5);                   // built off-main -> not tracked by outer
                     }
                     catch (Exception e) { workerError = e; }
@@ -125,23 +125,23 @@ namespace NumSharp.Tests.Lifetime
                 for (int i = 0; i < Iterations; i++)
                 {
                     using var mine = NDScope.Open();
-                    if (!ReferenceEquals(NDScope.Current, mine)) Interlocked.Increment(ref errors);
+                    if (!ReferenceEquals(CoreTestAccess.CurrentScope, mine)) Interlocked.Increment(ref errors);
                     var temp = np.arange(4 + t);
                     if (!ReferenceEquals(temp.TrackingScope, mine)) Interlocked.Increment(ref errors);
 
                     using (var inner = NDScope.Open())
                     {
-                        if (!ReferenceEquals(NDScope.Current, inner)) Interlocked.Increment(ref errors);
+                        if (!ReferenceEquals(CoreTestAccess.CurrentScope, inner)) Interlocked.Increment(ref errors);
                         var t2 = np.arange(3);
                         if (!ReferenceEquals(t2.TrackingScope, inner)) Interlocked.Increment(ref errors);
                     }
 
-                    if (!ReferenceEquals(NDScope.Current, mine)) Interlocked.Increment(ref errors);   // inner popped back to mine
+                    if (!ReferenceEquals(CoreTestAccess.CurrentScope, mine)) Interlocked.Increment(ref errors);   // inner popped back to mine
                 }
             });
 
             Assert.AreEqual(0L, errors, "each thread must see only its own scope stack while all threads run concurrently");
-            Assert.IsNull(NDScope.Current, "no scope leaks onto the calling thread after the parallel region");
+            Assert.IsNull(CoreTestAccess.CurrentScope, "no scope leaks onto the calling thread after the parallel region");
         }
 
         // ------------------------------------------------------ cross-thread hand-off + receiver Attach

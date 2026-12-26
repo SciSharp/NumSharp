@@ -256,71 +256,30 @@ namespace NumSharp
                 case NPTypeCode.Boolean:
                     throw new TypeError("arange() is only supported for booleans when the result has at most length 2.");
                 case NPTypeCode.SByte:
-                {
-                    var b = (sbyte*)buffer;
-                    sbyte start = b[0], delta = unchecked((sbyte)(b[1] - start));
-                    for (long i = 2; i < length; i++)
-                        b[i] = unchecked((sbyte)(start + i * delta));
+                    Backends.Kernels.RangeFill.Integers((sbyte*)buffer, length);
                     return true;
-                }
                 case NPTypeCode.Byte:
-                {
-                    byte start = buffer[0], delta = unchecked((byte)(buffer[1] - start));
-                    for (long i = 2; i < length; i++)
-                        buffer[i] = unchecked((byte)(start + i * delta));
+                    Backends.Kernels.RangeFill.Integers((byte*)buffer, length);
                     return true;
-                }
                 case NPTypeCode.Int16:
-                {
-                    var b = (short*)buffer;
-                    short start = b[0], delta = unchecked((short)(b[1] - start));
-                    for (long i = 2; i < length; i++)
-                        b[i] = unchecked((short)(start + i * delta));
+                    Backends.Kernels.RangeFill.Integers((short*)buffer, length);
                     return true;
-                }
                 case NPTypeCode.UInt16:
-                case NPTypeCode.Char: // NumSharp's char is the uint16 lane: NumPy's USHORT_fill
-                {
-                    var b = (ushort*)buffer;
-                    ushort start = b[0], delta = unchecked((ushort)(b[1] - start));
-                    for (long i = 2; i < length; i++)
-                        b[i] = unchecked((ushort)(start + i * delta));
+                case NPTypeCode.Char:
+                    Backends.Kernels.RangeFill.Integers((ushort*)buffer, length);
                     return true;
-                }
                 case NPTypeCode.Int32:
-                {
-                    var b = (int*)buffer;
-                    int start = b[0], delta = unchecked(b[1] - start);
-                    for (long i = 2; i < length; i++)
-                        b[i] = unchecked((int)(start + i * delta));
+                    Backends.Kernels.RangeFill.Integers((int*)buffer, length);
                     return true;
-                }
                 case NPTypeCode.UInt32:
-                {
-                    // C promotes npy_uint against the 64-bit npy_intp to a SIGNED 64-bit product (every uint32 fits).
-                    var b = (uint*)buffer;
-                    uint start = b[0], delta = unchecked(b[1] - start);
-                    for (long i = 2; i < length; i++)
-                        b[i] = unchecked((uint)(start + i * (long)delta));
+                    Backends.Kernels.RangeFill.Integers((uint*)buffer, length);
                     return true;
-                }
                 case NPTypeCode.Int64:
-                {
-                    var b = (long*)buffer;
-                    long start = b[0], delta = unchecked(b[1] - start);
-                    for (long i = 2; i < length; i++)
-                        b[i] = unchecked(start + i * delta);
+                    Backends.Kernels.RangeFill.Integers((long*)buffer, length);
                     return true;
-                }
                 case NPTypeCode.UInt64:
-                {
-                    // C converts npy_intp to npy_ulonglong (the unsigned type of the same rank wins): modular arithmetic.
-                    var b = (ulong*)buffer;
-                    ulong start = b[0], delta = unchecked(b[1] - start);
-                    for (long i = 2; i < length; i++)
-                        b[i] = unchecked(start + (ulong)i * delta);
+                    Backends.Kernels.RangeFill.Integers((ulong*)buffer, length);
                     return true;
-                }
                 case NPTypeCode.Half:
                 {
                     // HALF_fill: the progression in float32, each element rounded to float16.
@@ -332,21 +291,17 @@ namespace NumSharp
                     return true;
                 }
                 case NPTypeCode.Single:
-                {
-                    var b = (float*)buffer;
-                    float start = b[0], delta = b[1];
-                    delta -= start;
-                    for (long i = 2; i < length; i++)
-                        b[i] = start + i * delta;
+                    Backends.Kernels.RangeFill.Real((float*)buffer, length);
                     return true;
-                }
                 case NPTypeCode.Double:
                 {
+                    // Unit-step arange can start the vector stores at the
+                    // aligned base. Do not replace a supplied negative zero.
                     var b = (double*)buffer;
-                    double start = b[0], delta = b[1];
-                    delta -= start;
-                    for (long i = 2; i < length; i++)
-                        b[i] = start + i * delta;
+                    if (length >= 64 && BitConverter.DoubleToInt64Bits(b[0]) == 0 && b[1] == 1.0)
+                        Backends.Kernels.RangeFill.ScaledIndices(b, 0, length, 1.0);
+                    else
+                        Backends.Kernels.RangeFill.Real(b, length);
                     return true;
                 }
                 case NPTypeCode.Complex:

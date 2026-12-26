@@ -435,15 +435,15 @@ namespace NumSharp.Tests.View
             // With readonly struct, hashcode is computed at construction time
             var a = Shape.Vector(5);
             var b = new Shape(5);
-            a._hashCode.Should().Be(b._hashCode);
+            a.GetHashCode().Should().Be(b.GetHashCode());
 
             a = Shape.Matrix(5, 10);
             b = new Shape(5, 10);
-            a._hashCode.Should().Be(b._hashCode);
+            a.GetHashCode().Should().Be(b.GetHashCode());
 
             a = new Shape(3, 3, 3);
             b = new Shape(3, 3, 3);
-            a._hashCode.Should().Be(b._hashCode);
+            a.GetHashCode().Should().Be(b.GetHashCode());
         }
 
         [TestMethod]

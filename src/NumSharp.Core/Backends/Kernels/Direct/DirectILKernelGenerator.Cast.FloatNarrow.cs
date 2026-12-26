@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
@@ -51,7 +52,7 @@ namespace NumSharp.Backends.Kernels
         /// float|double -&gt; {i8,u8,i16,u16,char}, or null if the pair isn't a
         /// float-&gt;narrow-int cast. Bit-exact with <see cref="Converts"/>.
         /// </summary>
-        internal static unsafe CastKernel TryGetFloatToNarrowIntKernel(NPTypeCode srcType, NPTypeCode dstType)
+        private static unsafe CastKernel TryGetFloatToNarrowIntKernel(NPTypeCode srcType, NPTypeCode dstType)
         {
             if (srcType == NPTypeCode.Single)
             {
@@ -191,6 +192,7 @@ namespace NumSharp.Backends.Kernels
         // Converts call (and the matched store width) differs.
         // -----------------------------------------------------------------
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastSingleToSByteContig(void* s, void* d, long n)
         {
             float* src = (float*)s; sbyte* dst = (sbyte*)d;
@@ -198,6 +200,7 @@ namespace NumSharp.Backends.Kernels
             for (; i < n; i++) dst[i] = Converts.ToSByte(src[i]);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastSingleToByteContig(void* s, void* d, long n)
         {
             float* src = (float*)s; byte* dst = (byte*)d;
@@ -205,6 +208,7 @@ namespace NumSharp.Backends.Kernels
             for (; i < n; i++) dst[i] = Converts.ToByte(src[i]);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastSingleToInt16Contig(void* s, void* d, long n)
         {
             float* src = (float*)s; short* dst = (short*)d;
@@ -212,6 +216,7 @@ namespace NumSharp.Backends.Kernels
             for (; i < n; i++) dst[i] = Converts.ToInt16(src[i]);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastSingleToUInt16Contig(void* s, void* d, long n)
         {
             float* src = (float*)s; ushort* dst = (ushort*)d;
@@ -219,6 +224,7 @@ namespace NumSharp.Backends.Kernels
             for (; i < n; i++) dst[i] = Converts.ToUInt16(src[i]);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastSingleToCharContig(void* s, void* d, long n)
         {
             float* src = (float*)s; char* dst = (char*)d;
@@ -226,6 +232,7 @@ namespace NumSharp.Backends.Kernels
             for (; i < n; i++) dst[i] = Converts.ToChar(src[i]);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastDoubleToSByteContig(void* s, void* d, long n)
         {
             double* src = (double*)s; sbyte* dst = (sbyte*)d;
@@ -233,6 +240,7 @@ namespace NumSharp.Backends.Kernels
             for (; i < n; i++) dst[i] = Converts.ToSByte(src[i]);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastDoubleToByteContig(void* s, void* d, long n)
         {
             double* src = (double*)s; byte* dst = (byte*)d;
@@ -240,6 +248,7 @@ namespace NumSharp.Backends.Kernels
             for (; i < n; i++) dst[i] = Converts.ToByte(src[i]);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastDoubleToInt16Contig(void* s, void* d, long n)
         {
             double* src = (double*)s; short* dst = (short*)d;
@@ -247,6 +256,7 @@ namespace NumSharp.Backends.Kernels
             for (; i < n; i++) dst[i] = Converts.ToInt16(src[i]);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastDoubleToUInt16Contig(void* s, void* d, long n)
         {
             double* src = (double*)s; ushort* dst = (ushort*)d;
@@ -254,6 +264,7 @@ namespace NumSharp.Backends.Kernels
             for (; i < n; i++) dst[i] = Converts.ToUInt16(src[i]);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastDoubleToCharContig(void* s, void* d, long n)
         {
             double* src = (double*)s; char* dst = (char*)d;
@@ -518,7 +529,7 @@ namespace NumSharp.Backends.Kernels
         /// Returns the strided <see cref="StridedCastKernel"/> for float|double -&gt;
         /// {i8,u8,i16,u16,char}, or null. Bit-exact with the contiguous kernels.
         /// </summary>
-        internal static unsafe StridedCastKernel TryGetFloatToNarrowIntStridedKernel(NPTypeCode srcType, NPTypeCode dstType)
+        private static unsafe StridedCastKernel TryGetFloatToNarrowIntStridedKernel(NPTypeCode srcType, NPTypeCode dstType)
         {
             if (srcType == NPTypeCode.Single)
             {
@@ -573,6 +584,7 @@ namespace NumSharp.Backends.Kernels
         private static unsafe void StridedDoubleToChar(void* s, void* d, long* ss, long* ds, long* sh, int nd)
         { if (UseFusedGather(ss, ds, nd)) FusedGatherDoubleToShort(s, d, ss, ds, sh, nd); else StridedNarrowDriver(s, d, ss, ds, sh, nd, 8, 2, &BulkDoubleToShortV, &ConvDoubleToChar); }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void StridedNarrowDriver(
             void* srcV, void* dstV, long* srcStrides, long* dstStrides, long* shape, int ndim,
             int srcSize, int dstSize,

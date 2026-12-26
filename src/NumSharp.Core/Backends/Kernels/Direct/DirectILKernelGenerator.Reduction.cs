@@ -1077,9 +1077,12 @@ namespace NumSharp.Backends.Kernels
         }
 
         /// <summary>
-        /// Load one for a type.
+        /// Emits the number 1 as a value of a dtype: the start of a product, the numerator of a reciprocal.
         /// </summary>
-        private static void EmitLoadOne(ILGenerator il, NPTypeCode type)
+        /// <param name="il">The IL stream; the value is left on its stack.</param>
+        /// <param name="type">The dtype.</param>
+        /// <exception cref="NotSupportedException"><paramref name="type"/> is not one of the 15 element dtypes.</exception>
+        internal static void EmitLoadOne(ILGenerator il, NPTypeCode type)
         {
             switch (type)
             {
@@ -1556,7 +1559,7 @@ namespace NumSharp.Backends.Kernels
                     }
                     else if (type == NPTypeCode.Complex)
                     {
-                        il.EmitCall(OpCodes.Call, CachedMethods.ComplexOpMultiply, null);
+                        il.EmitCall(OpCodes.Call, CachedMethods.ComplexTextbookMultiply, null);
                     }
                     else if (type == NPTypeCode.Half)
                     {

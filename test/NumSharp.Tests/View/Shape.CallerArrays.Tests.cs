@@ -377,7 +377,7 @@ namespace NumSharp.Tests.View
                 kept.bufferSize.Should().Be(copied.bufferSize, because);
                 kept.offset.Should().Be(copied.offset, because);
                 kept._flags.Should().Be(copied._flags, because);
-                kept._hashCode.Should().Be(copied._hashCode, because);
+                kept.GetHashCode().Should().Be(copied.GetHashCode(), because);
                 kept.IsScalar.Should().Be(copied.IsScalar, because);
             }
 

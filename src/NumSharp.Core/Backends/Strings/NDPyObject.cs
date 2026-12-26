@@ -447,7 +447,9 @@ namespace NumSharp.Backends.Strings
                 case byte or ushort or uint or ulong:
                 {
                     ulong v = Convert.ToUInt64(obj, CultureInfo.InvariantCulture);
-                    return (new Part(true, v, v), 0);
+                    // The float view rounds once, like Python's float(int): .NET 8's own (double)ulong rounds twice
+                    // from 2^63 on.
+                    return (new Part(true, v, Converts.ToDouble(v)), 0);
                 }
                 case Complex z:
                     return (FloatPart(z.Real), z.Imaginary);

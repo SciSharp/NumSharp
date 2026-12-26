@@ -141,6 +141,90 @@ public class np_quantile_family_QKinds_Tests
     }
 
     /// <summary>
+    ///     A strong 0-d q over data with a NaN: the answer is that NaN, <c>arr[-1]</c>, in the DATA's dtype and with its bits, a
+    ///     signalling one's too. Where the result has an axis, where an out receives it, and where the interpolation makes the
+    ///     NaN (<c>inf - inf</c>), the dtype is the interpolation's (probed 2.5.4).
+    /// </summary>
+    [TestMethod]
+    public void ArrayQ_OverDataWithANaN_AnswersInTheDataDtype()
+    {
+        using var half = np.array(0.5);
+        using var halfSingle = np.array(0.5f);
+        using var one = np.array(1L);
+        foreach (var (data, expected) in new[]
+                 {
+                     (Bits(One, 0x7fc00000, Two), "0000C07F"), (Bits(One, Two, 0x7fc00001), "0100C07F"), (Bits(0x7f800001, One, Two), "0100807F"), (Bits(One, 0xffc00000), "0000C0FF"),
+                 })
+            foreach (var q in new[] { half, one })
+                foreach (string method in new[] { "linear", "hazen" })
+                {
+                    Text(np.quantile(data, q, method: method)).Should().Be($"float32 () {expected}", method);
+                    Text(np.quantile(data, q, 0, method: method)).Should().Be($"float32 () {expected}", method);
+                    Text(np.quantile(data, q, keepdims: true, method: method)).Should().Be($"float32 (1) {expected}", method);
+                    Text(np.percentile(data, q * 100, method: method)).Should().Be($"float32 () {expected}", method);
+                }
+
+        Text(np.quantile(Bits(Inf, Inf | 0x80000000), half)).Should().Be("float64 () " + HostCpu.DefaultNaN64Hex.ToUpperInvariant(), "inf - inf generates the host's default NaN");
+        Text(np.quantile(Bits(One, Two), half)).Should().Be("float64 () 000000000000F83F");
+        using var halves = np.array(new ushort[] { 0x3c00, 0x7e00 }).view(np.float16);
+        Text(np.quantile(halves, half)).Should().Be("float16 () 007E");
+        Text(np.quantile(halves, halfSingle)).Should().Be("float16 () 007E", "a float32 q makes float32 of numbers");
+        np.quantile(np.array(new[] { 1.0, 2 }).astype(np.float16), halfSingle).typecode.Should().Be(NPTypeCode.Single);
+
+        using var rows = np.stack(new[] { Bits(One, 0x7fc00000), Bits(One, Two) });
+        Text(np.quantile(rows, half, 1)).Should().Be("float64 (2) 000000000000F87F000000000000F83F", "a result with an axis is written into");
+        Text(np.quantile(rows, half, new[] { 0, 1 })).Should().Be("float32 () 0000C07F");
+        Text(np.quantile(rows, np.array(new[] { 0.5 }))).Should().Be("float64 (1) 000000000000F87F");
+        using var into = np.array(7.0);
+        np.quantile(rows, half, @out: into).Should().BeSameAs(into);
+        double.IsNaN((double)into).Should().BeTrue();
+    }
+
+    private const uint One = 0x3f800000, Two = 0x40000000, Inf = 0x7f800000;   // float32's bits
+
+    /// <summary>A float32 array of given bits.</summary>
+    /// <param name="bits">The elements' bits.</param>
+    /// <returns>The array.</returns>
+    private static NDArray Bits(params uint[] bits) => np.array(bits).view(np.float32);
+
+    /// <summary>What an answer is: dtype, shape and bytes.</summary>
+    /// <param name="r">The answer.</param>
+    /// <returns>The text.</returns>
+    private static string Text(NDArray r)
+    {
+        using var dense = r.copy();
+        return $"{r.dtype} ({string.Join(",", r.shape)}) {Convert.ToHexString(dense.tobytes())}";
+    }
+
+    /// <summary>
+    ///     Regression pin (fixed 2026-12-23; a part of parity QB-18): a slice with a NaN answers with that element, <c>arr[-1]</c>.
+    ///     In the data's dtype it keeps every bit, a signalling NaN's too; into another dtype it is converted, which quiets it (probed
+    ///     2.5.4). The kernel carried it as a float64, there and back.
+    /// </summary>
+    [TestMethod]
+    public void NaNOfTheData_KeepsItsBits()
+    {
+        using var single = Bits(0xff800789);
+        using var row = Bits(One, Two, 0x7f800001);
+        using var two = np.stack(new[] { row, row });
+        using var halves = np.array(new ushort[] { 0x3c00, 0x4000, 0x7c01 }).view(np.float16);
+        Text(np.median(single)).Should().Be("float32 () 890780FF");
+        Text(np.median(two, 1)).Should().Be("float32 (2) 0100807F0100807F");
+        Text(np.median(halves)).Should().Be("float16 () 017C");
+        foreach (string method in new[] { "linear", "lower", "nearest", "weibull" })
+        {
+            Text(np.quantile(row, 0.5, method: method)).Should().Be("float32 () 0100807F", method);
+            Text(np.percentile(two, 50, 1, method: method)).Should().Be("float32 (2) 0100807F0100807F", method);
+            Text(np.quantile(row, np.array(new[] { 0.5f }), method: method)).Should().Be("float32 (1) 0100807F", method);
+            Text(np.quantile(halves, 0.5, method: method)).Should().Be("float16 () 017C", method);
+        }
+
+        Text(np.quantile(two, np.array(0.5), 1)).Should().Be("float64 (2) 000000200000F87F000000200000F87F", "float64 is another dtype");
+        Text(np.quantile(Bits(One, 0x7f800001, 0x7fc00002), 0.5)).Should().Be("float32 () 0200C07F", "the partition decides which of two");
+        Text(np.quantile(Bits(One, 0x7fc00002, 0x7f800001), 0.5)).Should().Be("float32 () 0100807F", "the partition decides which of two");
+    }
+
+    /// <summary>
     ///     The nan forms' all-NaN slice answers in the data's dtype and <c>np.apply_along_axis</c> allocates from the FIRST
     ///     slice: float32 data with a strong q gives float32 when the first row is all NaN, float64 when another row is.
     /// </summary>

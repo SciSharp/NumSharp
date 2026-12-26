@@ -114,7 +114,7 @@ namespace NumSharp.Backends.Strings
         ///     float (and decimal) 32; complex 64.</returns>
         /// <remarks>Delegates to <see cref="ToStringCastingImpl.RequiredLength"/>, the table the descriptor resolution
         ///     uses, so the cast width and the promotion width cannot drift apart.</remarks>
-        internal static int RequiredWidth(NPTypeCode tc) => (int)ToStringCastingImpl.RequiredLength(DType.From(tc));
+        private static int RequiredWidth(NPTypeCode tc) => (int)ToStringCastingImpl.RequiredLength(DType.From(tc));
 
         // ---------------------------------------------------------------------------------------------
         // Formatting one canonical value

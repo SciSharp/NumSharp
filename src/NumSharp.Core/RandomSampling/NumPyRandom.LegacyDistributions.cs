@@ -1094,10 +1094,10 @@ namespace NumSharp
         private readonly struct LegacyHruaSetup
         {
             /// <summary><c>min(good, bad)</c>.</summary>
-            internal readonly long Mingoodbad;
+            private readonly long Mingoodbad;
 
             /// <summary><c>max(good, bad)</c>.</summary>
-            internal readonly long Maxgoodbad;
+            private readonly long Maxgoodbad;
 
             /// <summary><c>min(sample, popsize - sample)</c>.</summary>
             internal readonly long M;

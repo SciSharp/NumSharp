@@ -7,6 +7,8 @@ using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 using System.Threading;
 using NumSharp.Backends.Unmanaged.Pooling;
 using NumSharp.Unmanaged.Memory;
@@ -26,13 +28,9 @@ namespace NumSharp.Backends.Unmanaged
         /// </summary>
         /// <param name="count">The length in objects of <typeparamref name="T"/> and not in bytes.</param>
         /// <remarks>
-        ///     Does claim ownership since allocation is publicly. Routes through
-        ///     <see cref="SizeBucketedBufferPool.Take"/> so recently-freed
-        ///     buffers of matching size are reused — eliminates the
-        ///     ~500 µs first-touch / kernel-mode page-fault cost for the
-        ///     dominant element-wise binary-op output allocation pattern,
-        ///     which lets routed binary ops cross from NumPy-parity into
-        ///     NumPy-better territory.
+        ///     Owns uninitialized storage. Below the bucket limit, take from the ordinary pool.
+        ///     Larger results can reuse the single bounded slot shared with fills and matrices.
+        ///     Neither route promises zeroes. Only the last owner returns the storage.
         /// </remarks>
         [MethodImpl(Optimize)]
         public UnmanagedMemoryBlock(long count)
@@ -41,10 +39,20 @@ namespace NumSharp.Backends.Unmanaged
             // so the corruption is silent. See AllocationGuard.
             AllocationGuard.CheckElementCount(count, InfoOf<T>.Size);
             var bytes = BytesCount = count * InfoOf<T>.Size;
-            var ptr = SizeBucketedBufferPool.Take(bytes);
-            _disposer = new Disposer(ptr, bytes);
-            Address = (T*)ptr;
             Count = count;
+            if (bytes >= SizeBucketedBufferPool.MaxPoolableBytes && bytes <= SizeBucketedBufferPool.MaxFilledBytes &&
+                !SizeBucketedBufferPool.GuardPagesEnabled)
+            {
+                var ptr = SizeBucketedBufferPool.TakeFilled(bytes);
+                Address = (T*)ptr;
+                _disposer = new OwningDisposer(ptr, bytes, Disposer.AllocationType.Filled);
+            }
+            else
+            {
+                var ptr = SizeBucketedBufferPool.Take(bytes);
+                Address = (T*)ptr;
+                _disposer = new OwningDisposer(ptr, bytes);
+            }
         }
 
         /// <summary>
@@ -104,7 +112,7 @@ namespace NumSharp.Backends.Unmanaged
         {
             Count = count;
             BytesCount = InfoOf<T>.Size * count;
-            _disposer = new Disposer(dispose); // Caller tracks pressure for their allocation
+            _disposer = new OwningDisposer(dispose); // Caller tracks pressure for their allocation
             Address = start;
         }
 
@@ -120,7 +128,7 @@ namespace NumSharp.Backends.Unmanaged
             Count = count;
             BytesCount = InfoOf<T>.Size * count;
             Address = (T*)handle.AddrOfPinnedObject();
-            _disposer = new Disposer(handle);
+            _disposer = new OwningDisposer(handle);
         }
 
         /// <summary>
@@ -136,18 +144,76 @@ namespace NumSharp.Backends.Unmanaged
             Count = count;
             BytesCount = InfoOf<T>.Size * count;
             Address = (T*)handle.AddrOfPinnedObject();
-            _disposer = new Disposer(dispose);
+            _disposer = new OwningDisposer(dispose);
         }
 
-        /// <summary>
-        ///
-        /// </summary>
-        /// <param name="count">The length in objects of <typeparamref name="T"/> and not in bytes.</param>
-        /// <param name="fill"></param>
-        [MethodImpl(OptimizeAndInline)]
-        public UnmanagedMemoryBlock(long count, T fill) : this(count)
+        // For matrix constructors that can exploit untouched pages on a miss. The caller
+        // must initialize the entire buffer on a hit, exactly as for a scalar fill.
+        internal UnmanagedMemoryBlock(long count, out bool zeroed)
         {
-            Fill(fill, 0, count);
+            AllocationGuard.CheckElementCount(count, InfoOf<T>.Size);
+            Count = count;
+            BytesCount = count * InfoOf<T>.Size;
+            var ptr = SizeBucketedBufferPool.TakeMatrix(BytesCount, out zeroed);
+            Address = (T*)ptr;
+            _disposer = new OwningDisposer(ptr, BytesCount, Disposer.AllocationType.Filled);
+        }
+
+        /// <summary>Allocate a dense buffer containing the same converted value in every element.</summary>
+        /// <param name="count">The length in elements.</param>
+        /// <param name="fill">The converted element to store in each slot, including its exact bit pattern.</param>
+        [MethodImpl(Optimize)]
+        public UnmanagedMemoryBlock(long count, T fill)
+        {
+            AllocationGuard.CheckElementCount(count, InfoOf<T>.Size);
+            long bytes = count * InfoOf<T>.Size;
+            // Check the converted element's representation. Equality would erase -0.0, complex
+            // component signs, and Decimal's sign and scale. Below the cutoff reuse warm pages.
+            if (bytes >= SizeBucketedBufferPool.MaxPoolableBytes &&
+                new ReadOnlySpan<byte>(&fill, sizeof(T)).IndexOfAnyExcept((byte)0) < 0)
+            {
+                this = AllocateZeroed(count);
+                return;
+            }
+            this = new UnmanagedMemoryBlock<T>(count);
+            FillNew(fill);
+        }
+
+        // Every dense layout has the same physical fill. Stream whole cache lines only on aligned
+        // buffers beyond the crossover. The span path also covers guard pages and other architectures.
+        [MethodImpl(Optimize)]
+        private void FillNew(T value)
+        {
+            T* dst = Address;
+            long remaining = Count;
+            if (sizeof(T) == 1 && remaining <= uint.MaxValue)
+            {
+                if (remaining > 0)
+                    Unsafe.InitBlockUnaligned(dst, Unsafe.As<T, byte>(ref value), (uint)remaining);
+                return;
+            }
+            if (Avx.IsSupported && BytesCount >= SizeBucketedBufferPool.StreamingFillBytes &&
+                (sizeof(T) is 2 or 4 or 8 or 16) && ((nuint)dst & 63) == 0)
+            {
+                Vector256<byte> pattern = default;
+                new Span<T>(&pattern, 32 / sizeof(T)).Fill(value);
+                long end = BytesCount & ~63L;
+                for (long i = 0; i < end; i += 64)
+                {
+                    Avx.StoreAlignedNonTemporal((byte*)dst + i, pattern);
+                    Avx.StoreAlignedNonTemporal((byte*)dst + i + 32, pattern);
+                }
+                Sse.StoreFence();
+                dst = (T*)((byte*)dst + end);
+                remaining -= end / sizeof(T);
+            }
+            while (remaining > 0)
+            {
+                int n = (int)Math.Min(remaining, int.MaxValue);
+                new Span<T>(dst, n).Fill(value);
+                dst += n;
+                remaining -= n;
+            }
         }
 
         /// <summary>
@@ -199,14 +265,14 @@ namespace NumSharp.Backends.Unmanaged
                 var vptr = OsVirtualMemory.Alloc(bytes);
                 if (vptr != IntPtr.Zero)
                 {
-                    _disposer = new Disposer(vptr, bytes, virtualAlloc: true);
+                    _disposer = new OwningDisposer(vptr, bytes, virtualAlloc: true);
                     Address = (T*)vptr;
                     return;
                 }
             }
 
             var ptr = SizeBucketedBufferPool.TakeZeroed(bytes);
-            _disposer = new Disposer(ptr, bytes);
+            _disposer = new OwningDisposer(ptr, bytes);
             Address = (T*)ptr;
         }
 
@@ -722,6 +788,8 @@ namespace NumSharp.Backends.Unmanaged
         /// <summary>
         ///     Fills the contents of this span with the given value.
         /// </summary>
+        /// <param name="value">What every element becomes, however many there are (until 2026-12 a block of 2^32 elements or more was
+        ///     filled only as far as its count's lower 32 bits said).</param>
         [MethodImpl(OptimizeAndInline)]
         public void Fill(T value)
         {
@@ -737,7 +805,7 @@ namespace NumSharp.Backends.Unmanaged
             else
             {
                 // Do all math as nuint to avoid unnecessary 64->32->64 bit integer truncations
-                UInt64 length = (uint)Count;
+                UInt64 length = (ulong)Count;
                 if (length == 0)
                     return;
 
@@ -910,6 +978,12 @@ namespace NumSharp.Backends.Unmanaged
         ///     Forwards to the inner <see cref="Disposer"/>.
         /// </summary>
         public bool IsUniquelyReferenced => _disposer.IsUniquelyReferenced;
+
+        /// <summary>
+        ///     The object that gives this block's memory back, for an alias that of the block it aliases (see
+        ///     <see cref="IArraySlice.Owner"/>). Forwards to the inner <see cref="Disposer"/>.
+        /// </summary>
+        internal object Owner => _disposer.Owner;
 
         [MethodImpl(OptimizeAndInline)]
         public IEnumerator<T> GetEnumerator()
@@ -1098,13 +1172,30 @@ namespace NumSharp.Backends.Unmanaged
 
         #endregion
 
+        /// <summary>
+        ///     Counts the references to a block's memory and gives the memory back once, when the last is released. This one owns
+        ///     nothing: it stands for memory that is somebody else's (a wrapped pointer, <see cref="Null"/>) or another block's
+        ///     (an alias, whose references it counts there).
+        /// </summary>
+        /// <remarks>
+        ///     <para><b>Finalizers.</b> Only an <see cref="OwningDisposer"/> has one, and it is the only finalizable object an array
+        ///     brings: an <see cref="NDArray"/> has none, so a view costs the garbage collector nothing. The runtime registers a
+        ///     finalizable object under a lock of its heap, one per process with the workstation collector: with two of them per
+        ///     array and one per view, eight threads that made arrays or views made fewer in all than one thread did.</para>
+        ///     <para><b>What a dropped array leaves.</b> Its reference stays counted. The memory is freed when nothing reaches this
+        ///     object any more, whatever the count says; until then the count is an upper bound of the arrays that are alive. An
+        ///     owner that is disposed after a view of it was dropped therefore frees its memory with the next collection that
+        ///     sees it, not at once.</para>
+        /// </remarks>
         private class Disposer : IDisposable
         {
+            /// <summary>What a block over memory that nobody asked it to free has: every reference is granted, none is counted.</summary>
             public static readonly Disposer Null = new Disposer();
 
-            private enum AllocationType
+            internal enum AllocationType
             {
                 Native,
+                Filled,
                 GCHandle,
                 External,
                 Wrap,
@@ -1159,11 +1250,12 @@ namespace NumSharp.Backends.Unmanaged
             /// </summary>
             /// <param name="address">The address of the allocated memory.</param>
             /// <param name="bytesCount">The size in bytes of the allocation (for GC memory pressure tracking).</param>
-            public Disposer(IntPtr address, long bytesCount)
+            /// <param name="type">Where the memory came from, which is where it goes back to.</param>
+            protected Disposer(IntPtr address, long bytesCount, AllocationType type)
             {
                 Address = address;
                 _bytesCount = bytesCount;
-                _type = AllocationType.Native;
+                _type = type;
 
                 // GC memory pressure for Native allocations is POOL-OWNED
                 // (Wave 2.4): SizeBucketedBufferPool.Take registers pressure
@@ -1194,7 +1286,7 @@ namespace NumSharp.Backends.Unmanaged
             ///     block toward the GC's pressure trigger even after its <see cref="GC.RemoveMemoryPressure"/>: a loop of
             ///     <c>np.zeros(400_000)</c> (3.2 MB each, disposed at once) ran a gen-2 collection about every 150
             ///     allocations, which in a process with a large managed heap is the whole cost of the loop.</remarks>
-            public Disposer(IntPtr address, long bytesCount, bool virtualAlloc)
+            protected Disposer(IntPtr address, long bytesCount, bool virtualAlloc)
             {
                 Address = address;
                 _bytesCount = bytesCount;
@@ -1206,8 +1298,8 @@ namespace NumSharp.Backends.Unmanaged
             /// <summary>
             ///     Construct a AllocationType.GCHandle
             /// </summary>
-            /// <param name="gcHandle"></param>
-            public Disposer(GCHandle gcHandle)
+            /// <param name="gcHandle">The handle that pins the memory; freed with it.</param>
+            protected Disposer(GCHandle gcHandle)
             {
                 _gcHandle = gcHandle;
                 _type = AllocationType.GCHandle;
@@ -1222,7 +1314,7 @@ namespace NumSharp.Backends.Unmanaged
             ///     Pass 0 for managed memory (GCHandle) or when caller manages pressure.
             ///     Pass actual bytes for unmanaged memory to inform GC.
             /// </param>
-            public Disposer(Action dispose, long bytesCount = 0)
+            protected Disposer(Action dispose, long bytesCount)
             {
                 _dispose = dispose;
                 _bytesCount = bytesCount;
@@ -1261,7 +1353,6 @@ namespace NumSharp.Backends.Unmanaged
             {
                 _forward = forward;
                 _type = AllocationType.Forward;
-                GC.SuppressFinalize(this);
             }
 
             [MethodImpl(OptimizeAndInline), SuppressMessage("ReSharper", "PossibleInvalidOperationException")]
@@ -1275,15 +1366,17 @@ namespace NumSharp.Backends.Unmanaged
 
                 // Once freed, the finalizer would be a guaranteed no-op
                 // (_freed == 1) — pull this Disposer out of the finalizer
-                // queue so the refcount-driven release path (NDArray Dispose
-                // OR the NDArray finalizer's Release) doesn't leave a dead
-                // finalizable object churning the finalizer thread. Harmless
-                // when called from the finalizer itself or after Dispose's
-                // own SuppressFinalize.
+                // queue so the refcount-driven release path (NDArray Dispose)
+                // doesn't leave a dead finalizable object churning the
+                // finalizer thread. Harmless when called from the finalizer
+                // itself or after Dispose's own SuppressFinalize.
                 GC.SuppressFinalize(this);
 
                 switch (_type)
                 {
+                    case AllocationType.Filled:
+                        SizeBucketedBufferPool.ReturnFilled(Address, _bytesCount);
+                        return;
                     case AllocationType.Native:
                         // Route back through the size-bucketed pool so the
                         // next same-size allocation can reuse this buffer
@@ -1377,20 +1470,22 @@ namespace NumSharp.Backends.Unmanaged
 
             /// <summary>
             /// Drop a logical reference WITHOUT claiming the eager free when the count
-            /// reaches zero — the finalizer-path counterpart of <see cref="Release"/>.
+            /// reaches zero — the finalizer-path counterpart of <see cref="Release"/>,
+            /// for a holder that has a finalizer (a lease of an interop package; an
+            /// <see cref="NDArray"/> has none and keeps its reference when it is dropped).
             ///
-            /// An <see cref="NDArray"/> finalizer proves only that THAT wrapper became
-            /// unreachable; it proves nothing about other reachable aliases of the same
-            /// buffer (a bare <c>UnmanagedStorage</c>/<c>IArraySlice</c> handed out via
-            /// <c>GetData()</c> holds no counted reference). Claiming the 0 → -1 free
-            /// transition from a finalizer therefore freed memory such an alias still
-            /// reads — the <c>SlicingWithNegativeIndex1</c> use-after-free. Leaving the
-            /// count at 0 keeps the block alive for exactly as long as it stays
-            /// reachable: this Disposer's own finalizer frees (and pools) it in the GC
-            /// cycle after the LAST alias dies, and a later <see cref="TryAddRef"/>
-            /// (a new NDArray wrapping a live alias) legitimately revives 0 → 1.
-            /// Deterministic <see cref="Release"/> (Dispose / NDScope) keeps the eager
-            /// free — there the caller asserts no alias outlives.
+            /// A finalizer proves only that ITS holder became unreachable; it proves
+            /// nothing about other reachable aliases of the same buffer (a bare
+            /// <c>UnmanagedStorage</c>/<c>IArraySlice</c> handed out via <c>GetData()</c>
+            /// holds no counted reference). Claiming the 0 → -1 free transition from a
+            /// finalizer therefore freed memory such an alias still reads — the
+            /// <c>SlicingWithNegativeIndex1</c> use-after-free. Leaving the count at 0
+            /// keeps the block alive for exactly as long as it stays reachable: this
+            /// Disposer's own finalizer frees (and pools) it in the GC cycle after the
+            /// LAST alias dies, and a later <see cref="TryAddRef"/> (a new NDArray
+            /// wrapping a live alias) legitimately revives 0 → 1. Deterministic
+            /// <see cref="Release"/> (Dispose / NDScope) keeps the eager free — there
+            /// the caller asserts no alias outlives.
             /// </summary>
             [MethodImpl(OptimizeAndInline)]
             public void Abandon()
@@ -1421,7 +1516,10 @@ namespace NumSharp.Backends.Unmanaged
             /// <summary>
             /// <c>true</c> when at most one logical reference is held (refcount &lt;= 1).
             /// Non-owning wraps are immortal (refcount is meaningless) and report
-            /// <c>true</c>. Used by resize's refcheck to detect buffer sharing.
+            /// <c>true</c>. The first question of resize's refcheck. An array that was
+            /// dropped without <c>Dispose</c> still counts: <c>false</c> can mean that
+            /// nobody shares the buffer any more, which only the garbage collector knows
+            /// (UnmanagedStorage.References.cs).
             /// </summary>
             public bool IsUniquelyReferenced
             {
@@ -1429,6 +1527,9 @@ namespace NumSharp.Backends.Unmanaged
                 get => _type == AllocationType.Forward ? _forward.IsUniquelyReferenced
                     : _type == AllocationType.Wrap || Interlocked.Read(ref _refCount) <= 1;
             }
+
+            /// <summary>The disposer that gives the memory back: this one, or for an alias that of the block it aliases.</summary>
+            public object Owner => _type == AllocationType.Forward ? _forward.Owner : this;
 
             /// <summary>
             /// Backwards-compatible "force free" entry point. Maps to the
@@ -1441,8 +1542,8 @@ namespace NumSharp.Backends.Unmanaged
                 GC.SuppressFinalize(this);
             }
 
-            /// <summary>Finalizer is the safety net: runs only if the user forgot to Release all refs.</summary>
-            ~Disposer()
+            /// <summary>Gives the memory back unless that has happened: what the finalizer of an owner does.</summary>
+            protected void ReleaseForgotten()
             {
                 // The Disposer is unreachable, so no other thread can call
                 // AddRef/Release on it concurrently. If _freed wasn't set,
@@ -1450,6 +1551,35 @@ namespace NumSharp.Backends.Unmanaged
                 if (Volatile.Read(ref _freed) == 0)
                     ReleaseUnmanagedResources();
             }
+        }
+
+        /// <summary>
+        ///     A <see cref="Disposer"/> that has memory to give back, or a handle, or an action to run: the one finalizable object of
+        ///     an array and of all its views.
+        /// </summary>
+        private sealed class OwningDisposer : Disposer
+        {
+            /// <summary>Owns memory of the buffer pool.</summary>
+            /// <param name="address">Its address, from <see cref="SizeBucketedBufferPool"/>.</param>
+            /// <param name="bytesCount">The bytes it was taken with, which select where it goes back to.</param>
+            /// <param name="type"><see cref="Disposer.AllocationType.Native"/> for an ordinary buffer,
+            ///     <see cref="Disposer.AllocationType.Filled"/> for the shared exact-size slot.</param>
+            public OwningDisposer(IntPtr address, long bytesCount, AllocationType type = AllocationType.Native) : base(address, bytesCount, type) { }
+
+            /// <inheritdoc cref="Disposer(IntPtr, long, bool)"/>
+            public OwningDisposer(IntPtr address, long bytesCount, bool virtualAlloc) : base(address, bytesCount, virtualAlloc) { }
+
+            /// <summary>Owns the handle that pins a managed array.</summary>
+            /// <param name="gcHandle">The handle; freed with the last reference.</param>
+            public OwningDisposer(GCHandle gcHandle) : base(gcHandle) { }
+
+            /// <summary>Owns what an action gives back.</summary>
+            /// <param name="dispose">Run once, by the last release or, for memory nobody released, on the finalizer thread.</param>
+            /// <param name="bytesCount">Bytes to report to the garbage collector meanwhile; 0 when somebody else reports them.</param>
+            public OwningDisposer(Action dispose, long bytesCount = 0) : base(dispose, bytesCount) { }
+
+            /// <summary>The safety net: runs only when nothing reaches the memory any more and some reference was never released.</summary>
+            ~OwningDisposer() => ReleaseForgotten();
         }
     }
 }

@@ -52,7 +52,7 @@ namespace NumSharp.Backends.Kernels
         /// branchless <c>npy_half_spacing</c> over AVX2 lanes; the strides/shape/ndim args are unused (the
         /// buffers are contiguous by the dispatch gate).
         /// </summary>
-        internal static unsafe void HalfSpacingContiguous(void* input, void* output, long* strides, long* shape, int ndim, long totalSize)
+        private static unsafe void HalfSpacingContiguous(void* input, void* output, long* strides, long* shape, int ndim, long totalSize)
             => HalfSpacingCore((ushort*)input, (ushort*)output, totalSize);
 
         /// <summary>

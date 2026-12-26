@@ -1,8 +1,17 @@
-# NumSharp 0.41.0-prerelease
+This prerelease introduces the **IL Kernel Generator** -
+A complete architectural overhaul that replaces ~600K lines of Regen-generated template code with ~19K lines of runtime IL generation.
+This delivers massive performance improvements, comprehensive NumPy 2.x alignment, and significantly cleaner maintainable code.
 
-This prerelease introduces the **IL Kernel Generator** - a complete architectural overhaul that replaces ~600K lines of Regen-generated template code with ~19K lines of runtime IL generation. This delivers massive performance improvements, comprehensive NumPy 2.x alignment, and significantly cleaner maintainable code.
+## Installation
 
----
+```bash
+dotnet add package NumSharp --version 0.41.0-prerelease
+```
+
+Or via Package Manager:
+```powershell
+Install-Package NumSharp -Version 0.41.0-prerelease
+```
 
 ## TL;DR
 
@@ -46,7 +55,6 @@ This prerelease introduces the **IL Kernel Generator** - a complete architectura
 | [Infrastructure Changes](#infrastructure-changes) | NativeMemory, static kernels |
 | [API Alignment](#api-alignment) | random() params aligned with NumPy |
 | [New Test Files (68)](#new-test-files-68) | 34 kernel, 8 NumPy, 4 linalg, 76 boolean |
-| [Breaking Changes](#breaking-changes) | None |
 | [Known Issues](#known-issues-openbugs) | 52 OpenBugs excluded |
 | [Installation](#installation) | `dotnet add package NumSharp` |
 
@@ -64,6 +72,10 @@ This prerelease introduces the **IL Kernel Generator** - a complete architectura
 | Test Results | 3,907 passed, 52 OpenBugs, 11 skipped |
 
 ---
+
+## Detailed Breakdown
+<details>
+  <summary>Read More</summary>
 
 ## IL Kernel Generator
 
@@ -408,72 +420,4 @@ New abstract methods (28 total):
 | `np.minimum/maximum` | `dtype` parameter (not `outType`) |
 | `np.modf()` | Validates floating-point input |
 
----
-
-## New Test Files (68)
-
-### Kernel Tests (34)
-`BinaryOpTests`, `UnaryOpTests`, `ComparisonOpTests`, `ReductionOpTests`, `AxisReductionSimdTests`, `NonContiguousTests`, `SlicedArrayOpTests`, `NanReductionTests`, `VarStdComprehensiveTests`, `ArgMaxArgMinComprehensiveTests`, `CumSumComprehensiveTests`, `BitwiseOpTests`, `ShiftOpTests`, `DtypeCoverageTests`, `DtypePromotionTests`, `EdgeCaseTests`, `BattleProofTests`, `SimdOptimizationTests`, and more.
-
-### NumPy Ported Tests (8)
-`ArgMaxArgMinEdgeCaseTests`, `ClipEdgeCaseTests`, `ClipNDArrayTests`, `CumSumEdgeCaseTests`, `ModfEdgeCaseTests`, `NonzeroEdgeCaseTests`, `PowerEdgeCaseTests`, `VarStdEdgeCaseTests`
-
-### Linear Algebra Battle Tests (4)
-`np.dot.BattleTest` (195 tests), `np.matmul.BattleTest` (106 tests), `np.outer.BattleTest` (88 tests)
-
-### Boolean Indexing Battle Tests (76 tests)
-`BooleanIndexing.BattleTests.cs` - Comprehensive NumPy 2.4.2 alignment covering same-shape masks, axis-0 selection, partial shape match, 0-D indexing, mask assignment, empty masks, shape mismatch errors, non-contiguous arrays, all dtypes, NaN/Infinity, logical operations.
-
-### Random Sampling Tests
-`np.random.shuffle.NumPyAligned.Test.cs` (133 tests)
-
----
-
-## Breaking Changes
-
-**None.** This is a drop-in replacement with improved performance and NumPy compatibility.
-
----
-
-## Known Issues (OpenBugs)
-
-52 tests marked as `[OpenBugs]` are excluded from CI:
-- sbyte (int8) type not supported
-- Some bitmap operations require GDI+ (Windows only)
-- Various edge cases documented in test files
-
----
-
-## Installation
-
-```bash
-dotnet add package NumSharp --version 0.41.0-prerelease
-```
-
-Or via Package Manager:
-```powershell
-Install-Package NumSharp -Version 0.41.0-prerelease
-```
-
-## Testing
-
-```bash
-cd test/NumSharp.Tests
-
-# Run tests excluding known issues
-dotnet test -- "--treenode-filter=/*/*/*/*[Category!=OpenBugs]"
-
-# Run all tests
-dotnet test
-```
-
----
-
-## Feedback
-
-This is a prerelease. Please report any issues at:
-https://github.com/SciSharp/NumSharp/issues
-
----
-
-**Full Changelog**: See [CHANGES.md](./CHANGES.md) for complete documentation of all 106 commits.
+</details>

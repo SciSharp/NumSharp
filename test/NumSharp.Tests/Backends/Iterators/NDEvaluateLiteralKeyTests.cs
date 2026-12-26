@@ -7,12 +7,13 @@ using NumSharp.IO;
 namespace NumSharp.Tests.Backends.Iterators
 {
     /// <summary>
-    ///     np.evaluate bakes each literal into its kernel's IL and caches the kernel by a text key, so the key must tell apart
+    ///     A raw kernel holds its literals in its IL, and np.evaluate's holds the ones that are part of the formula, a NaN among
+    ///     them; kernels are cached by a text key, so the key must tell apart
     ///     every two literals the IL tells apart. It wrote floats with .NET's <c>ToString("R")</c>, which does not: every NaN
     ///     prints alike, the .NET 10 runtime (10.0.1) prints 2^-25 and the double below it as the same 16 digits, and a
     ///     complex literal was printed in the CURRENT culture, so <c>Complex(1.5, 2)</c> and <c>Complex(1, 5.2)</c> were both
     ///     <c>"1,5,2"</c> under a comma decimal separator. A collision handed the second tree the first literal's kernel: a
-    ///     wrong result, silently. The key now holds the literal's bits (<see cref="ConstNode.AppendSignature"/>).
+    ///     wrong result, silently. The key now holds the literal's bits (<see cref="NDExprNumber.ToKey"/>).
     ///     <see cref="PyLiteral"/>'s float repr (the <c>.npy</c> header writer's Python repr) left .NET's "R" in the same
     ///     change.
     /// </summary>
@@ -30,6 +31,14 @@ namespace NumSharp.Tests.Backends.Iterators
         /// <returns>Its first element's bits.</returns>
         private static long Bits0(NDArray r) => BitConverter.DoubleToInt64Bits(r.GetDouble(0));
 
+        /// <summary>The raw kernels of <c>x * a</c> and <c>x * b</c>, which are compiled with their literal, must be two.</summary>
+        /// <param name="a">One literal.</param>
+        /// <param name="b">The other.</param>
+        /// <param name="dtype">The dtype of x.</param>
+        /// <exception cref="Exception">The assertion framework's failure exception when they are one.</exception>
+        private static void HaveTwoRawKernels(NDExpr a, NDExpr b, NPTypeCode dtype)
+            => (NDExpr.Input(0) * a).CompileNumPy(new[] { dtype }, out _).Should().NotBeSameAs((NDExpr.Input(0) * b).CompileNumPy(new[] { dtype }, out _));
+
         /// <summary>
         ///     Literals whose .NET shortest text coincides on the .NET 10 runtime (2^-25 and 2^-958 with the double below
         ///     each), and both zeros: each tree computes with its own literal.
@@ -46,6 +55,7 @@ namespace NumSharp.Tests.Backends.Iterators
                 Bits0(r1).Should().Be(BitConverter.DoubleToInt64Bits(hi), $"a * {hi:R}");
                 Bits0(r2).Should().Be(BitConverter.DoubleToInt64Bits(lo), $"a * the double below {hi:R}");
                 r2.GetDouble(1).Should().Be(2 * lo);
+                HaveTwoRawKernels(hi, lo, NPTypeCode.Double);
             }
         }
 
@@ -64,6 +74,8 @@ namespace NumSharp.Tests.Backends.Iterators
                 using var r = np.evaluate((NDExpr)a * nan);
                 Bits0(r).Should().Be(bits, $"a * NaN 0x{bits:X16}");
             }
+
+            HaveTwoRawKernels(BitConverter.Int64BitsToDouble(payloads[0]), BitConverter.Int64BitsToDouble(payloads[1]), NPTypeCode.Double);
         }
 
         /// <summary>
@@ -84,6 +96,7 @@ namespace NumSharp.Tests.Backends.Iterators
                 using var r2 = np.evaluate((NDExpr)c * new Complex(1, 5.2));
                 r1.GetValue<Complex>(0).Should().Be(new Complex(1.5, 2));
                 r2.GetValue<Complex>(0).Should().Be(new Complex(1, 5.2));
+                HaveTwoRawKernels(new Complex(1.5, 2), new Complex(1, 5.2), NPTypeCode.Complex);
             }
             finally
             {

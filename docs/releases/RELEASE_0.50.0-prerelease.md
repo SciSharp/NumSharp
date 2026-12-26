@@ -1,6 +1,10 @@
-# NumSharp 0.50.0 - Long Indexing Release
-
 This release introduces **Int64/Long Indexing** - a complete architectural migration enabling arrays larger than 2.1 billion elements (>2GB), along with comprehensive **NumPy 2.x type system alignment**, new type introspection APIs, and the Python container protocol.
+
+### Installable via NuGet
+```
+dotnet add package NumSharp --version 0.50.0-prerelease
+dotnet add package NumSharp.Bitmap --version 0.50.0-prerelease
+```
 
 ## TL;DR
 
@@ -18,12 +22,81 @@ This release introduces **Int64/Long Indexing** - a complete architectural migra
 - **Random API Alignment** (#582): Parameter names match NumPy, `np.shuffle` fixed
 - **Empty Array Handling**: Proper NaN returns for mean/std/var on empty arrays
 - **NaN Sorting**: `np.unique` now sorts NaN to end (matches NumPy)
-- **ValueType to Object Migration**: All scalar returns now `object` (NumPy alignment), discarded usages of ValueType 
+- **ValueType to Object Migration**: All scalar returns now `object` (NumPy alignment), discarded usages of ValueType
 - **UnmanagedSpan<T>**: Ported from dotnet/runtime for Span-like semantics with `long` length
 - **Operator Cleanup**: 74% reduction in NDArray.Primitive.cs (150 → 40 overloads)
 - **600+ Battle Tests**: All validated against actual NumPy 2.x output
 - **145 Test Fixes**: 71 for Int64 alignment + 74 previously failing tests now passing
 
+
+## Changes and Fixes
+
+- **`np.arange(10, 0, -2)`**: Before returned `[9, 7, 5, 3, 1]`, now correctly returns `[10, 8, 6, 4, 2]`
+- **`np.arange(0, 5, 0.5, int32)`**: Before returned `[0,0,1,1,2,2,3,3,4,4]`, now correctly returns `[0,0,0,0,0,0,0,0,0,0]` (NumPy behavior)
+- **`np.any(0D_array, axis=0)`**: Before threw `ArgumentException`, now returns 0D bool scalar
+- **`np.all(0D_array, axis=-1)`**: Before threw `ArgumentException`, now returns 0D bool scalar
+- **`Contains([1,2], array([1,2,3]))`**: Before returned `False`, now throws `IncorrectShapeException` (matches NumPy)
+- **`np.shuffle` axis parameter**: Removed non-existent `axis` param, now matches NumPy legacy API
+- **`np.random.standard_normal`**: Fixed typo (`stardard_normal` → `standard_normal`)
+- **Scalar broadcast assignment**: Fixed cross-dtype conversion failure
+  - Root cause: `AsOrMakeGeneric<T>()` called `new NDArray<T>(astype(...))` which triggered implicit scalar → size constructor
+  - Fix: Use `.Storage` to pass storage directly, avoiding implicit conversion
+- **Fancy indexing dtypes**: Now supports all integer dtypes (Int16, Int32, Int64), not just Int32
+  - Added `NormalizeIndexArray()` helper that keeps Int32/Int64 as-is, converts smaller types to Int64
+  - Throws `IndexOutOfRangeException` for non-integer types (float, decimal)
+- NDArray.ToString() now formats 100% identical to numpy.
+- **`np.mean([])`**: Returns `NaN` (was throwing or returning 0)
+- **`np.mean(zeros((0,3)), axis=0)`**: Returns `[NaN, NaN, NaN]`
+- **`np.mean(zeros((0,3)), axis=1)`**: Returns empty array `[]`
+- **`np.std/var` single element**: Returns `NaN` with `ddof >= size`
+- **Empty comparison**: All 6 comparison operators now return empty boolean arrays (was returning scalar)
+- **`np.unique` NaN sorting**: NaN now sorts to end (matches NumPy: `[-inf, 1, 2, inf, nan]`)
+- **`ArgMax/ArgMin` NaN**: First NaN always wins (NaN takes precedence over any value)
+- **Single-element axis reduction**: Changed `Storage.Alias()` and `squeeze_fast()` to return copies (was sharing memory)
+- **Clip mixed-dtype**: Fixed bug where int32 min/max arrays were read as int64
+- **`np.invert(bool)`**: Now uses logical NOT (`!x`) instead of bitwise NOT (`~x`)
+- **`np.square(int)`**: Preserves integer dtype instead of promoting to double
+- **`np.negate(bool)`**: Removed buggy linear-indexing path, now routes through `ExecuteUnaryOp`
+- Fixed ATan2 non-contiguous array handling by adding `np.broadcast_arrays()` and `.copy()` materialization
+- Fixed ATan2 wrong pointer type (byte*) for x operand in all non-byte cases
+- **finfo**: Use `MathF.BitIncrement` for float eps (was using `Math.BitIncrement` which only works on double)
+- **issctype**: Properly reject string type (was returning true for `typeof(string)`)
+- **`NDArray.unique()`**: Fixed for long indexing support
+- **`np.repeat`**: Fixed dtype handling and long count support
+- **`np.random.choice`**: Fixed for long population sizes
+- **`np.argmax/argmin` IL fix**: Removed `Conv_I4` instruction that truncated long indices to int32
+- **ILKernel loop counters**: Fixed numerous int32 overflow issues
+- **`TransformOffset` calculations**: Fixed for >2GB arrays
+- **SIMD helper functions**: Fixed for long indexing
+- **AVX2 gather**: Added stride check (falls back to scalar for stride > int.MaxValue)
+- Parameter names now match NumPy (`size`, `a`, `b`, `p`, `d0`)
+- `np.random()` added as alias for uniform distribution
+- `np.shuffle` removed non-existent axis parameter
+- ValueType to Object Migration
+    - All scalar return types migrated from `ValueType` to `object`
+    - `NPTypeCode.GetDefaultValue()` now returns `object`
+    - All operators migrated to NumPy-aligned object pattern
+    - NDArray null checks converted from `== null` to `is null` pattern
+- Operator Overload Cleanup
+    - `NDArray.Primitive.cs`: 159 → 42 lines (74% reduction)
+    - ~150 explicit scalar overloads → ~40 object-based overloads
+    - Added missing `implicit operator NDArray(byte)`
+    - Changed `ushort` from explicit to implicit
+- Implicit Scalar Conversion
+    - `(int)ndarray_float64` now works via `Converts.ChangeType`
+    - `scalar → NDArray`: implicit (safe, creates 0-d array)
+    - `NDArray → scalar`: explicit (requires 0-d, throws `IncorrectShapeException`)
+    - Matches NumPy's `int(arr)`, `float(arr)`, `bool(arr)` pattern
+- All `== null` changed to `is null` (because `==` now returns `NDArray<bool>` as does numpy)
+- All `!= null` changed to `is not null`
+- Type System Consolidation
+    - `can_cast` derived from promotion tables (replaced 80+ lines of switch cases)
+    - Single source of truth: `NPTypeHierarchy`
+    - Removed duplicate `TypeKind` enum and category helper methods
+
+## Detailed Breakdown
+<details>
+  <summary>Read More</summary>
 
 ## Contents
 
@@ -31,16 +104,9 @@ This release introduces **Int64/Long Indexing** - a complete architectural migra
 - [NumPy 2.x Type System](#numpy-2x-type-system)
 - [Container Protocol](#container-protocol)
 - [New APIs](#new-apis)
-- [Bug Fixes](#bug-fixes)
+- [Changes and Fixes](#changes-and-fixes)
 - [Performance](#performance-improvements)
-- [Refactoring](#refactoring)
 - [Test Improvements](#test-improvements)
-- [Breaking Changes](#breaking-changes)
-- [Known Issues](#known-issues)
-- [Documentation](#documentation)
-- [Installation](#installation)
-
-
 
 ## Int64/Long Indexing Support
 
@@ -266,72 +332,6 @@ var list = arr.tolist();  // List<object> containing nested lists
 - `outType` renamed to `dtype` in 19 np.*.cs files to match NumPy
 
 
-
-## Changes and Fixes
-
-- **`np.arange(10, 0, -2)`**: Before returned `[9, 7, 5, 3, 1]`, now correctly returns `[10, 8, 6, 4, 2]`
-- **`np.arange(0, 5, 0.5, int32)`**: Before returned `[0,0,1,1,2,2,3,3,4,4]`, now correctly returns `[0,0,0,0,0,0,0,0,0,0]` (NumPy behavior)
-- **`np.any(0D_array, axis=0)`**: Before threw `ArgumentException`, now returns 0D bool scalar
-- **`np.all(0D_array, axis=-1)`**: Before threw `ArgumentException`, now returns 0D bool scalar
-- **`Contains([1,2], array([1,2,3]))`**: Before returned `False`, now throws `IncorrectShapeException` (matches NumPy)
-- **`np.shuffle` axis parameter**: Removed non-existent `axis` param, now matches NumPy legacy API
-- **`np.random.standard_normal`**: Fixed typo (`stardard_normal` → `standard_normal`)
-- **Scalar broadcast assignment**: Fixed cross-dtype conversion failure
-  - Root cause: `AsOrMakeGeneric<T>()` called `new NDArray<T>(astype(...))` which triggered implicit scalar → size constructor
-  - Fix: Use `.Storage` to pass storage directly, avoiding implicit conversion
-- **Fancy indexing dtypes**: Now supports all integer dtypes (Int16, Int32, Int64), not just Int32
-  - Added `NormalizeIndexArray()` helper that keeps Int32/Int64 as-is, converts smaller types to Int64
-  - Throws `IndexOutOfRangeException` for non-integer types (float, decimal)
-- NDArray.ToString() now formats 100% identical to numpy.
-- **`np.mean([])`**: Returns `NaN` (was throwing or returning 0)
-- **`np.mean(zeros((0,3)), axis=0)`**: Returns `[NaN, NaN, NaN]`
-- **`np.mean(zeros((0,3)), axis=1)`**: Returns empty array `[]`
-- **`np.std/var` single element**: Returns `NaN` with `ddof >= size`
-- **Empty comparison**: All 6 comparison operators now return empty boolean arrays (was returning scalar)
-- **`np.unique` NaN sorting**: NaN now sorts to end (matches NumPy: `[-inf, 1, 2, inf, nan]`)
-- **`ArgMax/ArgMin` NaN**: First NaN always wins (NaN takes precedence over any value)
-- **Single-element axis reduction**: Changed `Storage.Alias()` and `squeeze_fast()` to return copies (was sharing memory)
-- **Clip mixed-dtype**: Fixed bug where int32 min/max arrays were read as int64
-- **`np.invert(bool)`**: Now uses logical NOT (`!x`) instead of bitwise NOT (`~x`)
-- **`np.square(int)`**: Preserves integer dtype instead of promoting to double
-- **`np.negate(bool)`**: Removed buggy linear-indexing path, now routes through `ExecuteUnaryOp`
-- Fixed ATan2 non-contiguous array handling by adding `np.broadcast_arrays()` and `.copy()` materialization
-- Fixed ATan2 wrong pointer type (byte*) for x operand in all non-byte cases
-- **finfo**: Use `MathF.BitIncrement` for float eps (was using `Math.BitIncrement` which only works on double)
-- **issctype**: Properly reject string type (was returning true for `typeof(string)`)
-- **`NDArray.unique()`**: Fixed for long indexing support
-- **`np.repeat`**: Fixed dtype handling and long count support
-- **`np.random.choice`**: Fixed for long population sizes
-- **`np.argmax/argmin` IL fix**: Removed `Conv_I4` instruction that truncated long indices to int32
-- **ILKernel loop counters**: Fixed numerous int32 overflow issues
-- **`TransformOffset` calculations**: Fixed for >2GB arrays
-- **SIMD helper functions**: Fixed for long indexing
-- **AVX2 gather**: Added stride check (falls back to scalar for stride > int.MaxValue)
-- Parameter names now match NumPy (`size`, `a`, `b`, `p`, `d0`)
-- `np.random()` added as alias for uniform distribution
-- `np.shuffle` removed non-existent axis parameter
-- ValueType to Object Migration
-    - All scalar return types migrated from `ValueType` to `object`
-    - `NPTypeCode.GetDefaultValue()` now returns `object`
-    - All operators migrated to NumPy-aligned object pattern
-    - NDArray null checks converted from `== null` to `is null` pattern
-- Operator Overload Cleanup
-    - `NDArray.Primitive.cs`: 159 → 42 lines (74% reduction)
-    - ~150 explicit scalar overloads → ~40 object-based overloads
-    - Added missing `implicit operator NDArray(byte)`
-    - Changed `ushort` from explicit to implicit
-- Implicit Scalar Conversion
-    - `(int)ndarray_float64` now works via `Converts.ChangeType`
-    - `scalar → NDArray`: implicit (safe, creates 0-d array)
-    - `NDArray → scalar`: explicit (requires 0-d, throws `IncorrectShapeException`)
-    - Matches NumPy's `int(arr)`, `float(arr)`, `bool(arr)` pattern
-- All `== null` changed to `is null` (because `==` now returns `NDArray<bool>` as does numpy)
-- All `!= null` changed to `is not null`
-- Type System Consolidation
-    - `can_cast` derived from promotion tables (replaced 80+ lines of switch cases)
-    - Single source of truth: `NPTypeHierarchy`
-    - Removed duplicate `TypeKind` enum and category helper methods
-
 ## Performance Improvements
 
 ### SIMD NaN Statistics
@@ -465,3 +465,4 @@ These are .NET platform limitations, not NumSharp bugs:
 - `Hashset<T>.Count` returns `int` (NumSharp adds `LongCount` property)
 - .NET managed arrays limited to `int.MaxValue` elements
 - .NET string length limited to `int.MaxValue` characters
+</details>

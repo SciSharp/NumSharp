@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 using NumSharp.Backends.Iteration;
@@ -12,6 +12,45 @@ namespace NumSharp.Backends
     /// </summary>
     public partial class DefaultEngine
     {
+        // NumPy's trivial loop needs no promotion or output planning for two
+        // C-contiguous inputs of the same numeric type and no keywords. Keep
+        // strings, Char, bool arithmetic (including bool subtract), two scalars
+        // and general casts on the full resolver. The existing trivial loop checks
+        // shapes, including rank expansion by a length-one operand.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private NDArray TryPlainBinary(NDArray lhs, NDArray rhs, BinaryOp op, DType dtype, NDArray output, NDArray where)
+        {
+            if (dtype is not null || output is not null || where is not null)
+                return null;
+            var t = lhs.GetTypeCode;
+            if (t != rhs.GetTypeCode)
+            {
+                // Under NEP 50 a weak integer keeps every array dtype admitted
+                // below. Boolean promotes to intp and stays on the full path.
+                // Check the literal's range before casting, as the resolver does.
+                if (op is BinaryOp.Add or BinaryOp.Subtract or BinaryOp.Multiply &&
+                    rhs.GetTypeCode == NPTypeCode.Int32 && rhs.WasPythonLiteral && rhs.ndim == 0 &&
+                    lhs.ndim != 0 && lhs.Shape.IsContiguous && !lhs.WasPythonLiteral &&
+                    t is >= NPTypeCode.SByte and <= NPTypeCode.Double or NPTypeCode.Half or NPTypeCode.Complex)
+                {
+                    CheckWeakPyIntOperand(lhs, rhs, t, loopFromPromotion: true);
+                    return TryScalarBroadcastBinaryOp(lhs, rhs, op, t, lhs, scalarIsRhs: true, castScalar: true);
+                }
+                return null;
+            }
+            if (op is BinaryOp.BitwiseAnd or BinaryOp.BitwiseOr or BinaryOp.BitwiseXor)
+            {
+                if (t != NPTypeCode.Boolean && t is not (>= NPTypeCode.SByte and <= NPTypeCode.UInt64))
+                    return null;
+            }
+            else if (t is not (>= NPTypeCode.SByte and <= NPTypeCode.Half or NPTypeCode.Complex))
+                return null;
+
+            if (!lhs.Shape.IsContiguous || !rhs.Shape.IsContiguous || (lhs.ndim == 0 && rhs.ndim == 0))
+                return null;
+            return TryTrivialContiguousBinaryOp(lhs, rhs, op, t, t, t);
+        }
+
         // Call-invariant per-operand flag arrays for the NDIter routes
         // (Wave 2.2): identical on every call, so allocating them per call
         // was pure small-N overhead. The operand arrays stay per-call --
@@ -34,7 +73,7 @@ namespace NumSharp.Backends
         // above that NDIter's coalescing + vectorization pulls ahead, so the
         // cutoff sits safely below the crossover (with margin for host-regime
         // measurement noise). Env override NS_BROADCAST_DIRECT_MAX for tuning.
-        internal static readonly long DirectBroadcastMaxElements =
+        private static readonly long DirectBroadcastMaxElements =
             long.TryParse(Environment.GetEnvironmentVariable("NS_BROADCAST_DIRECT_MAX"), out var t) && t >= 0
                 ? t : 8192;
 
@@ -264,6 +303,19 @@ namespace NumSharp.Backends
                 }
             }
 
+            // A scalar that needs casting into an otherwise unchanged
+            // arithmetic loop fits in a local slot. The Python-integer
+            // range and weak-scalar checks have already run. Keep rank-
+            // changing size-one arrays on the normal broadcast route.
+            if (lhsType != rhsType && op is (BinaryOp.Add or BinaryOp.Subtract or BinaryOp.Multiply or
+                BinaryOp.Divide or BinaryOp.FloorDivide or BinaryOp.Mod) &&
+                ((lhs.Shape.IsScalar && rhsType == resultType) || (rhs.Shape.IsScalar && lhsType == resultType)))
+            {
+                bool right = rhs.Shape.IsScalar;
+                var fast = TryScalarBroadcastBinaryOp(lhs, rhs, op, resultType, right ? lhs : rhs, right, castScalar: true);
+                if (fast is not null) return fast;
+            }
+
             // NEP50 weak-scalar fast-path enablement. A Python-scalar literal arrives wrapped at
             // its OWN dtype (`a * 2` -> int32 0-d; `a * 2.0` -> float64 0-d), so `f32[] * 2`
             // reaches here as f32×int32. resultType already reflects NumPy's weak promotion (here
@@ -440,20 +492,8 @@ namespace NumSharp.Backends
                 FallbackBinaryOp(lhs, rhs, result, op, leftShape, rightShape);
             }
 
-            // NumPy F-output preservation for the LOOSER case (at least one strict-F operand
-            // but not all): result is currently C-contig (correct kernel output). Copy to F
-            // to match NumPy. The strict-all-F case skipped this branch by allocating F up
-            // front (a broadcast all-F set too, through the reversed walk).
-            if (!allStrictF && ShouldProduceFContigOutput(lhs, rhs, result.Shape))
-            {
-                scalarCastTemp?.Dispose();
-                // copy('F') mints a fresh F-contig array; the C-contig `result` the kernel wrote
-                // is now dead — dispose it rather than drop it to the finalizer (mechanism-3 leak).
-                var fResult = result.copy('F');
-                result.Dispose();
-                return fResult;
-            }
-
+            // The result lies as NumPy's does already: every set that is not all F was given its order before the routes ran
+            // (TryKOrderPlan), and one F operand beside a stepped or reversed view of C order comes out C.
             scalarCastTemp?.Dispose();
             return result;
         }
@@ -566,8 +606,8 @@ namespace NumSharp.Backends
                 return null;
 
             // Mirror the direct path: F-allocate output when every non-scalar
-            // operand is strict-F. Otherwise default to C and let the
-            // post-kernel "looser-F" copy step rectify when needed.
+            // operand is strict-F, C otherwise (a set with another layout in NumPy
+            // arrives transposed into it, see ExecuteBinaryOpResolved).
             bool allStrictFContig = AreAllOperandsStrictFContig(lhs, rhs, cleanShape);
             Shape resultShape = allStrictFContig
                 ? new Shape(cleanShape.dimensions, 'F', copy: false)
@@ -666,17 +706,6 @@ namespace NumSharp.Backends
                 // can throw for combos they don't cover. Surface as null so
                 // the caller falls back to the direct path.
                 return null;
-            }
-
-            // Looser-F preservation: matches the post-kernel branch in the
-            // direct path. Triggers when the result is currently C-contig but
-            // the NumPy rule says it should be F because at least one input
-            // is strict-F and no input is strict-C.
-            if (!allStrictFContig && ShouldProduceFContigOutput(lhs, rhs, result.Shape))
-            {
-                var fResult = result.copy('F');
-                result.Dispose();   // C-contig kernel output now dead (mechanism-3 leak)
-                return fResult;
             }
 
             return result;
@@ -806,7 +835,7 @@ namespace NumSharp.Backends
         /// </summary>
         private unsafe NDArray? TryScalarBroadcastBinaryOp(
             NDArray lhs, NDArray rhs, BinaryOp op, NPTypeCode resultType,
-            NDArray array, bool scalarIsRhs)
+            NDArray array, bool scalarIsRhs, bool castScalar = false)
         {
             var arrShape = array.Shape;
             if (arrShape.IsBroadcasted)
@@ -831,6 +860,29 @@ namespace NumSharp.Backends
             if (kernel == null)
                 return null;
 
+            // A scalar can be a slice of a larger allocation. Preserve
+            // its element offset while converting it exactly once with
+            // the ordinary cast kernel, before allocating the output.
+            System.Runtime.Intrinsics.Vector128<byte> slot = default;
+            if (castScalar)
+            {
+                var scalar = scalarIsRhs ? rhs : lhs;
+                var source = (byte*)scalar.Address + scalar.Shape.offset * scalar.dtypesize;
+                if (resultType == NPTypeCode.Complex && op is BinaryOp.Add or BinaryOp.Subtract or BinaryOp.Multiply)
+                {
+                    // The bulk cast emitter has no real-to-complex loop.
+                    // Pack the one value with the iterator's own conversion
+                    // instead of allocating a temporary 0-d complex array.
+                    NDIterCasting.ConvertValue(source, &slot, scalar.typecode, resultType);
+                }
+                else
+                {
+                    var cast = DirectILKernelGenerator.TryGetCastKernel(scalar.typecode, resultType);
+                    if (cast is null) return null;
+                    cast(source, &slot, 1);
+                }
+            }
+
             Shape resultShape = CanonicalResultShape(arrShape, isF);
             var result = NewArray(resultType, resultShape, false);
             if (result.size == 0)
@@ -838,7 +890,22 @@ namespace NumSharp.Backends
 
             // lhs/rhs keep their original operand positions; the SimdScalarRight/Left
             // kernel reads the scalar side once and walks the array side linearly.
-            ExecuteKernel(kernel, lhs, rhs, result, lhs.Shape, rhs.Shape);
+            if (castScalar)
+            {
+                var data = (byte*)array.Address + arrShape.offset * array.dtypesize;
+                fixed (long* stride = arrShape.strides)
+                fixed (long* dims = resultShape.dimensions)
+                {
+                    if (scalarIsRhs)
+                        kernel(data, &slot, result.Address, stride, null, dims, result.ndim, result.size);
+                    else
+                        kernel(&slot, data, result.Address, null, stride, dims, result.ndim, result.size);
+                }
+                GC.KeepAlive(lhs);
+                GC.KeepAlive(rhs);
+            }
+            else
+                ExecuteKernel(kernel, lhs, rhs, result, lhs.Shape, rhs.Shape);
             return result;
         }
 
@@ -1256,7 +1323,7 @@ namespace NumSharp.Backends
         ///     share that cache key, and whichever caller compiles a key first decides the kernel for all of them - two
         ///     copies of the body would let the call order pick the NaN rule.
         /// </remarks>
-        internal static Action<ILGenerator> SameDtypeBinaryScalarBody(BinaryOp op, NPTypeCode t)
+        private static Action<ILGenerator> SameDtypeBinaryScalarBody(BinaryOp op, NPTypeCode t)
             => il => DirectILKernelGenerator.EmitScalarOperation(il, op, t, NaNOperandOrder.NumPyUfunc);
 
         /// <summary>
@@ -1266,7 +1333,7 @@ namespace NumSharp.Backends
         /// <param name="op">The binary op.</param>
         /// <param name="t">The dtype of both inputs and the output.</param>
         /// <returns>The IL body, or null.</returns>
-        internal static Action<ILGenerator>? SameDtypeBinaryVectorBody(BinaryOp op, NPTypeCode t)
+        private static Action<ILGenerator>? SameDtypeBinaryVectorBody(BinaryOp op, NPTypeCode t)
             => DirectILKernelGenerator.CanUseSimdBinary(op, t)
                 ? il => DirectILKernelGenerator.EmitVectorOperation(il, op, t, NaNOperandOrder.NumPyUfunc)
                 : null;
@@ -1348,7 +1415,7 @@ namespace NumSharp.Backends
         /// Scalars (and 1-element shapes, both C and F) do not change the decision.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        internal static bool ShouldProduceFContigOutput(NDArray a, Shape resultShape)
+        private static bool ShouldProduceFContigOutput(NDArray a, Shape resultShape)
         {
             if (resultShape.NDim <= 1 || resultShape.size <= 1)
                 return false;
@@ -1367,7 +1434,7 @@ namespace NumSharp.Backends
         ///     linear walk doesn't align with the F-output's linear walk → wrong values.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        internal static bool AreAllOperandsStrictFContig(NDArray lhs, NDArray rhs, Shape resultShape)
+        private static bool AreAllOperandsStrictFContig(NDArray lhs, NDArray rhs, Shape resultShape)
         {
             if (resultShape.NDim <= 1 || resultShape.size <= 1)
                 return false;
@@ -1403,38 +1470,12 @@ namespace NumSharp.Backends
         /// <param name="resultShape">The broadcast result shape.</param>
         /// <returns>True when a non-scalar operand's dimensions differ from the result's.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        internal static bool HasNonScalarBroadcastOperand(NDArray lhs, NDArray rhs, Shape resultShape)
+        private static bool HasNonScalarBroadcastOperand(NDArray lhs, NDArray rhs, Shape resultShape)
         {
             bool lhsScalar = lhs.Shape.IsScalar || lhs.Shape.size <= 1;
             bool rhsScalar = rhs.Shape.IsScalar || rhs.Shape.size <= 1;
             return (!lhsScalar && !SameDims(lhs.Shape, resultShape))
                 || (!rhsScalar && !SameDims(rhs.Shape, resultShape));
-        }
-
-        /// <summary>
-        /// Binary variant — require that every non-scalar operand is strictly F-contiguous
-        /// and at least one of them is (otherwise the scalar+scalar case is excluded upstream).
-        /// </summary>
-        [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        internal static bool ShouldProduceFContigOutput(NDArray lhs, NDArray rhs, Shape resultShape)
-        {
-            if (resultShape.NDim <= 1 || resultShape.size <= 1)
-                return false;
-
-            bool lhsScalar = lhs.Shape.IsScalar || lhs.Shape.size <= 1;
-            bool rhsScalar = rhs.Shape.IsScalar || rhs.Shape.size <= 1;
-
-            bool lhsPureF = !lhsScalar && lhs.Shape.IsFContiguous && !lhs.Shape.IsContiguous;
-            bool rhsPureF = !rhsScalar && rhs.Shape.IsFContiguous && !rhs.Shape.IsContiguous;
-            bool lhsPureC = !lhsScalar && lhs.Shape.IsContiguous && !lhs.Shape.IsFContiguous;
-            bool rhsPureC = !rhsScalar && rhs.Shape.IsContiguous && !rhs.Shape.IsFContiguous;
-
-            // If any non-scalar operand is strictly C-contig, fall through to the C default.
-            if (lhsPureC || rhsPureC)
-                return false;
-
-            // At least one non-scalar operand must be strictly F-contig to trigger F output.
-            return lhsPureF || rhsPureF;
         }
 
         /// <summary>
@@ -1457,9 +1498,16 @@ namespace NumSharp.Backends
         ///     A sliced source (<c>offset != 0</c>) or a view into a larger buffer
         ///     (<c>bufferSize &gt; size</c>) must NOT be reused — the freshly-allocated result
         ///     starts at 0 and owns exactly <c>size</c> elements, so inheriting the source's
-        ///     offset/bufferSize would mis-describe it. Those fall back to building a fresh
-        ///     canonical Shape exactly as before.
+        ///     offset/bufferSize would mis-describe it. Neither may one whose length-1 axes carry
+        ///     another stride than the order's own (a <c>newaxis</c> or broadcast view, a reduction
+        ///     that kept its axis): its flags are contiguous, but NumPy's fresh result has the plain
+        ///     strides (<c>-s</c> of a (5, 1) float32 <c>s</c> with byte strides (4, 20) has (4, 4)).
+        ///     Those fall back to building a fresh canonical Shape.
         /// </summary>
+        /// <param name="src">The operand's shape.</param>
+        /// <param name="wantF">F order for the result (else C).</param>
+        /// <returns><paramref name="src"/> itself when a fresh allocation would have this very layout, else a new shape of
+        ///     its dimensions.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
         private static Shape CanonicalResultShape(Shape src, bool wantF)
         {
@@ -1470,9 +1518,9 @@ namespace NumSharp.Backends
                 // column-major (ndim > 1) sources — matching new Shape(dims, 'F').
                 if (!wantF)
                 {
-                    if (src.IsContiguous) return src;
+                    if (src.IsContiguous && Shape.HasPlainStrides(src, fortran: false)) return src;
                 }
-                else if (src.IsFContiguous && !src.IsContiguous)
+                else if (src.IsFContiguous && !src.IsContiguous && Shape.HasPlainStrides(src, fortran: true))
                 {
                     return src;
                 }

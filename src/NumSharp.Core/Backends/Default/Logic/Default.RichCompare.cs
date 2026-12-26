@@ -37,8 +37,8 @@ namespace NumSharp.Backends
             }
 
             return notEqual
-                ? lhs.TensorEngine.NotEqual(lhs, rhs).AsGeneric<bool>()
-                : lhs.TensorEngine.Compare(lhs, rhs).AsGeneric<bool>();
+                ? lhs.TensorEngine.NotEqual(lhs, rhs).IntoGeneric<bool>()
+                : lhs.TensorEngine.Compare(lhs, rhs).IntoGeneric<bool>();
         }
     }
 }

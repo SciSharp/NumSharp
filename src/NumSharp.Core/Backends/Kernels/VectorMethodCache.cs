@@ -87,24 +87,29 @@ namespace NumSharp.Backends.Kernels
         // Equals / GreaterThan / LessThan through the platform-specific MethodInfo
         // — same IL call instruction, just a faster code-gen path.
 
-        internal static readonly bool UseX86_256 =
+        private static readonly bool UseX86_256 =
             System.Runtime.Intrinsics.X86.Avx.IsSupported &&
             System.Runtime.Intrinsics.X86.Avx2.IsSupported;
 
-        internal static readonly bool UseX86_128 =
+        private static readonly bool UseX86_128 =
             System.Runtime.Intrinsics.X86.Sse.IsSupported &&
             System.Runtime.Intrinsics.X86.Sse2.IsSupported;
 
-        internal static readonly bool UseX86_512 =
+        private static readonly bool UseX86_512 =
             System.Runtime.Intrinsics.X86.Avx512F.IsSupported;
 
-        internal static bool UseX86For(int simdBits) => simdBits switch
+        private static bool UseX86For(int simdBits) => simdBits switch
         {
             512 => UseX86_512,
             256 => UseX86_256,
             128 => UseX86_128,
             _ => false
         };
+
+        // AVX already has 256-bit floating-point arithmetic and loads/stores. Keep
+        // the AVX2 requirement for integer vectors and the general-purpose width.
+        private static bool UseX86For(int bits, Type elem) => UseX86For(bits)
+            || bits == 256 && System.Runtime.Intrinsics.X86.Avx.IsSupported && (elem == typeof(float) || elem == typeof(double));
 
         // =================================================================
         // Type resolution
@@ -136,11 +141,24 @@ namespace NumSharp.Backends.Kernels
         /// once per (width, name, elem). This is the single source of truth both the SIMD
         /// eligibility gate and the emitter consult, so they never disagree about availability.
         /// </summary>
+        /// <param name="simdBits">The width of the vectors.</param>
+        /// <param name="name">Floor, Ceiling, Round (halves to even) or Truncate.</param>
+        /// <param name="elem">The element type.</param>
+        /// <returns>The method, or null.</returns>
+        /// <remarks>.NET 8's library rounds no vector, but its hardware intrinsics do: AVX and SSE4.1 have had the instruction for as long
+        ///     as they exist, and it gives the bits of <see cref="Math.Round(double)"/> and <see cref="Math.Truncate(double)"/>.</remarks>
         public static MethodInfo ContainerUnaryOrNull(int simdBits, string name, Type elem)
             => _methods.GetOrAdd(new Key(simdBits, name, elem, /*containerUnary*/ 7000), static k =>
-                Container(k.SimdBits).GetMethod(k.Name,
-                    BindingFlags.Public | BindingFlags.Static,
-                    binder: null, types: new[] { V(k.SimdBits, k.Elem) }, modifiers: null));
+            {
+                var vector = new[] { V(k.SimdBits, k.Elem) };
+                if (Container(k.SimdBits).GetMethod(k.Name, BindingFlags.Public | BindingFlags.Static, binder: null, types: vector, modifiers: null) is { } method)
+                    return method;
+                string instruction = k.Name switch { "Round" => "RoundToNearestInteger", "Truncate" => "RoundToZero", _ => null };
+                var api = k.SimdBits == 256 && System.Runtime.Intrinsics.X86.Avx.IsSupported ? typeof(System.Runtime.Intrinsics.X86.Avx)
+                    : k.SimdBits == 128 && System.Runtime.Intrinsics.X86.Sse41.IsSupported ? typeof(System.Runtime.Intrinsics.X86.Sse41)
+                    : null;
+                return instruction is null ? null : api?.GetMethod(instruction, BindingFlags.Public | BindingFlags.Static, binder: null, types: vector, modifiers: null);
+            });
 
         // =================================================================
         // Generic container methods (Load / Store / ConditionalSelect / …)
@@ -213,7 +231,7 @@ namespace NumSharp.Backends.Kernels
         // =================================================================
 
         public static MethodInfo MultiplyVectorVector(int simdBits, Type elem)
-            => GetOrAddGeneric(simdBits, "Multiply", elem, paramCount: 2, disc: /*VV*/ 1,
+            => IntegerProduct(simdBits, elem) ?? GetOrAddGeneric(simdBits, "Multiply", elem, paramCount: 2, disc: /*VV*/ 1,
                 extra: m =>
                 {
                     var ps = m.GetParameters();
@@ -262,17 +280,22 @@ namespace NumSharp.Backends.Kernels
             => GetOrAddNonGenericByArg(simdBits, "ConvertToInt32", typeof(float), paramCount: 1);
 
         /// <summary>
-        /// x86 byte-lane sign-extend: <c>Avx2.ConvertToVector256Int{16,32,64}(V128&lt;byte&gt;)</c> or
-        /// the SSE4.1 equivalent <c>Sse41.ConvertToVector128Int{16,32,64}(V128&lt;byte&gt;)</c>.
+        /// x86 byte-lane sign-extend: <c>Avx2.ConvertToVector256Int{16,32,64}(V128&lt;byte&gt;)</c>,
+        /// the SSE4.1 equivalent <c>Sse41.ConvertToVector128Int{16,32,64}(V128&lt;byte&gt;)</c>, or the AVX-512 one:
+        /// <c>Avx512BW.ConvertToVector512Int16(V256&lt;byte&gt;)</c>, <c>Avx512F.ConvertToVector512Int{32,64}(V128&lt;byte&gt;)</c>.
         /// Used by the np.where mask-expansion path to widen N bytes of bool condition into
         /// N wider lanes matching the data element size.
         /// </summary>
-        /// <param name="targetSimdBits">Output vector width: 256 for Avx2, 128 for Sse41.</param>
+        /// <param name="targetSimdBits">Output vector width: 512 for AVX-512, 256 for Avx2, 128 for Sse41.</param>
         /// <param name="targetElemBits">Output lane bit-width: 16, 32, or 64.</param>
+        /// <returns>The converting method; whether the processor has it is for the caller to ask.</returns>
+        /// <exception cref="NotSupportedException">Another width.</exception>
+        /// <exception cref="MissingMethodException">This .NET has no such method.</exception>
         public static MethodInfo ByteLaneSignExtend(int targetSimdBits, int targetElemBits)
         {
             string name = targetSimdBits switch
             {
+                512 => "ConvertToVector512Int" + targetElemBits,
                 256 => "ConvertToVector256Int" + targetElemBits,
                 128 => "ConvertToVector128Int" + targetElemBits,
                 _ => throw new NotSupportedException(string.Create(CultureInfo.InvariantCulture, $"SIMD width {targetSimdBits} not supported for byte-lane expand"))
@@ -280,10 +303,12 @@ namespace NumSharp.Backends.Kernels
 
             return _methods.GetOrAdd(new Key(targetSimdBits, name, typeof(byte), /*x86Intrinsic*/ 4000), static key =>
             {
-                Type container = key.SimdBits == 256 ? typeof(Avx2) : typeof(Sse41);
+                // Only the words of a 512-bit vector take more bytes than 128 bits hold, and they belong to another instruction set.
+                bool words = key.SimdBits == 512 && key.Name.EndsWith("16", StringComparison.Ordinal);
+                Type container = words ? typeof(Avx512BW) : key.SimdBits == 512 ? typeof(Avx512F) : key.SimdBits == 256 ? typeof(Avx2) : typeof(Sse41);
                 return container.GetMethod(key.Name,
                     BindingFlags.Public | BindingFlags.Static,
-                    binder: null, types: new[] { typeof(Vector128<byte>) }, modifiers: null)
+                    binder: null, types: new[] { words ? typeof(Vector256<byte>) : typeof(Vector128<byte>) }, modifiers: null)
                     ?? throw new MissingMethodException(container.FullName, key.Name);
             });
         }
@@ -419,12 +444,39 @@ namespace NumSharp.Backends.Kernels
         // =================================================================
 
         /// <summary>
+        /// The product of two integer vectors that x86 has no instruction for and the JIT computes in a worse way: one lane after the other
+        /// (.NET 8, bytes and 64-bit integers), or over vectors twice as wide (bytes since).
+        /// </summary>
+        /// <param name="simdBits">The width of the vectors.</param>
+        /// <param name="elem">The element type.</param>
+        /// <returns>A method of two vectors that gives the operator's bits; null where the operator is as good.</returns>
+        private static MethodInfo IntegerProduct(int simdBits, Type elem)
+        {
+            if (!System.Runtime.Intrinsics.X86.Sse2.IsSupported)
+                return null;   // ARM multiplies bytes, and what it does with 64 bits is the JIT's to know
+            var type = Type.GetTypeCode(elem);
+            if (type is TypeCode.Byte or TypeCode.SByte)
+                foreach (var low in typeof(ByteMultiply).GetMember(nameof(ByteMultiply.Low), BindingFlags.NonPublic | BindingFlags.Static))
+                {
+                    var closed = ((MethodInfo)low).MakeGenericMethod(elem);
+                    if (closed.ReturnType == V(simdBits, elem))
+                        return closed;
+                }
+
+            return Environment.Version.Major < 9 && simdBits == 256 && type is TypeCode.Int64 or TypeCode.UInt64
+                ? typeof(Int64Multiply).GetMethod(nameof(Int64Multiply.Low), BindingFlags.NonPublic | BindingFlags.Static, binder: null, types: new[] { V(simdBits, elem), V(simdBits, elem) }, modifiers: null)
+                : null;
+        }
+
+        /// <summary>
         /// <c>Vector{N}&lt;T&gt;.op_X(V&lt;T&gt;, V&lt;T&gt;) -&gt; V&lt;T&gt;</c> — e.g.
         /// <c>op_Addition</c>, <c>op_Multiply</c>.
         /// </summary>
         public static MethodInfo Operator(int simdBits, Type elem, string opName)
             => _operators.GetOrAdd(new Key(simdBits, opName, elem, 0), static key =>
             {
+                if (key.Name == "op_Multiply" && IntegerProduct(key.SimdBits, key.Elem) is { } product)
+                    return product;
                 var vT = V(key.SimdBits, key.Elem);
                 return vT.GetMethod(key.Name,
                     BindingFlags.Public | BindingFlags.Static,
@@ -503,7 +555,7 @@ namespace NumSharp.Backends.Kernels
         /// <c>Avx512F.LoadVector512(T*)</c>). All element types supported via Avx/Sse.</summary>
         public static MethodInfo LoadX86(int simdBits, Type elem)
         {
-            if (!UseX86For(simdBits)) return null;
+            if (!UseX86For(simdBits, elem)) return null;
             return _x86Methods.GetOrAdd((simdBits, "LoadX86", elem), static k =>
             {
                 Type api = X86ApiForLoadStore(k.Item1, k.Item3);
@@ -518,7 +570,7 @@ namespace NumSharp.Backends.Kernels
         /// The IL emitter must arrange the stack accordingly.</summary>
         public static MethodInfo StoreX86(int simdBits, Type elem)
         {
-            if (!UseX86For(simdBits)) return null;
+            if (!UseX86For(simdBits, elem)) return null;
             return _x86Methods.GetOrAdd((simdBits, "StoreX86", elem), static k =>
             {
                 Type api = X86ApiForLoadStore(k.Item1, k.Item3);
@@ -533,7 +585,7 @@ namespace NumSharp.Backends.Kernels
         /// when the op has no x86 vector instruction (e.g. integer Divide; int64 Min/Max via Avx2).</summary>
         public static MethodInfo BinaryX86(int simdBits, string opName, Type elem)
         {
-            if (!UseX86For(simdBits)) return null;
+            if (!UseX86For(simdBits, elem)) return null;
             return _x86Methods.GetOrAdd((simdBits, "Bin:" + opName, elem), static k =>
             {
                 var (bits, key, e) = k;

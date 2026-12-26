@@ -75,7 +75,7 @@ namespace NumSharp.Backends.Strings
         ///     The sum reaches the out before the divide refuses, as in NumPy, so a caller that catches the error finds the
         ///     concatenated text in its out.
         /// </remarks>
-        internal static NDArray MeanNumPy(string op, NDArray a, int[] axes, NDArray @out, bool keepdims)
+        private static NDArray MeanNumPy(string op, NDArray a, int[] axes, NDArray @out, bool keepdims)
         {
             if (@out is null)
                 return Mean(op, a, axes, keepdims, null);
@@ -610,7 +610,9 @@ namespace NumSharp.Backends.Strings
             {
                 Complex za = aComplex ? ca : new Complex(ra, 0), zb = bComplex ? cb : new Complex(rb, 0);
                 Complex diff = zb - za;
-                value = t >= 0.5 ? zb - diff * (1 - t) : za + diff * t;
+                // The weight meets the difference as a complex number: Complex's own product with a double differs between runtimes.
+                value = t >= 0.5 ? zb - NumSharp.Utilities.NDComplexMath.TextbookMultiply(diff, new Complex(1 - t, 0))
+                    : za + NumSharp.Utilities.NDComplexMath.TextbookMultiply(diff, new Complex(t, 0));
             }
             else
             {

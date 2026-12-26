@@ -106,7 +106,16 @@ namespace NumSharp
         /// </summary>
         public static int PoolGcPacingMB => GetInt("NUMSHARP_POOL_GC_PACING_MB", 16);
 
+        /// <summary>Maximum size in MiB of the shared slot for large fills and square matrices. Zero disables it.</summary>
+        public static int FillCacheMB => GetInt("NUMSHARP_FILL_CACHE_MB", 256);
+
+        /// <summary>Size threshold in MiB for streaming fills. Zero disables streaming.</summary>
+        public static int StreamingFillMB => GetInt("NUMSHARP_STREAMING_FILL_MB", OperatingSystem.IsWindows() ? 32 : 0);
+
         #endregion
+
+        /// <summary>Element threshold for streaming UInt32 minimum and maximum reductions.</summary>
+        public static int UInt32MinMaxElements => GetInt("NUMSHARP_UINT32_MINMAX_ELEMENTS", 4 * 1024 * 1024);
 
         #region Core — threading (managed kernels; see TensorEngine.Threading)
 

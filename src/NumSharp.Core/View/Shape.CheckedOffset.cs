@@ -27,7 +27,7 @@ namespace NumSharp
         ///     land in another row or outside the buffer in a Release build (parity QA-33).
         /// </remarks>
         [MethodImpl(Inline)]
-        internal readonly long GetOffsetChecked(long[] indices)
+        public readonly long GetOffsetChecked(long[] indices)
         {
             int ndim = dimensions.Length;
             if (ndim == 0)
@@ -49,7 +49,7 @@ namespace NumSharp
         /// <returns>The element's offset in the storage buffer.</returns>
         /// <exception cref="IndexError">As <see cref="GetOffsetChecked(long[])"/>.</exception>
         [MethodImpl(Inline)]
-        internal readonly long GetOffsetChecked(int[] indices)
+        public readonly long GetOffsetChecked(int[] indices)
         {
             int ndim = dimensions.Length;
             if (ndim == 0)
@@ -74,7 +74,7 @@ namespace NumSharp
         ///     of bounds for axis 0 with size 3</c> for a 1-D shape and <c>index 10 is out of bounds for size 6</c> for any
         ///     other rank (the index as given).</exception>
         [MethodImpl(Inline)]
-        internal readonly long TransformOffsetChecked(long index)
+        public readonly long TransformOffsetChecked(long index)
         {
             long n = size;
             long i = index < 0 ? index + n : index;

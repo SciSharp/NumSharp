@@ -16,11 +16,18 @@ using System.Runtime.CompilerServices;
 
 namespace NumSharp.Fourier
 {
-    public sealed unsafe class Rfftp
+    /// <summary>
+    ///     pocketfft's real mixed-radix FFTPACK plan (<c>rfftp&lt;double&gt;</c>): the factorization and twiddles of one
+    ///     length, and the scalar real transform of one line (<see cref="Exec"/>). The batched engine
+    ///     (<see cref="FftBatch{TS}.RealExec"/>) runs the same passes on several lines through this plan's
+    ///     <see cref="IRfftpData{TS}"/> view, so both engines share one set of constants.
+    /// </summary>
+    public sealed unsafe class Rfftp : IRfftpData<double>
     {
         private sealed class FctData
         {
             public long fct;
+            public Frequencies<double> frequencies;
             public double[] tw;   // (ip-1)*(ido-1) interleaved r,i twiddles; null for the last factor
             public double[] tws;  // 2*ip twiddles for radfg/radbg (ip>5); else null
         }
@@ -29,6 +36,24 @@ namespace NumSharp.Fourier
         private readonly List<FctData> fact = new List<FctData>();
 
         public long Length => length;
+
+        // ---- the batched engine's view of this plan (FftBatch<double>.RealExec): the very twiddle arrays the scalar
+        //      passes read (a null array, the last factor's, becomes an empty span) ----
+
+        /// <inheritdoc/>
+        long IRfftpData<double>.Length => length;
+
+        /// <inheritdoc/>
+        int IRfftpData<double>.FactorCount => fact.Count;
+
+        /// <inheritdoc/>
+        long IRfftpData<double>.FactorAt(int k) => fact[k].fct;
+
+        /// <inheritdoc/>
+        ReadOnlySpan<double> IRfftpData<double>.TwiddlesAt(int k) => fact[k].tw;
+
+        /// <inheritdoc/>
+        ReadOnlySpan<double> IRfftpData<double>.ExtraTwiddlesAt(int k) => fact[k].tws;
 
         public Rfftp(long length_)
         {
@@ -89,6 +114,8 @@ namespace NumSharp.Fourier
                         tws[ic + 1] = -t.i;
                     }
                     fact[k].tws = tws;
+                    fixed (double* roots = tws)
+                        fact[k].frequencies = Frequencies<double>.Create(ip, l1, ido, roots, complex: false);
                 }
                 l1 *= ip;
             }
@@ -750,7 +777,13 @@ namespace NumSharp.Fourier
                                 else if (ip == 2) Radf2(ido, l1, p1, p2, tw);
                                 else if (ip == 3) Radf3(ido, l1, p1, p2, tw);
                                 else if (ip == 5) Radf5(ido, l1, p1, p2, tw);
-                                else { Radfg(ido, ip, l1, p1, p2, tw, tws); double* t = p1; p1 = p2; p2 = t; }
+                                else
+                                {
+                                    if (ido != 1 || !(fact[k].frequencies?.Real(p1, p2, forward: true)
+                                        ?? RadixSums.TryReal(l1, ip, p1, p2, tws, forward: true)))
+                                        Radfg(ido, ip, l1, p1, p2, tw, tws);
+                                    double* t = p1; p1 = p2; p2 = t;
+                                }
                             }
                             { double* t = p1; p1 = p2; p2 = t; }
                         }
@@ -768,7 +801,9 @@ namespace NumSharp.Fourier
                                 else if (ip == 2) Radb2(ido, l1, p1, p2, tw);
                                 else if (ip == 3) Radb3(ido, l1, p1, p2, tw);
                                 else if (ip == 5) Radb5(ido, l1, p1, p2, tw);
-                                else Radbg(ido, ip, l1, p1, p2, tw, tws);
+                                else if (ido != 1 || !(fact[k].frequencies?.Real(p1, p2, forward: false)
+                                    ?? RadixSums.TryReal(l1, ip, p1, p2, tws, forward: false)))
+                                    Radbg(ido, ip, l1, p1, p2, tw, tws);
                             }
                             { double* t = p1; p1 = p2; p2 = t; }
                             l1 *= ip;

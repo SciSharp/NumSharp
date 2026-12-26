@@ -25,8 +25,9 @@ namespace NumSharp.Backends
     ///     compares STRONG, as in NumPy 2: an element read, a reduction result, <c>np.array(0.1)</c>
     ///     (<c>np.greater(f32, np.array(0.1))</c> compares in float64 and is <c>[True, True]</c>), <see cref="Half"/>,
     ///     <c>char</c> and <c>decimal</c> values. A literal against a strong 0-d operand is weak too
-    ///     (<c>np.float32(0.1) &gt; 0.1</c> is False); two literals keep the strong promotion between their C# dtypes, as in
-    ///     NumSharp's arithmetic. numpy.ma keeps its own rule: <c>getdata</c> makes every operand an array, so its
+    ///     (<c>np.float32(0.1) &gt; 0.1</c> is False), and so is one of Python's own numbers against a C# number of another
+    ///     type (<see cref="NDArray.WeakOperands"/>: <c>np.greater(0.1f, 0.1)</c> is that comparison). numpy.ma keeps its own
+    ///     rule: <c>getdata</c> makes every operand an array, so its
     ///     comparison wrappers widen both operands before they call the ufunc.
     ///     </para>
     ///     <para>
@@ -86,14 +87,14 @@ namespace NumSharp.Backends
         ///     call, not per element.
         ///     </para>
         /// </remarks>
-        internal NDArray AdoptWeakComparisonScalar(NDArray lhs, NDArray rhs, out bool scalarIsLhs)
+        private NDArray AdoptWeakComparisonScalar(NDArray lhs, NDArray rhs, out bool scalarIsLhs)
         {
             scalarIsLhs = false;
-            bool lhsWeak = lhs.WasPythonLiteral, rhsWeak = rhs.WasPythonLiteral;
+            var (lhsWeak, rhsWeak) = NDArray.WeakOperands(lhs, rhs);
             if (lhsWeak == rhsWeak)
             {
-                // No weak operand, or two C# literals (strong between their C# dtypes, NumSharp's arithmetic rule): the
-                // promoted compare stands, except the exact re-pack of a strong 0-d integer against an integer array.
+                // No weak operand, or two of Python's numbers, whose default dtypes compare exactly: the promoted compare
+                // stands, except the exact re-pack of a strong 0-d integer against an integer array.
                 bool lhsScalar = lhs.ndim == 0, rhsScalar = rhs.ndim == 0;
                 if (lhsWeak || lhsScalar == rhsScalar)
                     return null;
@@ -222,7 +223,7 @@ namespace NumSharp.Backends
         ///     the common path allocates nothing. A float operand needs no repack: the cast from a double rounds once, like
         ///     the pack. A strong 0-d integer (a NumPy scalar) is CAST into the loop like any array, so it is left alone.
         /// </remarks>
-        internal NDArray RepackWeakIntForFloatLoop(NDArray operand, NPTypeCode loop)
+        private NDArray RepackWeakIntForFloatLoop(NDArray operand, NPTypeCode loop)
         {
             if ((loop != NPTypeCode.Half && loop != NPTypeCode.Single) || operand is null || operand.ndim != 0)
                 return null;
@@ -255,8 +256,9 @@ namespace NumSharp.Backends
         /// <remarks>
         ///     <para>
         ///     The Python int is a literal-marked 0-d operand (<see cref="NDArray.WasPythonLiteral"/>: the C# integer
-        ///     primitives) against a strong one — an array, or a strong 0-d array (<c>np.int8(1) + 1000</c> raises in NumPy
-        ///     too). A bool literal is a Python bool (always fits), a <c>char</c> is NumPy's strong uint16 scalar, a strong
+        ///     primitives) against a strong one — an array, a strong 0-d array (<c>np.int8(1) + 1000</c> raises in NumPy
+        ///     too), or, for an <c>int</c> or a <c>long</c>, a C# number of another type (<c>np.add((sbyte)1, 1000)</c> is that
+        ///     same call). A bool literal is a Python bool (always fits), a <c>char</c> is NumPy's strong uint16 scalar, a strong
         ///     0-d integer (an element read, a reduction result, <c>np.array(1000)</c>) promotes instead of packing, and a
         ///     float loop rounds an int instead of checking it. The kernels used to CAST the operand into the loop, which
         ///     wrapped silently (<c>int8 + 1000</c> gave <c>[-23, -22]</c>).
@@ -267,12 +269,12 @@ namespace NumSharp.Backends
         ///     below 2^63; at and past it NumPy's int64 pack fails ("Python int too large to convert to C long").
         ///     </para>
         /// </remarks>
-        internal static void CheckWeakPyIntOperand(NDArray lhs, NDArray rhs, NPTypeCode loop, bool loopFromPromotion)
+        private static void CheckWeakPyIntOperand(NDArray lhs, NDArray rhs, NPTypeCode loop, bool loopFromPromotion)
         {
-            // Exactly one weak operand: two literals promote between their own C# dtypes (nothing to pack), and two strong
+            // Exactly one weak operand: two of Python's numbers meet at its default dtype (nothing to pack), and two strong
             // operands are cast into the loop.
-            bool lhsWeak = lhs.WasPythonLiteral;
-            if (lhsWeak == rhs.WasPythonLiteral)
+            var (lhsWeak, rhsWeak) = NDArray.WeakOperands(lhs, rhs);
+            if (lhsWeak == rhsWeak)
                 return;
             var scalar = lhsWeak ? lhs : rhs;
             if (!IsPythonIntType(scalar.GetTypeCode))
@@ -305,20 +307,21 @@ namespace NumSharp.Backends
 
         /// <summary>
         ///     Replaces the weak-int operand of a binary ufunc by its re-packed form for the final float loop
-        ///     (<see cref="RepackWeakIntForFloatLoop"/>), when exactly one operand is a literal-marked 0-d array
-        ///     (<see cref="NDArray.WasPythonLiteral"/>) and the pack differs from the cast.
+        ///     (<see cref="RepackWeakIntForFloatLoop"/>), when exactly one operand is weak (<see cref="NDArray.WeakOperands"/>)
+        ///     and the pack differs from the cast.
         /// </summary>
         /// <param name="lhs">The left operand; replaced when it is the re-packed one.</param>
         /// <param name="rhs">The right operand; replaced when it is the re-packed one.</param>
         /// <param name="loop">The ufunc's final loop dtype.</param>
         /// <returns>The replacement, which the caller disposes after the ufunc ran, or null when nothing changed.</returns>
         /// <remarks>The other operand may be an array or a strong 0-d array (<c>np.float32(0) + (2**60 + 2**36 + 1)</c>
-        ///     packs the int as NumPy does); two literals promote between their C# dtypes and are cast.</remarks>
-        internal NDArray AdoptWeakIntOperand(ref NDArray lhs, ref NDArray rhs, NPTypeCode loop)
+        ///     packs the int as NumPy does), or a C# number that is not Python's own (<c>np.add(0f, 1L &lt;&lt; 60)</c>). Two of
+        ///     Python's numbers meet at its default dtype and are cast.</remarks>
+        private NDArray AdoptWeakIntOperand(ref NDArray lhs, ref NDArray rhs, NPTypeCode loop)
         {
-            bool lhsWeak = lhs.WasPythonLiteral;
-            // Exactly one weak operand: two literals promote between their C# dtypes and are cast, two strong ones too.
-            if (lhsWeak == rhs.WasPythonLiteral)
+            // Exactly one weak operand: two of Python's numbers are cast into its default dtype, two strong ones too.
+            var (lhsWeak, rhsWeak) = NDArray.WeakOperands(lhs, rhs);
+            if (lhsWeak == rhsWeak)
                 return null;
             var packed = RepackWeakIntForFloatLoop(lhsWeak ? lhs : rhs, loop);
             if (packed is null)

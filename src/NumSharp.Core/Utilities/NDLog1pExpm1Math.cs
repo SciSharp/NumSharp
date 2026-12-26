@@ -1,5 +1,6 @@
 using System;
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
 
 namespace NumSharp.Utilities
 {
@@ -20,13 +21,9 @@ namespace NumSharp.Utilities
     /// Faithfully rounded, not correctly rounded: about 6% of float64 results sit one ULP from the true value, exactly where
     /// NumPy's do.</para>
     ///
-    /// <para><b>expm1 / expm1f are bit-exact outside a band and within 2-3 ULP inside it.</b> Outside
-    /// <c>[-ln 2, ln 1.5]</c>, where <c>|expm1(x)| &gt;= 0.5</c> and the subtraction loses nothing, the UCRT returns exactly
-    /// <c>exp(x) - 1</c> (<c>expf(x) - 1f</c> for float32, whose band ends at the float32 roundings of the same constants):
-    /// those results are NumPy's bit for bit. Inside the band the UCRT runs an undocumented approximation no public formula
-    /// reproduces (see <see cref="Expm1Sun"/>), so the band runs Sun's <c>s_expm1.c</c> — accurate to one ULP of the true
-    /// value, equal to NumPy on about 58% of float64 and 57% of float32 in-band inputs, never more than 2 (float64) / 3
-    /// (float32) ULP from it. A NaN comes back untouched, <c>-0.0</c> keeps its sign, <c>expm1(-inf) = -1</c>.</para>
+    /// <para>Inside the cancellation interval (-ln 2, ln 1.5) the Windows x64 loops use
+    /// separate rational approximations at each precision. The order of rounding matters,
+    /// especially for complex expm1. Outside it the CRT returns exp(x) - 1.</para>
     ///
     /// <para>The naive forms these replace, <c>Exp(x) - 1</c> and <c>Log(1 + x)</c> (also what .NET's <c>ExpM1</c> /
     /// <c>LogP1</c> compute), cancel catastrophically near zero: <c>expm1(1e-8)</c> kept 8 digits, <c>expm1(1e-300)</c>
@@ -108,8 +105,7 @@ namespace NumSharp.Utilities
         }
 
         /// <summary>
-        /// float64 <c>np.expm1</c> of one element — <c>e^x - 1</c> accurate near zero: NumPy's bits outside
-        /// <c>[-ln 2, ln 1.5]</c>, Sun's <c>s_expm1.c</c> (within 2 ULP of NumPy) inside it.
+        /// Compute the float64 expm1 loop with the host's small-argument reduction.
         /// </summary>
         /// <param name="x">The argument.</param>
         /// <returns><c>e^x - 1</c>; <c>-1</c> for <c>-inf</c> (and once <c>e^x</c> underflows), <c>+inf</c> on overflow, the
@@ -123,13 +119,13 @@ namespace NumSharp.Utilities
             // Outside the band |expm1(x)| >= 0.5, so exp(x) - 1 loses nothing — and it IS the UCRT's formula there.
             if (x < Expm1BandLow || x > Expm1BandHigh)
                 return Math.Exp(x) - 1.0;
-            return Expm1Sun(x);
+            if (!UseWindowsUcrt) return Expm1Sun(x);
+            if (x == Expm1BandLow || x == Expm1BandHigh) return Math.Exp(x) - 1.0;
+            return WindowsBand(x);
         }
 
         /// <summary>
-        /// float32 <c>np.expm1</c> of one element: the UCRT's <c>expf(x) - 1f</c> outside the float32 band (NumPy's bits),
-        /// the float64 <see cref="Expm1Sun"/> rounded once inside it (within 3 ULP of NumPy's in-band polynomial, which is
-        /// itself up to 4 ULP from the true value).
+        /// Compute the float32 expm1 loop, rounding at float32 precision on Windows x64.
         /// </summary>
         /// <param name="x">The argument.</param>
         /// <returns><c>e^x - 1</c> in float32, with <see cref="Expm1(double)"/>'s special values.</returns>
@@ -142,24 +138,59 @@ namespace NumSharp.Utilities
             // differently on ~1.5% of those inputs.
             if (x <= Expm1BandLowF || x >= Expm1BandHighF)
                 return MathF.Exp(x) - 1f;
-            // In the band the double result is about correctly rounded, the closest any known formula gets to expm1f's
-            // undocumented polynomial (float32 Sun / Taylor forms match it less often).
-            return (float)Expm1Sun(x);
+            if (!UseWindowsUcrt) return (float)Expm1Sun(x);
+            float p = ((P3f * x + P2f) * x + P1f) * x + C0f;
+            float q = (Q2f * x - Q1f) * x + C0f;
+            return (p / q) * x;
+        }
+
+        internal static readonly bool UseWindowsUcrt =
+            System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier == "win-x64";
+
+        // Windows x64 CRT model for expm1(x)/x on the open interval.
+        // Evaluate both polynomials in Horner order without contraction,
+        // then round the quotient before scaling by x (including -0).
+        private const double C0 = 0.9238986935301859;
+        private const double P1 = 0.03926190614812718, P2 = 0.027845649093295143,
+            P3 = 0.0010906679297077834, P4 = 0.00011305370687423614, P5 = 2.59766943573417e-6;
+        private const double Q1 = 0.4226874406169659, Q2 = 0.08520625381341307,
+            Q3 = 0.009560331104590007, Q4 = 0.0006049978699162782, Q5 = 1.757061517257875e-5;
+        private const float C0f = 0.94831777f, P1f = 0.15380266f, P2f = 0.030527467f,
+            P3f = 0.0024490478f, Q1f = 0.32035613f, Q2f = 0.03265278f;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static double WindowsBand(double x)
+        {
+            double p = ((((P5 * x + P4) * x + P3) * x + P2) * x + P1) * x + C0;
+            double q = ((((Q4 - Q5 * x) * x - Q3) * x + Q2) * x - Q1) * x + C0;
+            return (p / q) * x;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Vector256<double> WindowsBand(Vector256<double> x)
+        {
+            var p = x * P5 + Vector256.Create(P4);
+            var q = Vector256.Create(Q4) - x * Q5;
+            p = (p * x + Vector256.Create(P3)) * x + Vector256.Create(P2);
+            q = (q * x - Vector256.Create(Q3)) * x + Vector256.Create(Q2);
+            p = (p * x + Vector256.Create(P1)) * x + Vector256.Create(C0);
+            q = (q * x - Vector256.Create(Q1)) * x + Vector256.Create(C0);
+            return (p / q) * x;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Vector128<float> WindowsBand(Vector128<float> x)
+        {
+            var p = ((x * P3f + Vector128.Create(P2f)) * x + Vector128.Create(P1f)) * x + Vector128.Create(C0f);
+            var q = (x * Q2f - Vector128.Create(Q1f)) * x + Vector128.Create(C0f);
+            return (p / q) * x;
         }
 
         /// <summary>Sun's (FreeBSD msun / glibc) <c>s_expm1.c</c>, transcribed statement by statement.</summary>
         /// <param name="x">The argument (called for the band <c>[-ln 2, ln 1.5]</c>, but valid everywhere).</param>
         /// <returns><c>e^x - 1</c>, within one ulp.</returns>
-        /// <remarks>
-        /// The band arm of <see cref="Expm1(double)"/>, <see cref="Expm1F(float)"/> and the random samplers'
-        /// <c>Generator.Expm1</c> (moved here from <c>Generator.Kernels.cs</c> so the ufuncs and the samplers share one
-        /// transcription). Inside the band the UCRT uses an undocumented approximation that no public formula reproduces
-        /// (not correctly rounded: about a third of its results sit one ulp or more from the true value; Cephes,
-        /// FreeBSD/Sun, Kahan's (with <c>log</c> and <c>log1p</c>), Newton-on-<c>log1p</c>, Taylor/Horner,
-        /// <c>sinh</c>/<c>tanh</c>/<c>exp2</c> forms, x87 <c>F2XM1</c> roundings and AMD's libm all tested and rejected);
-        /// this port agrees with it on about 58% of in-band inputs and is never more than 2 ulp away. A NaN argument comes
-        /// back quiet (<c>x + x</c>): the public entry points answer NaN before calling it.
-        /// </remarks>
+        /// <remarks>Shared with the random sampler. Keep the portable algorithm independent of
+        /// the Windows ufunc's approximation.</remarks>
         internal static double Expm1Sun(double x)
         {
             const double o_threshold = 7.09782712893383973096e+02;
@@ -270,7 +301,9 @@ namespace NumSharp.Utilities
             }
             if (k < 20)
             {
-                t = BitConverter.Int64BitsToDouble((long)(0x3ff - (0x200000 >> k)) << 32); /* t = 1 - 2^-k */
+                // The high word of 1.0 is 0x3ff00000. Use the exact power
+                // directly so the exponent cannot be confused with that word.
+                t = 1.0 - BitConverter.Int64BitsToDouble((0x3ffL - k) << 52);
                 y = t - (e - x);
                 y = y * twopk;
             }

@@ -19,8 +19,8 @@ using NumSharp.Backends.Iteration;
 // shape/ndim/totalSize parameters), these kernels own only the innermost loop
 // of NDIter. The iterator drives the outer loop via ForEach / ExecuteGeneric.
 //
-// THREE ENTRY POINTS
-// ------------------
+// TWO ENTRY POINTS
+// ----------------
 // 1. CompileRawInnerLoop(body, key)
 //      Caller emits the entire IL body. Full control. Used by Tier 3A of the
 //      NDIter custom-op API.
@@ -30,7 +30,7 @@ using NumSharp.Backends.Iteration;
 //      them in the standard 4× unrolled SIMD + remainder + scalar-tail shell,
 //      plus a strided fallback for non-contiguous inner loops. Used by Tier 3B.
 //
-// 3. Indirectly via NDExpr.Compile — the expression DSL compiles to Tier 3B.
+// The expression DSL (NDExpr, Tier 3C) has loops of its own: DirectILKernelGenerator.FusedLoop.cs.
 //
 // STRIDE CONTRACT
 // ---------------
@@ -206,7 +206,7 @@ namespace NumSharp.Backends.Kernels
         /// <returns>The cached or newly compiled kernel.</returns>
         /// <exception cref="ArgumentNullException">A required argument is null.</exception>
         /// <exception cref="ArgumentException">Fewer than two operand types.</exception>
-        internal static NDInnerLoopFunc CompileInnerLoop(
+        private static NDInnerLoopFunc CompileInnerLoop(
             NPTypeCode[] operandTypes,
             Action<ILGenerator> scalarBody,
             Action<ILGenerator>? vectorBody,
@@ -570,7 +570,7 @@ namespace NumSharp.Backends.Kernels
         /// own mixed-type IL, or accept the scalar fallback where the body
         /// handles conversion.
         /// </summary>
-        internal static bool CanSimdAllOperands(NPTypeCode[] types)
+        private static bool CanSimdAllOperands(NPTypeCode[] types)
         {
             if (VectorBits == 0) return false;
             NPTypeCode first = types[0];
@@ -1344,7 +1344,7 @@ namespace NumSharp.Backends.Kernels
         internal const long GatherStrideLimit = int.MaxValue / 8;
 
         /// <summary>Reflection handles for one dtype's gather emission.</summary>
-        internal readonly struct GatherSupport
+        private readonly struct GatherSupport
         {
             /// <summary>SIMD lanes per vector (8 for 32-bit dtypes, 4 for 64-bit at V256).</summary>
             public readonly int Lanes;
@@ -1379,7 +1379,7 @@ namespace NumSharp.Backends.Kernels
         /// same dtype set NumPy's npyv_loadn gathers. Other dtypes/widths keep
         /// the scalar-strided fallback.
         /// </summary>
-        internal static bool TryGetGatherSupport(NPTypeCode dtype, out GatherSupport support)
+        private static bool TryGetGatherSupport(NPTypeCode dtype, out GatherSupport support)
         {
             support = default;
             if (VectorBits != 256 || !Avx2.IsSupported)

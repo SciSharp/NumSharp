@@ -34,6 +34,31 @@ namespace NumSharp.Backends.Kernels
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static int ClampExp(long e) => e > int.MaxValue ? int.MaxValue : (e < int.MinValue ? int.MinValue : (int)e);
 
+        // ---- one element, for a fused expression (NDExpr.Ldexp): the loops' own step at each float dtype ----
+
+        /// <summary><c>x * 2**e</c> for one element, in float64, as np.ldexp computes it.</summary>
+        /// <param name="x">The number.</param>
+        /// <param name="e">The exponent; one that no int holds gives 0 or an infinity.</param>
+        /// <returns>The product, rounded once.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static double Ldexp(double x, long e) => Math.ScaleB(x, ClampExp(e));
+
+        /// <inheritdoc cref="Ldexp(double, long)"/>
+        /// <remarks>In float32.</remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static float Ldexp(float x, long e) => MathF.ScaleB(x, ClampExp(e));
+
+        /// <inheritdoc cref="Ldexp(double, long)"/>
+        /// <remarks>float16 through float32, as NumPy's loop.</remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Half Ldexp(Half x, long e) => (Half)MathF.ScaleB((float)x, ClampExp(e));
+
+        /// <inheritdoc cref="Ldexp(double, long)"/>
+        /// <remarks>decimal through float64, as np.ldexp of a decimal array.</remarks>
+        /// <exception cref="OverflowException">The product is no decimal.</exception>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static decimal Ldexp(decimal x, long e) => (decimal)Math.ScaleB((double)x, ClampExp(e));
+
         // ---- int32-exponent kernels (the common case: bool/int8..int32 exponents that ALWAYS fit the
         // C-int range, so no clamp is needed — read directly, half the exponent traffic of the int64
         // path). Used whenever the exponent's source dtype is int32 or narrower. ----

@@ -85,6 +85,14 @@ var x = np.array([1, 2, 3], np.int8);
 (x + np.array([1])).dtype;         // int32 - the int32 array (strong) forces promotion
 ```
 
+Numbers alone have no array to take a dtype from, so their C# types decide. `int`, `long`, `double` and `Complex` are Python's own numbers (`int64`, `float64`, `complex128`), and a number of any other type is the NumPy scalar of that type, whose dtype Python's number takes:
+
+```csharp
+np.square(100000).dtype;           // int64   - 10000000000, which no int32 holds
+np.add(2.5f, 1).dtype;             // float32 - np.float32(2.5) + 1
+np.add((sbyte)3, 1000);            // OverflowError: Python integer 1000 out of bounds for int8
+```
+
 Numeric promotion and descriptor-based text promotion are described in [Data types → Type promotion](../dtypes.md#type-promotion) and [NumPy Compliance](../compliance.md). A text width or `StringDType` NA policy cannot be represented by the numeric 15×15 enum table.
 
 ---

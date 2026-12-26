@@ -693,7 +693,7 @@ namespace NumSharp
         /// <param name="typeCode">The index array's type code.</param>
         /// <returns>True for the eight integer types and <c>char</c>.</returns>
         /// <remarks>Internal: np.delete's index-array test uses the same set.</remarks>
-        internal static bool IsIntegerIndexDtype(NPTypeCode typeCode)
+        private static bool IsIntegerIndexDtype(NPTypeCode typeCode)
             => typeCode is NPTypeCode.Byte or NPTypeCode.SByte or NPTypeCode.Int16 or NPTypeCode.UInt16
                 or NPTypeCode.Int32 or NPTypeCode.UInt32 or NPTypeCode.Int64 or NPTypeCode.UInt64 or NPTypeCode.Char;
 
@@ -1020,7 +1020,7 @@ namespace NumSharp
         /// <param name="obj">The slice (a zero step is read as 1 by <c>PythonSliceIndices</c>).</param>
         /// <param name="N">The length of the insertion axis.</param>
         /// <returns>The positions in the slice's order (descending for a negative step), possibly none.</returns>
-        internal static long[] InsertExpandSliceObj(Slice obj, long N)
+        private static long[] InsertExpandSliceObj(Slice obj, long N)
         {
             var (start, stop, step) = PythonSliceIndices(obj, N);
             long count;
@@ -1591,7 +1591,7 @@ namespace NumSharp
         /// <param name="arr">The source array (its flags decide the layout).</param>
         /// <param name="result">The composed result.</param>
         /// <returns><paramref name="result"/>, or a C / F copy of it.</returns>
-        internal static NDArray WithSourceOrder(NDArray arr, NDArray result)
+        private static NDArray WithSourceOrder(NDArray arr, NDArray result)
         {
             if (result.ndim <= 1)
                 return result;
@@ -1613,7 +1613,7 @@ namespace NumSharp
         /// <returns>The array to work on and the non-negative axis.</returns>
         /// <exception cref="AxisError">The axis is out of bounds (NumPy's <c>normalize_axis_index</c> text).</exception>
         /// <remarks>Internal for np.insert's and np.delete's statements (NDArray.FunctionBase.cs), which share it.</remarks>
-        internal static (NDArray work, int axis) PrepareAxisContext(NDArray arr, int? axis)
+        private static (NDArray work, int axis) PrepareAxisContext(NDArray arr, int? axis)
         {
             if (axis is null)
             {
@@ -1639,7 +1639,7 @@ namespace NumSharp
         /// <exception cref="ArgumentException"><paramref name="obj"/> is not an integer array (the callers test that
         ///     first, so this is not reached from them).</exception>
         /// <remarks>Internal for np.insert's and np.delete's statements (NDArray.FunctionBase.cs), which share it.</remarks>
-        internal static long ToInt64Scalar(NDArray obj, string fn)
+        private static long ToInt64Scalar(NDArray obj, string fn)
         {
             // Accept any integer dtype (NumPy: kind in "ui"). Bool is handled by
             // the caller before this point.
@@ -1672,7 +1672,7 @@ namespace NumSharp
         /// <exception cref="ArgumentException"><paramref name="obj"/> has more than one dimension or is not an integer
         ///     array (the callers test both first, so neither is reached from them).</exception>
         /// <remarks>Internal for np.insert's and np.delete's statements (NDArray.FunctionBase.cs), which share it.</remarks>
-        internal static long[] ToInt64Vector(NDArray obj, string fn)
+        private static long[] ToInt64Vector(NDArray obj, string fn)
         {
             if (obj.ndim > 1)
                 throw new ArgumentException(
@@ -1725,7 +1725,7 @@ namespace NumSharp
         ///     delete/insert no-op paths to honour NumPy's "delete does not occur
         ///     in-place" contract.
         /// </summary>
-        internal static NDArray DuplicateArray(NDArray arr) => np.copy(arr);
+        private static NDArray DuplicateArray(NDArray arr) => np.copy(arr);
 
         /// <summary>
         ///     Returns an axis-aligned slice view <c>arr[..., start:stop, ...]</c>
@@ -1748,7 +1748,7 @@ namespace NumSharp
         ///     iteration range. Used by both <see cref="DeleteSlice"/> and
         ///     <see cref="NDArray.InsertExpandSliceObj"/>.
         /// </summary>
-        internal static (long start, long stop, long step) PythonSliceIndices(Slice s, long N)
+        private static (long start, long stop, long step) PythonSliceIndices(Slice s, long N)
         {
             long step = s.Step == 0 ? 1 : s.Step;
             if (step == 0)
@@ -1850,7 +1850,6 @@ namespace NumSharp
             // both fixes the dtype and joins the choice broadcast shape.
             var mats = new NDArray[n + 1];
             bool anyStrong = false;
-            bool anyBeyondInt64 = false;
             bool anyString = false; // a fixed-width string choice or default: the dtype is resolved by DESCRIPTOR below
             int weakRank = 0; // 0 none, 1 int, 2 float, 3 complex (ordered by NEP50 dominance)
             NPTypeCode strong = NPTypeCode.Empty;
@@ -1886,7 +1885,6 @@ namespace NumSharp
                         mat = SelectPythonScalarArray(lit.Storage.GetAtIndex(0));
                         weakRank = Math.Max(weakRank, lit.typecode == NPTypeCode.Complex ? 3
                             : lit.typecode is NPTypeCode.Single or NPTypeCode.Double or NPTypeCode.Half ? 2 : 1);
-                        if (lit.typecode == NPTypeCode.UInt64 && lit.GetAtIndex<ulong>(0) > long.MaxValue) anyBeyondInt64 = true;
                         break;
 
                     case NDArray a:
@@ -1910,7 +1908,6 @@ namespace NumSharp
                     case sbyte or byte or short or ushort or int or uint or long or ulong:
                         mat = SelectPythonScalarArray(item);
                         weakRank = Math.Max(weakRank, 1);
-                        if (item is ulong u && u > long.MaxValue) anyBeyondInt64 = true;
                         break;
 
                     case float or double:
@@ -1950,7 +1947,7 @@ namespace NumSharp
             // dtype — select(…, default=0) over string choices raises, as in NumPy.
             DType stringDescr = anyString ? ResolveSelectStringDescr(choicelist, @default, mats, n) : null;
 
-            NPTypeCode dtype = anyString ? NPTypeCode.String : ResolveSelectDtype(anyStrong, strong, weakRank, anyBeyondInt64);
+            NPTypeCode dtype = anyString ? NPTypeCode.String : ResolveSelectDtype(anyStrong, strong, weakRank);
 
             // The conditions and the choices are broadcast in two SEPARATE groups (NumPy makes two
             // independent broadcast_arrays calls). We only need each GROUP'S shape here — to size the
@@ -2180,17 +2177,21 @@ namespace NumSharp
         ///     (select treats python bool as a strong asarray) and the weak-int range check (select
         ///     wraps an out-of-range default via <see cref="copyto"/> rather than raising).
         /// </summary>
-        private static NPTypeCode ResolveSelectDtype(bool anyStrong, NPTypeCode strong, int weakRank, bool anyBeyondInt64)
+        /// <param name="anyStrong">Whether some choice or the default is not a Python number.</param>
+        /// <param name="strong">The common dtype of those.</param>
+        /// <param name="weakRank">The highest kind of Python number: 0 none, 1 int, 2 float, 3 complex.</param>
+        /// <returns>The result dtype.</returns>
+        private static NPTypeCode ResolveSelectDtype(bool anyStrong, NPTypeCode strong, int weakRank)
         {
             if (!anyStrong)
             {
-                // All weak literals — the NEP50 defaults. A weak int past int64 lifts the default to
-                // uint64 (NumPy: result_type(2**63) and result_type(2**64-1) are both uint64).
+                // All weak literals — the NEP50 defaults, whatever their values: a choice and the default are two operands,
+                // and result_type(5, 2**64-1) is int64, into which np.copyto wraps the larger one.
                 return weakRank switch
                 {
                     3 => NPTypeCode.Complex,
                     2 => NPTypeCode.Double,
-                    _ => anyBeyondInt64 ? NPTypeCode.UInt64 : NPTypeCode.Int64,
+                    _ => NPTypeCode.Int64,
                 };
             }
 
@@ -2717,8 +2718,11 @@ namespace NumSharp
         ///     for `indexing` are 'xy' and 'ij'.</c>), checked before the vectors.</exception>
         /// <exception cref="ArgumentNullException">A null vector (the parameter is named <c>xi[i]</c>).</exception>
         /// <remarks>It sees plain arrays only: the woven public function hands it the plain view of a subclass operand
-        ///     and answers for the class itself (NDSubclass). The reshapes and broadcast views a copy replaces are not
-        ///     released here (they share the inputs' buffers until collected).</remarks>
+        ///     and answers for the class itself (NDSubclass). Scoped by <c>[NDScoped]</c>: the reshapes and broadcast views
+        ///     that a broadcast or a copy replaces are released on return, exceptions included, and the grids are the
+        ///     caller's. With <paramref name="copy"/> the inputs' buffers are therefore held by nothing here; without it
+        ///     each grid holds its own vector's.</remarks>
+        [NDScoped]
         internal static NDArray[] meshgrid(NDArray[] xi, string indexing, bool sparse, bool copy)
         {
             if (indexing != "xy" && indexing != "ij")

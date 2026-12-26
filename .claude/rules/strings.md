@@ -191,6 +191,14 @@ reductions and `np.cov` over text (parsed first).
 - Text → number is CPython 3.12's `int()` / `float()` / `complex()` (`NDTextParse.cs`, with the pinned Unicode tables of
   `Utilities/PyUnicode.cs`: decimal digits of every script, `str.isspace()`, the 4300-digit limit, strict UTF-8 for
   `S → complex`). Overflow texts are the LP64 ones (`Python int too large to convert to C long`).
+- Text → `decimal` (NumSharp's own, its family `Decimal`) takes `float()`'s grammar and refusal texts but reads the
+  text's EXACT decimal on every route (`astype`, `np.array(texts, decimal)`, element stores, the scalar `(decimal)` and
+  the `(decimal[])` casts): bit for bit `decimal.Parse(NumberStyles.Float, InvariantCulture)`, scale and the sign of
+  zero kept (`"1.50"` stays `1.50`, `"0.3"` is `0.3`, never the double's `0.2999999999999999888977697537`). `ExactDecimal`
+  builds up to 19 significant digits in a ulong and up to 29 in a UInt128 in one pass; a run that must round (30+
+  digits, a scale past 28, a 29-digit value past 2^96 - 1) or overflows goes to `decimal.TryParse` (`SlowDecimal`).
+  The words inf / nan and a magnitude past `decimal.MaxValue` are 0, the float → decimal cast's rule (`loadtxt` refuses
+  such a field instead). Gate `Backends/Strings/TextToDecimalExactTests.cs`.
 - `NDTextConversion.cs` walks NumPy's raw assignment order and commits blocks of 128 (a failing element leaves the
   earlier blocks written, as NumPy does), converts only the selected runs under a mask, and quotes the NumPy scalar in an
   array cast's error (`np.str_('x')`) but the Python object in a store of a C# string (`'x'`).

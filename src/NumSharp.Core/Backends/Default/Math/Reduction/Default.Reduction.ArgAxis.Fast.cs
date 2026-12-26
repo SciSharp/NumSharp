@@ -233,12 +233,10 @@ namespace NumSharp.Backends
         }
 
         /// <summary>
-        /// One argmax / argmin selection rule — NumPy's per-dtype <c>@TYPE@_argmax</c> / <c>_argmin</c> predicate — in its
-        /// scalar, vector and whole-row forms, as static members so each <c>(T, rule)</c> pair specializes the fold loops
-        /// with no call or branch left in the hot path.
+        /// Selection rule shared by the C-order flat walk and axis reductions.
         /// </summary>
         /// <typeparam name="T">The lane type as stored (Boolean is read as its bytes, Char as its UInt16 bits).</typeparam>
-        internal unsafe interface IArgRule<T> where T : unmanaged
+        internal unsafe interface IArgRow<T> where T : unmanaged
         {
             /// <summary>
             /// Whether <paramref name="v"/>, met LATER along the axis, replaces the running <paramref name="best"/>. Strict,
@@ -257,7 +255,20 @@ namespace NumSharp.Backends
             /// <returns><see langword="true"/> when the answer can no longer change.</returns>
             static abstract bool Decided(T best);
 
-            /// <summary>The per-lane <see cref="Better"/>: all-ones lanes where <paramref name="v"/> replaces <paramref name="best"/>.</summary>
+            /// <summary>
+            /// Folds one CONTIGUOUS row with the flat SIMD argmax / argmin kernel of the dtype — the same kernel
+            /// <c>np.argmax(a)</c> runs, so a row answer is exactly what a flat call on that row would return.
+            /// </summary>
+            /// <param name="row">First element of the row.</param>
+            /// <param name="n">Row length (at least 2).</param>
+            /// <returns>The row's argmax / argmin index.</returns>
+            static abstract long RowSimd(T* row, long n);
+        }
+
+        /// <summary>Vector lane predicates for reductions across independent outputs.</summary>
+        internal unsafe interface IArgRule<T> : IArgRow<T> where T : unmanaged
+        {
+            /// <summary>The per-lane <see cref="IArgRow{T}.Better"/>: all-ones lanes where <paramref name="v"/> replaces <paramref name="best"/>.</summary>
             /// <param name="v">Candidates from one later row.</param>
             /// <param name="best">The running best of the same lanes.</param>
             /// <returns>The replace mask.</returns>
@@ -274,23 +285,14 @@ namespace NumSharp.Backends
             /// <param name="best">The running best after this row.</param>
             /// <returns>The undecided mask.</returns>
             static abstract Vector256<T> UndecidedMask(Vector256<T> best);
-
-            /// <summary>
-            /// Folds one CONTIGUOUS row with the flat SIMD argmax / argmin kernel of the dtype — the same kernel
-            /// <c>np.argmax(a)</c> runs, so a row answer is exactly what a flat call on that row would return.
-            /// </summary>
-            /// <param name="row">First element of the row.</param>
-            /// <param name="n">Row length (at least 2).</param>
-            /// <returns>The row's argmax / argmin index.</returns>
-            static abstract long RowSimd(T* row, long n);
         }
 
         /// <summary>
-        /// Float argmax (Single / Double): NumPy's <c>!(v &lt;= best)</c> rule — the first NaN wins and is final, ties keep
+        /// Float argmax. NumPy's <c>!(v &lt;= best)</c> rule means the first NaN wins and is final, ties keep
         /// the earlier index (<c>-0.0 == +0.0</c>).
         /// </summary>
-        /// <typeparam name="T"><see cref="float"/> or <see cref="double"/>.</typeparam>
-        internal readonly unsafe struct ArgMaxFloatRule<T> : IArgRule<T> where T : unmanaged, IFloatingPointIeee754<T>
+        /// <typeparam name="T">Single or Double. Half uses only the row methods in the flat view walk.</typeparam>
+        private readonly unsafe struct ArgMaxFloatRule<T> : IArgRule<T> where T : unmanaged, IFloatingPointIeee754<T>
         {
             /// <inheritdoc />
             /// <remarks>
@@ -324,17 +326,19 @@ namespace NumSharp.Backends
 
             /// <inheritdoc />
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public static long RowSimd(T* row, long n) => typeof(T) == typeof(double)
-                ? DirectILKernelGenerator.ArgMaxDoubleNaNHelper(row, n)
-                : DirectILKernelGenerator.ArgMaxFloatNaNHelper(row, n);
+            public static long RowSimd(T* row, long n) => typeof(T) == typeof(Half)
+                ? DirectILKernelGenerator.ArgMaxHalfNaNHelper(row, n)
+                : typeof(T) == typeof(double)
+                    ? DirectILKernelGenerator.ArgMaxDoubleNaNHelper(row, n)
+                    : DirectILKernelGenerator.ArgMaxFloatNaNHelper(row, n);
         }
 
         /// <summary>
-        /// Float argmin (Single / Double): NumPy's <c>!(v &gt;= best)</c> rule — the first NaN wins and is final, ties keep
+        /// Float argmin. NumPy's <c>!(v &gt;= best)</c> rule means the first NaN wins and is final, ties keep
         /// the earlier index (<c>-0.0 == +0.0</c>).
         /// </summary>
-        /// <typeparam name="T"><see cref="float"/> or <see cref="double"/>.</typeparam>
-        internal readonly unsafe struct ArgMinFloatRule<T> : IArgRule<T> where T : unmanaged, IFloatingPointIeee754<T>
+        /// <typeparam name="T">Single or Double. Half uses only the row methods in the flat view walk.</typeparam>
+        private readonly unsafe struct ArgMinFloatRule<T> : IArgRule<T> where T : unmanaged, IFloatingPointIeee754<T>
         {
             /// <inheritdoc />
             /// <remarks>Mirror of <see cref="ArgMaxFloatRule{T}.Better"/>, including the NaN-freezing guard.</remarks>
@@ -363,14 +367,16 @@ namespace NumSharp.Backends
 
             /// <inheritdoc />
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public static long RowSimd(T* row, long n) => typeof(T) == typeof(double)
-                ? DirectILKernelGenerator.ArgMinDoubleNaNHelper(row, n)
-                : DirectILKernelGenerator.ArgMinFloatNaNHelper(row, n);
+            public static long RowSimd(T* row, long n) => typeof(T) == typeof(Half)
+                ? DirectILKernelGenerator.ArgMinHalfNaNHelper(row, n)
+                : typeof(T) == typeof(double)
+                    ? DirectILKernelGenerator.ArgMinDoubleNaNHelper(row, n)
+                    : DirectILKernelGenerator.ArgMinFloatNaNHelper(row, n);
         }
 
         /// <summary>Integer argmax (every signed/unsigned width, Char as UInt16): strict <c>&gt;</c>, so the first maximum wins.</summary>
         /// <typeparam name="T">The integer lane type.</typeparam>
-        internal readonly unsafe struct ArgMaxIntRule<T> : IArgRule<T> where T : unmanaged, IBinaryInteger<T>, IMinMaxValue<T>
+        private readonly unsafe struct ArgMaxIntRule<T> : IArgRule<T> where T : unmanaged, IBinaryInteger<T>, IMinMaxValue<T>
         {
             /// <inheritdoc />
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -402,7 +408,7 @@ namespace NumSharp.Backends
 
         /// <summary>Integer argmin (every signed/unsigned width, Char as UInt16): strict <c>&lt;</c>, so the first minimum wins.</summary>
         /// <typeparam name="T">The integer lane type.</typeparam>
-        internal readonly unsafe struct ArgMinIntRule<T> : IArgRule<T> where T : unmanaged, IBinaryInteger<T>, IMinMaxValue<T>
+        private readonly unsafe struct ArgMinIntRule<T> : IArgRule<T> where T : unmanaged, IBinaryInteger<T>, IMinMaxValue<T>
         {
             /// <inheritdoc />
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -436,7 +442,7 @@ namespace NumSharp.Backends
         /// Boolean argmax over the raw bytes: the FIRST nonzero byte wins (any nonzero byte is True, as in NumPy — a
         /// <c>frombuffer</c> 0x80 counts), and an all-False lane answers 0.
         /// </summary>
-        internal readonly unsafe struct ArgMaxBoolRule : IArgRule<byte>
+        private readonly unsafe struct ArgMaxBoolRule : IArgRule<byte>
         {
             /// <inheritdoc />
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -473,7 +479,7 @@ namespace NumSharp.Backends
         /// Boolean argmin over the raw bytes: the FIRST zero byte wins (NumPy's <c>BOOL_argmin</c> is a <c>memchr</c> for
         /// 0), and an all-True lane answers 0.
         /// </summary>
-        internal readonly unsafe struct ArgMinBoolRule : IArgRule<byte>
+        private readonly unsafe struct ArgMinBoolRule : IArgRule<byte>
         {
             /// <inheritdoc />
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -527,7 +533,7 @@ namespace NumSharp.Backends
         /// axis of length 1 — so here the axis length is at least 2 and the operand has at least one element.
         /// </remarks>
         [SkipLocalsInit]
-        internal unsafe NDArray TryExecuteAxisArgFast(NDArray arr, int axis, Shape axisedShape, ReductionOp op)
+        private unsafe NDArray TryExecuteAxisArgFast(NDArray arr, int axis, Shape axisedShape, ReductionOp op)
         {
             var shape = arr.Shape;
             int nd = shape.NDim;
@@ -775,6 +781,7 @@ namespace NumSharp.Backends
         /// <param name="src">The operand's data start; the plan's source offsets are element offsets from it.</param>
         /// <param name="dst">The result's data start (C-contiguous int64).</param>
         [SkipLocalsInit]
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void RunAxisArg<T, TRule>(in AxisArgPlan p, void* src, long* dst)
             where T : unmanaged where TRule : struct, IArgRule<T>
         {
@@ -788,7 +795,9 @@ namespace NumSharp.Backends
             {
                 case AxisArgMode.Rows:
                     // Outputs are visited in result order (see the plan), so the result is written sequentially.
-                    if (axisLength < AxisArgRowSimdMin)
+                    if (total >= Vector256<T>.Count && FoldsRowsSideBySide<T>(axisLength))
+                        FoldRowsSideBySide<T, TRule>(p, baseT, dst);
+                    else if (axisLength < AxisArgRowSimdMin)
                     {
                         for (long t = 0; t < total; t++)
                         {
@@ -831,7 +840,9 @@ namespace NumSharp.Backends
                     {
                         T* row0 = baseT + cur.In;
                         long* lanes = dstBase + cur.Out;
-                        for (long l0 = 0; l0 < laneCount; l0 += chunk)
+                        // Dense rows of a few elements: several of them as one (Default.Reduction.ArgAxis.Rows.cs).
+                        bool grouped = laneStride == 1 && laneOut == 1 && axisStride == laneCount && FoldGroupedRows<T, TRule>(row0, axisLength, laneCount, lanes, best);
+                        for (long l0 = 0; !grouped && l0 < laneCount; l0 += chunk)
                         {
                             FoldSlabChunk<T, TRule>(row0 + l0 * laneStride, axisStride, axisLength, laneStride,
                                 (int)Math.Min(chunk, laneCount - l0), lanes + l0 * laneOut, laneOut, best);
@@ -857,7 +868,7 @@ namespace NumSharp.Backends
         /// <returns>The index, in logical axis order, of the first occurrence of the extreme.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static unsafe long ArgFoldStrided<T, TRule>(T* p, long n, long stride)
-            where T : unmanaged where TRule : struct, IArgRule<T>
+            where T : unmanaged where TRule : struct, IArgRow<T>
         {
             T best = *p;
             if (TRule.Decided(best))
@@ -976,6 +987,7 @@ namespace NumSharp.Backends
         /// values and <c>Better(x, x)</c> is false for every rule), so the overlap neither changes a best nor writes a
         /// different index.
         /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe bool FoldSlabRows<T, TRule>(T* rowFirst, long rowStride, long kFirst, long rows,
             long laneStride, int lanes, long* dst, long dstStride, T* best)
             where T : unmanaged where TRule : struct, IArgRule<T>
@@ -991,8 +1003,20 @@ namespace NumSharp.Backends
                 {
                     long k = kFirst + r;
                     Vector256<T> undecided = Vector256<T>.Zero;
-                    for (int i = 0; i < last; i += width)
-                        FoldStep<T, TRule>(rk, best, dst, dstStride, i, k, full, ref undecided);
+                    // Row k improves a lane with a chance of 1 in k if the numbers come in any order, so the first rows have something to do in
+                    // most vectors: looking first would mispredict one branch more.
+                    if (TRule.TracksUndecided || k < 16 * width)
+                        for (int i = 0; i < last; i += width)
+                            FoldStep<T, TRule>(rk, best, dst, dstStride, i, k, full, ref undecided);
+                    else
+                        for (int i = 0; (i = SkipPairs<T, TRule>(rk, best, i, last)) < last; i += width)
+                        {
+                            FoldStep<T, TRule>(rk, best, dst, dstStride, i, k, full, ref undecided);
+                            if ((i += width) >= last)
+                                break;
+                            FoldStep<T, TRule>(rk, best, dst, dstStride, i, k, full, ref undecided);
+                        }
+
                     // The final (possibly overlapping) vector — see remarks.
                     FoldStep<T, TRule>(rk, best, dst, dstStride, last, k, full, ref undecided);
                     // Boolean only: once every lane has met its deciding byte, no later row can change an answer.
@@ -1029,6 +1053,31 @@ namespace NumSharp.Backends
             }
 
             return true;
+        }
+
+        /// <summary>
+        /// The next lanes of a row that <see cref="FoldStep"/> has something to do for. Improvements are rare after the first rows, so this
+        /// looks at two vectors a test, in a loop of its own: with the code that writes an improvement down in the middle of the loop, every
+        /// vector would jump over it.
+        /// </summary>
+        /// <typeparam name="T">The lane type as stored.</typeparam>
+        /// <typeparam name="TRule">The selection rule.</typeparam>
+        /// <param name="rk">Lane 0's element on the row.</param>
+        /// <param name="best">The chunk's running best values.</param>
+        /// <param name="i">The first lane to look at.</param>
+        /// <param name="last">Where the row's last vector begins; it isn't looked at here.</param>
+        /// <returns>The first lane of a pair of vectors of which one improves something, or of a last vector without a second one; at least
+        /// <paramref name="last"/> when nothing is left.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static unsafe int SkipPairs<T, TRule>(T* rk, T* best, int i, int last) where T : unmanaged where TRule : struct, IArgRule<T>
+        {
+            int width = Vector256<T>.Count;
+            // As bytes: AVX2 has no instruction that collects the signs of 16-bit lanes.
+            while (i < last - width
+                   && ((TRule.BetterMask(Vector256.Load(rk + i), Vector256.Load(best + i))
+                        | TRule.BetterMask(Vector256.Load(rk + i + width), Vector256.Load(best + i + width))).AsByte()).ExtractMostSignificantBits() == 0)
+                i += 2 * width;
+            return i;
         }
 
         /// <summary>

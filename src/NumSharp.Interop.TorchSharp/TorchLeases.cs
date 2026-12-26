@@ -16,8 +16,8 @@ namespace NumSharp.Interop.TorchSharp
     ///     view of it (<c>t[0]</c>, <c>t.T</c>, an <c>expand</c>), whether disposed, collected by a <c>DisposeScope</c>, or
     ///     finalized. A torch view the caller forgets (an indexing temporary like <c>t[0, 0].item&lt;float&gt;()</c>) keeps the
     ///     NumSharp buffer until the GC finalizes it, exactly as it keeps a torch-allocated buffer.</para>
-    ///     <para><b>Why Release, not Abandon.</b> NumSharp's own finalizers ABANDON a reference (they cannot prove no uncounted
-    ///     alias still reads the buffer). This release is not a reachability guess: libtorch calls the deleter exactly when
+    ///     <para><b>Why Release, not Abandon.</b> A finalizer ABANDONS the reference of its holder (it cannot prove that no
+    ///     uncounted alias still reads the buffer). This release is not a reachability guess: libtorch calls the deleter exactly when
     ///     nothing in torch can read the memory any more, so the deterministic <see cref="IArraySlice.Release"/> is right, on
     ///     whichever thread libtorch calls it.</para>
     ///     <para><b>Why a delegate per lease.</b> libtorch passes the deleter nothing but the data pointer, and two exports of

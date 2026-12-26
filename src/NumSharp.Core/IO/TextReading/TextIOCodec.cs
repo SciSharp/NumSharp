@@ -45,7 +45,7 @@ namespace NumSharp.IO
         internal static readonly TextIOCodec Latin1 = new(PythonCodecKind.Latin1, "iso8859-1");
 
         /// <summary>CPython's strict ASCII codec.</summary>
-        internal static readonly TextIOCodec Ascii = new(PythonCodecKind.Ascii, "ascii");
+        private static readonly TextIOCodec Ascii = new(PythonCodecKind.Ascii, "ascii");
 
         /// <summary>UTF-16 with a BOM (the <c>utf_16</c> module): the C fast paths' <c>utf16</c>.</summary>
         private static readonly TextIOCodec Utf16 = new(PythonCodecKind.Utf16, "utf-16");
@@ -64,7 +64,7 @@ namespace NumSharp.IO
         };
 
         /// <summary>The codec's kind.</summary>
-        internal PythonCodecKind Kind { get; }
+        private PythonCodecKind Kind { get; }
 
         /// <summary>The name <c>codecs.lookup</c> reports (<c>utf-8</c>, <c>iso8859-1</c>, <c>cp1252</c>): what TextIOWrapper
         ///     picks its fast encoder by.</summary>

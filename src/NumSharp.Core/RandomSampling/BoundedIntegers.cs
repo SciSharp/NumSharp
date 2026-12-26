@@ -1,4 +1,7 @@
 using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 
 namespace NumSharp
 {
@@ -150,7 +153,7 @@ namespace NumSharp
         /// <param name="closed">Whether the interval is closed (<c>endpoint=True</c>).</param>
         /// <param name="low">The low bound.</param>
         /// <returns>The message text.</returns>
-        internal static string FormatBoundsError(bool closed, Int128 low)
+        private static string FormatBoundsError(bool closed, Int128 low)
         {
             if (low == 0)
                 return closed ? "high < 0" : "high <= 0";
@@ -180,6 +183,7 @@ namespace NumSharp
         /// <param name="max">The inclusive upper bound.</param>
         /// <returns>The draw (0 without consuming the stream when <paramref name="max"/> is 0).</returns>
         /// <remarks>A 32-bit word is drawn whenever <paramref name="max"/> fits 32 bits, a 64-bit word otherwise.</remarks>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static ulong RandomInterval(BitGenerator bg, ulong max)
         {
             if (max == 0)
@@ -254,6 +258,7 @@ namespace NumSharp
         /// <param name="rng">Closed-interval range.</param>
         /// <param name="useMasked">Masked rejection (legacy) instead of Lemire.</param>
         [System.Runtime.CompilerServices.SkipLocalsInit] // the chunk scratch is always written before it is read
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void FillUInt64(BitGenerator bg, ulong* outp, long cnt, ulong off, ulong rng, bool useMasked)
         {
             if (rng == 0)
@@ -270,8 +275,7 @@ namespace NumSharp
                 {
                     int c = (int)Math.Min(DrawChunk, cnt - i);
                     Bounded32Chunk(bg, vals, c, (uint)rng, useMasked, words);
-                    for (int j = 0; j < c; j++)
-                        outp[i + j] = off + vals[j];
+                    WidenAndAddLow(vals, outp + i, c, off);
                     i += c;
                 }
             }
@@ -283,10 +287,7 @@ namespace NumSharp
                     int c = (int)Math.Min(DrawChunk, cnt - i);
                     Bounded64Chunk(bg, outp + i, c, rng, useMasked, words);
                     if (off != 0)
-                    {
-                        for (int j = 0; j < c; j++)
-                            outp[i + j] += off;
-                    }
+                        AddLow(outp + i, c, off);
                     i += c;
                 }
             }
@@ -316,7 +317,10 @@ namespace NumSharp
         ///     (Lemire: the low half of <c>w * (rng + 1)</c> is at least <c>(2**32 - 1 - rng) % (rng + 1)</c> — the
         ///     <c>leftover &lt; rng_excl</c> pre-check only skips computing that threshold; masked: <c>w &amp; mask &lt;= rng</c>).
         ///     The engine is left exactly where the per-draw loop leaves it, buffered 32-bit half included.
+        ///     A value that is refused is written all the same and then written over: with a fifth of the words refused (the mask of
+        ///     100 values), a branch for each would be mispredicted that often.
         /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void Bounded32Chunk(BitGenerator bg, uint* vals, int count, uint rng, bool useMasked, uint* words)
         {
             if (rng == uint.MaxValue)
@@ -336,8 +340,8 @@ namespace NumSharp
                     for (int j = 0; j < k; j++)
                     {
                         uint v = words[j] & mask;
-                        if (v <= rng)
-                            vals[produced++] = v;
+                        vals[produced] = v;
+                        produced += v <= rng ? 1 : 0;
                     }
                 }
                 return;
@@ -346,14 +350,30 @@ namespace NumSharp
             uint threshold = (uint.MaxValue - rng) % rngExcl;
             while (produced < count)
             {
-                int k = count - produced;
+                int k = count - produced, j = 0;
                 bg.FillUInt32(words, k);
-                for (int j = 0; j < k; j++)
+                if (Avx2.IsSupported)
                 {
-                    ulong m = (ulong)words[j] * rngExcl;
-                    if ((uint)m >= threshold)
-                        vals[produced++] = (uint)(m >> 32);
+                    Vector256<uint> by = Vector256.Create(rngExcl), bound = Vector256.Create(threshold);
+                    for (; j <= k - 8; j += 8)
+                        if (TryEightWords(words + j, by, bound, vals + produced))
+                            produced += 8;
+                        else
+                            for (int one = j; one < j + 8; one++)
+                                produced = OneWord(words[one], rngExcl, threshold, vals, produced);
                 }
+
+                for (; j < k; j++)
+                    produced = OneWord(words[j], rngExcl, threshold, vals, produced);
+            }
+
+            // Lemire's rule for one word: the value goes behind the others, and counts if it is accepted.
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            static int OneWord(uint word, uint by, uint bound, uint* to, int at)
+            {
+                ulong m = (ulong)word * by;
+                to[at] = (uint)(m >> 32);
+                return at + ((uint)m >= bound ? 1 : 0);
             }
         }
 
@@ -415,6 +435,7 @@ namespace NumSharp
         /// <param name="rng">Closed-interval range.</param>
         /// <param name="useMasked">Masked rejection (legacy) instead of Lemire.</param>
         [System.Runtime.CompilerServices.SkipLocalsInit] // the chunk scratch is always written before it is read
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void FillUInt32(BitGenerator bg, uint* outp, long cnt, uint off, uint rng, bool useMasked)
         {
             if (rng == 0)
@@ -430,10 +451,7 @@ namespace NumSharp
                 int c = (int)Math.Min(DrawChunk, cnt - i);
                 Bounded32Chunk(bg, outp + i, c, rng, useMasked, words);
                 if (off != 0)
-                {
-                    for (int j = 0; j < c; j++)
-                        outp[i + j] += off;
-                }
+                    AddLow(outp + i, c, off);
                 i += c;
             }
         }
@@ -445,8 +463,16 @@ namespace NumSharp
         /// <param name="off">Low bound.</param>
         /// <param name="rng">Closed-interval range.</param>
         /// <param name="useMasked">Masked rejection (legacy) instead of Lemire.</param>
+        /// <remarks>The loops below are NumPy's, one half at a time; <see cref="FillPieces{T}"/> gives the same in a fraction of the time and
+        ///     serves every machine but big-endian ones.</remarks>
         private static unsafe void FillUInt16(BitGenerator bg, ushort* outp, long cnt, ushort off, ushort rng, bool useMasked)
         {
+            if (rng != 0 && CutsWords)
+            {
+                FillPieces(bg, outp, cnt, off, rng, useMasked);
+                return;
+            }
+
             uint buf = 0;
             int bcnt = 0;
             if (rng == 0)
@@ -481,8 +507,15 @@ namespace NumSharp
         /// <param name="off">Low bound.</param>
         /// <param name="rng">Closed-interval range.</param>
         /// <param name="useMasked">Masked rejection (legacy) instead of Lemire.</param>
+        /// <remarks>The loops below are NumPy's, one byte at a time (see <see cref="FillUInt16"/>).</remarks>
         private static unsafe void FillUInt8(BitGenerator bg, byte* outp, long cnt, byte off, byte rng, bool useMasked)
         {
+            if (rng != 0 && CutsWords)
+            {
+                FillPieces(bg, outp, cnt, off, rng, useMasked);
+                return;
+            }
+
             uint buf = 0;
             int bcnt = 0;
             if (rng == 0)
@@ -521,6 +554,12 @@ namespace NumSharp
         /// <param name="rng">Closed-interval range (0 or 1).</param>
         private static unsafe void FillBool(BitGenerator bg, byte* outp, long cnt, byte off, byte rng)
         {
+            if (rng != 0 && CutsWords)
+            {
+                FillBits(bg, outp, cnt);
+                return;
+            }
+
             uint buf = 0;
             int bcnt = 0;
             for (long i = 0; i < cnt; i++)
@@ -711,9 +750,19 @@ namespace NumSharp
         ///     Every <c>i</c> draws, and <c>i == j</c> skips only the copy — the stream consumption is NumPy's for
         ///     both the Generator's and the legacy RandomState's shuffles.
         /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static unsafe void ShuffleRaw(BitGenerator bg, byte* basePtr, long n, long strideBytes, int itemsize)
         {
-            byte* buf = stackalloc byte[16]; // widest dtype (Complex/Decimal)
+            switch (itemsize)
+            {
+                case 1: Shuffle<byte>(bg, basePtr, n, strideBytes); return;
+                case 2: Shuffle<ushort>(bg, basePtr, n, strideBytes); return;
+                case 4: Shuffle<uint>(bg, basePtr, n, strideBytes); return;
+                case 8: Shuffle<ulong>(bg, basePtr, n, strideBytes); return;
+                case 16: Shuffle<System.Runtime.Intrinsics.Vector128<byte>>(bg, basePtr, n, strideBytes); return;
+            }
+
+            byte* buf = stackalloc byte[16]; // a width no dtype has
             for (long i = n - 1; i >= 1; i--)
             {
                 ulong j = RandomInterval(bg, (ulong)i);
@@ -728,6 +777,64 @@ namespace NumSharp
         }
 
         /// <summary>
+        ///     <see cref="ShuffleRaw"/> for elements of one width: the same words of the stream, in the same order, and the generator left where
+        ///     one draw at a time leaves it.
+        /// </summary>
+        /// <typeparam name="T">A type of the element's width; elements are moved as bits.</typeparam>
+        /// <param name="bg">The bit generator (the caller holds its lock).</param>
+        /// <param name="basePtr">Address of element 0.</param>
+        /// <param name="n">Element count.</param>
+        /// <param name="strideBytes">Byte distance between consecutive elements (may be negative).</param>
+        /// <remarks>
+        ///     The words are drawn ahead, because a virtual call for each costs as much as the swap. Every element that is left draws at least one
+        ///     word, so a refill of as many words as there are elements left, or fewer, leaves none over: the no-overdraw contract of
+        ///     <see cref="DrawBuffer32"/>.
+        /// </remarks>
+        [SkipLocalsInit]
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe void Shuffle<T>(BitGenerator bg, byte* basePtr, long n, long strideBytes) where T : unmanaged
+        {
+            uint* words = stackalloc uint[DrawBuffer32.Capacity];
+            int at = 0, have = 0;
+            long i = n - 1;
+            // An index beyond 32 bits takes 64-bit words, one at a time.
+            for (; i > uint.MaxValue; i--)
+                Swap(i, (long)RandomInterval(bg, (ulong)i));
+
+            uint mask = (uint)GenMask((ulong)Math.Max(i, 1));
+            for (; i >= 1; i--)
+            {
+                // The smallest mask that covers i loses a bit when i does.
+                if (mask >> 1 >= (uint)i)
+                    mask >>= 1;
+                uint j;
+                do
+                {
+                    if (at == have)
+                    {
+                        have = (int)Math.Min(i, DrawBuffer32.Capacity);
+                        bg.FillUInt32(words, have);
+                        at = 0;
+                    }
+
+                    j = words[at++] & mask;
+                } while (j > (uint)i);
+
+                Swap(i, j);
+            }
+
+            // An element that is exchanged with itself stays, so no branch is needed for it (NumPy skips the copy).
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            void Swap(long one, long other)
+            {
+                T* a = (T*)(basePtr + one * strideBytes), b = (T*)(basePtr + other * strideBytes);
+                (T x, T y) = (*a, *b);
+                *a = y;
+                *b = x;
+            }
+        }
+
+        /// <summary>
         ///     The permutation an in-place Fisher–Yates (random_interval) over <c>[0, m)</c> leaves behind — the index
         ///     order an N-D sub-array swap loop produces.
         /// </summary>
@@ -735,17 +842,13 @@ namespace NumSharp
         /// <param name="m">The length of the permuted axis.</param>
         /// <returns>The permuted index order.</returns>
         /// <remarks>Draws for every <c>i</c> (even when the draw equals <c>i</c>), as NumPy does.</remarks>
-        internal static long[] FisherYatesIndices(BitGenerator bg, long m)
+        internal static unsafe long[] FisherYatesIndices(BitGenerator bg, long m)
         {
             var idx = new long[m];
             for (long k = 0; k < m; k++)
                 idx[k] = k;
-            for (long i = m - 1; i >= 1; i--)
-            {
-                ulong j = RandomInterval(bg, (ulong)i);
-                if ((long)j != i)
-                    (idx[i], idx[j]) = (idx[j], idx[i]);
-            }
+            fixed (long* first = idx)
+                Shuffle<long>(bg, (byte*)first, m, sizeof(long));
             return idx;
         }
     }

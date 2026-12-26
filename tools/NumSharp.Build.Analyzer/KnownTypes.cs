@@ -35,6 +35,12 @@ namespace NumSharp.Build.Analyzer
         public INamedTypeSymbol IArraySlice;
         public INamedTypeSymbol UnmanagedStorage;
 
+        /// <summary>An expression for np.evaluate, which an NDArray converts to by itself (null against a NumSharp that predates it).</summary>
+        public INamedTypeSymbol NDExpr;
+
+        /// <summary>The class of NumPy's functions, with the classes of its modules in it.</summary>
+        public INamedTypeSymbol Np;
+
         /// <summary>The assembly NDArray lives in (NumSharp) — the leak analyzer's test for a NumSharp op that never disposes its NDArray inputs.</summary>
         public IAssemblySymbol NumSharpAssembly => NDArray?.ContainingAssembly;
 
@@ -78,6 +84,8 @@ namespace NumSharp.Build.Analyzer
                 INDArrayCarrier = c.GetTypeByMetadataName("NumSharp.INDArrayCarrier"),
                 IArraySlice = c.GetTypeByMetadataName("NumSharp.Backends.Unmanaged.IArraySlice"),
                 UnmanagedStorage = c.GetTypeByMetadataName("NumSharp.Backends.UnmanagedStorage"),
+                NDExpr = c.GetTypeByMetadataName("NumSharp.Backends.Iteration.NDExpr"),
+                Np = c.GetTypeByMetadataName("NumSharp.np"),
 
                 IDisposable = c.GetTypeByMetadataName("System.IDisposable"),
                 IAsyncDisposable = c.GetTypeByMetadataName("System.IAsyncDisposable"),

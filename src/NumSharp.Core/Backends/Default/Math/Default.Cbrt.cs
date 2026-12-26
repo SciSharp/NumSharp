@@ -17,6 +17,12 @@ namespace NumSharp.Backends
             // raise inside ResolveUnaryFloatReturnType).
             ValidateWhereMask(where);
 
+            // An explicit complex signature is unavailable for every input,
+            // including an empty operand. Match the float-only fabs loop.
+            if (typeCode == NPTypeCode.Complex)
+                throw new IncorrectTypeException(
+                    "No loop matching the specified signature and casting was found for ufunc cbrt");
+
             // cbrt has no complex loop, so a complex input with no explicit dtype reaches no loop:
             // NumPy raises the generic ufunc TypeError (NOT the kernel's NotSupportedException) and
             // validates the LOOP, not the data — so a zero-size complex operand is rejected too

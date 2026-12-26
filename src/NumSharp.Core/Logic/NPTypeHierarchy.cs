@@ -85,7 +85,7 @@ namespace NumSharp
     /// Encodes NumPy's exact type hierarchy for use by issubdtype, isdtype, can_cast, etc.
     /// Single source of truth - all typing functions should use this class.
     /// </summary>
-    internal static class NPTypeHierarchy
+    public static class NPTypeHierarchy
     {
         // Parent relationships: _parent[child] = parent
         // Walk up this tree to implement issubclass-like behavior

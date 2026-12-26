@@ -36,7 +36,7 @@ namespace NumSharp
         /// <summary>One standard normal (NumPy's <c>random_standard_normal</c>), drawn straight from the bit generator.</summary>
         /// <returns>The draw.</returns>
         /// <remarks>The caller holds the bit generator's lock.</remarks>
-        internal unsafe double NextStandardNormal()
+        private unsafe double NextStandardNormal()
         {
             ulong word;
             var src = new DrawBuffer64(_bitGenerator, &word, 1);
@@ -56,7 +56,7 @@ namespace NumSharp
         ///     bit is a coin flip, and as a branch it mispredicted half the time (measured: ~40% of the sampler's cost).
         /// </remarks>
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-        internal static double StandardNormal(ref DrawBuffer64 src)
+        private static double StandardNormal(ref DrawBuffer64 src)
         {
             if (NormalAccept(src.NextUInt64(), out int idx, out ulong rabs, out double x))
                 return x; // 99.3% of the time
@@ -120,7 +120,7 @@ namespace NumSharp
         /// <summary>One standard exponential (NumPy's <c>random_standard_exponential</c>), drawn straight from the bit generator.</summary>
         /// <returns>The draw.</returns>
         /// <remarks>The caller holds the bit generator's lock.</remarks>
-        internal unsafe double NextStandardExponential()
+        private unsafe double NextStandardExponential()
         {
             ulong word;
             var src = new DrawBuffer64(_bitGenerator, &word, 1);
@@ -135,7 +135,7 @@ namespace NumSharp
         /// <returns>The draw.</returns>
         /// <remarks>The accept-outright path is inlined into the bulk fill; the continuation stays out of line.</remarks>
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-        internal static double StandardExponential(ref DrawBuffer64 src)
+        private static double StandardExponential(ref DrawBuffer64 src)
         {
             if (ExponentialAccept(src.NextUInt64(), out int idx, out double x))
                 return x; // 98.9% of the time
@@ -177,13 +177,13 @@ namespace NumSharp
         }
 
         // numpy random_standard_exponential_inv : the method='inv' inverse-CDF sampler.
-        internal double NextStandardExponentialInv()
+        private double NextStandardExponentialInv()
         {
             return -Log1p(-_bitGenerator.NextDouble());
         }
 
         // float32 Kahan log1p, mirroring the double form (MathF.Log ~ ucrtbase logf on win-amd64).
-        internal static float Log1pF(float x)
+        private static float Log1pF(float x)
         {
             float u = 1.0f + x;
             if (u == 1.0f)
@@ -199,7 +199,7 @@ namespace NumSharp
         /// <summary>One float32 standard normal (NumPy's <c>random_standard_normal_f</c>), drawn straight from the bit generator.</summary>
         /// <returns>The draw.</returns>
         /// <remarks>The caller holds the bit generator's lock.</remarks>
-        internal unsafe float NextStandardNormalF()
+        private unsafe float NextStandardNormalF()
         {
             uint word;
             var src = new DrawBuffer32(_bitGenerator, &word, 1);
@@ -211,7 +211,7 @@ namespace NumSharp
         /// <returns>The draw.</returns>
         /// <remarks>Split and sign-flipped branchlessly like <see cref="StandardNormal"/>, for the same reasons.</remarks>
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-        internal static float StandardNormalF(ref DrawBuffer32 src)
+        private static float StandardNormalF(ref DrawBuffer32 src)
         {
             if (NormalAcceptF(src.NextUInt32(), out int idx, out uint rabs, out float x))
                 return x;
@@ -265,7 +265,7 @@ namespace NumSharp
         /// <summary>One float32 standard exponential (NumPy's <c>random_standard_exponential_f</c>), drawn straight from the bit generator.</summary>
         /// <returns>The draw.</returns>
         /// <remarks>The caller holds the bit generator's lock.</remarks>
-        internal unsafe float NextStandardExponentialF()
+        private unsafe float NextStandardExponentialF()
         {
             uint word;
             var src = new DrawBuffer32(_bitGenerator, &word, 1);
@@ -276,7 +276,7 @@ namespace NumSharp
         /// <param name="src">The draw source.</param>
         /// <returns>The draw.</returns>
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-        internal static float StandardExponentialF(ref DrawBuffer32 src)
+        private static float StandardExponentialF(ref DrawBuffer32 src)
         {
             if (ExponentialAcceptF(src.NextUInt32(), out int idx, out float x))
                 return x;
@@ -315,13 +315,13 @@ namespace NumSharp
         }
 
         // numpy random_standard_exponential_inv_fill_f : double log1p of the float draw, stored as float.
-        internal float NextStandardExponentialInvF()
+        private float NextStandardExponentialInvF()
         {
             return (float)(-Log1p(-(double)_bitGenerator.NextFloat()));
         }
 
         // numpy random_standard_gamma_f (float32 gamma sampler).
-        internal float NextStandardGammaF(float shape)
+        private float NextStandardGammaF(float shape)
         {
             if (shape == 1.0f)
                 return NextStandardExponentialF();
@@ -373,7 +373,7 @@ namespace NumSharp
 
         // ---- standard gamma : numpy random_standard_gamma ----
 
-        internal double NextStandardGamma(double shape)
+        private double NextStandardGamma(double shape)
         {
             if (shape == 1.0)
                 return NextStandardExponential();

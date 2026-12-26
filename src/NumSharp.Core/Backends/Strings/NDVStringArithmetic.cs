@@ -326,7 +326,7 @@ namespace NumSharp.Backends.Strings
         /// <exception cref="MemoryError"><c>Failed to load string in add</c>, <c>Failed to deallocate string in add</c>,
         ///     <c>Failed to allocate string in add</c>, <c>Failed to pack output string in add</c>.</exception>
         [MethodImpl(MethodImplOptions.NoInlining)]
-        internal static void AddSlow(byte* a, byte* b, byte* o, VStringWriteContext ctx)
+        private static void AddSlow(byte* a, byte* b, byte* o, VStringWriteContext ctx)
         {
             int na = ctx.InA.load(a, out byte* ba, out long sa);
             int nb = ctx.InB.load(b, out byte* bb, out long sb);
@@ -665,7 +665,7 @@ namespace NumSharp.Backends.Strings
         /// <exception cref="MemoryError"><c>Failed to load string in multiply</c>, <c>Failed to deallocate string in
         ///     multiply</c>, <c>Failed to allocate string in multiply</c>, <c>Failed to pack string in multiply</c>.</exception>
         [MethodImpl(MethodImplOptions.NoInlining)]
-        internal static void MultiplySlow(byte* s, ulong factor, byte* o, VStringWriteContext ctx)
+        private static void MultiplySlow(byte* s, ulong factor, byte* o, VStringWriteContext ctx)
         {
             int isNull = ctx.InA.load(s, out byte* buf, out long size);
             if (isNull < 0)
@@ -920,7 +920,7 @@ namespace NumSharp.Backends.Strings
         /// <exception cref="ValueError">See <see cref="Compare"/>.</exception>
         /// <exception cref="OutOfMemoryException">A failed duplicate.</exception>
         [MethodImpl(MethodImplOptions.NoInlining)]
-        internal static void MaxMinSlow(byte* a, byte* b, byte* o, VStringWriteContext ctx, bool isMax)
+        private static void MaxMinSlow(byte* a, byte* b, byte* o, VStringWriteContext ctx, bool isMax)
         {
             int cmp = Compare(a, ctx.InA, b, ctx.InB, ctx);
             if (cmp == 0 && (a == o || b == o))
@@ -951,7 +951,7 @@ namespace NumSharp.Backends.Strings
         /// <returns>Negative, zero or positive.</returns>
         /// <exception cref="ValueError"><c>Cannot compare null that is not a nan-like value</c>.</exception>
         /// <exception cref="MemoryError"><c>Failed to load string in string comparison</c>.</exception>
-        internal static int Compare(byte* a, VStringAllocator aa, byte* b, VStringAllocator ab, VStringWriteContext ctx)
+        private static int Compare(byte* a, VStringAllocator aa, byte* b, VStringAllocator ab, VStringWriteContext ctx)
             => CompareCells(a, aa, b, ab, ctx.Rule, ctx.DefaultText, ctx.DefaultSize);
 
         /// <summary>
@@ -1357,7 +1357,7 @@ namespace NumSharp.Backends.Strings
         /// <param name="op">The operation.</param>
         /// <param name="textIndex">The slot of the first text operand.</param>
         /// <returns>The kernel.</returns>
-        internal static NDInnerLoopFunc ManagedWriteKernel(WriteOp op, int textIndex)
+        private static NDInnerLoopFunc ManagedWriteKernel(WriteOp op, int textIndex)
             => (dataptrs, strides, count, auxdata) =>
             {
                 var ctx = VStringWriteContext.FromAux(auxdata);

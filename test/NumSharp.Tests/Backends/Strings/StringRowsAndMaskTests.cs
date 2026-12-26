@@ -486,6 +486,7 @@ namespace NumSharp.Tests.Backends.Strings
         ///     <c>np.less(['b','a'], 'b', out=np.full(2, 7, 'i4'), where=[True, False])</c> is <c>[0, 7]</c>).
         /// </summary>
         [TestMethod]
+        [DoNotParallelize] // reads the process-wide counter of the blend route
         public void Comparisons_CastOut_KeepsThePerRunRoute()
         {
             long b0 = NDStringComparison.MaskedBlendRuns;

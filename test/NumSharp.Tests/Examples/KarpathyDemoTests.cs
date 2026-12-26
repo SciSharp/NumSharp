@@ -43,6 +43,10 @@ public class KarpathyDemoTests
         {
             // Recorded with the bundled OpenBLAS at one thread; inconclusive where it cannot load.
             ExampleBlasBackend.EnableOrInconclusive();
+            // Replaying the 40 updates in NumPy 2.5.4 gives a one-ULP difference only in the final loss.
+            // Keep the entire output comparison, including both 40-character samples.
+            if (name == "rnn" && OpenBlasTestHost.IsLinuxHaswell)
+                expected = expected!.Replace("final=0.69944287395149884", "final=0.69944287395149896");
             Console.SetOut(output); CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
             demo();
         }

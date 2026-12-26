@@ -113,6 +113,38 @@ namespace NumSharp.Backends.Kernels
         /// </summary>
         private static MixedTypeKernel GenerateMixedTypeKernel(MixedTypeKernelKey key)
         {
+            if (key.IsSameType && key.ResultType == NPTypeCode.Complex &&
+                key.Op is BinaryOp.Add or BinaryOp.Subtract or BinaryOp.Multiply &&
+                key.Path is ExecutionPath.SimdFull or ExecutionPath.SimdScalarLeft or ExecutionPath.SimdScalarRight &&
+                System.Runtime.Intrinsics.X86.Avx2.IsSupported && System.Runtime.Intrinsics.X86.Fma.IsSupported)
+                return ComplexArithmetic.Create(key.Op, key.Path, GenerateBinaryLoop(key));
+
+#if NET8_0
+            if (key.Op == BinaryOp.Multiply && key.IsSameType && key.ResultType is NPTypeCode.Int64 or NPTypeCode.UInt64 &&
+                key.Path is ExecutionPath.SimdFull or ExecutionPath.SimdScalarLeft or ExecutionPath.SimdScalarRight &&
+                System.Runtime.Intrinsics.X86.Avx2.IsSupported && !System.Runtime.Intrinsics.X86.Avx512DQ.VL.IsSupported)
+                return Int64Multiply.Kernel(key.Path);
+#endif
+            if (key.Op == BinaryOp.Multiply && key.IsSameType && key.ResultType is NPTypeCode.Byte or NPTypeCode.SByte &&
+                key.Path is ExecutionPath.SimdFull or ExecutionPath.SimdScalarLeft or ExecutionPath.SimdScalarRight &&
+                System.Runtime.Intrinsics.X86.Avx2.IsSupported)
+            {
+                var packed = ByteMultiply.Kernel(key.Path);
+#if NET10_0_OR_GREATER
+                // The .NET 10 JIT vectorizes byte multiplication. On
+                // AVX-512 hosts its unrolled loop wins for streaming
+                // arrays while the packed path wins in cache.
+                if (System.Runtime.Intrinsics.X86.Avx512BW.IsSupported)
+                    return ByteMultiply.SelectBySize(packed, GenerateBinaryLoop(key));
+#endif
+                return packed;
+            }
+
+            if (key.Op is BinaryOp.Mod or BinaryOp.FloorDivide && key.IsSameType &&
+                key.Path is ExecutionPath.SimdFull or ExecutionPath.SimdScalarLeft or ExecutionPath.SimdScalarRight &&
+                DivisionSupported(key.ResultType))
+                return DivisionKernel(key.ResultType, key.Op == BinaryOp.Mod, key.Path);
+
             // f16 elementwise min/max family — the comparison is defined on the raw bit
             // pattern (sign-magnitude order), so (Half,Half)→Half maximum/minimum/fmax/fmin
             // ride static bit-level AVX2 kernels with zero float conversions (the f16 op class
@@ -133,6 +165,11 @@ namespace NumSharp.Backends.Kernels
                     return halfArith;
             }
 
+            return GenerateBinaryLoop(key);
+        }
+
+        private static MixedTypeKernel GenerateBinaryLoop(MixedTypeKernelKey key)
+        {
             return key.Path switch
             {
                 ExecutionPath.SimdFull => GenerateSimdFullKernel(key),
@@ -152,8 +189,15 @@ namespace NumSharp.Backends.Kernels
         /// Generate a SimdFull kernel for contiguous arrays (both operands contiguous).
         /// Uses Vector256 SIMD for supported types and operations, scalar loop otherwise.
         /// </summary>
-        private static MixedTypeKernel GenerateSimdFullKernel(MixedTypeKernelKey key)
+        private static unsafe MixedTypeKernel GenerateSimdFullKernel(MixedTypeKernelKey key)
         {
+            if (key.Op == BinaryOp.ATan2 && key.IsSameType && key.ResultType == NPTypeCode.Double && DoubleAtan2.Supported)
+                return DoubleAtan2.Apply;
+            if (key.Op == BinaryOp.ATan2 && key.IsSameType && key.ResultType == NPTypeCode.Single && SingleAngles.SupportsAtan2)
+                return SingleAngles.ApplyAtan2;
+            if (key.Op == BinaryOp.ATan2 && key.IsSameType && key.ResultType == NPTypeCode.Half && SingleAngles.SupportsAtan2)
+                return SingleAngles.ApplyHalfAtan2;
+
             // MixedTypeKernel signature:
             // void(void* lhs, void* rhs, void* result, long* lhsStrides, long* rhsStrides, long* shape, int ndim, long totalSize)
             var dm = new DynamicMethod(
@@ -233,7 +277,7 @@ namespace NumSharp.Backends.Kernels
         ///     <paramref name="type"/> runs a VECTOR loop — the question a caller asks before preferring that kernel
         ///     over a fused scalar loop of its own. It mirrors <see cref="GenerateMixedTypeKernel"/>'s own dispatch:
         ///     float16 add/subtract/multiply/divide ride the static widen-compute-narrow kernel (vectorized only
-        ///     under AVX2, a scalar loop otherwise); every other dtype vectorizes exactly when
+        ///     under AVX2, a scalar loop otherwise). Dense double arctan2 has its own host and ISA gate. Other pairs vectorize when
         ///     <see cref="CanUseSimdBinary"/> admits it (complex, decimal and char stay scalar).
         /// </summary>
         /// <param name="op">The binary operation.</param>
@@ -241,6 +285,12 @@ namespace NumSharp.Backends.Kernels
         /// <returns>True when the kernel's main loop is SIMD on this host.</returns>
         internal static bool IsVectorizedSameTypeBinary(BinaryOp op, NPTypeCode type)
         {
+            if (op is BinaryOp.Mod or BinaryOp.FloorDivide)
+                return DivisionSupported(type);
+            if (op == BinaryOp.ATan2 && type == NPTypeCode.Double)
+                return DoubleAtan2.Supported;
+            if (op == BinaryOp.ATan2 && type is NPTypeCode.Single or NPTypeCode.Half)
+                return SingleAngles.SupportsAtan2;
             // The four ops TryGetHalfArithKernel serves (asked by op, not by calling it: it builds a new closure).
             if (type == NPTypeCode.Half)
                 return System.Runtime.Intrinsics.X86.Avx2.IsSupported

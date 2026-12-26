@@ -1,5 +1,6 @@
 using System;
 using System.Globalization;
+using System.Numerics;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 using NumSharp.Backends.Kernels;
@@ -602,6 +603,85 @@ namespace NumSharp.Backends.Iteration
             string cacheKey)
             => ExecuteElementWise(new[] { inType, outType }, scalarBody, vectorBody, cacheKey);
 
+        // Count successful dispatches per thread so tests can distinguish reuse from the general loop.
+        [ThreadStatic] internal static long BroadcastUnaryRuns;
+
+        // A column pays one scalar call and one fill per row. At 64 repeats this beat the
+        // vectorized 2-D loop even for float32 exp. Reusing whole rows has no per-row call.
+        private static readonly long BroadcastUnaryMinRun =
+            long.TryParse(Environment.GetEnvironmentVariable("NS_BROADCAST_UNARY_MIN_RUN"), out var n) && n >= 2
+                ? n : 64;
+
+        /// <summary>
+        /// Run an unbuffered numeric unary ufunc into a fresh result. A zero input stride repeats
+        /// either one value within the inner loop or the entire inner loop within a block of rows.
+        /// The iterator has already resolved the axis order, offsets and signed strides.
+        /// </summary>
+        internal bool TryExecuteBroadcastUnary(Action<ILGenerator> scalarBody, Action<ILGenerator> vectorBody,
+            in InnerLoopKernelKey key)
+        {
+            int inner = _state->NDim - 1;
+            if (inner < 0 || _state->NOp != 2 || _state->GetStride(inner, 1) != 1 || !DirectILKernelGenerator.Enabled)
+                return false;
+
+            long width = _state->Shape[inner];
+            bool repeatValue = _state->GetStride(inner, 0) == 0;
+            if (repeatValue)
+            {
+                if (width < BroadcastUnaryMinRun) return false;
+            }
+            else if (!CanRunRows || _state->GetStride(inner - 1, 0) != 0 ||
+                     _state->GetStride(inner - 1, 1) != width)
+                return false;
+
+            if (!DirectILKernelGenerator.TryGetInnerLoop(key, out var kernel))
+                kernel = DirectILKernelGenerator.CompileInnerLoop(
+                    new[] { key.Type0, key.Type1 }, scalarBody, vectorBody, key);
+
+            if (repeatValue)
+            {
+                ForEach((data, strides, count, aux) =>
+                {
+                    kernel(data, strides, 1, aux);
+                    ILKernelGenerator.ReplicateFirstElement((byte*)data[1], count, (int)strides[1]);
+                });
+            }
+            else
+            {
+                // ForEachRows folds only axes that continue both strides. Each remaining plane
+                // gets its own first row, even if a leading axis runs backwards.
+                bool complexTan = key == InnerLoopKernelKey.Unary(UnaryOp.Tan, NPTypeCode.Complex, NPTypeCode.Complex);
+                ForEachRows((data, strides, count, outerStrides, rows, aux) =>
+                {
+                    // The iterator supplies byte strides. Reuse repeated
+                    // coordinates within the one distinct input row.
+                    if (!complexTan || !DenseUnaryLookup.TryRepeatedTan((Complex*)data[0], (Complex*)data[1],
+                            1, count, 0, strides[0] / sizeof(Complex)))
+                        kernel(data, strides, count, aux);
+                    RepeatContiguousRow((byte*)data[1], outerStrides[1], rows);
+                });
+            }
+            BroadcastUnaryRuns++;
+            return true;
+        }
+
+        /// <summary>Replicate the first row of a fresh, dense output with a positive row size in bytes.</summary>
+        internal static void RepeatContiguousRow(byte* output, long rowBytes, long rows)
+        {
+            // Double narrow rows into a small tile. Keep reading the same hot prefix for the rest.
+            const int TileBytes = 4096;
+            long total = rows * rowBytes;
+            long filled = rowBytes;
+            long tile = rowBytes;
+            while (filled < total)
+            {
+                long chunk = Math.Min(tile, total - filled);
+                Buffer.MemoryCopy(output, output + filled, chunk, chunk);
+                filled += chunk;
+                if (tile < TileBytes) tile = filled;
+            }
+        }
+
         /// <summary>Packed-key unary form: a cache hit allocates nothing.</summary>
         public void ExecuteElementWiseUnary(
             NPTypeCode inType, NPTypeCode outType,
@@ -747,7 +827,12 @@ namespace NumSharp.Backends.Iteration
                     "Add EXTERNAL_LOOP to the construction flags (np.evaluate configures this automatically).");
 
             var kernel = expression.Compile(inputTypes, outputType, cacheKey);
-            ForEach(kernel);
+            // Rows of a few elements are handed over as long runs, as np.evaluate does. Not when a row may be computed from the
+            // rows before it: an accumulation written by hand, a[1:] = a[:-1] + x, over an iterator that does not copy.
+            if (CanRun && !OutputSharesMemory())
+                ForEachRun(kernel);
+            else
+                ForEach(kernel);
         }
     }
 }

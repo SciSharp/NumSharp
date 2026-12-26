@@ -166,7 +166,7 @@ namespace NumSharp.Backends.Kernels
         #region Masked-tail support (AVX2 vmaskmov)
 
         /// <summary>Reflection handles for one dtype's masked tail emission.</summary>
-        internal readonly struct MaskSupport
+        private readonly struct MaskSupport
         {
             /// <summary><c>Avx{2}.MaskLoad(T*, Vector256&lt;T&gt; mask)</c>.</summary>
             public readonly MethodInfo MaskLoad;
@@ -205,7 +205,7 @@ namespace NumSharp.Backends.Kernels
         /// must be a 32/64-bit type — the same set NumPy's <c>npyv_load_tillz</c>/<c>store_till</c>
         /// cover. Other dtypes/widths keep the scalar tail.
         /// </summary>
-        internal static bool TryGetMaskSupport(NPTypeCode dtype, out MaskSupport support)
+        private static bool TryGetMaskSupport(NPTypeCode dtype, out MaskSupport support)
         {
             support = default;
             if (VectorBits != 256 || !Avx2.IsSupported)

@@ -64,7 +64,7 @@ namespace NumSharp.Backends.Kernels
         ///     The loops take their operands as (signed, unsigned). For an (unsigned, signed) key the lambda swaps the
         ///     operands and the operator is mirrored once, here (<c>u &lt; s</c> is <c>s &gt; u</c>).
         /// </remarks>
-        internal static unsafe ComparisonKernel TryGetMixedSignComparisonKernel(bool lhsSigned, ComparisonOp op, ExecutionPath path)
+        private static unsafe ComparisonKernel TryGetMixedSignComparisonKernel(bool lhsSigned, ComparisonOp op, ExecutionPath path)
         {
             bool lValue, rValue;
             switch (path)
@@ -112,7 +112,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="op">The comparison, as <c>s op u</c>.</param>
         /// <returns>The result.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static bool MixedSignScalarRule(long s, ulong u, ComparisonOp op)
+        private static bool MixedSignScalarRule(long s, ulong u, ComparisonOp op)
         {
             switch (op)
             {

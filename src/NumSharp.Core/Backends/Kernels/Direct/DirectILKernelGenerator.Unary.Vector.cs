@@ -24,6 +24,31 @@ namespace NumSharp.Backends.Kernels
 {
     public static partial class DirectILKernelGenerator
     {
+        // Each 128-bit pair is one complex number. XOR changes only the imaginary
+        // sign, including on signed zeros and NaNs. The last pair is a complete load.
+        private static unsafe void ConjugateComplex(void* input, void* output, long* strides, long* shape, int ndim, long n)
+        {
+            var src = (double*)input;
+            var dst = (double*)output;
+            var sign = Vector128.Create(0.0, -0.0);
+            long i = 0;
+            if (Vector512.IsHardwareAccelerated)
+            {
+                var pair = Vector256.Create(sign, sign);
+                var mask = Vector512.Create(pair, pair);
+                for (; i <= n - 4; i += 4)
+                    (Vector512.Load(src + 2 * i) ^ mask).Store(dst + 2 * i);
+            }
+            if (Vector256.IsHardwareAccelerated)
+            {
+                var mask = Vector256.Create(sign, sign);
+                for (; i <= n - 2; i += 2)
+                    (Vector256.Load(src + 2 * i) ^ mask).Store(dst + 2 * i);
+            }
+            for (; i < n; i++)
+                (Vector128.Load(src + 2 * i) ^ sign).Store(dst + 2 * i);
+        }
+
         #region Unary Vector IL Emission
         /// <summary>
         /// Emit Vector unary operation (adapts to V128/V256/V512).
@@ -40,6 +65,7 @@ namespace NumSharp.Backends.Kernels
                 // nothing: the SIMD loop becomes a pure load→store copy. This is what lets a strided
                 // narrow-row positive engage the 2-D block kernel (and gives contiguous positive a
                 // SIMD copy instead of the scalar fallback). Gated by CanUseUnarySimd(Positive).
+                case UnaryOp.Conjugate: // Real SIMD lanes only. Complex has its own loop.
                 case UnaryOp.Positive:                                      return;
                 case UnaryOp.Square:     EmitVectorSquare(il, clrType);     return;
                 case UnaryOp.Reciprocal: EmitVectorReciprocal(il, clrType); return;

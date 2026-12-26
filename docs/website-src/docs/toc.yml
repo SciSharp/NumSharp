@@ -26,6 +26,8 @@
     href: buffering.md
   - name: Copies and views
     href: fundamentals/copies-and-views.md
+  - name: Casts and conversions
+    href: fundamentals/casts-and-conversions.md
   - name: Strings, bytes & chararrays
     href: fundamentals/strings-and-bytes.md
     items:

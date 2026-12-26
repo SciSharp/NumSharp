@@ -509,7 +509,7 @@ namespace NumSharp.Backends
         /// <param name="out">The text output.</param>
         /// <exception cref="UFuncOutputCastingError">The cast is not same_kind (NumPy's text; every number → text cast
         ///     NumPy has is same_kind, so this guards the contract rather than a reachable case).</exception>
-        internal static void ThrowIfTextOutCastFails(string ufunc, int nout, int outIndex, NPTypeCode loop, NDArray @out)
+        private static void ThrowIfTextOutCastFails(string ufunc, int nout, int outIndex, NPTypeCode loop, NDArray @out)
         {
             DType loopDescr = loop;
             if (!DTypeCasting.CanCastTypeTo(loopDescr, @out.dtype, NPY_CASTING.NPY_SAME_KIND_CASTING))
@@ -531,7 +531,7 @@ namespace NumSharp.Backends
         /// <remarks>NumPy reads per buffer of <c>np.getbufsize()</c> elements, so an unparsable element past the first
         ///     buffer is reported after the earlier buffers were written; here the whole out is read before anything is
         ///     written (the difference needs an out of more than 8,192 elements with an unparsable one).</remarks>
-        internal static void ReadMaskedTextOut(NDArray @out, NPTypeCode loop, NDArray where)
+        private static void ReadMaskedTextOut(NDArray @out, NPTypeCode loop, NDArray where)
         {
             if (where is null || @out is null || @out.typecode != NPTypeCode.String)
                 return;
@@ -987,11 +987,37 @@ namespace NumSharp.Backends
             if (target.size == 0)
                 return target;
 
+            if (where is null && IsClassification(op)
+                && (target.Shape.IsContiguous || target.Shape.IsFContiguous))
+            {
+                // Constants need no reads, so expansion, casting and aliasing are all safe.
+                if (HasOnlyFiniteValues(inputType))
+                {
+                    target.fill(op == UnaryOp.IsFinite);
+                    return target;
+                }
+
+                // Shapes already broadcast together. Equal counts exclude expansion.
+                // A linear bool store must follow the input order and never overwrite
+                // unread input bytes (out may be a byte view of the input).
+                if (target.typecode == NPTypeCode.Boolean && nd.size == target.size
+                    && ((nd.Shape.IsContiguous && target.Shape.IsContiguous)
+                        || (nd.Shape.IsFContiguous && target.Shape.IsFContiguous))
+                    && DirectILKernelGenerator.Enabled
+                    && NDMemOverlap.SolveMayShareMemory(nd, target, 0) == MemOverlap.No
+                    && DirectILKernelGenerator.GetDenseClassificationKernel(op, inputType) is { } kernel)
+                {
+                    RunDenseClassification(kernel, nd, target);
+                    return target;
+                }
+            }
+
             // Body construction — same decision tree as TryExecuteUnaryOpViaNDIter.
             var key = new UnaryKernelKey(inputType, outputType, op, IsContiguous: true);
             bool simdViable = DirectILKernelGenerator.CanUseUnarySimd(key);
 
-            bool bufferedPromoting = inputType != outputType
+            // A promoted real conjugate has no arithmetic to amortize packing a strided input.
+            bool bufferedPromoting = inputType != outputType && op != UnaryOp.Conjugate
                 && !UnaryOpReadsInputType(op)
                 && !(op == UnaryOp.Abs && inputType == NPTypeCode.Complex)
                 && DirectILKernelGenerator.CanUseUnarySimd(

@@ -285,7 +285,7 @@ namespace NumSharp
         ///     used to depend on the value (<c>can_cast(300, int8)</c>), which NEP 50 removed.
         /// </summary>
         /// <returns>The <see cref="TypeError"/> with NumPy's two-line text, for the caller to throw.</returns>
-        internal static TypeError PythonNumberRefusal()
+        private static TypeError PythonNumberRefusal()
             => new TypeError("can_cast() does not support Python ints, floats, and complex because the result used to depend on the value.\n"
                              + "This change was part of adopting NEP 50, we may explicitly allow them again in the future.");
     }

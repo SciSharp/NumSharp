@@ -7,14 +7,15 @@ namespace NumSharp.Interop.MLNet
     /// <summary>
     ///     One NumSharp-side lease on a pinned ML.NET buffer (a dense <see cref="Microsoft.ML.Data.VBuffer{T}"/>'s
     ///     backing <c>T[]</c>), wired as the <see cref="NumSharp.Backends.Unmanaged.UnmanagedMemoryBlock{T}"/> dispose
-    ///     hook so it fires exactly once when the LAST NumSharp view over the memory (derived slices included) drops
-    ///     its ARC reference — via <see cref="NDArray.Dispose"/>, the NDArray finalizer, or the memory-block Disposer
-    ///     finalizer. Lock-free and safe from finalizer threads: it only frees a <see cref="System.Runtime.InteropServices.GCHandle"/>.
+    ///     hook so it fires exactly once: when the LAST NumSharp view over the memory (derived slices included) gives its
+    ///     ARC reference back through <see cref="NDArray.Dispose"/>, or, when a view was dropped instead, by the memory
+    ///     block's finalizer once no view is reachable. Lock-free and safe from finalizer threads: it only frees a
+    ///     <see cref="System.Runtime.InteropServices.GCHandle"/>.
     ///     The same primitive the ONNX bridge leases ORT output buffers with.
     /// </summary>
     /// <remarks>
     ///     <para><b>Why the pinned bytes are booked.</b> The array is managed memory the GC already counts, but the pin is
-    ///     released only by the last view's Dispose or its finalizer. A FORGOTTEN view therefore keeps its array alive past
+    ///     released only by the last view's Dispose or the block's finalizer. A FORGOTTEN view therefore keeps its array alive past
     ///     the collection that found the view dead; the GC reads that as large objects surviving and collects less often,
     ///     and 5,000 forgotten views of fresh 602 KB buffers held +2.3-2.7 GB with nothing reported (P8 Q3 of the bridge
     ///     QA, measured 2026-11-06). The lease books the bytes with NumSharp's memory accounting

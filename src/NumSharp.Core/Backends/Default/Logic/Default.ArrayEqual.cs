@@ -80,6 +80,13 @@ namespace NumSharp.Backends
             if (!CanHoldNaN(a1) && !CanHoldNaN(a2))
                 return AllEqual(a1, a2);
 
+            // For real floats, matching NaN positions and exact equality can be checked together.
+            // Complex has a different rule: a NaN in either component counts for the whole value.
+            if (GetType() == typeof(DefaultEngine) && a2.TensorEngine.GetType() == typeof(DefaultEngine) &&
+                a1.typecode is NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Double && a1.typecode == a2.typecode &&
+                CloseScan.SameLayout(a1, a2))
+                return CloseScan.Run(a1, a2, 0, 0, equalNan: true, exact: true);
+
             // `a1nan, a2nan = isnan(a1), isnan(a2)`, in this order, so an S / U first operand is the one refused (isnan has
             // no string loop); a StringDType operand's isnan is True at a NaN-like NA. A matrix or chararray operand is the
             // plain view its caller handed in.
@@ -144,7 +151,7 @@ namespace NumSharp.Backends
         ///     operator answers False everywhere (<c>_failed_comparison_workaround</c>), so <c>all()</c> of it is True only for
         ///     an empty broadcast, which the shapes tell. The fused scan (<see cref="EqualityScan"/>: one early-exiting SIMD
         ///     pass, about 2x at cache-resident sizes and instant on an early mismatch, with the comparison's NaN != NaN and
-        ///     -0.0 == +0.0) declines every other case: broadcasting, mixed dtypes, strided or mixed C / F layouts, Half,
+        ///     -0.0 == +0.0) declines every other case: broadcasting, mixed dtypes, strided or mixed C / F layouts,
         ///     Decimal and text.
         /// </remarks>
         private static bool AllEqual(NDArray a, NDArray b)

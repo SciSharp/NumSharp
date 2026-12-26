@@ -685,7 +685,7 @@ namespace NumSharp.Interop.OnnxRuntime
         ///     when the view's memory block was released — from the block's FINALIZER when the view was collected. The pin's
         ///     release then claimed the eager free at zero from a finalizer, which frees a buffer that an uncounted alias
         ///     (a bare <c>IArraySlice</c> of the source) may still be reading; and the import counter treated NumSharp's own
-        ///     memory as foreign. An alias forwards its finalizer path to <see cref="IArraySlice.Abandon"/> like every view.</para>
+        ///     memory as foreign. An alias counts on the owner's block like every view, and has no finalizer.</para>
         ///     <para>A tensor over a SLICE of the handle's Memory (<c>new DenseTensor&lt;T&gt;(h.Memory.Slice(k), …)</c>) is
         ///     an alias of that window: <paramref name="start"/> is the slice's offset into the manager's elements.</para>
         ///     <para>The view is read-only when the exported array was (<see cref="UnmanagedMemoryManager{T}.Writeable"/>):

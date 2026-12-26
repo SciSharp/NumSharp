@@ -63,7 +63,7 @@ namespace NumSharp.Backends.Kernels
         /// </summary>
         /// <param name="key">The reduction kernel key (op, input/accumulator dtype, contiguity).</param>
         /// <returns><c>true</c> if <see cref="TryGetWideningSumDelegate{TResult}"/> can serve this key.</returns>
-        internal static bool CanUseReductionSimdWidening(ElementReductionKernelKey key)
+        private static bool CanUseReductionSimdWidening(ElementReductionKernelKey key)
         {
             // Sum only: prod's widening path stays scalar (a product overflows the accumulator far
             // sooner and is not the measured hot path). Contiguous only: strided views keep the
@@ -89,7 +89,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="key">The reduction kernel key.</param>
         /// <param name="del">On success, the bound delegate; otherwise <c>null</c>.</param>
         /// <returns><c>true</c> if a helper was bound.</returns>
-        internal static bool TryGetWideningSumDelegate<TResult>(ElementReductionKernelKey key, out Delegate del)
+        private static bool TryGetWideningSumDelegate<TResult>(ElementReductionKernelKey key, out Delegate del)
             where TResult : unmanaged
         {
             del = null;
@@ -134,7 +134,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="totalSize">Number of elements to sum.</param>
         /// <returns>The exact 64-bit sum.</returns>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal static unsafe long SumWidenInt32ToInt64(void* input, long* strides, long* shape, int ndim, long totalSize)
+        private static unsafe long SumWidenInt32ToInt64(void* input, long* strides, long* shape, int ndim, long totalSize)
         {
             int* p = (int*)input;
             long n = totalSize;
@@ -186,7 +186,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="totalSize">Number of elements to sum.</param>
         /// <returns>The exact 64-bit unsigned sum.</returns>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal static unsafe ulong SumWidenUInt32ToUInt64(void* input, long* strides, long* shape, int ndim, long totalSize)
+        private static unsafe ulong SumWidenUInt32ToUInt64(void* input, long* strides, long* shape, int ndim, long totalSize)
         {
             uint* p = (uint*)input;
             long n = totalSize;

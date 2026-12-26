@@ -1,4 +1,5 @@
 using System;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
@@ -23,8 +24,8 @@ namespace NumSharp.Backends
         /// <param name="accumulatorType">Optional accumulator type (defaults to input type)</param>
         /// <returns>Scalar result</returns>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal unsafe TResult ExecuteElementReduction<TResult>(NDArray arr, ReductionOp op, NPTypeCode? accumulatorType = null)
-            where TResult : unmanaged
+        private unsafe TResult ExecuteElementReduction<TResult>(NDArray arr, ReductionOp op, NPTypeCode? accumulatorType = null)
+            where TResult : unmanaged, INumberBase<TResult>
         {
             if (arr.size == 0)
             {
@@ -55,18 +56,20 @@ namespace NumSharp.Backends
             // sum/prod differ only ULP-level — the summation-order class the codebase already
             // accepts here, and one multiply is fewer roundings than D adds. ArgMin/ArgMax opt
             // out — their result index must address the full broadcast, which collapsing destroys.
-            long bcastMult = 1;
             if (arr.Shape.IsBroadcasted && op != ReductionOp.ArgMax && op != ReductionOp.ArgMin)
             {
+                long bcastMult = 1;
                 for (int d = 0; d < arr.ndim; d++)
                     if (arr.Shape.strides[d] == 0 && arr.Shape.dimensions[d] > 1)
                         bcastMult *= arr.Shape.dimensions[d];
 
-                arr = DropBroadcastAxes(arr);            // O(1) view of the unique data
-                inputType = arr.GetTypeCode;
-
-                if (arr.Shape.IsScalar || arr.size == 1)
-                    return CombineWithCount(ExecuteScalarReduction<TResult>(arr, op, accumType), bcastMult, op);
+                // An O(1) view of the unique data, never broadcast again: this call's own, released once it is reduced (it
+                // counts a reference on the caller's buffer, which would outlive the caller's Dispose otherwise).
+                using NDArray unique = DropBroadcastAxes(arr);
+                TResult reduced = unique.Shape.IsScalar || unique.size == 1
+                    ? ExecuteScalarReduction<TResult>(unique, op, accumType)
+                    : ExecuteElementReduction<TResult>(unique, op, accumType);
+                return CombineWithCount(reduced, bcastMult, op);
             }
 
             // Determine if array is contiguous
@@ -93,7 +96,7 @@ namespace NumSharp.Backends
             if (!isContiguous && op != ReductionOp.ArgMax && op != ReductionOp.ArgMin)
             {
                 var routed = TryExecuteElementReductionViaNDIter<TResult>(arr, op, inputType, accumType);
-                if (routed.HasValue) return CombineWithCount(routed.Value, bcastMult, op);
+                if (routed.HasValue) return routed.Value;
             }
 
             // Fast contiguous f64/f32 min/max: raw Avx.Min/Max + cheap finite-mask NaN tracking.
@@ -113,12 +116,12 @@ namespace NumSharp.Backends
                 if (inputType == NPTypeCode.Double)
                 {
                     double r = FlatMinMaxF64Avx((double*)baseAddr, arr.size, max);
-                    return CombineWithCount(*(TResult*)&r, bcastMult, op);
+                    return *(TResult*)&r;
                 }
                 else
                 {
                     float r = FlatMinMaxF32Avx((float*)baseAddr, arr.size, max);
-                    return CombineWithCount(*(TResult*)&r, bcastMult, op);
+                    return *(TResult*)&r;
                 }
             }
 
@@ -130,7 +133,7 @@ namespace NumSharp.Backends
 
             if (kernel != null)
             {
-                return CombineWithCount(ExecuteTypedReductionKernel<TResult>(kernel, arr), bcastMult, op);
+                return ExecuteTypedReductionKernel<TResult>(kernel, arr);
             }
             else
             {
@@ -148,6 +151,8 @@ namespace NumSharp.Backends
         ///     axes are kept. The result is never broadcast, so the reduction below runs the fast
         ///     contiguous / NDIter path over O(unique) elements.
         /// </summary>
+        /// <param name="arr">A broadcast array.</param>
+        /// <returns>A new view over <paramref name="arr"/>'s buffer, which counts a reference on it: the caller disposes it.</returns>
         private static NDArray DropBroadcastAxes(NDArray arr)
         {
             var slices = new Slice[arr.ndim];
@@ -168,8 +173,7 @@ namespace NumSharp.Backends
 
         /// <summary>
         ///     Apply a collapsed broadcast multiplicity to a flat-reduction scalar in closed form:
-        ///     sum → v×count, prod → v^count, min/max/arg → v (identity). <paramref name="count"/>==1
-        ///     is a no-op, so non-broadcast reductions pass straight through. Arithmetic runs in the
+        ///     sum → v×count, prod → v^count, min/max/arg → v (identity). Arithmetic runs in the
         ///     accumulator type so integer wraparound matches a materialized per-copy reduction
         ///     EXACTLY (modular × / pow compose under truncation); float is ULP-equivalent.
         /// </summary>
@@ -241,7 +245,7 @@ namespace NumSharp.Backends
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
         private unsafe TResult? TryExecuteElementReductionViaNDIter<TResult>(
             NDArray arr, ReductionOp op, NPTypeCode inputType, NPTypeCode accumType)
-            where TResult : unmanaged
+            where TResult : unmanaged, INumberBase<TResult>
         {
             var shape = arr.Shape;
             if (shape.size < 0) return null;
@@ -250,7 +254,18 @@ namespace NumSharp.Backends
 
             try
             {
-                using var iter = NDIterRef.New(arr, NDIterGlobalFlags.None);
+                // A gapped view can still have long, contiguous inner runs. Give the iterator the
+                // outer walk and let the existing one-dimensional kernels consume one run per call.
+                // Only modular integer arithmetic permits regrouping without changing result bits.
+                bool byRows = shape.NDim > 1 && DirectILKernelGenerator.CanReduceIntegerRows(inputType, accumType, op);
+                using var iter = NDIterRef.New(arr, byRows ? NDIterGlobalFlags.EXTERNAL_LOOP : NDIterGlobalFlags.None);
+                if (byRows && iter.NDim > 1)
+                {
+                    var rows = new DirectILKernelGenerator.IntegerReductionRows<TResult>(
+                        inputType, op, iter.GetInnerLoopElementStride(0));
+                    return iter.ExecuteReducing(rows, op == ReductionOp.Sum ? TResult.Zero : TResult.One);
+                }
+
                 // The resolved accumulator travels with the call: the iterator must not re-derive it from the input
                 // dtype (an explicit same-type int8 sum would get an int64 accumulator in an int8-typed kernel).
                 return iter.ExecuteReduction<TResult>(op, accumType);
@@ -515,7 +530,7 @@ namespace NumSharp.Backends
                 // Boolean: max == "any true" (logical OR). NumPy: np.max([T,F,T]) → True.
                 NPTypeCode.Boolean => MaxElementwiseBooleanFallback(arr),
                 // Char: scalar comparison via char's natural ordering.
-                NPTypeCode.Char => MaxElementwiseCharFallback(arr),
+                NPTypeCode.Char => MinMaxElementwiseCharFallback(arr, ReductionOp.Max),
                 _ => throw new NotSupportedException($"Max not supported for type {retType}")
             };
         }
@@ -550,7 +565,7 @@ namespace NumSharp.Backends
                 NPTypeCode.Complex => MinElementwiseComplexFallback(arr),
                 // Boolean: min == "all true" (logical AND). NumPy: np.min([T,F,T]) → False.
                 NPTypeCode.Boolean => MinElementwiseBooleanFallback(arr),
-                NPTypeCode.Char => MinElementwiseCharFallback(arr),
+                NPTypeCode.Char => MinMaxElementwiseCharFallback(arr, ReductionOp.Min),
                 _ => throw new NotSupportedException($"Min not supported for type {retType}")
             };
         }
@@ -669,16 +684,35 @@ namespace NumSharp.Backends
         /// bit-identical to its UTF-16 code unit, so the char buffer reduces bit-for-bit
         /// through the ushort SIMD reducer (vpminuw/vpmaxuw) — ~100× the scalar char
         /// iterator this used to run, and it reuses ExecuteElementReduction's full routing
-        /// (contig SIMD, broadcast-fold, NDIter-strided). <see cref="view"/>(ushort) is a
+        /// (contig SIMD, broadcast-fold, NDIter-strided). <c>view</c>(ushort) is a
         /// zero-copy byte reinterpret (char and ushort are both 2 bytes, so shape/strides/
         /// offset are preserved across every layout). The same trick that fixed bool/char
         /// amin/amax along an axis.
         /// </summary>
-        private object MaxElementwiseCharFallback(NDArray arr)
-            => (char)ExecuteElementReduction<ushort>(arr.view(typeof(ushort)), ReductionOp.Max, NPTypeCode.UInt16);
+        /// <param name="arr">A char array of more than one element, any layout.</param>
+        /// <param name="op"><see cref="ReductionOp.Max"/> or <see cref="ReductionOp.Min"/>.</param>
+        /// <returns>The extreme element, a boxed <see cref="char"/>.</returns>
+        /// <remarks>The uint16 view counts a reference on the caller's buffer, so it is disposed here: left alone it would
+        ///     keep the buffer past the caller's own <c>Dispose</c>.</remarks>
+        private object MinMaxElementwiseCharFallback(NDArray arr, ReductionOp op)
+        {
+            using NDArray units = arr.view(typeof(ushort));
+            return (char)ExecuteElementReduction<ushort>(units, op, NPTypeCode.UInt16);
+        }
 
-        private object MinElementwiseCharFallback(NDArray arr)
-            => (char)ExecuteElementReduction<ushort>(arr.view(typeof(ushort)), ReductionOp.Min, NPTypeCode.UInt16);
+        /// <summary>
+        /// Char argmax/argmin via uint16: the total order is bit-identical and a view over the same layout leaves the
+        /// indices unchanged, so the position of the first extreme element is the char array's own.
+        /// </summary>
+        /// <param name="arr">A char array of more than one element, any layout.</param>
+        /// <param name="op"><see cref="ReductionOp.ArgMax"/> or <see cref="ReductionOp.ArgMin"/>.</param>
+        /// <returns>The first extreme element's C-order position.</returns>
+        /// <remarks>The uint16 view is disposed here, as in <see cref="MinMaxElementwiseCharFallback"/>.</remarks>
+        private long ArgMinMaxCharFallback(NDArray arr, ReductionOp op)
+        {
+            using NDArray units = arr.view(typeof(ushort));
+            return ExecuteElementReduction<long>(units, op, NPTypeCode.UInt16);
+        }
 
         /// <summary>
         /// Execute element-wise argmax reduction using IL kernels.
@@ -714,11 +748,8 @@ namespace NumSharp.Backends
                 // IL Bgt doesn't apply to the 16-byte decimal struct either — the emitted kernel
                 // silently mis-compared (argmax([3,9,1,5]) returned 0). Same fallback family as Half.
                 NPTypeCode.Decimal => ArgMaxDecimalFallback(arr),
-                // Char: unsigned 16-bit with a total order bit-identical to uint16 — the same
-                // zero-copy reinterpret MaxElementwiseCharFallback rides (indices are unchanged
-                // by a view over the same layout). This case used to throw NotSupportedException.
-                NPTypeCode.Char => ExecuteElementReduction<long>(arr.view(typeof(ushort)), ReductionOp.ArgMax, NPTypeCode.UInt16),
-                // B12: Complex IL kernel tiebreak is wrong; fallback uses lexicographic compare.
+                // Char: unsigned 16-bit with a total order bit-identical to uint16.
+                NPTypeCode.Char => ArgMinMaxCharFallback(arr, ReductionOp.ArgMax),
                 NPTypeCode.Complex => ArgMaxComplexFallback(arr),
                 _ => throw new NotSupportedException($"ArgMax not supported for type {inputType}")
             };
@@ -733,6 +764,9 @@ namespace NumSharp.Backends
         /// </summary>
         private unsafe long ArgMaxDecimalFallback(NDArray arr)
         {
+            if (arr.Shape.IsContiguous && DirectILKernelGenerator.TryDecimalArg(
+                    (decimal*)arr.Address + arr.Shape.offset, arr.size, true, out long index))
+                return index;
             using var iter = NDIterRef.New(arr, NDIterGlobalFlags.EXTERNAL_LOOP,
                 NPY_ORDER.NPY_CORDER, NPY_CASTING.NPY_SAFE_CASTING);
             var a = iter.ExecuteReducing<DecimalArgMaxKernel, DecimalArgAccumulator>(
@@ -742,6 +776,9 @@ namespace NumSharp.Backends
 
         private unsafe long ArgMinDecimalFallback(NDArray arr)
         {
+            if (arr.Shape.IsContiguous && DirectILKernelGenerator.TryDecimalArg(
+                    (decimal*)arr.Address + arr.Shape.offset, arr.size, false, out long index))
+                return index;
             using var iter = NDIterRef.New(arr, NDIterGlobalFlags.EXTERNAL_LOOP,
                 NPY_ORDER.NPY_CORDER, NPY_CASTING.NPY_SAFE_CASTING);
             var a = iter.ExecuteReducing<DecimalArgMinKernel, DecimalArgAccumulator>(
@@ -754,12 +791,17 @@ namespace NumSharp.Backends
         /// the Half struct). NumPy: first occurrence of the extremum; NaN propagates (argmax/argmin
         /// of an array containing NaN returns the index of the first NaN).
         ///
-        /// Routed through struct-generic ExecuteReducing with a running C-order index (~2× the old
+        /// C-contiguous inputs use the same contiguous scan as an axis reduction. Other layouts use
+        /// ExecuteReducing with a running C-order index (~2× the old
         /// per-element AsIterator). NPY_CORDER (NOT the KEEPORDER default) is mandatory: the
         /// returned index must be the C-order flat position even for transposed/strided views.
         /// </summary>
+        [NDAnchored]
         private unsafe long ArgMaxHalfFallback(NDArray arr)
         {
+            if (arr.Shape.IsContiguous)
+                return DirectILKernelGenerator.ArgMaxHalfNaNHelper((Half*)arr.Address + arr.Shape.offset, arr.size);
+
             using var iter = NDIterRef.New(arr, NDIterGlobalFlags.EXTERNAL_LOOP,
                 NPY_ORDER.NPY_CORDER, NPY_CASTING.NPY_SAFE_CASTING);
             var a = iter.ExecuteReducing<HalfArgMaxKernel, HalfArgAccumulator>(
@@ -767,8 +809,12 @@ namespace NumSharp.Backends
             return a.SawNaNIdx >= 0 ? a.SawNaNIdx : a.BestIdx;
         }
 
+        [NDAnchored]
         private unsafe long ArgMinHalfFallback(NDArray arr)
         {
+            if (arr.Shape.IsContiguous)
+                return DirectILKernelGenerator.ArgMinHalfNaNHelper((Half*)arr.Address + arr.Shape.offset, arr.size);
+
             using var iter = NDIterRef.New(arr, NDIterGlobalFlags.EXTERNAL_LOOP,
                 NPY_ORDER.NPY_CORDER, NPY_CASTING.NPY_SAFE_CASTING);
             var a = iter.ExecuteReducing<HalfArgMinKernel, HalfArgAccumulator>(
@@ -790,6 +836,8 @@ namespace NumSharp.Backends
         /// </summary>
         private unsafe long ArgMaxComplexFallback(NDArray arr)
         {
+            if (arr.Shape.IsContiguous)
+                return DirectILKernelGenerator.ArgMaxComplexHelper((System.Numerics.Complex*)arr.Address + arr.Shape.offset, arr.size);
             using var iter = NDIterRef.New(arr, NDIterGlobalFlags.EXTERNAL_LOOP,
                 NPY_ORDER.NPY_CORDER, NPY_CASTING.NPY_SAFE_CASTING);
             var a = iter.ExecuteReducing<ComplexArgMaxKernel, ComplexArgAccumulator>(
@@ -799,6 +847,8 @@ namespace NumSharp.Backends
 
         private unsafe long ArgMinComplexFallback(NDArray arr)
         {
+            if (arr.Shape.IsContiguous)
+                return DirectILKernelGenerator.ArgMinComplexHelper((System.Numerics.Complex*)arr.Address + arr.Shape.offset, arr.size);
             using var iter = NDIterRef.New(arr, NDIterGlobalFlags.EXTERNAL_LOOP,
                 NPY_ORDER.NPY_CORDER, NPY_CASTING.NPY_SAFE_CASTING);
             var a = iter.ExecuteReducing<ComplexArgMinKernel, ComplexArgAccumulator>(
@@ -840,8 +890,7 @@ namespace NumSharp.Backends
                 // IL Blt doesn't apply to the 16-byte decimal struct — same fallback family as Half.
                 NPTypeCode.Decimal => ArgMinDecimalFallback(arr),
                 // Char via the zero-copy uint16 reinterpret (total order is bit-identical).
-                NPTypeCode.Char => ExecuteElementReduction<long>(arr.view(typeof(ushort)), ReductionOp.ArgMin, NPTypeCode.UInt16),
-                // B12: Complex IL kernel tiebreak is wrong; fallback uses lexicographic compare.
+                NPTypeCode.Char => ArgMinMaxCharFallback(arr, ReductionOp.ArgMin),
                 NPTypeCode.Complex => ArgMinComplexFallback(arr),
                 _ => throw new NotSupportedException($"ArgMin not supported for type {inputType}")
             };
@@ -906,7 +955,8 @@ namespace NumSharp.Backends
                 NPTypeCode.Int32 => ExecuteElementReduction<int>(arr, ReductionOp.Sum, sumType),
                 NPTypeCode.UInt32 => ExecuteElementReduction<uint>(arr, ReductionOp.Sum, sumType),
                 NPTypeCode.Int64 => ExecuteElementReduction<long>(arr, ReductionOp.Sum, sumType),
-                NPTypeCode.UInt64 => ExecuteElementReduction<ulong>(arr, ReductionOp.Sum, sumType),
+                // Rounded once like NumPy's cast: .NET 8's own (double)ulong rounds twice from 2^63 on.
+                NPTypeCode.UInt64 => Converts.ToDouble(ExecuteElementReduction<ulong>(arr, ReductionOp.Sum, sumType)),
                 NPTypeCode.Single => ExecuteElementReduction<float>(arr, ReductionOp.Sum, sumType),
                 NPTypeCode.Double => ExecuteElementReduction<double>(arr, ReductionOp.Sum, sumType),
                 NPTypeCode.Decimal => (double)ExecuteElementReduction<decimal>(arr, ReductionOp.Sum, sumType),

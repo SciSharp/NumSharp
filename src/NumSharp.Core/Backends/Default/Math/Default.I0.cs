@@ -1,7 +1,5 @@
 // NumPy's np.i0 (numpy/lib/_function_base_impl.py) as DefaultEngine's member: the null check, the text parse and
-// the dispatch by float width to the per-precision cephes kernels np.i0.cs keeps (np.kaiser shares the double one),
-// each applied in one fused pass of this engine's Evaluate. The kernels stay on np as delegate fields the engine reads:
-// NDExpr.Call keys its compiled kernel by the delegate's identity, and np.kaiser's window shares the double one.
+// one fused pass over the node, which picks the per-precision cephes method np.i0.cs keeps (np.kaiser shares the double one).
 
 using System;
 using NumSharp.Backends.Iteration;
@@ -20,25 +18,9 @@ namespace NumSharp.Backends
             if (parsed is not null)
                 x = parsed;
 
-            // Dispatch by PRECISION DOMAIN, not per-dtype: the cephes recurrence is bit-exact only
-            // when run at the input's own float width (see the header). Each arm is a genuinely
-            // different arithmetic — mirroring the kernel's own EmitUnaryHalfOperation / decimal /
-            // complex split — not a mechanical per-NPTypeCode copy. bool/int/Char fall to the double
-            // arm, where NDExpr.Call converts the integer operand to double at the call edge (NumPy's
-            // astype(float) before the computation), so no explicit cast is needed.
-            switch (x.typecode)
-            {
-                case NPTypeCode.Complex:
-                    throw new IncorrectTypeException("i0 not supported for complex values");
-                case NPTypeCode.Half:
-                    return Evaluate(NDExpr.Call(np._i0Half, (NDExpr)x));
-                case NPTypeCode.Single:
-                    return Evaluate(NDExpr.Call(np._i0Single, (NDExpr)x));
-                case NPTypeCode.Decimal:
-                    return Evaluate(NDExpr.Call(np._i0Decimal, (NDExpr)x));
-                default:
-                    return Evaluate(NDExpr.Call(np._i0Double, (NDExpr)x));
-            }
+            // The node has a method for each float dtype, because the series is bit-exact only when it is run in the operand's own
+            // (NDExprI0 in NDExpr.Functions.cs), and NumPy's refusal of complex numbers.
+            return Evaluate(NDExpr.I0(x));
         }
     }
 }

@@ -30,12 +30,12 @@ namespace NumSharp
         /// </summary>
         /// <remarks>NumPy names the forms with backticks and adds nothing: the type of the refused entry is not in the
         ///     text (NumSharp's used to quote with apostrophes and end with <c>(got 'Double')</c>).</remarks>
-        internal const string InvalidIndexMessage =
+        private const string InvalidIndexMessage =
             "only integers, slices (`:`), ellipsis (`...`), numpy.newaxis (`None`) and integer or boolean arrays are valid indices";
 
         /// <summary>NumPy <c>HAS_*</c> index classification bitmask (mapping.h). Values match NumPy.</summary>
         [Flags]
-        internal enum IndexType
+        private enum IndexType
         {
             None = 0,
             Integer = 1,
@@ -49,11 +49,11 @@ namespace NumSharp
         }
 
         /// <summary>Kind of one classified index item (newaxis/0-d-bool consume no source axis).</summary>
-        internal enum IndexKind : byte { Ellipsis, NewAxis, Slice, Integer, Fancy, Bool, ZeroDBool }
+        private enum IndexKind : byte { Ellipsis, NewAxis, Slice, Integer, Fancy, Bool, ZeroDBool }
 
         /// <summary>One classified index item produced by <see cref="PrepareIndex"/>.</summary>
         [NDBorrowed] // an index array the caller passed in (or an ambient-scoped temp), never owned here
-        internal readonly struct IndexOp
+        private readonly struct IndexOp
         {
             public readonly IndexKind Kind;
             public readonly NDArray Array;   // Fancy: the integer index array; Bool: the full mask; ZeroDBool: its zeros(n,) index
@@ -79,7 +79,7 @@ namespace NumSharp
 
         /// <summary>Result of <see cref="PrepareIndex"/>: the classified op list + NumPy <c>index_type</c> + dims.</summary>
         [NDBorrowed] // holds IndexOps, which reference the caller's index arrays
-        internal readonly struct PreparedIndex
+        private readonly struct PreparedIndex
         {
             public readonly IndexOp[] Ops;
             public readonly IndexType Flags;
@@ -111,7 +111,7 @@ namespace NumSharp
         ///     index of the wrong shape, an integer (or, with <paramref name="scanFancyBounds"/>, an index-array value) out of
         ///     bounds, index arrays that do not broadcast together.</exception>
         [NDScopedCovered] // only callers: the [NDScoped] FetchIndices(object[]) / SetIndices(object[], values) dispatches and NDArray.ValidateStoreIndex (mask nonzero components + aliases are scope-reclaimed)
-        internal static PreparedIndex PrepareIndex(Shape shape, object[] raw, bool scanFancyBounds = true)
+        private static PreparedIndex PrepareIndex(Shape shape, object[] raw, bool scanFancyBounds = true)
         {
             int arrayNdim = shape.NDim;
             var dims = shape.dimensions;
@@ -438,7 +438,7 @@ namespace NumSharp
         /// </summary>
         /// <param name="arr">The index array.</param>
         /// <exception cref="IndexError"><c>arrays used as indices must be of integer (or boolean) type</c>, NumPy's text.</exception>
-        internal static void ThrowIfNotIndexArrayDtype(NDArray arr)
+        private static void ThrowIfNotIndexArrayDtype(NDArray arr)
         {
             if (arr.typecode != NPTypeCode.Boolean && !IsIntegerArrayType(arr.typecode))
                 throw new IndexError("arrays used as indices must be of integer (or boolean) type");
@@ -560,7 +560,7 @@ namespace NumSharp
         ///     a new axis and a 0-d bool consume none) and reads nothing when the advanced block broadcasts to an EMPTY
         ///     result: nothing is gathered or scattered then, so NumPy never reads the values. <see cref="PrepareIndex"/>
         ///     runs the same scan as its own last check (after the broadcast check, NumPy's order) unless told not to.</remarks>
-        internal static void ScanIndexArrayBounds(Shape shape, PreparedIndex prepared)
+        private static void ScanIndexArrayBounds(Shape shape, PreparedIndex prepared)
             => ScanIndexArrayBounds(shape.dimensions, prepared.Ops);
 
         /// <summary><see cref="ScanIndexArrayBounds(Shape, PreparedIndex)"/> over the dimensions and the classified ops
@@ -618,7 +618,7 @@ namespace NumSharp
         ///     (<see cref="PrepareIndex"/> checked it). A slice written as an integer (<c>"2"</c>, NumSharp's notation) is the
         ///     integer it names.
         /// </remarks>
-        internal static long[] MapIterResultDims(Shape shape, PreparedIndex prepared)
+        private static long[] MapIterResultDims(Shape shape, PreparedIndex prepared)
         {
             var dims = shape.dimensions;
             var kept = new List<long>();          // the dims the non-advanced entries keep, in order

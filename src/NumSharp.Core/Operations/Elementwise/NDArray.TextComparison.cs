@@ -25,9 +25,9 @@ namespace NumSharp
     ///     types (BytesDType, StrDType)", probed 2.4.2).
     ///     </para>
     ///     <para>
-    ///     <b>Footguns.</b> A <c>null</c> literal now binds these overloads (<see cref="string"/> is the most specific target)
-    ///     and keeps the old answer (<c>null</c> compares as a null array: <c>Scalar(false)</c>, or <c>true</c> for two nulls
-    ///     where the NDArray overload says so). A <c>byte[]</c> is still a numeric <c>uint8</c> array, not NumPy's
+    ///     <b>Footguns.</b> A <c>null</c> literal binds these overloads (<see cref="string"/> is the most specific target), and
+    ///     a null string is Python's <c>None</c> as a null array is: <c>u == null</c> is False for every element and
+    ///     <c>u &lt; null</c> a TypeError (NDArray.CompareWithNone.cs). A <c>byte[]</c> is still a numeric <c>uint8</c> array, not NumPy's
     ///     <c>bytes</c>: build an <c>S</c> scalar with <see cref="Scalar(object)"/> to compare an <c>S</c> array. An
     ///     <c>S</c> array against a C# string is NumPy's bytes-against-str: <c>==</c> is all False, <c>!=</c> all True, the
     ///     ordering operators raise NumPy's no-loop TypeError.
@@ -39,14 +39,16 @@ namespace NumSharp
         ///     The NDArray a C# string stands for when compared with <paramref name="array"/>: NumPy's <c>str</c> scalar (a
         ///     fresh 0-d <c>U</c> array) for a string array, the legacy implicit conversion otherwise, null for a null string.
         /// </summary>
-        /// <param name="array">The other operand (any; null keeps the legacy conversion).</param>
+        /// <param name="array">The other operand; beside null, Python's <c>None</c>, the string is Python's <c>str</c>.</param>
         /// <param name="text">The C# string, or null.</param>
         /// <returns>The comparand (a temporary the calling operator's scope reclaims), or null.</returns>
         private static NDArray TextComparand(NDArray array, string text)
         {
             if (text is null)
                 return null;
-            if (array is not null && array.typecode == NPTypeCode.String)
+            if (array is null)
+                return FromPythonOperand(text);   // None beside a str: one answer, not one per character
+            if (array.typecode == NPTypeCode.String)
                 return Scalar(text);
             return text;   // NumSharp's legacy implicit string → NDArray conversion, unchanged for non-text operands
         }
@@ -88,7 +90,8 @@ namespace NumSharp
         /// <param name="lhs">The array.</param>
         /// <param name="rhs">The string, or null.</param>
         /// <returns>The bool result of <c>lhs &lt; rhs</c>.</returns>
-        /// <exception cref="TypeError">An <c>S</c> array (NumPy has no less loop for bytes against str).</exception>
+        /// <exception cref="TypeError">An <c>S</c> array (NumPy has no less loop for bytes against str); null beside an array with
+        ///     elements, or beside a string (<c>None</c> is ordered with nothing).</exception>
         /// <exception cref="IncorrectShapeException">The legacy conversion of <paramref name="rhs"/> does not broadcast.</exception>
         [NDScoped]
         public static NDArray<bool> operator <(NDArray lhs, string rhs) => lhs < TextComparand(lhs, rhs);
@@ -97,10 +100,11 @@ namespace NumSharp
         /// <param name="lhs">The string, or null.</param>
         /// <param name="rhs">The array.</param>
         /// <returns>The bool result of <c>lhs &lt; rhs</c>.</returns>
-        /// <exception cref="TypeError">An <c>S</c> array (NumPy's text names <c>greater</c>, the reflected ufunc).</exception>
+        /// <exception cref="TypeError">An <c>S</c> array (NumPy's text names <c>greater</c>, the reflected ufunc); null, <c>None</c>.</exception>
         /// <exception cref="IncorrectShapeException">The legacy conversion of <paramref name="lhs"/> does not broadcast.</exception>
         [NDScoped]
-        public static NDArray<bool> operator <(string lhs, NDArray rhs) => rhs > TextComparand(rhs, lhs);
+        public static NDArray<bool> operator <(string lhs, NDArray rhs)
+            => rhs is null ? TextComparand(rhs, lhs) < rhs : rhs > TextComparand(rhs, lhs);   // no array to reflect to
 
         /// <summary>Element-wise less-or-equal against a C# string (see the type remarks).</summary>
         /// <param name="lhs">The array.</param>
@@ -115,10 +119,11 @@ namespace NumSharp
         /// <param name="lhs">The string, or null.</param>
         /// <param name="rhs">The array.</param>
         /// <returns>The bool result of <c>lhs &lt;= rhs</c>.</returns>
-        /// <exception cref="TypeError">An <c>S</c> array (NumPy's text names <c>greater_equal</c>, the reflected ufunc).</exception>
+        /// <exception cref="TypeError">An <c>S</c> array (NumPy's text names <c>greater_equal</c>, the reflected ufunc); null, <c>None</c>.</exception>
         /// <exception cref="IncorrectShapeException">The legacy conversion of <paramref name="lhs"/> does not broadcast.</exception>
         [NDScoped]
-        public static NDArray<bool> operator <=(string lhs, NDArray rhs) => rhs >= TextComparand(rhs, lhs);
+        public static NDArray<bool> operator <=(string lhs, NDArray rhs)
+            => rhs is null ? TextComparand(rhs, lhs) <= rhs : rhs >= TextComparand(rhs, lhs);   // no array to reflect to
 
         /// <summary>Element-wise greater-than against a C# string (see the type remarks).</summary>
         /// <param name="lhs">The array.</param>
@@ -133,10 +138,11 @@ namespace NumSharp
         /// <param name="lhs">The string, or null.</param>
         /// <param name="rhs">The array.</param>
         /// <returns>The bool result of <c>lhs &gt; rhs</c>.</returns>
-        /// <exception cref="TypeError">An <c>S</c> array (NumPy's text names <c>less</c>, the reflected ufunc).</exception>
+        /// <exception cref="TypeError">An <c>S</c> array (NumPy's text names <c>less</c>, the reflected ufunc); null, <c>None</c>.</exception>
         /// <exception cref="IncorrectShapeException">The legacy conversion of <paramref name="lhs"/> does not broadcast.</exception>
         [NDScoped]
-        public static NDArray<bool> operator >(string lhs, NDArray rhs) => rhs < TextComparand(rhs, lhs);
+        public static NDArray<bool> operator >(string lhs, NDArray rhs)
+            => rhs is null ? TextComparand(rhs, lhs) > rhs : rhs < TextComparand(rhs, lhs);   // no array to reflect to
 
         /// <summary>Element-wise greater-or-equal against a C# string (see the type remarks).</summary>
         /// <param name="lhs">The array.</param>
@@ -151,9 +157,10 @@ namespace NumSharp
         /// <param name="lhs">The string, or null.</param>
         /// <param name="rhs">The array.</param>
         /// <returns>The bool result of <c>lhs &gt;= rhs</c>.</returns>
-        /// <exception cref="TypeError">An <c>S</c> array (NumPy's text names <c>less_equal</c>, the reflected ufunc).</exception>
+        /// <exception cref="TypeError">An <c>S</c> array (NumPy's text names <c>less_equal</c>, the reflected ufunc); null, <c>None</c>.</exception>
         /// <exception cref="IncorrectShapeException">The legacy conversion of <paramref name="lhs"/> does not broadcast.</exception>
         [NDScoped]
-        public static NDArray<bool> operator >=(string lhs, NDArray rhs) => rhs <= TextComparand(rhs, lhs);
+        public static NDArray<bool> operator >=(string lhs, NDArray rhs)
+            => rhs is null ? TextComparand(rhs, lhs) >= rhs : rhs <= TextComparand(rhs, lhs);   // no array to reflect to
     }
 }

@@ -781,7 +781,7 @@ namespace NumSharp
         ///     <see cref="NPTypeCode.Empty"/>, which have no single numeric descriptor (text names its own descriptor).</exception>
         /// <remarks>Why the proxy: the oracle's Char tier replays NumPy's uint16 rows against Char, so a refusal that names a
         ///     Char operand must print NumPy's <c>dtype('uint16')</c>, exactly as the name-based texts always did.</remarks>
-        internal static DType AsNumpyDescr(this NPTypeCode typeCode) => typeCode switch
+        public static DType AsNumpyDescr(this NPTypeCode typeCode) => typeCode switch
         {
             NPTypeCode.Char => DType.UInt16,
             NPTypeCode.Decimal => DType.Double,

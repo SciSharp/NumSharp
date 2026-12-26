@@ -78,12 +78,12 @@ namespace NumSharp
         ///     stays one element (<c>r == np.char.split('a b')</c> compares every element with the list). A stand-in's own
         ///     members are the 0-d array's.
         /// </summary>
-        internal bool IsStandIn { get; private set; }
+        public bool IsStandIn { get; private set; }
 
         /// <summary>Marks this 0-d array as the stand-in of NumPy's returned list (see <see cref="IsStandIn"/>); an array of
         ///     one or more dimensions is left as it is.</summary>
         /// <returns>This array.</returns>
-        internal NDListArray MarkStandIn()
+        private NDListArray MarkStandIn()
         {
             if (Ids.ndim == 0)
                 IsStandIn = true;
@@ -293,7 +293,7 @@ namespace NumSharp
         /// <param name="id">The list id.</param>
         /// <returns>The new array.</returns>
         /// <exception cref="SystemError">A <c>U</c> piece holds a code unit above U+10FFFF.</exception>
-        internal NDArray ItemsArray(long id)
+        private NDArray ItemsArray(long id)
         {
             if (Heap.Length(id) == 0)
                 return new NDArray(NPTypeCode.Double, NumSharp.Shape.Vector(0), false);
@@ -431,7 +431,7 @@ namespace NumSharp
         ///     <c>np.str_('ab')</c>, a bytes piece as <c>b'ab'</c>.</summary>
         /// <param name="id">The list id.</param>
         /// <returns>The repr.</returns>
-        internal string ListRepr(long id)
+        private string ListRepr(long id)
         {
             var buffer = new ListReprBuffer();
             buffer.AppendList(new ListPointers(Heap), id);

@@ -138,9 +138,16 @@ Supported on the binary ufuncs `add`/`subtract`/`multiply`/`divide`/`true_divide
   a strong 0-d array alike (`np._FindCommonType(NDArray, NDArray)`: `uint8 + 100` is uint8, `np.uint8(10) + 5` uint8).
   Every other 0-d operand is a NumPy scalar or 0-d array and promotes STRONGLY, as in NumPy 2: an element read
   (`uint8 + i64[1]` is int64), a reduction result (`f16 * f32.mean()` is float32), `np.array(x)`, `NDArray.Scalar(x)`,
-  a `Half` / `char` / `decimal` value. Two literals promote between their own C# dtypes (NumPy would give its default
-  int64 / float64 / complex128). Library code that means a Python number passes a literal-marked operand
+  a `Half` / `char` / `decimal` value. Library code that means a Python number passes a literal-marked operand
   (`NDArray.PythonLiteral(x)`, `NDArray.FromPythonOperand(value)`), never `NDArray.Scalar`.
+- C# numbers and NO array: their types decide (`NDArray.WasNumber`, `IsPythonsOwn`, `WeakOperands`; `DTypePromotion.CommonNumberType`).
+  `int`, `long`, `double` and `Complex` are Python's numbers, a number of any other type is the NumPy scalar of its type:
+  `np.add(2.5f, 1)` is float32, `np.add((sbyte)3, 1000)` the OverflowError of `np.int8(3) + 1000`, `np.add(int.MaxValue, 1)` int64. A
+  lone C# `int` is an int64 to the ufuncs that keep an integer's dtype (`NDArray.LoopOfInt` names the loop, `AsPythonInt` converts
+  where a function is more than one loop): `np.square(100000)` is 10000000000. Every new binary ufunc with a promotion of its own
+  asks `WeakOperands`, never the marks. The functions that promote with np.result_type (np.where, np.select, np.choose, np.clip's
+  bounds) read each number as Python's whatever its type, and an array of a number has its C# dtype (`np.array(5)` is int32). Still
+  apart from NumPy: complex64 (one complex dtype), np.ldexp of an int and a narrow integer. Gate: `Math/NumbersWithoutAnArrayTests.cs`.
 - A weak Python int (a C# integer literal) is range-checked against the FINAL loop dtype before any kernel runs
   (`ExecuteBinaryOp` → `CheckWeakPyIntOperand`: `np.maximum(int8, 1000)` and `np.int8(1) + 1000` are NumPy's
   `OverflowError: Python integer 1000 out of bounds for int8`; a bool array meets the int in the int64 loop; np.power
@@ -189,7 +196,9 @@ and of the ufunc call it routes to. Signature `clip(a, a_min=null, a_max=null, o
 where=null)`; `ndarray.clip(min, max, out, dtype, where)`. A C# integer literal bound (`NDArray.WasPythonLiteral`) is
 NumPy's Python int (`type(min) is int`); every other bound is strong — an element read, a reduction result,
 `np.array(5)`, and a `char` (NumPy's uint16 scalar in the boundary map): neither dropped nor packed, it promotes
-(`np.clip(int8, i64[0], i64[1])` is int64). `np.ma.clip` hands a bare C# number through as the literal.
+(`np.clip(int8, i64[0], i64[1])` is int64). `np.ma.clip` hands a bare C# number through as the literal. The loop dtype is one
+promotion over the array and the bounds (`PromoteClip`): the strong operands together, then the literals. Two at a time would
+make (int16, uint16, float16) and (int8, 1.5, float16) float64 where NumPy's are float32 and float16.
 - Keyword rule (raised before any ufunc error, a read-only out included): `min=`/`max=` alone are the bounds; both
   positionals plus a keyword → ValueError "Passing `min` or `max` keyword argument when `a_min` and `a_max` are provided
   is forbidden."; one positional plus a keyword → TypeError "clip() missing 1 required positional argument: 'a_min'" (or
@@ -241,7 +250,7 @@ NumPy's Python int (`type(min) is int`); every other bound is strong — an elem
   comparison, so that bound is returned), and a tie takes the bound. These are not the maximum / minimum ufuncs' helpers
   (`CGE` / `CLE`: a tie keeps x, any NaN propagates), which a ONE-bound complex clip runs, as NumPy routes it. Two-bound
   callers pass `clipSelection: true` to `EmitScalarClamp` (`ComplexClipMax` / `ComplexClipMin`): the flat kernel's
-  scalar loop, the iterator body and `NDExpr.Clip`'s two clip-half nodes.
+  scalar loop and the iterator body, which is `NDExpr.Clip`'s too.
 - Result layout: a fresh result takes NumPy's ufunc output layout (`Shape.UfuncOutputShape`, `ClipResultLayout`): the
   trivial loop's plain C or F when there is no mask and no input of two or more dimensions is cast or unaligned, else
   NpyIter's order (the operands' memory order, the mask votes, C wins ties); a dense F or permuted input is clipped as a
@@ -256,9 +265,7 @@ NumPy's Python int (`type(min) is int`); every other bound is strong — an elem
 - Divergences: the keyword rule's null-as-omitted reading; `where=` with an overlapping out
   of ANOTHER dtype (NumPy round-trips the masked-off values through the loop dtype, NumSharp keeps them exactly); the
   `where=` mask's error TYPE; `np.broadcast_to` / `np.broadcast_arrays` keep an extent-1 axis's original stride where
-  NumPy writes 0 (only a one-element bound built by broadcast_to can change clip's const-loop decision through it);
-  `NDExpr.Clip` (np.evaluate) has no drop rule, throws on two null bounds and on an out-of-range literal, and runs the
-  general loop on ties (its complex selection is clip's; `NDExpr.Clamp` stays the maximum / minimum composition).
+  NumPy writes 0 (only a one-element bound built by broadcast_to can change clip's const-loop decision through it).
 - Gates: the `clip_pyint` and `clip_ufunc` tiers, `Math/np.clip.{PythonIntBounds,Ufunc,Complex}.Test.cs`,
   `Backends/Kernels/BroadcastPatternStageTests.cs`.
 
@@ -341,9 +348,10 @@ answers differ (`757.7617475757002 ** 2`: `x*x` `...03c1`, pow `...03c2`; `-0.0 
   element and, when both inputs are the loop dtype, a vector body (`PowerStrideZeroVector128/256/512`, generic over
   float/double: the broadcast loops hand it a uniform exponent vector, one compare selects one vector op); everything
   else is pow. float16 (HALF_power) and np.float_power have no fast path.
-- Open divergences: np.evaluate's Power node has no fast path, so `np.kaiser` differs from NumPy by 1–2 ULP in some
-  windows; `np.power(unsigned, -1)` raises ValueError where NumPy raises OverflowError.
-- Gates: the `power_fast` tier (zero excuses), `Math/np.power.StrideZero.Test.cs`.
+- A negative exponent in an integer loop is NumPy's `ValueError`, raised from inside the loop: not for an operand without
+  elements, not for elements a mask skips, and after a literal that does not fit the loop (`OverflowError`).
+- np.evaluate's `Power` takes the same decision and the same bodies (`evaluate.md`).
+- Gates: the `power_fast` tier (zero excuses), `Math/np.power.StrideZero.Test.cs`, `NDEvaluateStepTests`.
 
 ## `np.gcd` / `np.lcm`
 
@@ -359,6 +367,8 @@ one helper per integer dtype including Char), so they inherit every layout, out=
   (`lcm(int16 21000, 14000) == -23536`).
 - No SIMD (a data-dependent loop), like NumPy: there is no vector integer division or vector TZCNT, and binary/Stein's
   GCD is slower than division-based Euclid on x86. Parity is the speed ceiling.
+- The no-loop refusal names the operands' classes (`DefaultEngine.OperandClass`): a C# number beside an array by NEP 50's abstract
+  class (`_PyLongDType`), between two numbers by it only when it is Python's own (`NDArray.WeakOperands`). Expressions say the same.
 - Gates: `Math/np.gcd.Test.cs`, the `gcd` tier.
 
 ## Bitwise

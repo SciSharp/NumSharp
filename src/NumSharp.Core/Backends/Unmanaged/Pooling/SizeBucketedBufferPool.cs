@@ -3,6 +3,8 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 using System.Threading;
 
 namespace NumSharp.Backends.Unmanaged.Pooling
@@ -12,7 +14,7 @@ namespace NumSharp.Backends.Unmanaged.Pooling
     ///     exact byte size. Acts as a tcache-like front for
     ///     <see cref="NativeMemory.Alloc(nuint)"/> /
     ///     <see cref="NativeMemory.Free(void*)"/>: a successful Take is just
-    ///     a pop from a per-size <see cref="ConcurrentStack{T}"/>; a failed
+    ///     a pop from a per-size bucket. A failed
     ///     Take falls through to NativeMemory.Alloc.
     ///
     ///     WHY THIS EXISTS
@@ -39,17 +41,13 @@ namespace NumSharp.Backends.Unmanaged.Pooling
     ///     (measured: 1K float32 unary 16% hit-rate; 100K ~35 µs/op of soft
     ///     faults — 7× the kernel's own time).
     ///
-    ///     The pool therefore PACES the GC: when a Take MISSES (or a bucket is
-    ///     about to run dry) after at least <see cref="PaceThresholdBytes"/>
-    ///     of buffers were handed out since the last paced collection, it
-    ///     requests ONE forced, blocking, non-compacting <b>gen-0</b>
-    ///     collection (~4-5 µs on a small heap). That collects the dropped
-    ///     wrapper graphs (allocated since the last pace → still gen 0), the
-    ///     finalizer thread drains, and the returns refill the buckets — the
-    ///     .NET stand-in for CPython's refcount-prompt free, amortized to at
-    ///     most one gen-0 pause per <see cref="PaceThresholdBytes"/> of
-    ///     allocation. Deterministically-disposing workloads (Dispose /
-    ///     NDScope) keep their buckets stocked and never trip the trigger.
+    ///     A miss or low bucket requests a blocking, non-compacting gen-0
+    ///     collection after a window of net growth in buffers still in use.
+    ///     Check BEFORE charging the new buffer. Its owner does not exist
+    ///     yet, so even one very large request cannot collect its own wrapper.
+    ///     A caller disposing one result before requesting the next therefore
+    ///     adds no pressure to this window. Dropped wrappers still accumulate
+    ///     until a collection queues their finalizers and refills the buckets.
     ///     Opt-out: <c>NUMSHARP_POOL_GC_PACING=0</c>; window:
     ///     <c>NUMSHARP_POOL_GC_PACING_MB</c> (default 16).
     ///
@@ -78,8 +76,9 @@ namespace NumSharp.Backends.Unmanaged.Pooling
     ///       4 KiB floor by 96 bytes, and every 4M-element output (16–32 MiB)
     ///       missed the old 1 MiB cap, paying ~2× in demand-zero page faults
     ///       per call (in-place toggle-verified: P1 contig add 4M 3.37→1.74 ms).
-    ///     • Above the cap: no pooling. Huge buffers are rare and the memory
-    ///       cost of keeping them around dwarfs the alloc-cost savings.
+    ///     • At and above the cap there are no per-size buckets. Uninitialized
+    ///       blocks can reuse one exact-size slot, shared with fills and matrices.
+    ///       Zero-initialized blocks still use the zero allocator.
     ///     • Per-bucket caps are DYNAMIC (Wave 2.5): finalizer-driven returns
     ///       arrive in one burst per collection — up to a whole pacing window
     ///       of buffers at once. The old flat cap of 8 discarded ~95% of each
@@ -154,6 +153,91 @@ namespace NumSharp.Backends.Unmanaged.Pooling
         /// </summary>
         public const long MaxPoolableBytes = 64L * 1024 * 1024;
 
+        // On Windows the 8 MiB fill followed by a read favored cached stores. At 40 MB streaming
+        // won both. On the Linux Xeon cached stores won even at 160 MB (docs/plans/creation-fill.md).
+        internal static readonly long StreamingFillBytes = EnvVars.StreamingFillMB switch
+        {
+            <= 0 => long.MaxValue,
+            int mb => mb * (1L << 20)
+        };
+
+        // Uninitialized blocks, scalar fills and dense square matrices share one slot. Raising MaxPoolableBytes would
+        // keep multiple large blocks for EVERY distinct size and change the cost model of zeros/tri.
+        internal static readonly long MaxFilledBytes = Math.Min(
+            Math.Clamp(EnvVars.FillCacheMB, 0, 256) * (1L << 20),
+            GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / 16);
+
+        private static readonly object FillLock = new();
+        private static IntPtr _filled;
+        private static long _lastFillBytes;
+
+        // Uninitialized blocks can accept arbitrary contents. Matrices request zero
+        // backing on a miss so cold callers only need to touch nonzero entries.
+        internal static IntPtr TakeFilled(long bytes)
+        {
+            var ptr = TryTakeFilled(bytes);
+            return ptr != IntPtr.Zero ? ptr : Take(bytes);
+        }
+
+        // Matrix kernels can leave most pages untouched on a miss. Recycled storage is
+        // always dirty, regardless of the previous owner's dtype or final contents.
+        internal static IntPtr TakeMatrix(long bytes, out bool zeroed)
+        {
+            Debug.Assert(!GuardPagesEnabled && bytes >= OsVirtualMemory.ThresholdBytes && bytes <= MaxFilledBytes);
+            var ptr = TryTakeFilled(bytes);
+            zeroed = ptr == IntPtr.Zero;
+            return zeroed ? TakeZeroed(bytes) : ptr;
+        }
+
+        private static IntPtr TryTakeFilled(long bytes)
+        {
+            IntPtr ptr;
+            long previous;
+            lock (FillLock)
+            {
+                ptr = _filled;
+                previous = _lastFillBytes;
+                _filled = IntPtr.Zero;
+            }
+            if (ptr == IntPtr.Zero)
+                return IntPtr.Zero;
+            if (previous != bytes)
+            {
+                // Evict before allocating the new size, including on allocation failure.
+                FreeFresh(ptr, previous);
+                return IntPtr.Zero;
+            }
+            Interlocked.Increment(ref _hits);
+            PaceIfStarved();
+            AccountTake(bytes);
+            return ptr;
+        }
+
+        internal static void ReturnFilled(IntPtr ptr, long bytes)
+        {
+            // A single result only records its size. Park a block after a second matching return.
+            // Only the final owner gets here, including when a view outlives the original array.
+            AccountReturn(bytes);
+            var memory = GC.GetGCMemoryInfo();
+            lock (FillLock)
+            {
+                if (_filled == IntPtr.Zero)
+                {
+                    if (_lastFillBytes == bytes && memory.MemoryLoadBytes < memory.HighMemoryLoadThresholdBytes)
+                    {
+                        _filled = ptr;
+                        Interlocked.Increment(ref _returns);
+                        return;
+                    }
+                    _lastFillBytes = bytes;
+                }
+            }
+            // Do not let a declined matrix enter an ordinary bucket. Otherwise a
+            // series of different eye sizes could retain a large block for each side.
+            FreeFresh(ptr, bytes);
+            Interlocked.Increment(ref _returnsFreed);
+        }
+
         /// <summary>
         ///     Byte size at and below which a freshly allocated buffer comes back <b>dirty</b>, making a zero fill
         ///     (<c>np.zeros</c>, a zero-filled allocation) a genuine extra write over the whole buffer. Read through
@@ -162,13 +246,13 @@ namespace NumSharp.Backends.Unmanaged.Pooling
         /// <remarks>
         ///     Measured, not guessed. Timing the two strategies for <c>tril</c> across 0.8 MB → 200 MB shows a sharp cliff
         ///     at 64 MiB: at 64 MB write-once takes 6.0 ms vs zeros+blit's 11.0 ms, while at 72 MB it inverts to 18.9 ms vs
-        ///     13.5 ms. The cliff is this pool's window (<see cref="MaxPoolableBytes"/>): past it the allocator hands out
-        ///     fresh (OS-zeroed) pages, so there the zero fill costs nothing and only the retained part need be touched;
+        ///     13.5 ms. Past the ordinary bucket window (<see cref="MaxPoolableBytes"/>) a zeroed allocation gets
+        ///     fresh pages even if the shared slot holds a dirty block, so only the retained part need be touched;
         ///     below it the memory is recycled and pre-zeroing doubles the traffic. The policy lives beside the window
         ///     because it is a fact about this allocator, not about the functions that consult it (np.tri, np.tril /
         ///     np.triu, the polynomial companion matrices, StringDType's cell arrays).
         /// </remarks>
-        internal const long WriteOnceMaxBytes = 64L * 1024 * 1024;
+        public const long WriteOnceMaxBytes = 64L * 1024 * 1024;
 
         /// <summary>
         ///     Whether a buffer of <paramref name="totalBytes"/> should be allocated uninitialised and written once by
@@ -211,8 +295,8 @@ namespace NumSharp.Backends.Unmanaged.Pooling
 
         /// <summary>
         ///     The pacing window in bytes (env <c>NUMSHARP_POOL_GC_PACING_MB</c>, default 16 MiB, clamped
-        ///     1..1024 MiB): at most one pool-initiated gen-0 collection per this many bytes handed out,
-        ///     and the per-bucket warm-set byte budget.
+        ///     1..1024 MiB). Controls the net growth needed to request a gen-0 collection and the
+        ///     per-bucket warm-set byte budget.
         /// </summary>
         public static readonly long PaceThresholdBytes =
             Math.Clamp(EnvVars.PoolGcPacingMB, 1, 1024) * (1024L * 1024);
@@ -352,10 +436,27 @@ namespace NumSharp.Backends.Unmanaged.Pooling
         /// </summary>
         private sealed class Bucket
         {
-            public readonly ConcurrentStack<IntPtr> Stack = new();
+            // Timely disposal usually alternates a take and a return. Keep the
+            // top entry inline so this case allocates no ConcurrentStack node.
+            // Depth includes both the slot and the overflow stack.
+            private IntPtr _first;
+            private readonly ConcurrentStack<IntPtr> _overflow = new();
             public readonly int Cap;
             public readonly int LowWater;
             public int Depth;
+
+            public void Push(IntPtr ptr)
+            {
+                IntPtr previous = Interlocked.Exchange(ref _first, ptr);
+                if (previous != IntPtr.Zero)
+                    _overflow.Push(previous);
+            }
+
+            public bool TryPop(out IntPtr ptr)
+            {
+                ptr = Interlocked.Exchange(ref _first, IntPtr.Zero);
+                return ptr != IntPtr.Zero || _overflow.TryPop(out ptr);
+            }
 
             public Bucket(long bytes)
             {
@@ -366,14 +467,13 @@ namespace NumSharp.Backends.Unmanaged.Pooling
             }
         }
 
-        // Bucket map keyed on exact byte size. ConcurrentStack gives lock-
-        // free Push/TryPop, which is the entire fast-path here.
+        // Bucket map keyed on exact byte size.
         private static readonly ConcurrentDictionary<long, Bucket> _buckets = new();
 
         // ---------------------------------------------------------------
         // Pacing + coarse-pressure state (see the class header notes).
         // ---------------------------------------------------------------
-        private static long _takenBytesSincePace;   // bytes handed out since the last paced collection
+        private static long _takenBytesSincePace;   // unreturned growth since the last paced collection, floored at zero
         private static int _paceGate;               // 1 while a paced collection is in flight
         private static long _outstandingBytes;      // taken − returned (≈ native bytes user code holds)
         private static long _registeredPressure;    // what we've told GC.AddMemoryPressure, in whole chunks
@@ -402,7 +502,7 @@ namespace NumSharp.Backends.Unmanaged.Pooling
         /// <summary>How many Return calls freed the buffer (bucket full / out-of-range).</summary>
         public static long ReturnsFreed => Interlocked.Read(ref _returnsFreed);
 
-        /// <summary>How many TakeZeroed calls went straight to calloc (the np.zeros fast path).</summary>
+        /// <summary>Number of zeroed handouts, including cleared Linux pool hits.</summary>
         public static long ZeroedAllocs => Interlocked.Read(ref _zeroedAllocs);
 
         /// <summary>How many gen-0 collections the pool has requested (pacing; see the class header).</summary>
@@ -444,35 +544,31 @@ namespace NumSharp.Backends.Unmanaged.Pooling
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
         public static IntPtr Take(long bytes)
         {
-            if (bytes > 0)
-                AccountTake(bytes);
-
+            IntPtr ptr;
             if (GuardPagesEnabled && bytes > 0)
-                return TakeGuarded(bytes);
-
-            if (bytes < MinPoolableBytes || bytes >= MaxPoolableBytes)
+            {
+                ptr = TakeGuarded(bytes);
+            }
+            else if (bytes >= MinPoolableBytes && bytes < MaxPoolableBytes &&
+                     _buckets.TryGetValue(bytes, out var bucket) && bucket.TryPop(out ptr))
+            {
+                int depth = Interlocked.Decrement(ref bucket.Depth);
+                Interlocked.Increment(ref _hits);
+                // Give the finalizer thread time to refill the bucket before it runs dry.
+                if (depth <= bucket.LowWater)
+                    PaceIfStarved();
+            }
+            else
             {
                 Interlocked.Increment(ref _misses);
                 PaceIfStarved();
-                return AllocFresh(bytes);
+                ptr = AllocFresh(bytes);
             }
 
-            if (_buckets.TryGetValue(bytes, out var bucket) && bucket.Stack.TryPop(out var ptr))
-            {
-                // Lock-free decrement matches the lock-free pop above.
-                int depth = Interlocked.Decrement(ref bucket.Depth);
-                Interlocked.Increment(ref _hits);
-                // Low-water refill: request the paced collection BEFORE the
-                // bucket runs dry so the finalizer-burst returns land while
-                // LowWater warm buffers still cover the drain latency.
-                if (depth <= bucket.LowWater)
-                    PaceIfStarved();
-                return ptr;
-            }
-
-            Interlocked.Increment(ref _misses);
-            PaceIfStarved();
-            return AllocFresh(bytes);
+            // Only completed takes can have a wrapper worth collecting on the next miss.
+            if (bytes > 0)
+                AccountTake(bytes);
+            return ptr;
         }
 
         /// <summary>
@@ -480,10 +576,10 @@ namespace NumSharp.Backends.Unmanaged.Pooling
         ///     the np.zeros / fill-with-default fast path and the analogue of
         ///     NumPy's <c>npy_alloc_cache_zero</c> / <c>PyDataMem_NEW_ZEROED</c>.
         ///
-        ///     WHY calloc INSTEAD OF Take + memset
-        ///     -----------------------------------
+        ///     Demand-zero allocation and bounded reuse
+        ///     ----------------------------------------
         ///     <see cref="NativeMemory.AllocZeroed"/> calls the CRT
-        ///     <c>calloc</c>. For any non-trivial size the CRT/OS serves the
+        ///     <c>calloc</c>. For sufficiently large sizes the CRT/OS can serve the
         ///     request from fresh, copy-on-write zero pages (Windows
         ///     <c>VirtualAlloc</c> / Linux <c>mmap(MAP_ANONYMOUS)</c>): the
         ///     pages are only physically committed and zeroed by the kernel
@@ -492,14 +588,12 @@ namespace NumSharp.Backends.Unmanaged.Pooling
         ///     or even a <see cref="NativeMemory.Clear"/> memset (~21 ms) —
         ///     pays to touch every page up front.
         ///
-        ///     The dirty same-size bucket cache used by <see cref="Take"/> is
-        ///     intentionally NOT consulted: a recycled buffer is dirty and
-        ///     would force a full memset, touching every page and throwing
-        ///     away the entire lazy-zero advantage for exactly the large sizes
-        ///     that matter. NumPy makes the same call — its zero cache only
-        ///     engages below 1 KiB, a regime where the CRT's own low-
-        ///     fragmentation heap already supplies that small-block reuse for
-        ///     our calloc.
+        ///     On Linux, glibc can serve medium sizes from the heap. Reusing and
+        ///     clearing an exact-size buffer took 3.8 µs at 200 KB on worker2,
+        ///     versus 8.5 µs for calloc. Reuse exact sizes from 512 B through
+        ///     1 MiB on Linux and below the VirtualAlloc threshold on Windows.
+        ///     Keep calloc on misses and for larger allocations where it can
+        ///     supply untouched pages.
         ///
         ///     OWNERSHIP &amp; PRESSURE
         ///     ---------------------
@@ -517,27 +611,67 @@ namespace NumSharp.Backends.Unmanaged.Pooling
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
         public static IntPtr TakeZeroed(long bytes)
         {
-            if (bytes > 0)
-                AccountTake(bytes);
-
-            // Go straight to calloc — no dirty-bucket reuse. A recycled buffer
-            // would need a full NativeMemory.Clear, which for large sizes throws
-            // away the lazy demand-zero advantage and for small sizes is no
-            // cheaper than calloc itself (while adding a ConcurrentDictionary
-            // probe on every miss). Large sizes don't even reach here: the
-            // caller (UnmanagedMemoryBlock.AllocateZeroed) routes them to
-            // VirtualAlloc on Windows, and on other platforms calloc already
-            // mmaps large blocks lazily.
+            Interlocked.Increment(ref _zeroedAllocs);
+            IntPtr ptr;
             if (GuardPagesEnabled && bytes > 0)
             {
                 // Guard pages from VirtualAlloc(MEM_COMMIT) are demand-zero already.
-                Interlocked.Increment(ref _zeroedAllocs);
-                return TakeGuarded(bytes);
+                ptr = TakeGuarded(bytes);
             }
+            else
+            {
+                PaceIfStarved();
+                // Same exclusive pop and depth accounting as Take. Keep one
+                // zeroed handout in the counters, including on a bucket hit.
+                bool reuse = OperatingSystem.IsLinux() && bytes <= 1024 * 1024 ||
+                             OperatingSystem.IsWindows() && bytes < OsVirtualMemory.ThresholdBytes;
+                if (bytes >= 512 && reuse &&
+                    _buckets.TryGetValue(bytes, out var bucket) && bucket.TryPop(out ptr))
+                {
+                    Interlocked.Decrement(ref bucket.Depth);
+                    ClearRecycled((byte*)ptr, (int)bytes);
+                }
+                else
+                    ptr = AllocFreshZeroed(bytes);
+            }
+            if (bytes > 0)
+                AccountTake(bytes);
+            return ptr;
+        }
 
-            Interlocked.Increment(ref _zeroedAllocs);
-            PaceIfStarved();
-            return AllocFreshZeroed(bytes);
+        /// <summary>
+        /// A returned zero array (for example the imaginary part of a real input) can
+        /// still be all zeros. Check every byte of a prefix before skipping its stores.
+        /// At the first nonzero block clear that block and everything after it. No
+        /// state about the previous owner or its writeability is trusted.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        internal static void ClearRecycled(byte* p, int bytes)
+        {
+            // On worker2 a 200 KB zero buffer took 1.26 µs to check versus 3.58 µs
+            // to clear. For small buffers the ordinary memset is already cheap.
+            int i = 0;
+            if (bytes >= 32 * 1024 && Avx512BW.IsSupported)
+            {
+                for (; i <= bytes - 256; i += 256)
+                {
+                    var lo = Vector512.Load(p + i) | Vector512.Load(p + i + 64);
+                    var hi = Vector512.Load(p + i + 128) | Vector512.Load(p + i + 192);
+                    if ((lo | hi) != Vector512<byte>.Zero) break;
+                }
+            }
+            else if (bytes >= 32 * 1024 && Avx2.IsSupported)
+            {
+                for (; i <= bytes - 128; i += 128)
+                {
+                    var lo = Avx2.Or(Avx.LoadVector256(p + i), Avx.LoadVector256(p + i + 32));
+                    var hi = Avx2.Or(Avx.LoadVector256(p + i + 64), Avx.LoadVector256(p + i + 96));
+                    var bits = Avx2.Or(lo, hi);
+                    if (!Avx.TestZ(bits, bits)) break;
+                }
+            }
+            if (i < bytes)
+                NativeMemory.Clear(p + i, (nuint)(bytes - i));
         }
 
         /// <summary>Guard-mode allocation: a page-protected buffer, tracked for <see cref="Return"/>.</summary>
@@ -601,7 +735,7 @@ namespace NumSharp.Backends.Unmanaged.Pooling
                 return;
             }
 
-            bucket.Stack.Push(ptr);
+            bucket.Push(ptr);
             Interlocked.Increment(ref _returns);
         }
 
@@ -612,9 +746,16 @@ namespace NumSharp.Backends.Unmanaged.Pooling
         /// </summary>
         public static void Clear()
         {
+            lock (FillLock)
+            {
+                if (_filled != IntPtr.Zero)
+                    FreeFresh(_filled, _lastFillBytes);
+                _filled = IntPtr.Zero;
+                _lastFillBytes = 0;
+            }
             foreach (var kv in _buckets)
             {
-                while (kv.Value.Stack.TryPop(out var ptr))
+                while (kv.Value.TryPop(out var ptr))
                 {
                     FreeFresh(ptr, kv.Key);   // a bucket's key is the size every buffer in it was taken with
                     Interlocked.Decrement(ref kv.Value.Depth);
@@ -684,7 +825,7 @@ namespace NumSharp.Backends.Unmanaged.Pooling
         ///     45 gen-2 collections per 5,000 views of 602 KB (ONNX Runtime owning views, measured 2026-11-06); booked here,
         ///     none.</para>
         ///     <para><b>Not a hand-out.</b> Unlike <see cref="AccountForeignAllocation"/>, a booking does not count toward the
-        ///     pool's own pacing window (the bytes handed out since the last paced collection): a booking given back at once
+        ///     pool's own pacing window (net growth in pool hand-outs). A booking given back at once
         ///     is not memory the pool should collect for, and counting it made the next ordinary pool miss pace a collection
         ///     in a loop that disposed every view (caught by the pythonnet bridge's lease test). Only the outstanding total
         ///     and its pressure chunks move.</para>
@@ -735,7 +876,7 @@ namespace NumSharp.Backends.Unmanaged.Pooling
         {
             if (bytes <= 0)
                 return;
-            AccountReturn(bytes);   // the outstanding total and its pressure chunks, as a returned buffer moves them
+            AccountReturn(bytes, handout: false);   // bookings have their own growth window
             Interlocked.Add(ref _foreignOutstanding, -bytes);
             Interlocked.Add(ref _foreignNetSincePace, -bytes);
         }
@@ -744,12 +885,27 @@ namespace NumSharp.Backends.Unmanaged.Pooling
         ///     The bytes booked with <see cref="BookForeign"/> and not yet given back: what foreign memory NumSharp keeps
         ///     alive or has handed out right now. A diagnostic (and the balance a leak test checks).
         /// </summary>
-        internal static long OutstandingForeignBytes => Interlocked.Read(ref _foreignOutstanding);
+        public static long OutstandingForeignBytes => Interlocked.Read(ref _foreignOutstanding);
 
         /// <summary>Mirror of <see cref="AccountTake"/> for the give-back side (Return / free).</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static void AccountReturn(long bytes)
+        private static void AccountReturn(long bytes, bool handout = true)
         {
+            if (handout)
+            {
+                // A return can belong to an older window, especially when a pace
+                // just queued a batch of finalizers. Never bank negative credit
+                // against future allocations. Retry if a concurrent take, return
+                // or collection changed the balance beneath us.
+                long window = Volatile.Read(ref _takenBytesSincePace);
+                while (window > 0)
+                {
+                    long seen = Interlocked.CompareExchange(ref _takenBytesSincePace,
+                        Math.Max(0, window - bytes), window);
+                    if (seen == window) break;
+                    window = seen;
+                }
+            }
             long outstanding = Interlocked.Add(ref _outstandingBytes, -bytes);
             long registered = Volatile.Read(ref _registeredPressure);
             // Hysteresis: keep one chunk of slack so a workload oscillating
@@ -777,12 +933,9 @@ namespace NumSharp.Backends.Unmanaged.Pooling
         }
 
         /// <summary>
-        ///     The pacing trigger (see the GC PACING header note): when at least
-        ///     <see cref="PaceThresholdBytes"/> were handed out since the last
-        ///     paced collection, request ONE forced, blocking, non-compacting
-        ///     gen-0 collection so the finalizer thread can return the dropped
-        ///     buffers. Gated so concurrent triggers collapse into one; the
-        ///     fast path (below threshold) is a volatile read + compare.
+        ///     On a miss or low-water hit, pace only for a window of earlier
+        ///     hand-outs still outstanding. A completed return cancels growth
+        ///     before the next check. The ordinary path is a volatile read and compare.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static void PaceIfStarved()
@@ -791,18 +944,21 @@ namespace NumSharp.Backends.Unmanaged.Pooling
                 return;
             if (Volatile.Read(ref _takenBytesSincePace) < PaceThresholdBytes)
                 return;
-            PaceNow();
+            PaceNow(checkPoolWindow: true);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private static void PaceNow()
+        private static void PaceNow(bool checkPoolWindow = false)
         {
             if (Interlocked.Exchange(ref _paceGate, 1) != 0)
                 return;   // a paced collection is already in flight
             try
             {
-                // Reset BEFORE collecting so takes that race with the
-                // collection start a fresh window instead of re-triggering.
+                // Recheck under the gate. Another thread may have just paced or
+                // returned a buffer. Foreign bookings have their own threshold.
+                if (checkPoolWindow && Volatile.Read(ref _takenBytesSincePace) < PaceThresholdBytes)
+                    return;
+                // Takes racing the collection start a fresh window.
                 Interlocked.Exchange(ref _takenBytesSincePace, 0);
                 Interlocked.Increment(ref _pacedCollections);
                 // Gen 0 suffices: the dropped wrapper graphs were allocated

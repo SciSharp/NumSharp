@@ -16,6 +16,10 @@ paths:
   tag push, creates the GitHub Release and publishes to nuget.org. The `FuzzMatrix` gate runs here (it replays the
   committed corpora; no Python). The `interop-test` job builds and tests the interop packages, the unreleased ones
   included (`interop-packages.md`), with its "Package consumer:" steps last (`openblas.md`).
+  `oracle-cpu-profiles` replays the oracle at every x64 CPU level (`oracle.md`). A run takes about 35 minutes.
+- A macOS job that ends as "cancelled" after 15 minutes in the queue ("not acquired by Runner of type hosted") met
+  GitHub's shortage of macOS runners and ran nothing: `gh run rerun <id> --failed` once the run is over. So no new job
+  takes a macOS runner for a few minutes of work; add a step to `test` or `interop-test`.
 - A release is a `v*` tag on master (`git tag -a v<version> -m "NumSharp <version>" <master commit>`, then push the
   tag). The tests, `validate-release` (the tag is on master), `build-nuget` and `create-release` (the GitHub Release with
   the install header, the notes file and every package with its checksum) run unattended; the run then PAUSES at

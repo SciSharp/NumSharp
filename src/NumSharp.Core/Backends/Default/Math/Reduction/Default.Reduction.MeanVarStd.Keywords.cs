@@ -40,7 +40,7 @@ namespace NumSharp.Backends
         /// </summary>
         /// <param name="where">The caller's mask, or null.</param>
         /// <returns>True for the marked literal.</returns>
-        internal static bool IsPythonTrueMask(NDArray where)
+        private static bool IsPythonTrueMask(NDArray where)
             => where is not null && where.WasPythonBool && where.ndim == 0 && where.GetTypeCode == NPTypeCode.Boolean
                && where.GetAtIndex<bool>(0);
 
@@ -204,6 +204,17 @@ namespace NumSharp.Backends
             // `if dtype is None and issubclass(arr.dtype.type, (nt.integer, nt.bool)): dtype = f8`.
             NPTypeCode inT = arr.GetTypeCode;
             DType loop = dtype ?? (inT.IsInteger() || inT == NPTypeCode.Boolean || inT == NPTypeCode.Char ? np.float64 : null);
+
+            // Dense rows of a float32 or float64 array, nothing masked and no mean given: the statements below in one pass over
+            // the rows (NumPyRowReduce.cs). What is left of _var and _std is the same.
+            if (@where is null && mean is null && @out is null && inT is NPTypeCode.Single or NPTypeCode.Double
+                && (loop is null || loop.GetTypeCode() == inT) && RowDeviationSums(arr, ReductionArguments.AxisFlags(arr.ndim, axis), keepdims) is { } sums)
+            {
+                DivideByCountLikeNumPy(sums, Math.Max(rcount - ddof, 0));
+                if (takeSqrt)
+                    SqrtLikeNumPy(sums, scalarResult: false);
+                return sums;
+            }
 
             NDArray arrmean = mean;
             if (arrmean is null)

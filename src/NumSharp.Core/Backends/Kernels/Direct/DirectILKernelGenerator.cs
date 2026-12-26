@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
+using NumSharp.Backends.Iteration;
 using NumSharp.Utilities;
 
 // =============================================================================
@@ -731,8 +732,9 @@ namespace NumSharp.Backends.Kernels
             // returns NaN for abs(NaN+inf*i) on net8.0 and NumPy returns +inf.
             public static readonly MethodInfo ComplexAbs = typeof(Utilities.NDComplexMath).GetMethod("Abs", BindingFlags.Public | BindingFlags.Static, new[] { typeof(System.Numerics.Complex) })
                 ?? throw new MissingMethodException(typeof(Utilities.NDComplexMath).FullName, "Abs");
-            public static readonly MethodInfo ComplexDivisionByDouble = typeof(System.Numerics.Complex).GetMethod("op_Division", BindingFlags.Public | BindingFlags.Static, new[] { typeof(System.Numerics.Complex), typeof(double) })
-                ?? throw new MissingMethodException(typeof(System.Numerics.Complex).FullName, "op_Division(Complex, double)");
+            /// <summary><see cref="Utilities.NDComplexMath.Sign"/>: np.sign divides by the C library's hypot, which is not <see cref="ComplexAbs"/>.</summary>
+            public static readonly MethodInfo ComplexSign = typeof(Utilities.NDComplexMath).GetMethod(nameof(Utilities.NDComplexMath.Sign), BindingFlags.Public | BindingFlags.Static, new[] { typeof(System.Numerics.Complex) })
+                ?? throw new MissingMethodException(typeof(Utilities.NDComplexMath).FullName, nameof(Utilities.NDComplexMath.Sign));
             public static readonly FieldInfo ComplexZero = typeof(System.Numerics.Complex).GetField("Zero", BindingFlags.Public | BindingFlags.Static)
                 ?? throw new MissingFieldException(typeof(System.Numerics.Complex).FullName, "Zero");
             public static readonly FieldInfo ComplexOne = typeof(System.Numerics.Complex).GetField("One", BindingFlags.Public | BindingFlags.Static)
@@ -743,8 +745,10 @@ namespace NumSharp.Backends.Kernels
             // Complex binary operator methods
             public static readonly MethodInfo ComplexOpAddition = typeof(System.Numerics.Complex).GetMethod("op_Addition", BindingFlags.Public | BindingFlags.Static, new[] { typeof(System.Numerics.Complex), typeof(System.Numerics.Complex) })
                 ?? throw new MissingMethodException(typeof(System.Numerics.Complex).FullName, "op_Addition");
-            public static readonly MethodInfo ComplexOpMultiply = typeof(System.Numerics.Complex).GetMethod("op_Multiply", BindingFlags.Public | BindingFlags.Static, new[] { typeof(System.Numerics.Complex), typeof(System.Numerics.Complex) })
-                ?? throw new MissingMethodException(typeof(System.Numerics.Complex).FullName, "op_Multiply");
+            /// <summary>The product of a reduction, <see cref="Utilities.NDComplexMath.TextbookMultiply"/>; not Complex's operator, which turns NaN
+            /// parts into infinities since .NET 11.</summary>
+            public static readonly MethodInfo ComplexTextbookMultiply = typeof(Utilities.NDComplexMath).GetMethod(nameof(Utilities.NDComplexMath.TextbookMultiply), BindingFlags.NonPublic | BindingFlags.Static, new[] { typeof(System.Numerics.Complex), typeof(System.Numerics.Complex) })
+                ?? throw new MissingMethodException(typeof(Utilities.NDComplexMath).FullName, nameof(Utilities.NDComplexMath.TextbookMultiply));
 
             // Complex unary operator methods
             public static readonly MethodInfo ComplexNegate = typeof(System.Numerics.Complex).GetMethod("op_UnaryNegation", BindingFlags.Public | BindingFlags.Static, new[] { typeof(System.Numerics.Complex) })
@@ -765,45 +769,49 @@ namespace NumSharp.Backends.Kernels
             // divergence. The port is bit-exact against NumPy 2.4.2 over all 2^32 inputs.
             public static readonly MethodInfo SingleExp = typeof(NumSharp.Utilities.NDFloatMath).GetMethod("Exp", BindingFlags.Public | BindingFlags.Static, new[] { typeof(float) })
                 ?? throw new MissingMethodException(typeof(NumSharp.Utilities.NDFloatMath).FullName, "Exp");
-            // The same kernel a whole register at a time, resolved for the width detected at
-            // startup. NULLABLE by design (unlike the entries above): a host with no SIMD has no
-            // width to bind, and the eligibility gate (ExpVectorSimdAvailable) reads this field to
-            // decide, so an absent overload must be a false rather than a type-load failure.
-            public static readonly MethodInfo SingleExpVector =
-                VectorBits == 0 ? null
-                : typeof(NumSharp.Utilities.NDFloatMath).GetMethod("Exp", BindingFlags.Public | BindingFlags.Static,
-                    new[] { VectorMethodCache.V(VectorBits, typeof(float)) });
+            /// <summary>
+            /// The same kernel a whole register at a time, resolved for the width detected at startup. Null by design on a host
+            /// with no SIMD, which has no width to bind: the eligibility gate (ExpVectorSimdAvailable) reads this field to
+            /// decide, so an absent overload must be a false rather than a type-load failure.
+            /// </summary>
+            public static readonly MethodInfo SingleExpVector = SingleVector("ExpWide", "Exp");
             // float32 exp2 (2^x): NDFloatMath.Exp2, a fast replacement for (float)Math.Pow(2, x). NOT
             // a NumPy-kernel port — the win-amd64 wheel runs a scalar exp2f (its SVML vector kernel is
             // AVX-512/Linux-gated) — but ≤1 ULP and ~2.4x faster than that scalar loop. Same scalar/
             // vector split as SingleExp; the vector overload is nullable for the no-SIMD host.
             public static readonly MethodInfo SingleExp2 = typeof(NumSharp.Utilities.NDFloatMath).GetMethod("Exp2", BindingFlags.Public | BindingFlags.Static, new[] { typeof(float) })
                 ?? throw new MissingMethodException(typeof(NumSharp.Utilities.NDFloatMath).FullName, "Exp2");
-            public static readonly MethodInfo SingleExp2Vector =
-                VectorBits == 0 ? null
-                : typeof(NumSharp.Utilities.NDFloatMath).GetMethod("Exp2", BindingFlags.Public | BindingFlags.Static,
-                    new[] { VectorMethodCache.V(VectorBits, typeof(float)) });
+            /// <summary>float32 exp2 a whole register at a time; null on a host with no SIMD.</summary>
+            public static readonly MethodInfo SingleExp2Vector = SingleVector("Exp2Wide", "Exp2");
             // float32 log: the sibling port (NumPy's simd_log_FLOAT), same reasoning as SingleExp.
             public static readonly MethodInfo SingleLog = typeof(NumSharp.Utilities.NDFloatMath).GetMethod("Log", BindingFlags.Public | BindingFlags.Static, new[] { typeof(float) })
                 ?? throw new MissingMethodException(typeof(NumSharp.Utilities.NDFloatMath).FullName, "Log");
-            public static readonly MethodInfo SingleLogVector =
-                VectorBits == 0 ? null
-                : typeof(NumSharp.Utilities.NDFloatMath).GetMethod("Log", BindingFlags.Public | BindingFlags.Static,
-                    new[] { VectorMethodCache.V(VectorBits, typeof(float)) });
+            /// <summary>float32 log a whole register at a time; null on a host with no SIMD.</summary>
+            public static readonly MethodInfo SingleLogVector = SingleVector("LogPositive", "Log");
             // float32 sin: port of NumPy's simd_sincos_f32 (loops_trigonometric).
             public static readonly MethodInfo SingleSin = typeof(NumSharp.Utilities.NDFloatMath).GetMethod("Sin", BindingFlags.Public | BindingFlags.Static, new[] { typeof(float) })
                 ?? throw new MissingMethodException(typeof(NumSharp.Utilities.NDFloatMath).FullName, "Sin");
-            public static readonly MethodInfo SingleSinVector =
-                VectorBits == 0 ? null
-                : typeof(NumSharp.Utilities.NDFloatMath).GetMethod("Sin", BindingFlags.Public | BindingFlags.Static,
-                    new[] { VectorMethodCache.V(VectorBits, typeof(float)) });
+            /// <summary>float32 sin a whole register at a time; null on a host with no SIMD.</summary>
+            public static readonly MethodInfo SingleSinVector = SingleVector("SinWide", "Sin");
             // float32 cos: port of NumPy's simd_sincos_f32 (loops_trigonometric).
             public static readonly MethodInfo SingleCos = typeof(NumSharp.Utilities.NDFloatMath).GetMethod("Cos", BindingFlags.Public | BindingFlags.Static, new[] { typeof(float) })
                 ?? throw new MissingMethodException(typeof(NumSharp.Utilities.NDFloatMath).FullName, "Cos");
-            public static readonly MethodInfo SingleCosVector =
-                VectorBits == 0 ? null
-                : typeof(NumSharp.Utilities.NDFloatMath).GetMethod("Cos", BindingFlags.Public | BindingFlags.Static,
-                    new[] { VectorMethodCache.V(VectorBits, typeof(float)) });
+            /// <summary>float32 cos a whole register at a time; null on a host with no SIMD.</summary>
+            public static readonly MethodInfo SingleCosVector = SingleVector("CosWide", "Cos");
+            /// <summary>A float32 function over the host's vectors, as an emitted loop calls it for each of them.</summary>
+            /// <param name="ordinary">The overload that computes a vector of ordinary values in fewer instructions, and any other by way of
+            ///     <paramref name="any"/>: the same bits. Vectors of 128 bits have none.</param>
+            /// <param name="any">The overload that every width has.</param>
+            /// <returns>The method; null on a host without vectors.</returns>
+            private static MethodInfo SingleVector(string ordinary, string any)
+            {
+                if (VectorBits == 0)
+                    return null;
+                var vector = new[] { VectorMethodCache.V(VectorBits, typeof(float)) };
+                return typeof(NumSharp.Utilities.NDFloatMath).GetMethod(ordinary, BindingFlags.NonPublic | BindingFlags.Static, vector)
+                    ?? typeof(NumSharp.Utilities.NDFloatMath).GetMethod(any, BindingFlags.Public | BindingFlags.Static, vector);
+            }
+
             // tanh is the FIRST of these ports to cover float64 as well: NumPy ships its own
             // kernel (loops_hyperbolic) at both widths, so unlike exp/log/sin/cos — where the
             // platform libm already agrees with NumPy at f8 — BOTH the float and double BCL calls
@@ -945,16 +953,14 @@ namespace NumSharp.Backends.Kernels
                 ?? throw new MissingMethodException(typeof(Half).FullName, "Cos");
             public static readonly MethodInfo HalfExp = typeof(Half).GetMethod("Exp", BindingFlags.Public | BindingFlags.Static, new[] { typeof(Half) })
                 ?? throw new MissingMethodException(typeof(Half).FullName, "Exp");
-            public static readonly MethodInfo HalfLog = typeof(Half).GetMethod("Log", BindingFlags.Public | BindingFlags.Static, new[] { typeof(Half) })
-                ?? throw new MissingMethodException(typeof(Half).FullName, "Log");
             public static readonly MethodInfo HalfFloor = typeof(Half).GetMethod("Floor", BindingFlags.Public | BindingFlags.Static, new[] { typeof(Half) })
                 ?? throw new MissingMethodException(typeof(Half).FullName, "Floor");
             public static readonly MethodInfo HalfCeiling = typeof(Half).GetMethod("Ceiling", BindingFlags.Public | BindingFlags.Static, new[] { typeof(Half) })
                 ?? throw new MissingMethodException(typeof(Half).FullName, "Ceiling");
             public static readonly MethodInfo HalfTruncate = typeof(Half).GetMethod("Truncate", BindingFlags.Public | BindingFlags.Static, new[] { typeof(Half) })
                 ?? throw new MissingMethodException(typeof(Half).FullName, "Truncate");
-            public static readonly MethodInfo HalfAbs = typeof(Half).GetMethod("Abs", BindingFlags.Public | BindingFlags.Static, new[] { typeof(Half) })
-                ?? throw new MissingMethodException(typeof(Half).FullName, "Abs");
+            public static readonly MethodInfo HalfAbs = typeof(DirectILKernelGenerator).GetMethod(nameof(DirectILKernelGenerator.AbsHalf), BindingFlags.NonPublic | BindingFlags.Static, new[] { typeof(Half) })
+                ?? throw new MissingMethodException(typeof(DirectILKernelGenerator).FullName, "AbsHalf");
             // Sinh/Cosh/Tanh/ASin/ACos/ATan/Asinh/Acosh/Atanh/Tan/Cbrt/Log2/Log10/Exp2/Reciprocal/
             // Square on Half now take the float32 fast path (EmitUnaryHalfViaFloat: `(Half)Xf((float)h)`,
             // the F16C round-trip that mirrors NumPy's npy_half loop) rather than a BCL Half.* call or
@@ -981,7 +987,7 @@ namespace NumSharp.Backends.Kernels
         /// Thin wrapper around <see cref="VectorMethodCache.Container"/> preserved
         /// so the existing call sites in the partial-class files keep their shape.
         /// </summary>
-        internal static Type GetVectorContainerType() => VectorMethodCache.Container(VectorBits);
+        private static Type GetVectorContainerType() => VectorMethodCache.Container(VectorBits);
 
         /// <summary>
         /// Get the Vector{Width}&lt;T&gt; generic type.
@@ -1001,7 +1007,7 @@ namespace NumSharp.Backends.Kernels
         /// <summary>
         /// Same as <see cref="GetHelper"/> but immediately closes a single generic argument.
         /// </summary>
-        internal static MethodInfo GetGenericHelper(string name, Type genericArg)
+        private static MethodInfo GetGenericHelper(string name, Type genericArg)
             => GetHelper(name).MakeGenericMethod(genericArg);
 
         #region NPTypeCode-Based IL Helpers
@@ -1182,8 +1188,16 @@ namespace NumSharp.Backends.Kernels
         }
 
         /// <summary>
-        /// Emit type conversion from source to target type.
+        /// Emits the conversion of the value on the stack from one dtype to another, as NumPy's unsafe cast does it: the operand
+        /// conversion of every kernel over two dtypes.
         /// </summary>
+        /// <param name="il">The kernel's IL stream; the value of dtype <paramref name="from"/> is on top of its stack.</param>
+        /// <param name="from">The value's dtype.</param>
+        /// <param name="to">The dtype it is replaced by. To bool is a test against 0: anything else is True, a NaN and 0.5 too.</param>
+        /// <remarks>
+        /// A condition that a kernel branches on is not this conversion but <see cref="WhereNode.EmitTruth"/>, whose zero the JIT does
+        /// not know: from a plain test of an integer it can conclude something wrong about a later one.
+        /// </remarks>
         internal static void EmitConvertTo(ILGenerator il, NPTypeCode from, NPTypeCode to)
         {
             if (from == to)
@@ -1200,6 +1214,15 @@ namespace NumSharp.Backends.Kernels
                 il.Emit(OpCodes.Ldc_I4_0);
                 il.Emit(OpCodes.Cgt_Un);    // value = (value != 0) ? 1 : 0
                 from = NPTypeCode.Byte;      // continue the conversion from a clean 0/1 byte
+            }
+
+            // To bool is a test against 0 at the value's own dtype: NumPy's cast makes a NaN and 0.5 True, and a complex number
+            // of which either part is not 0. Two opcodes at the end do it for an integer.
+            if (to == NPTypeCode.Boolean && from is NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Double or NPTypeCode.Decimal or NPTypeCode.Complex)
+            {
+                WhereNode.EmitPushZeroPublic(il, from);
+                EmitComparisonOperation(il, ComparisonOp.NotEqual, from);
+                return;
             }
 
             // Special case: decimal conversions require method calls
@@ -1231,8 +1254,10 @@ namespace NumSharp.Backends.Kernels
             switch (to)
             {
                 case NPTypeCode.Boolean:
-                    // Convert to bool: != 0
+                    // Convert to bool: != 0. IL compares two values of one width (CoreCLR would widen the 0 itself).
                     il.Emit(OpCodes.Ldc_I4_0);
+                    if (from is NPTypeCode.Int64 or NPTypeCode.UInt64)
+                        il.Emit(OpCodes.Conv_I8);
                     il.Emit(OpCodes.Cgt_Un);
                     break;
                 case NPTypeCode.Byte:
@@ -1331,6 +1356,34 @@ namespace NumSharp.Backends.Kernels
             });
 
         /// <summary>
+        /// Emits the conversion an ASSIGNMENT makes: astype, np.copyto, the branches of np.where. It is
+        /// <see cref="EmitConvertTo"/> except beside decimal.
+        /// </summary>
+        /// <param name="il">The IL stream; the value on its stack is replaced by the converted one.</param>
+        /// <param name="from">The value's dtype.</param>
+        /// <param name="to">The dtype wanted.</param>
+        /// <exception cref="InvalidOperationException">The conversion table has no such pair (a kernel defect).</exception>
+        /// <remarks>
+        /// An operand of arithmetic becomes a decimal by the C# operators: a float32 is rounded to 7 digits, and a value the
+        /// other side cannot hold is an OverflowException in the middle of the loop. The arrays are cast by the
+        /// <see cref="Converts"/> table, which wraps an integer, makes 0 of what a decimal cannot hold and takes a float32 for
+        /// the double it is: <c>float32(0.1)</c> is 0.100000001490116.
+        /// </remarks>
+        internal static void EmitAssignmentConversion(ILGenerator il, NPTypeCode from, NPTypeCode to)
+        {
+            // A bool is normalized to 0 or 1 first, which EmitConvertTo does.
+            if (from == to || from != NPTypeCode.Decimal && to != NPTypeCode.Decimal || from == NPTypeCode.Boolean)
+            {
+                EmitConvertTo(il, from, to);
+                return;
+            }
+
+            string name = "To" + to;
+            il.EmitCall(OpCodes.Call, typeof(Converts).GetMethod(name, BindingFlags.Public | BindingFlags.Static, null, new[] { GetClrType(from) }, null)
+                ?? throw new InvalidOperationException($"Converts.{name}({GetClrType(from).Name}) not found."), null);
+        }
+
+        /// <summary>
         /// Emit decimal-specific conversions.
         /// </summary>
         private static void EmitDecimalConversion(ILGenerator il, NPTypeCode from, NPTypeCode to)
@@ -1386,15 +1439,7 @@ namespace NumSharp.Backends.Kernels
             }
             else
             {
-                // Convert from decimal - need to handle bool/char
-                if (to == NPTypeCode.Boolean)
-                {
-                    // decimal -> int -> bool (compare with 0)
-                    il.EmitCall(OpCodes.Call, CachedMethods.DecimalToInt32, null);
-                    il.Emit(OpCodes.Ldc_I4_0);
-                    il.Emit(OpCodes.Cgt_Un);
-                    return;
-                }
+                // Convert from decimal - need to handle char (a bool is tested by EmitConvertTo)
                 if (to == NPTypeCode.Char)
                 {
                     // decimal -> int -> char
@@ -1515,11 +1560,10 @@ namespace NumSharp.Backends.Kernels
             // other -> Complex: convert to double, then create Complex with imaginary = 0
             if (to == NPTypeCode.Complex)
             {
-                // First convert source to double
-                if (from != NPTypeCode.Double && from != NPTypeCode.Single)
+                // First convert source to double. (A float32 too: the packed conversion there does not wait for what its target
+                // register held before, which made float32 * complex128 + complex128 2.5 times slower than the same with a float64.)
+                if (from != NPTypeCode.Double)
                     EmitConvertTo(il, from, NPTypeCode.Double);
-                else if (from == NPTypeCode.Single)
-                    il.Emit(OpCodes.Conv_R8);  // float to double
 
                 // Load 0.0 for imaginary part
                 il.Emit(OpCodes.Ldc_R8, 0.0);
@@ -1537,7 +1581,7 @@ namespace NumSharp.Backends.Kernels
         /// <summary>
         /// Check if type is unsigned.
         /// </summary>
-        internal static bool IsUnsigned(NPTypeCode type)
+        private static bool IsUnsigned(NPTypeCode type)
         {
             return type == NPTypeCode.Byte || type == NPTypeCode.UInt16 ||
                    type == NPTypeCode.UInt32 || type == NPTypeCode.UInt64 ||
@@ -2535,9 +2579,12 @@ namespace NumSharp.Backends.Kernels
                 return br < 0.0 ? ComplexDivideNumPy(new System.Numerics.Complex(1.0, 0.0), aa) : aa;
             }
 
-            // Non-integer real or complex exponent: NumPy uses the host cpow; the BCL's polar
-            // exp(b*log a) is the closest managed equivalent (documented bounded libm/~ULP divergence).
-            return System.Numerics.Complex.Pow(a, b);
+            // The BCL polar formula splits the scale into two factors.
+            // If that produces NaN, NumPy's cpow can still determine the
+            // result from the combined exponent (including signed zero).
+            var value = System.Numerics.Complex.Pow(a, b);
+            if (!double.IsNaN(value.Real) && !double.IsNaN(value.Imaginary)) return value;
+            return NDComplexMath.PowerOverflow(a, b, value);
         }
 
         /// <summary>NumPy's positive quiet NaN (<c>NPY_NAN</c>, <c>0x7ff8000000000000</c>) — .NET's
@@ -2629,7 +2676,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="il">The IL generator; stack [T*] → [Vector{bits}&lt;T&gt;].</param>
         /// <param name="bits">The container width in bits (128/256/512).</param>
         /// <param name="clrType">The CLR element type of the vector.</param>
-        internal static void EmitVectorLoadAt(ILGenerator il, int bits, Type clrType)
+        private static void EmitVectorLoadAt(ILGenerator il, int bits, Type clrType)
         {
             // Same x86-preference rationale as EmitVectorLoad: the JIT generates ~1.8x faster code
             // for Avx/Sse loads than for the cross-platform Vector{N}.Load path.
@@ -2850,7 +2897,7 @@ namespace NumSharp.Backends.Kernels
         // (probed 2.4.2: fmax([+0],[-0]) -> -0, like maximum; NumPy's scalar fmax() differs but
         // the array loop does not). Only the NaN lanes need overriding: a NaN -> b, b NaN -> a,
         // both NaN -> b. Integer lanes have no NaN, so the bare hardware op is fmax/fmin too.
-        internal static void EmitVectorFMinOrFMax(ILGenerator il, bool isMax, NPTypeCode type)
+        private static void EmitVectorFMinOrFMax(ILGenerator il, bool isMax, NPTypeCode type)
         {
             string methodName = isMax ? "Max" : "Min";
             var clrType = GetClrType(type);

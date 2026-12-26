@@ -12,6 +12,9 @@ namespace NumSharp.Interop.OpenBLAS
         ///     Parity entry point for the 2-D core of <c>np.matmul</c> (and of every batch element of
         ///     a stacked matmul): mirrors <c>@TYPE@_matmul</c> and writes into <paramref name="result"/>.
         /// </summary>
+        /// <param name="left">The left matrix.</param>
+        /// <param name="right">The right matrix.</param>
+        /// <param name="result">The product's array, whose dtype is the product's.</param>
         /// <returns>False when the parity backend is off or cannot service this input.</returns>
         internal static bool TryMatmul2D(NDArray left, NDArray right, NDArray result)
         {
@@ -25,17 +28,27 @@ namespace NumSharp.Interop.OpenBLAS
             if (left.Shape.NDim != 2 || right.Shape.NDim != 2 || result.Shape.NDim != 2)
                 return false;
 
-            left = AsCommon(left, typeCode);
-            right = AsCommon(right, typeCode);
+            NDArray a = null, b = null;
+            try
+            {
+                a = AsCommon(left, typeCode);
+                b = AsCommon(right, typeCode);
 
-            if (typeCode == NPTypeCode.Single)
-                Matmul2D<float, SingleBlas>(left, right, result);
-            else if (typeCode == NPTypeCode.Double)
-                Matmul2D<double, DoubleBlas>(left, right, result);
-            else
-                Matmul2D<Complex, ComplexBlas>(left, right, result);
+                if (typeCode == NPTypeCode.Single)
+                    Matmul2D<float, SingleBlas>(a, b, result);
+                else if (typeCode == NPTypeCode.Double)
+                    Matmul2D<double, DoubleBlas>(a, b, result);
+                else
+                    Matmul2D<Complex, ComplexBlas>(a, b, result);
 
-            return true;
+                return true;
+            }
+            finally
+            {
+                Release(a, left);
+                Release(b, right);
+                GC.KeepAlive(result);   // written through its address, like the operands are read
+            }
         }
 
         /// <summary>
@@ -193,6 +206,9 @@ namespace NumSharp.Interop.OpenBLAS
         ///     cblas dispatcher for float/double operands of at most 2 dimensions, and the
         ///     <c>dotfunc</c>-per-output-element iterator route for anything higher.
         /// </summary>
+        /// <param name="left">The left operand.</param>
+        /// <param name="right">The right operand.</param>
+        /// <param name="result">The product (a new array), or null when it declines.</param>
         /// <returns>False when the parity backend is off or cannot service this input.</returns>
         internal static bool TryDot(NDArray left, NDArray right, out NDArray result)
         {
@@ -204,27 +220,36 @@ namespace NumSharp.Interop.OpenBLAS
             if (!IsSupported(typeCode))
                 return false;
 
-            left = AsCommon(left, typeCode);
-            right = AsCommon(right, typeCode);
-
-            // HAVE_CBLAS branch of PyArray_MatrixProduct2 — only for ndim <= 2.
-            if (left.Shape.NDim <= 2 && right.Shape.NDim <= 2)
+            NDArray a = null, b = null;
+            try
             {
+                a = AsCommon(left, typeCode);
+                b = AsCommon(right, typeCode);
+
+                // HAVE_CBLAS branch of PyArray_MatrixProduct2 — only for ndim <= 2.
+                if (a.Shape.NDim <= 2 && b.Shape.NDim <= 2)
+                {
+                    if (typeCode == NPTypeCode.Single)
+                        return TryDot2D<float, SingleBlas>(a, b, out result);
+                    if (typeCode == NPTypeCode.Double)
+                        return TryDot2D<double, DoubleBlas>(a, b, out result);
+                    return TryDot2D<Complex, ComplexBlas>(a, b, out result);
+                }
+
+                if (a.Shape.NDim == 0 || b.Shape.NDim == 0)
+                    return false; // np.multiply — exact either way, leave it to the engine
+
                 if (typeCode == NPTypeCode.Single)
-                    return TryDot2D<float, SingleBlas>(left, right, out result);
+                    return TryDotND<float, SingleBlas>(a, b, out result);
                 if (typeCode == NPTypeCode.Double)
-                    return TryDot2D<double, DoubleBlas>(left, right, out result);
-                return TryDot2D<Complex, ComplexBlas>(left, right, out result);
+                    return TryDotND<double, DoubleBlas>(a, b, out result);
+                return TryDotND<Complex, ComplexBlas>(a, b, out result);
             }
-
-            if (left.Shape.NDim == 0 || right.Shape.NDim == 0)
-                return false; // np.multiply — exact either way, leave it to the engine
-
-            if (typeCode == NPTypeCode.Single)
-                return TryDotND<float, SingleBlas>(left, right, out result);
-            if (typeCode == NPTypeCode.Double)
-                return TryDotND<double, DoubleBlas>(left, right, out result);
-            return TryDotND<Complex, ComplexBlas>(left, right, out result);
+            finally
+            {
+                Release(a, left);
+                Release(b, right);
+            }
         }
 
         /// <summary>

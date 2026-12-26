@@ -47,7 +47,7 @@ namespace NumSharp.Backends.Kernels
         /// Returns the static bit-level kernel for a (Half,Half)→Half elementwise min/max
         /// key, or null when the (op, path) pair is not served (falls to emitted IL).
         /// </summary>
-        internal static unsafe MixedTypeKernel TryGetHalfMinMaxKernel(BinaryOp op, ExecutionPath path)
+        private static unsafe MixedTypeKernel TryGetHalfMinMaxKernel(BinaryOp op, ExecutionPath path)
         {
             switch (path)
             {
@@ -84,31 +84,31 @@ namespace NumSharp.Backends.Kernels
 
         // ── MixedTypeKernel-signature wrappers (4 ops × 3 paths) ─────────────────
 
-        internal static unsafe void HalfMaximumFull(void* l, void* r, void* o, long* ls, long* rs, long* sh, int nd, long n)
+        private static unsafe void HalfMaximumFull(void* l, void* r, void* o, long* ls, long* rs, long* sh, int nd, long n)
             => HalfPairSelectFull((ushort*)l, (ushort*)r, (ushort*)o, n, isMax: true, nanIgnore: false);
-        internal static unsafe void HalfMinimumFull(void* l, void* r, void* o, long* ls, long* rs, long* sh, int nd, long n)
+        private static unsafe void HalfMinimumFull(void* l, void* r, void* o, long* ls, long* rs, long* sh, int nd, long n)
             => HalfPairSelectFull((ushort*)l, (ushort*)r, (ushort*)o, n, isMax: false, nanIgnore: false);
-        internal static unsafe void HalfFMaxFull(void* l, void* r, void* o, long* ls, long* rs, long* sh, int nd, long n)
+        private static unsafe void HalfFMaxFull(void* l, void* r, void* o, long* ls, long* rs, long* sh, int nd, long n)
             => HalfPairSelectFull((ushort*)l, (ushort*)r, (ushort*)o, n, isMax: true, nanIgnore: true);
-        internal static unsafe void HalfFMinFull(void* l, void* r, void* o, long* ls, long* rs, long* sh, int nd, long n)
+        private static unsafe void HalfFMinFull(void* l, void* r, void* o, long* ls, long* rs, long* sh, int nd, long n)
             => HalfPairSelectFull((ushort*)l, (ushort*)r, (ushort*)o, n, isMax: false, nanIgnore: true);
 
-        internal static unsafe void HalfMaximumScalarRight(void* l, void* r, void* o, long* ls, long* rs, long* sh, int nd, long n)
+        private static unsafe void HalfMaximumScalarRight(void* l, void* r, void* o, long* ls, long* rs, long* sh, int nd, long n)
             => HalfPairSelectScalarRight((ushort*)l, *(ushort*)r, (ushort*)o, n, isMax: true, nanIgnore: false);
-        internal static unsafe void HalfMinimumScalarRight(void* l, void* r, void* o, long* ls, long* rs, long* sh, int nd, long n)
+        private static unsafe void HalfMinimumScalarRight(void* l, void* r, void* o, long* ls, long* rs, long* sh, int nd, long n)
             => HalfPairSelectScalarRight((ushort*)l, *(ushort*)r, (ushort*)o, n, isMax: false, nanIgnore: false);
-        internal static unsafe void HalfFMaxScalarRight(void* l, void* r, void* o, long* ls, long* rs, long* sh, int nd, long n)
+        private static unsafe void HalfFMaxScalarRight(void* l, void* r, void* o, long* ls, long* rs, long* sh, int nd, long n)
             => HalfPairSelectScalarRight((ushort*)l, *(ushort*)r, (ushort*)o, n, isMax: true, nanIgnore: true);
-        internal static unsafe void HalfFMinScalarRight(void* l, void* r, void* o, long* ls, long* rs, long* sh, int nd, long n)
+        private static unsafe void HalfFMinScalarRight(void* l, void* r, void* o, long* ls, long* rs, long* sh, int nd, long n)
             => HalfPairSelectScalarRight((ushort*)l, *(ushort*)r, (ushort*)o, n, isMax: false, nanIgnore: true);
 
-        internal static unsafe void HalfMaximumScalarLeft(void* l, void* r, void* o, long* ls, long* rs, long* sh, int nd, long n)
+        private static unsafe void HalfMaximumScalarLeft(void* l, void* r, void* o, long* ls, long* rs, long* sh, int nd, long n)
             => HalfPairSelectScalarLeft(*(ushort*)l, (ushort*)r, (ushort*)o, n, isMax: true, nanIgnore: false);
-        internal static unsafe void HalfMinimumScalarLeft(void* l, void* r, void* o, long* ls, long* rs, long* sh, int nd, long n)
+        private static unsafe void HalfMinimumScalarLeft(void* l, void* r, void* o, long* ls, long* rs, long* sh, int nd, long n)
             => HalfPairSelectScalarLeft(*(ushort*)l, (ushort*)r, (ushort*)o, n, isMax: false, nanIgnore: false);
-        internal static unsafe void HalfFMaxScalarLeft(void* l, void* r, void* o, long* ls, long* rs, long* sh, int nd, long n)
+        private static unsafe void HalfFMaxScalarLeft(void* l, void* r, void* o, long* ls, long* rs, long* sh, int nd, long n)
             => HalfPairSelectScalarLeft(*(ushort*)l, (ushort*)r, (ushort*)o, n, isMax: true, nanIgnore: true);
-        internal static unsafe void HalfFMinScalarLeft(void* l, void* r, void* o, long* ls, long* rs, long* sh, int nd, long n)
+        private static unsafe void HalfFMinScalarLeft(void* l, void* r, void* o, long* ls, long* rs, long* sh, int nd, long n)
             => HalfPairSelectScalarLeft(*(ushort*)l, (ushort*)r, (ushort*)o, n, isMax: false, nanIgnore: true);
 
         // ── cores ────────────────────────────────────────────────────────────────
@@ -234,7 +234,7 @@ namespace NumSharp.Backends.Kernels
         /// Returns the static bit-level clip kernel for a Half (mode, kind) pair — always
         /// available (every combination is served). Cached by the caller's clip-kernel cache.
         /// </summary>
-        internal static unsafe ClipKernel GetHalfClipKernel(ClipMode mode, ClipBoundsKind kind)
+        private static unsafe ClipKernel GetHalfClipKernel(ClipMode mode, ClipBoundsKind kind)
         {
             if (kind == ClipBoundsKind.Scalar)
                 return (src, dst, n, lo, hi) => HalfClipScalarBounds(
@@ -344,7 +344,7 @@ namespace NumSharp.Backends.Kernels
         /// Used by the SIMD tails and available to any strided caller.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static ushort HalfPairSelectBits(ushort a, ushort b, bool isMax, bool nanIgnore)
+        private static ushort HalfPairSelectBits(ushort a, ushort b, bool isMax, bool nanIgnore)
         {
             bool nA = (a & 0x7FFF) > 0x7C00, nB = (b & 0x7FFF) > 0x7C00;
             if (nA | nB)

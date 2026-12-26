@@ -80,6 +80,7 @@ namespace NumSharp.Tests.Fuzz
         /// </remarks>
         [TestMethod]
         [TestCategory("FuzzMatrix")]
+        [TestCategory(Cpu.CpuProfileChild.SweepCategory)]
         public void MatrixOperand_LibraryNeverReachesAMatrixRule()
         {
             var ignoredFailures = new System.Collections.Generic.List<string>();

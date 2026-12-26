@@ -45,13 +45,13 @@ namespace NumSharp.Backends.Iteration
         internal readonly DType[] BufferDescrs;
 
         /// <summary>The allocator of each operand's array cells when its array side is <c>StringDType</c>, else null.</summary>
-        internal readonly VStringAllocator[] ArrayAllocators;
+        private readonly VStringAllocator[] ArrayAllocators;
 
         /// <summary>
         ///     The allocator of each operand's buffer cells while a buffer with a <c>StringDType</c> iteration side is allocated,
         ///     else null (<see cref="AllocateBuffer"/> / <see cref="FreeBuffer"/>).
         /// </summary>
-        internal readonly VStringAllocator[] BufferAllocators;
+        private readonly VStringAllocator[] BufferAllocators;
 
         /// <summary>The cached fill casts (array → buffer), per operand; built on first use, dropped with the buffer's allocator.</summary>
         private readonly NDCastInfo[] _fills;

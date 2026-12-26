@@ -65,7 +65,7 @@ namespace NumSharp
 
     /// <summary>Two <see cref="PolyNumber"/>s in one inline buffer — a two-element list without a heap array.</summary>
     [System.Runtime.CompilerServices.InlineArray(2)]
-    internal struct PolyNumberPair
+    file struct PolyNumberPair
     {
         /// <summary>The first element (the rest follow inline).</summary>
         private PolyNumber _e0;

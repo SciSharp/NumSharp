@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System;
 using System.Collections.Concurrent;
 using System.Linq;
@@ -93,7 +94,7 @@ namespace NumSharp.Backends.Kernels
 
         /// <summary>
         /// Get or generate a contig cast kernel for the given pair.
-        /// Returns <c>null</c> for unsupported pairs (Boolean/Char/Half/Complex/Decimal involved).
+        /// Returns <c>null</c> for unsupported pairs.
         /// </summary>
         public static CastKernel TryGetCastKernel(NPTypeCode srcType, NPTypeCode dstType)
         {
@@ -138,7 +139,7 @@ namespace NumSharp.Backends.Kernels
             // scalar Converts path (Cast.IntToFloat.cs).
             var intToFloat = TryGetIntToFloatKernel(srcType, dstType);
             if (intToFloat != null) return intToFloat;
-            // {bool,u8,i8,i16,u16,char,i32,f32} -> Half via Giesen vectorized float->f16 narrow
+            // Numeric sources -> Half via Giesen vectorized float->f16 narrow
             // (no F16C in this .NET; f16 was the only losing dst column). Bit-exact with NumPy 2.4.2
             // incl. sNaN payload (the BCL (Half) cast quiets sNaN — this fixes that latent bug).
             var xToHalf = TryGetXToHalfKernel(srcType, dstType);
@@ -176,13 +177,12 @@ namespace NumSharp.Backends.Kernels
         /// Get or generate a strided/broadcast cast kernel for the given pair.
         /// Returns <c>null</c> for unsupported pairs.
         /// </summary>
-        public static StridedCastKernel TryGetStridedCastKernel(NPTypeCode srcType, NPTypeCode dstType)
+        public static unsafe StridedCastKernel TryGetStridedCastKernel(NPTypeCode srcType, NPTypeCode dstType)
         {
             if (!Enabled) return null;
-            // Boolean SOURCE: normalize via the scalar ConvertValue path (see TryGetCastKernel). The
-            // subword/widen strided kernels below reinterpret the raw byte and would corrupt non-0/1
-            // bool buffers. bool->bool same-type strided copy is handled by TryCopySameType first.
-            if (srcType == NPTypeCode.Boolean) return null;
+            // Only the dedicated Boolean kernel normalizes noncanonical storage bytes.
+            if (srcType == NPTypeCode.Boolean)
+                return dstType == NPTypeCode.Half ? StridedBoolToHalf : null;
             // Same-type 1B/2B strided copy (the sub-word strided/negcol cliff): SIMD deinterleave
             // (ss==2) / reverse (ss==-1) / per-row memcpy (ss==1). Gated to src==dst & size {1,2};
             // cross-type and 4/8/16-byte same-type fall through to the existing fast paths.
@@ -232,7 +232,7 @@ namespace NumSharp.Backends.Kernels
             // Half->int strided (Giesen widen): reuses StridedNarrowDriver (srcSize=2).
             var halfStrided = TryGetHalfToXStridedKernel(srcType, dstType);
             if (halfStrided != null) return halfStrided;
-            // {bool,u8,i8,i16,u16,char,i32,f32}->Half strided (Giesen narrow): reuses
+            // Numeric sources -> Half strided (Giesen narrow): reuses
             // StridedNarrowDriver (dstSize=2). Inner-contig rows run the bulk; inner-strided rows
             // stage to a contig buffer then vectorize. Bit-exact with the contiguous X->Half kernels.
             var xToHalfStrided = TryGetXToHalfStridedKernel(srcType, dstType);
@@ -290,7 +290,7 @@ namespace NumSharp.Backends.Kernels
         /// cleanly, so these two pairs use a width-adaptive helper (the "tidy helper -&gt; single Call"
         /// pattern) instead of generated IL.
         /// </summary>
-        internal static unsafe CastKernel TryGetFloatToInt32Kernel(NPTypeCode srcType, NPTypeCode dstType)
+        private static unsafe CastKernel TryGetFloatToInt32Kernel(NPTypeCode srcType, NPTypeCode dstType)
         {
             if (dstType != NPTypeCode.Int32) return null;
             if (srcType == NPTypeCode.Double) return CastDoubleToInt32Contig;
@@ -348,7 +348,7 @@ namespace NumSharp.Backends.Kernels
         }
 
         /// <summary>NumPy-faithful cvtt strided <see cref="StridedCastKernel"/> for double-&gt;int32, or null.</summary>
-        internal static unsafe StridedCastKernel TryGetDoubleToInt32StridedKernel(NPTypeCode srcType, NPTypeCode dstType)
+        private static unsafe StridedCastKernel TryGetDoubleToInt32StridedKernel(NPTypeCode srcType, NPTypeCode dstType)
             => (srcType == NPTypeCode.Double && dstType == NPTypeCode.Int32) ? CastDoubleToInt32Strided : null;
 
         // Strided/broadcast double->int32 cast. The innermost axis is vectorized with VCVTTPD2DQ
@@ -356,6 +356,7 @@ namespace NumSharp.Backends.Kernels
         // ([::-1]), and positive-strided source (a[:,::2] etc., via AVX2 gather) — and falls back
         // to the NumPy-faithful scalar Converts path for everything else. Outer dims are walked
         // with an incremental-offset odometer (element strides, matching the IL strided kernel).
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void CastDoubleToInt32Strided(
             void* srcV, void* dstV, long* srcStrides, long* dstStrides, long* shape, int ndim)
         {

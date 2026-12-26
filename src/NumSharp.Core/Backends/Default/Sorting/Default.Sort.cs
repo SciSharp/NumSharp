@@ -85,8 +85,10 @@ namespace NumSharp.Backends
         ///     NumPy's <c>PyArray_ArgPartition</c> behind <c>np.argpartition</c> and <c>ndarray.argpartition</c>, over
         ///     <see cref="AxisPartition.ArgPartition(NDArray, int[], int?, string, string)"/> (a 0-d array ravels to one
         ///     element first). Moved from the public <c>np.argpartition</c> and <c>NDArray.argpartition</c> by the np-layer
-        ///     dtype plan's phase PE (E5).
+        ///     dtype plan's phase PE (E5). Scoped by <c>[NDScoped]</c>: the one-element view of a 0-d array is released on
+        ///     return.
         /// </remarks>
+        [NDScoped]
         public override NDArray ArgPartition(NDArray a, object kth, int? axis = -1, string kind = "introselect", string order = null)
         {
             switch (PartitionKth(kth, out int[] positions, out NDArray index, out NDArray converted))

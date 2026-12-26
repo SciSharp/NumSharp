@@ -199,10 +199,10 @@ namespace NumSharp.Tests.Math
             var two = np.array(new int[] { 2 });
             var minusOne = np.array(new int[] { -1 });
 
-            var ex1 = Assert.ThrowsException<ArgumentException>(() => np.power(two, minusOne));
+            var ex1 = Assert.ThrowsException<ValueError>(() => np.power(two, minusOne));
             Assert.AreEqual("Integers to negative integer powers are not allowed.", ex1.Message);
 
-            var ex2 = Assert.ThrowsException<ArgumentException>(() =>
+            var ex2 = Assert.ThrowsException<ValueError>(() =>
                 np.power(two, minusOne, dtype: NPTypeCode.Int64));
             Assert.AreEqual("Integers to negative integer powers are not allowed.", ex2.Message);
         }

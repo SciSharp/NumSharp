@@ -37,6 +37,11 @@ namespace NumSharp.Backends.Printing
         #region public entry points
 
         /// <summary>Port of <c>array_str</c> — the data of an array as a single string (NumPy <c>str</c>).</summary>
+        /// <param name="a">The array. Its run-time class decides, as in NumPy: a chararray prints stripped text.</param>
+        /// <param name="opts">The print options.</param>
+        /// <returns>The text.</returns>
+        /// <remarks>Subclass-aware: woven, np.array_str would hand it a plain view, which prints as an array.</remarks>
+        [SubclassAware]
         public static string ArrayStr(NDArray a, PrintOptions opts)
         {
             // 0d arrays print like a scalar: floats are not truncated by precision and strings are
@@ -52,6 +57,11 @@ namespace NumSharp.Backends.Printing
         }
 
         /// <summary>Port of <c>array_repr</c> — the array with class/dtype/shape info (NumPy <c>repr</c>).</summary>
+        /// <param name="a">The array. Its run-time class names the text (<c>matrix(</c>) and indents its lines.</param>
+        /// <param name="opts">The print options.</param>
+        /// <returns>The text.</returns>
+        /// <remarks>Subclass-aware, like <see cref="ArrayStr"/>.</remarks>
+        [SubclassAware]
         public static string ArrayRepr(NDArray a, PrintOptions opts)
         {
             // NumPy: class_name = type(arr).__name__ for a subclass ("matrix"), "array" for an ndarray. The prefix
@@ -84,6 +94,14 @@ namespace NumSharp.Backends.Printing
         }
 
         /// <summary>Port of <c>array2string</c>.</summary>
+        /// <param name="a">The array. Its run-time class decides, as in NumPy: a chararray prints stripped text.</param>
+        /// <param name="opts">The print options.</param>
+        /// <param name="separator">What stands between two elements.</param>
+        /// <param name="prefix">What the caller writes before the text; only its length matters, for the indent.</param>
+        /// <param name="suffix">What the caller writes behind it, for which the last line leaves room.</param>
+        /// <returns>The text.</returns>
+        /// <remarks>Subclass-aware, like <see cref="ArrayStr"/>.</remarks>
+        [SubclassAware]
         public static string Array2String(NDArray a, PrintOptions opts, string separator, string prefix, string suffix)
         {
             int linewidth = opts.linewidth;

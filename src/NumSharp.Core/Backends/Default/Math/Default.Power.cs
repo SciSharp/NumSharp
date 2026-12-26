@@ -1,4 +1,5 @@
 ﻿using System;
+using NumSharp.Backends.Iteration;
 using NumSharp.Backends.Kernels;
 
 namespace NumSharp.Backends
@@ -35,9 +36,9 @@ namespace NumSharp.Backends
         /// <param name="out">The out= array, or null for a fresh result.</param>
         /// <param name="where">The bool where= mask, or null.</param>
         /// <returns>The powers, or <paramref name="out"/> when one is given.</returns>
-        /// <exception cref="ArgumentException">An integer loop meets a negative integer exponent ("Integers to
-        /// negative integer powers are not allowed."), a cast is not allowed, a mask is not bool, or the out is
-        /// read-only.</exception>
+        /// <exception cref="ValueError">An integer loop meets a negative integer exponent ("Integers to negative integer
+        /// powers are not allowed."). NumPy raises it from inside the loop, so a call without elements does not.</exception>
+        /// <exception cref="ArgumentException">A cast is not allowed, a mask is not bool, or the out is read-only.</exception>
         /// <exception cref="INumSharpException">A read-only <paramref name="out"/>: NumPy's ValueError "output array is
         /// read-only" (<see cref="NumSharpException.ThrowIfNotWriteable"/>).</exception>
         /// <exception cref="ValueError">A text <paramref name="out"/> under <paramref name="where"/> whose current text does
@@ -87,8 +88,9 @@ namespace NumSharp.Backends
                 ReadMaskedTextOut(@out, promotedLoop, where);
             }
 
-            if (loopIsInteger && IsSignedInteger(rhs.GetTypeCode) && ContainsNegative(rhs, where))
-                throw new ArgumentException("Integers to negative integer powers are not allowed.");
+            // An operand without elements leaves the loop none (or does not broadcast, which the ufunc route reports).
+            if (loopIsInteger && lhs.size != 0 && IsSignedInteger(rhs.GetTypeCode) && ContainsNegative(rhs, where))
+                throw new ValueError("Integers to negative integer powers are not allowed.");
 
             // The float32 / float64 loops branch on the exponent's STEP inside NumPy's inner-loop call, on every
             // route: NumPy's own decision is replayed there (Default.Power.StrideZero.cs).
@@ -181,15 +183,26 @@ namespace NumSharp.Backends
                 // dtype the fast path would be wrong — bail out and use the slow path.
                 var resultType = ResolvePowerResultType(lhs, rhs);
                 if (resultType == lhsTc)
-                    return NDArray.ones(Shape.NewLikeLayout(lhs.Shape, 'K', (long[])lhs.Shape.dimensions.Clone()), lhs.dtype);
+                    return NDArray.ones(PowerPlainResultShape(lhs, rhs, lhs.Shape.Clean(), resultType), lhs.dtype);
                 return null;
             }
 
             // exp = 1 — works for integer or float exponent. Returns lhs (in result dtype).
             if (IsScalarValueOne(rhs))
             {
+                // A copy, but the ufunc's: laid out like the operands (ndarray.copy() is row-major, and np.power(f_ordered, 1) was).
                 var resultType = ResolvePowerResultType(lhs, rhs);
-                return resultType == lhsTc ? lhs.copy() : Cast(lhs, resultType, copy: true);
+                var result = NewArray(resultType, PowerPlainResultShape(lhs, rhs, lhs.Shape.Clean(), resultType), false);
+                try
+                {
+                    UnmanagedStorage.Copyto(result, lhs, NPY_CASTING.NPY_UNSAFE_CASTING);
+                    return result;
+                }
+                catch
+                {
+                    result.Dispose();   // a float that no decimal holds: the fresh array must not outlive the call
+                    throw;
+                }
             }
 
             // exp = 2 — multiplication path (SIMD-optimized). Returns lhs * lhs.

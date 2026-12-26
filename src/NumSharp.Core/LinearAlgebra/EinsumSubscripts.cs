@@ -126,16 +126,16 @@ namespace NumSharp
         private const int MaxDims = 64;
 
         /// <summary>One entry per dimension of each operand; see the encoding note on the class.</summary>
-        internal sbyte[][] OperandLabels;
+        private sbyte[][] OperandLabels;
 
         /// <summary>The output's labels — ASCII codes, with <c>0</c> for each broadcast dimension.</summary>
         internal sbyte[] OutputLabels;
 
         /// <summary>How many dimensions the ellipsis contributes, across all operands.</summary>
-        internal int BroadcastNdim;
+        private int BroadcastNdim;
 
         /// <summary>True when the subscripts carried no <c>-&gt;</c> and the output was inferred.</summary>
-        internal bool ImplicitOutput;
+        private bool ImplicitOutput;
 
         /// <summary>The rendered per-operand term strings the contraction driver consumes; see <see cref="BuildTerms"/>.</summary>
         internal string[] InputTerms;
@@ -144,7 +144,7 @@ namespace NumSharp
         internal string OutputTerm;
 
         /// <summary>Label-only precomputation of <see cref="NothingIsSummed"/> — part of the cached grammar.</summary>
-        internal bool NothingSummed;
+        private bool NothingSummed;
 
         /// <summary>
         ///     The grammar cache. A subscripts string over given operand RANKS always parses to the

@@ -833,7 +833,7 @@ namespace NumSharp
         /// <returns>A new array: concatenate's result along axis 1, in its promoted dtype and NumPy's layout vote (the column
         ///     of a contiguous 1-d array is both C- and F-contiguous, so columns alone vote C).</returns>
         /// <exception cref="ArgumentNullException">A null entry (the parameter is named <c>tup[i]</c> with the first null
-        ///     entry's index). The columns made for the entries before it are left to the finalizer.</exception>
+        ///     entry's index). The columns made for the entries before it are released.</exception>
         /// <exception cref="ValueError">No array: concatenate's <c>need at least one array to concatenate</c>, the text NumPy's
         ///     column_stack([]) raises.</exception>
         /// <exception cref="IncorrectShapeException">Arrays whose ranks or first dimensions differ once turned into columns
@@ -855,30 +855,30 @@ namespace NumSharp
             // exactly as in NumPy.
             var arrays = new NDArray[tup.Length];
             NDArray[] columnViews = null; // views created here; released post-concat
-            for (int i = 0; i < tup.Length; i++)
-            {
-                var arr = tup[i];
-                if (arr is null)
-                    throw new ArgumentNullException(string.Create(CultureInfo.InvariantCulture, $"{nameof(tup)}[{i}]"));
-
-                if (arr.ndim < 2)
-                {
-                    arr = AsColumnView(arr);
-                    (columnViews ??= new NDArray[tup.Length])[i] = arr;
-                }
-
-                arrays[i] = arr;
-            }
-
             try
             {
+                for (int i = 0; i < tup.Length; i++)
+                {
+                    var arr = tup[i];
+                    if (arr is null)
+                        throw new ArgumentNullException(string.Create(CultureInfo.InvariantCulture, $"{nameof(tup)}[{i}]"));
+
+                    if (arr.ndim < 2)
+                    {
+                        arr = AsColumnView(arr);
+                        (columnViews ??= new NDArray[tup.Length])[i] = arr;
+                    }
+
+                    arrays[i] = arr;
+                }
+
                 return concatenate(arrays, 1, null, null, "same_kind");
             }
             finally
             {
                 // The (N,1) wrappers alias caller storage and are dead after the
-                // copy — release them eagerly (same pattern as concatenate's
-                // axis=null ravel intermediates).
+                // copy (or once an entry was refused) — release them eagerly (same
+                // pattern as concatenate's axis=null ravel intermediates).
                 if (columnViews != null)
                     for (int i = 0; i < columnViews.Length; i++)
                         columnViews[i]?.Dispose();
@@ -934,11 +934,12 @@ namespace NumSharp
         /// <exception cref="InvalidCastException">An array that does not cast to the result dtype (concatenate's
         ///     refusal).</exception>
         /// <remarks>It sees plain arrays only: the woven public function hands it the plain view of a subclass operand
-        ///     and answers for the class itself (NDSubclass). The atleast_3d views are not released here, as
-        ///     <see cref="vstack_"/>'s atleast_2d views are not: each holds its input's buffer until it is collected.
-        ///     The trailing underscore is NumPy's convention for a name already taken (D18):
-        ///     <see cref="dstack(NDArray[])"/> is the array object's public instance method that stacks the array with
-        ///     others.</remarks>
+        ///     and answers for the class itself (NDSubclass). Scoped by <c>[NDScoped]</c>: the atleast_3d views are
+        ///     released on return, as <see cref="vstack_"/>'s atleast_2d views are, and an input of three dimensions or
+        ///     more passes through as itself and is never disposed. The trailing underscore is NumPy's convention for a
+        ///     name already taken (D18): <see cref="dstack(NDArray[])"/> is the array object's public instance method that
+        ///     stacks the array with others.</remarks>
+        [NDScoped]
         [GetSubType("tup")]
         internal static NDArray dstack_(NDArray[] tup)
         {

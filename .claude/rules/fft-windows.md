@@ -57,7 +57,14 @@ has no operand to choose another) and keep the cephes `BesselI0` port behind kai
   libms disagree in the last bit (at n = 1024 Apple's `sin(72·π/4096)` and `sin(216·π/4096)` are 1 ULP above correctly
   rounded, and ucrtbase misses correct rounding on some candidate angles). So NumSharp's own FFT bits are not
   host-independent for large n; the offline `fft.jsonl` tier (win-amd64 bytes) is portable because ucrtbase, glibc and
-  Apple agree on its sizes' twiddles. A larger corpus size can turn host-pinned.
+  Apple agree on its sizes' twiddles. A larger corpus size can turn host-pinned. The ANGLE differs too: `sincos_2pibyn`
+  computes `0.25L*pi/n` in `long double`, which is double under MSVC (the port's model, `SinCos2PiByN`) but x87 80-bit
+  under GCC, so Linux x64 NumPy rounds the angle once from extended precision and lands 1 ULP away for some n (of the
+  fft benchmark's lengths only 100,000, the 1-D 100K cell; not 31, 316, 1,000 or 1,000,000, the 1K / 100K / 10M n-D
+  sides and the 1-D 10M cell - the harness maps fft's 10M label to 1M physical elements). Measured 2026-12-14: NumSharp equals Windows
+  NumPy 2.4.2 byte for byte on 48 structured cases (ones / impulse / ramp at n = 62 … 527, signed zeros included),
+  while WSL NumPy 2.5.4 differs at n = 62 and 527 (glibc vs ucrtbase sin/cos, same angle), and worker1's Linux audit
+  found the 1-D 100,000-point transforms close, not exact, in both trees.
 - The facade is the `np.random` house shape: a lowercase property `np.fft` returning `FourierModule`, so `np.fft.fft(x)`
   ports verbatim. Each `FourierModule` function but the two shifts is one call into the `TensorEngine.Fft` sub-engine
   (`Backends/FftEngine.cs`; the default `DefaultFftEngine` in `Backends/Default/Fourier/DefaultFftEngine*.cs` holds
@@ -75,6 +82,49 @@ has no operand to choose another) and keep the cephes `BesselI0` port behind kai
   `.Plan.cs` (mixed radix when `largest_prime_factor(n)² ≤ n`, else a cost comparison with Bluestein, and a bounded
   64-entry plan cache that is bit-neutral: NumPy's build has `POCKETFFT_CACHE_SIZE == 0`, so caching only saves twiddle
   setup).
+- Batched path: Linux/macOS NumPy runs any call covering ≥ VLEN lines through `pocketfft::c2c/r2c/c2r` (`general_nd` /
+  `general_r2c` / `general_c2r`, VLEN lines per vector), which is why its n-D transforms were ~3× NumSharp's per-line
+  port. NumSharp batches independent transforms of ≥ 2 lines on a host that accelerates `Vector<T>` (batch buffer ≤
+  `MaxBatchBytes`, 64 MiB). It runs `Vector<T>.Count` lines at a time (4 doubles / 8 floats on AVX2) through `FftBatch<TS>`
+  (`PocketFFT.Batch.{Lanes,Complex,Real,Bluestein,Plan}.cs`), the scalar engine's passes with each value a lane
+  register. Bit-identical per line to the scalar engine: the same expressions, grouping and constants (`K(literal)` =
+  the float engine's `(float)literal`), .NET never contracts to FMA, and every lane negation is `FftLanes.Neg` (a sign
+  XOR, since `Vector<T>`'s `0 - x` loses -0.0). `BatchRange` checks the converted components and scale first.
+  Exceptional and extreme values use scalar lines to preserve NaN payloads and signs, even though BitDiff tokenizes
+  NaNs for fft ops. A supplied output must be dense and disjoint or an exact in-place complex transform. The
+  single-signal broadcast path can still compute one transform and replicate it. A wrapper struct around
+  `Vector<T>` defeated struct promotion and spent
+  the JIT inline budget (3× slower than scalar). The codelets address rows through pointers set once per k block and
+  broadcast each twiddle once, since RyuJIT otherwise recomputes `i + ido*(k + l1*m)` at every access (lea/imul/shl per
+  load and store). The complex passes take the direction as a type (`PassN<D>`, `D` = `FftForward` / `FftBackward`
+  through `IFftDirection`): RyuJIT never unswitches loops, so a `bool fwd` left a test-and-branch per rotation and
+  twiddle product in every iteration (13 in radix 8) and spills at the joins; each pocketfft `PM` reads its two operands
+  once (`PM(out, out, a, b)`; written inline the JIT loaded each row twice). The generic passes (`Passg`, and
+  `RealGenericSums` shared by `Radfg` / `Radbg`) run the element loop OUTSIDE the term loop, two elements at a time:
+  each element's sums stay in registers and each twiddle broadcast serves both (pocketfft's order loads and stores the
+  sums per term group - the 316 = 4 × 79 pass has 4 elements per row, so that traffic was most of its time); each
+  element still adds pocketfft's terms in pocketfft's groups and order, so the bits do not move. A generic pass reads
+  its twiddle walk from `FftTermIndex` (one table per radix ≤ 256, built once; walked inline the wrap was a serial chain,
+  or with a branch a mispredict, per term) and keeps its scalar tables on the stack. Every hard-coded codelet (complex
+  and real) has an `ido == 1` loop that walks one input and one output pointer: with one element per block (every
+  complex transform's last pass, every real forward transform's first) its rows sit at fixed offsets, where the general
+  loop rebuilt 2N row pointers from `ido` per element (real radix 5 there: 1.85× faster). Against pocketfft compiled by
+  g++ at the same two lanes: complex generic passes within ~1.1×, real ones ~1.2–1.35×, the hard-coded passes
+  1.1–1.45×. Plans share their constants through `ICfftpData` / `IRfftpData` / `IFftblueData` and run batches
+  through `IBatchedComplexPlan` / `IBatchedRealPlan`. Driver (`PocketFFTDriver.Batched*.cs`): gather → `ExecBatch` →
+  scatter per collection; side-by-side lines (a C-ordered column pass) move in sweeps of up to 16 groups (≤ 256 KiB, a quarter of the Xeons' 1 MB L2) so
+  each row read is one contiguous run (a column pass over an array larger than the caches is otherwise latency-bound);
+  rows contiguous along the axis move by AVX 4×4 transposes (four lanes) or SSE2 / AdvSimd 2×2 transposes (two
+  lanes: x64 without AVX2, every ARM64 host, whose 128-bit interleaved loads / stores the sweeps use too); anything
+  else lane by lane, element-major; a lone group's
+  odd-pass result may stay in the scratch (skips pass_all's copy back, the same bits). Thread-static test hooks:
+  `DisableBatchedRun`, `DisableSweeps`, `DisableRowMovers`; counters `BatchedRuns`, `SideBySideSweeps`. Gate:
+  `Fourier/np.fft.Batched.Test.cs` (engine and driver A/B, every layout choice).
+- In-place N-D passes: without a caller `out`, a complex pass after the first writes into the previous pass's own result
+  when its length keeps the shape (`DefaultFftEngine.InPlaceTarget`): NumPy's bytes and layout (its fresh output is
+  `empty_like` of that intermediate), one array instead of one per pass, the caller's operand never written. Only when
+  the engine's `C2CKernel` is the default: a provider that overrides it keeps receiving `out = null`
+  (`FftSubEngineTests`).
 - Layer-3 semantics (`DefaultFftEngine.RawFft.cs`, a port of `_pocketfft.py`): the norm factor `fct` (forward
   `None/backward → 1`, `ortho → 1/√n`, `forward → 1/n`; the inverse swaps direction FIRST, so `ifft` divides by n); `n <
   1` → `ValueError("Invalid number of FFT data points ({n}) specified.")`; `n` truncates/zero-pads; `rfft` output
@@ -93,8 +143,8 @@ has no operand to choose another) and keep the cephes `BesselI0` port behind kai
   given; `rfft`/`ihfft` of a COMPLEX input is `TypeError("ufunc 'rfft_n_even'/'rfft_n_odd' not supported …")` (the ufunc
   chosen by input parity, raised only after n/norm/axis/out validate); a bad `out` is `ValueError("output array has wrong
   shape.")`. `out=` accepts a same_kind cast from the loop dtype (a refused one is `TypeError` with NumPy's
-  `Cannot cast ufunc 'fft' output from …` text); the N-D wrappers accept `out` for signature parity but
-  do not thread it (NumPy passes `out=None`).
+  `Cannot cast ufunc 'fft' output from …` text); the N-D forms thread `out` as NumPy 2.5 does (every pass of
+  fft2/ifft2/fftn/ifftn/rfftn writes into it, irfftn only its last pass).
 - Helpers: `fftfreq`/`rfftfreq` are float64 generators with NumPy's check order (divide by zero first, then `device`,
   then `fftfreq`'s negative length) and ONE integer signature, `long n` (NumPy's runtime `ValueError("n should be an
   integer")` for a float n is C#'s compile-time refusal: no overload takes one). `fftshift`/`ifftshift` take NumPy's

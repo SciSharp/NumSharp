@@ -37,11 +37,12 @@ namespace NumSharp
         ///     (when <c>a.ndim >= 1</c> and <c>b.ndim >= 2</c>) and hands the pair to the very same
         ///     <c>PyArray_MatrixProduct2</c> that backs <c>np.dot</c> — which is why an unaligned
         ///     <c>inner</c> reports <paramref name="b"/>'s shape ALREADY TRANSPOSED.
-        ///     <para><see cref="NDAnchoredAttribute"/>: the managed product reads both operands' raw addresses in
-        ///     <c>Dot</c>, an engine method that opens no scope, so the weaver roots <paramref name="a"/> and
-        ///     <paramref name="b"/> here until the product returns — a caller's temporary operand
-        ///     (<c>np.inner(a, np.arange(n))</c>) cannot be collected under the kernel. An override does not inherit
-        ///     the mark.</para>
+        ///     <para><see cref="NDScopedAttribute"/>: the swapped view of <paramref name="b"/> is released on return, so
+        ///     <paramref name="b"/>'s buffer is freed by its own <c>Dispose</c>. The managed product reads both operands'
+        ///     raw addresses in <c>Dot</c>, an engine method that opens no scope, and the same weave roots
+        ///     <paramref name="a"/> and <paramref name="b"/> here until the product returns — a caller's temporary operand
+        ///     (<c>np.inner(a, np.arange(n))</c>) cannot be collected under the kernel. An override inherits the
+        ///     scope.</para>
         /// </remarks>
         /// <param name="a">The first operand.</param>
         /// <param name="b">The second operand; its last two axes are swapped (a view) before the product.</param>
@@ -54,7 +55,7 @@ namespace NumSharp
         ///     <c>multiply</c> it computes.</exception>
         /// <exception cref="ValueError">A text operand otherwise: "dot not available for this type" (the
         ///     string product has no item size to allocate).</exception>
-        [NDAnchored]
+        [NDScoped]
         [ArrayWrap("a", "b")]
         public virtual NDArray Inner(NDArray a, NDArray b)
         {
@@ -102,6 +103,14 @@ namespace NumSharp
             // copy (probed 2.4.2: np.vdot(a[::-1], b) is the own loop's sum for float32, float64 and complex128). Where no
             // view exists both make the same C-ordered copy, and ravel's is the cheaper one. An engine may copy a view
             // it reads slower in place (VdotReadsFirstInPlace): decided here, before the view is built.
+            // A length-one reversed view also has the contiguous flag.
+            // The reshape normalizes its stride, which selects the complex
+            // dot loop and determines NaN priority. Skip the reshapes
+            // only when the two vectors already have unit stride.
+            if (a.ndim == 1 && b.ndim == 1 && a.size == b.size &&
+                a.Shape.strides[0] == 1 && b.Shape.strides[0] == 1)
+                return VdotFunction1D(a, b).PyArray_Return();
+
             bool view = a.Shape.IsContiguous;
             long flatStride = 1;
             if (!view && a.Shape.TryNocopyReshape(new[] {a.size}, false, out var flatStrides))
@@ -272,7 +281,7 @@ namespace NumSharp.Backends
     /// <summary>
     ///     Shape and dtype plumbing shared by the linear-algebra entry points.
     /// </summary>
-    internal static class LinAlgHelper
+    file static class LinAlgHelper
     {
         /// <summary>
         ///     The complex conjugate, and the identity at every other dtype — which is exactly

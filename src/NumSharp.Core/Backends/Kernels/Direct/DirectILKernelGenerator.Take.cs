@@ -127,7 +127,7 @@ namespace NumSharp.Backends.Kernels
         };
 
         /// <summary>The widest slab <see cref="FixedCopyKindFor"/> bakes into a kernel as a constant byte count.</summary>
-        internal const int MaxFixedCopyBytes = 256;
+        private const int MaxFixedCopyBytes = 256;
 
         /// <summary>
         ///     The copy width a gather / scatter kernel bakes in for a slab of <paramref name="bytes"/> bytes: the byte count
@@ -158,7 +158,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="src">The local holding the source address.</param>
         /// <param name="pushByteCount">Pushes the runtime byte count; called only for copyKind 0 (null is allowed for a
         ///     kernel that never emits kind 0).</param>
-        internal static void EmitElementCopy(ILGenerator il, int copyKind, LocalBuilder dst, LocalBuilder src, Action pushByteCount)
+        private static void EmitElementCopy(ILGenerator il, int copyKind, LocalBuilder dst, LocalBuilder src, Action pushByteCount)
         {
             switch (copyKind)
             {

@@ -61,9 +61,8 @@ namespace NumSharp
     /// <summary>
     ///     A reusable vectorized wrapper around a C# delegate — the object <see cref="np.vectorize(Delegate, DType[])"/>
     ///     and <see cref="np.frompyfunc(Delegate, int, int)"/> return, mirroring NumPy's <c>vectorize</c> class.
-    ///     Build it once and call it many times: an element-wise instance re-uses one compiled fused kernel across
-    ///     calls (the delegate identity is stable, so <see cref="np.evaluate(NDExpr, NDArray[], NDArray, NDArray, DType, string, char)"/>'s structural cache
-    ///     reuses it), so repeated invocation is cheap.
+    ///     An element-wise instance is a thin wrapper: every closure of one lambda runs one compiled kernel, so building
+    ///     one per call costs no compilation, and nothing keeps the closure alive but the wrapper.
     /// </summary>
     /// <remarks>
     ///     <para>
@@ -73,13 +72,11 @@ namespace NumSharp
     ///         delegate to core sub-arrays, iterating the broadcast shape (one call per index, not per element).
     ///     </para>
     ///     <para>
-    ///         <b>Footgun — multi-output element-wise calls the delegate once PER OUTPUT.</b> A delegate returning a
-    ///         <see cref="ValueTuple"/> of N components is evaluated as N independent fused passes (an
-    ///         expression-built adapter per component), so the user delegate runs N times per element rather than
-    ///         once. This is identical in result to NumPy for a PURE function — which <c>vectorize</c> already
-    ///         assumes (NumPy itself calls the function an extra time merely to infer the output dtype) — but a
-    ///         delegate with side effects will observe the extra calls. Prefer <see cref="np.nditer{T}(NDArray, bool, char)"/>
-    ///         for single-call multi-output over a hot, impure, or expensive function.
+    ///         <b>Calls.</b> Element-wise, the delegate runs exactly once per element of the broadcast, whatever it
+    ///         returns: a <see cref="ValueTuple"/> of N components fills N arrays from the same call, so the outputs of a
+    ///         generator or a counter belong together. NumPy calls the function once more, to learn its output types, when
+    ///         it is not given <c>otypes</c>; here the delegate says them. The elements are visited in the memory order of
+    ///         the result, as NumPy's ufunc does: column by column over a column-major array.
     ///     </para>
     ///     <para>
     ///         <b>Ownership (signature mode).</b> The core sub-array views handed to the delegate and every array
@@ -92,8 +89,7 @@ namespace NumSharp
     /// </remarks>
     public sealed class Vectorized
     {
-        // The wrapped user function. Held as a field (stable identity) so element-wise calls hit the
-        // NDExpr structural kernel cache instead of recompiling a kernel per call.
+        // The wrapped user function.
         private readonly Delegate _pyfunc;
 
         // Output dtype override(s), or null to use the delegate's own return type(s). Length == nout
@@ -120,10 +116,10 @@ namespace NumSharp
         private readonly Type[] _paramTypes;
         private readonly Type[] _returnComponentTypes;
 
-        // Lazily built one-per-output adapters for multi-output element-wise mode: adapter k invokes
-        // _pyfunc and returns its k-th tuple component, so NDExpr.Call can drive it as a scalar
-        // delegate. Null until first multi-output element-wise call. See the class remarks footgun.
-        private Delegate[] _componentAdapters;
+        // Multi-output element-wise mode, built at the first call: makes the delegate one call evaluates. It runs _pyfunc,
+        // puts the components after the first into the arrays given, and returns the first, so that NDExpr.Call can drive it
+        // like a function of one output.
+        private Func<NDArray[], Delegate> _collectInto;
 
         // Signature-mode per-slice invoker, built once at construction. A typed direct call for the
         // common Func<NDArray,...,NDArray> single-output shapes (avoids DynamicInvoke's reflection
@@ -256,10 +252,8 @@ namespace NumSharp
         ///     (returns a length-1 array).
         /// </summary>
         /// <param name="args">The input arrays, one per <see cref="nin"/> (C# scalars convert implicitly to 0-d arrays).</param>
-        /// <returns>
-        ///     One array per output. <b>Element-wise multi-output invokes the delegate once per output</b> (see the
-        ///     class remarks) — identical to NumPy for a pure function.
-        /// </returns>
+        /// <returns>One array per output, all of one shape and memory order: element-wise, the k-th holds the k-th component
+        ///     of what each call of the delegate returned.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="args"/> or any element is null.</exception>
         /// <exception cref="ArgumentException"><paramref name="args"/> length is not <see cref="nin"/>.</exception>
         /// <exception cref="IncorrectShapeException">The inputs do not broadcast together.</exception>
@@ -289,81 +283,263 @@ namespace NumSharp
             for (int i = 0; i < args.Length; i++)
                 leaves[i] = NDExpr.Arr(args[i]);
 
+            // One fused pass: broadcast + per-element delegate + typed store, kernel cached by structure.
+            // otypes (if any) is a trailing cast, matching NumPy's asanyarray(out, dtype).
             if (_nout == 1)
-            {
-                // One fused pass: broadcast + per-element delegate + typed store, kernel cached by
-                // structure. otypes (if any) is a trailing cast, matching NumPy's asarray(out, dtype).
-                NDArray r = np.evaluate(NDExpr.Call(_pyfunc, leaves));
-                if (_otypes != null)
-                    r = r.astype(_otypes[0]);
-                return new[] { r };
-            }
+                return new[] { InOutputDtype(np.evaluate(NDExpr.Call(_pyfunc, leaves)), 0) };
 
-            // Multi-output: one fused pass per output component. Each adapter invokes _pyfunc and
-            // returns Item(k+1), so NDExpr.Call drives it as an ordinary scalar delegate.
-            EnsureAdapters();
+            // Several outputs are one pass too. The expression's value is the first component; the others are put aside as the
+            // delegate returns them, in the order the pass visits the elements, which is the memory order of its result. NumPy's
+            // ufunc lays all its outputs out alike, so what was put aside has only to be read in the first one's strides.
+            var collectInto = _collectInto ??= BuildCollector();
+            long size = 1;
+            foreach (long dim in DefaultEngine.BroadcastInputDims(args))   // NumPy's refusal of shapes that do not fit
+                size *= dim;
+            var aside = new NDArray[_nout - 1];
             var results = new NDArray[_nout];
-            for (int k = 0; k < _nout; k++)
+            bool done = false;
+            try
             {
-                var kLeaves = new NDExpr[args.Length];
-                for (int i = 0; i < args.Length; i++)
-                    kLeaves[i] = NDExpr.Arr(args[i]);
-                NDArray rk = np.evaluate(NDExpr.Call(_componentAdapters[k], kLeaves));
-                if (_otypes != null)
-                    rk = rk.astype(_otypes[k]);
-                results[k] = rk;
+                for (int k = 0; k < aside.Length; k++)
+                    aside[k] = new NDArray(_returnComponentTypes[k + 1].GetTypeCode(), new Shape(size), false);
+                var first = results[0] = np.evaluate(NDExpr.Call(collectInto(aside), leaves));
+                for (int k = 1; k < results.Length; k++)
+                    results[k] = InMemoryOrderOf(first, aside[k - 1]);
+                for (int k = 0; k < results.Length; k++)
+                    results[k] = InOutputDtype(results[k], k);
+                done = true;
+                return results;
             }
-            return results;
+            finally
+            {
+                foreach (var a in aside)
+                    a?.Dispose();
+                if (!done)
+                    foreach (var r in results)
+                        r?.Dispose();
+            }
         }
 
-        // Builds the per-component adapter delegates once (idempotent). Adapter k is an ORDINARY C#
-        // closure `(a0, a1, ...) => extractK(_pyfunc(a0, a1, ...))` produced by the generic AdaptN
-        // helpers below. This shape is load-bearing: NDExpr.Call reads a delegate's arity and dtypes
-        // off its Method, and a compiled Expression.Lambda would expose a hidden Closure-first static
-        // Method (arity off by one, param dtypes shifted). An ordinary closure's Method is a clean
-        // instance method whose parameters ARE exactly (a0, a1, ...), which NDExpr.Call drives
-        // correctly and fast (a Kind.Delegate direct Invoke per element, no reflection in the loop).
-        // The reflection here (MakeGenericMethod) runs ONCE, at first multi-output call.
-        private void EnsureAdapters()
+        /// <summary>An output in the dtype <c>otypes</c> asks for.</summary>
+        /// <param name="result">The output in the delegate's dtype; released when another array takes its place.</param>
+        /// <param name="k">The output's position.</param>
+        /// <returns>The output, cast when its dtype is another one; a matrix stays one, as in NumPy's
+        ///     <c>asanyarray(result, dtype)</c>.</returns>
+        [NDScoped]
+        private NDArray InOutputDtype(NDArray result, int k)
         {
-            if (_componentAdapters != null) return;
+            if (_otypes is null || Equals(result.dtype, _otypes[k]))
+                return result;
+            using (result)
+                return NDSubclass.ArrayWrap(result.astype(_otypes[k]), null, result, null, null);
+        }
 
-            MethodInfo adaptOpen = typeof(Vectorized).GetMethod(
-                "Adapt" + _paramTypes.Length, BindingFlags.NonPublic | BindingFlags.Static)
+        /// <summary>The values of a flat array as an array laid out like another, and of its class.</summary>
+        /// <param name="model">A dense array of any axis order, as an evaluation makes them: a matrix when an argument is
+        ///     one.</param>
+        /// <param name="values">As many values, in the order of <paramref name="model"/>'s memory.</param>
+        /// <returns>A new array of <paramref name="model"/>'s shape and strides.</returns>
+        /// <remarks>NumPy's ufunc gives every output the class of its arguments. The values are laid out over a plain view, because
+        ///     library code never hands a matrix to a function of np, and the class is put on at the end.</remarks>
+        [NDScoped]
+        private static unsafe NDArray InMemoryOrderOf(NDArray model, NDArray values)
+        {
+            var result = np.empty_like(NDSubclass.PlainView(model), values.dtype);
+            long bytes = values.size * values.dtypesize;
+            Buffer.MemoryCopy(values.Address, result.Address, bytes, bytes);
+            return NDSubclass.ArrayWrap(result, null, model, null, null);
+        }
+
+        /// <summary>Where one component of what the delegate returns is put aside.</summary>
+        /// <typeparam name="TTuple">The delegate's return type.</typeparam>
+        private abstract class Aside<TTuple>
+        {
+            /// <summary>The same component, going into an array.</summary>
+            /// <param name="array">A flat array with room for one value per call.</param>
+            /// <returns>A new object: the wrapper may be called by several threads, and by its own delegate.</returns>
+            internal abstract Aside<TTuple> Into(NDArray array);
+
+            /// <summary>Takes the component of one call.</summary>
+            /// <param name="returned">What the delegate returned.</param>
+            internal abstract void Take(in TTuple returned);
+        }
+
+        /// <summary><see cref="Aside{TTuple}"/> for a component's type.</summary>
+        /// <typeparam name="TTuple">The delegate's return type.</typeparam>
+        /// <typeparam name="T">The component's type.</typeparam>
+        private sealed unsafe class Aside<TTuple, T> : Aside<TTuple> where T : unmanaged
+        {
+            private readonly Func<TTuple, T> _component;
+            private T* _next;
+
+            /// <summary>Prepares a component.</summary>
+            /// <param name="component">Reads it from the tuple.</param>
+            public Aside(Func<TTuple, T> component) => _component = component;
+
+            /// <inheritdoc/>
+            internal override Aside<TTuple> Into(NDArray array) => new Aside<TTuple, T>(_component) { _next = (T*)array.Address };
+
+            /// <inheritdoc/>
+            internal override void Take(in TTuple returned) => *_next++ = _component(returned);
+        }
+
+        /// <summary>Builds the maker of <see cref="_collectInto"/>.</summary>
+        /// <returns>The maker. Its reflection runs here, once; making a call's delegate is a few allocations.</returns>
+        /// <exception cref="NotSupportedException">The delegate takes more than four arguments.</exception>
+        /// <remarks>The delegates it makes are ordinary closures: NDExpr.Call reads the dtypes off a method's parameters, calls
+        ///     the method itself, and runs one kernel for all of them.</remarks>
+        private Func<NDArray[], Delegate> BuildCollector()
+        {
+            Type tuple = _pyfunc.Method.ReturnType;
+            MethodInfo collect = typeof(Vectorized).GetMethod(
+                "Collect" + _paramTypes.Length, BindingFlags.NonPublic | BindingFlags.Static)
                 ?? throw new NotSupportedException(
-                    string.Create(CultureInfo.InvariantCulture, $"vectorize: multi-output element-wise is supported for arities 1-4, not {_paramTypes.Length}. ") +
+                    string.Create(CultureInfo.InvariantCulture, $"vectorize: multi-output element-wise is supported for arities 0-4, not {_paramTypes.Length}. ") +
                     "Use a gufunc signature, or split the outputs into separate single-output calls.");
 
-            var adapters = new Delegate[_nout];
-            for (int k = 0; k < _nout; k++)
+            Delegate Component(int k)
             {
-                // extractK: (returnTuple t) => t.Item{k+1}. Only ever invoked INSIDE the ordinary
-                // closure (never handed to NDExpr.Call), so its own compiled-Expression Method shape
-                // is irrelevant — the field access is pure, capturing nothing.
-                Type componentType = _returnComponentTypes[k];
-                ParameterExpression t = Expression.Parameter(_pyfunc.Method.ReturnType, "t");
-                Delegate extract = Expression.Lambda(
-                    Expression.GetFuncType(_pyfunc.Method.ReturnType, componentType),
-                    Expression.Field(t, "Item" + (k + 1)), t).Compile();
-
-                // AdaptN<...>(pyfunc, extractK) -> the ordinary-closure adapter (typed Func).
-                Type[] typeArgs = _paramTypes.Append(_pyfunc.Method.ReturnType).Append(componentType).ToArray();
-                adapters[k] = (Delegate)adaptOpen.MakeGenericMethod(typeArgs).Invoke(null, new object[] { _pyfunc, extract });
+                ParameterExpression t = Expression.Parameter(tuple, "t");
+                return Expression.Lambda(Expression.GetFuncType(tuple, _returnComponentTypes[k]), Expression.Field(t, "Item" + (k + 1)), t).Compile();
             }
-            _componentAdapters = adapters;
+
+            var rest = Array.CreateInstance(typeof(Aside<>).MakeGenericType(tuple), _nout - 1);
+            for (int k = 1; k < _nout; k++)
+                rest.SetValue(Activator.CreateInstance(typeof(Aside<,>).MakeGenericType(tuple, _returnComponentTypes[k]), Component(k)), k - 1);
+
+            // A delegate of another type than Func, but with its signature, is called through one.
+            Type func = Expression.GetFuncType(_paramTypes.Append(tuple).ToArray());
+            Delegate pyfunc = func.IsInstanceOfType(_pyfunc) ? _pyfunc : Delegate.CreateDelegate(func, _pyfunc, _pyfunc.GetType().GetMethod("Invoke"));
+            Type[] types = _paramTypes.Append(tuple).Append(_returnComponentTypes[0]).ToArray();
+            return (Func<NDArray[], Delegate>)collect.MakeGenericMethod(types).Invoke(null, new object[] { pyfunc, Component(0), rest });
         }
 
-        // The AdaptN helpers: wrap a tuple-returning delegate + a component extractor into an ordinary
-        // C# closure of the component's own signature. The closure (a display-class instance method)
-        // is what makes NDExpr.Call read the correct arity/dtypes — see EnsureAdapters.
-        private static Func<T1, TRk> Adapt1<T1, TTuple, TRk>(Func<T1, TTuple> f, Func<TTuple, TRk> ex)
-            => a => ex(f(a));
-        private static Func<T1, T2, TRk> Adapt2<T1, T2, TTuple, TRk>(Func<T1, T2, TTuple> f, Func<TTuple, TRk> ex)
-            => (a, b) => ex(f(a, b));
-        private static Func<T1, T2, T3, TRk> Adapt3<T1, T2, T3, TTuple, TRk>(Func<T1, T2, T3, TTuple> f, Func<TTuple, TRk> ex)
-            => (a, b, c) => ex(f(a, b, c));
-        private static Func<T1, T2, T3, T4, TRk> Adapt4<T1, T2, T3, T4, TTuple, TRk>(Func<T1, T2, T3, T4, TTuple> f, Func<TTuple, TRk> ex)
-            => (a, b, c, d) => ex(f(a, b, c, d));
+        /// <summary>The components after the first, going into a call's arrays.</summary>
+        /// <typeparam name="TTuple">The delegate's return type.</typeparam>
+        /// <param name="rest">The components.</param>
+        /// <param name="arrays">One flat array each.</param>
+        /// <returns>The call's own.</returns>
+        private static Aside<TTuple>[] Into<TTuple>(Aside<TTuple>[] rest, NDArray[] arrays)
+        {
+            var own = new Aside<TTuple>[rest.Length];
+            for (int k = 0; k < own.Length; k++)
+                own[k] = rest[k].Into(arrays[k]);
+            return own;
+        }
+
+        /// <summary>Puts the components after the first aside.</summary>
+        /// <typeparam name="TTuple">The delegate's return type.</typeparam>
+        /// <typeparam name="T">The first component's type.</typeparam>
+        /// <param name="returned">What the delegate returned.</param>
+        /// <param name="first">Reads the first component.</param>
+        /// <param name="rest">The others.</param>
+        /// <returns>The first component, the value of the expression.</returns>
+        private static T FirstOf<TTuple, T>(TTuple returned, Func<TTuple, T> first, Aside<TTuple>[] rest)
+        {
+            foreach (var component in rest)
+                component.Take(in returned);
+            return first(returned);
+        }
+
+        /// <summary>
+        ///     The maker for a function of no argument: given one call's arrays, the delegate that the call evaluates.
+        ///     <see cref="BuildCollector"/> finds it by its name.
+        /// </summary>
+        /// <typeparam name="TTuple">What the function returns, a tuple of the outputs.</typeparam>
+        /// <typeparam name="T">The first output's type, which the evaluation returns.</typeparam>
+        /// <param name="f">The function.</param>
+        /// <param name="first">Reads the first output.</param>
+        /// <param name="rest">The other outputs.</param>
+        /// <returns>The maker. Each delegate it makes writes to arrays of its own, so a function may call its own
+        ///     wrapper.</returns>
+        private static Func<NDArray[], Delegate> Collect0<TTuple, T>(Func<TTuple> f, Func<TTuple, T> first, Aside<TTuple>[] rest)
+            => arrays =>
+            {
+                var own = Into(rest, arrays);
+                return (Func<T>)(() => FirstOf(f(), first, own));
+            };
+
+        /// <summary>
+        ///     The maker for a function of one argument: given one call's arrays, the delegate that the call evaluates.
+        ///     <see cref="BuildCollector"/> finds it by its name.
+        /// </summary>
+        /// <typeparam name="T1">The type of the argument.</typeparam>
+        /// <typeparam name="TTuple">What the function returns, a tuple of the outputs.</typeparam>
+        /// <typeparam name="T">The first output's type, which the evaluation returns.</typeparam>
+        /// <param name="f">The function.</param>
+        /// <param name="first">Reads the first output.</param>
+        /// <param name="rest">The other outputs.</param>
+        /// <returns>The maker. Each delegate it makes writes to arrays of its own, so a function may call its own
+        ///     wrapper.</returns>
+        private static Func<NDArray[], Delegate> Collect1<T1, TTuple, T>(Func<T1, TTuple> f, Func<TTuple, T> first, Aside<TTuple>[] rest)
+            => arrays =>
+            {
+                var own = Into(rest, arrays);
+                return (Func<T1, T>)(a => FirstOf(f(a), first, own));
+            };
+
+        /// <summary>
+        ///     The maker for a function of two arguments: given one call's arrays, the delegate that the call evaluates.
+        ///     <see cref="BuildCollector"/> finds it by its name.
+        /// </summary>
+        /// <typeparam name="T1">The type of the first argument.</typeparam>
+        /// <typeparam name="T2">The type of the second argument.</typeparam>
+        /// <typeparam name="TTuple">What the function returns, a tuple of the outputs.</typeparam>
+        /// <typeparam name="T">The first output's type, which the evaluation returns.</typeparam>
+        /// <param name="f">The function.</param>
+        /// <param name="first">Reads the first output.</param>
+        /// <param name="rest">The other outputs.</param>
+        /// <returns>The maker. Each delegate it makes writes to arrays of its own, so a function may call its own
+        ///     wrapper.</returns>
+        private static Func<NDArray[], Delegate> Collect2<T1, T2, TTuple, T>(Func<T1, T2, TTuple> f, Func<TTuple, T> first, Aside<TTuple>[] rest)
+            => arrays =>
+            {
+                var own = Into(rest, arrays);
+                return (Func<T1, T2, T>)((a, b) => FirstOf(f(a, b), first, own));
+            };
+
+        /// <summary>
+        ///     The maker for a function of three arguments: given one call's arrays, the delegate that the call evaluates.
+        ///     <see cref="BuildCollector"/> finds it by its name.
+        /// </summary>
+        /// <typeparam name="T1">The type of the first argument.</typeparam>
+        /// <typeparam name="T2">The type of the second argument.</typeparam>
+        /// <typeparam name="T3">The type of the third argument.</typeparam>
+        /// <typeparam name="TTuple">What the function returns, a tuple of the outputs.</typeparam>
+        /// <typeparam name="T">The first output's type, which the evaluation returns.</typeparam>
+        /// <param name="f">The function.</param>
+        /// <param name="first">Reads the first output.</param>
+        /// <param name="rest">The other outputs.</param>
+        /// <returns>The maker. Each delegate it makes writes to arrays of its own, so a function may call its own
+        ///     wrapper.</returns>
+        private static Func<NDArray[], Delegate> Collect3<T1, T2, T3, TTuple, T>(Func<T1, T2, T3, TTuple> f, Func<TTuple, T> first, Aside<TTuple>[] rest)
+            => arrays =>
+            {
+                var own = Into(rest, arrays);
+                return (Func<T1, T2, T3, T>)((a, b, c) => FirstOf(f(a, b, c), first, own));
+            };
+
+        /// <summary>
+        ///     The maker for a function of four arguments: given one call's arrays, the delegate that the call evaluates.
+        ///     <see cref="BuildCollector"/> finds it by its name.
+        /// </summary>
+        /// <typeparam name="T1">The type of the first argument.</typeparam>
+        /// <typeparam name="T2">The type of the second argument.</typeparam>
+        /// <typeparam name="T3">The type of the third argument.</typeparam>
+        /// <typeparam name="T4">The type of the fourth argument.</typeparam>
+        /// <typeparam name="TTuple">What the function returns, a tuple of the outputs.</typeparam>
+        /// <typeparam name="T">The first output's type, which the evaluation returns.</typeparam>
+        /// <param name="f">The function.</param>
+        /// <param name="first">Reads the first output.</param>
+        /// <param name="rest">The other outputs.</param>
+        /// <returns>The maker. Each delegate it makes writes to arrays of its own, so a function may call its own
+        ///     wrapper.</returns>
+        private static Func<NDArray[], Delegate> Collect4<T1, T2, T3, T4, TTuple, T>(Func<T1, T2, T3, T4, TTuple> f, Func<TTuple, T> first, Aside<TTuple>[] rest)
+            => arrays =>
+            {
+                var own = Into(rest, arrays);
+                return (Func<T1, T2, T3, T4, T>)((a, b, c, d) => FirstOf(f(a, b, c, d), first, own));
+            };
 
         // ---------------------------------------------------------------------------------
         //  Signature (gufunc) mode — port of NumPy's _vectorize_call_with_signature.
@@ -802,8 +978,8 @@ namespace NumSharp
         //
         //  A ValueTuple return binds these (a constructed generic 2nd type arg is more specific
         //  than the plain TR of the single-output overloads), so `np.vectorize(x => (x+1, x-1))`
-        //  yields a Vectorized whose .CallMany returns both outputs. See the class footgun: each
-        //  output is one fused pass, so the delegate runs nout times per element.
+        //  yields a Vectorized whose .CallMany returns both outputs, filled by one pass that runs the
+        //  delegate once per element.
         // =================================================================================
 
         /// <summary>Vectorizes a one-argument function returning TWO components; call the result's <see cref="Vectorized.CallMany"/> for both outputs.</summary>

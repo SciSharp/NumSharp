@@ -37,7 +37,7 @@ namespace NumSharp.Utilities
     ///     — matching the house policy for every decimal transcendental. A decimal is always finite, so
     ///     no inf/NaN path is reachable.</para>
     /// </summary>
-    internal static class NDSpacingMath
+    public static class NDSpacingMath
     {
         /// <summary>
         ///     <c>npy_spacing</c> for float64: the signed one-ULP step away from zero, <c>_next(x,1) - x</c>.

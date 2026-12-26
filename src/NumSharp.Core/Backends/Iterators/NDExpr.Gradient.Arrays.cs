@@ -1,0 +1,243 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using NumSharp.Backends.Kernels;
+using E = NumSharp.Backends.Iteration.NDExpr;
+
+namespace NumSharp.Backends.Iteration;
+
+public abstract partial class NDExpr
+{
+    private sealed partial class ReversePass
+    {
+        /// <summary>The gradients of a function that reads its operands whole.</summary>
+        /// <param name="y">The node.</param>
+        /// <param name="g">Its gradient.</param>
+        /// <exception cref="NotSupportedException">The function has no rule.</exception>
+        private void OfArrayFunction(ArrayFunctionNode y, E g)
+        {
+            E x = y.OperandAt(0);
+            switch (y.Function)
+            {
+                case MatMulFunction product:
+                    OfProduct(y, product, g);
+                    break;
+                case ReshapeFunction:
+                    Send(x, () => E.Reshape(InFull(g, y), DimsOf(x)));
+                    break;
+                case TransposeFunction transpose:
+                    Send(x, () => E.Transpose(InFull(g, y), Inverse(transpose.Axes)));
+                    break;
+                case BroadcastToFunction:
+                    Send(x, () => Unbroadcast(g, ShapeOf(y), ShapeOf(x)));
+                    break;
+                case FlipFunction flip:
+                    Send(x, () => E.Flip(InFull(g, y), flip.Axis));
+                    break;
+                case SliceFunction slice:
+                    Send(x, () => new ArrayFunctionNode(new PadIntoFunction(slice.Axis, slice.Start, DimsOf(x)[slice.Axis]), InFull(g, y)));
+                    break;
+                case PadIntoFunction pad:
+                    Send(x, () => E.Slice(InFull(g, y), pad.Axis, pad.Start, pad.Start + DimsOf(x)[pad.Axis]));
+                    break;
+                case ConcatFunction concat:
+                    long at = 0;
+                    for (int i = 0; i < y.OperandCount; i++)
+                    {
+                        long start = at, stop = at += DimsOf(y.OperandAt(i))[concat.Axis];
+                        Send(y.OperandAt(i), () => E.Slice(InFull(g, y), concat.Axis, start, stop));
+                    }
+
+                    break;
+                case PickFunction:
+                    Send(x, () => new ArrayFunctionNode(new ScatterAddFunction(DimsOf(x), alongLast: true), y.OperandAt(1), InFull(g, y)));
+                    break;
+                case ScatterAddFunction scatter:
+                    Send(y.OperandAt(1), () => scatter.AlongLast ? E.Pick(InFull(g, y), x) : E.Take(InFull(g, y), x, 0));
+                    break;
+                case NDExprTake take:
+                    // Without an axis the operand is read as one row; that is the first axis of an operand with one.
+                    if (take.Axis is not (0 or null) || take.Axis is null && DimsOf(x).Length != 1)
+                        throw NoDerivative(y);
+                    long rows = DimsOf(x)[0];
+                    // The positions the look-up read, which for these two modes are not the ones it was given.
+                    E at0 = ClipModes.ClipmodeConverter(take.Mode) switch
+                    {
+                        ClipModes.ClipModeWrap => E.Mod(y.OperandAt(1), (E)rows),
+                        ClipModes.ClipModeClip => E.Clip(y.OperandAt(1), 0, (E)(rows - 1)),
+                        _ => y.OperandAt(1)
+                    };
+                    Send(x, () => new ArrayFunctionNode(new ScatterAddFunction(DimsOf(x), alongLast: false), at0, InFull(g, y)));
+                    break;
+                case NDExprScan { SkipsNaN: false } scan:
+                    OfCumulative(y, scan, g);
+                    break;
+                case NDExprShifted shifted:
+                    OfShift(y, shifted.Offset, shifted.Axis, g);
+                    break;
+                case NDExprRecurrence recurrence:
+                    OfRecurrence(y, recurrence, g);
+                    break;
+                default:
+                    throw NoDerivative(y);
+            }
+
+            // Builds a gradient only for an operand that wants one; the rules above give it in the operand's own shape, and here it gets the
+            // operand's dtype: float32 rows joined to float64 ones have a float32 gradient.
+            void Send(E operand, Func<E> gradient)
+            {
+                if (Reaches(operand))
+                    Accumulate(operand, InTypeOf(operand, y, gradient()));
+            }
+        }
+
+        /// <summary>A copy of a node's dimensions.</summary>
+        /// <param name="node">The node.</param>
+        /// <returns>The dimensions.</returns>
+        private long[] DimsOf(E node) => (long[])ShapeOf(node).dimensions.Clone();
+
+        /// <summary>The permutation that undoes another.</summary>
+        /// <param name="axes">The permutation.</param>
+        /// <returns>The other one.</returns>
+        private static int[] Inverse(int[] axes)
+        {
+            var back = new int[axes.Length];
+            for (int i = 0; i < axes.Length; i++)
+                back[axes[i]] = i;
+            return back;
+        }
+
+        /// <summary>The gradients of a matrix product: for each operand another product, with the other operand transposed.</summary>
+        /// <param name="y">The node.</param>
+        /// <param name="product">Which operands were transposed.</param>
+        /// <param name="g">Its gradient.</param>
+        private void OfProduct(E y, MatMulFunction product, E g)
+        {
+            E a = y.OperandAt(0), b = y.OperandAt(1), full = InFull(g, y);
+            bool ta = product.TransposeA, tb = product.TransposeB;
+            if (Reaches(a))
+                Receive(a, ta ? E.MatMul(b, full, tb, true) : E.MatMul(full, b, false, !tb));
+            if (!Reaches(b))
+                return;
+            long[] left = DimsOf(a), right = DimsOf(b);
+            if (right.Length == 2 && left.Length > 2 && !ta && !tb)
+            {
+                // One matrix applied to every row of a batch: all the rows are one long matrix. The sum over the batch is then inside the
+                // product, instead of a matrix per batch element that is added up.
+                Receive(b, E.MatMul(E.Reshape(a, left[..^1].Aggregate(1L, (n, d) => n * d), left[^1]), E.Reshape(full, left[..^1].Aggregate(1L, (n, d) => n * d), right[1]), true));
+                return;
+            }
+
+            Receive(b, tb ? E.MatMul(full, a, true, ta) : E.MatMul(a, full, !ta));
+
+            // An operand with fewer batch axes was read for each of the others.
+            void Receive(E operand, E contribution) => Accumulate(operand, InTypeOf(operand, y, Unbroadcast(contribution, ShapeOf(contribution), ShapeOf(operand))));
+        }
+
+        /// <summary>The gradient of a running total: the running total from the other end. Of a running product it is a recurrence from there, so
+        ///     that a factor of 0 is one like any other; <c>cumsum(g * y) / x</c> would divide by it.</summary>
+        /// <param name="y">The node.</param>
+        /// <param name="scan">Which one.</param>
+        /// <param name="g">Its gradient.</param>
+        /// <exception cref="NotSupportedException">Several axes read as one row.</exception>
+        private void OfCumulative(E y, NDExprScan scan, E g)
+        {
+            E x = y.OperandAt(0);
+            if (!Reaches(x))
+                return;
+            if (scan.Axis is null && DimsOf(x).Length != 1)
+                throw NoDerivative(y);
+            int axis = scan.Axis is { } given ? given < 0 ? given + DimsOf(x).Length : given : 0;
+            E full = E.Flip(InFull(g, y), axis);
+            if (scan.Total == NDExprReduceKind.Sum)
+            {
+                Accumulate(x, InTypeOf(x, y, E.Flip(E.CumSum(full, axis), axis)));
+                return;
+            }
+
+            // y[i] is the product up to i. Of x[k] each later y[i] has everything before k, which is y[k - 1], and the factors between k and i,
+            // which the recurrence collects: back[k] = g[k] + x[k + 1] * back[k + 1].
+            E later = E.Shift(E.Flip(x, axis), 1, axis, fill: 0.0);
+            Accumulate(x, InTypeOf(x, y, E.Shift(y, 1, axis, fill: 1.0) * E.Flip(E.Scan(full + later * E.Prev, 0.0, axis), axis)));
+        }
+
+        /// <summary>The gradients of a shift with a fill: the shift back, and what stood at the filled places.</summary>
+        /// <param name="y">The node.</param>
+        /// <param name="by">How far.</param>
+        /// <param name="axis">Along which axis.</param>
+        /// <param name="g">Its gradient.</param>
+        private void OfShift(E y, long by, int axis, E g)
+        {
+            E x = y.OperandAt(0), fill = y.OperandAt(1), full = InFull(g, y);
+            var dims = DimsOf(y);
+            axis = axis < 0 ? axis + dims.Length : axis;
+            long n = dims[axis];
+            by = Math.Clamp(by, -n, n);
+            if (Reaches(x))
+                Accumulate(x, InTypeOf(x, y, E.Shift(full, -by, axis, fill: 0.0)));
+            if (!Reaches(fill) || by == 0)
+                return;
+            long filled = Math.Abs(by), start = by > 0 ? 0 : n - filled;
+            var there = filled == n ? full : E.Slice(full, axis, start, start + filled);
+            var shape = ShapeOf(fill);
+            int own = shape.NDim - (dims.Length - axis);
+            // A per-position fill is sliced in the forward pass. Put its weights back at those
+            // positions before summing the axes shared by several output elements.
+            if (filled < n && own >= 0 && shape.dimensions[own] == n)
+                there = new ArrayFunctionNode(new PadIntoFunction(axis, start, n), there);
+            Accumulate(fill, InTypeOf(fill, y, Unbroadcast(there, ShapeOf(there), shape)));
+        }
+
+        /// <summary>The gradients of a recurrence, <c>y[t] = f(y[t - 1], x[t])</c>: backpropagation through time, which is a recurrence from the
+        ///     other end.</summary>
+        /// <param name="y">The node.</param>
+        /// <param name="scan">The recurrence.</param>
+        /// <param name="g">Its gradient.</param>
+        /// <remarks>
+        ///     With <c>d[t]</c> the derivative of step t by the element before, the gradient of the element at t is what its readers give it and
+        ///     what the next step passes back: <c>back[t] = g[t] + d[t + 1] * back[t + 1]</c>. The factors are elementwise expressions over the
+        ///     operands and the results shifted by one, so nothing here is a loop of its own: NumSharp's kernels run both ways.
+        /// </remarks>
+        /// <exception cref="NotSupportedException">Several axes read as one row.</exception>
+        private void OfRecurrence(E y, NDExprRecurrence scan, E g)
+        {
+            var dims = DimsOf(y);
+            if (scan.Axis is null && dims.Length != 1)
+                throw NoDerivative(y);
+            int axis = scan.Axis is { } given ? given < 0 ? given + dims.Length : given : 0, inputs = y.OperandCount;
+            E init = y.OperandAt(inputs - 1);
+            // The body reads numbered inputs: the operands in their order, and the element before among them.
+            E Operand(int input) => y.OperandAt(input < scan.Carried ? input : input - 1);
+
+            var initDims = DimsOf(init).ToList();
+            if (initDims.Count > 0)
+                initDims.Insert(axis, 1);
+            var before = E.Shift(y, 1, axis, fill: initDims.Count == 0 ? init : E.Reshape(init, initDims.ToArray()));
+
+            var types = Enumerable.Range(0, inputs).Select(i => i == scan.Carried ? TypeOf(y) : TypeOf(Operand(i))).ToArray();
+            var factors = new ReversePass(scan.Body, Enumerable.Repeat(Shape.NewScalar(), inputs).ToArray(), types)
+                .Run(null, Enumerable.Range(0, inputs).Select(i => (E)E.Input(i)).ToArray(), isPartial: true);
+            E Factor(int input) => factors[input]?.BindArrays(new NDExprBindContext { KeepsLeaves = true, LeafRewrite = leaf => leaf is InputNode read ? read.Index == scan.Carried ? before : Operand(read.Index) : null });
+
+            E back = InFull(g, y), step = Factor(scan.Carried);
+            if (step is not null)
+            {
+                // From the end: the factor of the step that comes after, which is one place earlier there; behind the last there is none.
+                E later = ShapeOf(step).NDim == 0 ? step : E.Shift(E.Flip(InFull(step, y), axis), 1, axis, fill: 0.0);
+                back = E.Flip(E.Scan(E.Flip(back, axis) + later * E.Prev, 0.0, scan.Axis), axis);
+            }
+
+            for (int i = 0; i < inputs; i++)
+                if (i != scan.Carried && factors[i] is not null)
+                    Give(y, Operand(i), Times(back, Factor(i)));
+            if (step is not null && Reaches(init))
+            {
+                var first = E.Slice(Times(back, step), axis, 0, 1);
+                var kept = DimsOf(first).ToList();
+                kept.RemoveAt(axis);
+                Accumulate(init, InTypeOf(init, y, Unbroadcast(E.Reshape(first, kept.ToArray()), new Shape(kept.ToArray(), copy: false), ShapeOf(init))));
+            }
+        }
+
+    }
+}

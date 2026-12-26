@@ -56,7 +56,7 @@ namespace NumSharp
         ///     writes into it).</returns>
         /// <exception cref="ValueError">The order letter, the device, then an A / K order, each with NumPy's text; a negative
         ///     dimension is the allocation's (NumPy's <c>PyArray_NewFromDescr</c>), raised by the caller's allocation.</exception>
-        internal static Shape CreationLayout(Shape shape, char order, string device)
+        private static Shape CreationLayout(Shape shape, char order, string device)
         {
             // NumPy's argument parser converts the order letter (PyArray_OrderConverter) before the device
             // (PyArray_DeviceConverterOptional); the body then switches on C / F, refusing A and K. Each error therefore

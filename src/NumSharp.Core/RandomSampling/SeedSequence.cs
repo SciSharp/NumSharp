@@ -30,7 +30,7 @@ namespace NumSharp
         private const int XSHIFT = 16;               // uint32 itemsize*8 // 2
 
         /// <summary>NumPy's <c>DEFAULT_POOL_SIZE</c>: 4 words, a 128-bit pool (also the minimum).</summary>
-        internal const int DEFAULT_POOL_SIZE = 4;
+        public const int DEFAULT_POOL_SIZE = 4;
 
         private readonly uint[] _pool;
         private readonly object _entropy;
@@ -876,7 +876,7 @@ namespace NumSharp
         /// </summary>
         /// <param name="nWords">The word count (non-negative).</param>
         /// <returns>The words.</returns>
-        internal unsafe uint[] GenerateState(int nWords)
+        public unsafe uint[] GenerateState(int nWords)
         {
             var state = new uint[nWords];
             fixed (uint* p = state)
@@ -890,7 +890,7 @@ namespace NumSharp
         /// </summary>
         /// <param name="nWords">The word count (non-negative).</param>
         /// <returns>The words.</returns>
-        internal unsafe ulong[] GenerateState64(int nWords)
+        public unsafe ulong[] GenerateState64(int nWords)
         {
             var result = new ulong[nWords];
             fixed (ulong* p = result)

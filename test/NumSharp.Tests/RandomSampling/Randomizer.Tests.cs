@@ -49,7 +49,7 @@ namespace NumSharp.Tests.RandomSampling
             mt1.random_raw(new Shape(5)).array_equal(mt2.random_raw(new Shape(5))).Should().BeTrue();
         }
 
-        /// <summary>The internal key/position restore used by RandomState.set_state resumes exactly where the source was.</summary>
+        /// <summary>Restoring the saved MT19937 key and position resumes exactly where the source was.</summary>
         [TestMethod]
         public void SetState_RestoresExactState()
         {
@@ -68,7 +68,7 @@ namespace NumSharp.Tests.RandomSampling
 
             // Create new generator and restore state
             var mt2 = new MT19937(0);
-            mt2.SetState(key, pos);
+            CoreTestAccess.SetState(mt2, key, pos);
 
             mt2.NextDouble().Should().Be(expected);
         }

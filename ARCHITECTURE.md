@@ -312,7 +312,7 @@ Copy verbs deliberately break this coupled lifetime; view verbs deliberately pre
 | **P1** | Whole-array and NDIter-driven kernels coexist, including a generic inner-loop compiler under the historical `DirectILKernelGenerator` name. | [kernel directories](src/NumSharp.Core/Backends/Kernels/), [`DefaultEngine.ReductionOp.cs`](src/NumSharp.Core/Backends/Default/Math/DefaultEngine.ReductionOp.cs) | One semantic route per migrated operation; compatibility aliases/compiler placement are documented or renamed without obscuring the driving contract. |
 | **P1** | Without the OpenBLAS package, `cholesky`, `qr`, `svd`, the eigensolvers and `lstsq` (and what builds on them) raise: Core computes only the LU family managed. | [`IBlasBackend.cs`](src/NumSharp.Core/Backends/IBlasBackend.cs), [`OpenBlasBackend.cs`](src/NumSharp.Interop.OpenBLAS/OpenBlasBackend.cs) | Ship a suitable optional backend or make backend requirement and supported dtypes explicit in all public entry points/docs. |
 | **P2** | Engine selection has inert/inconsistent legacy surfaces (`np.BackendEngine`, default-engine `np.evaluate`). | [`np.cs`](src/NumSharp.Core/APIs/np.cs), [`np.evaluate.cs`](src/NumSharp.Core/APIs/np.evaluate.cs), [`BackendFactory.cs`](src/NumSharp.Core/Backends/BackendFactory.cs) | One documented selection rule with tests for existing arrays, views, static APIs, and concurrent backend decoration. |
-| **P2** | Generated website/API docs and historical plans can lag implementation. | [`docs/website-src`](docs/website-src/), [`docs/plans`](docs/plans/) | The authority order below is linked from focused docs; generated output is refreshed only from current source. |
+| **P2** | Generated website/API docs and historical plans can lag implementation. | [`docs/website-src`](docs/website-src/), [Archived plans](https://github.com/SciSharp/NumSharp/tree/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/) | The authority order below is linked from focused docs; generated output is refreshed only from current source. |
 
 This table is not a release promise. It is the order in which architecture risk should be reduced when choosing otherwise-equivalent work.
 
@@ -361,6 +361,8 @@ Use this order when documents disagree:
 4. Current focused design documents linked above for subsystem-specific contracts.
 5. Project/package READMEs for installation and public usage.
 6. Generated API/website output under `docs/website-src` and `docs/website`.
-7. `docs/plans`, handovers, issue snapshots, and release notes as historical or proposed context only.
+7. Historical plans, handovers, issue snapshots and release notes provide context for earlier decisions.
+
+Older source comments refer to `docs/plans/` and `docs/bugs/`. Read those paths in the [Journey 5 snapshot](https://github.com/SciSharp/NumSharp/tree/71cba496a9da318aff591c036a54d500ea765ddc/docs) or use `git show 71cba496:docs/plans/api-parameter-parity.md` with the path from the comment.
 
 A plan does not override verified current behavior. A generated document does not override its source. When code intentionally changes an architecture boundary, update this file and the relevant focused design in the same change.

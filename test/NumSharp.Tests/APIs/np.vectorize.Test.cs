@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using NumSharp.Tests.Utilities;
 
 namespace NumSharp.Tests.APIs
@@ -156,6 +157,101 @@ namespace NumSharp.Tests.APIs
                 .Should().Throw<InvalidOperationException>().WithMessage("*CallMany*");
         }
 
+        /// <summary>
+        ///     A function of several outputs runs once per element, in the memory order NumPy's ufunc visits, and all its outputs
+        ///     are laid out alike: the k-th element of each comes from the same call.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception when a call is missing, doubled or out of
+        ///     order.</exception>
+        /// <remarks>NumPy 2.5.4: <c>np.vectorize(f, otypes=[int, float])</c> with an f that returns its call's number and 10.5
+        ///     times it.</remarks>
+        [NDScoped]
+        [TestMethod]
+        public void Elementwise_MultiOutput_RunsOncePerElement_InMemoryOrder()
+        {
+            foreach (var (what, x, numbers, strides) in new (string, NDArray, long[], long[])[]
+                     {
+                         ("row-major", np.zeros(new Shape(2, 3)), new long[] { 1, 2, 3, 4, 5, 6 }, new long[] { 3, 1 }), ("column-major", np.asfortranarray(np.zeros(new Shape(2, 3))), new long[] { 1, 3, 5, 2, 4, 6 }, new long[] { 1, 2 }),
+                         ("transposed", np.zeros(new Shape(2, 3, 4)).transpose(new[] { 2, 0, 1 }), new long[] { 1, 5, 9, 13, 17, 21, 2, 6, 10, 14, 18, 22, 3, 7, 11, 15, 19, 23, 4, 8, 12, 16, 20, 24 }, new long[] { 1, 12, 4 }),
+                         ("one-dimensional", np.zeros(new Shape(4)), new long[] { 1, 2, 3, 4 }, new long[] { 1 }), ("0-d", NDArray.Scalar(1.0), new long[] { 1 }, new long[0]), ("empty", np.zeros(new Shape(0, 3)), new long[0], null),
+                     })
+            {
+                long calls = 0;
+                var r = np.vectorize((double _) => (++calls, calls * 10.5)).CallMany(x);
+                calls.Should().Be(x.size, "one call per element ({0})", what);
+                r[0].typecode.Should().Be(NPTypeCode.Int64);
+                r[1].typecode.Should().Be(NPTypeCode.Double);
+                r[0].flatten().ToArray<long>().Should().Equal(numbers, "the calls over a {0} array", what);
+                r[1].flatten().ToArray<double>().Should().Equal(numbers.Select(n => n * 10.5), "the second output of the same calls ({0})", what);
+                foreach (var output in r)
+                {
+                    output.shape.Should().Equal(x.shape, "{0}", what);
+                    output.flags.owndata.Should().BeTrue("each output is an array of its own ({0})", what);
+                    if (strides is not null)
+                        output.Shape.strides.Should().Equal(strides, "NumPy's layout of the outputs ({0})", what);
+                }
+            }
+
+            // operands that broadcast, one of them column-major beside a row
+            long call = 0;
+            var table = np.vectorize((double _, double _) => (++call, -call)).CallMany(np.zeros(new Shape(3, 1)), np.zeros(new Shape(4)));
+            table[1].flatten().ToArray<long>().Should().Equal(Enumerable.Range(1, 12).Select(n => -(long)n), "a column and a row");
+            call = 0;
+            var columns = np.vectorize((double _, double _) => (++call, -call)).CallMany(np.asfortranarray(np.zeros(new Shape(2, 3))), np.zeros(new Shape(3)));
+            columns[0].flatten().ToArray<long>().Should().Equal(new long[] { 1, 3, 5, 2, 4, 6 }, "a column-major array and a row");
+            columns[1].Shape.strides.Should().Equal(new long[] { 1, 2 });
+        }
+
+        /// <summary>
+        ///     Three outputs of different dtypes, up to four arguments or none, <c>otypes</c>, a delegate type of the caller's own,
+        ///     arrays that do not broadcast, and a function that throws.
+        /// </summary>
+        /// <exception cref="Exception">The assertion framework's failure exception when an output, a dtype or an error
+        ///     differs.</exception>
+        /// <exception cref="InvalidOperationException">What one of the functions throws; the test expects it from the
+        ///     call.</exception>
+        [NDScoped]
+        [TestMethod]
+        public void Elementwise_MultiOutput_Forms()
+        {
+            var x = np.array(new[] { 1, 2, 3 });
+            var r = np.vectorize((int v) => (v > 1, (byte)(v * 2), new System.Numerics.Complex(v, -v))).CallMany(x);
+            r[0].ToArray<bool>().Should().Equal(false, true, true);
+            r[1].ToArray<byte>().Should().Equal(new byte[] { 2, 4, 6 });
+            r[2].ToArray<System.Numerics.Complex>().Should().Equal(new System.Numerics.Complex(1, -1), new System.Numerics.Complex(2, -2), new System.Numerics.Complex(3, -3));
+
+            Func<int, int, int, int, (int, int)> sumAndProduct = (a, b, c, d) => (a + b + c + d, a * b * c * d);
+            var four = np.vectorize((Delegate)sumAndProduct).CallMany(x, 2, 3, 4);
+            four[0].ToArray<int>().Should().Equal(new[] { 10, 11, 12 });
+            four[1].ToArray<int>().Should().Equal(new[] { 24, 48, 72 });
+            Func<(int, double)> constants = () => (7, 2.5);
+            var none = np.vectorize((Delegate)constants).CallMany();
+            none.Select(o => o.ndim).Should().Equal(0, 0);
+            (none[0].GetInt32(), none[1].GetDouble()).Should().Be((7, 2.5));
+
+            Func<int, (int, double)> halves = v => (v, v + 0.75);
+            var cast = np.vectorize((Delegate)halves, new DType[] { np.float32, np.int64 }).CallMany(x);
+            cast[0].typecode.Should().Be(NPTypeCode.Single);
+            cast[1].ToArray<long>().Should().Equal(new long[] { 1, 2, 3 }, "otypes cast, as np.asanyarray(outputs, dtype) does");
+
+            var custom = np.vectorize((Delegate)new TwoOutputs(v => (v * 10, v * 100))).CallMany(x);
+            custom[1].ToArray<int>().Should().Equal(new[] { 100, 200, 300 }, "a delegate type of its own");
+
+            var pair = np.vectorize((int a, int b) => (a, b));
+            ((Action)(() => pair.CallMany(x, np.arange(4).astype(np.int32)))).Should().Throw<IncorrectShapeException>().WithMessage("operands could not be broadcast together with shapes (3,) (4,) ");
+            ((Action)(() => np.vectorize((int v) => v < 3 ? (v, v) : throw new InvalidOperationException("at three")).CallMany(x))).Should().ThrowExactly<InvalidOperationException>().WithMessage("at three");
+
+            // the wrapper inside its own function: each call has arrays of its own
+            Vectorized nested = null;
+            nested = np.vectorize((int v) => v == 0 ? (0, 0) : (v, nested.CallMany(np.array(new[] { v - 1 }))[1].GetInt32(0) + v));
+            nested.CallMany(np.array(new[] { 1, 2, 3, 4 }))[1].ToArray<int>().Should().Equal(new[] { 1, 3, 6, 10 }, "the sums up to each element");
+        }
+
+        /// <summary>A delegate type with two outputs.</summary>
+        /// <param name="v">The element.</param>
+        /// <returns>The outputs.</returns>
+        private delegate ValueTuple<int, int> TwoOutputs(int v);
+
         // ---- signature (gufunc) mode ----
 
         /// <summary>signature "(n)->()" reduces each 1-D slice: sum of each row of a (2,3) → [3 12].</summary>
@@ -306,6 +402,43 @@ namespace NumSharp.Tests.APIs
             var v = np.vectorize((NDArray a, NDArray b) => np.convolve(a, b), "(n),(m)->(k)");
             ((Action)(() => v.Call(np.zeros(new Shape(0, 4), np.float64), np.array(new[] { 1.0, 2.0 }))))
                 .Should().Throw<ValueError>().WithMessage("cannot call `vectorize` on size 0 inputs*");
+        }
+
+        /// <summary>
+        ///     Over a matrix every output is a matrix, of one output or several, whichever argument is one, and with <c>otypes</c>:
+        ///     NumPy's vectorize wraps a ufunc, whose outputs have the class of its arguments. The values are those over the plain
+        ///     array, in its memory order.
+        /// </summary>
+        /// <remarks>Expected classes and dtypes from NumPy 2.5.4: <c>np.vectorize(f)(np.matrix([[1., 2.], [3., 4.]]))</c>. The results
+        ///     were plain arrays while np.evaluate dropped the class.</remarks>
+        [NDScoped]
+        [TestMethod]
+        public void Elementwise_OverAMatrix_EveryOutputIsAMatrix()
+        {
+            NDArray a = np.array(new[,] { { 1.0, 2.0 }, { 3.0, 4.0 } }), m = np.asmatrix(a);
+            var one = np.vectorize((double v) => v * 2);
+            var cast = np.vectorize((double v) => v * 2, new DType[] { np.float32 });
+            var two = np.vectorize((Func<double, (double, long)>)(v => (v * 2, (long)v)));
+            var twoCast = np.vectorize((Func<double, (double, long)>)(v => (v * 2, (long)v)), new DType[] { np.float32, np.int32 });
+            var mixed = np.vectorize((Func<double, double, (double, long)>)((v, w) => (v * 2, (long)w)));
+
+            foreach (var (what, results, plain) in new (string, NDArray[], NDArray[])[]
+                     {
+                         ("one output", new[] { one(m) }, new[] { one(a) }),
+                         ("one output, otypes", new[] { cast(m) }, new[] { cast(a) }),
+                         ("two outputs", two.CallMany(m), two.CallMany(a)),
+                         ("two outputs, otypes", twoCast.CallMany(m), twoCast.CallMany(a)),
+                         ("a matrix among the arguments", mixed.CallMany(np.arange(2.0), m), mixed.CallMany(np.arange(2.0), a)),
+                         ("a transposed matrix", two.CallMany(np.asmatrix(a.T)), two.CallMany(a.T)),
+                     })
+                for (int k = 0; k < results.Length; k++)
+                {
+                    results[k].Should().BeOfType<NDMatrix>($"output {k} of {what}");
+                    results[k].dtype.Should().Be(plain[k].dtype, what);
+                    results[k].tobytes().Should().Equal(plain[k].tobytes(), $"the values of output {k} of {what}");
+                    results[k].flags.f_contiguous.Should().Be(plain[k].flags.f_contiguous, what);
+                    plain[k].Should().NotBeOfType<NDMatrix>(what);
+                }
         }
 
         /// <summary>A null delegate is rejected.</summary>

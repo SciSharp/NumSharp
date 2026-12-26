@@ -164,7 +164,7 @@ namespace NumSharp.Backends.Kernels
         /// </remarks>
         /// <param name="type">float32 or float64.</param>
         /// <returns>The block length in elements (8 or 16 on an AVX2 host for float64 / float32).</returns>
-        internal static int NumPyBroadcastSimdBlock(NPTypeCode type)
+        private static int NumPyBroadcastSimdBlock(NPTypeCode type)
             => type == NPTypeCode.Single ? s_numpyBroadcastBlockF32 : s_numpyBroadcastBlockF64;
 
         /// <summary>
@@ -343,7 +343,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="contiguous">True when both the array operand and the output are element-contiguous (stride == item size).</param>
         /// <param name="done">The label to branch to afterwards.</param>
         /// <exception cref="ArgumentException"><paramref name="resultType"/> is not float32/float64, or a stride local is missing for a strided call.</exception>
-        internal static void EmitBroadcastNaNRegion(
+        private static void EmitBroadcastNaNRegion(
             ILGenerator il, NPTypeCode resultType, LocalBuilder scalar,
             LocalBuilder arrayBase, NPTypeCode arrayType, LocalBuilder? arrayStride,
             LocalBuilder outBase, LocalBuilder? outStride,
@@ -590,7 +590,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="il">The IL stream (stack unchanged).</param>
         /// <param name="scalar">Local holding the broadcast value at the loop dtype.</param>
         /// <param name="nanPath">The label of the caller's <see cref="EmitBroadcastNaNRegion"/> block.</param>
-        internal static void EmitBranchIfNaN(ILGenerator il, LocalBuilder scalar, Label nanPath)
+        private static void EmitBranchIfNaN(ILGenerator il, LocalBuilder scalar, Label nanPath)
         {
             il.Emit(OpCodes.Ldloc, scalar);
             il.Emit(OpCodes.Ldloc, scalar);

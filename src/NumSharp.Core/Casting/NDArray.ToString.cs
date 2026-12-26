@@ -77,6 +77,13 @@ namespace NumSharp
             return s.ToString();
         }
 
+        /// <summary>
+        ///     Writes a char array as nested brackets, the last axis as one quoted run of characters: the text NumSharp has
+        ///     always printed for its Char dtype, which has no NumPy counterpart.
+        /// </summary>
+        /// <param name="s">The text built so far; the array's own is appended.</param>
+        /// <param name="flat">True puts the rows on one line (the <c>repr</c> form), false starts a line per row.</param>
+        /// <remarks>It calls itself once per row on a view of that row, and disposes the view.</remarks>
         private void PrettyPrintChar(StringBuilder s, bool flat = false)
         {
             if (Shape.IsScalar)
@@ -107,7 +114,8 @@ namespace NumSharp
 
             for (long i = 0; i < size; i++)
             {
-                var n_minus_one_dim_slice = this[i];
+                // One view per row, each holding a counted reference on the buffer: released before the next one.
+                using var n_minus_one_dim_slice = this[i];
                 n_minus_one_dim_slice.PrettyPrintChar(s, flat);
                 if (i < size - 1)
                 {

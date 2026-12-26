@@ -1,6 +1,8 @@
 using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
+using NumSharp.Backends.Kernels;
 using NumSharp.Utilities;
 
 // =============================================================================
@@ -62,7 +64,33 @@ namespace NumSharp.Backends
             long aStride0, long aStride1, long bStride0, long bStride1,
             long M, long N, long K)
         {
-            switch (result.typecode)
+            var code = result.typecode;
+            int size = result.dtypesize;
+            MatMulSameCore(code,
+                (byte*)left.Address + left.Shape.offset * size,
+                (byte*)right.Address + right.Shape.offset * size,
+                (byte*)result.Address + result.Shape.offset * size,
+                aStride0, aStride1, bStride0, bStride1, M, N, K, result.Shape.IsContiguous);
+            GC.KeepAlive(left);
+            GC.KeepAlive(right);
+            GC.KeepAlive(result);
+        }
+
+        // Both a single 2-D product and every core of a gufunc batch enter
+        // with the address of their logical [0,0] and strides in elements.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe void MatMulSameCore(
+            NPTypeCode code, void* left, void* right, void* result,
+            long aStride0, long aStride1, long bStride0, long bStride1,
+            long M, long N, long K, bool contiguous)
+        {
+            if (code is NPTypeCode.Single or NPTypeCode.Double && contiguous && DirectILKernelGenerator.Enabled)
+            {
+                MatMulSimd(code, left, right, result, aStride0, aStride1, bStride0, bStride1, M, N, K);
+                return;
+            }
+
+            switch (code)
             {
                 case NPTypeCode.Boolean:
                     RunBool(left, right, result, aStride0, aStride1, bStride0, bStride1, M, N, K);
@@ -103,7 +131,7 @@ namespace NumSharp.Backends
                     RunHalf(left, right, result, aStride0, aStride1, bStride0, bStride1, M, N, K);
                     break;
                 case NPTypeCode.Single:
-                    // Usually handled by the SIMD path in TryMatMulSimd — this
+                    // Usually handled by the SIMD path in MatMulSimd — this
                     // branch covers the rare fall-through (ILKernel disabled etc.).
                     RunSame<float>(left, right, result, aStride0, aStride1, bStride0, bStride1, M, N, K);
                     break;
@@ -118,33 +146,152 @@ namespace NumSharp.Backends
                     RunComplex(left, right, result, aStride0, aStride1, bStride0, bStride1, M, N, K);
                     break;
                 default:
-                    throw new NotSupportedException($"MatMul not supported for type {result.typecode}");
+                    throw new NotSupportedException($"MatMul not supported for type {code}");
             }
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void RunSame<T>(
-            NDArray left, NDArray right, NDArray result,
+            void* left, void* right, void* result,
             long aStride0, long aStride1, long bStride0, long bStride1,
             long M, long N, long K)
             where T : unmanaged, INumber<T>
         {
-            T* a = (T*)left.Address   + left.Shape.offset;
-            T* b = (T*)right.Address  + right.Shape.offset;
-            T* c = (T*)result.Address + result.Shape.offset;
+            T* a = (T*)left;
+            T* b = (T*)right;
+            T* c = (T*)result;
+            if (N == 1 && K > 0 && typeof(T) != typeof(float) && typeof(T) != typeof(double))
+            {
+                // A single column is one dot per row. Integer addition wraps in
+                // the result dtype, so the existing unrolled row kernel is exact.
+                // Char stores uint16 values and has no BCL vector representation.
+                if (typeof(T) == typeof(char))
+                    MatVecSame((ushort*)a, aStride0, aStride1, (ushort*)b, bStride0, (ushort*)c, M, K);
+                else
+                    MatVecSame(a, aStride0, aStride1, b, bStride0, c, M, K);
+                return;
+            }
+            if (M == 1 && K >= 16 && N > 1 && bStride0 == 1 && bStride1 != 1 &&
+                typeof(T) != typeof(float) && typeof(T) != typeof(double) && typeof(T) != typeof(decimal))
+            {
+                // NumPy's vector-matrix order reversal. Integer products wrap,
+                // so the existing row GEMV can read B's columns as its rows.
+                if (typeof(T) == typeof(char))
+                    MatVecSame((ushort*)b, bStride1, bStride0, (ushort*)a, aStride1, (ushort*)c, N, K);
+                else
+                    MatVecSame(b, bStride1, bStride0, a, aStride1, c, N, K);
+                return;
+            }
             new UnmanagedSpan<T>(c, M * N).Clear();
+            // Matmul uses the low bits of each integer product. The sign of
+            // the operands does not change those bits. Vectorize independent
+            // columns while keeping the original K walk and all row strides.
+            if (bStride1 == 1 && Vector256.IsHardwareAccelerated && DirectILKernelGenerator.Enabled)
+            {
+                if ((typeof(T) == typeof(int) || typeof(T) == typeof(uint)) && N >= Vector256<int>.Count)
+                {
+                    IntegerRows((int*)a, aStride0, aStride1, (int*)b, bStride0, (int*)c, M, N, K);
+                    return;
+                }
+                if ((typeof(T) == typeof(short) || typeof(T) == typeof(ushort) || typeof(T) == typeof(char)) &&
+                    N >= Vector256<short>.Count)
+                {
+                    IntegerRows((short*)a, aStride0, aStride1, (short*)b, bStride0, (short*)c, M, N, K);
+                    return;
+                }
+            }
             MatMulStridedSame(a, aStride0, aStride1, b, bStride0, bStride1, c, M, N, K);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe void IntegerRows<T>(T* a, long rowStep, long innerStep, T* b, long rightStep,
+            T* c, long rows, long cols, long depth) where T : unmanaged, IBinaryInteger<T>
+        {
+            for (long i = 0; i < rows; i++, a += rowStep, c += cols)
+            for (long k = 0; k < depth; k++)
+            {
+                T scalar = a[k * innerStep];
+                var factor = Vector256.Create(scalar);
+                T* right = b + k * rightStep;
+                long j = 0;
+                for (; j <= cols - Vector256<T>.Count; j += Vector256<T>.Count)
+                    (Vector256.Load(c + j) + factor * Vector256.Load(right + j)).Store(c + j);
+                for (; j < cols; j++)
+                    c[j] = unchecked(c[j] + scalar * right[j]);
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe void MatVecSame<T>(T* a, long rowStride, long columnStride,
+            T* x, long stride, T* result, long rows, long depth) where T : unmanaged, INumber<T>
+        {
+            // .NET 8 lowers byte and 64-bit Vector256 products to expensive
+            // lane emulation. One scalar dot per row is faster on that runtime.
+#if NET8_0
+            bool fastProduct = sizeof(T) == 2 || sizeof(T) == 4;
+#else
+            const bool fastProduct = true;
+#endif
+            if (fastProduct && Vector256.IsHardwareAccelerated && Vector256<T>.IsSupported && DirectILKernelGenerator.Enabled)
+            {
+                if (columnStride == 1 && stride == 1 && depth >= 4 * Vector256<T>.Count)
+                {
+                    DirectILKernelGenerator.GemvHelperSameType<T>(a, rowStride, x, result, rows, depth);
+                    return;
+                }
+                if (rowStride == 1 && SimdMatMul.TryColumnGemv(a, columnStride, x, stride, result, rows, depth))
+                    return;
+            }
+            for (long i = 0; i < rows; i++)
+                result[i] = DotValues(a + i * rowStride, x, columnStride, stride, depth);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void RunBool(
-            NDArray left, NDArray right, NDArray result,
+            void* left, void* right, void* result,
             long aStride0, long aStride1, long bStride0, long bStride1,
             long M, long N, long K)
         {
-            bool* a = (bool*)left.Address   + left.Shape.offset;
-            bool* b = (bool*)right.Address  + right.Shape.offset;
-            bool* c = (bool*)result.Address + result.Shape.offset;
+            bool* a = (bool*)left;
+            bool* b = (bool*)right;
+            bool* c = (bool*)result;
+            if (N == 1 && K > 0)
+            {
+                for (long i = 0; i < M; i++)
+                    c[i] = DotBoolValues(a + i * aStride0, b, aStride1, bStride0, K);
+                return;
+            }
+            // A true left element contributes an entire row of the
+            // right matrix. Stop a block once all its columns are true,
+            // just as BOOL_matmul_inner_noblas stops each scalar dot.
+            if (bStride1 == 1 && N >= 16 && K >= 8 && Vector128.IsHardwareAccelerated &&
+                DirectILKernelGenerator.Enabled)
+            {
+                for (long i = 0; i < M; i++)
+                {
+                    bool* row = a + i * aStride0;
+                    long first = 0;
+                    while (first < K && !row[first * aStride1]) first++;
+                    for (long j = 0; j < N; j += 16)
+                    {
+                        // The last vector may overlap its predecessor.
+                        // Both read only the original rows and agree on
+                        // the overlap. Neither runs beyond column N.
+                        long col = Math.Min(j, N - 16);
+                        var bits = Vector128<byte>.Zero;
+                        for (long k = first; k < K; k++)
+                        {
+                            if (!row[k * aStride1]) continue;
+                            bits |= Vector128.Load((byte*)b + k * bStride0 + col);
+                            if (!Vector128.EqualsAny(bits, Vector128<byte>.Zero)) break;
+                        }
+                        // A nonzero input byte need not be canonical.
+                        var zero = Vector128.Equals(bits, Vector128<byte>.Zero);
+                        (Vector128.Create((byte)1) & ~zero).Store((byte*)c + i * N + col);
+                    }
+                }
+                return;
+            }
             new UnmanagedSpan<bool>(c, M * N).Clear();
             MatMulStridedBool(a, aStride0, aStride1, b, bStride0, bStride1, c, M, N, K);
         }
@@ -157,17 +304,58 @@ namespace NumSharp.Backends
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void RunHalf(
-            NDArray left, NDArray right, NDArray result,
+            void* left, void* right, void* result,
             long aStride0, long aStride1, long bStride0, long bStride1,
             long M, long N, long K)
         {
-            Half* a = (Half*)left.Address   + left.Shape.offset;
-            Half* b = (Half*)right.Address  + right.Shape.offset;
-            Half* c = (Half*)result.Address + result.Shape.offset;
+            Half* a = (Half*)left;
+            Half* b = (Half*)right;
+            Half* c = (Half*)result;
+            if (N == 1 && K > 0)
+            {
+                for (long i = 0; i < M; i++)
+                    c[i] = DotHalfValues(a + i * aStride0, b, aStride1, bStride0, K);
+                return;
+            }
+            if (M == 1 && N >= 32 && K >= 8 && DirectILKernelGenerator.Enabled &&
+                System.Runtime.Intrinsics.X86.Avx2.IsSupported)
+            {
+                VecMatHalf(a, aStride1, b, bStride0, bStride1, c, N, K);
+                return;
+            }
             new UnmanagedSpan<Half>(c, M * N).Clear();
             if (M == 0 || N == 0 || K == 0)
                 return;                       // k == 0 is the empty sum: the cleared C is the answer
             MatMulStridedHalf(a, aStride0, aStride1, b, bStride0, bStride1, c, M, N, K);
+        }
+
+        // One lane per output column. Widen the left factor once per eight
+        // columns and preserve HALF_dot's sequential float32 accumulation.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe void VecMatHalf(Half* x, long inc, Half* b, long row, long col, Half* y, long n, long k)
+        {
+            long j = 0;
+            for (; j <= n - 8; j += 8)
+            {
+                var sum = Vector256<float>.Zero;
+                ushort* q = (ushort*)(b + j * col);
+                for (long i = 0; i < k; i++, q += row)
+                {
+                    var bits = col == 1 ? Vector128.Load(q) :
+                        Vector128.Create(q[0], q[col], q[2 * col], q[3 * col], q[4 * col], q[5 * col], q[6 * col], q[7 * col]);
+                    var factor = Vector256.Create((float)x[i * inc]);
+                    sum += factor * DirectILKernelGenerator.HalfWiden8V(bits);
+                }
+                for (int lane = 0; lane < 8; lane++)
+                {
+                    float value = sum[lane];
+                    if (float.IsNaN(value))
+                        value = NDHalfDot.Sum(x, inc, b + (j + lane) * col, row, k);
+                    y[j + lane] = (Half)value;
+                }
+            }
+            for (; j < n; j++)
+                y[j] = DotHalfValues(x, b + j * col, inc, row, k);
         }
 
         /// <summary>
@@ -227,20 +415,26 @@ namespace NumSharp.Backends
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void RunComplex(
-            NDArray left, NDArray right, NDArray result,
+            void* left, void* right, void* result,
             long aStride0, long aStride1, long bStride0, long bStride1,
             long M, long N, long K)
         {
-            Complex* a = (Complex*)left.Address   + left.Shape.offset;
-            Complex* b = (Complex*)right.Address  + right.Shape.offset;
-            Complex* c = (Complex*)result.Address + result.Shape.offset;
+            Complex* a = (Complex*)left;
+            Complex* b = (Complex*)right;
+            Complex* c = (Complex*)result;
+            if (N == 1 && K > 0)
+            {
+                for (long i = 0; i < M; i++)
+                    c[i] = DotValues(a + i * aStride0, b, aStride1, bStride0, K);
+                return;
+            }
             new UnmanagedSpan<Complex>(c, M * N).Clear();
             MatMulStridedComplex(a, aStride0, aStride1, b, bStride0, bStride1, c, M, N, K);
         }
 
         /// <summary>
-        /// Stride-native same-type Complex GEMM. Mirrors MatMulStridedSame but uses
-        /// Complex's built-in arithmetic operators (no INumber&lt;Complex&gt; in .NET).
+        /// Stride-native same-type Complex GEMM. Mirrors MatMulStridedSame (no INumber&lt;Complex&gt; in .NET), with NumPy's textbook
+        /// product: <see cref="NDComplexMath.TextbookMultiply"/>, which is the same on every runtime.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe void MatMulStridedComplex(
@@ -259,7 +453,7 @@ namespace NumSharp.Backends
                         Complex aik = A[aRowBase + k * aStride1];
                         Complex* bRow = B + k * bStride0;
                         for (long j = 0; j < N; j++)
-                            cRow[j] += aik * bRow[j];
+                            cRow[j] += NDComplexMath.TextbookMultiply(aik, bRow[j]);
                     }
                 }
             }
@@ -274,7 +468,7 @@ namespace NumSharp.Backends
                         Complex aik = A[aRowBase + k * aStride1];
                         long bRowBase = k * bStride0;
                         for (long j = 0; j < N; j++)
-                            cRow[j] += aik * B[bRowBase + j * bStride1];
+                            cRow[j] += NDComplexMath.TextbookMultiply(aik, B[bRowBase + j * bStride1]);
                     }
                 }
             }
@@ -575,7 +769,8 @@ namespace NumSharp.Backends
                 case NPTypeCode.Int32:   return ((int*)basePtr)[idx];
                 case NPTypeCode.UInt32:  return ((uint*)basePtr)[idx];
                 case NPTypeCode.Int64:   return ((long*)basePtr)[idx];
-                case NPTypeCode.UInt64:  return ((ulong*)basePtr)[idx];
+                // Rounded once like NumPy's cast: .NET 8's own (double)ulong rounds twice from 2^63 on.
+                case NPTypeCode.UInt64:  return Converts.ToDouble(((ulong*)basePtr)[idx]);
                 case NPTypeCode.Char:    return ((char*)basePtr)[idx];
                 case NPTypeCode.Half:    return (double)((Half*)basePtr)[idx];
                 case NPTypeCode.Single:  return ((float*)basePtr)[idx];
@@ -603,7 +798,7 @@ namespace NumSharp.Backends
                 case NPTypeCode.Int32:   return new Complex(((int*)basePtr)[idx], 0);
                 case NPTypeCode.UInt32:  return new Complex(((uint*)basePtr)[idx], 0);
                 case NPTypeCode.Int64:   return new Complex(((long*)basePtr)[idx], 0);
-                case NPTypeCode.UInt64:  return new Complex(((ulong*)basePtr)[idx], 0);
+                case NPTypeCode.UInt64:  return new Complex(Converts.ToDouble(((ulong*)basePtr)[idx]), 0);   // once, as above
                 case NPTypeCode.Char:    return new Complex(((char*)basePtr)[idx], 0);
                 case NPTypeCode.Half:    return new Complex((double)((Half*)basePtr)[idx], 0);
                 case NPTypeCode.Single:  return new Complex(((float*)basePtr)[idx], 0);
@@ -647,12 +842,12 @@ namespace NumSharp.Backends
                         if (bStride1 == 1)
                         {
                             for (long j = 0; j < N; j++)
-                                acc[j] += aik * ReadAsComplex(bBase, bTc, bRowBase + j);
+                                acc[j] += NDComplexMath.TextbookMultiply(aik, ReadAsComplex(bBase, bTc, bRowBase + j));
                         }
                         else
                         {
                             for (long j = 0; j < N; j++)
-                                acc[j] += aik * ReadAsComplex(bBase, bTc, bRowBase + j * bStride1);
+                                acc[j] += NDComplexMath.TextbookMultiply(aik, ReadAsComplex(bBase, bTc, bRowBase + j * bStride1));
                         }
                     }
 

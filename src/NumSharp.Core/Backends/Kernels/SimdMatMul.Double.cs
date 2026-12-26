@@ -80,6 +80,34 @@ namespace NumSharp.Backends.Kernels
             if (M == 0 || N == 0 || K == 0)
                 return;
 
+            bool small = M <= BLOCKING_THRESHOLD && N <= BLOCKING_THRESHOLD && K <= BLOCKING_THRESHOLD;
+
+            // The panels compute what the routes below do, at the registers' full width. Those round every product of a very small product
+            // whose right operand has no adjacent rows, and fuse whole groups of four columns everywhere else.
+            if (PanelsServe(M, N, K, bStride1 == 1, 4))
+            {
+                bool rounds = !Fma.IsSupported || (bStride1 != 1 && small && M * N * K < SCALAR_FALLBACK_MAX_WORK);
+                if (TryPanels(false, (byte*)A, (nint)aStride0 * sizeof(double), (nint)aStride1 * sizeof(double),
+                        (byte*)B, (nint)bStride0 * sizeof(double), (nint)bStride1 * sizeof(double), (byte*)C, M, N, K, rounds ? 0 : N & -4L))
+                    return;
+                // A number that isn't finite: the routes below decide which NaN survives.
+                new UnmanagedSpan<double>(C, M * N).Clear();
+            }
+
+            // For a cache-sized problem the old vectorized IKJ path fuses
+            // groups of four columns. Use packed FMA only on full 8x8 tiles
+            // there, leaving the scalar tails and exceptional values alone.
+            bool fullTiles = M % MR == 0 && N % NR_D == 0;
+            if (Fma.IsSupported && (small ? fullTiles : Avx512F.IsSupported) &&
+                M >= 32 && N >= 32 && K >= 32 && N * K >= 8192 &&
+                aStride1 == 1 && aStride0 == K && bStride1 == 1 && bStride0 == N &&
+                SafeForPackedDouble(A, M * K) && SafeForPackedDouble(B, N * K))
+            {
+                MatMulDoubleBlockedStrided(A, aStride0, aStride1, B, bStride0, bStride1, C, M, N, K,
+                    wide: Avx512F.IsSupported);
+                return;
+            }
+
             // gevm (M == 1): route the single-output-row product to the per-k SIMD daxpy
             // (SimpleStrided) instead of packing panels; needs B's inner axis contiguous for
             // the vectorised daxpy. Small M == 1 already lands here, so only large M == 1 moves
@@ -88,11 +116,203 @@ namespace NumSharp.Backends.Kernels
                  && (bStride1 == 1 || M * N * K < SCALAR_FALLBACK_MAX_WORK))
                 || (M == 1 && bStride1 == 1))
             {
+                if (M == 1 && bStride1 == 1 && N >= 16 && K >= 8 && Fma.IsSupported)
+                {
+                    if (TryRowGevm(A, aStride1, B, bStride0, C, N, K)) return;
+                    new UnmanagedSpan<double>(C, N).Clear();
+                }
+                if (Fma.IsSupported && small && M >= 4 && N >= 8 && K >= 8 &&
+                    aStride1 == 1 && aStride0 == K && bStride1 == 1 && bStride0 == N &&
+                    SafeForPackedDouble(A, M * K) && SafeForPackedDouble(B, K * N))
+                {
+                    SmallDense(A, B, C, (int)M, (int)N, (int)K);
+                    return;
+                }
                 MatMulDoubleSimpleStrided(A, aStride0, aStride1, B, bStride0, bStride1, C, M, N, K);
                 return;
             }
 
+            if (M == 1 && N >= 4 && bStride1 is -1 or 0 or 2 && Avx2.IsSupported && Fma.IsSupported)
+            {
+                if (TryStridedGevm(A, aStride1, B, bStride0, bStride1, C, N, K)) return;
+                new UnmanagedSpan<double>(C, N).Clear();
+            }
+            else if (M == 1 && bStride0 == 1 && N >= 4 && K >= 4 && Fma.IsSupported)
+            {
+                if (TryColumnGevm(A, aStride1, B, bStride1, C, N, K))
+                    return;
+                // Discard partial accumulations before the original NaN path.
+                new UnmanagedSpan<double>(C, N).Clear();
+            }
+
             MatMulDoubleBlockedStrided(A, aStride0, aStride1, B, bStride0, bStride1, C, M, N, K);
+        }
+
+        // Direct 4-by-8 product for small dense matrices. These rows
+        // fit in cache without packing. Accumulate in increasing k, with
+        // the same fused groups of four columns as the simple loop.
+        // The last block may overlap a previous one. Each block starts
+        // from zero and writes to an independent destination.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe void SmallDense(double* a, double* b, double* c, int m, int n, int depth)
+        {
+            int complete = n & -4;
+            for (int i = 0; i < m; i += 4)
+            {
+                int row = Math.Min(i, m - 4);
+                double* left = a + row * depth;
+                double* output = c + row * n;
+                for (int j = 0; j < complete; j += 8)
+                {
+                    int col = Math.Min(j, complete - 8);
+                    double* right = b + col;
+                    var p0 = Vector256<double>.Zero;
+                    var p1 = p0;
+                    var p2 = p0;
+                    var p3 = p0;
+                    var p4 = p0;
+                    var p5 = p0;
+                    var p6 = p0;
+                    var p7 = p0;
+                    for (int k = 0; k < depth; k++, right += n)
+                    {
+                        var lo = Vector256.Load(right);
+                        var hi = Vector256.Load(right + 4);
+                        var x = Vector256.Create(left[k]);
+                        p0 = Fma.MultiplyAdd(x, lo, p0);
+                        p1 = Fma.MultiplyAdd(x, hi, p1);
+                        x = Vector256.Create(left[k + depth]);
+                        p2 = Fma.MultiplyAdd(x, lo, p2);
+                        p3 = Fma.MultiplyAdd(x, hi, p3);
+                        x = Vector256.Create(left[k + 2 * depth]);
+                        p4 = Fma.MultiplyAdd(x, lo, p4);
+                        p5 = Fma.MultiplyAdd(x, hi, p5);
+                        x = Vector256.Create(left[k + 3 * depth]);
+                        p6 = Fma.MultiplyAdd(x, lo, p6);
+                        p7 = Fma.MultiplyAdd(x, hi, p7);
+                    }
+                    double* dst = output + col;
+                    p0.Store(dst);
+                    p1.Store(dst + 4);
+                    p2.Store(dst + n);
+                    p3.Store(dst + n + 4);
+                    p4.Store(dst + 2 * n);
+                    p5.Store(dst + 2 * n + 4);
+                    p6.Store(dst + 3 * n);
+                    p7.Store(dst + 3 * n + 4);
+                }
+                if (n != complete)
+                {
+                    // The original scalar suffix rounds the product before
+                    // adding. Load the last four elements and store only
+                    // the suffix, which has between one and three columns.
+                    double* right = b + n - 4;
+                    var s0 = Vector256<double>.Zero;
+                    var s1 = s0;
+                    var s2 = s0;
+                    var s3 = s0;
+                    for (int k = 0; k < depth; k++, right += n)
+                    {
+                        var r = Vector256.Load(right);
+                        s0 += Vector256.Create(left[k]) * r;
+                        s1 += Vector256.Create(left[k + depth]) * r;
+                        s2 += Vector256.Create(left[k + 2 * depth]) * r;
+                        s3 += Vector256.Create(left[k + 3 * depth]) * r;
+                    }
+                    var mask = Vector256.LessThan(Vector256.Create(3d, 2d, 1d, 0d), Vector256.Create((double)(n - complete)));
+                    double* dst = output + n - 4;
+                    Avx.MaskStore(dst, mask, s0);
+                    Avx.MaskStore(dst + n, mask, s1);
+                    Avx.MaskStore(dst + 2 * n, mask, s2);
+                    Avx.MaskStore(dst + 3 * n, mask, s3);
+                }
+            }
+        }
+
+        // Each broadcast of the packed left operand feeds two
+        // independent panels. The 16 accumulators fit in AVX-512's
+        // register file. Each lane keeps the original k order.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe void Microkernel8x16Wide(double* a, double* b, double* c, long stride, int depth)
+        {
+            double* b1 = b + depth * NR_D;
+            var p0 = Vector512.Load(c + 0 * stride);
+            var q0 = Vector512.Load(c + 0 * stride + NR_D);
+            var p1 = Vector512.Load(c + 1 * stride);
+            var q1 = Vector512.Load(c + 1 * stride + NR_D);
+            var p2 = Vector512.Load(c + 2 * stride);
+            var q2 = Vector512.Load(c + 2 * stride + NR_D);
+            var p3 = Vector512.Load(c + 3 * stride);
+            var q3 = Vector512.Load(c + 3 * stride + NR_D);
+            var p4 = Vector512.Load(c + 4 * stride);
+            var q4 = Vector512.Load(c + 4 * stride + NR_D);
+            var p5 = Vector512.Load(c + 5 * stride);
+            var q5 = Vector512.Load(c + 5 * stride + NR_D);
+            var p6 = Vector512.Load(c + 6 * stride);
+            var q6 = Vector512.Load(c + 6 * stride + NR_D);
+            var p7 = Vector512.Load(c + 7 * stride);
+            var q7 = Vector512.Load(c + 7 * stride + NR_D);
+            for (int k = 0; k < depth; k++, a += MR, b += NR_D, b1 += NR_D)
+            {
+                var lo = Vector512.Load(b);
+                var hi = Vector512.Load(b1);
+                var x = Vector512.Create(a[0]);
+                p0 = Avx512F.FusedMultiplyAdd(x, lo, p0);
+                q0 = Avx512F.FusedMultiplyAdd(x, hi, q0);
+                x = Vector512.Create(a[1]);
+                p1 = Avx512F.FusedMultiplyAdd(x, lo, p1);
+                q1 = Avx512F.FusedMultiplyAdd(x, hi, q1);
+                x = Vector512.Create(a[2]);
+                p2 = Avx512F.FusedMultiplyAdd(x, lo, p2);
+                q2 = Avx512F.FusedMultiplyAdd(x, hi, q2);
+                x = Vector512.Create(a[3]);
+                p3 = Avx512F.FusedMultiplyAdd(x, lo, p3);
+                q3 = Avx512F.FusedMultiplyAdd(x, hi, q3);
+                x = Vector512.Create(a[4]);
+                p4 = Avx512F.FusedMultiplyAdd(x, lo, p4);
+                q4 = Avx512F.FusedMultiplyAdd(x, hi, q4);
+                x = Vector512.Create(a[5]);
+                p5 = Avx512F.FusedMultiplyAdd(x, lo, p5);
+                q5 = Avx512F.FusedMultiplyAdd(x, hi, q5);
+                x = Vector512.Create(a[6]);
+                p6 = Avx512F.FusedMultiplyAdd(x, lo, p6);
+                q6 = Avx512F.FusedMultiplyAdd(x, hi, q6);
+                x = Vector512.Create(a[7]);
+                p7 = Avx512F.FusedMultiplyAdd(x, lo, p7);
+                q7 = Avx512F.FusedMultiplyAdd(x, hi, q7);
+            }
+            p0.Store(c + 0 * stride);
+            q0.Store(c + 0 * stride + NR_D);
+            p1.Store(c + 1 * stride);
+            q1.Store(c + 1 * stride + NR_D);
+            p2.Store(c + 2 * stride);
+            q2.Store(c + 2 * stride + NR_D);
+            p3.Store(c + 3 * stride);
+            q3.Store(c + 3 * stride + NR_D);
+            p4.Store(c + 4 * stride);
+            q4.Store(c + 4 * stride + NR_D);
+            p5.Store(c + 5 * stride);
+            q5.Store(c + 5 * stride + NR_D);
+            p6.Store(c + 6 * stride);
+            q6.Store(c + 6 * stride + NR_D);
+            p7.Store(c + 7 * stride);
+            q7.Store(c + 7 * stride + NR_D);
+        }
+
+        private static unsafe bool SafeForPackedDouble(double* values, long length)
+        {
+            // Reject nonfinite inputs and leave room even for a long
+            // reduction. This keeps the original NaN payload selection.
+            const double limit = 1e140;
+            var bound = Vector256.Create(limit);
+            long i = 0;
+            for (; i <= length - Vector256<double>.Count; i += Vector256<double>.Count)
+                if (!Vector256.LessThanAll(Vector256.Abs(Vector256.Load(values + i)), bound))
+                    return false;
+            for (; i < length; i++)
+                if (!(Math.Abs(values[i]) < limit))
+                    return false;
+            return true;
         }
 
         // =====================================================================
@@ -167,7 +387,7 @@ namespace NumSharp.Backends.Kernels
         private static unsafe void MatMulDoubleBlockedStrided(
             double* A, long aStride0, long aStride1,
             double* B, long bStride0, long bStride1,
-            double* C, long M, long N, long K)
+            double* C, long M, long N, long K, bool wide = false)
         {
             long numNPanels = (N + NR_D - 1) / NR_D;
 
@@ -198,7 +418,14 @@ namespace NumSharp.Backends.Kernels
                                 int nr = (int)Math.Min(NR_D, N - jp);
                                 double* bPanel = packB + (jp / NR_D) * kc * NR_D;
 
-                                if (mr == MR && nr == NR_D)
+                                if (wide && mr == MR && N - jp >= 2 * NR_D)
+                                {
+                                    Microkernel8x16Wide(aPanel, bPanel, C + (i0 + ip) * N + jp, N, kc);
+                                    jp += NR_D;
+                                }
+                                else if (wide && mr == MR && nr == NR_D)
+                                    Microkernel8x8Wide(aPanel, bPanel, C + (i0 + ip) * N + jp, N, kc);
+                                else if (mr == MR && nr == NR_D)
                                     Microkernel8x8Packed(aPanel, bPanel, C, N, i0 + ip, jp, kc);
                                 else
                                     MicrokernelGenericDoublePacked(aPanel, bPanel, C, N, i0 + ip, jp, kc, mr, nr);
@@ -354,6 +581,41 @@ namespace NumSharp.Backends.Kernels
         // =====================================================================
         // Micro-kernels
         // =====================================================================
+
+        // One packed B row fits in a single register. Each output lane
+        // takes exactly one FMA per k in the order used by the AVX2 loop.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe void Microkernel8x8Wide(double* a, double* b, double* c, long stride, int depth)
+        {
+            var r0 = Vector512.Load(c + 0 * stride);
+            var r1 = Vector512.Load(c + 1 * stride);
+            var r2 = Vector512.Load(c + 2 * stride);
+            var r3 = Vector512.Load(c + 3 * stride);
+            var r4 = Vector512.Load(c + 4 * stride);
+            var r5 = Vector512.Load(c + 5 * stride);
+            var r6 = Vector512.Load(c + 6 * stride);
+            var r7 = Vector512.Load(c + 7 * stride);
+            for (int k = 0; k < depth; k++, a += MR, b += NR_D)
+            {
+                var right = Vector512.Load(b);
+                r0 = Avx512F.FusedMultiplyAdd(Vector512.Create(a[0]), right, r0);
+                r1 = Avx512F.FusedMultiplyAdd(Vector512.Create(a[1]), right, r1);
+                r2 = Avx512F.FusedMultiplyAdd(Vector512.Create(a[2]), right, r2);
+                r3 = Avx512F.FusedMultiplyAdd(Vector512.Create(a[3]), right, r3);
+                r4 = Avx512F.FusedMultiplyAdd(Vector512.Create(a[4]), right, r4);
+                r5 = Avx512F.FusedMultiplyAdd(Vector512.Create(a[5]), right, r5);
+                r6 = Avx512F.FusedMultiplyAdd(Vector512.Create(a[6]), right, r6);
+                r7 = Avx512F.FusedMultiplyAdd(Vector512.Create(a[7]), right, r7);
+            }
+            r0.Store(c + 0 * stride);
+            r1.Store(c + 1 * stride);
+            r2.Store(c + 2 * stride);
+            r3.Store(c + 3 * stride);
+            r4.Store(c + 4 * stride);
+            r5.Store(c + 5 * stride);
+            r6.Store(c + 6 * stride);
+            r7.Store(c + 7 * stride);
+        }
 
         /// <summary>
         /// 8x8 double micro-kernel with full panel packing and k-loop unrolling.

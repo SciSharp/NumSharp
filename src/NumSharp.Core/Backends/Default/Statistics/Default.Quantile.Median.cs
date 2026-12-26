@@ -169,7 +169,7 @@ namespace NumSharp.Backends
         /// <returns>True when the call takes <see cref="ThrowMedianIntoTextOut"/>.</returns>
         /// <remarks>Also read by <c>np.median</c>'s <c>numpy.char.chararray</c> rule (<see cref="MedianOfChararray"/>), whose
         ///     closing mean meets the same out.</remarks>
-        internal static bool MedianSumsIntoText(NDArray a, NDArray @out)
+        private static bool MedianSumsIntoText(NDArray a, NDArray @out)
         {
             if (@out is null || !Backends.Strings.NDStringUfuncs.IsText(@out) || Backends.Strings.NDStringUfuncs.IsVString(a))
                 return false;
@@ -304,7 +304,7 @@ namespace NumSharp.Backends
         /// <exception cref="IndexError">keepdims with an <paramref name="out"/> NumPy cannot index (thrown here).</exception>
         /// <exception cref="IncorrectShapeException">Several reduced axes beside a kept axis of length 0 (the merge
         ///     reshape, thrown here).</exception>
-        internal Exception MedianOfChararray(NDArray a, int[] axes, NDArray @out, bool overwrite_input, bool keepdims)
+        private Exception MedianOfChararray(NDArray a, int[] axes, NDArray @out, bool overwrite_input, bool keepdims)
         {
             int nd = a.ndim;
             // _ureduce's prologue, the quantile family's one copy (DefaultEngine.UReduce): `axis = normalize_axis_tuple(axis,

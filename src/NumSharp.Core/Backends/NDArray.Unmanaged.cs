@@ -57,7 +57,7 @@ namespace NumSharp
             ///     Set: Replace internal storage by calling <see cref="IStorage.ReplaceData(System.Array)"/>
             /// </summary>
             /// <remarks>Setting does not replace internal storage array.</remarks>
-            internal IArraySlice Array
+            private IArraySlice Array
             {
                 get
                 {

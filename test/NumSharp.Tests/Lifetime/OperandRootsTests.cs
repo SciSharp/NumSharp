@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
-using System.Reflection.Emit;
 using NumSharp.Backends;
 using NumSharp.Backends.Iteration;
 
@@ -24,17 +23,13 @@ namespace NumSharp.Tests.Lifetime
     ///     (the weave runs in both configurations).
     ///     </para>
     ///     <para>
-    ///     <b>How calls are read.</b> <see cref="CalledMethods"/> walks a method's IL with the <see cref="OpCodes"/> operand
-    ///     table and resolves every call operand through <see cref="Module.ResolveMethod(int, Type[], Type[])"/>.
+    ///     <b>How calls are read.</b> <see cref="IlReader"/> walks a method's IL and resolves every call operand in the method's
+    ///     generic context.
     ///     </para>
     /// </remarks>
     [TestClass]
     public class OperandRootsTests
     {
-        /// <summary>Every declared method and constructor, any visibility, static or instance.</summary>
-        private const BindingFlags Declared = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static |
-                                              BindingFlags.Instance | BindingFlags.DeclaredOnly;
-
         /// <summary>
         ///     The library-wide invariant: a method that opens an NDScope (woven from <see cref="NDScopedAttribute"/>, or a
         ///     hand-written <c>NDScope.Open()</c>) and takes an NDArray parameter roots it — its body calls
@@ -55,7 +50,7 @@ namespace NumSharp.Tests.Lifetime
                 scoped++;
                 bool takesArray = m.GetParameters().Any(p => !p.ParameterType.IsByRef && typeof(NDArray).IsAssignableFrom(p.ParameterType));
                 if (takesArray && !calls.Any(IsAnchor))
-                    unrooted.Add(Describe(m));
+                    unrooted.Add(IlReader.Describe(m));
             }
 
             // About 600 methods open a scope (2026-10-09); far fewer means the scan stopped seeing them.
@@ -71,7 +66,7 @@ namespace NumSharp.Tests.Lifetime
         {
             var anchored = AllMethods().Where(m => m.IsDefined(typeof(NDAnchoredAttribute), inherit: false)).ToList();
             Assert.IsTrue(anchored.Count >= 10, $"only {anchored.Count} [NDAnchored] methods found");
-            var unrooted = anchored.Where(m => !CalledMethods(m).Any(IsAnchor)).Select(Describe).ToList();
+            var unrooted = anchored.Where(m => !CalledMethods(m).Any(IsAnchor)).Select(IlReader.Describe).ToList();
             Assert.AreEqual(0, unrooted.Count, "[NDAnchored] methods without roots:\n  " + string.Join("\n  ", unrooted));
         }
 
@@ -152,7 +147,7 @@ namespace NumSharp.Tests.Lifetime
                 _ => throw new AssertFailedException($"unknown owner {owner}")
             };
             var wanted = signature.Length == 0 ? Array.Empty<string>() : signature.Split(',');
-            var hits = type.GetMethods(Declared)
+            var hits = type.GetMethods(IlReader.Declared)
                 .Where(m => m.Name == name && m.GetParameters().Select(p => p.ParameterType.Name).SequenceEqual(wanted))
                 .ToList();
             // A generic twin with the same parameter list (StringArraySlice.GetIndex<T>(long), which only throws) loses to
@@ -168,132 +163,21 @@ namespace NumSharp.Tests.Lifetime
 
         /// <summary>Every method and constructor with a body declared in NumSharp.Core, the NDScope type itself excluded.</summary>
         /// <returns>The methods (types that fail to load are skipped).</returns>
-        private static IEnumerable<MethodBase> AllMethods()
-        {
-            Type[] types;
-            try
-            {
-                types = typeof(NDArray).Assembly.GetTypes();
-            }
-            catch (ReflectionTypeLoadException e)
-            {
-                types = e.Types.Where(t => t != null).ToArray();
-            }
-
-            foreach (var t in types)
-            {
-                if (t == typeof(NDScope))
-                    continue;
-                foreach (var m in t.GetMethods(Declared).Cast<MethodBase>().Concat(t.GetConstructors(Declared)))
-                    if (!m.IsAbstract)
-                        yield return m;
-            }
-        }
+        private static IEnumerable<MethodBase> AllMethods() => IlReader.Methods(typeof(NDArray).Assembly).Where(m => m.DeclaringType != typeof(NDScope));
 
         /// <summary>Whether <paramref name="m"/> is <see cref="NDScope.Anchor"/>.</summary>
         /// <param name="m">A called method.</param>
         /// <returns>True for the anchor.</returns>
         private static bool IsAnchor(MethodBase m) => m.DeclaringType == typeof(NDScope) && m.Name == nameof(NDScope.Anchor);
 
-        /// <summary>The method's name with its declaring type and parameter types, for messages.</summary>
-        /// <param name="m">The method.</param>
-        /// <returns>The description.</returns>
-        private static string Describe(MethodBase m)
-            => $"{m.DeclaringType?.FullName}.{m.Name}({string.Join(", ", m.GetParameters().Select(p => p.ParameterType.Name))})";
-
-        /// <summary>One-byte opcodes by value.</summary>
-        private static readonly OpCode[] OneByte = new OpCode[0x100];
-
-        /// <summary>Two-byte (<c>0xFE</c>-prefixed) opcodes by their second byte.</summary>
-        private static readonly OpCode[] TwoByte = new OpCode[0x100];
-
-        /// <summary>Fills the opcode tables from <see cref="OpCodes"/>.</summary>
-        static OperandRootsTests()
-        {
-            foreach (var f in typeof(OpCodes).GetFields(BindingFlags.Public | BindingFlags.Static))
-            {
-                if (f.GetValue(null) is not OpCode op)
-                    continue;
-                ushort v = unchecked((ushort)op.Value);
-                if (v < 0x100)
-                    OneByte[v] = op;
-                else if ((v & 0xFF00) == 0xFE00)
-                    TwoByte[v & 0xFF] = op;
-            }
-        }
-
         /// <summary>
         ///     The methods <paramref name="m"/>'s IL calls (<c>call</c>, <c>callvirt</c>, <c>newobj</c>, <c>ldftn</c>: every
-        ///     <c>InlineMethod</c> operand), resolved in its generic context. Operands that do not resolve are skipped.
+        ///     <c>InlineMethod</c> operand), resolved in its generic context. Operands that do not resolve are skipped: a call to
+        ///     NDScope always resolves.
         /// </summary>
         /// <param name="m">A method with a body.</param>
         /// <returns>The called methods, in IL order (empty without a body).</returns>
         private static List<MethodBase> CalledMethods(MethodBase m)
-        {
-            var result = new List<MethodBase>();
-            byte[] il;
-            try
-            {
-                il = m.GetMethodBody()?.GetILAsByteArray();
-            }
-            catch (Exception)
-            {
-                return result; // a body the runtime cannot hand out (a dynamic or extern method) calls nothing we can read
-            }
-
-            if (il == null)
-                return result;
-            var typeArgs = m.DeclaringType is { IsGenericType: true } dt ? dt.GetGenericArguments() : null;
-            var methodArgs = m.IsGenericMethod ? m.GetGenericArguments() : null;
-
-            int pos = 0;
-            while (pos < il.Length)
-            {
-                byte b = il[pos++];
-                OpCode op = b == 0xFE ? TwoByte[il[pos++]] : OneByte[b];
-                switch (op.OperandType)
-                {
-                    case OperandType.InlineNone:
-                        break;
-                    case OperandType.ShortInlineBrTarget:
-                    case OperandType.ShortInlineI:
-                    case OperandType.ShortInlineVar:
-                        pos += 1;
-                        break;
-                    case OperandType.InlineVar:
-                        pos += 2;
-                        break;
-                    case OperandType.InlineMethod:
-                        int token = BitConverter.ToInt32(il, pos);
-                        try
-                        {
-                            if (m.Module.ResolveMethod(token, typeArgs, methodArgs) is { } target)
-                                result.Add(target);
-                        }
-                        catch (Exception)
-                        {
-                            // an operand this context cannot resolve (a vararg signature, a missing reference): not a call
-                            // to NDScope, which always resolves
-                        }
-
-                        pos += 4;
-                        break;
-                    case OperandType.InlineI8:
-                    case OperandType.InlineR:
-                        pos += 8;
-                        break;
-                    case OperandType.InlineSwitch:
-                        int n = BitConverter.ToInt32(il, pos);
-                        pos += 4 + 4 * n;
-                        break;
-                    default:
-                        // InlineBrTarget, InlineField, InlineI, InlineSig, InlineString, InlineTok, InlineType, ShortInlineR
-                        pos += 4;
-                        break;
-                }
-            }
-
-            return result;
-        }
+            => IlReader.Read(m).Select(i => IlReader.Target(m, i)).Where(target => target != null).ToList();
     }
 }

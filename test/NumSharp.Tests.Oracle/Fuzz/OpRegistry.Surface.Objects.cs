@@ -272,7 +272,11 @@ namespace NumSharp.Tests.Fuzz
                 case "iternext": return new[] { NDArray.Scalar(it.iternext()) };
                 case "value": return NditerValues(it).ToArray();
                 case "operands": return it.operands.Select(x => x.copy()).ToArray();
-                case "itviews": return it.itviews.Select(x => x.copy()).ToArray();
+                case "itviews": return it.itviews.Select(x =>
+                {
+                    using (x)   // each read of itviews makes new views of the operands
+                        return x.copy();
+                }).ToArray();
                 case "copy":
                 {
                     using var c = it.copy();

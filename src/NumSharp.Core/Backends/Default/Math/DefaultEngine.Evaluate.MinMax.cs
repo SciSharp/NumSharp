@@ -54,20 +54,13 @@ using NumSharp.Backends.Kernels;
 // P-rule stretch shorter than FoldVectorsPMinElements (768 elements): the fold costs a few ns per call, which a row
 // reduction pays per ROW, so rows below that length ran 0.5-0.97x the tree's speed and keep the tree's exact route.
 //
-// Routes (DefaultEngine.TryExactFlatMinMax), each exactly the buffer NumPy reduces:
-//   * the child is a bare DENSE array leaf (C- or F-contiguous, or any transpose of one — a single dense
-//     block): the schedule runs over that block in place, in memory order — NumPy reduces the array itself,
-//     and its K-order iterator coalesces a dense block into one inner loop over memory. A NON-dense leaf takes
-//     the engine's flat walker (DefaultEngine.TryExactFlatMinMaxArray, Default.Reduction.MinMax.Exact.cs):
-//     NumPy's iterator reproduced — coalesced runs, a strided run's 8-accumulator unroll, and for layouts that
-//     do not coalesce, NumPy's own buffering decision (row by row in place, or contiguous calls over buffered
-//     chunks). Only a BROADCAST leaf keeps the fold (value-exact).
-//   * the child is computed and its operands stream (CanStreamChild, dense permutations included): the child
-//     kernel evaluates 8 KB blocks into L1 scratch in memory order (a whole number of 8-vector groups per
-//     block, so only the LAST block is partial and the schedule is unbroken), no temp.
-//   * a computed FLOAT child whose operands do not stream: materialize it (EvaluateCore — the same
-//     K-order buffer the M1 Sum divert reduces) and run the schedule over that. An integer child falls
-//     back to the (already exact) fold instead.
+// Two callers, each over exactly the buffer NumPy reduces:
+//   * the engine's np.max / np.min / np.nanmax / np.nanmin (Default.Reduction.MinMax.Exact.cs): a dense array in place,
+//     any other layout through NumPy's iterator schedule. np.evaluate's reduction of a plain array, and of a child that
+//     does not stream, is that call (DefaultEngine.Evaluate.Reduce.cs);
+//   * a computed child (TryStreamFlatMinMax, over any operands): the child
+//     kernel evaluates 8 KB blocks into L1 scratch in memory order (a whole number of 8-vector groups per block, so only
+//     the LAST block is partial and the schedule is unbroken), no temp.
 // =============================================================================
 
 namespace NumSharp.Backends
@@ -117,7 +110,7 @@ namespace NumSharp.Backends
         /// True for the dtypes this reduction serves: float64 / float32 (NumPy-exact bits) and the eight integer
         /// widths (order-free, so exact by construction). Char, Decimal, Complex and Boolean are left to the fold — they
         /// have no <see cref="Vector256{T}"/> lane type or no NumPy SIMD loop to reproduce; Half has no NumPy SIMD loop
-        /// either and takes its own sequential route (<c>DefaultEngine.TryExactFlatMinMaxHalf</c>).
+        /// either and takes the engine's sequential HALF fold (<see cref="NumPyHalfMinMaxReduce"/>).
         /// </summary>
         /// <param name="t">The child (== result) dtype.</param>
         /// <returns>Whether <see cref="ReduceContiguous"/> and the streamed form accept <paramref name="t"/>.</returns>
@@ -901,7 +894,22 @@ namespace NumSharp.Backends
         /// <param name="ip">First element of the first group (unaligned is fine).</param>
         /// <param name="groups">Number of whole groups (8 × <see cref="Vector256{T}.Count"/> elements each) to fold.</param>
         /// <returns>The updated accumulator.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static unsafe Vector256<T> FoldGroupsTree<T, TLane>(Vector256<T> acc, T* ip, long groups)
+            where T : unmanaged, INumber<T> where TLane : struct, ILane<T>
+            => FoldGroupsTreeHere<T, TLane>(acc, ip, groups);
+
+        /// <summary><see cref="FoldGroupsTree{T,TLane}"/>'s body, for a caller that has it in its own loop.</summary>
+        /// <remarks>A vector is returned through memory, and the caller's accumulator then stays there: for rows of a hundred numbers a call
+        /// takes as long as the row. A method that is compiled at its first call has no profile that would make the JIT inline this.</remarks>
+        /// <typeparam name="T">The element type.</typeparam>
+        /// <typeparam name="TLane">The lane rule.</typeparam>
+        /// <param name="acc">The running accumulator vector.</param>
+        /// <param name="ip">First element of the first group.</param>
+        /// <param name="groups">Number of whole groups to fold.</param>
+        /// <returns>The updated accumulator.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static unsafe Vector256<T> FoldGroupsTreeHere<T, TLane>(Vector256<T> acc, T* ip, long groups)
             where T : unmanaged, INumber<T> where TLane : struct, ILane<T>
         {
             int vstep = Vector256<T>.Count;
@@ -1364,6 +1372,7 @@ namespace NumSharp.Backends
         /// <param name="ip">First remaining element.</param>
         /// <param name="len">Remaining element count (&gt;= 1).</param>
         /// <returns>The reduction result.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe T FinishTree<T, TLane>(Vector256<T> acc, T* ip, long len)
             where T : unmanaged, INumber<T> where TLane : struct, ILane<T>
         {
@@ -1371,9 +1380,12 @@ namespace NumSharp.Backends
             int vstep = Vector256<T>.Count;
             long wstep = vstep * 8L;
             long groups = len / wstep;
-            acc = FoldGroupsTree<T, TLane>(acc, ip, groups);
-            ip += groups * wstep;
-            len -= groups * wstep;
+            if (groups > 0)
+            {
+                acc = FoldGroupsTreeHere<T, TLane>(acc, ip, groups);
+                ip += groups * wstep;
+                len -= groups * wstep;
+            }
 
             for (; len >= vstep; len -= vstep, ip += vstep)
                 acc = N<T, TLane>(acc, Vector256.Load(ip));
@@ -1437,6 +1449,9 @@ namespace NumSharp.Backends
         /// <typeparam name="TLane">The lane rule.</typeparam>
         /// <param name="acc">The accumulator vector.</param>
         /// <returns>The horizontal result.</returns>
+        /// <remarks>Inlined by force: for a row of ten numbers the call and the vector's way through memory cost as much as the row, and
+        ///     a caller that is compiled at its first call has no profile that would tell the JIT.</remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static unsafe T ReduceLanes<T, TLane>(Vector256<T> acc)
             where T : unmanaged, INumber<T> where TLane : struct, ILane<T>
         {
@@ -1521,210 +1536,39 @@ namespace NumSharp.Backends
         /// <param name="x">The first element of a dense block of <paramref name="n"/> elements in memory order.</param>
         /// <param name="n">Element count (&gt;= 1).</param>
         /// <returns>The reduction result.</returns>
-        internal static unsafe T Reduce<T, TLane>(T* x, long n)
+        private static unsafe T Reduce<T, TLane>(T* x, long n)
             where T : unmanaged, INumber<T> where TLane : struct, ILane<T>
             => n == 1 ? x[0] : Finish<T, TLane>(Vector256.Create(x[0]), x + 1, n - 1);
 
-        /// <summary>
-        /// Dtype dispatch for <see cref="Reduce{T,TLane}"/>: reduce the dense block at <paramref name="x"/> and write
-        /// the result (at dtype <paramref name="t"/>) to offset 0 of <paramref name="slot"/>.
-        /// </summary>
-        /// <remarks>
-        /// Floats get one lane rule per op; an integer dtype folds <see cref="MinMaxOp.FMax"/> / <see cref="MinMaxOp.FMin"/>
-        /// onto the max / min lanes (see <see cref="MinMaxOp"/>).
-        /// </remarks>
-        /// <param name="t">The element dtype (must satisfy <see cref="Supports"/>).</param>
-        /// <param name="op">The reduction op.</param>
-        /// <param name="x">First byte of the dense block (logical element 0 in memory order).</param>
-        /// <param name="n">Element count (&gt;= 1).</param>
-        /// <param name="slot">Receives the result (at least 8 bytes).</param>
-        /// <exception cref="NotSupportedException"><paramref name="t"/> is not a supported dtype.</exception>
-        internal static unsafe void ReduceContiguous(NPTypeCode t, MinMaxOp op, byte* x, long n, byte* slot)
-        {
-            bool isMax = IsMaxLike(op);
-            switch (t)
-            {
-                case NPTypeCode.Double:
-                    *(double*)slot = op switch
-                    {
-                        MinMaxOp.Max => Reduce<double, MaxLane<double>>((double*)x, n),
-                        MinMaxOp.Min => Reduce<double, MinLane<double>>((double*)x, n),
-                        MinMaxOp.FMax => Reduce<double, FMaxLane<double>>((double*)x, n),
-                        _ => Reduce<double, FMinLane<double>>((double*)x, n),
-                    };
-                    break;
-                case NPTypeCode.Single:
-                    *(float*)slot = op switch
-                    {
-                        MinMaxOp.Max => Reduce<float, MaxLane<float>>((float*)x, n),
-                        MinMaxOp.Min => Reduce<float, MinLane<float>>((float*)x, n),
-                        MinMaxOp.FMax => Reduce<float, FMaxLane<float>>((float*)x, n),
-                        _ => Reduce<float, FMinLane<float>>((float*)x, n),
-                    };
-                    break;
-                case NPTypeCode.SByte: *(sbyte*)slot = isMax ? Reduce<sbyte, MaxLane<sbyte>>((sbyte*)x, n) : Reduce<sbyte, MinLane<sbyte>>((sbyte*)x, n); break;
-                case NPTypeCode.Byte: *slot = isMax ? Reduce<byte, MaxLane<byte>>(x, n) : Reduce<byte, MinLane<byte>>(x, n); break;
-                case NPTypeCode.Int16: *(short*)slot = isMax ? Reduce<short, MaxLane<short>>((short*)x, n) : Reduce<short, MinLane<short>>((short*)x, n); break;
-                case NPTypeCode.UInt16: *(ushort*)slot = isMax ? Reduce<ushort, MaxLane<ushort>>((ushort*)x, n) : Reduce<ushort, MinLane<ushort>>((ushort*)x, n); break;
-                case NPTypeCode.Int32: *(int*)slot = isMax ? Reduce<int, MaxLane<int>>((int*)x, n) : Reduce<int, MinLane<int>>((int*)x, n); break;
-                case NPTypeCode.UInt32: *(uint*)slot = isMax ? Reduce<uint, MaxLane<uint>>((uint*)x, n) : Reduce<uint, MinLane<uint>>((uint*)x, n); break;
-                case NPTypeCode.Int64: *(long*)slot = isMax ? Reduce<long, MaxLane<long>>((long*)x, n) : Reduce<long, MinLane<long>>((long*)x, n); break;
-                case NPTypeCode.UInt64: *(ulong*)slot = isMax ? Reduce<ulong, MaxLane<ulong>>((ulong*)x, n) : Reduce<ulong, MinLane<ulong>>((ulong*)x, n); break;
-                default: throw new NotSupportedException($"NumPy min/max schedule: dtype {t} is not served.");
-            }
-        }
     }
 
     public partial class DefaultEngine
     {
         /// <summary>
-        /// Flat <c>Min</c> / <c>Max</c> computed with NumPy's exact contiguous reduction schedule
-        /// (<see cref="NumPyMinMaxReduce"/>), over the very buffer NumPy would reduce: the bare contiguous leaf in
-        /// place, any other non-broadcast bare leaf through NumPy's iterator schedule
-        /// (<see cref="TryExactFlatMinMaxArray"/>), a streamable computed child block by block through its kernel (no
-        /// temp), or — for a float child whose operands do not stream — the materialized child.
+        /// Flat <c>Min</c> / <c>Max</c> / <c>NanMin</c> / <c>NanMax</c> of a computed child, streamed: the child is produced
+        /// block by block through its kernel and folded with NumPy's exact contiguous schedule
+        /// (<see cref="NumPyMinMaxReduce"/>), so the ±0 tie and the NaN payload are those of <c>np.max</c> over the array
+        /// NumPy would have written, without writing it.
         /// </summary>
-        /// <remarks>
-        /// <para>
-        /// Declines (false, <paramref name="slot"/> untouched — the caller's fold runs as before) when the hook
-        /// <see cref="NDExpr.DisableExactMinMax"/> is set, for a dtype outside <see cref="NumPyMinMaxReduce.Supports"/>,
-        /// for a BROADCAST bare leaf (a non-dense one is handed to <see cref="TryExactFlatMinMaxArray"/>, NumPy's iterator
-        /// schedule, which declines only a broadcast layout), and for a non-streamable INTEGER child (an integer
-        /// min/max is order-free, so the fold is already exact and materializing would only cost).
-        /// </para>
-        /// <para>
-        /// Consequence for floats: the ±0 tie and NaN-payload bits now equal NumPy's on every route this takes —
-        /// the fold matched only the value. Cost: a non-streamable float child is materialized (an n-element temp),
-        /// exactly as NumPy materializes it; the streamed and in-place routes allocate nothing.
-        /// </para>
-        /// </remarks>
         /// <param name="child">The reduction's child elementwise program (<see cref="NDExprProgram.ChildElementwiseProgram"/>).</param>
         /// <param name="inputs">Every input of the call, in input order.</param>
-        /// <param name="n">The child's element count (&gt; 0).</param>
+        /// <param name="array">The child as NumPy's statements would leave it, not empty.</param>
         /// <param name="op">The reduction op (<see cref="MinMaxOp.FMax"/> / <see cref="MinMaxOp.FMin"/> for np.evaluate's
         /// <c>NanMax</c> / <c>NanMin</c>).</param>
-        /// <param name="t">The child (== result) dtype.</param>
-        /// <param name="slot">Receives the result at dtype <paramref name="t"/> (at least 8 bytes).</param>
-        /// <returns>True when the reduction was computed here.</returns>
-        private unsafe bool TryExactFlatMinMax(NDExprProgram child, NDArray[] inputs, long n, MinMaxOp op, NPTypeCode t, byte* slot)
+        /// <param name="slot">Receives the result at the child's dtype (at least 8 bytes).</param>
+        /// <returns>False, <paramref name="slot"/> untouched, when the hook <see cref="NDExpr.DisableExactMinMax"/> is set, the
+        /// dtype has no lane schedule (bool, float16, complex128, decimal, char) or the child is a part of complex numbers, over
+        /// which NumPy's loop steps by two and has another schedule: the engine's <c>np.max</c> then runs over the evaluated
+        /// child.</returns>
+        /// <exception cref="Exception">Whatever the child's kernel raises.</exception>
+        private static unsafe bool TryStreamFlatMinMax(NDExprProgram child, NDArray[] inputs, in StreamedArray array, MinMaxOp op, byte* slot)
         {
-            if (NDExpr.DisableExactMinMax || !NumPyMinMaxReduce.Supports(t))
+            var t = child.ResultType;
+            if (NDExpr.DisableExactMinMax || !NumPyMinMaxReduce.Supports(t) || child.Layouts.IsOfHalves)
                 return false;
 
-            var ops = child.IteratorOperands(inputs);
-
-            if (child.Bound is InputNode && ops.Length == 1)
-            {
-                // NumPy reduces the array itself. A dense block (C- or F-contiguous or any transpose of one, not
-                // broadcast) coalesces to one inner loop over memory order — the schedule below, in place. Any other
-                // non-broadcast layout goes through NumPy's iterator as the engine's np.max does — coalesced runs, a
-                // strided run's 8-accumulator unroll, or buffered contiguous chunks — which TryExactFlatMinMaxArray
-                // reproduces; a broadcast leaf declines there and keeps the fold (value-exact).
-                var s = ops[0].Shape;
-                if (!IsSharedDensePermutation(ops))
-                    return TryExactFlatMinMaxArray(ops[0], op, slot);
-                // Logical element 0: a contiguous slice re-seats Address (offset 0), an F column block keeps a
-                // non-zero offset — Address + offset·itemsize is right for both.
-                byte* x = (byte*)ops[0].Address + (long)s.offset * t.SizeOf();
-                NumPyMinMaxReduce.ReduceContiguous(t, op, x, n, slot);
-                NDExpr.ExactMinMaxRuns++;
-                return true;
-            }
-
-            if (CanStreamChild(child, ops, allowF: true, allowPermuted: true))
-            {
-                StreamExactMinMax(child, inputs, ops, n, op, t, slot);
-                NDExpr.StreamingReductions++;
-                NDExpr.ExactMinMaxRuns++;
-                return true;
-            }
-
-            if (!NumPyMinMaxReduce.IsFloat(t))
-                return false;
-
-            // A computed float child NumPy would materialize: materialize it the same way — in the layout NumPy's
-            // ufunc allocates (MaterializeChildNumPyLayout: NpyIter's K-order axis permutation, which for C / F operands
-            // is exactly what EvaluateCore picks on its own) — and run the schedule over its dense buffer in MEMORY
-            // order, the order NumPy's K-order reduce iterator coalesces a dense block into. Both arrays are released as
-            // soon as the reduction has read them.
-            var view = MaterializeChildNumPyLayout(child, inputs, ops, out var buffer);
-            try
-            {
-                byte* m = (byte*)buffer.Address + (long)buffer.Shape.offset * t.SizeOf();
-                NumPyMinMaxReduce.ReduceContiguous(t, op, m, n, slot);
-            }
-            finally
-            {
-                if (!ReferenceEquals(view, buffer))
-                    view.Dispose();
-                buffer.Dispose();
-            }
-
-            NDExpr.ExactMinMaxRuns++;
-            return true;
-        }
-
-        /// <summary>
-        /// Flat <c>Min</c> / <c>Max</c> of a FLOAT16 child as NumPy computes it: <c>HALF_maximum</c> / <c>HALF_minimum</c>
-        /// folded sequentially over the buffer NumPy reduces (<see cref="NumPyHalfMinMaxReduce"/>) — the first NaN
-        /// verbatim, else the first extreme element, a ±0 tie keeping the earlier zero, "first" in that buffer's visiting
-        /// order.
-        /// </summary>
-        /// <remarks>
-        /// <para>
-        /// The buffer: a bare leaf is reduced in place, through NumPy's K visiting order of its own strides (broadcast
-        /// included — a revisited element never changes the answer); any computed child is materialized in the layout
-        /// NumPy's ufunc would allocate (<see cref="MaterializeChildNumPyLayout"/>) and reduced in that buffer's memory
-        /// order, which is the K order of a dense block. The scalar fold it replaces matched only the value: it let a
-        /// LATER NaN replace an earlier one (probed: <c>max([1, nan(0xfe01), 2, nan(0x7e02)])</c> returned the second NaN,
-        /// NumPy the first).
-        /// </para>
-        /// <para>
-        /// Declines (false, <paramref name="slot"/> untouched) only when the hook <see cref="NDExpr.DisableExactMinMax"/>
-        /// is set, so a probe can still time the fold.
-        /// </para>
-        /// </remarks>
-        /// <param name="child">The reduction's child elementwise program (float16 result).</param>
-        /// <param name="inputs">Every input of the call, in input order.</param>
-        /// <param name="n">The child's element count (&gt; 0).</param>
-        /// <param name="op">The reduction op (<see cref="MinMaxOp.Max"/> or <see cref="MinMaxOp.Min"/>; the NaN-skipping
-        /// twins are accepted too).</param>
-        /// <param name="slot">Receives the result's raw float16 bits (at least 2 bytes).</param>
-        /// <returns>True when the reduction was computed here.</returns>
-        private unsafe bool TryExactFlatMinMaxHalf(NDExprProgram child, NDArray[] inputs, long n, MinMaxOp op, byte* slot)
-        {
-            if (NDExpr.DisableExactMinMax)
-                return false;
-
-            bool isMax = NumPyMinMaxReduce.IsMaxLike(op);
-            bool nanIgnore = op is MinMaxOp.FMax or MinMaxOp.FMin;
-            var ops = child.IteratorOperands(inputs);
-
-            if (child.Bound is InputNode && ops.Length == 1)
-            {
-                // NumPy reduces the array itself; logical element 0 is Address + offset·itemsize for every layout.
-                var s = ops[0].Shape;
-                ushort* x = (ushort*)((byte*)ops[0].Address + (long)s.offset * sizeof(ushort));
-                *(ushort*)slot = NumPyHalfMinMaxReduce.Flat(x, s.dimensions, s.strides, isMax, nanIgnore);
-                NDExpr.ExactMinMaxRuns++;
-                return true;
-            }
-
-            // A computed child: materialized as NumPy's ufunc would lay it out, then one forward run over its dense buffer.
-            // Both arrays are released as soon as the reduction has read them.
-            var view = MaterializeChildNumPyLayout(child, inputs, ops, out var buffer);
-            try
-            {
-                ushort* m = (ushort*)((byte*)buffer.Address + (long)buffer.Shape.offset * sizeof(ushort));
-                *(ushort*)slot = DirectILKernelGenerator.HalfRunWinnerBits(m, 1, n, isMax, nanIgnore);
-            }
-            finally
-            {
-                if (!ReferenceEquals(view, buffer))
-                    view.Dispose();
-                buffer.Dispose();
-            }
-
+            StreamExactMinMax(child, inputs, array, op, t, slot);
+            NDExpr.StreamingReductions++;
             NDExpr.ExactMinMaxRuns++;
             return true;
         }
@@ -1736,37 +1580,42 @@ namespace NumSharp.Backends
         /// multiple of 8 × 32 bytes for every lane width), so the groups never straddle a block and the fold order is
         /// the single-buffer schedule's exactly.
         /// </summary>
-        /// <param name="child">The child program (validated by <see cref="CanStreamChild"/>).</param>
-        /// <param name="inputs">Every input of the call, in input order (for the parameter block).</param>
-        /// <param name="ops">The child's iterator operands.</param>
-        /// <param name="n">The child's element count (&gt; 0).</param>
+        /// <param name="child">The child program.</param>
+        /// <param name="inputs">Every input of the call, in input order.</param>
+        /// <param name="array">The child as NumPy's statements would leave it, not empty.</param>
         /// <param name="op">The reduction op.</param>
         /// <param name="t">The child dtype (satisfies <see cref="NumPyMinMaxReduce.Supports"/>).</param>
         /// <param name="slot">Receives the result at dtype <paramref name="t"/>.</param>
         /// <exception cref="NotSupportedException"><paramref name="t"/> is not a supported dtype.</exception>
-        private static unsafe void StreamExactMinMax(NDExprProgram child, NDArray[] inputs, NDArray[] ops, long n,
+        [SkipLocalsInit]
+        private static unsafe void StreamExactMinMax(NDExprProgram child, NDArray[] inputs, in StreamedArray array,
             MinMaxOp op, NPTypeCode t, byte* slot)
         {
-            var stream = new NDExprChildStream { Kernel = child.Kernel };
-            int nop = ops.Length;
-            byte** bases = stackalloc byte*[nop];
-            long* elemBytes = stackalloc long[nop];
-            void** ptrs = stackalloc void*[nop + 1];
-            long* strides = stackalloc long[nop + 1];
-            BindChildStream(ref stream, ops, t, bases, elemBytes, ptrs, strides);
-
-            if (child.ParamCount > 0)
+            var ops = child.IteratorOperands(inputs);
+            int bytes = NDExprChildStream.StackBytes(child, ops, array);
+            byte* memory = stackalloc byte[bytes];
+            var stream = new NDExprChildStream(child, inputs, ops, array, memory, bytes);
+            try
             {
-                // Elementwise aux layout (slot 0 onward); stackalloc lives until the method returns.
-                byte* paramBlock = stackalloc byte[NDExprParamPlan.SlotBytes * child.ParamCount];
-                child.PackParams(inputs, paramBlock);
-                stream.Aux = paramBlock;
+                StreamExactMinMax(ref stream, array.Size, op, t, slot);
             }
+            finally
+            {
+                stream.Dispose();
+            }
+        }
 
-            byte* scratch = stackalloc byte[EvaluateStreamScratchBytes];
-            stream.Scratch = scratch;
-            stream.Block = EvaluateStreamScratchBytes / t.SizeOf();
-
+        /// <summary><see cref="StreamExactMinMax(NDExprProgram, NDArray[], in StreamedArray, MinMaxOp, NPTypeCode, byte*)"/> over a
+        ///     stream that is bound: the lane rule of the op and the dtype.</summary>
+        /// <param name="stream">The stream.</param>
+        /// <param name="n">The child's elements, at least 1.</param>
+        /// <param name="op">The reduction op.</param>
+        /// <param name="t">The child dtype.</param>
+        /// <param name="slot">Receives the result.</param>
+        /// <exception cref="NotSupportedException"><paramref name="t"/> is not a supported dtype.</exception>
+        private static unsafe void StreamExactMinMax(ref NDExprChildStream stream, long n, MinMaxOp op, NPTypeCode t, byte* slot)
+        {
+            byte* scratch = stream.Scratch;
             // Integer lanes serve FMax / FMin through the max / min lanes (identical results, see MinMaxOp).
             bool isMax = NumPyMinMaxReduce.IsMaxLike(op);
             switch (t)
@@ -1848,11 +1697,10 @@ namespace NumSharp.Backends.Iteration
     {
         /// <summary>
         /// Test / diagnostics hook: when set on the current thread, the NumPy-exact min/max schedules are SKIPPED —
-        /// np.evaluate's flat <c>Min</c> / <c>Max</c> (<c>DefaultEngine.TryExactFlatMinMax</c>, and
-        /// <c>TryExactFlatMinMaxHalf</c> for a float16 child) folds with the
-        /// 4-accumulator scalar kernel, the engine's flat <c>np.max</c> / <c>np.min</c> / <c>np.ptp</c>
-        /// (<c>DefaultEngine.TryExactFlatMinMaxArray</c>) take the IL kernels, and every AXIS <c>Min</c> / <c>Max</c>
-        /// (np.evaluate's and the engine's, <c>DefaultEngine.TryExactAxisMinMax</c>) takes the kernels it used before —
+        /// np.evaluate's <c>Min</c> / <c>Max</c> evaluates its child instead of streaming it
+        /// (<c>DefaultEngine.TryStreamFlatMinMax</c> / <c>TryStreamAxisMinMax</c>), the engine's flat <c>np.max</c> /
+        /// <c>np.min</c> / <c>np.ptp</c> (<c>DefaultEngine.TryExactFlatMinMaxArray</c>) take the IL kernels, and every AXIS
+        /// one (<c>DefaultEngine.TryExactAxisMinMax</c>) takes the kernels it used before —
         /// value-identical, but not NumPy's ±0-tie / NaN-payload bits. Exists so a probe can time the old paths and a
         /// test can show the two differ exactly where the schedule is observable. Thread-static so a parallel test
         /// never perturbs another's run.

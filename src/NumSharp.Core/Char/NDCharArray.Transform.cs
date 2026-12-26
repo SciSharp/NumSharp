@@ -188,7 +188,7 @@ namespace NumSharp
         ///     strides, memory sharing with the operands: none), without the copy. Only a fresh result qualifies: an array a
         ///     caller holds would end up shared.
         /// </remarks>
-        internal static NDCharArray AsArrayOfFresh(NDArray fresh)
+        private static NDCharArray AsArrayOfFresh(NDArray fresh)
             => fresh.dtype.@char switch
             {
                 'U' => TakeOver(fresh, null),

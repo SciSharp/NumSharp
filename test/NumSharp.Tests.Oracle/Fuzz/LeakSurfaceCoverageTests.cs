@@ -283,6 +283,7 @@ namespace NumSharp.Tests.Fuzz
     /// </remarks>
     [TestClass]
     [DoNotParallelize]   // reads the shared sweep, which measures process-global pool counters
+    [TestCategory(Cpu.CpuProfileChild.SweepCategory)]
     public class LeakSurfaceCoverageTests
     {
         /// <summary>

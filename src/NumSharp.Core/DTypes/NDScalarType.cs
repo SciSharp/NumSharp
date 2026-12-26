@@ -105,28 +105,28 @@ namespace NumSharp
         // ---------------------------------------------------------------------------------------------------------
 
         /// <summary>Python's <c>object</c>: the base of every class, NumPy's <c>numpy.generic</c> included.</summary>
-        internal static readonly NDScalarType PyObjectClass = Builtin("object", null, 0);
+        private static readonly NDScalarType PyObjectClass = Builtin("object", null, 0);
 
         /// <summary>Python's <c>int</c>: the class of a C# integer in NumSharp's NEP 50 rules; no NumPy integer derives from it.</summary>
-        internal static readonly NDScalarType PyIntClass = Builtin("int", PyObjectClass, 1);
+        private static readonly NDScalarType PyIntClass = Builtin("int", PyObjectClass, 1);
 
         /// <summary>Python's <c>bool</c>, which derives from <c>int</c> (<c>numpy.bool</c> derives from neither).</summary>
-        internal static readonly NDScalarType PyBoolClass = Builtin("bool", PyIntClass, 2);
+        private static readonly NDScalarType PyBoolClass = Builtin("bool", PyIntClass, 2);
 
         /// <summary>Python's <c>float</c>, the second base of <c>numpy.float64</c>.</summary>
-        internal static readonly NDScalarType PyFloatClass = Builtin("float", PyObjectClass, 3);
+        private static readonly NDScalarType PyFloatClass = Builtin("float", PyObjectClass, 3);
 
         /// <summary>Python's <c>complex</c>, the second base of <c>numpy.complex128</c>.</summary>
-        internal static readonly NDScalarType PyComplexClass = Builtin("complex", PyObjectClass, 4);
+        private static readonly NDScalarType PyComplexClass = Builtin("complex", PyObjectClass, 4);
 
         /// <summary>Python's <c>str</c>: the first base of <c>numpy.str_</c>, and the class of a <c>StringDType</c> descriptor.</summary>
-        internal static readonly NDScalarType PyStrClass = Builtin("str", PyObjectClass, 5);
+        private static readonly NDScalarType PyStrClass = Builtin("str", PyObjectClass, 5);
 
         /// <summary>Python's <c>bytes</c>, the first base of <c>numpy.bytes_</c>.</summary>
-        internal static readonly NDScalarType PyBytesClass = Builtin("bytes", PyObjectClass, 6);
+        private static readonly NDScalarType PyBytesClass = Builtin("bytes", PyObjectClass, 6);
 
         /// <summary>Python's <c>memoryview</c>, which <c>np.ScalarType</c> lists (<c>np.dtype(memoryview)</c> is <c>dtype('V')</c>).</summary>
-        internal static readonly NDScalarType PyMemoryViewClass = Builtin("memoryview", PyObjectClass, 7);
+        private static readonly NDScalarType PyMemoryViewClass = Builtin("memoryview", PyObjectClass, 7);
 
         // ---------------------------------------------------------------------------------------------------------
         // The abstract classes, created in NumPy's registration order (multiarraymodule.c, setup_scalartypes):
@@ -651,7 +651,7 @@ namespace NumSharp
         /// <returns>The descriptor.</returns>
         /// <exception cref="TypeError">This class is abstract (NumPy's per-class text).</exception>
         /// <exception cref="NotSupportedException">This class (or the NumPy class of this built-in class) has no NumSharp dtype.</exception>
-        internal DType ToDescriptor()
+        public DType ToDescriptor()
         {
             switch (_kind)
             {
@@ -770,7 +770,7 @@ namespace NumSharp
         }
 
         /// <summary>True for a NumPy class NumSharp has no dtype for yet (<c>complex64</c>, <c>object_</c>, <c>void</c>).</summary>
-        internal bool IsDtypeless => _dtypelessTypeNum >= 0 && Volatile.Read(ref _meta) is null;
+        public bool IsDtypeless => _dtypelessTypeNum >= 0 && Volatile.Read(ref _meta) is null;
 
         /// <summary>
         ///     Python's subclass relation: true when <paramref name="other"/> is this class or one of its bases — a scan of
@@ -778,7 +778,7 @@ namespace NumSharp
         /// </summary>
         /// <param name="other">The candidate base; null is no class's base.</param>
         /// <returns>True when <paramref name="other"/> appears in this class's MRO.</returns>
-        internal bool IsSubclassOf(NDScalarType other)
+        public bool IsSubclassOf(NDScalarType other)
         {
             if (other is null)
                 return false;
@@ -828,7 +828,7 @@ namespace NumSharp
         ///     enum onto its underlying integer type; the exact-type check (<see cref="DTypeMeta.is_known_scalar_type"/>)
         ///     keeps an enum, which no dtype stores, out of the integer classes.
         /// </remarks>
-        internal static NDScalarType OfElementType(Type type)
+        public static NDScalarType OfElementType(Type type)
         {
             var meta = DTypeRegistry.FromScalarType(type);
             if (meta is null || meta._abstract || !meta.is_known_scalar_type(type))
@@ -845,7 +845,7 @@ namespace NumSharp
         /// </summary>
         /// <param name="type">The C# type.</param>
         /// <returns>The Python class, or null.</returns>
-        internal static NDScalarType PythonClassOf(Type type)
+        private static NDScalarType PythonClassOf(Type type)
         {
             if (type == typeof(bool))
                 return PyBoolClass;

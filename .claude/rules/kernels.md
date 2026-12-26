@@ -41,11 +41,38 @@ unsafe delegate void NDInnerLoopFunc(
 
 ## Shared infrastructure (`Backends/Kernels/`)
 
-- `VectorMethodCache.cs`, `ScalarMethodCache.cs`: reflection caches (Vector128/256/512, Math/MathF).
+- A C# LOOP OVER DATA CARRIES `[MethodImpl(MethodImplOptions.AggressiveOptimization)]`. Without it .NET compiles it unoptimized first and
+  replaces it only after 30 calls and 100 ms without new compilations, so a short program sees a loop that is three to ten times slower
+  (`np.max(x, 0)` 1.9 ms and not 0.2, `np.fft.rfft` 1.7 and not 0.6). Not for a method that is to be inlined (the attribute forbids it),
+  and not for drivers and emitters: their first call would only take longer. To find what is missing, run a workload with
+  `DOTNET_TC_CallCounting=0 DOTNET_TC_OnStackReplacement=0` (nothing is ever optimized later) under a sampling profiler and compare
+  with the list that `DOTNET_JitDisasmSummary=1` gives. Emitted kernels are always optimized.
+- WHAT THE ATTRIBUTE COSTS once a program is warm: such a method never gets a profile. So the JIT inlines its helpers only when they carry
+  `AggressiveInlining`, and it lays the code out as it is written. For a method that is called once a row this shows (maxima over 3,000 rows
+  of 33 integers took 1.7 times as long): a vector that goes into a call or comes out of one goes through memory, and an accumulator that
+  receives it stays there for the whole loop. Give the helpers `AggressiveInlining`, and take a rare path out of the hot loop (`SkipPairs` in
+  `Default.Reduction.ArgAxis.Fast.cs`). A loop with a virtual call or small helpers per element is worse off with the attribute at the start,
+  too: take the elements in blocks first. Compare with and without it: several rounds, and pauses of more than 100 ms before the clock runs.
+- `VectorMethodCache.cs`, `ScalarMethodCache.cs`: reflection caches (Vector128/256/512, Math/MathF). Where an operator of a vector is slow or
+  missing the cache binds something else with the same bits, for every kernel at once: products of bytes (`ByteMultiply.Low`) and, before
+  .NET 9, of 64-bit integers (`Int64Multiply.Low`), which the JIT computes lane by lane there; rounding on .NET 8 (`Avx.RoundToNearestInteger`,
+  the library has none for vectors); the float32 functions with a shorter way for vectors of ordinary values (`ExpWide`, `LogPositive`,
+  `SinWide`: `CachedMethods.SingleVector`). Gate: `Backends/Kernels/VectorGapTests.cs`. So a new vector function goes in there, and look at both
+  runtimes: a 7-fold loss on .NET 8 shows in no test.
 - `KernelOp.cs`: the `BinaryOp`, `UnaryOp`, `ReductionOp`, `ComparisonOp` and `ExecutionPath` enums.
 - `BinaryKernel.cs`, `CopyKernel.cs`, `ReductionKernel.cs`, `ScalarKernel.cs`: kernel key structs and delegate types.
 - `StrideDetector.cs`: layout classification (Contiguous / Strided / Broadcast).
-- `SimdMatMul.*.cs`: matmul SIMD primitives.
+- `SimdMatMul.*.cs`: the managed float32 and float64 products. `SimdMatMul.Panels.cs` computes nearly all of them: panels of two registers
+  of columns, tiles of six or eight rows whose sums stay in registers over the depth, one emitted kernel for each register width, number of
+  registers and rows (`Direct/DirectILKernelGenerator.MatMul.Panel.cs`), and a copy of an operand only where that pays.
+  - The bits: an element adds its products one after the other in increasing depth, so blocks and register widths change none. Whether a
+    product is rounded before it is added does, and there the panels follow the older routes of the class column by column (`fusedCols`):
+    whole groups of 256 bits are fused, the columns left over are rounded, and so is every column of a small product whose right operand
+    has no adjacent rows (float32: all three lengths up to 128; float64: fewer than 4,096 multiplications).
+  - The older routes stay for small products with adjacent rows, which they start sooner (`PanelsServe`), and for results that are not
+    finite, where the order of an instruction's operands decides which NaN survives.
+  - Gate: `LinearAlgebra/ManagedProductPanelTests.cs` compares with the older routes at both register widths; run it with
+    `DOTNET_EnableAVX512F=0` too, where tiles have six rows. A copy of the LEFT operand in C order never paid, also not for (960, 960).
 
 ## Coverage
 
@@ -67,6 +94,9 @@ Casts:
   the exponent-bias splice, one round-to-nearest-even rounding).
 - float16 through Giesen's bit tricks: f16→f32 keeps NaN payloads, f16→f64 keeps a signalling NaN signalling, X→f16
   keeps sNaN; int64/uint64→f16 clamps |v| ≥ 65520 to a ±70000 sentinel, packs the low 32 bits, converts, then narrows.
+- Boolean→float16 in `.Cast.FromBool` normalizes every nonzero storage byte to one before widening. A runtime-width
+  `Vector<ushort>` multiply by `0x3c00` produces the two possible binary16 encodings. The strided driver shares the
+  vector body and scalar conversion. `Casting/BooleanToHalfCastTests.cs` checks raw bytes and buffer boundaries.
 - complex128→{int, bool} through a real-part deinterleave; *→bool is `!= 0`, float16 truthiness is
   `(bits & 0x7fff) != 0` (±0 → False, NaN/inf → True).
 - Strided rows gather (4- and 8-byte elements) or stage gather → buffer → convert. 1- and 2-byte strided and reversed
@@ -89,10 +119,41 @@ Casts:
   ends on the group's last element; the 4- and 8-byte kernels bound their loop. Gate:
   `Backends/Kernels/StridedCastFenceTests.cs` (every source a view over `FencedMemory`, all 15 × 15 dtype pairs, 1-D and
   2-D layouts, lengths around each kernel's vector group, and `np.zeros(new Shape(40 * 4096), NPTypeCode.Byte)["1::2"].copy()`).
+- A kernel with branches tests an INTEGER against a number the JIT does not know: `WhereNode.EmitTruth` for its truth, `EmitHiddenInteger` for
+  a compiled-in literal. The JIT of .NET 7 to 11 (not of .NET 6) takes a bitwise complement in front of `!= 0` for a logical one
+  ([dotnet/runtime#133557](https://github.com/dotnet/runtime/issues/133557), fixed in .NET 12 only, no backport on 2026-12-24): in
+  `where(~sign(p), where(p, p, 1), 0)` it concludes from the first condition, which always holds, that `p > 0` does not, and drops the
+  tests of `p` inside. In C#: `int positive = p > 0 ? 1 : 0; return ~positive != 0 ? p != 0 ? p : 1 : 0;` is 1 for 45. Hiding the
+  complement instead does not work: it is also `x ^ -1`, a user's own function that is inlined, and since .NET 11 `-x - 1`. Gate:
+  `NDEvaluateRouteTests.ComplementsOfComparisons_DecideBranches`; a kernel with branches needs random trees in the hundred thousands
+  besides, for one in 200,000 had it.
+- Run the suite on the newest .NET as well, though NumSharp targets 8 and 10: its applications run there, on the net10.0 build
+  (`DOTNET_ROLL_FORWARD=LatestMajor dotnet test --no-build -f net10.0`). .NET 11's JIT makes `-x` of `x * -1`, exchanges operands that
+  .NET 10's left alone, its `(decimal)` of a double is exact, and `Complex`'s `*` and `/` answer NaN parts with infinities
+  (`float-math.md`).
 - Emit a per-element copy as a typed `Ldind`/`Stind` move for the dtype width, not `cpblk` of a runtime-tiny size
   (a memcpy call where a `mov` belongs is about 2× slower).
+- No call of a base-library method from a loop with 256-bit instructions, for .NET 8 to 10's sake: they precompile the library in the
+  old SSE encoding, and the JIT clears the registers' upper halves before native code only (`Math.Exp`; on .NET 8 not even there,
+  85 ns a call), so the processor changes its state twice per call. It lasts until the runtime has promoted the method, 100 to 400 ms
+  into its use, or for good with `DOTNET_TieredCompilation=0`: `Unsafe.CopyBlock` of 256 bytes takes 110 ns instead of 4 (.NET 9 and
+  10), `Complex.Pow` 1,000 instead of 55 (.NET 8 to 10). .NET 11 precompiles for AVX2, except on macOS, and has no such cost. Copy
+  small blocks with vectors, and time a kernel that calls such a method after a pause.
+- Every CPU path gives the same bits: a vector route and its fallback (a narrower width, no FMA, `VectorBits == 0`) agree with the
+  one reference corpus. So a gate that answers "SIMD" must be able to emit at the process's width (`CanUseUnarySimd` and the shift
+  route check `VectorBits`, the pairwise kernel emits its scalar loop at width 0), and a scalar fallback keeps the fused rounding
+  (`Math.FusedMultiplyAdd`) and the NaN of the vector route (`NDComplexMath.Square` without FMA). Which of two NaNs a commutative
+  operation keeps is RyuJIT's operand order, and that differs between VEX and legacy SSE encodings: choose it explicitly. Gate: the
+  oracle's CPU profiles (`oracle.md`), which replay the corpus at every x86-64 level and without SIMD.
 
 ## float16
+
+`DirectILKernelGenerator.Comparison.Half.cs` also supplies `CloseScan` and `EqualityScan`.
+For two binary16 operands, cast each tolerance to Half first. If `atol` becomes zero and `rtol ≤ 2^-12`,
+the rounded relative tolerance cannot reach a distinct half. Use IEEE equality with the requested
+paired-NaN rule. The next larger half already accepts a neighbor at `b = 2^-13`. For other tolerances,
+round each of the product, sum and difference separately. A float32-only predicate changes answers.
+The proof and controls are in [default-engine-performance.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/default-engine-performance.md) under Float16 close comparisons.
 
 The BCL has no vector float16 arithmetic and no F16C (`Vector<Half>` throws). Three techniques, chosen by whether the
 operation needs real float math, all bit-exact with NumPy:
@@ -104,14 +165,88 @@ operation needs real float math, all bit-exact with NumPy:
   round-to-nearest-even narrow, on every layout (row and column broadcasts, strided and reversed views gathered in
   256-element blocks, broadcast F sets walked in F order, `out=`).
 - Scalar widen-unary for 16 transcendentals (`EmitUnaryHalfViaFloat`: `(Half)MathF.X((float)h)`, NumPy's npy_half
-  model): conversion-bound, at parity with NumPy, which is the ceiling.
+  model).
+
+For fresh, unmasked dense results, `HalfUnaryLookup.For` selects float16 → float16 tables
+independently of the other dtypes handled by `DenseUnaryLookup.For`. The float16 set includes
+the exponential and logarithm families, trig, hyperbolic and their inverses, angles, square,
+square root and cube root. The aliases use their underlying operation's table. Absolute value
+clears the sign bit (four AVX2 vectors at a time), and real float16 conjugation copies the bytes.
+Strided views, supplied outputs and masks keep their ordinary routes.
+
+For float16, `HalfUnaryLookup` runs the direct IL kernel in place on all 65,536 input encodings once,
+then indexes the 128 KiB result by all 16 bits, including the zero sign and NaN payload. AVX2
+reads two indices per 32-bit lane. It gathers the even result in the low word, the odd result
+in the high word from a base shifted back one entry, and blends them in input order. Keep a
+padding word at each end for indices 0x0000 and 0xffff. Other CPUs and tails use scalar loads. A first
+call of 262,144 elements builds the table. Repeated calls of 512 elements or more count up to
+65,536 elements apiece toward a cumulative 131,072 threshold per operation. A positive
+`NS_HALF_LOOKUP_MIN` sets a single construction threshold instead. Once built, every dense
+float16 length can reuse the table. The table is published once through `Lazy<T>`.
+See `HalfArgMathTests`, `UnaryTableTests` and `UnaryTableOracleTests`.
+
+For `exp`, `sin`, `cos`, `log`, `exp2`, `cosh`, `sinh`, `log10`, `tan` and `arctan`, promoting
+integer loops use `DenseUnaryLookup` from 512 elements. Boolean and byte inputs share a float16
+table per operation. Int16 and UInt16 (also Char) use the compact float32 table on [−128, 127]
+until an input of at least 262,144 elements builds the full signed or unsigned table. Test this
+threshold against the original length. Preserve the promoting scalar loop even when the float32
+array kernel uses SIMD. Int32 through UInt64 build float64 tables on [−1024, 1023] from 4,096
+inputs. These ten tables use the same scalar Math calls as the generated double kernel and
+defer generating IL for the wide integer input until a miss. Outside the interval `exp` already
+rounds to zero or infinity. The others resume the ordinary loop at the first miss.
+See `IntegerUnaryLookupTests` and [the cross-host measurements](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/cross-host-kernels.md).
+
+For `arctan2` the ordinary binary loop resolves the dtype. Equal integer dtypes, two dense inputs,
+a fresh result in their natural promotion tier and at least 512 elements permit `IntegerAtan2`.
+It checks both coordinates in their original width before indexing a 16 by 16 table. A miss
+resumes the dense mixed kernel at that element. A signed inner stride uses the chunk loop.
+See `StridedFloatTierTests`.
+
+For dense `arctan2(double, double) -> double`, `GenerateSimdFullKernel` selects `DoubleAtan2`
+on win-x64 and linux-x64 with AVX2 and FMA. The vector path requires at least 128 values
+and output disjoint from both inputs. It stores a tentative block and rereads the original
+pairs on uncertain lanes. A block with more than 24 uncertain results out of 32 switches
+to exact axis handling followed by scalar `Math.Atan2`. Preserve the overlap test, signed
+zeros and NaN fallback. See `DenseAtan2Tests` and the [two-host study](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/dense-atan2.md).
+
+For the eight unary operations above other than `cos` and `log`, Single, Double, Decimal and
+Complex use a 4,096 element minimum. They compare equal raw runs of at least 16 values, use the ordinary
+kernel once per run, then resume the ordinary loop on an irregular suffix. The bit comparison keeps
+both zero signs and every NaN payload distinct. See `DenseArgMathTests` and `DenseArgMathOracleTests`.
+
+`arcsin`, `arccos` and `expm1` also use this dispatcher. The warm minimum is 512. The float32
+table covers [−128, 127] because the promoting loop gives constant results outside that interval
+on each side. The float64 table builds from 4,096 elements. Clamp wide indices in their original
+signed or unsigned type before the AVX2 gather. Repeated-value detection also covers Decimal and
+complex `sign`. Keep the scalar, strided, `out=` and `where=` fallbacks.
+
+`arcsinh`, `arccosh`, `arctanh` (including `asinh`, `acosh`, `atanh`), `tanh`, `log1p` and `log2`
+also use `DenseUnaryLookup` starting at 512 elements. Half inputs retain `HalfUnaryLookup`.
+For integer `tanh` and `arctanh`, both tails are constant on each side of the compact range.
+Only those two new kernels can clamp. For those kernels AVX2 clamps eight Int16 lanes
+before gathering. Branching on the two tails slowed full-range signed data. The scalar
+tail complements negative values so both signs share a single upper bound of 127.
+The other four try the compact float32 table on
+Int16, UInt16 and Char. Unsigned inputs must fit [0, 127]. A miss resumes the ordinary loop
+at the first out-of-range word, or uses the complete 65,536-entry table if warm or at least
+262,144 elements long. Wide integers use [−1024, 1023] with a 4,096-element cold threshold.
+Identical raw runs on float32, float64, Decimal and complex128 reuse the original kernel.
+Irregular dense float64 `tanh` has an AVX2/FMA loop. See `SixMathTests`, `SixMathOracleTests`
+and [the six-function report](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/six-math.md).
+
+`RealSign` handles native-width dense integer and float32/64 signs. Both zero signs return
+positive zero and NaN bits pass through. Dense real `angle` uses the sign bit, so negative zero
+maps to pi, and quiets signaling NaNs. The complex path calls `Math.Atan2` on interleaved lanes.
+Scale degrees in the resolved result dtype. See `FiveMathTests`, `FiveMathOracleTests` and
+[the five-operation report](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/five-math.md).
 
 `np.power` on float16 is NumPy's HALF_power: an exact widen (a signalling NaN stays signalling), the CRT `powf`,
 `npy_float_to_half`, and no scalar-exponent fast path (`HalfPower` runs a vector widen and narrow around one `MathF.Pow`
 loop per 256-element block).
 
 Traps: portable `Vector256<ushort>` operations do not lower to AVX2 (30× slower); RyuJIT swaps the operands of
-commutative intrinsics, so NaN priority needs an explicit blend; AVX2 has no 16-bit variable shifts.
+commutative intrinsics, so NaN priority needs an explicit blend (for scalars `Sse2.AddScalar(first, second)`, whose upper half
+comes from its first operand and which is therefore not commutative, costs nothing); AVX2 has no 16-bit variable shifts.
 
 ## NaN operand order of float add and multiply (a win-amd64 pin)
 
@@ -125,9 +260,11 @@ compiler picks the order). numpy 2.5.4 win-amd64 (MSVC 19.44, as 2.4.2):
   scalar tail the ARRAY operand's. The split restarts per inner-loop call: per `where=` run, and per `np.getbufsize()`
   chunk when an operand is cast (a cast 0-d or ≤ bufsize 1-D input is copied whole: one call);
 - subtract and divide keep the FIRST operand's NaN; float16 the second everywhere; scalar math (`np.float64`) the first;
-- reductions and scans run their own compiled orders, which NumSharp does not follow. `sum`/`prod` are pairwise (MSVC's
-  leaf loop keeps the accumulator's NaN, its tree combine the second operand's); `cumsum`/`cumprod` keep the NEW
-  element's NaN at each step, where NumSharp's scan kernels keep the accumulator's (`DirectILKernelGenerator.Scan.cs`).
+- reductions and scans run their own compiled orders. `sum` is pairwise: MSVC's loops keep the running sum's NaN beside an
+  element and the second operand's between two sums, and NumSharp's folds follow (`ILKernelGenerator.AddElement` /
+  `AddPartialSums`, `reductions.md`); `cumsum`/`cumprod` keep the NEW
+  element’s NaN at each step. NumSharp's float16 scans match this explicitly (`ILKernelGenerator.Scan.Half.cs`).
+  The float32 and float64 scans still keep the accumulator's (`DirectILKernelGenerator.Scan.cs`).
 
 NumSharp encodes the order explicitly (`DirectILKernelGenerator.NaNOperandOrder.cs`), because RyuJIT may swap a
 commutative operation's operands, so the IL operand order proves nothing:
@@ -160,6 +297,16 @@ X86_V3) and `Math/NaNOperandOrderTests.cs`. Open, pinned with NumPy's raw bits i
 - `where=` together with a cast;
 - `np.evaluate` trees deeper than one node with a NaN 0-d or size-1 broadcast input.
 
+## Repeated unary inputs
+
+For an unmasked call with a fresh result, `DefaultEngine.CanReuseBroadcastUnary` admits `exp`, `log`, `sin` and
+`cos` on unchanged float16/32/64 inputs, float16 `sqrt` and complex128 → float64 `abs`. Broadcast operands bypass
+`HalfUnaryLookup` even when its table is warm. `NDIterRef.TryExecuteBroadcastUnary` uses the ordinary unary inner
+loop after layout resolution. A zero input stride between dense output rows lets `ForEachRows` evaluate one row
+per block and copy its bytes. A zero inner input stride lets `ForEach` evaluate one value and fill its run from
+64 repeats (`NS_BROADCAST_UNARY_MIN_RUN`). Supplied outputs, masks and buffered casts use their original routes.
+See `BroadcastUnaryTests`, `BroadcastUnaryOracleTests` and [default-engine-performance.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/default-engine-performance.md).
+
 ## Narrow rows: the 2-D block kernel
 
 `ND2DElementwiseKernel` (`DirectILKernelGenerator.InnerLoop2D.cs`) loops the outer axis itself with per-operand outer
@@ -191,6 +338,8 @@ scalar and vector emit bodies, so results are byte-identical.
   block. The tail word is assembled from exactly `tail` bytes, so the mask array is never over-read.
 - Not covered: copy-class ops at w = 2/3 have no half-vector store; buffered cast routes run per chunk; a strided inner
   row that does not coalesce stays on the per-chunk gather path.
+- A kernel without a loop over rows of its own (a fused expression, `np.where`) takes short rows as long runs instead:
+  `NDIterRef.ForEachRun` (`evaluate.md`).
 - Stationary-out variant (`DirectILKernelGenerator.InnerLoop2D.Stationary.cs`, `Compile2DStationaryOutKernel`, cached in
   `_innerLoop2DStationaryCache`): a reduction's rows `{o, x, o}` (operand 0 IS the output, both contiguous along the row
   at outer stride 0; operand 1 a contiguous, broadcast or reversed row) hold the out row in registers across the rows:
@@ -206,6 +355,19 @@ scalar and vector emit bodies, so results are byte-identical.
   variant (which carries the reversed-run stages too). Gate: `Backends/Kernels/StationaryOutKernelTests.cs` against the
   plain kernel, byte for byte.
 
+## Contiguous NDExpr arithmetic on AVX without AVX2
+
+When the general vector width is 128 bits, an AVX-only processor can still use 256-bit floating-point arithmetic.
+`NDExpr.AvxArithmetic.cs` selects this path for contiguous, single-dtype float32 or float64 trees of addition,
+subtraction, multiplication and division that check for NaNs. On x64, chains of 8 to 20 arithmetic nodes with at
+most three inputs can run four independent vectors together. A Horner chain keeps the original rounding at each
+multiply and add. Other eligible trees run one wide vector at a time.
+
+`DirectILKernelGenerator.FusedLoop.cs` checks the whole batch for NaNs before storing any vector. The existing
+128-bit loop can then recompute a batch with the original operands, including in-place results, and handles
+short tails. Preserve the existing handling of reversed and broadcast strides and the separate AVX2 requirement
+for 256-bit integer operations. See `NDEvaluateArithmeticBatchTests`.
+
 ## Three or more inputs with a broadcast input: pattern stages
 
 The 1-D shell, the 2-D block kernel and the `where=` 2-D block kernel dispatch on the inputs' C/S pattern once per call
@@ -217,8 +379,9 @@ of a 4×-unrolled SIMD loop in one method would exhaust the JIT's inline budget.
   broadcast instead of gathered (`np.clip(x[::2], lo, hi)`, `np.add(x[::2], 5.0, out=o)`); the caller's vector body is
   unchanged, so the add/multiply NaN operand order holds.
 - Users: np.clip's iterator route, the binary ufuncs' gather route (two inputs), and a caller's own 3- or 4-input kernel
-  through `NDIterRef.ExecuteElementWise` / `ExecuteElementWiseTernary` / `ExecuteExpression`. Not `np.evaluate`, whose
-  fused kernels come from their own generator (`CompileFusedInnerLoop` / `EmitFusedSimdLoop`).
+  through `NDIterRef.ExecuteElementWise` / `ExecuteElementWiseTernary`. Not an expression (`np.evaluate`,
+  `ExecuteExpression`), whose kernels have loops of their own, one method per pattern
+  (`DirectILKernelGenerator.FusedLoop.cs`, `evaluate.md`).
 - Gates: `Backends/Kernels/BroadcastPatternStageTests.cs` (every pattern × 1-D / 2-D / `where=` / gather against the
   materialized all-C route) and the `clip_ufunc` tier.
 - Diagnosing a slow stage: `DOTNET_JitDisasm="<method name>*"` + `DOTNET_JitStdOutFile`, then count `call`

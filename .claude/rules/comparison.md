@@ -2,6 +2,7 @@
 paths:
   - "src/NumSharp.Core/Logic/**"
   - "src/NumSharp.Core/Backends/Kernels/ComparisonRun.cs"
+  - "src/NumSharp.Core/Backends/Kernels/CloseScan.cs"
   - "src/NumSharp.Core/Backends/Kernels/Direct/*{Comparison,Predicate,TransposeTile,StridedMove}*.cs"
   - "src/NumSharp.Core/Backends/Default/Math/DefaultEngine.CompareOp*.cs"
   - "src/NumSharp.Core/Backends/Default/Logic/**"
@@ -15,6 +16,17 @@ paths:
 
 ## Predicates and membership
 
+- `isnan`, `isinf` and `isfinite` have constant results for NumPy's integer and bool loops, including Char
+  as uint16, and for System.Decimal, which has neither infinity nor NaN. `ExecuteClassification` allocates a
+  fresh mask in `Shape.UfuncOutputShape` order and calls `PyArray_Return`
+  for the scalar flags. `ExecuteUnaryUfuncInto` fills an unmasked dense `out` after validation and broadcasting,
+  including offset views and numeric casts. Masked or strided writes keep the iterator. A contiguous input may
+  have unusual singleton strides that a fresh mask must discard. See `Logic/IntegerPredicateTests.cs`.
+- `DirectILKernelGenerator.Unary.Classification.cs` selects the existing Single and Double SIMD loops and
+  AVX2 loops over Half and Complex. The latter compare sign-cleared bits with the infinity encoding. A
+  complex value can be both infinite and NaN. Finiteness requires two finite components. An unmasked
+  Boolean `out` can share the linear kernel when the counts and traversal orders agree and the memory
+  ranges are disjoint. A byte view into the input still needs overlap handling. See `Logic/NumericPredicateTests.cs`.
 - `np.signbit(x, out=None, where=True, dtype=None)` is the IEEE sign-bit predicate (a full ufunc; `isposinf`/`isneginf`
   are `isinf(x) & ~signbit(x)` / `isinf(x) & signbit(x)`); the result is always bool. It is not `x < 0`: on floats
   `-0.0` → True and a NEGATIVE NaN → True, `+0.0`/`+inf`/a positive NaN → False. Per dtype: Half/Single/Double test the
@@ -71,6 +83,42 @@ paths:
   `OpenBugs.NpLayer.cs`): a `Half` (NumPy's float16 scalar) and a `BigInteger` (a Python int) answer False, and a `Type`
   object of a primitive (`typeof(int)`) True, where NumPy's `isscalar(int)` is False.
 
+## Close comparisons
+
+`Default.IsClose.cs` and `Default.AllClose.cs` share `Backends/Kernels/CloseScan.cs` for dense numeric
+pairs with the same shape, order and supported precision. Float64 also accepts float64 scalars
+and float16 accepts strong float16 scalars. Keep the reference asymmetric. Only `b` must be finite for the tolerance comparison.
+Round the multiplication before adding `atol`. A difference of infinity passes an infinite tolerance,
+and exact equality handles equal infinities. `isclose` returns a typed view of the mask. `allclose`
+checks the lanes directly. `Default.ArrayEqual.cs` uses the exact comparison with paired NaNs for
+equal-shape float16, float32 or float64 operands of one dtype and order when `equal_nan` is set.
+Complex `array_equal` keeps its composition. For two dense complex128 arrays in a common order,
+`CloseScan.Complex.cs` skips equal blocks and computes four distances and reference magnitudes at
+a time on x86 with FMA. The ratio squared plus one inside each magnitude is fused. The tolerance
+stays two operations. Exceptional blocks, tails and other CPUs use `NDComplexMath.Abs`. A NaN in
+either component counts for the whole element, even when the other component is infinite.
+
+`CloseScan.RunViews` uses unbuffered NDIter chunks for nonempty numeric pairs selected by
+`GetClosePath`. A mask needs the layout of the final Boolean OR in `numeric.py`. A
+stride-zero reference can vote differently once `abs(y)` has materialized. Keep the shape-only
+calculation separate from `allclose`, which exits on a failed chunk. A 0-d result owns its
+immutable Boolean. A float16 or float32 reference rounds both tolerance operations in its own
+precision. A weak complex literal beside either dtype subtracts in complex64. A literal reference
+uses Python's scalar `abs` and double arithmetic for the tolerance. `CloseScan.ComplexNarrow.cs`
+vectorizes these low-precision cases with AVX2 and FMA.
+
+For real pairs, `CloseScan.RealViews.cs` promotes only the reference with `result_type(y, 1.)`
+before choosing the subtraction precision. An int8 array minus float16 subtracts in float16,
+int16 minus float16 in float32, and int32 minus float16 in float64. All three tolerances round
+in float16. For a Python reference only the completed tolerance is cast, and `isfinite` checks
+the original literal even if the cast overflowed. Keep Python integer equality exact when
+both operands are literals. `CloseScan.Double.cs` loads integer lanes directly into the double
+comparison and normalizes Boolean bytes. A small integer reference can use exact equality
+when the maximum tolerance is below one. The retained conversion and composition paths in
+`WidenInline` and `GetClosePath` come from the paired size sweep. See `Logic/RealCloseViewTests.cs`,
+`Logic/CloseScanTests.cs`, `Logic/ComplexCloseTests.cs`, `Logic/ComplexCloseViewTests.cs`, the
+`logic` corpus and [default-engine-performance.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/default-engine-performance.md) for verification and measurements.
+
 ## The comparison ufuncs
 
 `np.equal` … `np.greater_equal` and `isnan`/`isfinite`/`isinf` expose one NumPy-shaped overload each,
@@ -90,8 +138,9 @@ the float16 / float32 narrow (an int past 2^53 rounds twice, overflow is inf), c
 `np.greater(f32 [0.1, 0.5], 0.1)` is `[False, True]` and `== 0.1` `[True, False]`, and `np.float32(0.1) > 0.1` is False,
 as NumPy's. Every other 0-d operand is a NumPy scalar or 0-d array and compares STRONG: an element read, a reduction
 result, `np.array(0.1)` (`np.greater(f32, np.array(0.1))` is `[True, True]`), `NDArray.Scalar`, a `Half` / `char` /
-`decimal` value; a bool literal is a Python bool (strong, the lowest kind, so no answer changes); two literals keep the
-strong promotion of their C# dtypes. The `object` operator overloads read a boxed C# number as the literal
+`decimal` value; a bool literal is a Python bool (strong, the lowest kind, so no answer changes). Of two C# numbers `int`,
+`long`, `double` and `Complex` are the weak ones (`NDArray.WeakOperands`, `ufuncs.md`: `np.equal(0.1f, 0.1)` is True). The `object`
+operator overloads read a boxed C# number as the literal
 (`NDArray.OperatorOperand`: `x > (object)0.1` is `x > 0.1`). An integer array against an in-range integer 0-d operand of
 another width is re-packed into the array's dtype (NumPy's `special_integer_comparisons` in-range branch for a Python
 int, the exact promoted compare's answers for a strong one: values unchanged, the same-dtype kernel runs). numpy.ma stays
@@ -99,6 +148,17 @@ STRONG (`PromoteMaScalar(strongOperand)`; its domains see `getdata` data). Other
 of the two dtypes (`ComparisonKernelKey.GetComparisonType` → `np._FindCommonScalarType`; int64 against uint64 compares
 exactly). The binary ufuncs' weak Python int is checked against the loop dtype the same way (`ufuncs.md`). Gates: the
 `weak_scalar` tier (zero excuses), `Logic/np.comparison.WeakScalar.Test.cs`, `Ma/np.ma.StrongScalar.Test.cs`.
+
+null in a comparison is Python's `None`, in all three spellings (the six engine members take a null operand;
+`Default.CompareWithNone.cs`). NumPy compares the elements as Python objects, so `a == null` is False and `a != null` True for
+every element, and an ordering is `TypeError: '<' not supported between instances of 'float' and 'NoneType'` for the first element
+it compares: none in an empty array or under a mask that selects nothing, and `out=` is untouched. The loop runs over a bool per
+element, "is this None", in the operand's ufunc layout, so shapes, `out=`, `where=` and `dtype=` are checked as in any call. An
+OPERATOR with null on its left is the array's mirrored one (`null < a` names `'>'`, `NDArray.CompareWithNone`), a FUNCTION keeps
+its order (`np.less(null, a)` names `'<' … 'NoneType' and 'float'`), and a C# number or string beside a null array is Python's own
+pair (not mirrored). Two nulls are a 0-d True. A matrix gives a matrix, a chararray refuses all six (`comparison of non-string
+arrays`), a list array compares as the object array it is, numpy.ma's orderings and its six functions take null, and a masked
+array has no `==`. A null check is `a is null`. Gate: `Logic/ComparisonWithNullTests.cs`.
 
 The logical ufuncs `np.logical_and` / `np.logical_or` / `np.logical_xor` / `np.logical_not` are `TensorEngine.LogicalAnd`
 / `LogicalOr` / `LogicalXor` / `LogicalNot` (`Backends/Default/Logic/Default.Logical.cs`); the facades keep the

@@ -134,16 +134,16 @@ namespace NumSharp.Tests.Backends.Iterators
         {
             var b32 = np.array(new int[] { 2, 3 });
             var e32 = np.array(new int[] { 1, -1 });
-            var ex = Assert.ThrowsException<ArgumentException>(() => np.evaluate(NDExpr.Power(NDExpr.Arr(b32), NDExpr.Arr(e32))));
+            var ex = Assert.ThrowsException<ValueError>(() => np.evaluate(NDExpr.Power(NDExpr.Arr(b32), NDExpr.Arr(e32))));
             Assert.AreEqual("Integers to negative integer powers are not allowed.", ex.Message);
 
             var b64 = np.array(new long[] { 2, 3 });
             var e64 = np.array(new long[] { 2, -2 });
-            Assert.ThrowsException<ArgumentException>(() => np.evaluate(NDExpr.Power(NDExpr.Arr(b64), NDExpr.Arr(e64))));
+            Assert.ThrowsException<ValueError>(() => np.evaluate(NDExpr.Power(NDExpr.Arr(b64), NDExpr.Arr(e64))));
 
             var b8 = np.array(new sbyte[] { 2, 3 });
             var e8 = np.array(new sbyte[] { 2, -1 });
-            Assert.ThrowsException<ArgumentException>(() => np.evaluate(NDExpr.Power(NDExpr.Arr(b8), NDExpr.Arr(e8))));
+            Assert.ThrowsException<ValueError>(() => np.evaluate(NDExpr.Power(NDExpr.Arr(b8), NDExpr.Arr(e8))));
 
             // A non-negative exponent array computes; an unsigned exponent can never be negative.
             var ok = np.evaluate(NDExpr.Power(NDExpr.Arr(b32), NDExpr.Arr(np.array(new int[] { 3, 2 }))));
@@ -175,10 +175,15 @@ namespace NumSharp.Tests.Backends.Iterators
             // A ulong that fits long is an ordinary Python int: uint64 + 5 stays uint64.
             Assert.AreEqual(NPTypeCode.UInt64, np.evaluate((NDExpr)u + 5UL).typecode);
 
-            // np.array([1], int64) + 2**63 -> OverflowError
+            // np.array([1], int64) + 2**63 -> OverflowError. NumPy converts the int to a C long first for every integer dtype
+            // but uint32 and uint64, and that is what fails: np.add raises the same text (its LP64 one).
             var s = np.array(new long[] { 1L });
             var ex = Assert.ThrowsException<OverflowError>(() => np.evaluate((NDExpr)s + 9223372036854775808UL));
-            Assert.AreEqual("Python integer 9223372036854775808 out of bounds for int64", ex.Message);
+            Assert.AreEqual("Python int too large to convert to C long", ex.Message);
+            Assert.AreEqual(ex.Message, Assert.ThrowsException<OverflowError>(() => np.add(s, 9223372036854775808UL)).Message);
+            var u32 = np.array(new uint[] { 1 });
+            Assert.AreEqual("Python integer 9223372036854775808 out of bounds for uint32",
+                Assert.ThrowsException<OverflowError>(() => np.evaluate((NDExpr)u32 + 9223372036854775808UL)).Message);
 
             // A float array adopts it as a value (no range check).
             var f = np.array(new double[] { 1.0 });

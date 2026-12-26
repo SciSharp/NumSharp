@@ -6,6 +6,7 @@ using NumSharp.Backends.Iteration;
 using NumSharp.Backends.Kernels;
 using NumSharp.Backends.Strings;
 using NumSharp.Backends.Unmanaged;
+using NumSharp.Backends.Unmanaged.Pooling;
 using NumSharp.Utilities;
 
 namespace NumSharp.Backends
@@ -329,6 +330,13 @@ namespace NumSharp.Backends
             if (flat != null)
             {
                 status = flat(srcPtr, idxPtr, indicesCount, maxItem, dstPtr);
+            }
+            else if (RowGather.Serves(outerSize, maxItem, innerSize))
+            {
+                // The same places in every row: resolved once (RowGather.cs). An index that is refused is refused in the first row.
+                status = RowGather.Take(srcPtr, maxItem, outerSize, idxPtr, idx32, indicesCount, mode, dstPtr, innerSize);
+                if (status == indicesCount)
+                    status = expected;
             }
             else
             {
@@ -1222,7 +1230,7 @@ namespace NumSharp.Backends
         ///     pointers.
         /// </remarks>
         [NewSubtype("a")]
-        internal static NDArray Repeat(NDArray a, long repeats, int? axis)
+        private static NDArray Repeat(NDArray a, long repeats, int? axis)
         {
             if (repeats < 0)
                 throw new ArgumentException("repeats may not contain negative values");
@@ -1283,31 +1291,20 @@ namespace NumSharp.Backends
 
         // ============== axis=None (flatten) paths ==============
 
-        private static unsafe NDArray RepeatScalarFlat(NDArray a, long repeats)
+        private static NDArray RepeatScalarFlat(NDArray a, long repeats)
         {
             if (a.size == 0 || repeats == 0)
                 return new NDArray(a.dtype, Shape.Vector(0));
 
-            // ravel() returns a C-contig view (no copy when already contig) or a fresh contig copy.
-            NDArray src = a.ravel();
+            // The kernel already walks a C-contiguous source as one flat span.
+            NDArray src = a.Shape.IsContiguous ? a : a.ravel();
             long total = src.size * repeats;
-            var ret = new NDArray(a.dtype, Shape.Vector(total));
-
-            // Degenerate 3-loop: n_outer=1, n=size, chunk=elsize.
-            var kernel = DirectILKernelGenerator.GetRepeatBroadcastKernel(a.dtypesize);
-            kernel(
-                src: RepeatData(src),
-                dst: (byte*)ret.Address,
-                n_outer: 1,
-                n: src.size,
-                count: repeats);
-
-            return ret;
+            return RepeatResult(src, Shape.Vector(total), 1, src.size, 1, repeats);
         }
 
-        private static unsafe NDArray RepeatPerElementFlat(NDArray a, NDArray repeats)
+        private static NDArray RepeatPerElementFlat(NDArray a, NDArray repeats)
         {
-            NDArray src = a.ravel();
+            NDArray src = a.Shape.IsContiguous ? a : a.ravel();
             NDArray repFlat = repeats.ravel();
 
             // NumPy: scalar (0-d) or size-1 repeats broadcasts to a.size; anything else must match exactly.
@@ -1326,38 +1323,12 @@ namespace NumSharp.Backends
             if (total == 0)
                 return new NDArray(a.dtype, Shape.Vector(0));
 
-            var ret = new NDArray(a.dtype, Shape.Vector(total));
-
-            if (broadcast)
-            {
-                var kernel = DirectILKernelGenerator.GetRepeatBroadcastKernel(a.dtypesize);
-                kernel(
-                    src: RepeatData(src),
-                    dst: (byte*)ret.Address,
-                    n_outer: 1,
-                    n: src.size,
-                    count: broadcastVal);
-            }
-            else
-            {
-                var kernel = DirectILKernelGenerator.GetRepeatPerJKernel(a.dtypesize);
-                fixed (long* pCounts = counts)
-                {
-                    kernel(
-                        src: RepeatData(src),
-                        dst: (byte*)ret.Address,
-                        n_outer: 1,
-                        n: src.size,
-                        counts: pCounts);
-                }
-            }
-
-            return ret;
+            return RepeatResult(src, Shape.Vector(total), 1, src.size, 1, broadcastVal, counts);
         }
 
         // ============== axis-aware paths ==============
 
-        private static unsafe NDArray RepeatScalarAlongAxis(NDArray a, long repeats, int axis)
+        private static NDArray RepeatScalarAlongAxis(NDArray a, long repeats, int axis)
         {
             int ndim = a.ndim;
 
@@ -1383,26 +1354,11 @@ namespace NumSharp.Backends
 
             long[] outDims = (long[])inDims.Clone();
             outDims[normalizedAxis] = total;
-            var ret = new NDArray(a.dtype, new Shape(outDims, copy: false));
-
-            if (src.size == 0 || total == 0)
-                return ret;
-
-            ComputeAxisGeometry(inDims, normalizedAxis, out long n_outer, out long nel);
-            int chunkBytes = checked((int)(nel * a.dtypesize));
-
-            var kernel = DirectILKernelGenerator.GetRepeatBroadcastKernel(chunkBytes);
-            kernel(
-                src: RepeatData(src),
-                dst: (byte*)ret.Address,
-                n_outer: n_outer,
-                n: n,
-                count: repeats);
-
-            return ret;
+            ComputeAxisGeometry(inDims, normalizedAxis, out long outer, out long inner);
+            return RepeatResult(src, new Shape(outDims, copy: false), outer, n, inner, repeats);
         }
 
-        private static unsafe NDArray RepeatPerElementAlongAxis(NDArray a, NDArray repeats, int axis)
+        private static NDArray RepeatPerElementAlongAxis(NDArray a, NDArray repeats, int axis)
         {
             int ndim = a.ndim;
             // A 0-d input ravels to 1-D first (PyArray_CheckAxis): axis 0 / -1 fit, any other is reported against rank 1.
@@ -1435,39 +1391,53 @@ namespace NumSharp.Backends
 
             long[] outDims = (long[])inDims.Clone();
             outDims[normalizedAxis] = total;
-            var ret = new NDArray(a.dtype, new Shape(outDims, copy: false));
+            ComputeAxisGeometry(inDims, normalizedAxis, out long outer, out long inner);
+            return RepeatResult(src, new Shape(outDims, copy: false), outer, n, inner, broadcastVal, counts);
+        }
 
-            if (src.size == 0 || total == 0)
-                return ret;
+        // Like npy_fastrepeat, the flat case has one outer iteration and a one-element chunk.
+        // For an axis the chunk includes all trailing dimensions. Only a scalar / singleton
+        // count can use the constant-count path. Variable counts retain the per-j kernel.
+        [NDAnchored]
+        private static unsafe NDArray RepeatResult(NDArray src, Shape shape, long outer, long n, long inner,
+            long count, long[] counts = null)
+        {
+            // The pool excludes its 64 MiB upper bound. Outside the pool the write-once
+            // allocation stopped winning, so keep the existing allocation and kernel.
+            int itemSize = src.dtypesize;
+            // A wrapped count product must never select a short buffer for a long copy.
+            if (counts == null && count > 0 && src.size > long.MaxValue / count)
+                throw new ValueError(AllocationGuard.TooBigMessage);
+            bool pooled = counts == null && count >= 2 && itemSize > 0 && shape.size > 0 &&
+                          shape.size <= (SizeBucketedBufferPool.MaxPoolableBytes - 1) / itemSize;
+            var result = pooled ? NDArray.ForOverwrite(src.dtype, shape) : new NDArray(src.dtype, shape);
+            if (result.size == 0)
+                return result;
 
-            ComputeAxisGeometry(inDims, normalizedAxis, out long n_outer, out long nel);
-            int chunkBytes = checked((int)(nel * a.dtypesize));
+            int chunkBytes = checked((int)(inner * itemSize));
+            byte* input = RepeatData(src);
+            byte* output = (byte*)result.Address;
+            if (pooled)
+            {
+                long bytes = src.size * itemSize;
+                if (count == 2
+                    ? DirectILKernelGenerator.TryRepeatTwice(input, output, bytes, chunkBytes)
+                    : DirectILKernelGenerator.TryRepeatShortRuns(input, output, bytes, chunkBytes, count))
+                    return result;
+            }
 
-            if (broadcast)
+            if (counts == null)
             {
                 var kernel = DirectILKernelGenerator.GetRepeatBroadcastKernel(chunkBytes);
-                kernel(
-                    src: RepeatData(src),
-                    dst: (byte*)ret.Address,
-                    n_outer: n_outer,
-                    n: n,
-                    count: broadcastVal);
+                kernel(input, output, outer, n, count);
             }
             else
             {
                 var kernel = DirectILKernelGenerator.GetRepeatPerJKernel(chunkBytes);
                 fixed (long* pCounts = counts)
-                {
-                    kernel(
-                        src: RepeatData(src),
-                        dst: (byte*)ret.Address,
-                        n_outer: n_outer,
-                        n: n,
-                        counts: pCounts);
-                }
+                    kernel(input, output, outer, n, pCounts);
             }
-
-            return ret;
+            return result;
         }
 
         // ============== helpers ==============
@@ -1712,7 +1682,7 @@ namespace NumSharp.Backends
                 }
             }
 
-            NPTypeCode dtype = anyString ? NPTypeCode.String : ResolveChooseDtype(anyStrong, strong, weakRank, anyBeyondInt64);
+            NPTypeCode dtype = anyString ? NPTypeCode.String : ResolveChooseDtype(anyStrong, strong, weakRank, n == 1 && anyBeyondInt64);
             int elemBytes = anyString ? (int)stringDescr.itemsize : InfoOf.GetSize(dtype);
 
             // ── 2) cast each choice to the common dtype (copy only when needed) ───────────
@@ -1904,16 +1874,22 @@ namespace NumSharp.Backends
         ///     NumPy's <c>result_type(*choices)</c> folded with NEP50 weak-scalar rules — the same
         ///     resolution <see cref="np.select"/> uses for its choices (minus the default slot).
         /// </summary>
-        private static NPTypeCode ResolveChooseDtype(bool anyStrong, NPTypeCode strong, int weakRank, bool anyBeyondInt64)
+        /// <param name="anyStrong">Whether some choice is not a Python number.</param>
+        /// <param name="strong">The common dtype of those.</param>
+        /// <param name="weakRank">The highest kind of Python number: 0 none, 1 int, 2 float, 3 complex.</param>
+        /// <param name="loneBeyondInt64">Whether the only choice is a Python int past int64, which NumPy reads as uint64. Beside
+        ///     another choice it is an int like any other: <c>np.choose([0, 1], [5, 2**64 - 1])</c> is int64, [5, -1].</param>
+        /// <returns>The result dtype.</returns>
+        private static NPTypeCode ResolveChooseDtype(bool anyStrong, NPTypeCode strong, int weakRank, bool loneBeyondInt64)
         {
             if (!anyStrong)
             {
-                // All weak literals — the NEP50 defaults; a weak int past int64 lifts to uint64.
+                // All weak literals — the NEP50 defaults.
                 return weakRank switch
                 {
                     3 => NPTypeCode.Complex,
                     2 => NPTypeCode.Double,
-                    _ => anyBeyondInt64 ? NPTypeCode.UInt64 : NPTypeCode.Int64,
+                    _ => loneBeyondInt64 ? NPTypeCode.UInt64 : NPTypeCode.Int64,
                 };
             }
 

@@ -909,6 +909,6 @@ namespace NumSharp.Tests.Backends.Iterators
 
         private static int GetInnerLoopCacheCount() => GeneratedDelegates.InnerLoopCount;
 
-        private static void InvokeClearCache() => GeneratedDelegates.ClearInnerLoop();
+        private static void InvokeClearCache() => CoreTestAccess.ClearInnerLoop();
     }
 }

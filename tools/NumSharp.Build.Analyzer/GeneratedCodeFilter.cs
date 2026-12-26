@@ -10,7 +10,7 @@ namespace NumSharp.Build.Analyzer
 {
     /// <summary>
     ///     The analyzers' own copy of the test Roslyn's analyzer driver applies to every diagnostic of an analyzer that
-    ///     does not opt into generated code: is the diagnostic's LOCATION in generated code? The three analyzers register
+    ///     does not opt into generated code: is the diagnostic's LOCATION in generated code? The analyzers that every project runs register
     ///     with <see cref="Microsoft.CodeAnalysis.Diagnostics.GeneratedCodeAnalysisFlags.ReportDiagnostics"/> (and without
     ///     <c>Analyze</c>, so the driver still never runs them on a generated symbol), which turns the driver's test off
     ///     for their diagnostics, and drop a diagnostic here instead whenever the driver would have.

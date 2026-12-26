@@ -190,6 +190,11 @@ namespace NumSharp.Backends
         ///     exactly when the first slice (the only one for a flat reduction) is all NaN, the other slices' float64
         ///     answers rounded into it (probed 2.4.2: <c>np.nanquantile([[nan, nan], [1, 2]] as float32, np.array(0.5),
         ///     axis=1)</c> is float32 <c>[nan, 1.5]</c>; with the rows swapped it is float64).</para>
+        ///     <para><b>A NaN in a 0-d answer.</b> NumPy writes the NaN of a slice into its result, except into a scalar, which it
+        ///     replaces: <c>if result.ndim == 0 and out is None: result = arr[-1]</c>. So where a strong 0-d q makes float64 of
+        ///     float32 data (float32 or float64 of float16 data), one NaN among the data makes the answer the data's dtype:
+        ///     <c>np.quantile(f32, np.array(0.5))</c> is a float64 number or a float32 NaN (probed 2.4.2 and 2.5.4). A NaN
+        ///     that the interpolation makes, <c>inf - inf</c>, keeps the result's dtype.</para>
         ///     <para><b>out=.</b> <c>_ureduce</c> first indexes out with <c>(Ellipsis,) + index_out</c> under keepdims. A
         ///     selection method then runs <c>take(arr, indexes, axis=0, out=out)</c>: out must have the result's shape, cast
         ///     SAFELY to the data's dtype and be writeable, and receives the values through an unsafe cast; a slice holding
@@ -240,7 +245,7 @@ namespace NumSharp.Backends
         ///     complex data, a decimal out; never np.median / np.nanmedian): an <paramref name="out"/> of another shape than
         ///     the result.</exception>
         [NDScoped]
-        internal NDArray QuantileCompute(
+        private NDArray QuantileCompute(
             NDArray a, double[] q, int[] axisArr, NDArray @out,
             bool overwrite_input, QuantileMethod method, bool keepdims, bool qIsScalar,
             bool emptyReturnsNaN = false, bool ignoreNaN = false, bool allowBooleanContinuous = false,
@@ -502,6 +507,8 @@ namespace NumSharp.Backends
             }
 
             NDArray resultRaw = NewArray(bufferType, resultShape, true);
+            // `result = arr[-1]` (the remarks, A NaN in a 0-d answer): np.median's mean and the nan forms have their own rules.
+            bool isNaNOfTheData = inexact && !nanAware && !medianMean && @out is null && resultShape.NDim == 0 && bufferType != a.typecode;
 
             // The plain path's partition indexes: every plan index made partition-ready (NumPy's -1 is the last element),
             // kept per quantile for the cells and sorted + deduplicated for the partition. Deduplicating shrinks the
@@ -586,31 +593,42 @@ namespace NumSharp.Backends
                         }
                         else
                         {
-                            DirectILKernelGenerator.Quantile(
-                                srcType: a.typecode,
-                                outType: bufferType,
-                                lerpType: outTypeCode,
-                                qType: precision,
-                                method: method,
-                                srcBase: stagedBase,
-                                scratchBase: scratchPtr,
-                                outer: outerSize,
-                                n: n,
-                                kSorted: kPtr,
-                                nKs: kSortedManaged.Length,
-                                cellIndex: cellIndexPtr,
-                                cellWeight: cellWeightPtr,
-                                q: qPtr,
-                                nQs: qCopy.Length,
-                                dstBase: resultRaw.Address,
-                                dstOuterStride: dstOuterStride,
-                                ignoreNaN: nanAware,
-                                rowKScratch: rowKPtr,
-                                rowRaw: rowRawPtr,
-                                rowWeight: rowWeightPtr,
-                                medianMean: medianMean,
-                                kExact: kExactPtr,
-                                nKExact: kExactManaged.Length);
+                            while (true)
+                            {
+                                DirectILKernelGenerator.Quantile(
+                                    srcType: a.typecode,
+                                    outType: bufferType,
+                                    lerpType: outTypeCode,
+                                    qType: precision,
+                                    method: method,
+                                    srcBase: stagedBase,
+                                    scratchBase: scratchPtr,
+                                    outer: outerSize,
+                                    n: n,
+                                    kSorted: kPtr,
+                                    nKs: kSortedManaged.Length,
+                                    cellIndex: cellIndexPtr,
+                                    cellWeight: cellWeightPtr,
+                                    q: qPtr,
+                                    nQs: qCopy.Length,
+                                    dstBase: resultRaw.Address,
+                                    dstOuterStride: dstOuterStride,
+                                    ignoreNaN: nanAware,
+                                    rowKScratch: rowKPtr,
+                                    rowRaw: rowRawPtr,
+                                    rowWeight: rowWeightPtr,
+                                    medianMean: medianMean,
+                                    kExact: kExactPtr,
+                                    nKExact: kExactManaged.Length);
+                                if (!isNaNOfTheData || !double.IsNaN(Utilities.Converts.ToDouble(resultRaw.GetAtIndex(0))) || !AnyNaN(staged))
+                                    break;
+
+                                // Once more into the data's dtype, not a cast of what is here: the answer is an element, whose bits
+                                // a cast may change (a signalling NaN's), and the partition decides which of several.
+                                isNaNOfTheData = false;
+                                bufferType = a.typecode;
+                                resultRaw = NewArray(bufferType, resultShape, true);
+                            }
                         }
                     }
                 }
@@ -694,6 +712,15 @@ namespace NumSharp.Backends
                 return false;
             using var nan = x.TensorEngine.IsNan(x, null, null, null);
             return nan.TensorEngine.All(nan);
+        }
+
+        /// <summary>Whether a float array holds a NaN: a pass over it, for the rare answer that depends on it.</summary>
+        /// <param name="x">A float16 / float32 / float64 array (any layout).</param>
+        /// <returns>True when an element is NaN.</returns>
+        private static bool AnyNaN(NDArray x)
+        {
+            using var nan = x.TensorEngine.IsNan(x, null, null, null);
+            return nan.TensorEngine.Any(nan);
         }
 
         /// <summary>
@@ -1032,7 +1059,7 @@ namespace NumSharp.Backends
         ///     summary).</param>
         /// <returns>The result's dtype (the lerp's dtype for an interpolating method).</returns>
         /// <exception cref="NotSupportedException">A dtype the engine has no rule for.</exception>
-        internal static NPTypeCode ResolveOutputDtype(NPTypeCode inTc, QuantileMethod method, bool weakQ,
+        private static NPTypeCode ResolveOutputDtype(NPTypeCode inTc, QuantileMethod method, bool weakQ,
             NPTypeCode qType = NPTypeCode.Double, bool integerWeight = false)
         {
             if (IsDiscrete(method))
@@ -1229,8 +1256,9 @@ namespace NumSharp.Backends
             if (hi >= n) hi = n - 1;
             double gamma = virtualIndex - lo;
             if (lo == hi) return sorted[lo];
-            // Linear interpolation: (1-γ)·a + γ·b — Complex × double promotes both ops.
-            return (1.0 - gamma) * sorted[lo] + gamma * sorted[hi];
+            // Linear interpolation: (1-γ)·a + γ·b — both weights are complex numbers without an imaginary part, as NumPy's are.
+            return NumSharp.Utilities.NDComplexMath.TextbookMultiply(new System.Numerics.Complex(1.0 - gamma, 0), sorted[lo])
+                   + NumSharp.Utilities.NDComplexMath.TextbookMultiply(new System.Numerics.Complex(gamma, 0), sorted[hi]);
         }
 
         private static (double alpha, double beta, bool discrete) MethodParameters(QuantileMethod m)
@@ -1293,7 +1321,7 @@ namespace NumSharp.Backends
         /// <returns>The normalized axes in input order (empty for an empty tuple).</returns>
         /// <exception cref="AxisError">An axis is out of range.</exception>
         /// <exception cref="ValueError">An axis appears twice ("repeated axis" — NumPy passes no argname here).</exception>
-        internal static int[] NormalizeAxes(int[] axes, int ndim)
+        private static int[] NormalizeAxes(int[] axes, int ndim)
         {
             if (axes.Length == 0) return Array.Empty<int>();
             return Shape.normalize_axis_tuple(axes, ndim);
@@ -1310,7 +1338,7 @@ namespace NumSharp.Backends
         /// <param name="qNdim">How many leading axes of <paramref name="result"/> are q's.</param>
         /// <returns>A view of <paramref name="result"/> (its new axes of stride 0, NumPy's newaxis; owndata False), or
         ///     <paramref name="result"/> itself.</returns>
-        internal static NDArray ApplyKeepdims(NDArray result, NDArray source, int[] axisArr, bool keepdims, int qNdim)
+        private static NDArray ApplyKeepdims(NDArray result, NDArray source, int[] axisArr, bool keepdims, int qNdim)
         {
             if (!keepdims) return result;
 
@@ -1368,7 +1396,7 @@ namespace NumSharp.Backends
         /// <returns>The view of <paramref name="out"/>.</returns>
         /// <exception cref="IndexError">An out of fewer dimensions than the data (NumPy's <c>too many indices for array:
         ///     array is 1-dimensional, but 2 were indexed</c>), or an empty axis where a reduced axis is taken at 0.</exception>
-        internal static NDArray KeepdimsOutTarget(NDArray @out, int nd, int[] reduced)
+        private static NDArray KeepdimsOutTarget(NDArray @out, int nd, int[] reduced)
         {
             var index = new Slice[1 + nd];
             index[0] = Slice.Ellipsis;

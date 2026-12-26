@@ -114,7 +114,7 @@ namespace NumSharp
         /// <param name="c">The third parameter, or null.</param>
         /// <returns>The broadcast dimensions.</returns>
         /// <exception cref="ValueError">The parameters do not broadcast.</exception>
-        internal static long[] Broadcast(NDArray a, NDArray b = null, NDArray c = null)
+        private static long[] Broadcast(NDArray a, NDArray b = null, NDArray c = null)
         {
             try
             {
@@ -684,7 +684,7 @@ namespace NumSharp
         /// <summary>A Python tuple repr of dimensions — <c>()</c>, <c>(3,)</c>, <c>(4, 3)</c> — NumPy's error spelling.</summary>
         /// <param name="dims">The dimensions.</param>
         /// <returns>The repr.</returns>
-        internal static string PyTuple(long[] dims)
+        private static string PyTuple(long[] dims)
         {
             var sb = new StringBuilder("(");
             for (int i = 0; i < dims.Length; i++)
@@ -733,7 +733,7 @@ namespace NumSharp
         private readonly bool _owned;
 
         /// <summary>True when the caller passed Python's <c>None</c> (a C# null for a parameter without a NumPy default).</summary>
-        internal readonly bool IsNone;
+        private readonly bool IsNone;
 
         /// <summary>
         ///     True when the ORIGINAL 0-d value is complex — NumPy's scalar paths call <c>PyFloat_AsDouble</c> on the

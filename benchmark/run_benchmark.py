@@ -11,6 +11,7 @@ models the op/dtype/N matrix cannot express:
   * Operand layouts           (benchmark/operand)   — 1-D / scalar / mixed-operand / broadcast
   * Cast matrix               (benchmark/cast)      — astype src→dst × layout × dtype
   * Fusion gate               (benchmark/fusion)    — np.evaluate fused vs unfused chains
+  * Graphs (opt in)           (benchmark/graph)     — validated graphs against CPU runtimes
   * Strings                   (benchmark/strings)   — text computation over S / U / StringDType
   * Backend profiles         (benchmark/backends) — Managed C# / OpenBLAS, merged per exact cell
 Each owns a *_sheet.py driver+renderer; this orchestrator runs them and folds their
@@ -51,6 +52,8 @@ Usage
   python run_benchmark.py --quick                 # deprecated alias for --depth light
   python run_benchmark.py --no-lock-clock         # leave turbo boost on (default: locked off for the run)
   python run_benchmark.py --no-pin-core           # don't pin C#/NumPy to one performance core
+  python run_benchmark.py graph --depth light --peers numexpr numba jax torch torch-compile
+  python run_benchmark.py --with-graph             # include public graphs in a matrix run
 
 Host stability (scripts/benchmark_host.py)
 ------------------------------------------
@@ -80,6 +83,9 @@ from numpy_checkpoint import validate_checkpoint  # noqa: E402
 from benchmark_host import apply_runner_controls, logical_cpus_of, pick_benchmark_core  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
+GRAPH_DIR = HERE / "graph"
+GRAPH_SHEET = GRAPH_DIR / "graph_sheet.py"
+GRAPH_PEERS = ("numexpr", "numba", "jax", "torch", "torch-compile")
 HISTORY_DIR = HERE / "history"
 CSHARP_DIR = HERE / "NumSharp.Benchmark.CSharp"
 CSHARP_PROJ = CSHARP_DIR / "NumSharp.Benchmark.CSharp.csproj"
@@ -152,7 +158,7 @@ SUITES = {
 
 
 ACTIVE_SESSION = None
-CONFIG_FIELDS = ("depth", "dtypes", "suites", "operations", "skip_csharp", "skip_python", "skip_nditer",
+CONFIG_FIELDS = ("depth", "dtypes", "suites", "operations", "with_graph", "skip_csharp", "skip_python", "skip_nditer",
                  "skip_layout", "skip_operand", "skip_cast", "skip_fusion", "skip_strings", "skip_openblas", "no_history",
                  "rerun", "from_results", "baseline", "regression_percent", "numpy_results")
 
@@ -332,6 +338,9 @@ def prompt_run_options(input_fn=input) -> list[str]:
 
 def parser():
     ap = argparse.ArgumentParser(description="Durable NumSharp vs NumPy benchmark runs")
+    ap.add_argument("--with-graph", nargs="*", choices=GRAPH_PEERS,
+                    help="Append checked expression graphs against eager NumSharp, NumPy and optional peers. "
+                         "For graphs alone use run_benchmark.py graph --help")
     ap.add_argument("--suites", nargs="*", default=list(SUITES), choices=list(SUITES))
     ap.add_argument("--depth", choices=tuple(DEPTHS), default="measure")
     ap.add_argument("--dtypes", help="Comma-separated dtype names or aliases")
@@ -371,7 +380,11 @@ def valid_run_config(config):
     if not isinstance(config, dict) or config.get("schema_version") != 1:
         return False
     options = config.get("options")
-    if not isinstance(options, dict) or not all(field in options for field in CONFIG_FIELDS):
+    # Older sessions have no graph stage. An empty list requests the two built-in peers.
+    if not isinstance(options, dict) or not all(field in options for field in CONFIG_FIELDS if field != "with_graph"):
+        return False
+    graph = options.get("with_graph")
+    if graph is not None and (not isinstance(graph, list) or any(peer not in GRAPH_PEERS for peer in graph)):
         return False
     if not isinstance(config.get("provenance"), dict) or not config["provenance"]:
         return False
@@ -484,6 +497,8 @@ def resolve_run(value):
 def main(argv=None):
     ap = parser()
     raw = list(sys.argv[1:] if argv is None else argv)
+    if raw[:1] == ["graph"]:
+        return subprocess.call([sys.executable, GRAPH_SHEET, *raw[1:]])
     if not raw:
         if not sys.stdin.isatty():
             ap.error("Non-interactive runs require explicit options, e.g. --depth measure or --resume latest")
@@ -517,6 +532,8 @@ def main(argv=None):
         if args.depth != "measure":
             ap.error("--quick cannot be combined with --depth")
         args.depth = "light"
+    if args.with_graph is not None and (args.skip_csharp or args.skip_python or args.rerun or args.operations):
+        ap.error("--with-graph needs both engines and a run without --operations or --rerun")
     if args.skip_csharp and args.skip_python:
         ap.error("At least one benchmark engine must be enabled")
     try:
@@ -558,7 +575,7 @@ def execute(args, raw, directory):
             flag = "--" + field.replace("_", "-")
             if any(token == flag or token.startswith(flag + "=") for token in raw):
                 raise ValueError(f"{flag} is fixed by the saved run. Start a new run to change its selection.")
-            setattr(args, field, saved["options"][field])
+            setattr(args, field, saved["options"].get(field))
         requested = tuple(saved["dtypes"])
     else:
         if config_path.exists():
@@ -621,10 +638,14 @@ def execute(args, raw, directory):
 
 def execute_stages(args, directory, session, requested, eligible):
     import fnmatch
+    if args.with_graph is not None and not set(requested).intersection(("float32", "float64")):
+        raise ValueError("--with-graph requires float32 or float64")
     official_openblas = not args.skip_openblas and not args.skip_csharp and "linalg" in args.suites and "float64" in requested
     projects = [("managed", CSHARP_PROJ, CSHARP_DIR)] if not args.skip_csharp else []
     if official_openblas:
         projects.append(("openblas", OPENBLAS_CSHARP_PROJ, OPENBLAS_CSHARP_DIR))
+    if args.with_graph is not None:
+        projects.append(("graph", GRAPH_DIR / "GraphBench.csproj", GRAPH_DIR))
     for engine, project, cwd in projects:
         if not args.skip_build:
             session.stage = "build:" + engine
@@ -663,6 +684,8 @@ def execute_stages(args, directory, session, requested, eligible):
     else:
         plan = []
         for engine, project, cwd in projects:
+            if engine == "graph":
+                continue  # A separate sheet, with no BenchmarkDotNet discovery step.
             session.stage = "discover:" + engine
             target = directory / f"plan-{engine}.json"
             run(["dotnet", "run", "-c", "Release", "--no-build", "-f", TFM, "--project", project,
@@ -701,6 +724,8 @@ def execute_stages(args, directory, session, requested, eligible):
     if args.resume:
         session.prepare_retry()
     sheets = []
+    if args.with_graph is not None:
+        sheets.append(("graph", GRAPH_SHEET, directory / "graph_results.md", "Expression graphs"))
     if args.depth == "measure" and not args.rerun and not args.operations:
         if not args.skip_nditer:
             sheets.append(("nditer", NPYITER_SHEET, NPYITER_REPORT, "NDIter iterator benchmark"))
@@ -758,11 +783,19 @@ def execute_stages(args, directory, session, requested, eligible):
         session.stage_state[stage] = "running"
         before = source.stat().st_mtime_ns if source.exists() else None
         cmd = [sys.executable, sheet] + (["--skip-build"] if args.skip_build else [])
+        if name == "graph":
+            # Already built and fingerprinted with the other Release runners above.
+            cmd = [sys.executable, sheet, "--skip-build", "--depth", args.depth, "--output", directory]
+            if args.resume:
+                cmd.append("--resume")
+            if args.with_graph:
+                cmd.extend(["--peers", *args.with_graph])
         result = run(cmd)
         fresh = source.exists() and source.stat().st_mtime_ns != before
         if result.returncode == 0 and fresh:
             for artifact in source.parent.glob(source.stem + ".*"):
-                shutil.copy2(artifact, directory / artifact.name)
+                if artifact.parent != directory:
+                    shutil.copy2(artifact, directory / artifact.name)
             if name == "nditer":
                 cards_result = run([sys.executable, NPYITER_CARDS])
                 if cards_result.returncode == 0 and (NPYITER_DIR / "cards").exists():

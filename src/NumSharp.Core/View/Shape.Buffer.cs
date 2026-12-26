@@ -55,7 +55,7 @@ namespace NumSharp
         ///     <c>npy_intp</c>, so the caller sees NumPy's verdict for a huge stride or a negative dimension; use
         ///     <see cref="ExactByteExtent"/> for a range that addresses memory.
         /// </remarks>
-        internal static void OffsetBoundsFromStrides(int itemSize, long[] dims, long[] byteStrides, out long lower, out long upper)
+        private static void OffsetBoundsFromStrides(int itemSize, long[] dims, long[] byteStrides, out long lower, out long upper)
         {
             long lo = 0, hi = 0;
             unchecked

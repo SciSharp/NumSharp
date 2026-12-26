@@ -133,21 +133,26 @@ namespace NumSharp.Tests.Backends.Iterators
             }
         }
 
+        /// <summary>
+        ///     The sum of a product is streamed however its operands lie: column-major, contiguous parts of a longer array, beside a
+        ///     0-d array, one of each order, every second element. It gives the bytes of the sum over the written product.
+        /// </summary>
+        /// <exception cref="Exception">The assertion failure when a product is written, or for another sum.</exception>
         [TestMethod]
-        public void Flat_FContiguousOffsetSliceAndParameter_Stream_MixedAndStrided_FallBack()
+        public void Flat_FContiguousOffsetSliceParameterMixedAndStrided_Stream()
         {
             var c = Pool(new long[] { 37, 129 }, NPTypeCode.Double, 11);
             var f = np.asfortranarray(Pool(new long[] { 37, 129 }, NPTypeCode.Double, 12));
             var f2 = np.asfortranarray(Pool(new long[] { 37, 129 }, NPTypeCode.Double, 13));
             AssertSameBothWays(() => NDExpr.Sum((NDExpr)f * f2), expectStream: true);    // all-F: memory order
-            AssertSameBothWays(() => NDExpr.Sum((NDExpr)c * f), expectStream: false);    // mixed order → materialize
+            AssertSameBothWays(() => NDExpr.Sum((NDExpr)c * f), expectStream: true);     // mixed order: the product would be C
 
             var big = Pool(new long[] { 6000 }, NPTypeCode.Double, 14);
             var s1 = big["17:4017"];
             var s2 = big["900:4900"];
             AssertSameBothWays(() => NDExpr.Sum((NDExpr)s1 * s2), expectStream: true);  // contiguous views at offsets
             var st = big["::2"];
-            AssertSameBothWays(() => NDExpr.Sum((NDExpr)st * st), expectStream: false);  // strided → materialize
+            AssertSameBothWays(() => NDExpr.Sum((NDExpr)st * st), expectStream: true);   // strided: the product would be dense
 
             var k = NDArray.Scalar(1.25);                                                  // 0-d → hoisted parameter
             AssertSameBothWays(() => NDExpr.Mean((NDExpr)c * k), expectStream: true);
@@ -218,14 +223,17 @@ namespace NumSharp.Tests.Backends.Iterators
             }
         }
 
+        /// <summary>The sums along either axis of a product of a row-major and a column-major matrix are streamed, with the bytes of
+        ///     the sums over the written product.</summary>
+        /// <exception cref="Exception">The assertion failure when the product is written, or for another sum.</exception>
         [TestMethod]
-        public void Axis_MixedOrderInputs_FallBack()
+        public void Axis_MixedOrderInputs_Stream()
         {
-            // One C and one F operand share no memory order, so neither stream applies: the materialize route runs.
+            // One C and one F operand share no memory order. Their product would be C-ordered, and is walked so.
             var c = Pool(new long[] { 30, 40 }, NPTypeCode.Double, 21);
             var f = np.asfortranarray(Pool(new long[] { 30, 40 }, NPTypeCode.Double, 22));
-            AssertSameBothWays(() => NDExpr.Sum((NDExpr)c * f, 0), expectStream: false);
-            AssertSameBothWays(() => NDExpr.Sum((NDExpr)c * f, 1), expectStream: false);
+            AssertSameBothWays(() => NDExpr.Sum((NDExpr)c * f, 0), expectStream: true);
+            AssertSameBothWays(() => NDExpr.Sum((NDExpr)c * f, 1), expectStream: true);
         }
 
         [TestMethod]
@@ -239,19 +247,19 @@ namespace NumSharp.Tests.Backends.Iterators
             {
                 var v = Pool(shape, tc, 3 + shape.Length);
                 var w = Pool(shape, tc, 4 + shape.Length, benign: true);
-                AssertSameBothWays(() => NDExpr.Average((NDExpr)v, (NDExpr)w), expectStream: true);
-                AssertSameBothWays(() => NDExpr.Average((NDExpr)v * v, (NDExpr)w, keepdims: true), expectStream: true);
+                AssertSameBothWays(() => NDExpr.Average((NDExpr)v, weights: (NDExpr)w), expectStream: true);
+                AssertSameBothWays(() => NDExpr.Average((NDExpr)v * v, weights: (NDExpr)w, keepdims: true), expectStream: true);
                 for (int ax = 0; ax < shape.Length; ax++)
                 {
                     int k = ax;
-                    AssertSameBothWays(() => NDExpr.Average((NDExpr)v, (NDExpr)w, k), expectStream: true);
+                    AssertSameBothWays(() => NDExpr.Average((NDExpr)v, k, (NDExpr)w), expectStream: true);
                 }
             }
 
             var iv = np.arange(1000).astype(NPTypeCode.Int32).reshape(10, 100) * 100000;
             var iw = (np.arange(1000).astype(NPTypeCode.Int32) % 7 + 1).reshape(10, 100) * 30000;
-            AssertSameBothWays(() => NDExpr.Average((NDExpr)iv, (NDExpr)iw), expectStream: true);
-            AssertSameBothWays(() => NDExpr.Average((NDExpr)iv, (NDExpr)iw, 1), expectStream: true);
+            AssertSameBothWays(() => NDExpr.Average((NDExpr)iv, weights: (NDExpr)iw), expectStream: true);
+            AssertSameBothWays(() => NDExpr.Average((NDExpr)iv, 1, (NDExpr)iw), expectStream: true);
         }
 
         [TestMethod]
@@ -271,16 +279,16 @@ namespace NumSharp.Tests.Backends.Iterators
                 // Flat: the F memory walk of v.T is the C memory walk of v, so the flat F average equals the flat C
                 // average over the SAME data (NumPy: np.average(a.T, weights=w.T) == np.average(a, weights=w)).
                 NDExpr.StreamingReductions = 0;
-                var fFlat = np.evaluate(NDExpr.Average((NDExpr)v.T, (NDExpr)w.T));
+                var fFlat = np.evaluate(NDExpr.Average((NDExpr)v.T, weights: (NDExpr)w.T));
                 Assert.IsTrue(NDExpr.StreamingReductions > 0, "the flat F average must stream");
-                AssertBitsEqualNaNTokenized(np.evaluate(NDExpr.Average((NDExpr)v, (NDExpr)w)), fFlat);
+                AssertBitsEqualNaNTokenized(np.evaluate(NDExpr.Average((NDExpr)v, weights: (NDExpr)w)), fFlat);
 
                 for (int k = 0; k < nd; k++)
                 {
                     NDExpr.StreamingReductions = 0;
-                    var fAx = np.evaluate(NDExpr.Average((NDExpr)v.T, (NDExpr)w.T, k));
+                    var fAx = np.evaluate(NDExpr.Average((NDExpr)v.T, k, (NDExpr)w.T));
                     Assert.IsTrue(NDExpr.StreamingReductions > 0, $"the F axis-{k} average must stream");
-                    var cAx = np.evaluate(NDExpr.Average((NDExpr)v, (NDExpr)w, nd - 1 - k));
+                    var cAx = np.evaluate(NDExpr.Average((NDExpr)v, nd - 1 - k, (NDExpr)w));
                     AssertBitsEqualNaNTokenized(cAx.T, fAx);
                 }
             }
@@ -412,7 +420,8 @@ namespace NumSharp.Tests.Backends.Iterators
                     NDExpr.StreamingReductions = 0;
                     NDExpr.ExactMinMaxRuns = 0;
                     long got = Bits(np.evaluate(make()));
-                    Assert.IsTrue(NDExpr.StreamingReductions > 0 || NDExpr.ExactMinMaxRuns > 0,
+                    // A leaf is np.sum(t1) itself, whose bits below are the claim; a computed product must stream.
+                    Assert.IsTrue(name.EndsWith("leaf", StringComparison.Ordinal) || NDExpr.StreamingReductions > 0 || NDExpr.ExactMinMaxRuns > 0,
                         $"{tc} {string.Join(",", perm)} {name}: the permuted dense block must take the memory-order route");
                     Assert.AreEqual(Bits(np.evaluate(baseMake())), got, $"{tc} ({string.Join(",", perm)}) {name}: memory order");
                 }
@@ -449,7 +458,8 @@ namespace NumSharp.Tests.Backends.Iterators
                 return np.array(v);
             }
 
-            long MeanBits(NDArray a) => BitConverter.DoubleToInt64Bits(np.evaluate(NDExpr.Mean((NDExpr)a)).GetAtIndex<double>(0));
+            // uint64 * the Python int 1 keeps the dtype and the values: the computed spelling of the same data.
+            long MeanBits(NDArray a) => BitConverter.DoubleToInt64Bits(np.evaluate(NDExpr.Mean((NDExpr)a * 1)).GetAtIndex<double>(0));
 
             foreach (var (n, at8192, at4096) in new[]
                      {
@@ -462,6 +472,8 @@ namespace NumSharp.Tests.Backends.Iterators
                 NDExpr.StreamingReductions = 0;
                 Assert.AreEqual(at8192, MeanBits(a), $"n={n} default bufsize (streamed)");
                 Assert.IsTrue(NDExpr.StreamingReductions > 0, "a contiguous integer child streams the float64 cast");
+                Assert.AreEqual(at8192, BitConverter.DoubleToInt64Bits(np.evaluate(NDExpr.Mean((NDExpr)a)).GetAtIndex<double>(0)),
+                    $"n={n} default bufsize (np.mean of the array itself)");
 
                 try
                 {
@@ -700,7 +712,7 @@ namespace NumSharp.Tests.Backends.Iterators
             var dst = np.full(new Shape(40), -7L);
             var want = np.count_nonzero(a, 0);
             NDExpr.StreamingReductions = 0;
-            var got = np.evaluate(NDExpr.CountNonzero((NDExpr)a, 0), @out: dst);
+            var got = np.evaluate(NDExpr.CountNonzero((NDExpr)a * 1.0, 0), @out: dst);
             Assert.IsTrue(NDExpr.StreamingReductions > 0, "the count streams");
             Assert.AreSame(dst, got, "out= is returned");
             Assert.IsTrue(np.array_equal(want, dst), "out= holds the counts");
@@ -865,10 +877,10 @@ namespace NumSharp.Tests.Backends.Iterators
         }
 
         /// <summary>
-        /// The route choice and the result plumbing: a BARE leaf streams in every layout (the engine's fast fold reads it in
-        /// place); a computed child over F / strided / broadcast / mixed-order operands, a Half / Decimal child and an
-        /// empty child keep the materialize route (same answer, same exception); <c>out=</c> — int64 or a same-kind float64
-        /// — receives the streamed result and is what comes back; NumPy's pinned values hold.
+        /// The route choice and the result plumbing: a BARE leaf is np.argmax itself in every layout (the engine's fast fold
+        /// reads it in place); a computed child over F / strided / broadcast / mixed-order operands, a Half / Decimal child and an
+        /// empty child keep the materialize route (same answer, same exception); <c>out=</c> — int64, or float64 under an
+        /// explicit <c>casting="same_kind"</c> — receives the result and is what comes back; NumPy's pinned values hold.
         /// </summary>
         [TestMethod]
         public void ArgReduce_LeavesDeclinesOutAndPinnedValues()
@@ -914,7 +926,9 @@ namespace NumSharp.Tests.Backends.Iterators
             Assert.AreSame(dst, got, "out= is returned");
             CollectionAssert.AreEqual(np.argmax(benign * 2.0, 0).ToArray<long>(), dst.ToArray<long>());
             var dstf = np.zeros(new Shape(40), NPTypeCode.Double);
-            np.evaluate(NDExpr.ArgMin((NDExpr)benign * 2.0, 1), @out: dstf);
+            Assert.ThrowsException<TypeError>(() => np.evaluate(NDExpr.ArgMin((NDExpr)benign * 2.0, 1), @out: dstf),
+                "np.argmin casts out= to intp with the safe rule, so a float64 out is refused");
+            np.evaluate(NDExpr.ArgMin((NDExpr)benign * 2.0, 1), @out: dstf, casting: "same_kind");   // the caller's own rule
             CollectionAssert.AreEqual(np.argmin(benign * 2.0, 1).astype(NPTypeCode.Double).ToArray<double>(), dstf.ToArray<double>());
 
             // NumPy 2.4.2: argmax/argmin(m, 0) = [1 2 0 2] and axis 1 = [2 0 1] — the first NaN wins either way.
@@ -959,7 +973,10 @@ namespace NumSharp.Tests.Backends.Iterators
         /// and on, assert engagement, and compare dtype, shape and raw bytes.
         /// </summary>
         /// <param name="make">Builds the tree to evaluate.</param>
-        /// <param name="expectStream">Whether the streaming path must have engaged.</param>
+        /// <param name="expectStream">Whether the streaming path must have engaged. Asserted for a computed operand that
+        /// streams only: a plain array, and an operand that does not stream, go to np.any / np.argmax themselves
+        /// (2026-12-22), which choose their own kernels and stream where that is faster, so there the two answers are the
+        /// claim.</param>
         private static void AssertSameBothWaysExact(Func<NDExpr> make, bool expectStream)
         {
             NDArray want;
@@ -979,7 +996,8 @@ namespace NumSharp.Tests.Backends.Iterators
             CollectionAssert.AreEqual(want.shape, got.shape, "shape");
             CollectionAssert.AreEqual(np.ascontiguousarray(want).Unsafe.ReadOnlyBytes().ToArray(),
                 np.ascontiguousarray(got).Unsafe.ReadOnlyBytes().ToArray(), "raw bytes");
-            Assert.AreEqual(expectStream, NDExpr.StreamingReductions > 0, "streaming engagement");
+            if (expectStream && make() is not ReduceNode { StatementOperand: ArrayNode })
+                Assert.IsTrue(NDExpr.StreamingReductions > 0, "streaming engagement");
         }
 
         /// <summary>

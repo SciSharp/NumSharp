@@ -34,10 +34,10 @@ namespace NumSharp.Backends.Sorting
     internal sealed unsafe class TextKeyer
     {
         /// <summary>The code-unit size: 1 for <c>S</c>, 4 for <c>U</c>.</summary>
-        internal readonly int Unit;
+        private readonly int Unit;
 
         /// <summary>The element width in code units (the units after the last one a key covers are the tail).</summary>
-        internal readonly int Units;
+        private readonly int Units;
 
         /// <summary>The kernels this keyer used, by (bits class, units, OR flag); filled on first use.</summary>
         private readonly TextSortKeyFunc[] _kernels = new TextSortKeyFunc[4 * 9 * 2];
@@ -189,7 +189,7 @@ namespace NumSharp.Backends.Sorting
         /// <param name="units">The units per key.</param>
         /// <param name="collectOr">Whether the kernel collects the unit OR.</param>
         /// <returns>The kernel.</returns>
-        internal TextSortKeyFunc Kernel(int bits, int units, bool collectOr)
+        private TextSortKeyFunc Kernel(int bits, int units, bool collectOr)
         {
             int bitsClass = bits switch { 8 => 0, 16 => 1, 21 => 2, _ => 3 };
             int slot = ((bitsClass * 9) + units) * 2 + (collectOr ? 1 : 0);

@@ -251,7 +251,7 @@ namespace NumSharp
                 // An operand of another dtype (an integer matrix times 2.5), a small float one in another layout,
                 // or a host without dynamic code: the ufunc's loop, then the accumulator's addition in place.
                 np.multiply(NDSubclass.PlainView(array), NDSubclass.PlainView(scalar), @out: result, dtype: loop);
-                AddZeroInPlace(result, code);
+                Backends.DefaultEngine.AddZeroInPlace(result);
             }
 
             return From(result, left, right, scalarStaysScalar: true);
@@ -299,35 +299,6 @@ namespace NumSharp
             // without this the GC may finalize a temporary operand (and pool its buffer) while the kernel runs.
             GC.KeepAlive(array);
             GC.KeepAlive(scalar);
-            GC.KeepAlive(result);
-        }
-
-        /// <summary>
-        ///     The second pass of the two-pass route: <c>r[i] = 0 + r[i]</c> in place, which turns a <c>-0.0</c>
-        ///     product into NumPy's <c>+0.0</c> and changes nothing else. It runs the affine kernel with scale 1
-        ///     (<c>x * 1</c> is exact for every value and keeps a NaN's payload), so no 0-d zero is allocated and no
-        ///     ufunc is dispatched.
-        /// </summary>
-        /// <param name="result">A C-contiguous float32 / float64 / complex128 array at offset 0 that the caller
-        ///     just filled.</param>
-        /// <param name="code">The array's dtype: <see cref="NPTypeCode.Double"/>, <see cref="NPTypeCode.Single"/> or
-        ///     <see cref="NPTypeCode.Complex"/>.</param>
-        /// <remarks>A complex128 array is passed as twice as many float64 values: adding <c>0+0j</c> is adding
-        ///     <c>0.0</c> to each part, so the float64 kernel computes exactly NumPy's complex addition.</remarks>
-        private static unsafe void AddZeroInPlace(NDArray result, NPTypeCode code)
-        {
-            if (code == NPTypeCode.Single)
-            {
-                float* r = (float*)result.Storage.Address;
-                Backends.Kernels.DirectILKernelGenerator.PolyAffineSingle(r, result.size, 1f, 0f, r);
-            }
-            else
-            {
-                double* r = (double*)result.Storage.Address;
-                long parts = code == NPTypeCode.Complex ? result.size * 2 : result.size;
-                Backends.Kernels.DirectILKernelGenerator.PolyAffineDouble(r, parts, 1.0, 0.0, r);
-            }
-
             GC.KeepAlive(result);
         }
 
@@ -861,19 +832,19 @@ namespace NumSharp
         public static NDMatrix operator !(NDMatrix operand) => Elementwise(!(NDArray)operand, operand);
 
         /// <summary>Elementwise left shift with broadcasting, returned as a matrix (NumPy's <c>matrix &lt;&lt; x</c>).
-        ///     C# requires the left operand of a shift operator to be the declaring type, so there is no
-        ///     (array, matrix) form: write <c>np.asmatrix(np.left_shift(a, m))</c>.</summary>
+        ///     C# requires the left operand of a shift operator to be the declaring type, so <c>array &lt;&lt; matrix</c> is
+        ///     <see cref="NDArray"/>'s operator: it gives a matrix too, in a variable of the type NDArray.</summary>
         /// <param name="left">The values.</param>
         /// <param name="right">The shift counts.</param>
         /// <returns>The result as a matrix (a view of the computed array).</returns>
         /// <exception cref="IncorrectShapeException">The operands do not broadcast.</exception>
         /// <exception cref="ValueError">The broadcast result has more than two axes longer than 1.</exception>
         [NDScoped]
-        public static NDMatrix operator <<(NDMatrix left, NDMatrix right) => Elementwise((NDArray)left << (NDArray)right, left, right);
+        public static NDMatrix operator <<(NDMatrix left, NDMatrix right) => Elementwise(left.TensorEngine.LeftShift(left, right), left, right);
 
         /// <inheritdoc cref="operator &lt;&lt;(NDMatrix, NDMatrix)"/>
         [NDScoped]
-        public static NDMatrix operator <<(NDMatrix left, NDArray right) => Elementwise((NDArray)left << right, left, right);
+        public static NDMatrix operator <<(NDMatrix left, NDArray right) => Elementwise(left.TensorEngine.LeftShift(left, right), left, right);
 
         /// <inheritdoc cref="operator &lt;&lt;(NDMatrix, NDMatrix)"/>
         [NDScoped]
@@ -887,15 +858,34 @@ namespace NumSharp
         /// <exception cref="IncorrectShapeException">The operands do not broadcast.</exception>
         /// <exception cref="ValueError">The broadcast result has more than two axes longer than 1.</exception>
         [NDScoped]
-        public static NDMatrix operator >>(NDMatrix left, NDMatrix right) => Elementwise((NDArray)left >> (NDArray)right, left, right);
+        public static NDMatrix operator >>(NDMatrix left, NDMatrix right) => Elementwise(left.TensorEngine.RightShift(left, right), left, right);
 
         /// <inheritdoc cref="operator &gt;&gt;(NDMatrix, NDMatrix)"/>
         [NDScoped]
-        public static NDMatrix operator >>(NDMatrix left, NDArray right) => Elementwise((NDArray)left >> right, left, right);
+        public static NDMatrix operator >>(NDMatrix left, NDArray right) => Elementwise(left.TensorEngine.RightShift(left, right), left, right);
 
         /// <inheritdoc cref="operator &gt;&gt;(NDMatrix, NDMatrix)"/>
         [NDScoped]
         public static NDMatrix operator >>(NDMatrix left, object right) => Elementwise((NDArray)left >> right, left);
+
+        /// <summary>Elementwise left shift by an expression: an expression, whose value is a matrix.</summary>
+        /// <param name="left">The values, captured by reference: they are read when the expression is evaluated.</param>
+        /// <param name="right">The shift counts.</param>
+        /// <returns>The node.</returns>
+        /// <exception cref="ArgumentNullException">An operand is null.</exception>
+        /// <exception cref="ObjectDisposedException">The matrix was disposed.</exception>
+        /// <remarks>Beside (matrix, object) the base class' (array, expression) would not be looked at.</remarks>
+        public static Backends.Iteration.NDExpr operator <<(NDMatrix left, Backends.Iteration.NDExpr right)
+            => Backends.Iteration.NDExpr.LeftShift(left, right);
+
+        /// <summary>Elementwise right shift by an expression: an expression, whose value is a matrix.</summary>
+        /// <param name="left">The values, captured by reference: they are read when the expression is evaluated.</param>
+        /// <param name="right">The shift counts.</param>
+        /// <returns>The node.</returns>
+        /// <exception cref="ArgumentNullException">An operand is null.</exception>
+        /// <exception cref="ObjectDisposedException">The matrix was disposed.</exception>
+        public static Backends.Iteration.NDExpr operator >>(NDMatrix left, Backends.Iteration.NDExpr right)
+            => Backends.Iteration.NDExpr.RightShift(left, right);
 
         #endregion
 

@@ -105,6 +105,218 @@ namespace NumSharp.Backends
 {
     internal static partial class NumPyMinMaxReduce
     {
+        // NumPy splats the seed x[0] and processes the complete vectors starting
+        // at x[1]. Load at x[0] instead to retain the array's alignment. This
+        // rotates the lanes by one position. The duplicate seed is harmless.
+        // Preserve order within each lane (the later zero wins), put the final
+        // vector element into lane 0, then undo the rotation before ReduceLanes.
+        // Any NaN in this prefix becomes canonical. The scalar tail retains its
+        // original position and the payload of its first NaN.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe T ReduceFloating<T, TLane>(T* x, long n)
+            where T : unmanaged, INumber<T> where TLane : struct, ILane<T>
+        {
+            int v = Vector256<T>.Count;
+            long end = (n - 1) & -v;
+            var acc = Vector256.Create(x[0]);
+            var nan = Vector256<T>.Zero;
+            long i = 0;
+            for (; i <= end - 4 * v; i += 4 * v)
+            {
+                var a = Vector256.Load(x + i);
+                var b = Vector256.Load(x + i + v);
+                var c = Vector256.Load(x + i + 2 * v);
+                var d = Vector256.Load(x + i + 3 * v);
+                nan |= Unordered(a, b) | Unordered(c, d);
+                acc = TLane.P256(acc, TLane.P256(TLane.P256(a, b), TLane.P256(c, d)));
+            }
+            for (; i < end; i += v)
+            {
+                var tail = Vector256.Load(x + i);
+                nan |= Unordered(tail, tail);
+                acc = TLane.P256(acc, tail);
+            }
+            if (nan.ExtractMostSignificantBits() != 0 || T.IsNaN(x[end]))
+                return CanonicalNaN<T>();
+            var last = acc.WithElement(0, TLane.V(acc.ToScalar(), x[end]));
+            var lanes = typeof(T) == typeof(float)
+                ? Vector256.Shuffle(last.AsSingle(), Vector256.Create(1, 2, 3, 4, 5, 6, 7, 0)).As<float, T>()
+                : Vector256.Shuffle(last.AsDouble(), Vector256.Create(1L, 2L, 3L, 0L)).As<double, T>();
+            T r = ReduceLanes<T, TLane>(lanes);
+            for (i = end + 1; i < n; ++i)
+                r = TLane.S(r, x[i]);
+            return r;
+        }
+
+        // Four streams were about even at 1M elements and pulled ahead at
+        // 4M and 10M on the i9-13900K. A zero override keeps the ordinary loop.
+        // The lower bound keeps each stream longer than the prefetch distance.
+        internal static readonly long UInt32StreamThreshold = EnvVars.UInt32MinMaxElements switch
+        {
+            <= 0 => long.MaxValue,
+            int n => Math.Max(4096, n)
+        };
+
+        // Min/max of uint32 are independent of traversal order. Interleave four
+        // contiguous streams on one core so more cache misses can be in flight.
+        // Eight vectors per iteration, as in NumPy's simd_reduce_c. A block
+        // finishes the reduction if any lane has reached the dtype's bound.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        internal static unsafe uint ReduceLargeUInt32<TLane>(uint* x, long n)
+            where TLane : struct, ILane<uint>
+        {
+            const int width = 8; // Vector256<uint>
+            const int step = 2 * width;
+            const int lookAhead = 256; // one KiB per stream
+            const int block = 1024; // one page per stream between bound checks
+
+            uint bound = TLane.Beats(1u, 0u) ? uint.MaxValue : 0u;
+            var limit = Vector256.Create(bound);
+            // A saturated end of a sorted or clipped array can decide the result
+            // before streaming. Both loads are inside the dense view (n >= 4096).
+            var ends = TLane.P256(Vector256.Load(x), Vector256.Load(x + n - width));
+            if (Vector256.EqualsAny(ends, limit))
+                return bound;
+
+            long length = n / (4 * step) * step;
+            uint* p = x, q = x + length, r = x + 2 * length, s = x + 3 * length;
+            uint* end = q;
+            uint* prefetchEnd = end - lookAhead;
+            var a = Vector256.Create(~bound);
+            var b = a;
+            var c = a;
+            var d = a;
+            var e = a;
+            var f = a;
+            var g = a;
+            var h = a;
+            Vector256<uint> acc;
+            do
+            {
+                uint* stop = p + Math.Min(block, end - p);
+                for (; p < stop; p += step, q += step, r += step, s += step)
+                {
+                    if (p < prefetchEnd)
+                    {
+                        Sse.Prefetch0(p + lookAhead);
+                        Sse.Prefetch0(q + lookAhead);
+                        Sse.Prefetch0(r + lookAhead);
+                        Sse.Prefetch0(s + lookAhead);
+                    }
+                    a = TLane.P256(a, Vector256.Load(p));
+                    b = TLane.P256(b, Vector256.Load(q));
+                    c = TLane.P256(c, Vector256.Load(r));
+                    d = TLane.P256(d, Vector256.Load(s));
+                    e = TLane.P256(e, Vector256.Load(p + width));
+                    f = TLane.P256(f, Vector256.Load(q + width));
+                    g = TLane.P256(g, Vector256.Load(r + width));
+                    h = TLane.P256(h, Vector256.Load(s + width));
+                }
+                acc = TLane.P256(TLane.P256(TLane.P256(a, b), TLane.P256(c, d)),
+                                 TLane.P256(TLane.P256(e, f), TLane.P256(g, h)));
+                if (Vector256.EqualsAny(acc, limit))
+                    return bound;
+            } while (p < end);
+
+            // The four equal streams leave fewer than 64 elements at the end.
+            uint result = ReduceLanes<uint, TLane>(acc);
+            for (; s < x + n; s++)
+                result = TLane.V(result, *s);
+            return result;
+        }
+
+        // Integer extrema are associative, order independent and idempotent.
+        // Include x[0] in the vector loads to preserve the input's alignment,
+        // keep four independent chains, then cover a partial tail by overlapping
+        // the last full vector. Every load stays inside the row.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe T ReduceIntegers<T, TLane>(T* x, long n)
+            where T : unmanaged, INumber<T> where TLane : struct, ILane<T>
+        {
+            // AVX2 has signed 64-bit compares but no 64-bit integer max/min.
+            // Flip the sign bit of unsigned lanes once on load, then compare
+            // in signed order. AVX-512VL can use the native operations.
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            static Vector256<T> Bias(Vector256<T> x)
+                => typeof(T) == typeof(ulong) && Avx2.IsSupported && !Avx512F.VL.IsSupported
+                    ? x ^ Vector256.Create(long.MinValue).As<long, T>() : x;
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            static Vector256<T> Load(T* p) => Bias(Vector256.Load(p));
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            static Vector256<long> Improved(Vector256<T> current, Vector256<T> incoming)
+                => TLane.Beats(T.One, T.Zero)
+                    ? Avx2.CompareGreaterThan(incoming.AsInt64(), current.AsInt64())
+                    : Avx2.CompareGreaterThan(current.AsInt64(), incoming.AsInt64());
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            static Vector256<T> Select(Vector256<T> current, Vector256<T> incoming, Vector256<long> mask)
+                => Avx.BlendVariable(current.AsDouble(), incoming.AsDouble(), mask.AsDouble()).As<double, T>();
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            static Vector256<T> Combine(Vector256<T> left, Vector256<T> right)
+                => sizeof(T) == 8 && Avx2.IsSupported && !Avx512F.VL.IsSupported
+                    ? Select(left, right, Improved(left, right)) : TLane.P256(left, right);
+
+            int v = Vector256<T>.Count;
+            var a = Load(x);
+            var b = Load(x + v);
+            var c = Load(x + 2 * v);
+            var d = Load(x + 3 * v);
+            long i = 4 * v;
+            if (sizeof(T) == 8 && Avx2.IsSupported && !Avx512F.VL.IsSupported)
+            {
+                // Include the last vector in every chain. In either sorted
+                // direction the endpoints already contain the extrema, and
+                // loading that vector again at the tail cannot change them.
+                var last = Load(x + n - v);
+                a = Combine(a, last);
+                b = Combine(b, last);
+                c = Combine(c, last);
+                d = Combine(d, last);
+
+                // Skip four blends when no lane improved. For long runs of
+                // changes (e.g. a ramp with a low final block), resume the
+                // unconditional loop after 32 consecutive updates.
+                int changes = 0;
+                for (; i <= n - 4 * v && changes < 32; i += 4 * v)
+                {
+                    var p = Load(x + i);
+                    var q = Load(x + i + v);
+                    var r = Load(x + i + 2 * v);
+                    var s = Load(x + i + 3 * v);
+                    var ma = Improved(a, p);
+                    var mb = Improved(b, q);
+                    var mc = Improved(c, r);
+                    var md = Improved(d, s);
+                    if (((ma | mb) | (mc | md)).AsDouble().ExtractMostSignificantBits() == 0)
+                    {
+                        changes = 0;
+                        continue;
+                    }
+                    a = Select(a, p, ma);
+                    b = Select(b, q, mb);
+                    c = Select(c, r, mc);
+                    d = Select(d, s, md);
+                    changes++;
+                }
+            }
+            for (; i <= n - 4 * v; i += 4 * v)
+            {
+                a = Combine(a, Load(x + i));
+                b = Combine(b, Load(x + i + v));
+                c = Combine(c, Load(x + i + 2 * v));
+                d = Combine(d, Load(x + i + 3 * v));
+            }
+            var acc = Combine(Combine(a, b), Combine(c, d));
+            for (; i <= n - v; i += v)
+                acc = Combine(acc, Load(x + i));
+            if (i != n)
+                acc = Combine(acc, Load(x + n - v));
+            return ReduceLanes<T, TLane>(Bias(acc));
+        }
+
         /// <summary>
         /// One contiguous ROW of an axis reduction — <see cref="Reduce{T,TLane}"/> with a short-row shortcut. When the
         /// row after its first element is shorter than one vector, NumPy's <c>simd_reduce_c</c> folds no vector at
@@ -183,7 +395,8 @@ namespace NumSharp.Backends
         /// increasing logical index, as NumPy's reduce iterator never negates strides).</param>
         /// <param name="n">Row length (&gt;= 1).</param>
         /// <returns>The row's reduction, NumPy's bits.</returns>
-        internal static unsafe T ReduceStridedRow<T, TLane>(T* x, long stride, long n)
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe T ReduceStridedRow<T, TLane>(T* x, long stride, long n)
             where T : unmanaged, INumber<T> where TLane : struct, ILane<T>
             => ChainStrided<T, TLane>(x[0], x + stride, stride, n - 1);   // element 1 on: the copied first element seeds
 
@@ -211,6 +424,7 @@ namespace NumSharp.Backends
         /// <param name="stride">The run's element stride (any sign; walked in increasing logical index).</param>
         /// <param name="len">The run's element count (&gt;= 0).</param>
         /// <returns>The output's value after the call.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static unsafe T ChainStrided<T, TLane>(T r, T* ip, long stride, long len)
             where T : unmanaged, INumber<T> where TLane : struct, ILane<T>
         {
@@ -285,6 +499,7 @@ namespace NumSharp.Backends
         /// <param name="x">First input element.</param>
         /// <param name="xs">Input element stride.</param>
         /// <param name="n">Run length.</param>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static unsafe void CopyRun<T>(T* o, long os, T* x, long xs, long n) where T : unmanaged
         {
             if (os == 1 && xs == 1)
@@ -326,6 +541,7 @@ namespace NumSharp.Backends
         /// <param name="os">Output element stride.</param>
         /// <param name="v">The value (its bits are stored unchanged — a NaN keeps its payload, a zero its sign).</param>
         /// <param name="n">Run length.</param>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static unsafe void FillRun<T>(T* o, long os, T v, long n) where T : unmanaged
         {
             if (os == 1)
@@ -365,6 +581,7 @@ namespace NumSharp.Backends
         /// <param name="n">The run length.</param>
         /// <param name="size">The element size: 1 or 2 bytes.</param>
         /// <returns>How many leading elements were copied; the caller copies the rest.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe long CopySubwordRun(byte* o, byte* x, long xs, long n, int size)
         {
             long i = 0;
@@ -483,6 +700,7 @@ namespace NumSharp.Backends
         /// <param name="x">First input element of this reduced index.</param>
         /// <param name="xs">Input element stride.</param>
         /// <param name="n">Run length (&lt;= 0 does nothing).</param>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static unsafe void CombineRunStep<T, TStep>(T* o, long os, T* x, long xs, long n)
             where T : unmanaged, INumber<T> where TStep : struct, IFoldStep<T>
         {
@@ -588,7 +806,8 @@ namespace NumSharp.Backends
         /// <param name="x">First element of the first of the eight slabs' runs (contiguous).</param>
         /// <param name="sK">Element distance between consecutive slabs' runs (any sign).</param>
         /// <param name="n">Run length (&lt;= 0 does nothing).</param>
-        internal static unsafe void CombineRun8Step<T, TStep>(T* o, T* x, long sK, long n)
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe void CombineRun8Step<T, TStep>(T* o, T* x, long sK, long n)
             where T : unmanaged, INumber<T> where TStep : struct, IFoldStep<T>
         {
             long i = 0;
@@ -642,6 +861,7 @@ namespace NumSharp.Backends
         /// <param name="p0">P-region position of the run's first element.</param>
         /// <param name="n">Run length.</param>
         /// <param name="tiling">NumPy's call tiling of the P region.</param>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static unsafe void CombineRunTiled<T, TLane>(T* o, long os, T* x, long xs, long p0, long n, in SlabCallTiling tiling)
             where T : unmanaged, INumber<T> where TLane : struct, ILane<T>
         {
@@ -678,6 +898,7 @@ namespace NumSharp.Backends
         /// <param name="p0">P-region position of the run's first element.</param>
         /// <param name="n">Run length.</param>
         /// <param name="tiling">NumPy's call tiling of the P region.</param>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static unsafe void CombineRun8Tiled<T, TLane>(T* o, T* x, long sK, long p0, long n, in SlabCallTiling tiling)
             where T : unmanaged, INumber<T> where TLane : struct, ILane<T>
         {
@@ -1062,7 +1283,8 @@ namespace NumSharp.Backends
         /// ops agree, so every elementwise SLAB step is exact whatever NumPy's call cuts. The P rules with an initial value go
         /// through <see cref="NumPyReduceIterator"/>, which reproduces the cuts (a seeded P-rule SLAB is not tiled here).
         /// </remarks>
-        internal static unsafe void ReduceAxis<T, TLane>(T* x, ReadOnlySpan<long> dims, ReadOnlySpan<long> xs, T* o,
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static unsafe void ReduceAxis<T, TLane>(T* x, ReadOnlySpan<long> dims, ReadOnlySpan<long> xs, T* o,
             ReadOnlySpan<long> os, int axis, long maximumSize, bool hasSeed = false, T seed = default)
             where T : unmanaged, INumber<T> where TLane : struct, ILane<T>
         {
@@ -1087,6 +1309,8 @@ namespace NumSharp.Backends
             }
 
             bool rows = inner == axis;
+            if (rows && !hasSeed && TryReduceRows<T, TLane>(x, dims, xs, o, os, axis))
+                return;
 
             // P rules in SLAB mode: NumPy's call tiling of the P region and each axis' place factor in it. `inner` is the
             // iterator's innermost axis by the same rule Build sorts by, so it is the P region's first axis (place 1).
@@ -1184,7 +1408,7 @@ namespace NumSharp.Backends
                     for (; k < K; k++)
                         CombineRunTiled<T, TLane>(ob, runOs, xb + k * sK, runXs, offP, runN, tiling);
                 }
-                else
+                else if (hasSeed || runOs != 1 || runXs != 1 || sK != runN || !TryReduceGroupedRows<T, TLane>(ob, xb, K, runN))
                 {
                     // The result starts as the initial value (every reduced index then folds in), or as the first slab
                     // (NumPy's first-visit copy, and the fold starts at index 1).
@@ -1477,10 +1701,23 @@ namespace NumSharp.Backends
         /// <c>initial=</c>). The calls themselves are the same: the iterator does not depend on the initial value.</param>
         /// <param name="seed">The initial value (ignored without <paramref name="hasSeed"/>).</param>
         /// <returns>The reduction, NumPy's bits.</returns>
-        internal static unsafe T ReduceFlat<T, TLane>(T* x, ReadOnlySpan<long> dims, ReadOnlySpan<long> xs, long maximumSize,
+        private static unsafe T ReduceFlat<T, TLane>(T* x, ReadOnlySpan<long> dims, ReadOnlySpan<long> xs, long maximumSize,
             bool hasSeed = false, T seed = default)
             where T : unmanaged, INumber<T> where TLane : struct, ILane<T>
         {
+            // A single unit-stride axis already is the iterator's only run.
+            if (dims.Length == 1 && xs[0] == 1 && !hasSeed)
+            {
+                if (Vector256.IsHardwareAccelerated && dims[0] > 4 * Vector256<T>.Count)
+                {
+                    if (typeof(T) != typeof(float) && typeof(T) != typeof(double))
+                        return ReduceIntegers<T, TLane>(x, dims[0]);
+                    if (TLane.PropagatesNaN && Avx2.IsSupported)
+                        return ReduceFloating<T, TLane>(x, dims[0]);
+                }
+                return ReduceRow<T, TLane>(x, dims[0]);
+            }
+
             int nd = dims.Length;
             Span<long> cd = stackalloc long[Math.Max(nd, 1)];
             Span<long> cs = stackalloc long[Math.Max(nd, 1)];
@@ -1529,6 +1766,7 @@ namespace NumSharp.Backends
         /// <param name="hasSeed">True with an initial value: the first call covers its whole run from <paramref name="seed"/>.</param>
         /// <param name="seed">The initial value (ignored without <paramref name="hasSeed"/>).</param>
         /// <returns>The reduction.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static unsafe T ReduceFlatRows<T, TLane>(T* x, ReadOnlySpan<long> cd, ReadOnlySpan<long> cs, bool hasSeed, T seed)
             where T : unmanaged, INumber<T> where TLane : struct, ILane<T>
         {
@@ -1729,7 +1967,7 @@ namespace NumSharp.Backends
         /// <param name="axis">The already-normalized reduction axis.</param>
         /// <param name="op">The reduction op.</param>
         /// <returns>The fresh reduced array, or null when the exact schedule declines.</returns>
-        internal unsafe NDArray TryExactAxisMinMax(NDArray arr, int axis, MinMaxOp op) => TryExactAxisMinMax(arr, axis, op, null);
+        private unsafe NDArray TryExactAxisMinMax(NDArray arr, int axis, MinMaxOp op) => TryExactAxisMinMax(arr, axis, op, null);
 
         /// <summary>
         /// Axis <c>Min</c> / <c>Max</c> of an existing array with NumPy's exact per-element schedule
@@ -1754,7 +1992,7 @@ namespace NumSharp.Backends
         /// With a seed, an empty input along the axis is served too (every output is the seed), and the reduced axis may
         /// have any extent; the P rules must not be seeded here (see <see cref="NumPyMinMaxReduce.ReduceAxis{T,TLane}"/>).</param>
         /// <returns>The fresh reduced array (the reduced axis removed; a 0-d result for a 1-D input), or null.</returns>
-        internal unsafe NDArray TryExactAxisMinMax(NDArray arr, int axis, MinMaxOp op, byte* seed)
+        private unsafe NDArray TryExactAxisMinMax(NDArray arr, int axis, MinMaxOp op, byte* seed)
         {
             if (NDExpr.DisableExactMinMax)
                 return null;
@@ -1823,7 +2061,7 @@ namespace NumSharp.Backends
         /// <param name="seed">The initial value packed into the array's dtype, or <c>null</c> (NumPy's no-identity path).
         /// With a seed an empty array is served (the result is the seed).</param>
         /// <returns>True when the reduction was computed here.</returns>
-        internal unsafe bool TryExactFlatMinMaxArray(NDArray arr, MinMaxOp op, byte* slot, byte* seed = null)
+        private unsafe bool TryExactFlatMinMaxArray(NDArray arr, MinMaxOp op, byte* slot, byte* seed = null)
         {
             if (NDExpr.DisableExactMinMax)
                 return false;
@@ -1841,8 +2079,23 @@ namespace NumSharp.Backends
 
             // Logical element 0 (Address + offset·itemsize is right for a re-seated contiguous slice and a strided view).
             byte* x = (byte*)arr.Address + shape.offset * t.SizeOf();
-            NumPyMinMaxReduce.ReduceFlat(t, op, x, shape.dimensions, shape.strides,
-                NDIterBufferManager.CurrentBufferSize, slot, seed);
+            if (t == NPTypeCode.UInt32 && Avx2.IsSupported && seed == null &&
+                shape.size >= NumPyMinMaxReduce.UInt32StreamThreshold &&
+                (shape.IsContiguous || shape.IsFContiguous || (shape.NDim == 1 && shape.strides[0] == -1)))
+            {
+                // A reversed vector covers the same interval in the other direction.
+                uint* first = (uint*)x;
+                if (shape.NDim == 1 && shape.strides[0] == -1)
+                    first -= shape.size - 1;
+                *(uint*)slot = NumPyMinMaxReduce.IsMaxLike(op)
+                    ? NumPyMinMaxReduce.ReduceLargeUInt32<NumPyMinMaxReduce.MaxLane<uint>>(first, shape.size)
+                    : NumPyMinMaxReduce.ReduceLargeUInt32<NumPyMinMaxReduce.MinLane<uint>>(first, shape.size);
+            }
+            else
+            {
+                NumPyMinMaxReduce.ReduceFlat(t, op, x, shape.dimensions, shape.strides,
+                    NDIterBufferManager.CurrentBufferSize, slot, seed);
+            }
             NDExpr.ExactMinMaxRuns++;
             return true;
         }
@@ -1854,7 +2107,7 @@ namespace NumSharp.Backends
         /// <param name="arr">The array to reduce.</param>
         /// <param name="op">The reduction op.</param>
         /// <returns>The 0-d result, or null when the exact schedule declined (nothing allocated).</returns>
-        internal unsafe NDArray TryExactFlatMinMaxScalar(NDArray arr, MinMaxOp op) => TryExactFlatMinMaxScalar(arr, op, null);
+        private unsafe NDArray TryExactFlatMinMaxScalar(NDArray arr, MinMaxOp op) => TryExactFlatMinMaxScalar(arr, op, null);
 
         /// <summary>
         /// <see cref="TryExactFlatMinMaxArray(NDArray, MinMaxOp, byte*, byte*)"/> as a fresh 0-d array of the input's dtype — the
@@ -1864,7 +2117,7 @@ namespace NumSharp.Backends
         /// <param name="op">The reduction op.</param>
         /// <param name="seed">The initial value packed into the array's dtype, or <c>null</c> (NumPy's no-identity path).</param>
         /// <returns>The 0-d result, or null when the exact schedule declined (nothing allocated).</returns>
-        internal unsafe NDArray TryExactFlatMinMaxScalar(NDArray arr, MinMaxOp op, byte* seed)
+        private unsafe NDArray TryExactFlatMinMaxScalar(NDArray arr, MinMaxOp op, byte* seed)
         {
             ulong slot = 0;   // 8 bytes: the widest served dtype
             if (!TryExactFlatMinMaxArray(arr, op, (byte*)&slot, seed))

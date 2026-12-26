@@ -152,6 +152,11 @@ namespace NumSharp.Tests.Backends
                 np.sum(colSums).TensorEngine.Should().BeSameAs(counting);
                 counting.Sums.Should().Be(2);
 
+                // a comparison and a logical reduction whose answer is one value make it a typed scalar
+                var one = np.array(1.5, copy: true);
+                (one == one).TensorEngine.Should().BeSameAs(counting);
+                np.any(a, new[] { 0, 1 }).TensorEngine.Should().BeSameAs(counting);
+
                 // the values are the built-in engine's
                 chained.ToArray<double>().Should().Equal(np.sqrt(np.arange(12.0) * 2.0).ToArray<double>());
                 colSums.ToArray<double>().Should().Equal(12.0, 15.0, 18.0, 21.0);
@@ -170,6 +175,7 @@ namespace NumSharp.Tests.Backends
         public void ArraysThatExist_KeepTheirEngine_WhenTheDefaultChanges()
         {
             var before = np.arange(4.0);
+            var one = np.array(1.5, copy: true);
             var builtIn = before.TensorEngine;
             var counting = new CountingEngine();
             try
@@ -179,6 +185,11 @@ namespace NumSharp.Tests.Backends
                 using var sum = before + before;
                 counting.Adds.Should().Be(0, "the existing array's own engine computed the addition");
                 sum.TensorEngine.Should().BeSameAs(builtIn, "an engine binds its results to itself, not to the default");
+                // so do the typed scalars of a comparison and of a logical reduction
+                (one == one).TensorEngine.Should().BeSameAs(builtIn);
+                np.less(one, one).TensorEngine.Should().BeSameAs(builtIn);
+                np.all(one, 0).TensorEngine.Should().BeSameAs(builtIn);
+                np.any(before, new[] { 0 }).TensorEngine.Should().BeSameAs(builtIn);
             }
             finally
             {

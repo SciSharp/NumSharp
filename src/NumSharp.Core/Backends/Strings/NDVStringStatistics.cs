@@ -263,7 +263,7 @@ namespace NumSharp.Backends.Strings
             if (!TryPyNumber(dsum, out double real, out Complex complex, out bool isComplex))
                 throw new TypeError($"unsupported operand type(s) for *: '{PyTypeName(dsum)}' and 'float'");
             // `dsum * 1.` is a Python float (or complex); `/ cnt` with the np.intp count gives the NumPy scalar.
-            return isComplex ? NDArray.Scalar(complex * 1.0 / count) : NDArray.Scalar(real * 1.0 / count);
+            return isComplex ? NDArray.Scalar(DefaultEngine.ComplexDivideByCountLikeNumPy(complex, count)) : NDArray.Scalar(real * 1.0 / count);
         }
 
         // =============================================================================================================
@@ -339,7 +339,7 @@ namespace NumSharp.Backends.Strings
             }
             if (!TryPyNumber(value, out double real, out Complex complex, out bool isComplex))
                 throw new TypeError($"unsupported operand type(s) for /: '{PyTypeName(value)}' and 'int'");
-            return (isComplex ? NDArray.Scalar(complex / rcount) : NDArray.Scalar(real / rcount)).PyArray_Return();
+            return (isComplex ? NDArray.Scalar(DefaultEngine.ComplexDivideByCountLikeNumPy(complex, rcount)) : NDArray.Scalar(real / rcount)).PyArray_Return();
         }
 
         /// <summary>

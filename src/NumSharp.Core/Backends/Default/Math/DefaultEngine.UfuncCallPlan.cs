@@ -23,7 +23,7 @@ namespace NumSharp.Backends
         /// the inner loop once per run with the call's steps); the plan does not model that split, because it depends on
         /// the mask's values — the caller walks the runs.</para>
         /// </remarks>
-        internal sealed class NumPyUfuncCallPlan
+        private sealed class NumPyUfuncCallPlan
         {
             /// <summary>The extent of each iterator axis, fastest-varying first (the axes before coalescing, which
             /// merges neighbours without changing the visiting order). Empty for a 0-d iteration.</summary>

@@ -51,6 +51,7 @@ The implementation claims below were rechecked against the local NumPy source cl
 - [Production consumers and legacy surfaces](#production-consumers-and-legacy-surfaces)
 - [Fused kernels in production](#fused-kernels-in-production)
   - [General expression fusion - `np.evaluate`](#general-expression-fusion---npevaluate)
+  - [Inspecting and differentiating graphs](#inspecting-and-differentiating-graphs)
   - [Measured fused versus unfused performance](#measured-fused-versus-unfused-performance)
   - [Specialized production fusions](#specialized-production-fusions)
 - [Worked Examples](#worked-examples)
@@ -202,6 +203,7 @@ The handle is cheap to pass, but construction performs unmanaged allocation: one
 | `NDIter.State.cs` | `NDIterState`, the two dynamic blocks, accessors, `Advance`, `Reset`, `GotoIterIndex`, `BufferedReduceAdvance` |
 | `NDIter.Detach.cs` | Ownership transfer/borrow bridge used by the managed `np.NDIterator` wrapper |
 | `NDIter.Execution.cs` | Chunk drivers plus the separate whole-array DirectIL helper family (~970 lines) |
+| `NDIter.Execution.Runs.cs` | `ForEachRun` - many short rows handed to an elementwise kernel as a few long runs, results converted on their way out |
 | `NDIterFlags.cs` | `NDIterFlags`, `NDIterOpFlags`, `NDIterGlobalFlags`, `NDIterPerOpFlags`, casting/order enums |
 | `NDIterCoalescing.cs` | `CoalesceAxes`, `ReorderAxesForCoalescing`, `FlipNegativeStrides` |
 | `NDIterCasting.cs` | Safe/same-kind/unsafe cast rules, `ConvertValue`, `FindCommonDtype` |
@@ -211,6 +213,7 @@ The handle is cheap to pass, but construction performs unmanaged allocation: one
 | `NDIterKernels.cs` | Legacy `INDIterKernel`/`NDIterExecutionPath` experiment; no current production or test call sites |
 | `NDMemOverlap.cs` | Diophantine memory-overlap solver for `COPY_IF_OVERLAP` (port of NumPy's `mem_overlap.c`) |
 | `NDExpr.cs`, `NDExpr.Typing.cs`, `NDExpr.Evaluate.cs` | Tier 3C / `np.evaluate` expression tree, per-node NEP50 typing, lowering to one pass |
+| `NDExpr.Formula.cs` | What an expression prints: the NumPy statement it stands for |
 | `NDScalarReductionKernels.cs`, `NDNanReductionKernels.cs` | Half/Complex + NaN-aware scalar (axis=None) reduction kernel structs |
 | `NDAxisIter.cs`, `NDAxisIter.State.cs` | Single-axis reduction iterator for `var` / `std` / `cumsum` / `cumprod` |
 | `NDLogicalReductionKernels.cs` | `All` / `Any` reduction kernel structs |
@@ -265,7 +268,7 @@ These are observed current-state boundaries, not target behavior:
 | `np.nested_iters(..., order: 'A')` without `multi_index` | Resolves each axis-group traversal from Any-order rules | Six of 48 probed 3-D axis partitions produced a different value stream; C/F/K matched in that matrix | Prefer explicit `C`, `F`, or `K`, or track `multi_index` when coordinates define the contract |
 | `BUFFERED + REDUCE + WRITEMASKED` write-back | Supported for valid masks | Construction succeeds, write-back throws `NotSupportedException` | Use unbuffered masked reduction or separate the mask/reduction pass |
 | Low-level `GetInnerLoopSizePtr()` on 0-d | C API callers use the scalar protocol | Direct call addresses `Shape[-1]`; managed/typed/`ForEach` paths guard it | For `NDim == 0`, use `count = 1` and stride `0` |
-| `NDExpr.Call` signature dtypes | Python callables are dynamically typed | Supports 12 CLR numeric signatures; rejects `SByte`, `Half`, and `Complex` parameters/returns | Compose built-in nodes or use Tier 3B/3A for those types |
+| `NDExpr.Call` signature dtypes | Python callables are dynamically typed | The parameters and the return value have C# types, one of the 15 dtypes each | An argument is cast to its parameter's dtype: anything but 0 is `true` for a `bool`, a NaN too |
 
 ---
 
@@ -459,6 +462,8 @@ For K-order on a non-contiguous broadcast array, stride-based sorting produces t
 
 The effect: a reversed slice still iterates contiguous memory in ascending order, which the SIMD kernels can chew on. Later, `GetMultiIndex` decodes the flip so the caller sees original coordinates.
 
+An axis that only some of the operands run backwards stays as it is and does not merge with its neighbours: `np.nditer([b[:, ::-1], b])` goes through the rows of `b` from the first to the last.
+
 ### Interaction with MULTI_INDEX and HASINDEX
 
 If `MULTI_INDEX` is set we **reorder but don't coalesce** - coalescing would lose the mapping from internal to original axes. Same for `C_INDEX`/`F_INDEX`, which need original axis structure to compute the flat index.
@@ -588,7 +593,7 @@ NumPy's ufunc `where=` machinery is represented by one `ARRAYMASK` operand and o
 
 The execution path depends on buffering:
 
-1. `ForEach`/Tier 3B recognizes a trailing bool/`Byte` mask and decomposes every chunk into mask-true runs. It calls the ordinary unmasked kernel only for those runs, so dense masks keep SIMD-sized stretches.
+1. `ForEach`/Tier 3B recognizes a trailing bool/`Byte` mask and decomposes every chunk into mask-true runs. It calls the ordinary unmasked kernel only for those runs, so dense masks keep SIMD-sized stretches. `np.evaluate(where:)` computes scattered masks block by block instead ([General expression fusion](#general-expression-fusion---npevaluate)).
 2. Buffered non-reduction output uses the same run decomposition in `CopyWindowFromBufferMasked`; false slots are never scattered back.
 3. A stride-0 mask gates the entire chunk/window from one byte.
 4. Buffered masks must be `Boolean` or `Byte`. Other mask dtypes keep the plain low-level contract, where the custom kernel is responsible for masking.
@@ -723,19 +728,17 @@ There is no single cache shared by every entry point:
 - Whole-array helpers use family-specific caches such as `_mixedTypeCache`, `_unaryCache`, `_comparisonCache`, `_elementReductionCache`, `_scanCache`, and `_copyKernelCache`.
 - `ExecuteGeneric`/`ExecuteReducing` rely on normal JIT generic specialization, not a DynamicMethod dictionary.
 - A caller-supplied `ForEach` delegate is not inserted into a generator cache by `ForEach`.
-- `DelegateSlots` separately roots bound targets/captured delegates used by `NDExpr.Call`; those registrations live for the process.
+- No cache holds a function of `NDExpr.Call`: a kernel knows the type of the object it calls, and each evaluation brings the object.
 
-The public observability for the custom inner-loop/Call lifetimes is:
+The public observability for the custom inner loops is:
 
 ```csharp
 int customInnerLoops = GeneratedDelegates.InnerLoopCount;
-int callSlots        = DelegateSlots.RegisteredCount;
 
 GeneratedDelegates.ClearInnerLoop();  // internal, test-only
-DelegateSlots.Clear();                 // test-only; clear with the kernel cache
 ```
 
-Every new captured delegate instance gets a new slot even if an explicit kernel key reuses compiled IL. Keep delegates/targets in stable fields and construct reusable expression trees once; see [Memory model and lifetime](#memory-model-and-lifetime).
+See [Memory model and lifetime](#memory-model-and-lifetime) for what each of them keeps alive.
 
 ### Layer 1 - Canonical Inner-Loop API
 
@@ -919,7 +922,7 @@ The Custom Operations extension lets the bridge **IL-generate a stride-aware rec
                  NDIterRef.ForEach → do { kernel(...); } while (iternext)
 ```
 
-All three tiers produce the same delegate shape (`NDInnerLoopFunc`) and funnel through `ForEach`. The factory emits a runtime contig check at the top of the kernel: if every operand's byte stride equals its element size, take the SIMD path; otherwise fall into the scalar-strided loop. Cache keys are user-supplied strings; Tier 3C derives a structural signature automatically if you don't provide one.
+All three tiers produce the same delegate shape (`NDInnerLoopFunc`) and funnel through `ForEach`. The factory emits a runtime contig check at the top of the kernel: if every operand's byte stride equals its element size, take the SIMD path; otherwise fall into the scalar-strided loop. Tier 3C has loops of its own: one per memory pattern (contiguous, some inputs broadcast or reversed, gathered, strided), each compiled when a call first needs it, and several kernels run block by block for a large expression, so an expression may have any size. Cache keys are user-supplied strings; Tier 3C derives a structural signature automatically if you don't provide one.
 
 | Method on `NDIterRef` | Tier | What you supply |
 |------------------------|------|------------------|
@@ -1027,7 +1030,7 @@ iter.ExecuteExpression(expr,
 | Factory | Semantics | NumPy |
 |---------|-----------|-------|
 | `NDExpr.Input(i)` | Reference operand `i` (0-based input index). Auto-converts to output dtype on load. | - |
-| `NDExpr.Const(value)` | Literal - `int / long / float / double` overloads. Emitted at the output dtype. | - |
+| `NDExpr.Const(value)` | Literal of any C# number type. Emitted at the output dtype. | - |
 
 **Binary arithmetic.**
 
@@ -1038,7 +1041,7 @@ iter.ExecuteExpression(expr,
 | `Multiply(a,b)` | `a * b` | ✓ | `np.multiply` | |
 | `Divide(a,b)` | `a / b` | ✓ | `np.divide` | True-division for floats; integer division for ints. |
 | `Mod(a,b)` | `a % b` | - | `np.mod` | Floored modulo - result sign follows divisor (like Python `%`), unlike C# `%` which truncates toward zero. |
-| `Power(a,b)` | - | - | `np.power` | Routed through `Math.Pow(double, double)`; integer operands are promoted to double and the result converted back. |
+| `Power(a,b)` | - | - | `np.power` | NumPy's loops: a float exponent that is a literal or a 0-d array and equals -1, 0, 0.5, 1 or 2 is `1/a`, `1`, `sqrt(a)`, `a` or `a*a`, any other is the C library's `pow`; integers multiply and wrap in their own dtype, and a negative integer exponent is a `ValueError`. |
 | `FloorDivide(a,b)` | - | - | `np.floor_divide` | Floor toward negative infinity. For signed int operands, correctly returns `-4` (not `-3`) for `-10 // 3`. |
 | `ATan2(y,x)` | - | - | `np.arctan2` | Four-quadrant arctan via `Math.Atan2`. |
 
@@ -1056,10 +1059,12 @@ iter.ExecuteExpression(expr,
 |---------|-----------|------------------|
 | `Min(a,b)` | Delegates to `Math.Min` - NaN-propagating per IEEE 754. | `np.minimum` (**not** `np.fmin`) |
 | `Max(a,b)` | Delegates to `Math.Max` - NaN-propagating per IEEE 754. | `np.maximum` (**not** `np.fmax`) |
-| `Clamp(x,lo,hi)` | `Min(Max(x,lo),hi)` - sugar, shares the compiled kernel structure with the underlying pair. | `np.clip` |
-| `Where(cond,a,b)` | Branchy ternary select: if `cond != 0` return `a` else `b`. `cond` is evaluated in the output dtype, so floats, integers, and decimals all work uniformly. | `np.where` (with eager eval of both branches) |
+| `Clamp(x,lo,hi)` | `Min(Max(x,lo),hi)` - sugar, shares the compiled kernel structure with the underlying pair. | `np.minimum(np.maximum(x, lo), hi)` |
+| `Clip(x,lo,hi)` | `np.clip` itself: either bound may be left out, an integer literal past the limits of an integer `x` is ignored, and float bounds that are literals or 0-d arrays keep a value equal to them (`-0.0` between `0.0` and `1.0` stays `-0.0`). | `np.clip` |
+| `Select(conditions,choices,default)` | `np.select` itself: the first choice whose condition holds, else the default (`0` when left out). One dtype is promoted over all the choices and the default, literals are cast to it (`300` beside `int8` is `44`), and the conditions must be boolean. | `np.select` |
+| `Where(cond,a,b)` | `np.where` itself: `a` where `cond` is true, else `b`, both computed for every element. `cond` is tested at its own dtype: a number is true when it is not 0. `If`, `IfNot`, `When`, `Unless` and `Switch` are other names for it. | `np.where` |
 
-> `Where`'s branches are **both emitted** into the kernel but only the taken one runs per element - the `brfalse` branches past the untaken side. If one side is much more expensive (e.g. `Exp`), the cost is only paid on elements where it's selected, making `Where` a real optimization over `cond * a + (1-cond) * b` for expensive alternatives.
+> `Where` computes **both values for every element**, as NumPy computes the arguments of `np.where`. An integer to a negative power raises, and a function called through `Call` runs, although the value is not chosen. To keep a value away from an operation, choose before it: `Power(x, Where(e >= 0, e, 0))`. What neither raises nor calls is skipped for the elements that don't need it when the kernel computes them one by one, so an expensive alternative (`Exp`) costs only where it is selected - a real optimization over `cond * a + (1-cond) * b`.
 
 **Unary - arithmetic.**
 
@@ -1101,10 +1106,91 @@ iter.ExecuteExpression(expr,
 |---------|-----------|:----:|------------------|
 | `Floor(x)` | ⌊x⌋ | ✓ | `np.floor` |
 | `Ceil(x)` | ⌈x⌉ | ✓ | `np.ceil` |
-| `Round(x)` | Banker's rounding (half-to-even) | - | `np.rint` (matches NumPy's half-to-even default) |
-| `Truncate(x)` | Toward zero | - | `np.trunc` |
+| `Round(x)` | Banker's rounding (half-to-even) | ✓ | `np.rint` (matches NumPy's half-to-even default) |
+| `Truncate(x)` | Toward zero | ✓ | `np.trunc` |
 
-> `Round` and `Truncate` have a working SIMD path on .NET 9+, but NumSharp's library targets .NET 8 as well, where `Vector256.Round/Truncate` don't exist. NDExpr gates them to the scalar path unconditionally so the compiled kernel works on both frameworks. Other contiguous rounding ops autovectorize after tier-1 JIT promotion.
+> The vectors of `Round` and `Truncate` need .NET 9 or later, which has `Vector256.Round` and `Vector256.Truncate`. On .NET 8 both are computed element by element.
+
+**Functions of NumPy.** Each has the dtype, the values and the refusals of the function it is named after.
+
+| Factory | SIMD | NumPy equivalent | Notes |
+|---------|:----:|------------------|-------|
+| `NanToNum(x, nan, posinf, neginf)` | ✓ | `np.nan_to_num` | A fill that is left out is NumPy's: `0`, and the largest and smallest number of the dtype. A fill may be an array, which is then copied into the places it fills. |
+| `IsClose(a, b, rtol, atol, equal_nan)` | ✓ | `np.isclose` | Whether two values are equal within a tolerance. `rtol` is a part of `b`, the reference. |
+| `Sinc(x)` | - | `np.sinc` | `sin(πx) / (πx)`, and `1` at `0`. Vectors for `float32`. |
+| `I0(x)` | - | `np.i0` | The series in the operand's own float dtype. |
+| `FloatPower(a, b)` | - | `np.float_power` | `Power` in `float64` or `complex128`, whatever the operands are. |
+| `Ldexp(x, i)` | - | `np.ldexp` | `x * 2**i`, rounded once. |
+| `Fix(x)` | ✓ | `np.fix` | `Truncate` under its other name. |
+| `IsReal(x)`, `IsComplex(x)` | ✓ | `np.isreal`, `np.iscomplex` | Whether the imaginary part is `0`, or is not. |
+| `Divmod(a, b)` | - | `np.divmod` | Two expressions: `(Quotient, Remainder)`. |
+| `Modf(x)` | ✓ | `np.modf` | Two expressions: `(Fractional, Integral)`. Vectors where `Truncate` has them. |
+| `Frexp(x)` | - | `np.frexp` | Two expressions: `(Mantissa, Exponent)`. |
+| `Complex(re, im)` | - | - | `complex128` numbers from their two parts. `re + 1j*im` multiplies, which makes a `nan` of the real part beside an infinite imaginary one; this keeps both. |
+
+**Functions over whole arrays.** What an element of these is depends on others, so each runs as a statement of its own inside `np.evaluate`: its operands are computed into arrays, NumPy's function runs over them, and what is written around it is fused again. They have the signature, the dtypes and the refusals of their functions, and no raw kernel.
+
+| Factory | NumPy equivalent | Notes |
+|---------|------------------|-------|
+| `IsIn(x, keys, ...)` | `np.isin` | Looks every element up in the whole of `keys`, which take no part in the broadcast. |
+| `Take(x, indices, axis, mode)` | `np.take` | A table looked up, `Take(palette, pixels, 0) * gain`, or rows chosen by number. |
+| `CumSum(x, axis)`, `CumProd(x, axis)` | `np.cumsum`, `np.cumprod` | The total so far. `NanCumSum` and `NanCumProd` skip `nan`; `CumulativeSum` and `CumulativeProd` can start from `0` or `1`. |
+| `Diff(x, n, axis, prepend, append)` | `np.diff` | Each element less the one before it. `Ediff1d` takes them over all elements in order. |
+| `Trapezoid(y, x, dx, axis)` | `np.trapezoid` | The area under a curve. |
+| `Unwrap(p, discont, axis, period)` | `np.unwrap` | An angle without its jumps. |
+| `Percentile(x, q, axis, ...)`, `Quantile(x, q, axis, ...)` | `np.percentile`, `np.quantile` | `q` may be an array, whose axis is then the first of the result. `NanPercentile` and `NanQuantile` skip `nan`. |
+
+```csharp
+// The share of every trade in its day's volume so far.
+NDArray share = np.evaluate((NDExpr)volume / NDExpr.CumSum(volume, axis: 1));
+
+// A signal stretched between its 2nd and its 98th percentile.
+NDExpr s = signal;
+NDArray stretched = np.evaluate(NDExpr.Clip((s - NDExpr.Percentile(s, 2)) / (NDExpr.Percentile(s, 98) - NDExpr.Percentile(s, 2)), 0, 1));
+
+// A robust score: how many median deviations from the median.
+var off = NDExpr.Abs(s - NDExpr.Median(s));
+NDArray score = np.evaluate(off / NDExpr.Median(off));
+
+// A ratio without its holes, over the rows whose code is wanted.
+NDArray ratio = np.evaluate(NDExpr.NanToNum((NDExpr)won / played) * NDExpr.IsIn(code, wanted));
+
+// The parts of a pair are expressions like any other.
+var (fraction, whole) = NDExpr.Modf(hours);
+NDArray minutes = np.evaluate(whole * 60 + NDExpr.Rint(fraction * 60));
+```
+
+**Neighbours and recurrences.** NumPy writes the first with slices and the second with a loop in Python.
+
+| Factory | What it is |
+|---------|------------|
+| `Shift(x, shift, axis, fill)` | `x` as it stands some places further along an axis, counted as `np.roll` counts: `Shift(x, 1)` has `x[i - 1]` at `i`. |
+| `Scan(body, init, axis)` | Elements computed one from another: `prev = y[i] = body`, where the body reads the result before as `NDExpr.Prev`. |
+
+```csharp
+NDExpr x = signal;
+
+// The differences and the slope of a signal: np.diff(x), and (x[2:] - x[:-2]) / (2 * h).
+NDArray differences = np.evaluate(x - NDExpr.Shift(x, 1));
+NDArray slope = np.evaluate((NDExpr.Shift(x, -1) - NDExpr.Shift(x, 1)) / (2 * h));
+
+// One step of heat flowing through a plate, for the points inside it.
+NDExpr u = plate;
+NDArray inside = np.evaluate(u + 0.1 * (NDExpr.Shift(u, 1, 0) + NDExpr.Shift(u, -1, 0) + NDExpr.Shift(u, 1, 1) + NDExpr.Shift(u, -1, 1) - 4 * u));
+
+// An exponential moving average, and how long the signal has been above its threshold.
+NDArray average = np.evaluate(NDExpr.Scan(0.9 * NDExpr.Prev + 0.1 * x, init: signal[0]));
+NDArray above = np.evaluate(NDExpr.Scan(NDExpr.Where(x > threshold, NDExpr.Prev + 1, 0), init: 0));
+
+// A first-order filter reads the inputs and the outputs before.
+NDArray filtered = np.evaluate(NDExpr.Scan(b0 * x + b1 * NDExpr.Shift(x, 1, fill: 0) - a1 * NDExpr.Prev, init: 0));
+```
+
+*Shift* without a `fill` leaves out the places at which something is missing. The whole elementwise expression around it is shortened together, operands that are not shifted included, so do not slice them yourself: `x - Shift(x, 1)` has one element less than `x`. A reduction ends the expression, so `Mean(x - Shift(x, 1))` is one number and `x - Mean(Shift(x, 1))` is as long as `x`. Nothing is copied: the kernel reads each operand through views, in vectors. With a `fill`, a number or an array, the result is as long as `x`, and the shifted array is computed first.
+
+*Scan* goes along an axis, or without one over all elements in row-major order, like `np.cumsum`. `init` is what `Prev` is for the first element: a number, or an array with one value for each of the rows that are scanned side by side. The dtype is the one that the loop settles at: a number for `init` takes the dtype of the arrays, and nothing the body computes is narrowed. The body may hold anything elementwise, delegates among it, which are called in the loop's order; a reduction in it is computed before the loop starts, and cannot read `Prev`.
+
+Along the last axis of a row-major array each element waits for the one before it, so a scan costs what its operations take one after the other: 1.7 ns an element for the average above. Along another axis the rows side by side are computed in vectors, in 0.4 ns. An expression with a scan takes about 3 µs to build, so a loop over short arrays keeps it, or its compiled handle.
 
 **Unary - bitwise / logical / predicates.**
 
@@ -1131,7 +1217,7 @@ Unlike NumPy's comparison ufuncs (which return `bool` arrays), Tier 3C's single-
 
 NaN semantics match IEEE 754: any comparison involving NaN produces 0 (false). `NaN == NaN → 0`, `NaN < 5 → 0`, `NaN >= 5 → 0`. To test for NaN, use `IsNaN(x)`.
 
-**Call - invoke a supported .NET numeric method.** The escape hatch for math not in the node catalog. Scalar path only; signatures are limited to the 12 CLR dtypes listed below.
+**Call - invoke a supported .NET numeric method.** The escape hatch for math not in the node catalog. Scalar path only; parameters and results are the CLR types of the 15 dtypes.
 
 | Factory | Semantics |
 |---------|-----------|
@@ -1140,7 +1226,9 @@ NaN semantics match IEEE 754: any comparison involving NaN produces 0 (false). `
 | `Call(MethodInfo staticMethod, params NDExpr[] args)` | Invoke a reflection-obtained static method. |
 | `Call(MethodInfo instanceMethod, object target, params NDExpr[] args)` | Invoke a reflection-obtained instance method against `target`. |
 
-See [Call - invoke supported .NET numeric methods](#call---invoke-supported-net-numeric-methods) below for dispatch paths, auto-conversion rules, supported signatures, performance envelope, and overload-disambiguation guidance.
+In `np.evaluate`, a call whose arguments read no array (`x + NDExpr.Call(f, k)` with a 0-d `k`, or a method without arguments) runs once per evaluation and gives one number, as `x + f(k)` does in NumPy. For a value per element, pass an array.
+
+See [Call - invoke supported .NET numeric methods](#call---invoke-supported-net-numeric-methods) below for what the kernel runs, auto-conversion rules, supported signatures, performance envelope, and overload-disambiguation guidance.
 
 ##### Operator overloads
 
@@ -1151,34 +1239,40 @@ An expression tree reads like ordinary C#:
 var linear = (NDExpr.Input(0) + NDExpr.Input(1)) * NDExpr.Input(2) + NDExpr.Const(1.0f);
 
 // ReLU via comparison × input
-var relu = NDExpr.Greater(NDExpr.Input(0), NDExpr.Const(0.0f)) * NDExpr.Input(0);
+var relu = (NDExpr.Input(0) > 0f) * NDExpr.Input(0);
 
 // Clamp with no named method call
 var clamped = NDExpr.Min(NDExpr.Max(NDExpr.Input(0), NDExpr.Const(0f)), NDExpr.Const(1f));
+
+// Over arrays: one cast at the head is enough, and the other operand can be anything an array's operator takes.
+NDArray kept = np.evaluate(NDExpr.Where(((NDExpr)a > b) & (names != "n/a"), a, 0));
 ```
 
-Overloads: `+ - * /` (arithmetic), `%` (NumPy mod), `& | ^` (bitwise), unary `-` (negate), `~` (bitwise not), `!` (logical not). No overloads for `<`, `>`, `==`, `!=` (those need to return `bool` in C#, which would collide with `object.Equals` and similar) - use the factory methods (`Less`, `Greater`, `Equal`, `NotEqual`, `LessEqual`, `GreaterEqual`) for comparisons.
+Every operator builds the node of its NumPy function: `+ - * / %`, `& | ^`, `<< >>`, the comparisons `< > <= >= == !=`, and the unary `- + ~ !`. The other operand is an expression, an array, a matrix, a string or any C# number, on either side.
+
+- `==` and `!=` compare elements, as an array's do. For text beside numbers they answer that every element differs, where `NDExpr.Equal` raises NumPy's `TypeError`.
+- `null` is Python's `None` to a comparison: `expr == null` is `False` for every element, and `expr < null` raises NumPy's `TypeError` when it is evaluated. Ask `expr is null` whether there is an expression; `if (expr == null)` does not compile.
+- A C# number has the dtype it has beside an array: `int`, `long`, `double` and `Complex` are Python's numbers and adopt the array's dtype (`uint8 + 2` is `uint8`), and where the array is of a lower kind the narrower types keep their width (`uint8 * 0.5f` is `float32`, `uint8 * 0.5` `float64`). Numbers alone have their own types: `NDExpr.Sqrt(0.5f)` is a `float32`, and so is `(NDExpr)0.5f * 2`, because Python's number takes the other's dtype. `Half`, `char` and `decimal` promote like an array of their dtype.
+- A number may change from call to call without compiling anything: `np.evaluate((NDExpr)w - rate * g)` has one kernel for every `rate`. Only an integer that divides or shifts is compiled in (`x % k`, `x << k`), which makes the division two to six times faster; pass one that changes as a 0-d array.
+- An operator belongs to the class of its operands, as in NumPy. `(NDExpr)m * a` of an `NDMatrix` is the matrix product, and the comparisons, `+`, `*` and `%` of an `NDCharArray` are its own: `==` ignores trailing blanks. The functions stay element by element for every class: `np.multiply(expr, m)`, `np.equal(expr, text)`. What counts is the array and not the type of the variable that holds it, so a matrix in an `NDArray` variable multiplies as a matrix here, where C#'s `a * b` goes by the variables.
+- Two spellings do not compile. `2 << expr`, because C# wants the left operand of a shift to be the declaring type: write `(NDExpr)2 << expr`. And an operator between an expression and an `NDCharArray`, which takes any object on its other side: write `(NDExpr)c`.
 
 ##### Call - invoke supported .NET numeric methods
 
 The DSL's built-in catalog covers most element-wise math. `Call` is the escape hatch for supported numeric user-defined activations, BCL helpers without a dedicated node (for example `Math.BitDecrement`/`Math.CopySign`), plugin methods discovered through reflection, and captured-state logic. It trades SIMD for flexibility, but it is not arbitrary managed interop.
 
-Supported parameter and return types are `Boolean`, `Byte`, `Int16`, `UInt16`, `Int32`, `UInt32`, `Int64`, `UInt64`, `Char`, `Single`, `Double`, and `Decimal`. `SByte`, `Half`, and `Complex` are currently rejected when the `CallNode` is constructed, as are `void`, reference types, by-ref parameters, and unrelated structs. Built-in `NDExpr` nodes cover more dtypes than `Call`; use Tier 3B/3A when the missing signature matters.
+Parameters and results are the CLR types of NumSharp's 15 dtypes, `SByte`, `Half` and `Complex` included. `void`, reference types, by-ref parameters, and other structs are refused when the `CallNode` is constructed.
 
-**One node, four factory shapes, three dispatch paths.** All four factories construct the same `CallNode`; the node inspects its input and picks the cheapest dispatch at construction:
+**One node, four factory shapes.** All four factories construct the same `CallNode`, which picks the most direct way to run the function:
 
-```
-                      ┌─────────────────────────┐
-  NDExpr.Call(...)   │       CallNode          │
-  ─────────────▶      │  _kind ∈ {              │
-                      │    StaticMethod,        │ ← call <methodinfo>
-                      │    BoundTarget,         │ ← load target, callvirt
-                      │    Delegate             │ ← load delegate, Invoke
-                      │  }                      │
-                      └─────────────────────────┘
-```
+| You pass | The kernel runs |
+|----------|-----------------|
+| A static method: `Math.Sqrt`, any method group | The method: `call <methodinfo>` |
+| A lambda, a closure, a delegate to an instance method | The method, on the object C# made for it: `call <methodinfo>` |
+| A `MethodInfo` and a target | The method on the target, an override if it has one: `callvirt <methodinfo>` |
+| Any other delegate: one with several handlers, one from `Expression.Compile()` | The delegate: `callvirt Invoke` |
 
-**Path A - static methods (zero indirection).**
+**Static methods.**
 
 ```csharp
 // Func<T...> overload: compiler infers delegate signature, no cast needed
@@ -1192,9 +1286,26 @@ var mi = typeof(Math).GetMethod("BitIncrement", new[] { typeof(double) });
 NDExpr.Call(mi, NDExpr.Input(0));
 ```
 
-Emit: one `call <methodinfo>` opcode after the arguments are pushed. The JIT may inline the target when it's small and visible. No DelegateSlots entry, no runtime lookup. This is the fast path and is what you get automatically whenever the delegate has no captured state.
+The JIT may inline the target when it's small and visible.
 
-**Path B - bound instance methods (one indirection).**
+**Lambdas and closures.**
+
+```csharp
+Func<double, double> swish = x => x / (1.0 + Math.Exp(-x));
+NDExpr.Call(swish, NDExpr.Input(0));
+
+// In place, over whatever the method has at hand.
+double scale = 0.5;
+NDExpr.Call((double x) => x * scale, NDExpr.Input(0));
+
+// A pre-constructed delegate of any type.
+Delegate d = swish;
+NDExpr.Call(d, NDExpr.Input(0));
+```
+
+A lambda is an instance method to C#, and the kernel calls that method, so it costs what a static method costs.
+
+**Instance methods found by reflection.**
 
 ```csharp
 class Activations
@@ -1209,22 +1320,11 @@ var mi = typeof(Activations).GetMethod("Softmax");
 NDExpr.Call(mi, inst, NDExpr.Input(0));
 ```
 
-Emit: the kernel first loads the target object from a process-wide `DelegateSlots` registry by integer ID, casts it to the method's declaring type, pushes the arguments, then `callvirt <methodinfo>`. Cost is one dictionary lookup (~5 ns) plus a virtual call. The target object's state is live - mutations are visible to subsequent kernel invocations.
+**The object is an input of the evaluation.** The closure, the target or the delegate belongs to the expression, as an array does. Each evaluation hands it to the kernel, which loads it once, before its first element:
 
-**Path C - captured delegates (one indirection).**
-
-```csharp
-// Works uniformly for lambdas with captures, instance-method-bound delegates,
-// or any pre-constructed Delegate instance.
-Func<double, double> swish = x => x / (1.0 + Math.Exp(-x));
-NDExpr.Call(swish, NDExpr.Input(0));
-
-// Pre-constructed delegate with explicit type (no method-group cast needed here).
-Delegate d = swish;
-NDExpr.Call(d, NDExpr.Input(0));
-```
-
-Emit: the kernel loads the delegate from `DelegateSlots`, casts it to its concrete runtime type (e.g. `Func<double, double>`), pushes arguments, then `callvirt Invoke`. Same ~5-10 ns overhead as Path B, plus the `Delegate.Invoke` dispatch stub (single virtual call).
+- Closures of one lambda run one compiled kernel, each over its own captures. A method that builds `NDExpr.Call((double v) => v * scale, x)` whenever it runs compiles it once.
+- Captured state is read while the kernel runs, so a new `inst.Temperature` or `scale` shows in the next evaluation of a kept expression.
+- Nothing but the expression keeps the object alive.
 
 **Auto-conversion at the call boundary.**
 
@@ -1274,19 +1374,20 @@ NDExpr.Call(mi, x);  // unambiguous - the MethodInfo is already picked
 
 **Thread safety.**
 
-`DelegateSlots` registration uses `Interlocked.Increment` for ID generation and `ConcurrentDictionary` for storage, so concurrent `Call` construction publishes safe slot ids. The inner-loop cache also publishes safely with `ConcurrentDictionary.GetOrAdd`, but its value factory is allowed to run more than once under contention; multiple equivalent DynamicMethods may be compiled transiently and only one is retained. Once published, kernels are re-entrant because invocation reads schedule pointers plus immutable slot references.
+Several threads can evaluate the same expression at once, and a function may evaluate another expression: every evaluation has its own operands and objects. The function itself must be safe for the threads that run it. The inner-loop cache publishes with `ConcurrentDictionary.GetOrAdd`, whose value factory is allowed to run more than once under contention; multiple equivalent DynamicMethods may be compiled transiently and only one is retained.
 
 **Performance envelope.**
 
-Per-element cost of the three paths, measured against a built-in DSL op on a post-warmup 1M-element double array:
+A call costs what the function costs. What you give up is SIMD. Nanoseconds per element over 100,000 values, for a square root and for Swish, `x / (1 + exp(-x))`:
 
-| Path | Relative to built-in Sqrt | Notes |
-|------|--------------------------|-------|
-| Static method (Path A) | ~1.5× slower | One managed call per element; JIT may inline small targets |
-| Bound instance (Path B) | ~2-3× slower | Dict lookup + castclass + virtual call |
-| Captured delegate (Path C) | ~2-4× slower | Same lookup + castclass + `Delegate.Invoke` stub |
+| | `float64` root | `float64` Swish | `float32` root | `float32` Swish |
+|---|---|---|---|---|
+| Built-in nodes | 0.65 | 3.5 | 0.17 | 0.73 |
+| Static method, lambda | 3.8 | 3.5 | 2.7 | 2.3 |
+| Closure, `MethodInfo` with a target | 4.7 | | | |
+| `Expression.Compile()` | 4.0 | 3.8 | | |
 
-These ratios assume the user's method does comparable arithmetic to `Math.Sqrt`. If your target does substantially more work (e.g. three `Math.Exp` calls), the ratio collapses toward 1 - the call overhead becomes negligible compared to the math.
+The `float64` exponential runs element by element either way, so there a call keeps up with the nodes; the `float32` one has a vector form.
 
 ##### Type discipline
 
@@ -1307,7 +1408,7 @@ iter.ExecuteExpression(NDExpr.Sqrt(NDExpr.Input(0)),
 
 What the emitted IL does per element: load `int32`, `Conv_R8` (promote to double), call `Math.Sqrt(double)`, store `double`. The conversion is emitted at the `Input` node, not at the `Sqrt` node - all subsequent operations see the output-dtype value.
 
-**SIMD gate.** The vector path is enabled only when **every** input dtype equals the output dtype (so a single `Vector<T>` instantiation covers the whole tree) **and every node in the tree has a SIMD emit**. If any node lacks a SIMD path, the whole compilation falls back to scalar - correctness preserved, but no 4× unroll. For mixed-dtype work you're in the scalar-strided fallback regardless.
+**SIMD gate.** The vector path is enabled only when **every** input dtype equals the output dtype (so a single `Vector<T>` instantiation covers the whole tree) **and every node in the tree has a SIMD emit**. If any node lacks a SIMD path, the whole compilation falls back to scalar - the same values, one element at a time. For mixed-dtype work you're in the scalar loop regardless.
 
 ##### SIMD coverage rules
 
@@ -1318,24 +1419,24 @@ A node's `SupportsSimd` determines whether Tier 3C emits the vector body:
 
 **Predicate / LogicalNot result handling.** Predicates (`IsNaN`/`IsFinite`/`IsInf`) and `LogicalNot` emit an I4 0/1 on the stack, not a value of the output dtype. `UnaryNode` detects these ops and inserts a trailing `EmitConvertTo(Int32, outType)` so the factory's final `Stind` matches. `LogicalNot` in particular routes through `EmitComparisonOperation(Equal, outType)` with an output-dtype zero literal: the `Ldc_I4_0 + Ceq` sequence is correct only for I4-width values (bool/byte/int16/int32), so the typed-zero comparison is what makes the result correct for Int64, Single, Double, and Decimal too.
 
-A tree's `SupportsSimd` is true only if **every** node in it does. One unsupported node demotes the whole tree to scalar-only - which is usually still autovectorized by the JIT after tier-1 promotion, just without the 4× unroll.
+A tree's `SupportsSimd` is true only if **every** node in it does. One unsupported node demotes the whole tree to scalar-only: the kernel then computes one element at a time. `np.evaluate` decides node by node instead; see [General expression fusion](#general-expression-fusion---npevaluate).
 
 ##### Caching and auto-keys
 
 Pass `cacheKey` to share the compiled delegate across iterators; omit it and the compiler auto-derives one from the tree's structural signature plus input/output dtypes. Actual examples (verified against `NDExpr.AppendSignature`):
 
 ```
-NDExpr:Add(Multiply(In[0],Const[2]),Const[3]):in=Double:out=Double
+NDExpr:Add(Multiply(In[0],Const1[2]),Const1[3]):in=Int32:out=Int32
 NDExpr:Sqrt(Add(Square(In[0]),Square(In[1]))):in=Single,Single:out=Single
-NDExpr:Where(CmpGreater(In[0],Const[0]),In[0],Multiply(Const[0.1],In[0])):in=Double:out=Double
+NDExpr:Where(CmpGreater(In[0],Const1[0]),In[0],Multiply(Const3[3FB999999999999A],In[0])):in=Double:out=Double
 NDExpr:Min(In[0],In[1]):in=Int32,Int32:out=Int32
 NDExpr:IsNan(In[0]):in=Double:out=Double
 NDExpr:LogicalNot(In[0]):in=Double:out=Double
 NDExpr:BitwiseNot(In[0]):in=Int32:out=Int32
-NDExpr:Mod(In[0],Const[3]):in=Double:out=Double
+NDExpr:Mod(In[0],Const1[3]):in=Double:out=Double
 NDExpr:Sqrt(In[0]):in=Int32:out=Double           ← int input, double output
-NDExpr:Call[System.Math.Sqrt#100663308@<guid>](In[0]):in=Double:out=Double
-NDExpr:Call[MyApp.Activations.Swish#167772171@<guid>,target#7](In[0]):in=Double:out=Double
+NDExpr:Multiply(Multiply(In[0],In[1]),@1):in=Double,Double:out=Double     ← one node read twice: its position
+NDExpr:Call0[System.Math.Sqrt#100664875@<guid>](In[0]):in=Double:out=Double
 ```
 
 Enum names appear verbatim (e.g. `Multiply`, not `Mul`; `IsNan`, not `IsNaN` - the enum is spelled `IsNan`).
@@ -1345,30 +1446,28 @@ Two trees with identical structure and types get the same auto-derived key and s
 | Node class | Signature fragment |
 |------------|--------------------|
 | `InputNode` | `In[i]` |
-| `ConstNode` | `Const[value]` (integer form if constructed from int/long; decimal form for float/double) |
+| `ConstNode` | `Const<kind>[value]`: digits for an integer, the bits in hexadecimal for a float; `t<dtype>` before the bracket for a C# type other than int, long and double |
 | `BinaryNode` | `<BinaryOp>(L,R)` (e.g. `Add(...)`, `Mod(...)`, `ATan2(...)`) |
 | `UnaryNode` | `<UnaryOp>(C)` (e.g. `Sqrt(...)`, `IsNan(...)`, `BitwiseNot(...)`) |
 | `ComparisonNode` | `Cmp<Op>(L,R)` (e.g. `CmpEqual(...)`, `CmpGreater(...)`) |
 | `MinMaxNode` | `Min(L,R)` or `Max(L,R)` |
 | `WhereNode` | `Where(C,A,B)` |
-| `CallNode` | `Call[<declaringType>.<name>#<metadataToken>@<moduleGuid>](args)` - for instance methods, additionally `,target#<slotId>` |
+| `CallNode` | `Call<kind>[<declaringType>.<name>#<metadataToken>@<moduleGuid>](args)` - for a method that needs an object, additionally `,#<number of the object>` |
 
-> **Constant value sensitivity.** Two trees that differ only in a constant value (e.g. `x + 1` vs `x + 2`) generate distinct keys - the constant is part of the signature, because it's baked into the emitted IL. If you need many kernels parameterized by a scalar, consider passing the scalar as a second input operand (as a 0-d `NDArray` or a broadcast view) rather than a compile-time constant.
->
-> **Integer/float const collision.** `NDExpr.Const(1)` and `NDExpr.Const(1.0)` both serialize to `Const[1]` when the `double` value is whole. With the same output dtype they produce identical IL, so sharing a cache entry is correct. If you need to distinguish - say, to force a specific integer vs float constant interpretation - construct both trees separately and supply an explicit `cacheKey`.
+> **Constant value sensitivity.** A raw kernel holds its constants: `x + 1` and `x + 2` are two kernels with two keys. If the number changes, pass it as an input (a 0-d `NDArray` or a broadcast view). `np.evaluate` and the handles of `expr.Compile()` do that by themselves: there a literal is an input of the evaluation, and one kernel serves every value.
 
 ##### Memory model and lifetime
 
-Three things outlive a single Tier 3C call. Knowing what they are and how long they live explains the steady-state memory profile of a Tier 3C-heavy program.
+Compiled kernels stay until there are thousands of them, functions live as long as the expression that calls them, and operands as long as the iterator. That explains the steady-state memory profile of a Tier 3C-heavy program.
 
-**1. Compiled kernels (`_innerLoopCache`).**
+**1. Compiled kernels (`_fusedLoopCache`).**
 
-Every unique `(structural signature, inputTypes, outputType)` triple retains one `DynamicMethod` in a process-wide `ConcurrentDictionary<string, NDInnerLoopFunc>` keyed by the cache-key string. Under first-use contention more than one equivalent method may be compiled, but only one value is published. The cache is append-only within the process lifetime. GC can collect the old tree nodes once compilation completes, while the retained delegate keeps its `DynamicMethod` handle alive.
+Every unique `(structural signature, inputTypes, outputType)` triple has one kernel in a process-wide `ConcurrentDictionary<string, NDInnerLoopFunc>` keyed by the cache-key string. It is one `DynamicMethod` for each memory pattern the calls have had (contiguous, strided, one operand repeated, ...), compiled when a call first needs it. Under first-use contention more than one equivalent kernel may be made, but only one is published. The tree nodes are garbage once the methods are compiled.
 
 Typical memory profile:
-- Each compiled kernel is ~2-5 KB of native code + its metadata in the runtime's dynamic-method table.
-- Typical application: a few dozen unique expressions → ~100-200 KB of steady-state cache.
-- Worst case: a hot loop constructing new-per-call trees → linear growth. Reuse expression objects or pass explicit cache keys.
+- A formula takes 25 to 50 KB, most of it the runtime's own for a dynamic method.
+- Typical application: a few dozen unique expressions → 1-2 MB of steady-state cache.
+- Worst case: a process that keeps inventing formulas. The cache is cleared when `np.evaluate` has seen 4,096 of them, or when it holds 8,192 kernels; a kernel that a handle or a caller still has lives on, and one that is needed again is compiled again.
 
 To inspect or reset during tests:
 ```csharp
@@ -1376,49 +1475,29 @@ GeneratedDelegates.InnerLoopCount;        // count of compiled kernels (public)
 GeneratedDelegates.ClearInnerLoop();  // internal - wipe for fresh-start testing
 ```
 
-Both are `internal`, so scripts need the `AssemblyName=NumSharp.DotNetRunScript` override.
+`ClearInnerLoop` is `internal`, so a script needs the `AssemblyName=NumSharp.DotNetRunScript` override to call it.
 
-**2. Registered delegates and bound targets (`DelegateSlots`).**
+**2. The functions a `Call` runs.**
 
-Paths B and C of `Call` stash a managed reference in a static `ConcurrentDictionary<int, Delegate>` or `ConcurrentDictionary<int, object>` so the emitted IL can look it up at runtime. The reference is **strong** - entries live for the process lifetime. This is necessary: if the reference were weak, the GC could collect the delegate while a compiled kernel still holds its slot ID, and the next lookup would throw.
-
-The cost is small per registration (~16-32 bytes for the dictionary entry plus whatever the delegate captures), but unbounded across registrations. Registering one delegate per kernel is fine; registering one delegate per iteration of a loop is a leak.
-
-| Pattern | Registrations | Memory impact |
-|--------|---------------|---------------|
-| Static method (Path A) | zero | none |
-| Cached delegate reused every iter | one | negligible |
-| Per-call lambda | one per call | linear in call count |
-
-Test hook:
-```csharp
-DelegateSlots.RegisteredCount;  // strong-ref count across both dicts
-DelegateSlots.Clear();          // wipe for testing (invalidates kernels that reference it!)
-```
-
-> Calling `DelegateSlots.Clear()` while a kernel that references a slot is still compiled makes the next call throw `KeyNotFoundException` from inside the generated IL. Use it only in test setup/teardown, paired with clearing the inner-loop cache.
+The expression holds the closure or the target, and a kernel holds neither. When the expression becomes garbage, so does the function with everything it captured, arrays included. A closure per call is an ordinary short-lived object.
 
 **3. NDArrays referenced by the iterator.**
 
 Orthogonal to Tier 3C, but worth mentioning in the same section for completeness: `NDIterRef` holds a managed `NDArray[]` field so the operands' backing memory isn't collected mid-iteration. The field is released when you `Dispose()` the ref - the `using var iter = ...` pattern handles this automatically. Forgetting to dispose keeps the NDArrays alive for however long the iterator lives.
 
-**Registration-once pattern.**
+**A library of functions.**
 
-For `Call`-based activations or user kernels used in hot loops, the idiomatic pattern is:
+Activations and other per-element functions are static methods of a class, passed by name:
 
 ```csharp
 static class MyActivations
 {
-    // One delegate instance, registered once when the static class is first touched.
-    public static readonly Func<double, double> Swish =
-        x => x / (1.0 + Math.Exp(-x));
+    public static double Swish(double x) => x / (1.0 + Math.Exp(-x));
 
-    public static readonly Func<double, double> GELU =
-        x => 0.5 * x * (1.0 + Math.Tanh(
-            Math.Sqrt(2.0 / Math.PI) * (x + 0.044715 * x * x * x)));
+    public static double GELU(double x)
+        => 0.5 * x * (1.0 + Math.Tanh(Math.Sqrt(2.0 / Math.PI) * (x + 0.044715 * x * x * x)));
 }
 
-// Usage - reuses the same slot + cached kernel every time:
 var swished = NDExpr.Call(MyActivations.Swish, NDExpr.Input(0));
 var gelud   = NDExpr.Call(MyActivations.GELU,  NDExpr.Input(0));
 ```
@@ -1467,15 +1546,19 @@ Non-obvious but permanent behaviors of the DSL:
 
 - **Input dtype mismatch is silent.** If your `inputTypes[]` says `Int32` but the actual NDArray operand is `Int16`, the kernel reads 4 bytes starting at the int16 pointer - garbage. The iterator's buffer/cast machinery only kicks in with `BUFFERED | NPY_*_CASTING`. For ad-hoc Tier 3C use, make sure `inputTypes[i]` matches the actual NDArray dtype, or run the iterator with casting flags.
 
-- **Comparisons in non-float arithmetic can be off-by-one.** For integer-output trees, `NDExpr.Greater(x, Const(0.5))` with `x` as `Int32` will compare two integers - `Const(0.5)` gets emitted as `Ldc_I4 0`, because `ConstNode.EmitLoadTyped` converts the literal to the output dtype's CLI type. `Greater(int_x, 0)` is rarely the intended comparison. Use an explicit `Const(1)` with the correct integer threshold, or change the output dtype to a float.
+- **Comparisons in non-float arithmetic can be off-by-one.** For integer-output trees, `NDExpr.Greater(x, Const(0.5))` with `x` as `Int32` will compare two integers - `Const(0.5)` gets emitted as `Ldc_I4 0`, because a literal of a raw kernel is converted to the output dtype's CLI type. `Greater(int_x, 0)` is rarely the intended comparison. Use an explicit `Const(1)` with the correct integer threshold, or change the output dtype to a float.
 
 - **`Where` duplicates both branches in IL.** The true-branch IL and false-branch IL are emitted sequentially with a `br` skipping the false side when cond is true. Deeply-nested `Where`s quadruple IL size (1 → 2 → 4 → 8 branches). For more than ~10 levels of nesting, consider flattening with a lookup table via Tier 3B.
 
-- **`Call` delegates are held forever.** `CallNode` stashes captured delegates and bound instance targets in a process-wide `DelegateSlots` dictionary so the emitted IL can look them up. There is no eviction. If you call `NDExpr.Call(x => x * scale, in0)` inside a hot loop (creating a new closure each iteration), the dictionary grows without bound. Register delegates once at startup - a `static readonly Func<double, double>` field or a DI singleton - and reuse them.
+- **`Call` reads captured state when it runs.** `NDExpr.Call((double v) => v * scale, x)` multiplies by the value `scale` has during the evaluation, so a kept expression follows the variable.
+
+- **`Call` runs every handler of a delegate** and returns what the last one returned, as `Invoke` does.
+
+- **Two `Call`s in one expression take turns, element by element.** NumPy's statements would call the one for every element and then the other. Where the two share a state, a random generator or a counter, write them as two expressions of one `np.evaluate`: those are called one after the other.
 
 - **`Call` method-group ambiguity.** `NDExpr.Call(Math.Abs, x)` fails to compile because `Math.Abs` has nine overloads (`double`, `float`, `int`, `long`, etc.) and the compiler can't pick one. Cast to the specific `Func<...>` you want: `NDExpr.Call((Func<double, double>)Math.Abs, x)`. Single-overload methods like `Math.Sqrt`, `Math.Cbrt`, `Math.Log` bind without cast.
 
-- **`Call` runs at scalar speed.** A managed method call per element forfeits SIMD. For a sustained throughput-critical op, it's ~30-50% slower than the equivalent built-in DSL node because the call itself has overhead beyond just computing the result. Use `Call` for math the DSL doesn't expose (user-defined activations, `MathNet.Numerics` routines, lookup tables via a method), not for things like `Sqrt` where `NDExpr.Sqrt(x)` is the right answer.
+- **`Call` runs at scalar speed.** A managed method call per element forfeits SIMD. Use `Call` for math the DSL doesn't expose (user-defined activations, `MathNet.Numerics` routines, lookup tables via a method), not for things like `Sqrt` where `NDExpr.Sqrt(x)` is the right answer.
 
 - **`Call` return type widening is lossy for NaN.** If a delegate returns `int` and the tree output is `double`, `Math.Floor(NaN) = NaN` gets cast to `int` (yielding `0` or some CPU-dependent value), which widens back to the float representation of that integer. NaN information is lost across integer-returning calls. Match return dtype to output dtype when NaN correctness matters.
 
@@ -1483,9 +1566,9 @@ Non-obvious but permanent behaviors of the DSL:
 
 Tier 3C kernels are `DynamicMethod` delegates - you can't step into their IL with a debugger as-is. What you *can* do:
 
+- **Print the expression.** `expr.ToString()` is the NumPy statement it stands for, e.g. `np.where(in0 > 0, in0, 0.1 * in0)`; a debugger shows it beside the variable.
 - **Inspect the kernel cache.** `GeneratedDelegates.InnerLoopCount` (public) gives you a count. `GeneratedDelegates.ClearInnerLoop()` (internal; needs `[InternalsVisibleTo]` or a `dotnet_run` script with `AssemblyName=NumSharp.DotNetRunScript`) lets you force recompilation in a test.
-- **Inspect the delegate slot registry** (only relevant when `Call` is in play). `DelegateSlots.RegisteredCount` (internal) returns the sum of registered delegates + registered instance targets. Growing unboundedly means a per-call lambda or target allocation somewhere - find it by comparing counts before and after your suspected hot path. `DelegateSlots.Clear()` wipes the registry; always pair with `GeneratedDelegates.ClearInnerLoop()` because cleared-but-cached kernels will throw `KeyNotFoundException` on their next invocation.
-- **Print the auto-derived cache key.** Construct the tree, call `new StringBuilder().Also(e => node.AppendSignature(sb))` (`AppendSignature` is internal). The printed signature is exactly what goes into the cache key - useful for diagnosing "why aren't these two trees sharing a kernel?". For `Call` nodes in particular, the signature includes `MetadataToken` and `ModuleVersionId` - if those differ across two calls of what you thought was the same method, the compiler loaded the method from different assemblies or modules.
+- **Print the auto-derived cache key.** Create a buffer with `var sb = new StringBuilder();` and call `node.AppendSignature(sb);`. The printed signature is exactly what goes into the cache key - useful for diagnosing "why aren't these two trees sharing a kernel?". For `Call` nodes in particular, the signature includes `MetadataToken` and `ModuleVersionId` - if those differ across two calls of what you thought was the same method, the compiler loaded the method from different assemblies or modules.
 - **Reduce to a minimal tree.** If a compiled kernel misbehaves, isolate the failing subtree by compiling just that fragment against a tiny input (1-3 elements). `ExecuteExpression` on a 3-element array still exercises the scalar path; crashes become reproducible in a few lines.
 - **Watch the output dtype.** `ExecuteExpression` expects `outputType` to match the output NDArray's dtype. If they disagree, the kernel reads/writes wrong byte counts. Double-check both.
 - **Diagnose "method group ambiguous" errors.** If you see `CS0121: The call is ambiguous between the following methods` when writing `NDExpr.Call(Math.X, ...)`, the method has multiple overloads (e.g. `Math.Abs` has 9). Cast to the specific `Func<...>` you want, or use the `MethodInfo` overload with an explicit parameter-types array to `GetMethod`.
@@ -1593,7 +1676,7 @@ NDExpr tree
   → infer every node's NumPy dtype
   → compile/cache one NDInnerLoopFunc
   → NDIterRef.MultiNew(EXTERNAL_LOOP | COPY_IF_OVERLAP, ...)
-  → iter.ForEach(kernel)
+  → iter.ForEachRun(kernel)
 ```
 
 The result is laid out the way NumPy lays out its own statement's result. With the default `order='K'` a fresh elementwise result follows NpyIter's K order over the operands: C for C operands, F for F operands (a broadcast or 0-d operand beside them abstains), the shared permutation of a transposed operand set, C on a conflict. An axis reduction keeps its child's memory order for the remaining axes, and with `keepdims` its result owns its data, as `np.sum` does. `argmax` / `argmin` results are C-ordered.
@@ -1620,7 +1703,131 @@ NDArray output = np.empty_like(c);
 np.evaluate((NDExpr)a * b + c, @out: output);
 ```
 
-Elementwise fusion supports broadcasting, strided operands, overlap-safe `out=`, and buffered write-back when `out` needs a cast. A root `Sum`, `Prod`, `Min`, `Max`, or `Mean` fuses element evaluation with the reduction; reductions nested inside a larger elementwise expression are intentionally rejected and require two calls.
+NumPy's functions build expressions as well. Convert an array once, at the head, and the formula reads as it does in NumPy:
+
+```csharp
+NDExpr x = a, y = b;
+NDArray length = np.evaluate(np.sqrt(np.square(x) + np.square(y)));
+NDArray scores = np.evaluate((x - np.mean(x, axis: 0)) / np.std(x, axis: 0));
+NDArray logs = np.evaluate(np.where(x > 0, np.log(x), 0));
+NDArray colors = np.evaluate(np.take(palette, np.astype(np.clip(x, 0, 255), np.uint8), axis: 0) * 0.5);
+```
+
+The conversion matters. `np.evaluate(a * b + c)` over arrays compiles too, but C# computes `a * b + c` before the call: the temporaries are made, and only the copy is left for `np.evaluate`. The analyzer in the NumSharp package reports such a line as [NDW032](numsharp-build-compiler.md#ndw032) and says where the cast belongs.
+
+Every function of `np` and `np.strings` that has a node takes an expression, with the parameters it has over arrays. What belongs to a whole evaluation is left to `np.evaluate`: `out`, and the `where` and `dtype` of a ufunc. A call without an expression computes an array, as ever, and one expression anywhere among the operands makes an expression: `np.maximum(0, x)`, `np.where(mask, x, 7)`. What a reduction or a running total works on has to be the expression itself, so the mean of an array under a mask that is an expression is `np.mean((NDExpr)a, where: x > 0)`.
+
+`np.evaluate` compiles an expression on its first call and finds the compiled code again for every expression of the same form, so writing the formula inside a loop is cheap. A loop that keeps its arrays can also keep the compiled handle. It reads what the arrays hold at each call and takes the same keywords:
+
+```csharp
+CompiledExpression step = ((NDExpr)weights - rate * (NDExpr)gradient).Compile();
+for (int i = 0; i < steps; i++)
+{
+    ComputeGradient(@out: gradient);
+    step.Evaluate(@out: weights, where: trainable);   // the elements the mask leaves out are not touched
+}
+
+// Over arrays that change from call to call, by position:
+CompiledExpression axpy = (NDExpr.Input(0) * NDExpr.Input(1) + NDExpr.Input(2)).Compile(np.float64, np.float64, np.float64);
+NDArray y = axpy.Evaluate(new[] { a, x, b }, dtype: np.float32);
+```
+
+An expression prints as the NumPy statement it stands for. That is the quickest way to see what was built, and to compare it with NumPy:
+
+```csharp
+NDExpr points = p, weights = w;
+var centered = points - mean;
+Console.WriteLine(NDExpr.Sum(centered * centered * weights, axis: 0));
+// np.sum((t0 := a0 - a1) * t0 * a2, axis=0)
+```
+
+The text is Python. `a0`, `a1`, … are the arrays in the order the text comes to them, `in0` is `NDExpr.Input(0)`, a 0-d array is written as its value, and a part that is read twice is written once and named. A C# number is written the way NumPy has to see it to compute the same dtype: `image / 255f` over `uint8` pixels prints `a0 / np.float32(255.0)`. A handle from `Compile` adds the dtypes it was compiled for as a comment, `in0 * in1  # (float32, int32) -> float64`.
+
+The result has the class NumPy's functions would give it: a `np.matrix` among the operands makes it a matrix, a reduction along an axis keeps the matrix's two dimensions, and `np.where` and `np.select` make a plain array. A matrix's `*` is the matrix product, computed from the values of its two operands before the rest of the expression runs as one loop. An expression is also an array-like: `np.asanyarray(expr)` computes it, and `expr + maskedArray` is masked arithmetic with its value.
+
+Each part of an expression runs in the fastest loop there is for it. Arithmetic, comparisons and selections over dtypes of one width share a vector kernel. A function with a loop of its own in the library (`Sign`, `Log2`, `Hypot`, every `float16` function, `Sin` of integers, which reads a table), a `Cast`, or a comparison of two dtypes runs in that same loop, and a `Call` or a `decimal` one element at a time. Such parts take turns over blocks that stay in the first-level cache, so an expression is as fast as its functions are on their own and still allocates no temporary of the operands' size:
+
+```csharp
+// Three loops, 16,384 elements: the multiply and the clip in vectors, then the library's float32 -> uint8 conversion.
+NDArray pixels = np.evaluate(NDExpr.Cast(NDExpr.Clip((NDExpr)image * 255f, 0, 255), np.uint8));
+
+// The int32 comparison makes bools, and a float64 kernel selects by them.
+NDArray masked = np.evaluate(NDExpr.Where((NDExpr)count >= 0, price, 0));
+```
+
+Rows of a few values are the usual shape of images and points, and the operands beside them rarely line up: one mean per channel, three of six columns, a weight per point. The kernel still runs over long stretches. A row that repeats is written out once and read over and over, rows that lie apart are gathered a block at a time, and a result of another dtype is converted block by block, all of it in the first-level cache:
+
+```csharp
+// (224, 224, 3) pixels with one mean and one deviation per channel: 79 kernel calls, not 50,176.
+NDArray normalized = np.evaluate(((NDExpr)image - mean) / std);
+
+// The same for uint8 pixels, computed in float64 as the statements would and stored as float32.
+NDArray input = np.evaluate(((NDExpr)bytes / 255.0 - mean) / std, dtype: np.float32);
+```
+
+`where:` takes a mask of the elements to write. No other element is touched, so several threads may fill one array through masks that exclude each other, and a delegate (`NDExpr.Call`) is called for the selected elements only. The time depends on the number of elements, not on how the selected ones are scattered: a block with long runs is computed run by run, any other whole, or with its selected elements moved together first.
+
+```csharp
+// Half of 16,384 float64 pixels, chosen at random: 6 us. np.add(dimmed, b, image, where: mask), which calls its loop once per run
+// of selected elements, takes 32.
+np.evaluate((NDExpr)a * 0.5 + b, @out: image, where: mask);
+```
+
+An operand that lies in columns beside one that lies in rows is fetched a few rows at a time, transposed, so that each cache line is read once and not once per row:
+
+```csharp
+// 2,000 x 2,000 float64: 8 ms. The two statements take 26.
+NDArray mixed = np.evaluate((NDExpr)a * b.T + c.T);
+```
+
+A reduction at the root of an expression does not write the array it reduces. Its elements are computed a block at a time, in the order they would have in memory, and are reduced while they are in the first-level cache. The operands may lie in any way:
+
+```csharp
+// The squared distances of 16,000 points to a center: 24 us. The three statements take 144.
+NDArray distances = np.evaluate(NDExpr.Sum(NDExpr.Square((NDExpr)points - center), axis: 1));
+
+// One pass, no temporary, for a matrix beside a transposed one as well.
+NDArray trace = np.evaluate(NDExpr.Sum((NDExpr)a * b.T));
+```
+
+That holds for `Sum`, `Mean` and `Prod` of floating-point numbers, `Min`, `Max`, `ArgMax`, `ArgMin`, `Any`, `All`, `CountNonzero` and the mean of a mask. `Var`, `Std`, `Ptp`, `Median`, their `Nan` forms and the sums of integers are NumPy's functions over the computed array, one temporary. Either way the result has the bits of the statements, because each block is reduced in the order in which NumPy adds, multiplies or compares.
+
+A reduction can stand anywhere in an expression. It is computed before the pass that reads it, as the statement it is in NumPy, and its result broadcasts like any array:
+
+```csharp
+// A million float64: 0.85 ms. The four statements take 1.5.
+NDArray standardized = np.evaluate(((NDExpr)x - NDExpr.Mean(x)) / NDExpr.Std(x));
+
+// What lies above the mean of its column, and zeros.
+NDArray peaks = np.evaluate(NDExpr.Where((NDExpr)x > NDExpr.Mean(x, axis: 0), x, 0));
+
+// A softmax of every row.
+var e = NDExpr.Exp((NDExpr)x - NDExpr.Max(x, axis: 1, keepdims: true));
+NDArray softmax = np.evaluate(e / NDExpr.Sum(e, axis: 1, keepdims: true));
+```
+
+The exponentials of the softmax are read twice, by the sum and by the division. Such a value is computed twice where that is cheaper than an array of it (`x * x + 1`), and once where it is not. Each call decides by its sizes, and the answer is the same.
+
+Several expressions go into one call. An array that all of them read is fetched from memory once, a part that two of them hold is computed once, and each result may be written over one of the arrays:
+
+```csharp
+// One step of Adam: the new moments, and the weights from them. Over 10 million float32 it takes 7 ms; three calls take 11.
+NDExpr newM = 0.9f * (NDExpr)m + 0.1f * (NDExpr)g;
+NDExpr newV = 0.999f * (NDExpr)v + 0.001f * NDExpr.Square(g);
+np.evaluate(new[] { newM, newV, weights - rate * newM / (NDExpr.Sqrt(newV) + 1e-8f) }, @out: new[] { m, v, weights });
+
+// Two or three expressions come back as they went in.
+var (low, high) = np.evaluate(((NDExpr)x - spread, (NDExpr)x + spread));
+var (quotient, remainder) = np.evaluate(NDExpr.Divmod(a, b));
+
+// The sum is computed once, and the shares read it.
+NDExpr sum = NDExpr.Sum(x);
+var (total, shares) = np.evaluate((sum, x / sum));
+```
+
+Every expression reads the arrays as they were before the call, whatever is written over them: `np.evaluate((b, a), @out: new[] { a, b })` swaps two arrays. Each result is what its expression gives on its own, to the bit. The elementwise expressions of one shape run in one pass over blocks that stay in the first-level cache. A reduction, an expression of another shape and one that calls a delegate are computed by themselves in the same call, in the order of the list.
+
+Elementwise fusion supports broadcasting, strided operands and an `out=` that overlaps an operand.
 
 Text operands (`S`, `U` and `StringDType` arrays, and a C# `string`, which is NumPy's `str`) take every node, as NumPy's own functions do: the six comparisons, the truth value (the logical nodes, `Where`'s condition, `Any` / `All` / `CountNonzero`), `IsNaN`, `Cast` to and from text, the `np.strings` functions (`NDExpr.StrLen`, `NDExpr.IsAlpha` … `NDExpr.IsNumeric`, `NDExpr.Find`, `NDExpr.RFind`, `NDExpr.Count`, `NDExpr.Index`, `NDExpr.RIndex`, `NDExpr.StartsWith`, `NDExpr.EndsWith`), the concatenation (`+`), the `StringDType` repeat (`*`), `Maximum` / `Minimum` over `StringDType`, `Where` with text branches (NumPy's promotion of the branches) and the root reductions (`ArgMax` / `ArgMin` over every class, `Sum` / `Max` / `Min` over `StringDType`). When the program is built, each node over text is cut out of the tree: per call it runs first as NumPy's own function over whole arrays (its kernels, its `StringDType` NA rules and its errors; a computed argument such as a search's `start` is evaluated first, into the temporary NumPy would hold). A numeric result is one more operand of the fused numeric pass; a text result is read by the later text nodes or is the answer itself, which `out=`, `where=`, `dtype=` and `order=` then shape. A text value is an input, not IL, so one compiled program serves every literal and every width:
 
@@ -1642,6 +1849,41 @@ NDArray first = np.evaluate(NDExpr.ArgMin(city));
 
 Where NumPy has no loop for the operands (the square root of text, bytes with `str`, text with a number in `Add`, a Python number beside fixed-width text in `Where`), the node raises NumPy's own error when the call runs, in the order NumPy's statements would raise it. Only `NDExpr.Call` refuses text in its own words (`StringComputationNotSupportedException`): a delegate's parameters are numbers.
 
+### Inspecting and differentiating graphs
+
+To define a graph operation in your own assembly, derive from `NDExpr` and pass its symbolic definition to the protected constructor. The [C# 14 extension examples](advanced/extending-numsharp.md#derive-ndexpr-and-extend-both-apis) add `NDExpr.SquaredNorm(x)` and both eager and symbolic `np.squared_norm(x)` overloads. They also show how to override `PropagateGradient` on one edge.
+
+Inspect a graph before evaluation with `OperandCount`, `OperandAt(i)`, `IsLeaf` and `ContainsReduce`. Operands appear in evaluation order. If several nodes read the same subexpression, compare references to visit it once. Concrete types expose details such as `BinaryNode.Op`, `ClipNode.Lower`, `ShiftNode.Axis` and `ReduceNode.Kind`.
+
+For a custom function, give `CustomGradient` a rule for each input that needs a gradient. Its callback receives the upstream gradient and the output expression. The original node keeps its behavior wherever else you use it.
+
+```csharp
+using NumSharp;
+using NumSharp.Backends.Iteration;
+
+using var x = np.array(new[] { 1.0, 2.0, 3.0 });
+NDExpr input = x;
+var square = NDExpr.Call<double, double>(v => v * v, input);
+var tracked = NDExpr.CustomGradient(square, (input, (g, _) => 2.0 * g * input));
+var loss = NDExpr.Sum(tracked);
+
+Console.WriteLine(loss.OperandCount);               // 1
+Console.WriteLine(loss.OperandAt(0).IsLeaf);       // False
+using var dx = loss.Backward(input)[0];
+Console.WriteLine(dx);                             // [2. 4. 6.]
+```
+
+`loss.Backward(input)` evaluates the derivative immediately. Use `NDExpr.Gradient(loss, input)` to build reusable expressions or `NDExpr.Vjp(output, seed, input)` to supply the incoming gradient for an array result. Differentiation requires embedded arrays of known shape and real floating-point variables. Rebuild the graph when shapes change.
+
+| Graph operation | Contract |
+|---|---|
+| `MatMul(a, b, transposeA, transposeB)` | Matrices or batches of matrices. Both flags default to false and swap the last two axes when enabled. |
+| `Reshape(x, dims)`, `BroadcastTo(x, dims)` | Give the full nonnegative shape. An empty shape denotes a scalar. |
+| `Transpose(x, axes)`, `Flip(x, axis)` | Give a full permutation of nonnegative axes for transpose. Flip accepts one axis, including a negative index. |
+| `Slice(x, axis, start, stop)` | One nonnegative axis with in-range bounds and unit stride. The stop is exclusive. |
+| `Concatenate(axis, parts)` | At least one expression. Shapes must match except along the given nonnegative axis. |
+| `Pick(x, indices)` | Select along the last axis with identical leading dimensions. Repeated indices add their gradients. |
+
 ### Measured fused versus unfused performance
 
 The current [fusion benchmark report](https://scisharp.github.io/NumSharp/docs/reports/fusion_results.html) uses 4 million elements and warmed best-window measurements. In this table, **speedup is NumSharp unfused ÷ NumSharp fused**; it is not a NumPy/NumSharp ratio.
@@ -1656,17 +1898,17 @@ The current [fusion benchmark report](https://scisharp.github.io/NumSharp/docs/r
 
 The allocating comparisons above are the fair fusion ratios. The separate `a*b+c, out=` case is a one-pass write into a preallocated result and measures **3.26 ms**; the report deliberately gives it no unfused ratio because an `out=` spelling of the unfused chain is still two passes.
 
-Fusion is not automatically faster for every layout. The same benchmark applies `a*b+c` to three operands with the same 2-D layout:
+Fusion pays on every layout, but not equally. The same `a*b+c` over three operands with the same 2-D layout, 2,000 x 2,000 `float64`:
 
 | Operand layout | Fused | Unfused | Fusion speedup |
 |----------------|------:|--------:|---------------:|
-| C-contiguous | 3.38 ms | 5.75 ms | **1.70×** |
-| F-contiguous | 11.74 ms | 17.66 ms | **1.50×** |
-| Transposed | 11.71 ms | 17.48 ms | **1.49×** |
-| Strided (`[:, ::2]`) | 11.64 ms | 4.76 ms | **0.41×** |
-| Broadcast (stride 0) | 2.02 ms | 7.72 ms | **3.81×** |
+| C-contiguous | 3.80 ms | 6.02 ms | **1.58×** |
+| F-contiguous | 3.67 ms | 6.25 ms | **1.70×** |
+| Transposed | 3.61 ms | 6.08 ms | **1.68×** |
+| Strided (`[:, ::2]`) | 3.21 ms | 4.54 ms | **1.41×** |
+| Broadcast (stride 0) | 1.05 ms | 4.03 ms | **3.84×** |
 
-The broadcast case is the largest win because the fused kernel repeatedly consumes a stride-0 value without writing intermediates. The strided case is the important counterexample: the current fused scalar-strided route is about **2.44× slower** than the unfused chain (`1 / 0.41`). Treat fusion as a memory-traffic opportunity, not a guarantee; benchmark the exact dtype and layout, and keep this regression visible when changing the general stride path.
+The broadcast case is the largest win: the repeated row is written out once and read from the first-level cache, and there are no intermediates. The strided one is the smallest, because both routes read the elements one by one from cache lines they use half of. Treat fusion as a memory-traffic opportunity, and benchmark the exact dtype, layout and size you have.
 
 The canonical NDIter benchmark also contains `fuse7`, a lower-level eight-operand inner loop that adds seven `float64` arrays in one pass and compares it with six chained `np.add(..., out=...)` calls. Its current NumPy÷NumSharp dividend is **1.41× at 100K, 1.69× at 1M, and 2.02× at 10M**. That case validates the iterator/kernel mechanism directly; the `np.evaluate` table above is the user-facing production evidence.
 
@@ -1681,7 +1923,7 @@ Several APIs use focused kernels because their loop shape is more specific than 
 
 The last column uses the [unified benchmark report](https://scisharp.github.io/NumSharp/docs/benchmark-matrix.html), where the ratio is **NumPy ÷ NumSharp**. Do not compare those ratios directly with the dedicated fusion table's unfused-NumSharp baseline.
 
-Weighted `np.average` used a fused weighted-sum kernel (`DirectILKernelGenerator.WeightedSum.cs`, both sums in one four-operand pass) until 2026-10-27. Its several SIMD partial sums are not NumPy's pairwise order, so its results were a few ULP off NumPy's; np.average now runs NumPy's composition (the weight sum, then `np.multiply(a, w, dtype=result_dtype).sum(axis)`), and where both operands share their dimensions and memory order it streams the products into that sum through `np.evaluate`, the general expression fusion above. The kernel remains public API.
+Weighted `np.average` used a fused weighted-sum kernel (`DirectILKernelGenerator.WeightedSum.cs`, both sums in one four-operand pass) until 2026-10-27. Its several SIMD partial sums are not NumPy's pairwise order, so its results were a few ULP off NumPy's; np.average now runs NumPy's composition (the weight sum, then `np.multiply(a, w, dtype=result_dtype).sum(axis)`), and for `float32`, `float64` and `complex128` it streams the products into that sum through `np.evaluate`, the general expression fusion above, one weight per row or column included. The kernel remains public API.
 
 ---
 
@@ -1808,7 +2050,7 @@ bool found = iter.ExecuteReducing<AnyNonZero, bool>(default, false);
 
 ### 6. Fused hypot via Tier 3C expression
 
-The same hypot operation written as an expression tree - no IL, no hand-written stride branch. The factory emits a 4×-unrolled V256 kernel on the contiguous path and a scalar-strided fallback on non-contiguous input.
+The same hypot operation written as an expression tree - no IL, no hand-written stride branch. The compiler emits a V256 loop for contiguous operands, and one for each other memory pattern a call brings (broadcast, reversed, strided).
 
 ```csharp
 using var iter = NDIterRef.MultiNew(3, new[] { a, b, result },
@@ -1996,7 +2238,7 @@ iter.ExecuteExpression(poly,
     new[] { NPTypeCode.Double }, NPTypeCode.Double);
 ```
 
-Four `Multiply`s, four `Add`s - all SIMD-capable. Whole tree emits the 4×-unrolled V256 path. For a degree-N polynomial this stays in registers end-to-end, with no intermediate array allocations. Compare with the naïve `1*x*x*x*x + 2*x*x*x + 3*x*x + 4*x + 5` - ten multiplications, same IL size after constant folding by the JIT, but less readable.
+Four `Multiply`s, four `Add`s - all SIMD-capable. The whole tree runs in V256 lanes. A polynomial of any degree stays in registers, with no intermediate array allocations: past some twenty operations the tree is compiled as several kernels that run one after the other over short blocks, and the values passing between them stay in the L1 cache. Compare with the naïve `1*x*x*x*x + 2*x*x*x + 3*x*x + 4*x + 5` - ten multiplications, same IL size after constant folding by the JIT, but less readable.
 
 ### 17. Piecewise: absolute value of sine (abs(sin(x)))
 
@@ -2008,26 +2250,22 @@ iter.ExecuteExpression(expr,
     new[] { NPTypeCode.Double }, NPTypeCode.Double);
 ```
 
-`Sin` is scalar-only, so the whole tree runs scalar (no 4× unroll). But both ops fuse into one pass - a single `Math.Sin` call + `Math.Abs` per element. The alternative - two Layer 3 calls on three arrays - would allocate a `sin(x)` temporary.
+`Sin` of a `double` is scalar-only, so the whole tree runs scalar. But both ops fuse into one pass - a single `Math.Sin` call + `Math.Abs` per element. The alternative - two Layer 3 calls on three arrays - would allocate a `sin(x)` temporary.
 
 ### 18. User-defined activation via `NDExpr.Call`
 
 Say you want **Swish** (`x * sigmoid(x)`, used in EfficientNet and family) but Tier 3C doesn't have a `Sigmoid` node. Drop to `Call`:
 
 ```csharp
-// Registered once at startup - static readonly field, not a per-call lambda.
-static readonly Func<double, double> SwishActivation =
-    x => x / (1.0 + Math.Exp(-x));
-
 // Tree: out = Swish(x) + bias  (bias is a broadcast-scalar Input, not a Const)
-var expr = NDExpr.Call(SwishActivation, NDExpr.Input(0)) + NDExpr.Input(1);
+var expr = NDExpr.Call((double x) => x / (1.0 + Math.Exp(-x)), NDExpr.Input(0)) + NDExpr.Input(1);
 iter.ExecuteExpression(expr,
     new[] { NPTypeCode.Double, NPTypeCode.Double }, NPTypeCode.Double);
 ```
 
-The `SwishActivation` delegate is registered exactly once into `DelegateSlots`; every subsequent iter reuses the same slot ID and the same compiled kernel (auto-derived cache key is stable because it's keyed by `MethodInfo.MetadataToken`, not delegate identity). Runtime overhead is ~5 ns per element for the slot lookup + one `Delegate.Invoke` call per element - still single-pass, still zero intermediates.
+The kernel calls the lambda's method once per element, in a single pass without intermediates. It is compiled once: the cache key names the method (`MethodInfo.MetadataToken`), so every tree built around this lambda finds the same kernel.
 
-For maximum speed, if your activation is hot enough to matter, compose it out of DSL primitives:
+An activation composed of DSL primitives runs in SIMD lanes where every node has a vector form. For `float32` that makes this one three times as fast as the call:
 ```csharp
 var x = NDExpr.Input(0);
 var swish = x / (NDExpr.Const(1.0) + NDExpr.Exp(-x));   // same op, no Call overhead
@@ -2047,7 +2285,7 @@ iter.ExecuteExpression(expr,
     new[] { NPTypeCode.Double }, NPTypeCode.Double);
 ```
 
-The `provider` object's state (`Temperature`) is captured into the compiled kernel via a `DelegateSlots` slot ID. Mutating `provider.Temperature` between calls is visible to subsequent invocations - the slot holds the reference, not a snapshot.
+The expression holds a reference to `provider`, not a snapshot: a `provider.Temperature` that changes between two calls shows in the second.
 
 ---
 
@@ -2063,7 +2301,7 @@ The dominant costs to reason about are:
 - **Kernel body:** Tier 3B vector IL gets the shared 4×-unrolled shell only when every operand dtype is identical/SIMD-capable and a vector body exists. Otherwise it uses the scalar-strided body.
 - **Fusion:** Tier 3C/Tier 3B can avoid intermediate arrays and memory traffic, but unsupported nodes demote the entire expression to scalar.
 - **Early exit:** `ExecuteReducing` can stop on the first decisive chunk; this is why the benchmark's early-hit `any` can be dramatically faster than a full scan.
-- **`Call`:** static methods emit a direct call; captured delegates/bound targets add a process-wide slot lookup and virtual dispatch per element. Use it for meaningful scalar work, not as a replacement for a built-in SIMD-capable node.
+- **`Call`:** the kernel calls the method directly, whether it is static, a lambda or a closure. Use it for meaningful scalar work, not as a replacement for a built-in SIMD-capable node.
 
 ### JIT warmup and measurement
 
@@ -2085,7 +2323,7 @@ The chunk bridge is tuned for the JIT in two ways:
 
 2. **`AggressiveInlining + AggressiveOptimization`.** Both attributes sit on the fast path so the JIT doesn't punt on inlining due to method size and immediately promotes to tier-1 once discovered hot.
 
-Tier 3B/C instead use an emitted runtime stride check: dense byte strides enter the optional SIMD/unroll body; any mismatch enters the scalar-strided body. Whole-array helpers have different code shapes and caches, so do not infer their behavior from the struct-generic driver.
+Tier 3B instead uses an emitted runtime stride check: dense byte strides enter the optional SIMD/unroll body; any mismatch enters the scalar-strided body. Tier 3C chooses among one method per memory pattern before the loop starts. Whole-array helpers have different code shapes and caches, so do not infer their behavior from the struct-generic driver.
 
 ### When Does Each Layer Pay Off?
 
@@ -2133,9 +2371,16 @@ Separate iterator-state allocation from execution-call allocation:
 | Tier 3A (`ExecuteRawIL`) | Caller-provided emit callback; `ForEach` schedule | Compiled `DynamicMethod` cached by key for process lifetime |
 | Tier 3B (`ExecuteElementWise`) | Operand-type array and caller emit callbacks (typically static/cached) | Compiled `NDInnerLoopFunc` cached by key |
 | Tier 3C (`ExecuteExpression`) | Expression tree is allocated by the caller; auto-key walks the tree | Compiled inner loop cached by structural/explicit key |
-| Tier 3C with `Call` | same as Tier 3C, plus one `DelegateSlots` entry per unique captured delegate / bound target | registered references live for process lifetime; see [Memory model and lifetime](#memory-model-and-lifetime) |
+| Tier 3C with `Call` | same as Tier 3C, plus the list of the objects it calls | same as Tier 3C; see [Memory model and lifetime](#memory-model-and-lifetime) |
 
-The unbounded-growth anti-pattern is constructing a new `Call` delegate per iteration: each reference gets a new slot id, and an auto-derived key includes that id, so it also grows the custom kernel cache. An explicit reused key would instead bind to the first compiled slot, not the new delegate-another reason to register and reuse stable delegates.
+**On several threads**, `np.evaluate` with `out:` scales with the cores, and without it hardly at all: a fresh result takes a buffer from a pool that all threads share and registers it with the garbage collector, which has one lock for that. Calls per millisecond of `x * x + 1` over 1,024 `float64`, each thread with its own arrays:
+
+| | 1 thread | 8 threads |
+|---|---|---|
+| fresh result, disposed | 3,450 | 3,750 |
+| `out:` | 7,590 | 45,870 |
+
+The larger the arrays, the less it matters. Views (`a[2:5]`, `a.T`, `a.reshape(...)`) take neither the pool nor the lock.
 
 ---
 

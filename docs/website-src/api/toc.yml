@@ -685,9 +685,6 @@ items:
   - uid: NumSharp.Backends.Iteration.DecimalArgMinKernel
     name: DecimalArgMinKernel
     type: Struct
-  - uid: NumSharp.Backends.Iteration.DelegateSlots
-    name: DelegateSlots
-    type: Class
   - uid: NumSharp.Backends.Iteration.HalfAllKernel
     name: HalfAllKernel
     type: Struct

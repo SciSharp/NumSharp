@@ -112,16 +112,20 @@ namespace NumSharp.Tests.Backends.Iterators
             StringAssert.Contains(subEx.Message, "numpy boolean subtract");
         }
 
+        /// <summary>
+        ///     np.evaluate's invert / bitwise_and of floats raise NumPy's plain TypeError with its coercion text, as
+        ///     np.invert / np.bitwise_and do (NumPy 2.5.4); they raised NotSupportedException until the 2026-11-21 review.
+        /// </summary>
         [TestMethod]
         public void Dtypes_InvertAndBitwise_FloatInputsRaise()
         {
             var f4 = np.ones(new Shape(2), np.float32);
 
-            var invEx = Assert.ThrowsException<NotSupportedException>(
+            var invEx = Assert.ThrowsException<TypeError>(
                 () => np.evaluate(NDExpr.BitwiseNot(NDExpr.Arr(f4))));
             StringAssert.Contains(invEx.Message, "ufunc 'invert' not supported for the input types");
 
-            var andEx = Assert.ThrowsException<NotSupportedException>(
+            var andEx = Assert.ThrowsException<TypeError>(
                 () => np.evaluate(NDExpr.BitwiseAnd(NDExpr.Arr(f4), NDExpr.Arr(f4))));
             StringAssert.Contains(andEx.Message, "ufunc 'bitwise_and' not supported for the input types");
         }
@@ -163,7 +167,7 @@ namespace NumSharp.Tests.Backends.Iterators
         public void Power_NegativeIntegerLiteralExponent_RaisesLikeNumPy()
         {
             var i4 = np.ones(new Shape(2), np.int32);
-            var ex = Assert.ThrowsException<ArgumentException>(
+            var ex = Assert.ThrowsException<ValueError>(
                 () => np.evaluate(NDExpr.Power(NDExpr.Arr(i4), NDExpr.Const(-2))));
             StringAssert.Contains(ex.Message, "Integers to negative integer powers are not allowed.");
         }
@@ -264,8 +268,9 @@ namespace NumSharp.Tests.Backends.Iterators
             var r = np.evaluate(NDExpr.Input(0) * NDExpr.Input(1), new[] { a, b });
             Assert.AreEqual(40.0, r.GetDouble(1));
 
-            // constant-only tree → no arrays to iterate
-            Assert.ThrowsException<ArgumentException>(() => np.evaluate(NDExpr.Const(2) + NDExpr.Const(3)));
+            // constant-only tree → NumPy's np.add(2, 3), a 0-d int64
+            var five = np.evaluate(NDExpr.Const(2) + NDExpr.Const(3));
+            Assert.AreEqual((0, NPTypeCode.Int64, 5L), (five.ndim, five.typecode, five.GetInt64()));
 
             // mixing embedded leaves with a positional list
             Assert.ThrowsException<ArgumentException>(
@@ -474,15 +479,15 @@ namespace NumSharp.Tests.Backends.Iterators
             Assert.IsTrue(float.IsNaN(m.GetSingle(0)));
         }
 
+        /// <summary>A reduction stands anywhere in an expression, over another one and beside a number; both were refused until
+        ///     2026-12-23. More: <c>NDEvaluateInnerReductionTests</c>.</summary>
         [TestMethod]
-        public void Reduce_MustBeRoot()
+        public void Reduce_StandsAnywhere()
         {
             var a = np.array(new double[] { 1, 2 });
 
-            Assert.ThrowsException<NotSupportedException>(
-                () => np.evaluate(NDExpr.Sum(NDExpr.Sum((NDExpr)a * 2))));
-            Assert.ThrowsException<NotSupportedException>(
-                () => np.evaluate(NDExpr.Sum((NDExpr)a) + 1.0));
+            Assert.AreEqual(6.0, np.evaluate(NDExpr.Sum(NDExpr.Sum((NDExpr)a * 2))).GetDouble());
+            Assert.AreEqual(4.0, np.evaluate(NDExpr.Sum((NDExpr)a) + 1.0).GetDouble());
         }
 
         // =====================================================================
@@ -761,8 +766,8 @@ namespace NumSharp.Tests.Backends.Iterators
             Assert.AreEqual(1.0, oa.GetDouble(0), 0.0);
             Assert.AreEqual(2.0, oa.GetDouble(1), 0.0);
 
-            // A flat reduction demands a 0-d out.
-            Assert.ThrowsException<ArgumentException>(
+            // A flat reduction demands a 0-d out: NumPy's ValueError (np.ptp's text names maximum).
+            Assert.ThrowsException<ValueError>(
                 () => np.evaluate(NDExpr.Ptp((NDExpr)f), @out: np.zeros(3)));
         }
 
@@ -873,8 +878,8 @@ namespace NumSharp.Tests.Backends.Iterators
             np.evaluate(NDExpr.ArgMax((NDExpr)m * 1.0, 0), @out: oa);
             Assert.IsTrue(oa.array_equal(np.argmax(m * 1.0, 0)));
 
-            // A flat reduction demands a 0-d out (NumPy's wrong-dimensions message).
-            Assert.ThrowsException<ArgumentException>(
+            // A flat reduction demands a 0-d out (NumPy's ValueError: "output array does not match result of np.argmax.").
+            Assert.ThrowsException<ValueError>(
                 () => np.evaluate(NDExpr.ArgMax((NDExpr)a * 1.0), @out: np.zeros(new Shape(3), np.int64)));
         }
 
@@ -995,20 +1000,23 @@ namespace NumSharp.Tests.Backends.Iterators
         }
 
         /// <summary>
-        /// float16 and decimal are rejected — a bit-exact float16 variance needs a float16 pairwise sum
-        /// kernel that dtype lacks (the "Half not diverted" gap M1/M2 share), and decimal has no NumPy
-        /// analog / pairwise kernel here. A directed <see cref="NotSupportedException"/> rather than a
-        /// silent divergence (use np.var / np.std / np.nanmean directly for those).
+        /// float16 and decimal statistics compute at their dtype, np.var / np.std / np.nanmean of the evaluated tree (they
+        /// raised <see cref="NotSupportedException"/> until 2026-12-22). Bits against NumPy: corpus block C12 and
+        /// <c>NDEvaluateReductionTests</c>.
         /// </summary>
         [TestMethod]
-        public void M4cSum_HalfAndDecimal_NotSupported()
+        public void M4cSum_HalfAndDecimal_ComputeAtTheirDtype()
         {
             var h = np.array(new double[] { 1, 2, 3 }).astype(np.float16);
-            Assert.ThrowsException<NotSupportedException>(() => np.evaluate(NDExpr.Var(h)));
-            Assert.ThrowsException<NotSupportedException>(() => np.evaluate(NDExpr.NanMean(h)));
+            var v = np.evaluate(NDExpr.Var(h));
+            Assert.AreEqual(NPTypeCode.Half, v.typecode);
+            Assert.AreEqual((Half)np.var(h), (Half)v);
+            Assert.AreEqual((Half)2, (Half)np.evaluate(NDExpr.NanMean(h)));
 
             var d = np.array(new double[] { 1, 2, 3 }).astype(np.@decimal);
-            Assert.ThrowsException<NotSupportedException>(() => np.evaluate(NDExpr.Std(d)));
+            var s = np.evaluate(NDExpr.Std(d));
+            Assert.AreEqual(NPTypeCode.Decimal, s.typecode);
+            Assert.AreEqual((decimal)np.std(d), (decimal)s);
         }
 
         // ===================================================================
@@ -1023,19 +1031,19 @@ namespace NumSharp.Tests.Backends.Iterators
             // Σ(v·w)/Σ(w) = (4+6+6+4)/(4+3+2+1) = 20/10 = 2.0
             var v = np.array(new double[] { 1, 2, 3, 4 });
             var w = np.array(new double[] { 4, 3, 2, 1 });
-            Assert.AreEqual(2.0, np.evaluate(NDExpr.Average((NDExpr)v, w)).GetDouble(0), 1e-12);
+            Assert.AreEqual(2.0, np.evaluate(NDExpr.Average((NDExpr)v, weights: w)).GetDouble(0), 1e-12);
 
             // int values / int weights → float64 (never a wrapping int64 product)
             var vi = np.array(new int[] { 1, 2, 3, 4 });
             var wi = np.array(new int[] { 4, 3, 2, 1 });
-            var ri = np.evaluate(NDExpr.Average((NDExpr)vi, wi));
+            var ri = np.evaluate(NDExpr.Average((NDExpr)vi, weights: wi));
             Assert.AreEqual(NPTypeCode.Double, ri.typecode);
             Assert.AreEqual(2.0, ri.GetDouble(0), 1e-12);
 
             // float32 values / float32 weights → float32, bit-exact with NumPy (91/21)
             var vf = np.array(new float[] { 1, 2, 3, 4, 5, 6 });
             var wf = np.array(new float[] { 1, 2, 3, 4, 5, 6 });
-            var rf = np.evaluate(NDExpr.Average((NDExpr)vf, wf));
+            var rf = np.evaluate(NDExpr.Average((NDExpr)vf, weights: wf));
             Assert.AreEqual(NPTypeCode.Single, rf.typecode);
             Assert.AreEqual(4.3333335f, rf.GetSingle(0), 0f);   // 0x408aaaab — bit-exact
         }
@@ -1047,7 +1055,7 @@ namespace NumSharp.Tests.Backends.Iterators
             var v = np.array(new double[] { 1, 2, 3, 4, 5, 6 });
             var ones = np.ones(6);
             Assert.AreEqual(np.mean(v).GetDouble(0),
-                np.evaluate(NDExpr.Average((NDExpr)v, (NDExpr)ones)).GetDouble(0), 0.0);
+                np.evaluate(NDExpr.Average((NDExpr)v, weights: (NDExpr)ones)).GetDouble(0), 0.0);
         }
 
         /// <summary>A complex128 values tree yields a complex weighted average (real weights promote to complex128).</summary>
@@ -1056,7 +1064,7 @@ namespace NumSharp.Tests.Backends.Iterators
         {
             var z = np.array(new System.Numerics.Complex[] { new(1, 2), new(3, -1), new(-2, 0.5), new(4, 4) });
             var w = np.array(new double[] { 1, 2, 3, 4 });
-            var r = np.evaluate(NDExpr.Average((NDExpr)z, (NDExpr)w));
+            var r = np.evaluate(NDExpr.Average((NDExpr)z, weights: (NDExpr)w));
             Assert.AreEqual(NPTypeCode.Complex, r.typecode);
             // Σ(z·w)/Σ(w) with Σw=10: re=1.7, im=1.75 (probed against np.average 2.4.2)
             Assert.AreEqual(1.7, np.real(r).GetDouble(0), 1e-12);
@@ -1070,21 +1078,21 @@ namespace NumSharp.Tests.Backends.Iterators
             var m = np.arange(1, 13).reshape(3, 4).astype(np.float64);
             var wm = ((np.arange(1, 13).reshape(3, 4)) % 5 + 1).astype(np.float64);
 
-            var a0 = np.evaluate(NDExpr.Average((NDExpr)m, wm, 0));                 // (4,)
+            var a0 = np.evaluate(NDExpr.Average((NDExpr)m, 0, wm));                 // (4,)
             Assert.AreEqual(1, a0.ndim);
             Assert.AreEqual(4, a0.shape[0]);
             var e0 = new[] { 6.5, 4.666666666666667, 6.111111111111111, 7.333333333333333 };
             for (int j = 0; j < 4; j++) Assert.AreEqual(e0[j], a0.GetDouble(j), 1e-9);
 
-            var a1 = np.evaluate(NDExpr.Average((NDExpr)m, wm, 1));                 // (3,)
+            var a1 = np.evaluate(NDExpr.Average((NDExpr)m, 1, wm));                 // (3,)
             var e1 = new[] { 2.857142857142857, 7.0, 10.272727272727273 };
             for (int j = 0; j < 3; j++) Assert.AreEqual(e1[j], a1.GetDouble(j), 1e-9);
 
             // negative axis == the last axis
-            var an = np.evaluate(NDExpr.Average((NDExpr)m, wm, -1));
+            var an = np.evaluate(NDExpr.Average((NDExpr)m, -1, wm));
             for (int j = 0; j < 3; j++) Assert.AreEqual(e1[j], an.GetDouble(j), 1e-9);
 
-            var a1k = np.evaluate(NDExpr.Average((NDExpr)m, wm, 1, keepdims: true)); // (3,1)
+            var a1k = np.evaluate(NDExpr.Average((NDExpr)m, 1, wm, keepdims: true)); // (3,1)
             Assert.AreEqual(2, a1k.ndim);
             Assert.AreEqual(3, a1k.shape[0]);
             Assert.AreEqual(1, a1k.shape[1]);
@@ -1100,7 +1108,7 @@ namespace NumSharp.Tests.Backends.Iterators
             double num = 1 * 2 + 4 * 2 + 9 * 3 + 16 * 3;   // 2 + 8 + 27 + 48 = 85
             double den = 2 + 2 + 3 + 3;                     // 10
             Assert.AreEqual(num / den,
-                np.evaluate(NDExpr.Average((NDExpr)a * a, (NDExpr)b + 1.0)).GetDouble(0), 1e-12);
+                np.evaluate(NDExpr.Average((NDExpr)a * a, weights: (NDExpr)b + 1.0)).GetDouble(0), 1e-12);
         }
 
         /// <summary>Weights that sum to zero (an empty input included) raise, with NumPy's verbatim message.</summary>
@@ -1110,19 +1118,19 @@ namespace NumSharp.Tests.Backends.Iterators
             var v = np.array(new double[] { 1, 2, 3 });
             var w = np.array(new double[] { 1, -1, 0 });   // Σw == 0
             var ex = Assert.ThrowsException<ZeroDivisionError>(
-                () => np.evaluate(NDExpr.Average((NDExpr)v, w)));
+                () => np.evaluate(NDExpr.Average((NDExpr)v, weights: w)));
             Assert.AreEqual("Weights sum to zero, can't be normalized", ex.Message);
 
             // an empty input sums the weights to zero too → the same raise (the byte corpus can't reach this)
             var e = np.array(new double[] { });
             Assert.ThrowsException<ZeroDivisionError>(
-                () => np.evaluate(NDExpr.Average((NDExpr)e, (NDExpr)e)));
+                () => np.evaluate(NDExpr.Average((NDExpr)e, weights: (NDExpr)e)));
 
             // an AXIS slab whose weights sum to zero raises as well (NumPy checks any slab)
             var m = np.array(new double[,] { { 1, 2 }, { 3, 4 } });
             var wm = np.array(new double[,] { { 1, -1 }, { 1, 1 } });   // row 0 sums to 0
             Assert.ThrowsException<ZeroDivisionError>(
-                () => np.evaluate(NDExpr.Average((NDExpr)m, wm, 1)));
+                () => np.evaluate(NDExpr.Average((NDExpr)m, 1, wm)));
         }
 
         /// <summary>A NaN in either tree propagates to NaN — it is not a zero-weight raise (NaN != 0).</summary>
@@ -1131,11 +1139,11 @@ namespace NumSharp.Tests.Backends.Iterators
         {
             var v = np.array(new double[] { 1, 2, 3 });
             var wn = np.array(new double[] { 1, double.NaN, 1 });
-            Assert.IsTrue(double.IsNaN(np.evaluate(NDExpr.Average((NDExpr)v, wn)).GetDouble(0)));
+            Assert.IsTrue(double.IsNaN(np.evaluate(NDExpr.Average((NDExpr)v, weights: wn)).GetDouble(0)));
 
             var vn = np.array(new double[] { 1, double.NaN, 3 });
             var w = np.array(new double[] { 1, 1, 1 });
-            Assert.IsTrue(double.IsNaN(np.evaluate(NDExpr.Average((NDExpr)vn, w)).GetDouble(0)));
+            Assert.IsTrue(double.IsNaN(np.evaluate(NDExpr.Average((NDExpr)vn, weights: w)).GetDouble(0)));
         }
 
         /// <summary><c>out=</c> receives the average (a flat one requires a 0-d out).</summary>
@@ -1145,38 +1153,42 @@ namespace NumSharp.Tests.Backends.Iterators
             var v = np.array(new double[] { 1, 2, 3, 4 });
             var w = np.array(new double[] { 4, 3, 2, 1 });
             var dst = np.zeros(new Shape());                    // 0-d
-            var ret = np.evaluate(NDExpr.Average((NDExpr)v, w), @out: dst);
+            var ret = np.evaluate(NDExpr.Average((NDExpr)v, weights: w), @out: dst);
             Assert.IsTrue(ReferenceEquals(ret, dst));
             Assert.AreEqual(2.0, dst.GetDouble(0), 1e-12);
 
-            // a non-0-d out for a flat average is rejected (same message shape as the other reduce paths)
-            Assert.ThrowsException<ArgumentException>(() => np.evaluate(NDExpr.Average((NDExpr)v, w), @out: np.zeros(1)));
+            // a non-0-d out for a flat average is rejected (the ValueError and text shape of the other reduce paths)
+            Assert.ThrowsException<ValueError>(() => np.evaluate(NDExpr.Average((NDExpr)v, weights: w), @out: np.zeros(1)));
 
             // axis out= takes the reduced shape
             var m = np.arange(1, 13).reshape(3, 4).astype(np.float64);
             var wm = ((np.arange(1, 13).reshape(3, 4)) % 5 + 1).astype(np.float64);
             var od = np.zeros(4);
-            np.evaluate(NDExpr.Average((NDExpr)m, wm, 0), @out: od);
+            np.evaluate(NDExpr.Average((NDExpr)m, 0, wm), @out: od);
             Assert.AreEqual(6.5, od.GetDouble(0), 1e-9);
         }
 
         /// <summary>
-        /// A float16 / decimal result dtype is rejected with a directed <see cref="NotSupportedException"/>
-        /// (a bit-exact reduction there needs a pairwise sum kernel that dtype lacks — the gap M1/M2/
-        /// M4c-summation share); a float16 values tree with WIDER float32 weights (result float32) is fine.
+        /// A float16 or decimal average computes at that dtype (it raised <see cref="NotSupportedException"/> until
+        /// 2026-12-22); a float16 values tree with WIDER float32 weights gives float32. Bits against NumPy:
+        /// <c>NDEvaluateAverageTests.Float16AndDecimal_AreComputed</c>.
         /// </summary>
         [TestMethod]
-        public void M4cAvg_HalfAndDecimal_NotSupported()
+        public void M4cAvg_HalfAndDecimal_ComputeAtTheirDtype()
         {
             var h = np.array(new double[] { 1, 2, 3 }).astype(np.float16);   // f2 · f2 → f2 result
-            Assert.ThrowsException<NotSupportedException>(() => np.evaluate(NDExpr.Average((NDExpr)h, (NDExpr)h)));
+            var rh = np.evaluate(NDExpr.Average((NDExpr)h, weights: (NDExpr)h));
+            Assert.AreEqual(NPTypeCode.Half, rh.typecode);
+            Assert.AreEqual(14.0 / 6, (double)(Half)rh, 1e-3);
 
             var d = np.array(new double[] { 1, 2, 3 }).astype(np.@decimal);
-            Assert.ThrowsException<NotSupportedException>(() => np.evaluate(NDExpr.Average((NDExpr)d, (NDExpr)d)));
+            var rd = np.evaluate(NDExpr.Average((NDExpr)d, weights: (NDExpr)d));
+            Assert.AreEqual(NPTypeCode.Decimal, rd.typecode);
+            Assert.AreEqual(14m / 6m, (decimal)rd);
 
-            // f2 values with wider f4 weights → f4 result: served (not Half)
+            // f2 values with wider f4 weights → f4 result
             var wf = np.array(new float[] { 1, 2, 3 });
-            var r = np.evaluate(NDExpr.Average((NDExpr)h, (NDExpr)wf));
+            var r = np.evaluate(NDExpr.Average((NDExpr)h, weights: (NDExpr)wf));
             Assert.AreEqual(NPTypeCode.Single, r.typecode);
         }
 
@@ -1198,17 +1210,17 @@ namespace NumSharp.Tests.Backends.Iterators
             // (kind flat-keepdims tree, kind flat-0d tree) — the keepdims value must equal the 0-d value.
             (NDExpr kd, NDExpr flat)[] pairs =
             {
-                (NDExpr.Sum((NDExpr)a, true),  NDExpr.Sum((NDExpr)a)),      // fold path
-                (NDExpr.Prod((NDExpr)a, true), NDExpr.Prod((NDExpr)a)),
-                (NDExpr.Min((NDExpr)a, true),  NDExpr.Min((NDExpr)a)),
-                (NDExpr.Max((NDExpr)a, true),  NDExpr.Max((NDExpr)a)),
-                (NDExpr.Mean((NDExpr)a, true), NDExpr.Mean((NDExpr)a)),
-                (NDExpr.Ptp((NDExpr)a, true),  NDExpr.Ptp((NDExpr)a)),      // delegating path
-                (NDExpr.NanMin((NDExpr)a, true), NDExpr.NanMin((NDExpr)a)),
-                (NDExpr.NanMax((NDExpr)a, true), NDExpr.NanMax((NDExpr)a)),
-                (NDExpr.Var((NDExpr)a, true),  NDExpr.Var((NDExpr)a)),      // stat path
-                (NDExpr.Std((NDExpr)a, true),  NDExpr.Std((NDExpr)a)),
-                (NDExpr.NanMean((NDExpr)a, true), NDExpr.NanMean((NDExpr)a)),
+                (NDExpr.Sum((NDExpr)a, keepdims: true),  NDExpr.Sum((NDExpr)a)),      // fold path
+                (NDExpr.Prod((NDExpr)a, keepdims: true), NDExpr.Prod((NDExpr)a)),
+                (NDExpr.Min((NDExpr)a, keepdims: true),  NDExpr.Min((NDExpr)a)),
+                (NDExpr.Max((NDExpr)a, keepdims: true),  NDExpr.Max((NDExpr)a)),
+                (NDExpr.Mean((NDExpr)a, keepdims: true), NDExpr.Mean((NDExpr)a)),
+                (NDExpr.Ptp((NDExpr)a, keepdims: true),  NDExpr.Ptp((NDExpr)a)),      // delegating path
+                (NDExpr.NanMin((NDExpr)a, keepdims: true), NDExpr.NanMin((NDExpr)a)),
+                (NDExpr.NanMax((NDExpr)a, keepdims: true), NDExpr.NanMax((NDExpr)a)),
+                (NDExpr.Var((NDExpr)a, keepdims: true),  NDExpr.Var((NDExpr)a)),      // stat path
+                (NDExpr.Std((NDExpr)a, keepdims: true),  NDExpr.Std((NDExpr)a)),
+                (NDExpr.NanMean((NDExpr)a, keepdims: true), NDExpr.NanMean((NDExpr)a)),
             };
             foreach (var (kd, flat) in pairs)
             {
@@ -1225,13 +1237,13 @@ namespace NumSharp.Tests.Backends.Iterators
         public void M5_FlatKeepdims_RankMatchesChild()
         {
             var a1 = np.arange(6).astype(np.float64);
-            var s1 = np.evaluate(NDExpr.Sum((NDExpr)a1, true));
+            var s1 = np.evaluate(NDExpr.Sum((NDExpr)a1, keepdims: true));
             Assert.AreEqual(1, s1.ndim);
             Assert.AreEqual(1, s1.shape[0]);
             Assert.AreEqual(15.0, s1.GetDouble(0), 1e-12);
 
             var a3 = np.arange(24).reshape(2, 3, 4).astype(np.float64);
-            var s3 = np.evaluate(NDExpr.Sum((NDExpr)a3, true));
+            var s3 = np.evaluate(NDExpr.Sum((NDExpr)a3, keepdims: true));
             Assert.AreEqual(3, s3.ndim);
             Assert.AreEqual(1, s3.shape[0]);
             Assert.AreEqual(1, s3.shape[1]);
@@ -1244,14 +1256,14 @@ namespace NumSharp.Tests.Backends.Iterators
         public void M5_FlatKeepdims_ArgMaxMin_Int64Index()
         {
             var a = (np.arange(12).reshape(3, 4).astype(np.float64) - 5);
-            var am = np.evaluate(NDExpr.ArgMax((NDExpr)a, true));
+            var am = np.evaluate(NDExpr.ArgMax((NDExpr)a, keepdims: true));
             Assert.AreEqual(2, am.ndim);
             Assert.AreEqual(1, am.shape[0]);
             Assert.AreEqual(1, am.shape[1]);
             Assert.AreEqual(NPTypeCode.Int64, am.typecode);
             Assert.AreEqual(np.evaluate(NDExpr.ArgMax((NDExpr)a)).GetInt64(0), am.GetInt64(0, 0));
 
-            var an = np.evaluate(NDExpr.ArgMin((NDExpr)a, true));
+            var an = np.evaluate(NDExpr.ArgMin((NDExpr)a, keepdims: true));
             Assert.AreEqual(np.evaluate(NDExpr.ArgMin((NDExpr)a)).GetInt64(0), an.GetInt64(0, 0));
         }
 
@@ -1261,11 +1273,11 @@ namespace NumSharp.Tests.Backends.Iterators
         {
             var v = np.array(new double[] { 1, 2, 3, 4, 5, 6 }).reshape(2, 3);
             var w = np.array(new double[] { 2, 1, 3, 1, 2, 1 }).reshape(2, 3);
-            var kd = np.evaluate(NDExpr.Average((NDExpr)v, (NDExpr)w, true));
+            var kd = np.evaluate(NDExpr.Average((NDExpr)v, weights: (NDExpr)w, keepdims: true));
             Assert.AreEqual(2, kd.ndim);
             Assert.AreEqual(1, kd.shape[0]);
             Assert.AreEqual(1, kd.shape[1]);
-            Assert.AreEqual(np.evaluate(NDExpr.Average((NDExpr)v, (NDExpr)w)).GetDouble(0), kd.GetDouble(0, 0), 1e-12);
+            Assert.AreEqual(np.evaluate(NDExpr.Average((NDExpr)v, weights: (NDExpr)w)).GetDouble(0), kd.GetDouble(0, 0), 1e-12);
         }
 
         /// <summary>Var/Std keep dims with a ddof, and the ddof is part of the value.</summary>
@@ -1273,13 +1285,13 @@ namespace NumSharp.Tests.Backends.Iterators
         public void M5_FlatKeepdims_VarStd_Ddof()
         {
             var a = (np.arange(12).reshape(3, 4).astype(np.float64) - 5);
-            var v1 = np.evaluate(NDExpr.Var((NDExpr)a, true, 1));
+            var v1 = np.evaluate(NDExpr.Var((NDExpr)a, keepdims: true, ddof: 1));
             Assert.AreEqual(2, v1.ndim);
             Assert.AreEqual(1, v1.shape[0]);
-            Assert.AreEqual(np.evaluate(NDExpr.Var((NDExpr)a, 1)).GetDouble(0), v1.GetDouble(0, 0), 1e-12);
+            Assert.AreEqual(np.evaluate(NDExpr.Var((NDExpr)a, ddof: 1)).GetDouble(0), v1.GetDouble(0, 0), 1e-12);
 
-            var s1 = np.evaluate(NDExpr.Std((NDExpr)a, true, 1));
-            Assert.AreEqual(np.evaluate(NDExpr.Std((NDExpr)a, 1)).GetDouble(0), s1.GetDouble(0, 0), 1e-12);
+            var s1 = np.evaluate(NDExpr.Std((NDExpr)a, keepdims: true, ddof: 1));
+            Assert.AreEqual(np.evaluate(NDExpr.Std((NDExpr)a, ddof: 1)).GetDouble(0), s1.GetDouble(0, 0), 1e-12);
         }
 
         /// <summary>A caller out= of the keepdims shape writes through; a wrong-rank out raises (each host path).</summary>
@@ -1288,16 +1300,16 @@ namespace NumSharp.Tests.Backends.Iterators
         {
             var a = (np.arange(12).reshape(3, 4).astype(np.float64) - 5);
             var outKd = np.zeros(new Shape(1, 1), np.float64);
-            var r = np.evaluate(NDExpr.Sum((NDExpr)a, true), @out: outKd);
+            var r = np.evaluate(NDExpr.Sum((NDExpr)a, keepdims: true), @out: outKd);
             Assert.IsTrue(ReferenceEquals(r, outKd));
             Assert.AreEqual(np.sum(a).GetDouble(), outKd.GetDouble(0, 0), 1e-12);
 
-            // Wrong-rank out (0-d) under keepdims raises, on the fold, delegating, stat and average paths.
-            Assert.ThrowsException<ArgumentException>(() => np.evaluate(NDExpr.Sum((NDExpr)a, true), @out: np.zeros(new Shape(), np.float64)));
-            Assert.ThrowsException<ArgumentException>(() => np.evaluate(NDExpr.Ptp((NDExpr)a, true), @out: np.zeros(new Shape(), np.float64)));
-            Assert.ThrowsException<ArgumentException>(() => np.evaluate(NDExpr.Var((NDExpr)a, true), @out: np.zeros(new Shape(), np.float64)));
+            // Wrong-rank out (0-d) under keepdims raises NumPy's ValueError, on the fold, delegating, stat and average paths.
+            Assert.ThrowsException<ValueError>(() => np.evaluate(NDExpr.Sum((NDExpr)a, keepdims: true), @out: np.zeros(new Shape(), np.float64)));
+            Assert.ThrowsException<ValueError>(() => np.evaluate(NDExpr.Ptp((NDExpr)a, keepdims: true), @out: np.zeros(new Shape(), np.float64)));
+            Assert.ThrowsException<ValueError>(() => np.evaluate(NDExpr.Var((NDExpr)a, keepdims: true), @out: np.zeros(new Shape(), np.float64)));
             var w = np.ones(new Shape(3, 4), np.float64);
-            Assert.ThrowsException<ArgumentException>(() => np.evaluate(NDExpr.Average((NDExpr)a, (NDExpr)w, true), @out: np.zeros(new Shape(), np.float64)));
+            Assert.ThrowsException<ValueError>(() => np.evaluate(NDExpr.Average((NDExpr)a, weights: (NDExpr)w, keepdims: true), @out: np.zeros(new Shape(), np.float64)));
         }
 
         /// <summary>A 0-d child stays 0-d under keepdims (np.sum(scalar, keepdims=True) is 0-d), and keepdims=false is unchanged.</summary>
@@ -1305,7 +1317,7 @@ namespace NumSharp.Tests.Backends.Iterators
         public void M5_FlatKeepdims_ZeroDChild_And_NoKeepdimsUnchanged()
         {
             var scalar0d = np.array(7.0);
-            Assert.AreEqual(0, np.evaluate(NDExpr.Sum((NDExpr)scalar0d, true)).ndim);
+            Assert.AreEqual(0, np.evaluate(NDExpr.Sum((NDExpr)scalar0d, keepdims: true)).ndim);
 
             // keepdims=false remains a 0-d scalar (regression guard on the pre-M5 behaviour).
             var a = np.arange(6).reshape(2, 3).astype(np.float64);
@@ -1315,10 +1327,8 @@ namespace NumSharp.Tests.Backends.Iterators
 
         /// <summary>
         /// A flat reduce of a SIZE-1 1-D input is a 0-d scalar (keepdims=false) — surfaced by the live
-        /// NumPy differential: the delegating path's np.nanmin/np.nanmax return shape (1,) for a size-1
-        /// 1-D input (a pre-existing engine quirk), so evaluate must normalize the flat result to 0-d
-        /// (KeepdimsFlat), matching np.nanmin(np.array([5.]), keepdims=False).shape == (). keepdims=True
-        /// gives (1,).
+        /// NumPy differential when np.nanmin/np.nanmax returned shape (1,) for a size-1 1-D input: a flat
+        /// reduction is 0-d, np.nanmin(np.array([5.]), keepdims=False).shape == (). keepdims=True gives (1,).
         /// </summary>
         [TestMethod]
         public void M5_FlatDelegatingReduce_SizeOne_NormalizesTo0d()
@@ -1330,7 +1340,7 @@ namespace NumSharp.Tests.Backends.Iterators
             Assert.AreEqual(5.0, np.evaluate(NDExpr.NanMin((NDExpr)one)).GetDouble(), 1e-12);
 
             // keepdims → (1,), still one element with the same value.
-            var kd = np.evaluate(NDExpr.NanMin((NDExpr)one, true));
+            var kd = np.evaluate(NDExpr.NanMin((NDExpr)one, keepdims: true));
             Assert.AreEqual(1, kd.ndim);
             Assert.AreEqual(1, kd.shape[0]);
             Assert.AreEqual(5.0, kd.GetDouble(0), 1e-12);
@@ -1594,8 +1604,9 @@ namespace NumSharp.Tests.Backends.Iterators
             Assert.AreEqual(0L, BitConverter.DoubleToInt64Bits(rf.GetDouble(0)));   // exactly +0.0
             Assert.AreEqual(2.5, rf.GetDouble(1), 0);
 
+            // NumPy's plain TypeError (probed 2.5.4), as np.fabs raises it.
             StringAssert.Contains(
-                Assert.ThrowsException<NotSupportedException>(() => np.evaluate(
+                Assert.ThrowsException<TypeError>(() => np.evaluate(
                     NDExpr.Fabs(NDExpr.Arr(np.array(new System.Numerics.Complex[] { new(1, 1) }))))).Message,
                 "ufunc 'fabs' not supported for the input types");
         }
@@ -1617,7 +1628,7 @@ namespace NumSharp.Tests.Backends.Iterators
             Assert.AreEqual(NPTypeCode.Double, np.evaluate(NDExpr.Spacing(NDExpr.Arr(np.array(new[] { 1 })))).typecode);
 
             StringAssert.Contains(
-                Assert.ThrowsException<NotSupportedException>(() => np.evaluate(
+                Assert.ThrowsException<TypeError>(() => np.evaluate(
                     NDExpr.Spacing(NDExpr.Arr(np.array(new System.Numerics.Complex[] { new(1, 1) }))))).Message,
                 "ufunc 'spacing' not supported for the input types");
         }
@@ -1649,7 +1660,7 @@ namespace NumSharp.Tests.Backends.Iterators
             Assert.IsFalse(np.evaluate(NDExpr.SignBit(NDExpr.Arr(np.array(new byte[] { 200 })))).GetBoolean(0));
 
             StringAssert.Contains(
-                Assert.ThrowsException<NotSupportedException>(() => np.evaluate(
+                Assert.ThrowsException<TypeError>(() => np.evaluate(
                     NDExpr.SignBit(NDExpr.Arr(np.array(new System.Numerics.Complex[] { new(1, 1) }))))).Message,
                 "ufunc 'signbit' not supported for the input types");
         }
@@ -1671,10 +1682,10 @@ namespace NumSharp.Tests.Backends.Iterators
 
             var cx = np.array(new System.Numerics.Complex[] { new(1, 1) });
             StringAssert.Contains(
-                Assert.ThrowsException<NotSupportedException>(() => np.evaluate(NDExpr.IsPosInf(NDExpr.Arr(cx)))).Message,
+                Assert.ThrowsException<TypeError>(() => np.evaluate(NDExpr.IsPosInf(NDExpr.Arr(cx)))).Message,
                 "not supported for complex128 values because it would be ambiguous");
             StringAssert.Contains(
-                Assert.ThrowsException<NotSupportedException>(() => np.evaluate(NDExpr.IsNegInf(NDExpr.Arr(cx)))).Message,
+                Assert.ThrowsException<TypeError>(() => np.evaluate(NDExpr.IsNegInf(NDExpr.Arr(cx)))).Message,
                 "not supported for complex128 values because it would be ambiguous");
         }
 
@@ -1702,7 +1713,7 @@ namespace NumSharp.Tests.Backends.Iterators
                                        NDExpr.BitwiseCount(NDExpr.Arr(np.array(new Half[] { (Half)1 }))),
                                        NDExpr.BitwiseCount(NDExpr.Arr(np.array(new System.Numerics.Complex[] { new(1, 1) }))) })
                 StringAssert.Contains(
-                    Assert.ThrowsException<NotSupportedException>(() => np.evaluate(op)).Message,
+                    Assert.ThrowsException<TypeError>(() => np.evaluate(op)).Message,
                     "ufunc 'bitwise_count' not supported for the input types");
         }
 
@@ -2195,8 +2206,8 @@ namespace NumSharp.Tests.Backends.Iterators
         }
 
         /// <summary>np.select: the FIRST true condition wins; positions where no condition is true take
-        /// the default (weak-int 0 when omitted). Lowered to a reverse Where chain, so the result dtype
-        /// is result_type(*choices, default). Empty / length-mismatch raise NumPy's verbatim text.</summary>
+        /// the default (weak-int 0 when omitted). The result dtype is result_type(*choices, default).
+        /// Empty / length-mismatch raise NumPy's error and verbatim text. NDEvaluateSelectTests has the rest.</summary>
         [TestMethod]
         public void P43_Select_FirstTrueWins_Default_And_Errors()
         {
@@ -2222,20 +2233,20 @@ namespace NumSharp.Tests.Backends.Iterators
 
             // Errors — factory-time, NumPy's verbatim order (length mismatch before emptiness).
             StringAssert.Contains(
-                Assert.ThrowsException<ArgumentException>(() => NDExpr.Select(
+                Assert.ThrowsException<ValueError>(() => NDExpr.Select(
                     new NDExpr[] { NDExpr.Arr(c0) }, new NDExpr[] { NDExpr.Arr(i1), NDExpr.Arr(i2) })).Message,
                 "list of cases must be same length as list of conditions");
             StringAssert.Contains(
-                Assert.ThrowsException<ArgumentException>(() => NDExpr.Select(
+                Assert.ThrowsException<ValueError>(() => NDExpr.Select(
                     Array.Empty<NDExpr>(), Array.Empty<NDExpr>())).Message,
                 "select with an empty condition list is not possible");
         }
 
-        /// <summary>np.clip: one-sided bounds lower to the NaN-propagating np.maximum / np.minimum,
-        /// two-sided to Min(Max(x, lo), hi) (the general clip ufunc). Result dtype is
-        /// result_type(x, lo, hi). Both bounds null raises NumPy's "One of max or min must be given".</summary>
+        /// <summary>np.clip: one-sided bounds are the NaN-propagating np.maximum / np.minimum, two-sided the clip ufunc,
+        /// no bound a copy (since NumPy 2.1; it raised "One of max or min must be given" before). Result dtype is
+        /// result_type(x, lo, hi).</summary>
         [TestMethod]
-        public void P43_Clip_OneSided_TwoSided_And_BothNullRaises()
+        public void P43_Clip_OneSided_TwoSided_And_WithoutBounds()
         {
             var x = np.array(new double[] { -5, -1, 0, 3, 8 });
             var lo = np.array(new double[] { -2, -2, -2, -2, -2 });
@@ -2256,14 +2267,15 @@ namespace NumSharp.Tests.Backends.Iterators
             Assert.AreEqual(NPTypeCode.Int32, iclip.typecode);
             CollectionAssert.AreEqual(new[] { 1, 1, 1, 3, 5 }, new[] { iclip.GetInt32(0), iclip.GetInt32(1), iclip.GetInt32(2), iclip.GetInt32(3), iclip.GetInt32(4) });
 
-            StringAssert.Contains(
-                Assert.ThrowsException<ArgumentException>(() => NDExpr.Clip((NDExpr)x, null, null)).Message,
-                "One of max or min must be given");
+            var copy = np.evaluate(NDExpr.Clip((NDExpr)x, null, null));
+            CollectionAssert.AreEqual(x.ToArray<double>(), copy.ToArray<double>());
+            Assert.IsFalse(np.shares_memory(x, copy));
         }
 
         /// <summary>The comparison operators <c>&lt; &gt; &lt;= &gt;=</c> build a Boolean ComparisonNode and
-        /// RETURN an NDExpr (composable), and unary <c>+</c> is np.positive (identity). <c>==</c>/<c>!=</c>
-        /// are deliberately NOT overloaded, so <c>expr == null</c> stays a reference check.</summary>
+        /// RETURN an NDExpr (composable), and unary <c>+</c> is np.positive (identity). <c>==</c> and <c>!=</c> are
+        /// comparisons too, as on arrays: they were left out until 2026-12-22 so that <c>expr == null</c> was a reference
+        /// check, which made <c>exprA == exprB</c> a silent constant.</summary>
         [TestMethod]
         public void P43_ComparisonOperators_And_UnaryPlus()
         {
@@ -2288,10 +2300,11 @@ namespace NumSharp.Tests.Backends.Iterators
             Assert.AreEqual(NPTypeCode.Int32, pos.typecode);
             CollectionAssert.AreEqual(new[] { -3, 0, 7 }, new[] { pos.GetInt32(0), pos.GetInt32(1), pos.GetInt32(2) });
 
-            // == / != are NOT overloaded → reference-null checks (a comparison uses Equal/NotEqual).
+            // == and != build comparisons as well; a null check is a pattern.
             NDExpr e = (NDExpr)f;
-            Assert.IsFalse(e == null);
-            Assert.IsTrue(e != null);
+            CollectionAssert.AreEqual(new[] { false, true, false }, np.evaluate(e == (NDExpr)g).ToArray<bool>());
+            CollectionAssert.AreEqual(new[] { true, false, true }, np.evaluate(e != (NDExpr)g).ToArray<bool>());
+            Assert.IsFalse(e is null);
         }
 
         // =====================================================================
@@ -2623,10 +2636,9 @@ namespace NumSharp.Tests.Backends.Iterators
         }
 
         /// <summary>
-        /// where= is REJECTED on a reduction tree (a masked reduction is a different operation — skip
-        /// masked-off elements from the accumulation with the right per-kind identity, which np.evaluate's
-        /// host-computed reductions do not do). The message points at the remedy (mask the inputs before
-        /// reducing). Same class as the dtype=/order= reduction rejection.
+        /// where= is REJECTED on a reduction tree: np.evaluate's masks the writes of an elementwise result, a
+        /// reduction's selects what is reduced. The message names the node's own argument
+        /// (<c>NDExpr.Sum(expr, where: mask)</c>). Same class as the dtype=/order= reduction rejection.
         /// </summary>
         [TestMethod]
         public void P45Where_RejectedOnReductionTree()
@@ -2637,11 +2649,13 @@ namespace NumSharp.Tests.Backends.Iterators
             var ex = Assert.ThrowsException<NotSupportedException>(
                 () => np.evaluate(NDExpr.Sum((NDExpr)a + 1), where: mask));
             StringAssert.Contains(ex.Message, "reduction tree");
+            StringAssert.Contains(ex.Message, "NDExpr.Sum(expr, where: mask)");
+            Assert.AreEqual(6.0, (double)np.evaluate(NDExpr.Sum((NDExpr)a + 1, where: mask)));   // the remedy it names
 
             // A weighted average (the two-tree reduction) rejects it too.
             var w = np.array(new double[] { 1, 1, 1, 1 });
             Assert.ThrowsException<NotSupportedException>(
-                () => np.evaluate(NDExpr.Average((NDExpr)a, (NDExpr)w), where: mask));
+                () => np.evaluate(NDExpr.Average((NDExpr)a, weights: (NDExpr)w), where: mask));
         }
 
         /// <summary>

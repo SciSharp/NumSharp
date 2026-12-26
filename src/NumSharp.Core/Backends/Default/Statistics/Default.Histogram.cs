@@ -155,7 +155,7 @@ namespace NumSharp.Backends
         ///     <c>U</c> common descriptor (<see cref="HistogramTextAnswer"/>).</exception>
         /// <exception cref="ArgumentException">Bool weights over data on explicit edges: the in-place update of the bool total
         ///     (<see cref="HistogramCumulative"/>, <see cref="HistogramCumulativeLoop"/>).</exception>
-        internal np.HistogramResult HistogramFunction(NDArray a, object bins, (double, double)? range, bool density,
+        private np.HistogramResult HistogramFunction(NDArray a, object bins, (double, double)? range, bool density,
             NDArray weights)
         {
             (NDArray raveled, NDArray w) = RavelAndCheckWeights(a, weights);
@@ -867,7 +867,7 @@ namespace NumSharp.Backends
         ///     <c>np.isfinite</c> has no loop.</exception>
         /// <exception cref="InvalidOperationException">Defensive: np.amin reduced fixed-width text (NumPy 2.4.2 has no
         ///     minimum loop for it, and neither has NumSharp).</exception>
-        internal (double first, double last) GetOuterEdges(NDArray a, (double, double)? range)
+        private (double first, double last) GetOuterEdges(NDArray a, (double, double)? range)
         {
             double first, last;
             if (range.HasValue)
@@ -1062,7 +1062,7 @@ namespace NumSharp.Backends
         /// </summary>
         /// <param name="inputType">The data's dtype.</param>
         /// <returns>Half, Single, or Double.</returns>
-        internal static NPTypeCode FloatPromoteBinType(NPTypeCode inputType) => inputType switch
+        private static NPTypeCode FloatPromoteBinType(NPTypeCode inputType) => inputType switch
         {
             NPTypeCode.Half => NPTypeCode.Half,
             NPTypeCode.Single => NPTypeCode.Single,
@@ -1091,7 +1091,7 @@ namespace NumSharp.Backends
         /// <param name="computeType">The dtype the linspace arithmetic runs in (Half/Single/Double).</param>
         /// <param name="resultType">The dtype the returned edges must have (Half/Single/Double).</param>
         /// <returns>The <paramref name="num"/> edges in dtype <paramref name="resultType"/>.</returns>
-        internal unsafe NDArray HistogramLinspace(double first, double last, int num, NPTypeCode computeType, NPTypeCode resultType)
+        private unsafe NDArray HistogramLinspace(double first, double last, int num, NPTypeCode computeType, NPTypeCode resultType)
         {
             // Compute in the arithmetic dtype, then cast to the result dtype (a no-op when they coincide).
             NDArray computed = ComputeLinspaceInDtype(first, last, num, computeType);
@@ -1196,7 +1196,7 @@ namespace NumSharp.Backends
         /// <param name="a">The array to normalize.</param>
         /// <param name="tc">The dtype the result must have.</param>
         /// <returns><paramref name="a"/> itself when already contiguous-from-zero in dtype <paramref name="tc"/>; otherwise a fresh copy.</returns>
-        internal static NDArray EnsureContiguousDtype(NDArray a, NPTypeCode tc)
+        private static NDArray EnsureContiguousDtype(NDArray a, NPTypeCode tc)
         {
             NDArray typed = a.typecode == tc ? a : a.astype(tc);
             return (typed.Shape.IsContiguous && typed.Shape.offset == 0) ? typed : typed.copy();
@@ -1250,7 +1250,7 @@ namespace NumSharp.Backends
         /// </summary>
         /// <param name="edges">The 1-D string edges (at least two).</param>
         /// <returns>True when some edge is greater than the one after it (the edges do not increase monotonically).</returns>
-        internal static bool TextEdgesDecrease(NDArray edges)
+        private static bool TextEdgesDecrease(NDArray edges)
         {
             using var lower = edges[":-1"];
             using var upper = edges["1:"];
@@ -1262,7 +1262,7 @@ namespace NumSharp.Backends
         /// <param name="edges">The 1-D numeric edges.</param>
         /// <returns>NumPy's <c>np.any(bin_edges[:-1] &gt; bin_edges[1:])</c>; false for fewer than two edges, and a NaN
         ///     makes no comparison True.</returns>
-        internal static bool AnyDecreasing(NDArray edges)
+        private static bool AnyDecreasing(NDArray edges)
         {
             long m = edges.size;
             if (m < 2) return false;

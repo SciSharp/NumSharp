@@ -149,7 +149,7 @@ namespace NumSharp.Backends.Strings
         /// </summary>
         /// <param name="naTruth">The truth of an NA cell.</param>
         /// <returns>The kernel.</returns>
-        internal static unsafe NDInnerLoopFunc ManagedVStringKernel(byte naTruth)
+        private static unsafe NDInnerLoopFunc ManagedVStringKernel(byte naTruth)
             => (dataptrs, strides, count, auxdata) =>
             {
                 byte* p = (byte*)dataptrs[0], po = (byte*)dataptrs[1];
@@ -234,7 +234,7 @@ namespace NumSharp.Backends.Strings
         /// <param name="checkCodePoints">The cast flavor over <c>U</c>: also flag an element that is one unit above
         ///     U+10FFFF.</param>
         /// <returns>The kernel (never null).</returns>
-        internal static NDInnerLoopFunc GetKernel(int unit, int width, bool checkCodePoints)
+        private static NDInnerLoopFunc GetKernel(int unit, int width, bool checkCodePoints)
             => ILKernelGenerator.GetTextTruthKernel(unit, width, checkCodePoints)
                ?? ManagedKernel(unit, width, checkCodePoints);
 

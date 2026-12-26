@@ -168,6 +168,12 @@ the storage-lane fills `UnmanagedStorage.FullCore` / `FullFillElement` / `OnesCo
   casts the rest per element written).
 - The ones of np.ones and np.eye are the Python int 1 stored by the class's `setitem` (np.eye of a
   `StringDType(coerce=False)` raises, as NumPy's does); the `StringDType` routes ask `HasReferences`.
+- `np.eye` allocates the final C or F layout directly. Compute the first element and step from its actual
+  strides and widen `k` before negation. Only `k >= M` bypasses the assignment. An empty diagonal below
+  the matrix can still fail scalar conversion for strict StringDType.
+- A square float32 `eye` on the main diagonal uses the same physical step in both orders. From 4 KiB
+  to below 64 MiB, eligible results can reuse storage. Clear every dirty byte before setting the diagonal.
+  The Linux path checks all bits in a block before skipping its stores. See [square-matrices.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/square-matrices.md).
 - np.eye checks in np.zeros' order (the order's letter, the device, the C-or-F rule, the dimensions); the `_like` forms
   check the order before the device.
 - Gates: the constructors' snapshot (`tools/facade-move/snapshot.cs`) and
@@ -247,7 +253,8 @@ NumPy's array_like ends (`NDArray`, a C# number converts); `logspace` takes scal
   `0 * (stop - start) + start`: NaN for an infinite or NaN end, +0.0 for a start of -0.0; a step that underflows to zero
   takes gh-5437's `(i / div) * delta + start`; `y[-1] = stop` for two or more samples). Integer dtypes are FLOORED, a text
   dtype is formatted by `astype` (`dtype='U5'` → `['0.0', '0.25', ...]`), and the result is NumPy's float64 view
-  (OWNDATA false) wherever NumPy's in-place ramp is one.
+  (OWNDATA false) wherever NumPy's in-place ramp is one. float64 and float32 samples come from `LinspaceInVectors`, eight at a
+  time with NumPy's two roundings (never a fused multiply-add), while both ends are finite and the step is not zero.
 - `axis` changes no value for scalar ends (the output is always 1-D) but is validated like NumPy's trailing
   `moveaxis(y, 0, axis)`: only 0 and -1 are in range, else
   `AxisError("destination: axis {a} is out of bounds for array of dimension 1")`, reporting the original axis.
@@ -402,8 +409,8 @@ plain statements would not apply.
   an empty source or zero size gives zeros; always C-contiguous; any layout is raveled first). `ndarray.resize(new_shape,
   refcheck=true)` works in place: it grows with zeros, shrinks by truncation, and operates on the raw contiguous buffer
   (an F-contiguous resize relabels memory column-major). It mirrors NumPy's guards (`IncorrectShapeException`): single
-  segment only; when the byte size changes it must own its data and, under `refcheck`, not be shared
-  (`IArraySlice.IsUniquelyReferenced`, the ARC refcount); `refcheck: false` bypasses. A same-size resize is a pure
+  segment only; when the byte size changes it must own its data and, under `refcheck`, no other array may use its buffer
+  (the ARC count says no, or the collector is asked: `memory-views.md`); `refcheck: false` bypasses. A same-size resize is a pure
   in-place reshape. `Manipulation/np.resize.cs` and `Manipulation/NDArray.resize.cs` are the facades over
   `UnmanagedStorage.ResizeRepeating` (`Backends/Unmanaged/UnmanagedStorage.ItemSelection.cs`) and
   `UnmanagedStorage.Resize` (`Backends/Unmanaged/UnmanagedStorage.Reshaping.cs`, NumPy's `PyArray_Resize`).
@@ -415,6 +422,25 @@ plain statements would not apply.
   (`ArraySlice<T>` boxes from memory, a `Half` from its 16-bit pattern; `StringArraySlice` calls the codec per element;
   `VStringArraySlice` holds the allocator's lock once per run). Gates: `Manipulation/TolistTests.cs`,
   `Manipulation/TolistWalkTests.cs` (the per-element walk as the reference over every storage and layout kind).
+
+## Repeating elements and slabs
+
+`np.repeat` and `NDArray.repeat` share NumPy's `PyArray_Repeat` geometry in
+`Backends/Unmanaged/UnmanagedStorage.ItemSelection.cs`. A chunk consists of the repeated element and all
+trailing dimensions. A contiguous flat input already has C traversal order. Keep the offset in `RepeatData`.
+
+`RepeatResult` skips the zero fill for a uniform scalar or singleton count of at least two and a nonempty output smaller than
+`SizeBucketedBufferPool.MaxPoolableBytes` (64 MiB). `DirectILKernelGenerator.TryRepeatTwice` duplicates
+1-, 2-, 4-, 8- and 16-byte chunks directly. Its final overlapping vector ends exactly at the last byte.
+AVX2 streams whole, aligned 64-byte cache lines for outputs from 16 MiB up to the pool limit, then
+executes `sfence`. A partial line uses the ordinary stores for the entire result.
+For three or more copies, `TryRepeatShortRuns` expands groups of 16 bytes with AVX2 byte shuffles.
+It needs at least 16 input bytes and a 1-, 2-, 4- or 8-byte chunk whose copies together take less
+than 32 bytes. A mask per width and count, kept once made, maps each destination byte back to its chunk;
+`RowCopy` repeats a column along short rows with it. Wider runs, other
+chunk widths and scalar hosts keep the generated broadcast kernel. Per-element counts
+still use the per-j kernel. `StringDType` must go through `NDVStringMove.Gather`, which duplicates the
+strings after applying the same selection to its temporary cells. See `RepeatTwoTests` and `RepeatTwoOracleTests`.
 
 ## Allocation and reshape guards
 
@@ -430,8 +456,9 @@ Ported from NumPy's C (gates `Backends/AllocationGuardTests.cs`, `Manipulation/R
   NumPy's order (`(-1, 2^62)` is `negative dimensions are not allowed`, `(2^62, -1)` is `array is too big; ...`). There
   are two wrap points, the byte count (`(2^31, 2^31)`) and the element count itself (`(2^62, 2^62)`), so the guard keys
   off the dimensions, never `shape.size`. The fills behind `np.full` / `np.full_like` / `np.ones` allocate from
-  `shape.size` directly and carry the call explicitly (`UnmanagedStorage.FullCore` / `OnesCore`, `NDArray.full_like`);
-  `UnmanagedMemoryBlock<T>`'s two allocating constructors hold a byte-count backstop.
+  `shape.size` directly and check dimensions explicitly in `UnmanagedStorage.FullCore` and `OnesCore`.
+  Scalar `full_like` passes its resolved layout through `FullCore` so that `ForFreshAllocation` also zeroes
+  strides on empty outputs. The allocating constructors of `UnmanagedMemoryBlock<T>` check byte counts.
 - `ndarray.resize` follows `PyArray_Resize_int`, which differs on three points: it breaks at the first zero dim
   (`a.resize((0,-1))` is legal and gives shape `(0,-1)`), its text omits "are" (`negative dimensions not allowed`), and
   an overflowing product is a `MemoryError`. It allocates by element count and relabels.
@@ -566,4 +593,12 @@ Ported from NumPy's C (gates `Backends/AllocationGuardTests.cs`, `Manipulation/R
 - Divergences (house conventions): the exception types (TypeError → `ArgumentException` for the mask,
   `InvalidCastException` for casts); a 0-d non-bool mask always raises (NumPy takes
   `where=1`); LP64 texts for a Python int past int64; one complex width.
+- Every same-dtype copy (`copyto`, `copy`, the copy `reshape` makes of a transposed array, `concatenate`'s parts) ends in
+  `NDIter.TryCopySameType`: one block when both layouts are the same dense one; `RowCopy.TryCopy` when the last axis is
+  adjacent on both sides and a row has 512 bytes or less (many rows in one loop, over the longest axis whose rows lie
+  near each other: turning (16, 4, 32, 16) into (16, 32, 4, 16) takes 6 us and not 19, a 512 x 512 image of three bytes
+  0.3 ms and not 2.1); `ChannelCopy` when an axis of 2 to 4 is dense on one side and a long one on the other (planes to pixels and
+  back: `x.transpose(2, 0, 1)` of a 512 x 512 uint8 image takes 0.06 ms and not 1.0; also from `MatrixCopy.Copy` for a matrix with
+  so few rows or columns; AVX2, elements of 1 to 8 bytes); the strided kernels otherwise, one library call per longer row.
+  Elements are bits there, so one route serves every dtype. Gates: `Backends/Kernels/RowCopyTests.cs`, `ChannelCopyTests.cs`.
 - Gates: `copyto_full.jsonl` (zero excuses) and `Manipulation/np.copyto.NumPyPort.Test.cs`.

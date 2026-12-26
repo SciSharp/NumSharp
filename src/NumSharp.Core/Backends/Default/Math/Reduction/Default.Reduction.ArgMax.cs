@@ -145,8 +145,8 @@ namespace NumSharp.Backends
 
             if (axis_ == null)
             {
-                // Use IL-generated kernels for element-wise reduction
-                var r = NewScalar(argmax_elementwise_il(arr));
+                var r = NewScalar(!shape.IsContiguous && TryFlatArgView(arr, isMax: true, out long index)
+                    ? index : argmax_elementwise_il(arr));
                 if (keepdims)
                 {
                     // NumPy: keepdims preserves the number of dimensions, all set to 1
@@ -297,6 +297,7 @@ namespace NumSharp.Backends
         /// walks output coordinates and follows the axis stride directly via pointer arithmetic.
         /// NaN-propagating (first NaN on the axis wins) to match NumPy.
         /// </summary>
+        [NDAnchored]
         private unsafe NDArray ArgReductionAxisHalf(NDArray arr, int axis, bool keepdims, Shape outputShape, Shape axisedShape, ReductionOp op)
         {
             var shape = arr.Shape;
@@ -331,19 +332,8 @@ namespace NumSharp.Backends
                 for (int d = 0; d < outNdim; d++)
                     baseOffset += coords[d] * outStrides[d];
 
-                long bestIdx = 0;
-                double best = (double)*(basePtr + baseOffset);
-                bool nanSeen = double.IsNaN(best);
-                if (!nanSeen)
-                {
-                    for (long i = 1; i < axisSize; i++)
-                    {
-                        double v = (double)*(basePtr + baseOffset + i * axisStride);
-                        if (double.IsNaN(v)) { bestIdx = i; nanSeen = true; break; }
-                        if (isArgMax ? v > best : v < best) { best = v; bestIdx = i; }
-                    }
-                }
-                retPtr[outIdx] = bestIdx;
+                retPtr[outIdx] = DirectILKernelGenerator.HalfArgExtreme(
+                    basePtr + baseOffset, axisSize, axisStride, isArgMax);
 
                 // Advance C-order coords
                 for (int d = outNdim - 1; d >= 0; d--)
@@ -390,32 +380,14 @@ namespace NumSharp.Backends
             long* coords = stackalloc long[Math.Max(outNdim, 1)];
             for (int d = 0; d < outNdim; d++) coords[d] = 0;
 
-            bool isArgMax = op == ReductionOp.ArgMax;
             for (long outIdx = 0; outIdx < outputCount; outIdx++)
             {
                 long baseOffset = 0;
                 for (int d = 0; d < outNdim; d++)
                     baseOffset += coords[d] * outStrides[d];
 
-                long bestIdx = 0;
-                var best = *(basePtr + baseOffset);
-                bool nanSeen = double.IsNaN(best.Real) || double.IsNaN(best.Imaginary);
-                if (!nanSeen)
-                {
-                    for (long i = 1; i < axisSize; i++)
-                    {
-                        var v = *(basePtr + baseOffset + i * axisStride);
-                        if (double.IsNaN(v.Real) || double.IsNaN(v.Imaginary))
-                        {
-                            bestIdx = i; nanSeen = true; break;
-                        }
-                        bool wins = isArgMax
-                            ? (v.Real > best.Real || (v.Real == best.Real && v.Imaginary > best.Imaginary))
-                            : (v.Real < best.Real || (v.Real == best.Real && v.Imaginary < best.Imaginary));
-                        if (wins) { best = v; bestIdx = i; }
-                    }
-                }
-                retPtr[outIdx] = bestIdx;
+                retPtr[outIdx] = DirectILKernelGenerator.ArgReduceAxisComplex(
+                    basePtr + baseOffset, axisSize, axisStride, op);
 
                 for (int d = outNdim - 1; d >= 0; d--)
                 {

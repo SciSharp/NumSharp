@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
@@ -75,13 +75,16 @@ namespace NumSharp.Backends
         /// <returns>Result array with specified or promoted type (or <paramref name="@out"/>); a fresh result is laid out in
         /// NumPy's ufunc output order (the operand's K order: a permuted or flipped-F input keeps its memory order).</returns>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal unsafe NDArray ExecuteUnaryOp(NDArray nd, UnaryOp op, NPTypeCode? typeCode = null,
+        private unsafe NDArray ExecuteUnaryOp(NDArray nd, UnaryOp op, NPTypeCode? typeCode = null,
             NDArray @out = null, NDArray where = null, bool kOrderResolved = false)
         {
             // No unary numeric ufunc has a string loop: NumPy refuses before it looks at the size, so an empty or 0-d
             // string array raises too. The dtype= request is not known here (typeCode is the caller's resolved output
             // dtype), so this is the generic text; members that take dtype= run the guard themselves first.
-            Strings.NDStringUfuncs.ThrowIfUnary(UfuncName(op), nd, null, @out, where);
+            // Some op names require formatting an enum. Only text inputs need
+            // the name here, for NumPy's no-loop diagnostic.
+            if (nd.typecode == NPTypeCode.String)
+                Strings.NDStringUfuncs.ThrowIfUnary(UfuncName(op), nd, null, @out, where);
 
             if (nd.size == 0 && @out is null && where is null)
             {
@@ -299,13 +302,19 @@ namespace NumSharp.Backends
             // (NumPy vectorizes exactly these in loops_unary_fp_le). Every other
             // (op, dtype) resolves through the general kernel as before.
             var key = new UnaryKernelKey(inputType, outputType, op, true);
+            // Wide integer tables contain exact results of the promoted double
+            // operation. Most calls can finish before compiling any IL.
+            if (WideTableFor(op, inputType, outputType, s.size) is { } wide)
+            {
+                var dense = NewArray(outputType, CanonicalResultShape(s, isF), false);
+                wide.ApplyWide(key, (byte*)nd.Address + s.offset * nd.dtypesize, (double*)dense.Address, s.size);
+                GC.KeepAlive(nd);
+                return dense;
+            }
             UnaryKernel kernel;
             try
             {
-                kernel = (outputType == NPTypeCode.Boolean
-                             ? DirectILKernelGenerator.GetPredicateContiguousKernel(op, inputType)
-                             : null)
-                         ?? DirectILKernelGenerator.GetUnaryKernel(key);
+                kernel = DenseUnaryKernel(key, s.size, s.size);
             }
             catch (NotSupportedException)
             {
@@ -317,12 +326,13 @@ namespace NumSharp.Backends
             // Reuse the input's canonical shape (offset 0, owns its buffer, right order)
             // rather than cloning dims + recomputing strides/flags. isF implies a strictly
             // column-major input (ndim > 1).
-            Shape resultShape = CanonicalResultShape(s, isF);
+            Shape resultShape = IsClassification(op) ? ClassificationOutputShape(nd) : CanonicalResultShape(s, isF);
             var result = NewArray(outputType, resultShape, false);
             if (result.size == 0)
                 return result;
 
-            ExecuteUnaryKernel(kernel, nd, result);
+            RunDenseUnary(key, kernel, (byte*)nd.Address + s.offset * nd.dtypesize, (byte*)result.Address, result.size, result.size);
+            GC.KeepAlive(nd);
             return result;
         }
 
@@ -586,13 +596,71 @@ namespace NumSharp.Backends
             }
         }
 
+        // The three public predicates have validated their loop dtype and any text operands.
+        // A plain call returns NDArray<bool>. A supplied out is returned in its own dtype.
+        private NDArray ExecuteClassification(NDArray nd, UnaryOp op, NDArray @out, NDArray where)
+        {
+            if (@out is not null || where is not null)
+                return ExecuteUnaryOp(nd, op, NPTypeCode.Boolean, @out, where);
+
+            bool constant = HasOnlyFiniteValues(nd.GetTypeCode);
+            UnaryKernel kernel = null;
+            if (!constant && DirectILKernelGenerator.Enabled)
+            {
+                if (nd.Shape.IsContiguous || nd.Shape.IsFContiguous)
+                    kernel = DirectILKernelGenerator.GetDenseClassificationKernel(op, nd.GetTypeCode);
+                if (kernel is null)
+                {
+                    using var result = ExecuteUnaryOp(nd, op, NPTypeCode.Boolean);
+                    return result.AsGeneric<bool>();
+                }
+            }
+
+            // Allocate the typed result in NumPy's order. Dense inputs and their fresh
+            // masks have the same traversal order, including for F-contiguous inputs.
+            var mask = NewArray<bool>(ClassificationOutputShape(nd), false);
+            if (constant)
+                mask.Storage.InternalArray.Fill(op == UnaryOp.IsFinite);
+            else if (kernel is not null)
+                RunDenseClassification(kernel, nd, mask);
+            else
+                // Use the iterator's input-typed loop when debugging without direct IL.
+                return ExecuteUnaryUfuncInto(nd, op, nd.GetTypeCode, NPTypeCode.Boolean, mask, null).PyArray_Return();
+            return mask.PyArray_Return();
+        }
+
+        // Like NumPy's integer and Boolean loops, System.Decimal has no NaN or infinity.
+        private static bool HasOnlyFiniteValues(NPTypeCode type)
+            => type == NPTypeCode.Decimal || IsNumPyIntegerKind(type);
+
+        private static unsafe void RunDenseClassification(UnaryKernel kernel, NDArray input, NDArray mask)
+        {
+            byte* src = (byte*)input.Address + input.Shape.offset * input.Storage.ItemBytes;
+            byte* dst = (byte*)mask.Address + mask.Shape.offset;
+            kernel(src, dst, null, null, 0, mask.size);
+            GC.KeepAlive(input);
+            GC.KeepAlive(mask);
+        }
+
+        private static bool IsClassification(UnaryOp op)
+            => op is UnaryOp.IsNan or UnaryOp.IsInf or UnaryOp.IsFinite;
+
+        // Classification reads the input dtype directly. A contiguous view can still
+        // have non-standard strides on length-one axes, which a fresh mask must drop.
+        private static Shape ClassificationOutputShape(NDArray nd)
+        {
+            var s = nd.Shape;
+            return Shape.UfuncOutputShape(s.dimensions, new ReadOnlySpan<Shape>(in s),
+                trivialLoopEligible: s.NDim < 2 || UfuncLoopOperand.IsAligned(nd));
+        }
+
         /// <summary>
         ///     Mirror of <c>DirectILKernelGenerator.IsPredicateOp</c> (private to
         ///     that partial) — the routing layer needs the same answer.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
         private static bool IsUnaryPredicateOp(UnaryOp op)
-            => op == UnaryOp.IsFinite || op == UnaryOp.IsNan || op == UnaryOp.IsInf
+            => IsClassification(op)
                || op == UnaryOp.IsPosInf || op == UnaryOp.IsNegInf || op == UnaryOp.SignBit;
 
         /// <summary>
@@ -664,6 +732,56 @@ namespace NumSharp.Backends
                 ? NPY_ORDER.NPY_FORTRANORDER
                 : NPY_ORDER.NPY_CORDER;
 
+            // The iteration order has already been resolved. Keep the ufunc's
+            // fresh result layout, even when a broadcast copy would choose
+            // a different order for the zero-stride axes.
+            if (op is UnaryOp.Round or UnaryOp.Negate or UnaryOp.Conjugate &&
+                nd.ndim is 1 or 2 && nd.size >= 512 && resultShape.IsContiguous &&
+                DirectILKernelGenerator.Enabled && TrySimpleUnaryRows(nd, result, op))
+            {
+                GC.KeepAlive(nd);
+                GC.KeepAlive(result);
+                return result;
+            }
+
+            if (nd.size >= 4096 && nd.ndim is 1 or 2 && !nd.Shape.IsBroadcasted && !inputStrictF &&
+                resultShape.IsContiguous && DirectILKernelGenerator.Enabled &&
+                (inputType != outputType || inputType == NPTypeCode.Half ||
+                 (op == UnaryOp.Tan && inputType == NPTypeCode.Complex)) &&
+                DenseUnaryLookup.TryApplyStrided(op, nd, result))
+            {
+                GC.KeepAlive(nd);
+                return result;
+            }
+
+            // The result already has the iterator's output layout. A one- or
+            // two-dimensional view with unit output stride can use dense math
+            // on each run after gathering any non-unit input stride.
+            if ((op is UnaryOp.ASin or UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Tanh or UnaryOp.Cbrt ||
+                 (inputType == NPTypeCode.Single && SingleAngles.Supports(op)) ||
+                 (inputType == NPTypeCode.Double && SupportsWideAngles(op)) ||
+                 Logarithms.IsLog(op) || Exponentials.IsExp(op)) &&
+                inputType == outputType && inputType is NPTypeCode.Double or NPTypeCode.Single &&
+                DirectILKernelGenerator.Enabled && !nd.Shape.IsBroadcasted && !inputStrictF &&
+                ((System.Runtime.Intrinsics.X86.Avx2.IsSupported && System.Runtime.Intrinsics.X86.Fma.IsSupported) ||
+                 op is UnaryOp.Cbrt or UnaryOp.Log10 or UnaryOp.Expm1 or UnaryOp.ATan or UnaryOp.Tan ||
+                 (inputType == NPTypeCode.Double &&
+                  op is UnaryOp.Exp or UnaryOp.Exp2 or UnaryOp.Log or UnaryOp.Log2 or UnaryOp.Log1p
+                      or UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Asinh
+                      or UnaryOp.Acosh or UnaryOp.Atanh or UnaryOp.ASin or UnaryOp.ACos or UnaryOp.Sin or UnaryOp.Cos)) &&
+                resultShape.IsContiguous && nd.ndim is 1 or 2 && nd.size >= 512 && nd.Shape.dimensions[^1] >= 64)
+            {
+                bool enabled = (inputType == NPTypeCode.Single && SingleAngles.Supports(op)) ||
+                    (inputType == NPTypeCode.Double && (SupportsWideAngles(op) || op == UnaryOp.ASin && DoubleAsin.Supported)) ||
+                    DenseUnaryLookup.CanVectorizeHyperbolic(op, inputType) ||
+                      Logarithms.Supported(op, inputType) || Exponentials.Supported(op, inputType) ||
+                      (op == UnaryOp.Cbrt && CubeRoots.Supported(inputType));
+                if (enabled && (inputType == NPTypeCode.Double
+                        ? TryStridedRealMath<double>(nd, result, op)
+                        : TryStridedRealMath<float>(nd, result, op)))
+                    return result;
+            }
+
             // SIMD viability: same-dtype only (existing rule from the
             // direct path's CanUseUnarySimd) + op-supported check.
             var key = new UnaryKernelKey(inputType, outputType, op, IsContiguous: true);
@@ -676,7 +794,8 @@ namespace NumSharp.Backends
             // a buffering iterator, replacing the per-element convert scalar
             // body. Predicate ops (IsNan/IsInf/...) operate on the INPUT type
             // and Complex Abs has its own scalar special case — both excluded.
-            bool bufferedPromoting = inputType != outputType
+            // A promoted real conjugate has no arithmetic to amortize packing a strided input.
+            bool bufferedPromoting = inputType != outputType && op != UnaryOp.Conjugate
                 && !UnaryOpReadsInputType(op)
                 && !(op == UnaryOp.Abs && inputType == NPTypeCode.Complex)
                 && DirectILKernelGenerator.CanUseUnarySimd(
@@ -762,7 +881,8 @@ namespace NumSharp.Backends
 
                 if (bufferedPromoting)
                     iter.ExecuteElementWiseUnary(outputType, outputType, scalarBody, vectorBody, cacheKey);
-                else
+                else if (!nd.Shape.IsBroadcasted || !CanReuseBroadcastUnary(op, inputType, outputType) ||
+                         !iter.TryExecuteBroadcastUnary(scalarBody, vectorBody, cacheKey))
                     iter.ExecuteElementWiseUnary(inputType, outputType, scalarBody, vectorBody, cacheKey);
             }
             catch (NotSupportedException)
@@ -779,6 +899,176 @@ namespace NumSharp.Backends
 
             return result;
         }
+
+        [SkipLocalsInit]
+        private static unsafe bool TryStridedRealMath<T>(NDArray nd, NDArray result, UnaryOp op) where T : unmanaged
+        {
+            var shape = nd.Shape;
+            long cols = shape.dimensions[^1], rows = shape.size / cols, step = shape.strides[^1];
+            T* input = (T*)nd.Address + shape.offset;
+            T* output = (T*)result.Address;
+            if (Logarithms.IsLog(op) && !Logarithms.Worthwhile(input, cols, step, op, rows, shape.strides[0]))
+                return false;
+            if (Exponentials.IsExp(op) && !Exponentials.Worthwhile(input, cols, step, op, rows, shape.strides[0]))
+                return false;
+            // The AVX2 tanh loop falls back to four scalar operations
+            // whenever one lane is nonfinite. Avoid gathering a copy
+            // if most groups will fall back. AVX-512 handles those
+            // lanes in registers. The caller requires at least 64 columns.
+            if (op == UnaryOp.Tanh && typeof(T) == typeof(double) &&
+                !System.Runtime.Intrinsics.X86.Avx512F.IsSupported)
+            {
+                int nonfinite = 0;
+                for (int i = 0; i < 16; i++)
+                    if (!double.IsFinite(((double*)input)[i * step])) nonfinite++;
+                if (nonfinite >= 4) return false;
+            }
+
+            const int capacity = 512;
+            T* values = stackalloc T[capacity];
+            for (long row = 0; row < rows; row++, input += shape.strides[0], output += cols)
+            {
+                if (step == 1)
+                {
+                    if (!Apply(input, output, cols, row == 0, op)) return false;
+                    continue;
+                }
+                for (long i = 0; i < cols; i += capacity)
+                {
+                    long length = Math.Min(capacity, cols - i);
+                    NumPyMinMaxReduce.CopyRun(values, 1, input + i * step, step, length);
+                    if (!Apply(values, output + i, length, row == 0 && i == 0, op)) return false;
+                }
+            }
+            GC.KeepAlive(nd);
+            return true;
+
+            static bool Apply(T* src, T* dst, long length, bool first, UnaryOp operation)
+            {
+                if (typeof(T) == typeof(float) && SingleAngles.Supports(operation))
+                    return SingleAngles.TryApply((float*)src, (float*)dst, length, operation);
+                if (typeof(T) == typeof(double) && SupportsWideAngles(operation))
+                    return ApplyWideAngles(operation, (double*)src, (double*)dst, length, first);
+                if (operation == UnaryOp.Cbrt)
+                {
+                    CubeRoots.Run(src, dst, length);
+                    return true;
+                }
+                if (Logarithms.IsLog(operation))
+                {
+                    Logarithms.Run(src, dst, length, operation);
+                    return true;
+                }
+                return operation switch
+                {
+                    UnaryOp.ASin => DoubleAsin.TryApply((double*)src, (double*)dst, length, first),
+                    UnaryOp.Exp or UnaryOp.Exp2 or UnaryOp.Expm1 => Exponentials.TryRun(src, dst, length, operation, first),
+                    _ => DenseUnaryLookup.TryHyperbolicRun(src, dst, length, first, operation)
+                };
+            }
+        }
+
+        private static bool SupportsWideAngles(UnaryOp op) => op switch
+        {
+            UnaryOp.Sin or UnaryOp.Cos => DoubleAngleFour.SupportsCircular,
+            UnaryOp.Tan => DoubleTangent.Supported,
+            UnaryOp.ACos => DoubleAsin.SupportsAcos,
+            UnaryOp.ATan => DoubleAngleFour.SupportsAtan || DoubleAtan2.SupportsAtan,
+            _ => DoubleInverseHyperbolic.Supports(op)
+        };
+
+        private static unsafe bool ApplyWideAngles(UnaryOp op, double* src, double* dst, long n, bool first = true) => op switch
+        {
+            UnaryOp.Sin => DoubleAngleFour.Sin(src, dst, n, first),
+            UnaryOp.Cos => DoubleAngleFour.Cos(src, dst, n, first),
+            UnaryOp.Tan => DoubleTangent.TryApply(src, dst, n, first),
+            UnaryOp.ACos => DoubleAsin.TryAcos(src, dst, n, first),
+            UnaryOp.ATan => (DoubleAngleFour.SupportsAtan && DoubleAngleFour.Atan(src, dst, n, first)) ||
+                            (DoubleAtan2.SupportsAtan && DoubleAtan2.TryAtan(src, dst, n)),
+            _ => DoubleInverseHyperbolic.TryApply(src, dst, n, op, first)
+        };
+
+        // A strided integer rint needs only the cast to its floating loop.
+        // For a same-width transformation the fresh destination doubles as
+        // the packed input. Never do this with out=, a mask or a live alias.
+        private static unsafe bool TrySimpleUnaryRows(NDArray src, NDArray dst, UnaryOp op)
+        {
+            var shape = src.Shape;
+            long cols = shape.dimensions[^1];
+            if (cols < 64) return false;
+
+            var input = src.typecode;
+            var output = dst.typecode;
+            bool promote = op == UnaryOp.Round && IsNumPyIntegerKind(input) &&
+                output is NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Double;
+            if (input != output && !promote &&
+                !(op == UnaryOp.Conjugate && input == NPTypeCode.Boolean && output == NPTypeCode.SByte))
+                return false;
+
+            long rows = shape.size / cols;
+            long rs = rows == 1 ? 0 : shape.strides[0];
+            long cs = shape.strides[^1];
+            // AVX2 already has an efficient single-pass reverse loop on
+            // 32-bit and 64-bit lanes. Packing adds a second memory pass.
+            if (op == UnaryOp.Negate && cs == -1 && src.dtypesize is 4 or 8 &&
+                System.Runtime.Intrinsics.X86.Avx2.IsSupported)
+                return false;
+            if (cs is not (0 or 1) && input != output)
+            {
+                if (!promote) return false;
+                NDIter.Copy(dst, src);
+                return true;
+            }
+
+            var kernel = DirectILKernelGenerator.GetUnaryKernel(new UnaryKernelKey(input, output, op, true));
+            if (kernel == null) return false;
+            int width = src.dtypesize, outWidth = dst.dtypesize;
+            byte* p = (byte*)src.Address + shape.offset * width;
+            byte* q = (byte*)dst.Address;
+            if (cs == 0)
+            {
+                if (rs == 0) { cols = shape.size; rows = 1; }
+                for (long row = 0; row < rows; row++, p += rs * width, q += cols * outWidth)
+                {
+                    kernel(p, q, null, null, 0, 1);
+                    ILKernelGenerator.ReplicateFirstElement(q, cols, outWidth);
+                }
+                return true;
+            }
+
+            if (cs == 1)
+            {
+                long runs = rs == 0 ? 1 : rows;
+                for (long row = 0; row < runs; row++)
+                    kernel(p + row * rs * width, q + row * cols * outWidth, null, null, 0, cols);
+            }
+            else
+            {
+                long runs = rs == 0 ? 1 : rows;
+                MatrixCopy.Copy(p, rs, cs, q, cols, runs, cols, input);
+                if (op != UnaryOp.Conjugate || input == NPTypeCode.Complex)
+                    kernel(q, q, null, null, 0, runs * cols);
+            }
+            if (rs == 0 && rows > 1) NDIterRef.RepeatContiguousRow(q, cols * outWidth, rows);
+            return true;
+        }
+
+        // Only the allocating, unmasked path above can reuse a result. The unbuffered
+        // inner loop includes any scalar conversion. Buffered casts keep their own schedule.
+        private static bool CanReuseBroadcastUnary(UnaryOp op, NPTypeCode input, NPTypeCode output)
+            => op switch
+            {
+                UnaryOp.Abs => input == NPTypeCode.Complex && output == NPTypeCode.Double,
+                UnaryOp.Sqrt => input == NPTypeCode.Half && output == NPTypeCode.Half,
+                UnaryOp.Cbrt => true,
+                UnaryOp.Exp or UnaryOp.Exp2 or UnaryOp.Expm1 or
+                UnaryOp.Log or UnaryOp.Log1p or UnaryOp.Log2 or UnaryOp.Log10 or
+                UnaryOp.Sin or UnaryOp.Cos or UnaryOp.Tan or
+                UnaryOp.ASin or UnaryOp.ACos or UnaryOp.ATan or
+                UnaryOp.Sinh or UnaryOp.Cosh or UnaryOp.Tanh or
+                UnaryOp.Asinh or UnaryOp.Acosh or UnaryOp.Atanh => true,
+                _ => false
+            };
 
         /// <summary>
         /// Execute scalar unary operation using IL-generated delegate.
@@ -851,6 +1141,7 @@ namespace NumSharp.Backends
         /// <remarks>Internal, not private: <c>LinAlgHelper.Conjugate</c> runs the conjugate kernel this way for a contiguous
         ///     operand, without the ufunc's argument handling.</remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+        [NDAnchored]
         internal static unsafe void ExecuteUnaryKernel(
             UnaryKernel kernel,
             NDArray input, NDArray result)

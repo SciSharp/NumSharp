@@ -1,5 +1,7 @@
 using System;
 using System.Globalization;
+using System.Reflection;
+using System.Threading;
 
 namespace NumSharp.Backends
 {
@@ -33,7 +35,7 @@ namespace NumSharp.Backends
         ///     <c>"ortho"</c> for <c>"ortho"</c>, <c>"backward"</c> for <c>"forward"</c>.</returns>
         /// <exception cref="ValueError">Any other value: <c>Invalid norm value {norm}; should be "backward", "ortho" or
         ///     "forward".</c></exception>
-        internal static string SwapDirection(string norm)
+        private static string SwapDirection(string norm)
         {
             if (norm == null || norm == "backward") return "forward";
             if (norm == "ortho") return "ortho";
@@ -54,7 +56,7 @@ namespace NumSharp.Backends
         /// <returns>The axis in <c>[0, ndim)</c>.</returns>
         /// <exception cref="AxisError"><paramref name="axis"/> outside <c>[-ndim, ndim)</c> (a 0-d operand has no
         ///     axis).</exception>
-        internal static int NormalizeAxisIndex(int axis, int ndim)
+        private static int NormalizeAxisIndex(int axis, int ndim)
         {
             int ax = axis;
             if (ax < 0) ax += ndim;
@@ -75,7 +77,7 @@ namespace NumSharp.Backends
         /// <exception cref="IndexError"><paramref name="axis"/> out of range: <c>tuple index out of range</c>.</exception>
         /// <exception cref="NullReferenceException"><paramref name="a"/> is null (as before the move: the facades pass it
         ///     on unchecked).</exception>
-        internal static int ShapeAt(NDArray a, int axis)
+        private static int ShapeAt(NDArray a, int axis)
         {
             int nd = a.ndim;
             int ax = axis;
@@ -96,7 +98,7 @@ namespace NumSharp.Backends
         /// <returns>The operand's length along the axis.</returns>
         /// <exception cref="IndexError">A 0-d operand (<c>cannot do a non-empty take from an empty axes.</c>), or an axis
         ///     out of range (take's text, naming the original axis).</exception>
-        internal static int TakeShape(NDArray a, int axis)
+        private static int TakeShape(NDArray a, int axis)
         {
             int nd = a.ndim;
             if (nd == 0)
@@ -138,8 +140,14 @@ namespace NumSharp.Backends
         ///     <c>real_dtype</c> (float32/float16), matching numpy's <c>reciprocal(sqrt(n, dtype=...))</c>.
         ///     Threaded through the N-D compositions so every 1-D leaf reproduces its own numpy loop.
         /// </param>
+        /// <param name="operandIsIntermediate">
+        ///     <paramref name="a"/> is an intermediate of the N-D transform calling this pass (never the caller's array), so
+        ///     a complex pass that keeps its length may write its result into it when no <paramref name="out"/> is given
+        ///     (<see cref="InPlaceTarget"/>) — only when this engine's <see cref="C2CKernel"/> is the default one, so a
+        ///     provider's kernel keeps receiving the out its caller passed.
+        /// </param>
         /// <returns>The transform: complex128 for the complex and forward outputs, float64 for <c>irfft</c>
-        ///     (<paramref name="out"/> itself when given).</returns>
+        ///     (<paramref name="out"/> itself when given; <paramref name="a"/> itself for an in-place pass).</returns>
         /// <exception cref="ValueError"><c>n &lt; 1</c>, an unknown <paramref name="norm"/>, or an
         ///     <paramref name="out"/> of the wrong shape or read-only.</exception>
         /// <exception cref="DTypePromotionError">A text input (<c>S</c>, <c>U</c> or <c>StringDType</c>):
@@ -149,7 +157,8 @@ namespace NumSharp.Backends
         ///     NumPy's IndexError first when <c>n</c> was omitted).</exception>
         /// <exception cref="TypeError">An <paramref name="out"/> whose dtype the kernel's result cannot be cast to
         ///     under same_kind (the kernel's refusal, NumPy's UFuncTypeError text).</exception>
-        internal NDArray RawFft(NDArray a, int n, int axis, bool isReal, bool isForward, string norm, NDArray @out, string name, bool floatPrec = false)
+        private NDArray RawFft(NDArray a, int n, int axis, bool isReal, bool isForward, string norm, NDArray @out, string name, bool floatPrec = false,
+            bool operandIsIntermediate = false)
         {
             if (n < 1)
                 throw new ValueError(string.Create(CultureInfo.InvariantCulture, $"Invalid number of FFT data points ({n}) specified."));
@@ -235,7 +244,7 @@ namespace NumSharp.Backends
             // single-eligible operand (complex64 / rfft-float32) is computed in double + rounded.
             bool effNormUnity = effNorm == null || effNorm == "backward";
             if (!isReal)
-                return C2CKernel(a, n, axis, isForward, fct, @out, floatPrec, effNormUnity);
+                return C2CKernel(a, n, axis, isForward, fct, @out ?? InPlaceTarget(a, n, axis, operandIsIntermediate), floatPrec, effNormUnity);
             return isForward
                 ? R2CKernel(a, n, axis, fct, @out, floatPrec, effNormUnity)
                 : C2RKernel(a, n, axis, fct, @out, floatPrec, effNormUnity);
@@ -274,7 +283,7 @@ namespace NumSharp.Backends
         /// </summary>
         /// <param name="a">The operand of the public call.</param>
         /// <returns>True for a float32 or float16 operand.</returns>
-        internal static bool IsSinglePrecision(NDArray a)
+        private static bool IsSinglePrecision(NDArray a)
             => a.typecode == NPTypeCode.Single || a.typecode == NPTypeCode.Half;
 
         /// <summary>
@@ -295,7 +304,7 @@ namespace NumSharp.Backends
         /// <exception cref="ValueError"><paramref name="s"/> and <paramref name="axes"/> of different lengths.</exception>
         /// <exception cref="IndexError">An axis out of range (take's or the tuple index's text), or no axis for the
         ///     inverse real transform's default (<c>tuple</c> / <c>list index out of range</c>).</exception>
-        internal static (int[] s, int[] axes) CookNdArgs(NDArray a, int[] s, int[] axes, bool invreal)
+        private static (int[] s, int[] axes) CookNdArgs(NDArray a, int[] s, int[] axes, bool invreal)
         {
             bool shapeless;
             int[] sList;
@@ -364,26 +373,80 @@ namespace NumSharp.Backends
         ///     Port of <c>_raw_fftnd</c> (numpy 2.4.2): decompose an N-D transform into a sequence of
         ///     1-D transforms, applied over the axes in REVERSE order. Over invalid <c>s</c>/<c>axes</c> it surfaces
         ///     <see cref="CookNdArgs"/>'s validation error before any transform runs — matching NumPy's ordering.
+        ///     Without <paramref name="out"/>, a pass after the first writes into the previous pass's result when its length
+        ///     keeps the shape (<c>InPlaceTarget</c>): the bytes and layout of NumPy's fresh output, one array
+        ///     instead of one per pass.
         /// </summary>
-        /// <param name="a">The operand.</param>
+        /// <param name="a">The operand (never written).</param>
         /// <param name="s">The caller's lengths, or null.</param>
         /// <param name="axes">The caller's axes, or null.</param>
-        /// <param name="function">The 1-D transform of each axis: <c>(operand, n, axis, norm, out)</c> to its result
-        ///     (the callers pass this engine's <see cref="RawFft"/> with the original operand's precision, where NumPy
-        ///     passes its module function).</param>
+        /// <param name="function">The 1-D complex transform of each axis: <c>(operand, n, axis, norm, out,
+        ///     operandIsIntermediate)</c> to its result (the callers pass this engine's <see cref="RawFft"/> with the
+        ///     original operand's precision, where NumPy passes its module function).</param>
         /// <param name="norm">The normalization mode handed to every transform.</param>
         /// <param name="out">The output handed to every transform, or null.</param>
         /// <returns>The last transform's result.</returns>
         /// <exception cref="ValueError"><see cref="CookNdArgs"/>'s length mismatch, or the 1-D transforms'
         ///     refusals.</exception>
         /// <exception cref="IndexError">An axis out of range in <see cref="CookNdArgs"/>.</exception>
-        internal static NDArray RawFftNd(NDArray a, int[] s, int[] axes,
-            Func<NDArray, int, int, string, NDArray, NDArray> function, string norm, NDArray @out)
+        private static NDArray RawFftNd(NDArray a, int[] s, int[] axes,
+            Func<NDArray, int, int, string, NDArray, bool, NDArray> function, string norm, NDArray @out)
         {
             var (ss, aa) = CookNdArgs(a, s, axes, invreal: false);
+            NDArray operand = a;
             for (int ii = aa.Length - 1; ii >= 0; ii--)
-                a = function(a, ss[ii], aa[ii], norm, @out);
+                a = function(a, ss[ii], aa[ii], norm, @out, !ReferenceEquals(a, operand));
             return a;
         }
+
+        /// <summary>
+        ///     The array a complex-to-complex pass of an N-D transform writes its result into when the caller gave no out:
+        ///     the pass's own operand when it is an intermediate of this transform (<paramref name="operandIsIntermediate"/>),
+        ///     complex128 like the pass's output, writeable, and kept at its length along the axis — and only when this
+        ///     engine's <see cref="C2CKernel"/> is <see cref="DefaultFftEngine"/>'s own (see
+        ///     <see cref="UsesDefaultC2CKernel"/>); otherwise null, a fresh output. NumPy allocates every pass's output
+        ///     (<c>empty_like</c> of the operand, so the operand's own dense layout) and frees the intermediate when the next
+        ///     pass returns; writing in place gives the same bytes in the same layout while sparing the allocation and a
+        ///     second stream of the array through memory. The driver gathers each line whole before writing it back and no
+        ///     two lines share an element, so the in-place pass reads exactly what a fresh-output pass reads.
+        /// </summary>
+        /// <param name="a">The pass's operand.</param>
+        /// <param name="n">The pass's length.</param>
+        /// <param name="axis">The pass's axis, normalized to <c>[0, a.ndim)</c>.</param>
+        /// <param name="operandIsIntermediate">The N-D composition created <paramref name="a"/>.</param>
+        /// <returns><paramref name="a"/> to transform in place, or null.</returns>
+        private NDArray InPlaceTarget(NDArray a, int n, int axis, bool operandIsIntermediate)
+        {
+            if (!operandIsIntermediate || a.typecode != NPTypeCode.Complex || !a.Shape.IsWriteable
+                || a.Shape.dimensions[axis] != n || !UsesDefaultC2CKernel)
+                return null;
+            return a;
+        }
+
+        /// <summary>
+        ///     Whether this engine runs <see cref="DefaultFftEngine"/>'s own <see cref="C2CKernel"/>: a provider that
+        ///     overrides the kernel keeps its documented contract (out is what the caller passed, null otherwise) and never
+        ///     receives an internal intermediate to overwrite. Resolved once per engine instance by reflection over the
+        ///     kernel's declaring type.
+        /// </summary>
+        private bool UsesDefaultC2CKernel
+        {
+            get
+            {
+                // 0 = not resolved yet, 1 = the default kernel, 2 = overridden. Racing resolutions compute the same value.
+                int state = Volatile.Read(ref _c2cKernelState);
+                if (state == 0)
+                {
+                    MethodInfo kernel = GetType().GetMethod(nameof(C2CKernel), BindingFlags.Instance | BindingFlags.NonPublic,
+                        null, new[] { typeof(NDArray), typeof(int), typeof(int), typeof(bool), typeof(double), typeof(NDArray), typeof(bool), typeof(bool) }, null);
+                    state = kernel != null && kernel.DeclaringType == typeof(DefaultFftEngine) ? 1 : 2;
+                    Volatile.Write(ref _c2cKernelState, state);
+                }
+                return state == 1;
+            }
+        }
+
+        /// <summary>The resolved <see cref="UsesDefaultC2CKernel"/>: 0 unresolved, 1 default kernel, 2 overridden.</summary>
+        private int _c2cKernelState;
     }
 }

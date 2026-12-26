@@ -125,30 +125,24 @@ namespace NumSharp.Backends.Kernels
         /// <summary>
         /// Get or generate a unary kernel for the specified key.
         /// </summary>
-        public static UnaryKernel GetUnaryKernel(UnaryKernelKey key)
+        public static unsafe UnaryKernel GetUnaryKernel(UnaryKernelKey key)
         {
             if (!Enabled)
                 throw new InvalidOperationException("IL generation is disabled");
 
-            return _unaryCache.GetOrAdd(key, GenerateUnaryKernel);
-        }
+            if (key.IsContiguous && key.Op == UnaryOp.Sign && key.InputType == key.OutputType &&
+                RealSign.Kernel(key.InputType) is { } sign)
+                return sign;
 
-        /// <summary>
-        /// Generate a unary kernel for the specified key.
-        /// </summary>
-        private static unsafe UnaryKernel GenerateUnaryKernel(UnaryKernelKey key)
-        {
-            // Half sign-bit family — sign / negate / abs are defined ENTIRELY on the f16 bit
-            // pattern (no float32 round-trip), so they vectorize over raw ushort lanes and are the
-            // f16 ops that actually beat NumPy (everything else is capped by this runtime's lack of
-            // vectorized F16C). negate = bits ^ 0x8000, abs = bits & 0x7fff, sign = the select chain —
-            // all bit-identical to NumPy over every f16 value. Contiguous only; strided/broadcast keep
-            // the scalar bit helpers. Other dtypes are untouched (float/int negate/abs already SIMD).
+            // Hand-written contiguous Half loops already have static delegates.
+            // A dictionary lookup on every short abs or conjugate call costs a
+            // significant part of the loop. Only generated IL needs the cache.
             if (key.IsContiguous && key.InputType == NPTypeCode.Half && key.OutputType == NPTypeCode.Half)
             {
                 switch (key.Op)
                 {
                     case UnaryOp.Sign:   return HalfSignContiguous;
+                    case UnaryOp.Conjugate: return HalfConjugateContiguous;
                     case UnaryOp.Negate: return HalfNegateContiguous;
                     case UnaryOp.Abs:
                     case UnaryOp.Fabs:   return HalfAbsContiguous;   // np.fabs(f16) — bit-level sign-bit clear, same as Abs
@@ -166,6 +160,54 @@ namespace NumSharp.Backends.Kernels
                     // over all 65,536 patterns). Strided / int-promoted-to-Half keep the scalar path.
                     case UnaryOp.Spacing:  return HalfSpacingContiguous;
                 }
+            }
+
+            return _unaryCache.GetOrAdd(key, GenerateUnaryKernel);
+        }
+
+        private static unsafe UnaryKernel GenerateUnaryKernel(UnaryKernelKey key)
+        {
+            if (key.IsContiguous)
+            {
+                // NumPy loops.c.src: real conjugation copies every bit, including signalling NaNs.
+                // Resolve the element width once when caching the delegate. Bool → int8 is a cast.
+                if (key.Op == UnaryOp.Conjugate && key.IsSameType && key.InputType != NPTypeCode.Complex)
+                {
+                    int size = GetTypeSize(key.InputType);
+                    return (src, dst, _, _, _, n) => Buffer.MemoryCopy(src, dst, n * size, n * size);
+                }
+
+                if (key.Op == UnaryOp.Negate && key.IsSameType && key.InputType == NPTypeCode.Char)
+                    return GetUnaryKernel(new UnaryKernelKey(NPTypeCode.UInt16, NPTypeCode.UInt16, key.Op, true));
+
+                // Complex128 holds consecutive real and imaginary doubles. Both components
+                // take exactly the same operation for negative and round-to-even.
+                if (key.IsSameType && key.InputType == NPTypeCode.Complex && VectorBits != 0)
+                {
+                    if (key.Op == UnaryOp.Conjugate)
+                        return ConjugateComplex;
+                    if (key.Op is UnaryOp.Negate or UnaryOp.Round)
+                    {
+                        var real = GetUnaryKernel(new UnaryKernelKey(NPTypeCode.Double, NPTypeCode.Double, key.Op, true));
+                        return (src, dst, _, _, _, n) => real(src, dst, null, null, 0, n * 2);
+                    }
+                }
+
+                // rint selects a floating loop. An integer converted to that loop's precision
+                // already has no fractional bits, even if the conversion rounded it.
+                // The unsigned 32/64-bit conversions need the AVX2 cast kernel to beat the
+                // emitted loop. The generic fallback regresses uint32 on .NET 8 and uint64 on 10.
+                // Conjugate also reduces to a cast for bool → int8, including noncanonical bytes.
+                bool integerRound = key.Op == UnaryOp.Round &&
+                    key.OutputType is NPTypeCode.Half or NPTypeCode.Single or NPTypeCode.Double &&
+                    (key.InputType.IsInteger() || key.InputType is NPTypeCode.Boolean or NPTypeCode.Char) &&
+                    (key.InputType is not (NPTypeCode.UInt32 or NPTypeCode.UInt64) ||
+                     System.Runtime.Intrinsics.X86.Avx2.IsSupported);
+                bool boolConjugate = key.Op == UnaryOp.Conjugate &&
+                    key.InputType == NPTypeCode.Boolean && key.OutputType == NPTypeCode.SByte;
+                if ((integerRound || boolConjugate) &&
+                    TryGetCastKernel(key.InputType == NPTypeCode.Char ? NPTypeCode.UInt16 : key.InputType, key.OutputType) is { } cast)
+                    return (src, dst, _, _, _, n) => cast(src, dst, n);
             }
 
             // UnaryKernel signature:
@@ -278,16 +320,13 @@ namespace NumSharp.Backends.Kernels
         /// </summary>
         internal static bool CanUseUnarySimd(UnaryKernelKey key)
         {
-            // SIMD only for same-type operations
-            if (!key.IsSameType)
+            // Direct callers such as polynomial helpers also need the scalar loop.
+            if (VectorBits == 0 || !key.IsSameType)
                 return false;
 
-            // 'positive' is identity — a pure load→store copy vectorizes for every SIMD-capable
-            // dtype (Int64/UInt64 included: there is no abs/negate emulation, just a copy). The
-            // vector body emits nothing (EmitUnaryVectorOperation Positive branch). This upgrades
-            // contiguous positive off the scalar fallback AND lets a strided narrow-row positive
-            // engage the 2-D block kernel.
-            if (key.Op == UnaryOp.Positive)
+            // Positive and real conjugate are identity loops. A vector load and store
+            // suffice for both the flat loop and the strided narrow-row kernel.
+            if (key.Op is UnaryOp.Positive or UnaryOp.Conjugate)
                 return CanUseSimd(key.InputType);
 
             // BitwiseNot works for integer types only (and bool). Char is excluded:
@@ -316,7 +355,11 @@ namespace NumSharp.Backends.Kernels
             // (matches np.abs(uint) returning the value unchanged). Square (x*x) also
             // works for integer SIMD via Vector.Multiply.
             //
-            // Excluded: Int64/UInt64. Vector256.Abs<long> has no x86 intrinsic; the JIT
+            // Packed 64-bit subtraction wraps at either signedness, just like scalar negation.
+            if (key.Op == UnaryOp.Negate && key.InputType is NPTypeCode.Int64 or NPTypeCode.UInt64)
+                return true;
+
+            // Other ops exclude Int64/UInt64. Vector256.Abs<long> has no x86 intrinsic; the JIT
             // emulates it via compare+xor+sub which is SLOWER than the scalar abs loop
             // (measured: 2222µs scalar → 2569µs SIMD on 1M int64). int32 and narrower
             // use PABSD/PABSW/PABSB which are single-cycle intrinsics.
@@ -405,7 +448,7 @@ namespace NumSharp.Backends.Kernels
         }
 
         /// <summary>Back-compat alias for the exp-only spelling of the shared gate.</summary>
-        internal static bool ExpVectorSimdAvailable(NPTypeCode t)
+        private static bool ExpVectorSimdAvailable(NPTypeCode t)
             => NumPyFloatKernelSimdAvailable(UnaryOp.Exp, t);
 
         /// <summary>

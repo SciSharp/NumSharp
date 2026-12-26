@@ -184,7 +184,7 @@ buffer (a dictionary view holds one per array, taken all or none). The pin takes
   cannot release the row under it (in a probe, 117 of 279 cursors held only by their getter were finalized
   during that getter's own call). The finalizers of the view and of its cursors only give their reference back
   (never free eagerly), so an alias of the buffer you still hold stays valid after they run, in any order.
-  The full analysis: `docs/plans/interop-lifetime-gc-analysis.md`.
+  The full analysis: [interop-lifetime-gc-analysis.md](https://github.com/SciSharp/NumSharp/blob/71cba496a9da318aff591c036a54d500ea765ddc/docs/plans/interop-lifetime-gc-analysis.md).
 - **ML.NET reads lazily, so dispose the view after the last read.** `model.Transform(view)` reads nothing:
   it returns a view that reads yours when it is read itself. A `using` scope that ends between the two
   (`using (var v = x.AsDataView("Features")) output = model.Transform(v);`, then `output.ToNDArray("Score")`)
