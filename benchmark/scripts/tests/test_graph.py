@@ -1,5 +1,6 @@
 """Regression tests for correctness, timing policy and benchmark composition."""
 
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -86,6 +87,26 @@ class GraphTests(unittest.TestCase):
         for case in ("gradient", "sgd"):
             self.assertEqual(["jax", "torch", "torch-compile"], [
                 name for name in ("eager", "numpy", *graph_sheet.PEERS) if graph_sheet.supports(name, case)])
+
+    @unittest.skipUnless(importlib.util.find_spec("torch"), "PyTorch is optional")
+    def test_compiled_training_cases_fit_one_persistent_worker(self):
+        import torch
+
+        # Exercise all twelve specializations in order. The eager backend tests Dynamo's
+        # graph cache with small arrays and requires no native compiler.
+        for dtype in ("float32", "float64"):
+            for n in (8, 32, 128):
+                rng = np.random.default_rng(247)
+                inputs = [rng.uniform(0.125, 1.125, n).astype(dtype) for _ in "xyz"]
+                tensors = tuple(map(torch.from_numpy, inputs))
+                for case in graph_sheet.TRAIN:
+                    with self.subTest(dtype=dtype, n=n, case=case):
+                        run = torch.compile(graph_sheet.formula(torch, case), backend="eager",
+                                            fullgraph=True, dynamic=False)
+                        actual = run(*tensors)
+                        expected = graph_sheet.formula(np, case)(*inputs)
+                        for value, reference in zip(actual, expected, strict=True):
+                            graph_sheet.verify(value.detach().numpy(), reference)
 
     def test_paired_quality_rejects_unmonitored_wide_and_unsteady_runs(self):
         clean = dict(np_ms=2, cs_ms=1, inputs="same", result="exact", ci_half=.01,

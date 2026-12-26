@@ -20,9 +20,17 @@ def formula(lib, name):
             return reference
         if lib.__name__ == "torch":
             grad = lib.func.grad_and_value(loss)
+            # Dynamo caches specializations per code object. Each track needs six
+            # shapes/dtypes, but sharing one function would exceed the default eight.
+            if name == "gradient":
+                def torch_gradient(x, w, target):
+                    g, value = grad(w, x, target)
+                    return value, g
+                return torch_gradient
+
             def torch_step(x, w, target):
                 g, value = grad(w, x, target)
-                return value, g if name == "gradient" else w - g * 0.125
+                return value, w - g * 0.125
             return torch_step
         import jax
         grad = jax.value_and_grad(loss)
