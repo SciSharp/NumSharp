@@ -19,6 +19,10 @@ namespace NumSharp.Backends.Kernels
         /// <summary>The rows from which resolving the indices beforehand pays.</summary>
         internal const long FewestRows = 4;
 
+        /// <summary>The indices whose places find room on the stack, 4 KB of it: making an array for them costs as much as taking hundreds of
+        ///     elements.</summary>
+        internal const int OnStack = 512;
+
         /// <summary>Test hook: on the current thread, the kernel for every shape serves these too.</summary>
         [ThreadStatic] internal static bool Disabled;
 
@@ -33,6 +37,50 @@ namespace NumSharp.Backends.Kernels
         internal static bool Serves(long rows, long length, long width)
             => !Disabled && rows >= FewestRows && length > 0 && width is 1 or 2 or 4 or 8 or 16;
 
+        /// <summary>Takes elements at the places that indices name.</summary>
+        /// <param name="from">The first row; the rows are dense and lie behind each other.</param>
+        /// <param name="length">The elements of a row, at least 1.</param>
+        /// <param name="rows">The rows.</param>
+        /// <param name="indices">The indices, as int64, or as int32 for <paramref name="is32"/>.</param>
+        /// <param name="is32">Whether they are int32.</param>
+        /// <param name="count">How many.</param>
+        /// <param name="mode">0 raise, 1 wrap, 2 clip.</param>
+        /// <param name="to">Receives <paramref name="count"/> elements a row, side by side. Must not overlap the rows.</param>
+        /// <param name="width">An element's bytes: 1, 2, 4, 8 or 16.</param>
+        /// <returns><paramref name="count"/>, or the number of the first index that 'raise' refuses; then nothing was taken.</returns>
+        [SkipLocalsInit]
+        internal static long Take(byte* from, long length, long rows, void* indices, bool is32, long count, int mode, byte* to, long width)
+        {
+            if (count > OnStack)
+            {
+                using var places = new NDArray(NPTypeCode.Int64, new Shape(count), false);
+                return Take(from, length, rows, indices, is32, count, mode, to, width, (long*)places.Address);
+            }
+
+            long* few = stackalloc long[OnStack];
+            return Take(from, length, rows, indices, is32, count, mode, to, width, few);
+        }
+
+        /// <summary><see cref="Take(byte*, long, long, void*, bool, long, int, byte*, long)"/> with room for the places.</summary>
+        /// <param name="from">The first row.</param>
+        /// <param name="length">The elements of a row.</param>
+        /// <param name="rows">The rows.</param>
+        /// <param name="indices">The indices.</param>
+        /// <param name="is32">Whether they are int32.</param>
+        /// <param name="count">How many.</param>
+        /// <param name="mode">The mode.</param>
+        /// <param name="to">Receives the elements.</param>
+        /// <param name="width">An element's bytes.</param>
+        /// <param name="at">Room for <paramref name="count"/> places.</param>
+        /// <returns>The same.</returns>
+        private static long Take(byte* from, long length, long rows, void* indices, bool is32, long count, int mode, byte* to, long width, long* at)
+        {
+            long resolved = Resolve(indices, is32, count, length, mode, at);
+            if (resolved == count)
+                Run(from, length, rows, at, count, to, width);
+            return resolved;
+        }
+
         /// <summary>
         ///     Turns indices into places, each as NumPy's mode says: 'raise' counts a negative one from the end once and refuses what is outside then,
         ///     'wrap' takes the remainder, 'clip' the nearest end.
@@ -45,7 +93,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="at">Receives the places, all in <c>[0, length)</c>.</param>
         /// <returns><paramref name="count"/>, or the number of the first index that 'raise' refuses.</returns>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal static long Resolve(void* indices, bool is32, long count, long length, int mode, long* at)
+        private static long Resolve(void* indices, bool is32, long count, long length, int mode, long* at)
         {
             for (long j = 0; j < count; j++)
             {
@@ -73,7 +121,7 @@ namespace NumSharp.Backends.Kernels
             return count;
         }
 
-        /// <summary>Takes the elements.</summary>
+        /// <summary>Takes the elements at resolved places.</summary>
         /// <param name="from">The first row; the rows are dense and lie behind each other.</param>
         /// <param name="length">The elements of a row.</param>
         /// <param name="rows">The rows.</param>
@@ -81,7 +129,7 @@ namespace NumSharp.Backends.Kernels
         /// <param name="count">How many.</param>
         /// <param name="to">Receives <paramref name="count"/> elements a row, side by side. Must not overlap the rows.</param>
         /// <param name="width">An element's bytes: 1, 2, 4, 8 or 16.</param>
-        internal static void Run(byte* from, long length, long rows, long* at, long count, byte* to, long width)
+        private static void Run(byte* from, long length, long rows, long* at, long count, byte* to, long width)
         {
             switch (width)
             {

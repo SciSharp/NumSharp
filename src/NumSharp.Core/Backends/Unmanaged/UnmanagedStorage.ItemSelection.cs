@@ -334,14 +334,9 @@ namespace NumSharp.Backends
             else if (RowGather.Serves(outerSize, maxItem, innerSize))
             {
                 // The same places in every row: resolved once (RowGather.cs). An index that is refused is refused in the first row.
-                using var places = new NDArray(NPTypeCode.Int64, new Shape(indicesCount), false);
-                long* at = (long*)places.Address;
-                status = RowGather.Resolve(idxPtr, idx32, indicesCount, maxItem, mode, at);
+                status = RowGather.Take(srcPtr, maxItem, outerSize, idxPtr, idx32, indicesCount, mode, dstPtr, innerSize);
                 if (status == indicesCount)
-                {
-                    RowGather.Run(srcPtr, maxItem, outerSize, at, indicesCount, dstPtr, innerSize);
                     status = expected;
-                }
             }
             else
             {

@@ -47,6 +47,23 @@ namespace NumSharp.Tests.Backends.Kernels
             (RowGather.Runs - before).Should().BeGreaterThan(1000, "nothing else shows that these loops ran");
         }
 
+        /// <summary>As many indices as find room on the stack, one fewer, one more and many more, whose places lie in an array: the elements, and the error
+        ///     when the last index is outside.</summary>
+        [TestMethod]
+        public void AsManyIndices_AsTheStackHasRoomFor()
+        {
+            NDArray a = np.arange(40 * 1000).reshape(40, 1000).astype(np.float32);
+            foreach (int count in new[] { RowGather.OnStack - 1, RowGather.OnStack, RowGather.OnStack + 1, 3 * RowGather.OnStack })
+            {
+                long[] places = Enumerable.Range(0, count).Select(j => (long)(j * 7919 % 1000)).ToArray();
+                int before = RowGather.Runs;
+                np.take(a, np.array(places), 1).ToArray<float>().Should().Equal(Enumerable.Range(0, 40).SelectMany(r => places.Select(c => (float)(1000 * r + c))));
+                (RowGather.Runs - before).Should().Be(1, $"{count} indices are for these loops");
+                places[^1] = 1000;
+                new Action(() => np.take(a, np.array(places), 1)).Should().Throw<IndexError>().WithMessage("index 1000 is out of bounds for axis 1 with size 1000");
+            }
+        }
+
         /// <summary>An index outside a row: NumPy's error with the index and the axis, and a view, an <c>out=</c> and an F-ordered array.</summary>
         [TestMethod]
         public void ErrorsAndLayouts()
